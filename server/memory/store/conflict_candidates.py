@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from server.memory.domain import memory_stage
+from server.memory.domain import fact_scope, memory_stage
 
 # The most peers a conflict check weighs per fact.
 PEER_LIMIT = 10
@@ -52,15 +52,19 @@ def _peer_candidates_sql(limit: int, in_scope: str = "") -> str:
     )
 
 
-# Stage B: the candidates' rows, by sort key, with the row filters, and whether each reads
-# undecided (`memory_stage`): a decided write disputes no undecided peer.
+# Stage B: the candidates' rows, by sort key, with the row filters, whether each reads
+# undecided (`memory_stage`): a decided write disputes no undecided peer, and the tags its
+# scope key reads (`fact_scope.peers_for` keeps the write's own).
 _PEER_ROWS_SQL = (
     """
         SELECT memory_id, memory_key, value, pinned,
                agent, user_id, session_id, run_id, valid_at,
                """
     + memory_stage.UNDECIDED_SQL
-    + """ AS undecided
+    + """ AS undecided,
+               """
+    + fact_scope.scope_tags_sql()
+    + """ AS scope_tags
         FROM loom.memory FINAL
         PREWHERE org = {org:String}
           AND namespace = {ns:String}
@@ -79,13 +83,16 @@ _PEER_ROWS_SQL = (
 # The pinned rows' keys come from `loom.memory` first, so the memory row decides type
 # and liveness (a vector row's own type is never read) and only those keys' vectors
 # are read. Every pinned row is weighed by distance, not only the nearest few vectors.
+# Only the write's scope key (`fact_scope.peer_sql`, bound by `peer_params`) takes one
+# of the `PEER_LIMIT` places: a pinned rule never refuses an override it cannot change.
 _PINNED_ROW_FILTER = """m.org = {org:String}
           AND m.namespace = {ns:String}
           AND m.memory_type = {mt:String}
           AND m.memory_key != {self_key:String}
           AND m.pinned = 1
           AND m.tombstoned_at IS NULL
-          AND m.status IN ('active', 'conflicted')"""
+          AND m.status IN ('active', 'conflicted')
+          AND """ + fact_scope.peer_sql("m.")
 
 
 def pinned_peers_sql(not_renamed: str = "") -> str:
@@ -96,6 +103,7 @@ def pinned_peers_sql(not_renamed: str = "") -> str:
         SELECT
             m.memory_id, m.memory_key, m.value, m.pinned,
             m.agent, m.user_id, m.session_id, m.run_id, m.valid_at,
+            {fact_scope.scope_tags_sql("m.")} AS scope_tags,
             e.dist AS dist
         FROM loom.memory m FINAL
         JOIN (

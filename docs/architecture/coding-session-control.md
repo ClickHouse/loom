@@ -291,6 +291,43 @@ refused switch), always under Codex and in the skill form under Claude Code: the
 starts with the switch's answer, the plugin sends it as written, and search drops it, the
 answer to the prompt included.
 
+## Line of work
+
+Every hook request names the line of work it serves, so the server serves a session or
+branch memory only there ([scoped
+memories](memory-architecture.md#scoped-memories)). `lib/line-of-work.mjs` reads it:
+
+- **Repository**: `X-Loom-Repo`, the `repo:<10 hex>` identity of the checkout's remote
+  (`repoIdentity`), and beside it `X-Loom-Client`.
+- **Branch**: `X-Loom-Branch`, from `git symbolic-ref`, lowercased; none outside a
+  repository, on a detached HEAD or on the default branch (the `HEAD` of the `upstream`
+  or `origin` remote, else `main` and `master`), where a branch note holds for the
+  session.
+- **Lineage**: `X-Loom-Lineage`, the session the record continues
+  ([lineage at session start](#lineage-at-session-start)): a resume, a compaction and a
+  fork keep it, a `/clear` starts a new one.
+
+`requestJson` adds the headers after the off-record gate, so a blocked request runs no
+git, and reads the line on the first request of a hook process, once per session and
+directory: `PreToolUse` runs on every tool call. A header that the secret redactor would
+change is not sent, a header the caller sets wins, and a failure sends no line, never
+holds the request. A capture (`sessionMemoryBody`) tags its facts with `branch:<b>` and,
+for a session that continues another, `lineage:<id>`; the extractor decides which facts
+the user limited to the session or the branch.
+
+**Over MCP.** The MCP headers helper (`bin/loom-mcp-headers.mjs`) runs once per
+connection, so it sends `X-Loom-Repo` and `X-Loom-Client` and never a branch or a
+lineage: a `git checkout` or a `/clear` later in the session would leave the header
+stale, and a stale header would serve memories outside their scope. The agent's routine
+`loom_search` therefore serves no session or branch memory, even in its own session or
+on its own branch; the hook surfaces (the startup primer, prompt recall, file context,
+`context.pack`) do. The plugin's server instructions tell the agent to pass
+`include_scoped: true` when the user refers to this task, session or branch.
+
+**End of a task.** The `loom-memory` skill lists the session's scoped memories, names the
+ones from this task to the person and asks whether any should apply everywhere, which
+`memory.apply_everywhere` does.
+
 ## Restatements of a replaced value
 
 A fact is often stated twice under different keys: `staging_deploy_day` says deploys run
@@ -466,3 +503,115 @@ a Claude Code session, and `""` for another client or when git gave no answer. I
 guess, because an import of the folder's notes skips those an off-the-record span of a session
 in that project covers, and `""` counts for every folder. A readable record keeps what it holds;
 a record without the key reads as `""`, and one whose `main_root` is not a string is unreadable.
+
+## Transcript import
+
+`loom ingest-transcript` imports the sessions coding tools keep on this machine
+([import chat history](../guides/import-chat-history.md#sessions-on-this-machine)). It
+reads the stores the clients write and the plugin's records, and writes only to the
+server.
+
+### The client registry
+
+`server/cli/_transcripts/` holds one `TranscriptClient` per tool (`claude_code.py`,
+`codex.py`, `gemini.py`, `opencode.py`, `vscode_copilot.py`, `copilot_cli.py`,
+`cursor.py`), registered in `CLIENTS`; `vscode_layout.py` finds the user folder VS Code
+and Cursor share and the folder a workspace storage folder belongs to. A client's `scan`
+yields one `SessionInfo` per session (id, project, store path, size, first and last time)
+and loads no turns from a database; `turns` reads one session's turns when it is listed or
+imported, so one session's turns are in memory at a time. `scan_sessions` keeps one copy
+of a `(client, session id)` (the later last turn, then the larger), and `select_sessions`
+matches a project by path or last path component, or a checkout and its subfolders; a
+Gemini CLI chat known only by its project hash matches the hash of the exact root. The
+project of a remote window (Remote-SSH, WSL, a dev container) is its URI, which lies under
+no checkout on this machine. A file or store that cannot be read or is in an unknown
+format is reported by path and the scan goes on.
+
+A parser keeps what the person and the assistant said: it leaves out subagent sessions and
+events, requests the tool hides from its own transcript, tool calls and reasoning. The VS
+Code and opencode parsers also leave out an answer still being written; every other parser
+takes the text as stored, so an answer being written during the import is stored as it
+stands. VS Code's `.jsonl` session is a mutation log replayed from its first line (set,
+push after cutting an array, delete), and a line of another kind or whose path does not
+resolve makes the file unknown. Copilot CLI's rewind events remove the events they name,
+or the event they rewind to and every later one. Cursor's IDE store can be tens of
+gigabytes: a scan reads the composer headers, one `ItemTable` row, and its `composerData:`
+rows by a range of the unique key. It reads no message except, by its key, the first one
+of a conversation the headers place in no folder, to find its project; a conversation's
+`bubbleId:<composer id>:` rows are read by a range of the key only when it is listed or
+imported. A cursor-agent store's root blob is a protobuf list of message blob ids, read
+with a small varint reader; any wire type but 0, 1, 2 and 5 makes the store unknown.
+
+### Reading a store without writing it
+
+`_transcripts/sqlite_read.read_store` opens a SQLite store by URI, never in a mode that
+writes the database, its log or a new side file:
+
+- with a `-wal` and a `-shm` beside it, the tool holds it: read in place with `mode=ro`
+  under one snapshot. The reader takes a read mark in the `-shm` index, as every reader of
+  a store in write-ahead-log mode does; the database and the log are not written;
+- with a `-journal`, or a `-wal` without its `-shm` (an exclusive lock), read from a copy;
+- otherwise the store is closed: read with `immutable=1`, and the result is kept only when
+  the file's size, modification time, change counter (header bytes 24 to 28) and side
+  files are the same after the read as before. A store that changed, or a read that
+  failed, is read again from a copy.
+
+A copy goes to a private `loom-import-` temporary folder after a line naming the store and
+its size, at most three times; a store over 2 GiB is refused with `StoreTooLarge`, which
+the scan reports with the line that asks the person to close the tool. A store is copied
+once per run (`StoreCopies` on `ScanContext`): every later read of it in that run reads
+the same copy, and the run deletes the folder when it ends.
+
+### Message ids
+
+A turn's `msg_id` decides whether a re-import stores it again. Claude Code and Codex keep
+`turn_msg_ids`, a hash of the role, the content and how many identical turns came before,
+taken over the redacted turn list before switch lines or off turns are removed, so ids
+match those of earlier imports. The other clients hash `client`, the tool's own message id
+(VS Code's request id, Copilot CLI's message id, Cursor's bubble id) and the role, so a
+message the tool edits in place keeps its id; cursor-agent messages carry no id and take
+`turn_msg_ids`. The thread is the session id (Cursor's composer or agent id, never the
+Cursor hook's `cursor-<id>`), and each turn keeps the time the tool recorded, made strictly
+increasing and clamped to now. cursor-agent records no time per message: its turns start
+at the chat's creation time, one millisecond apart.
+
+### Off-the-record turns
+
+For a Claude Code or Codex session, `_ingest_off_record.off_view` reads the session record
+(`server/cli/client_state.py`, the Python reader of the record described above) and the
+offhold file, then the run ledgers through `run.list`: the import's target namespace, and
+the namespace the plugin records to when it differs (`ledger_scope`, resolved once per
+command: `LOOM_NAMESPACE`, `~/.loom/config.json`, the token's first concrete namespace,
+else `coding`; under `LOOM_PROJECT_SCOPE=namespace`, `LOOM_PROJECT_NAME`, else each
+session's project namespace). It fails closed: an unreadable record, an offhold file, a
+ledger that cannot be read (an HTTP error, a full page of 200 runs, a value of the wrong
+type), or a ledger off mark with more spans than the record holds skips the session
+whole. Otherwise `kept_turns` keeps what the plugin's `keptTurns` sends: it drops
+the turns inside a span, before `inherited_before_ms`, and after an `off-record` line no
+span accounts for up to the next `on-record` line (`switch_word`, the plugin's
+`parseSwitch` with its refusals read as text; a span accounts for a line it covers or
+starts within two minutes after, as the plugin's `lineRecorded` reads it). It keeps the
+text typed after an `on-record` whose `closes` key matches the span it ended, and strips
+the switch lines and the switch skill's body. A 429 from `run.list` is waited out, up to
+six times. `tests/unit/test_client_state.py` runs the plugin's `parseSwitch`, `restKey`
+and `keptTurns` over the cases the Python twins are tested with.
+
+### Batch and undo
+
+Every turn one run writes carries `metadata.import_batch` (`imp_` and 16 hex). The server's
+`conversation.undo_import` (`server/knowledge/app/conversation_undo.py`) reads the caller's
+live, unsaved turns of the batch (`my_writer_list`), takes the next page of at most 10
+threads and the keys one 64 KiB bound parameter carries, holds each page thread's
+saved-state lease in thread order, reconciles the page's embeddings, tombstones the page
+with one `ALTER TABLE … UPDATE` it waits for, inserts a version of the
+`loom.conversation_threads` row of each page thread left with no live turn with its title
+and the titler's refusal mark removed, and reconciles again
+(`server/knowledge/store/conversation_batches.py`). The row stays live, so the titler
+titles turns that reach the thread later. No later page reaches a thread whose turns are
+all gone, so the call that reads the batch's last page also blanks, ten per call, the
+titles a call that stopped after its mutation left (`left_titled_threads`). It answers
+`more` while turns or such titles remain.
+A batch of `t` turns in `n` threads takes at least max(⌈t/700⌉, ⌈n/10⌉) calls, one waited
+mutation each; the CLI sends them one after another, so 2,000 short sessions take at least
+200 calls, about 4 to 10 minutes. A dry run counts the batch's distinct turns and threads.
+The op is hidden from MCP: a person undoes an import from the CLI.

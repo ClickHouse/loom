@@ -10,7 +10,9 @@ exist (by name: that the handler calls it is the reviewer's to read). A
 into `namespace`.
 
 Out of this pattern: names that resolve to a namespace indirectly (`code.repos`'
-`repo` / `repos`, filtered by readability), `namespace_scope` (the `all_mine`
+`repo` / `repos`, filtered by readability; `repo_group` on `code.search`, `code.grep`
+and `code.symbol`, whose every member `server.code.app.groups.authorize` checks),
+`namespace_scope` (the `all_mine`
 fan-out, which `server/auth/fanout.py` filters through the gate), a
 collection's `parent` (`collection.create` / `move`, checked for WRITER by
 `server/identity/app/collections.py`), `scope_value` (`erasure.request` /

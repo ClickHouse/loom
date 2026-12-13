@@ -303,6 +303,7 @@ adding its row.
 | `tracker_test_daily` | The per-test daily roll-up of the public CI history. | `LOOM_TRACKER_TEST_DAILY_ENABLED` | True | `LOOM_TRACKER_TEST_DAILY_INTERVAL_SECONDS` | 1800 |
 | `usage_fold` | Usage fold-back worker. | `LOOM_USAGE_FOLD_ENABLED` | True | `LOOM_USAGE_FOLD_INTERVAL_SECONDS` | 300 |
 | `usage_reconcile` | Usage reconcile walk: under the Postgres memory authority, raises the counter rows the usage fold passed short of their totals. | `LOOM_USAGE_FOLD_ENABLED` under the Postgres memory authority | True | fixed | 300 |
+| `worker_account_link_sweep` | Undo a person's source worker account link that did not complete in 120 seconds: the source worker deletes the connection's token, or an audit row names the connection, and the account row is removed. | always on under the Postgres memory authority |  | fixed | 60 |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: workers -->

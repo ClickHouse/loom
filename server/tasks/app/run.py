@@ -64,6 +64,7 @@ from server.tasks.api.models_run import (
     RunRow,
 )
 from server.tasks.app import run_as_served
+from server.tasks.app.run_privacy import STORE_WRITES, hide_store_writes, stamp_store_writes
 from server.tasks.domain.budgets import budgets_exceeded
 from server.tasks.domain.reliance import Reliance, Reported, reliance, reported_entries
 from server.tasks.domain.session_runs import (
@@ -154,8 +155,9 @@ def _begin_metadata(input: RunBeginInput, prior: RunLedgerRow) -> dict[str, Any]
     """The metadata a begin stores: the client's, with its role, and the session run.
     Only the server writes `session_run`, so one the client sent is dropped: it is the
     run of the MCP session the call came in, else the one the run's row already names
-    (a begin re-sent outside the session keeps it)."""
-    metadata = {k: v for k, v in input.metadata.items() if k != SESSION_RUN}
+    (a begin re-sent outside the session keeps it). Store-write counts are a close's
+    (`run_privacy`): a begin's are dropped."""
+    metadata = {k: v for k, v in input.metadata.items() if k not in (SESSION_RUN, STORE_WRITES)}
     if input.role.strip():
         metadata["role"] = input.role.strip().lower()
     session_run = current_session_run() or session_run_of(_parse_metadata(prior.get("metadata")))
@@ -864,6 +866,7 @@ async def _complete(
     meta.pop("closed_by", None)
     # `session_run` is the server's, written at the begin: a close cannot set or change it.
     meta.update({k: v for k, v in input.metadata.items() if k != SESSION_RUN})
+    stamp_store_writes(meta, input.metadata, input.org)
     # The mode this close applied, over a caller's own key: a row written under the run
     # after the close takes it (`closed_retain`).
     meta[RETAIN] = retain_mode
@@ -1394,6 +1397,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     if existing is None:
         return RunGetOutput(found=False)
     run = _row_to_model(existing)
+    await hide_store_writes([run], input.org, input.namespace)
     # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
     # so it always reads the whole namespace.
     written = await runs_store.written_keys(
@@ -1629,6 +1633,7 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
             total = offset + len(rows)
 
     runs = [_row_to_model(r) for r in rows]
+    await hide_store_writes(runs, input.org, input.namespace)
     project_rows(runs, RunRow, input.fields, always=frozenset({"run_id"}))
     return RunListOutput(runs=runs, total=total, coverage=coverage)
 

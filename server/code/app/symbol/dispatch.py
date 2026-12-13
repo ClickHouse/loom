@@ -96,13 +96,14 @@ _PARTIAL_RELATIONSHIP_SUFFIXES = (
     ".rs",
     ".cs",
     ".swift",
+    ".php",
 )
 
 
 def _partial_relationships(path: str) -> bool:
     """A seed whose compiler tier records override / implementation relationships only
     partially (scip-go: standard-library interfaces; scip-typescript: transitive bases;
-    the Python and Rust producers: none) or not at all (C# and Swift, which have no
+    the Python and Rust producers: none) or not at all (C#, Swift and PHP, which have no
     compiler tier) keeps the fast-tier hierarchy walk."""
     return path.endswith(_PARTIAL_RELATIONSHIP_SUFFIXES)
 
@@ -128,11 +129,11 @@ async def _namespace_has_override_edges(repo: CodeRepo, org: str, ns: str) -> bo
     return hit[0]
 
 
-# Seed kinds whose direct members' callers count as the seed's callers (a class is used
-# through its methods, a Swift extension through the ones it adds). Distinct from the
-# large-container outline set (`outline._OUTLINE_CONTAINER_KINDS`).
+# Seed kinds whose direct members' callers count as the seed's callers (a class or trait
+# is used through its methods, a Swift extension through the ones it adds). Distinct from
+# the large-container outline set (`outline._OUTLINE_CONTAINER_KINDS`).
 _MEMBER_FOLD_KINDS = frozenset(
-    {"class", "interface", "struct", "namespace", "module", "enum", "type_extension"}
+    {"class", "interface", "struct", "trait", "namespace", "module", "enum", "type_extension"}
 )
 
 

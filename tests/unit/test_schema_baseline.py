@@ -256,7 +256,9 @@ def test_the_journal_files() -> None:
         "207_code_commit_cache.sql",
         "208_code_repo_groups.sql",
         "209_code_trace_identity.sql",
-        "210_memory_recheck.sql",
+        "210_usage_events_retention.sql",
+        "211_scope_ending.sql",
+        "212_memory_recheck.sql",
     ]
 
 

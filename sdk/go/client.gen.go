@@ -284,6 +284,12 @@ type CodeCandidateSiteWire = wire.CodeCandidateSiteWire
 // CodeCandidateSitesWire is a model used by Loom operations.
 type CodeCandidateSitesWire = wire.CodeCandidateSitesWire
 
+// CodeChangedPathsInput is the request to code.changed_paths.
+type CodeChangedPathsInput = wire.CodeChangedPathsInput
+
+// CodeChangedPathsOutput is the response from code.changed_paths.
+type CodeChangedPathsOutput = wire.CodeChangedPathsOutput
+
 // CodeCommitCoverage is a model used by Loom operations.
 type CodeCommitCoverage = wire.CodeCommitCoverage
 
@@ -340,6 +346,12 @@ type CodeCoverageWatchInput = wire.CodeCoverageWatchInput
 
 // CodeCoverageWatchOutput is the response from code.coverage.watch.
 type CodeCoverageWatchOutput = wire.CodeCoverageWatchOutput
+
+// CodeDiagramInput is the request to code.diagram.
+type CodeDiagramInput = wire.CodeDiagramInput
+
+// CodeDiagramOutput is the response from code.diagram.
+type CodeDiagramOutput = wire.CodeDiagramOutput
 
 // CodeEdgeWire is a model used by Loom operations.
 type CodeEdgeWire = wire.CodeEdgeWire
@@ -902,6 +914,12 @@ type ConversationThreadsInput = wire.ConversationThreadsInput
 // ConversationThreadsOutput is the response from conversation.threads.
 type ConversationThreadsOutput = wire.ConversationThreadsOutput
 
+// ConversationUndoImportInput is the request to conversation.undo_import.
+type ConversationUndoImportInput = wire.ConversationUndoImportInput
+
+// ConversationUndoImportOutput is the response from conversation.undo_import.
+type ConversationUndoImportOutput = wire.ConversationUndoImportOutput
+
 // ConversationUnsaveMessageInput is the request to conversation.unsave_message.
 type ConversationUnsaveMessageInput = wire.ConversationUnsaveMessageInput
 
@@ -1183,6 +1201,9 @@ type DefinitionException = wire.DefinitionException
 
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow = wire.DemonstrationRow
+
+// DiagramNode is a model used by Loom operations.
+type DiagramNode = wire.DiagramNode
 
 // DigestRow is a model used by Loom operations.
 type DigestRow = wire.DigestRow
@@ -2593,6 +2614,9 @@ type MemoryHealthOutput = wire.MemoryHealthOutput
 
 // MemoryHealthStaleness is a model used by Loom operations.
 type MemoryHealthStaleness = wire.MemoryHealthStaleness
+
+// MemoryHealthStoreWrites is a model used by Loom operations.
+type MemoryHealthStoreWrites = wire.MemoryHealthStoreWrites
 
 // MemoryHealthTopRow is a model used by Loom operations.
 type MemoryHealthTopRow = wire.MemoryHealthTopRow
@@ -5136,6 +5160,23 @@ func (s CodeService) Callers(ctx context.Context, opts ...Option[CodeCallersInpu
 	return callOperation[CodeCallersOutput](s.client, ctx, "code.callers", in)
 }
 
+// ChangedPaths calls code.changed_paths.
+// Use WithInput to supply additional request fields.
+func (s CodeService) ChangedPaths(ctx context.Context, baseCommit string, opts ...Option[CodeChangedPathsInput]) (*CodeChangedPathsOutput, error) {
+	in := applyOptions(opts)
+	in.BaseCommit = baseCommit
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeChangedPathsOutput](s.client, ctx, "code.changed_paths", in)
+}
+
 // ContextPack calls code.context_pack.
 // Use WithInput to supply additional request fields.
 func (s CodeService) ContextPack(ctx context.Context, opts ...Option[CodeContextPackInput]) (*CodeContextPackOutput, error) {
@@ -5242,6 +5283,23 @@ func (s CodeService) CoverageClaim(ctx context.Context, opts ...Option[CodeCover
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeCoverageClaimOutput](s.client, ctx, "code.coverage_claim", in)
+}
+
+// Diagram calls code.diagram.
+// Use WithInput to supply additional request fields.
+func (s CodeService) Diagram(ctx context.Context, kind string, opts ...Option[CodeDiagramInput]) (*CodeDiagramOutput, error) {
+	in := applyOptions(opts)
+	in.Kind = kind
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeDiagramOutput](s.client, ctx, "code.diagram", in)
 }
 
 // EditContext calls code.edit_context.
@@ -6339,6 +6397,20 @@ func (s ConversationService) Threads(ctx context.Context, opts ...Option[Convers
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[ConversationThreadsOutput](s.client, ctx, "conversation.threads", in)
+}
+
+// UndoImport calls conversation.undo_import.
+// Use WithInput to supply additional request fields.
+func (s ConversationService) UndoImport(ctx context.Context, batchID string, opts ...Option[ConversationUndoImportInput]) (*ConversationUndoImportOutput, error) {
+	in := applyOptions(opts)
+	in.BatchID = batchID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ConversationUndoImportOutput](s.client, ctx, "conversation.undo_import", in)
 }
 
 // UnsaveMessage calls conversation.unsave_message.
@@ -11467,6 +11539,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.calibrate":                         {idempotent: false, readOnly: false},
 	"code.callees":                           {idempotent: true, readOnly: true},
 	"code.callers":                           {idempotent: true, readOnly: true},
+	"code.changed_paths":                     {idempotent: true, readOnly: true},
 	"code.context_pack":                      {idempotent: true, readOnly: true},
 	"code.context_packs":                     {idempotent: true, readOnly: true},
 	"code.conventions":                       {idempotent: true, readOnly: true},
@@ -11474,6 +11547,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.coverage.unwatch":                  {idempotent: true, readOnly: false},
 	"code.coverage.watch":                    {idempotent: true, readOnly: false},
 	"code.coverage_claim":                    {idempotent: true, readOnly: true},
+	"code.diagram":                           {idempotent: true, readOnly: true},
 	"code.edit_context":                      {idempotent: true, readOnly: true},
 	"code.enclosing":                         {idempotent: true, readOnly: true},
 	"code.examples":                          {idempotent: true, readOnly: true},
@@ -11548,6 +11622,7 @@ var operationPolicies = map[string]operationPolicy{
 	"conversation.search_saved_messages":     {idempotent: true, readOnly: true},
 	"conversation.set_logging":               {idempotent: true, readOnly: false},
 	"conversation.threads":                   {idempotent: true, readOnly: true},
+	"conversation.undo_import":               {idempotent: true, readOnly: false},
 	"conversation.unsave_message":            {idempotent: true, readOnly: false},
 	"conversation.update":                    {idempotent: true, readOnly: false},
 	"cost.agent_summary":                     {idempotent: true, readOnly: true},

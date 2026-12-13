@@ -32,6 +32,7 @@ from server.memory.api.models_move import MemoryMoveInput
 from server.memory.app import conflicts as cf
 from server.memory.app import set_commit
 from server.memory.app import write as write_mod
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.store import (
     EMBEDDING_PERSISTED_COLS,
     MEMORY_PERSISTED_COLS,
@@ -419,6 +420,7 @@ class _PeersCH(_CH):
                 "pinned": False,
                 "run_id": "-",
                 "valid_at": None,
+                "scope_tags": [],
             }
             return [row] if tuple(peer.values()) in [tuple(i) for i in params["ids"]] else []
         return await super().query_all(sql, params)
@@ -435,6 +437,7 @@ def _checked_destination_write(
     async def _set(inp: Any) -> Any:
         h.set_inputs.append(inp)
         verdict = await cf.check_on_commit(
+            write_scope=EVERYWHERE_KEY,
             org=inp.org,
             namespace=inp.namespace,
             agent=inp.agent,
@@ -616,6 +619,20 @@ def test_hash_precondition_is_409_on_mismatch_and_passes_on_the_current_hash(
 
     out = _move(_inp(if_match_sha256=sha256_value_json(json.dumps(_OLD_VALUE))))
     assert out.redirected is True and len(h.set_inputs) == 1
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_stale_hash_over_a_high_source_is_refused_without_its_hash(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    # A refusal leaves no audit row: the hash of a `high` row comes from a read by key.
+    source = _source(sensitivity="high")
+    h = _Harness(monkeypatch, source=source)
+    e = _refusal(_inp(if_match_sha256="0" * 64, dry_run=dry_run))
+    assert e.status_code == 409 and e.detail["code"] == "PRECONDITION_FAILED"
+    assert e.detail["current_sha256"] == ""
+    assert served_content_sha256(source.value) not in e.detail["message"]
+    assert h.set_inputs == [] and h.delete_inputs == [] and h.ch.inserts == []
 
 
 def test_a_read_only_lock_refuses_the_move_and_a_no_delete_lock_permits_a_redirect(

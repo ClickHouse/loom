@@ -42,7 +42,7 @@ from server.memory.domain.context_layout import (
 from server.memory.domain.cut_mark import rest_mark
 from server.memory.domain.recheck import RECHECK_NOTE
 from server.operations.base import Operation
-from server.operations.registry import ALL_OPERATIONS
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
@@ -75,13 +75,14 @@ from server.transport.mcp_descriptions import (
 from server.transport.mcp_descriptions import (
     CODING_TOOL_DESCRIPTIONS as _CODING_TOOL_DESCRIPTIONS,
 )
+from server.transport.mcp_descriptions import OP_POINTERS, coding_search_description
 from server.transport.mcp_descriptions import (
     TOOL_DESCRIPTIONS as _TOOL_DESCRIPTIONS,
 )
-from server.transport.mcp_descriptions import coding_search_description
 from server.transport.mcp_op import DESCRIPTOR as LOOM_OP_DESCRIPTOR
 from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
+    callable_on_listing,
     loom_op_description,
     name_ops_for_listing,
     routes_writes,
@@ -670,6 +671,9 @@ _CODE_ONLY_GREP_OMITTED_ARGS = _COMPACT_CODING_GREP_OMITTED_ARGS | {
 # A plugin's listing keeps `namespace`: its session start names the checkout's,
 # and a call may name another repository's.
 _PLUGIN_GREP_OMITTED_ARGS = _CODE_ONLY_GREP_OMITTED_ARGS - {"namespace"}
+# The compact listings leave out `repo_group`, which only a read across a repository
+# group's members takes; the call accepts it.
+_REPO_GROUP_TOOLS = frozenset({"code.search", "code.grep", "code.symbol"})
 
 
 def listing_plane(toolset: str | None, schema_profile: str | None) -> str:
@@ -732,6 +736,15 @@ def tools_follow_loading_header(schema_profile: str | None) -> bool:
     return names_plugin_profile(schema_profile)
 
 
+def _without_dead_pointers(text: str, op_name: str, listed: Set[str], *, writes: bool) -> str:
+    """``text`` without each clause pointing at an op (`OP_POINTERS`) the listing's client
+    cannot call."""
+    for target, clause in OP_POINTERS.get(op_name, ()):
+        if not callable_on_listing(OPERATIONS_BY_NAME[target], listed, writes=writes):
+            text = text.replace(clause, "")
+    return text
+
+
 async def _tools_descriptor(
     *, schema_profile: str | None = None, toolset: str | None = None
 ) -> list[dict[str, Any]]:
@@ -758,7 +771,7 @@ async def _tools_descriptor(
     for op in ops:
         custom = _curated_description(toolset, op.name)
         if custom:
-            desc = custom
+            desc = _without_dead_pointers(custom, op.name, listed, writes=writes)
         else:
             desc = (
                 f"Loom operation `{op.name}` "
@@ -798,6 +811,8 @@ async def _tools_descriptor(
             # descriptions say to pass them: a compact profile keeps one sentence of each
             # and drops the tool description's ARGS line.
             input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
+        if compact_shapes(profile) and op.name in _REPO_GROUP_TOOLS:
+            input_schema = _without(input_schema, {"repo_group"})
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":
             input_schema = _without(
                 input_schema,

@@ -18,7 +18,9 @@ from tests.unit.code_fixtures import linear_sample_context, middle, untraced
 if TYPE_CHECKING:
     from types import ModuleType
 
+    from server.code.domain.extract.chunker import Chunk
     from server.code.domain.extract.edges_treesitter import Edge
+    from server.code.domain.extract.lang_sql_model import Facet
     from server.code.domain.extract.treesitter import ParsedFile
 
 
@@ -226,6 +228,59 @@ def _rust_parse(text: str) -> object:
     return parse_rust("src/lib.rs", text.encode()).includes
 
 
+def _php_parse(text: str) -> object:
+    from server.code.domain.extract.lang_php import parse_php
+
+    return parse_php("a.php", text.encode()).includes
+
+
+def _php_edges(text: str) -> object:
+    """A PHP file's reference sites bound over its own symbols, as the edge stage binds them."""
+    from server.code.domain.extract import lang_php
+
+    return lane_edges(lang_php, lang_php.parse_php("a.php", text.encode()))
+
+
+def _php_chunks(text: str) -> tuple[list[Chunk], dict[int, str], list[Facet]]:
+    from server.code.app.index.ingest_chunks import _chunks_for
+    from server.code.domain.extract.lang_php import parse_php
+
+    source = text.encode()
+    return _chunks_for(parse_php("a.php", source), "a.php", source, 6000)
+
+
+def _php_chunk_rows() -> Callable[[str], object]:
+    """The bytes the ingest writes for the symbol ids of a PHP file's chunks: each row's copy
+    (`chunk_row`), flattened into the insert's array column and encoded. The chunks are kept
+    per text and `walk_cost` runs each size once before the pairs it judges, so those time
+    the writes alone."""
+    kept: dict[str, list[Chunk]] = {}
+
+    def walk(text: str) -> object:
+        if text not in kept:
+            kept[text] = _php_chunks(text)[0]
+        rows = [list(c.symbol_ids) for c in kept[text]]
+        return [sid.encode() for ids in rows for sid in ids]
+
+    return walk
+
+
+def _php_deep_uses(text: str) -> object:
+    """A file 32 directories deep: its group's names, none of them in the namespace."""
+    from server.code.domain.extract.lang_php import parse_php, resolve_imports
+
+    path = "a/" * 32 + "a.php"
+    return resolve_imports(path, parse_php(path, text.encode()).includes, set())
+
+
+def _php_wanted(text: str) -> object:
+    """The probe over a file's `use` names as its parse keeps them, each under
+    `_MAX_USE_CHARS`."""
+    from server.code.domain.extract.lang_php import parse_php, wanted_paths
+
+    return wanted_paths("a/b/c.php", parse_php("a/b/c.php", text.encode()).includes)
+
+
 def _edges(
     path: str, table_size: int = 0, context: dict[str, object] | None = None, own: bool = False
 ) -> Callable[[str], object]:
@@ -354,6 +409,17 @@ def _numbered(unit: str) -> Callable[[int], str]:
     return lambda n: "".join(unit.format(i) for i in range(n // len(unit)))
 
 
+def _php_nested(head: str, tail: str, mid: str = "") -> Callable[[int], str]:
+    """About n characters of one PHP statement: `head` k times, `mid`, then `tail` k times,
+    each copy of `head` opening inside the one before and each `tail` closing one."""
+
+    def text(n: int) -> str:
+        k = n // (len(head) + len(tail))
+        return f"<?php {head * k}{mid}{tail * k};\n"
+
+    return text
+
+
 def _where(n: int) -> str:
     return "[tool.setuptools.packages.find]\nwhere = [" + _numbered('"a{}",')(n) + "]\n"
 
@@ -442,6 +508,94 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
     ("typescript-imports", _wanted("typescript"), _numbered("./m{}\n")),
     ("rust-uses", _wanted("rust"), _numbered("crate::m{}\n")),
     ("rust-long-use", _wanted("rust"), _run("", "a::")),
+    (
+        "php-long-uses",
+        _php_wanted,
+        lambda n: "<?php\n" + _numbered("use " + "A\\" * 120 + "B{};\n")(n),
+    ),
+    (
+        "php-long-use-prefix",
+        _php_parse,
+        lambda n: "<?php use " + "A\\" * (n // 6) + "A\\{" + _numbered("B{},")(n // 2) + "C};\n",
+    ),
+    # a prefix of 254 characters with its `\`: each name fits, and the walk holds it once
+    (
+        "php-repeated-group-uses",
+        _php_parse,
+        lambda n: "<?php use " + "A\\" * 127 + "{" + "B," * (n // 2) + "B};\n",
+    ),
+    (
+        "php-deep-group-uses",
+        _php_deep_uses,
+        lambda n: "<?php use " + "A\\" * 15 + "{" + _numbered("B{},")(n // 2) + "C};\n",
+    ),
+    # a construct holds the ones nested in it, so each reads a bounded part of its own text:
+    # an include's operand, a parameter list's default values, a qualified name's enclosing
+    # definitions (a class declared in a method, or in an anonymous class's method, where a
+    # long class name makes the growth show at N)
+    ("php-nested-require-concat", _php_parse, _php_nested("require (", ") . 'a'", "'x'")),
+    (
+        "php-nested-default-functions",
+        _php_parse,
+        _php_nested("function a($x = function () { ", "}) {}"),
+    ),
+    ("php-class-in-method", _php_parse, _php_nested("class C { function m() { ", "}}")),
+    (
+        "php-class-in-anonymous-member",
+        _php_parse,
+        _php_nested("class " + "C" * 16 + "{public $x=new class{function m(){", "}};}"),
+    ),
+    # a type's name enters each member's qualified name, and a function's the source id of
+    # each edge its body makes
+    (
+        "php-long-class-name-members",
+        _php_parse,
+        lambda n: "<?php class " + "C" * (n // 2) + " {" + "function a(){}" * (n // 28) + "}\n",
+    ),
+    (
+        "php-long-function-name-calls",
+        _php_edges,
+        lambda n: (
+            "<?php function " + "f" * (n // 2) + "() {" + "a();" * (n // 8) + "}\nfunction a() {}\n"
+        ),
+    ),
+    # a site binds against its name's definitions read once per file: here many methods of
+    # one name, and many calls of it
+    (
+        "php-same-named-method-calls",
+        _php_edges,
+        lambda n: (
+            "<?php\n"
+            + _numbered("class C{} {{ function m() {{}} }}\n")(n // 2)
+            + "$x->m();\n" * (n // 18)
+        ),
+    ),
+    # a block comment's closer above a function sends the chunker looking for its opener,
+    # no higher than the function before
+    (
+        "php-comment-closers-above-functions",
+        _php_chunks,
+        _run("<?php\n", "// */\nfunction a(){}\n"),
+    ),
+    ("php-functions-ending-in-comments", _php_chunks, _run("<?php\n", "function a(){} /**/\n")),
+    # the pieces of an oversized unit list each symbol it holds once between them: here
+    # the methods of an interface, the functions inside a function, and an interface on
+    # one line, which the chunker cuts mid-line
+    (
+        "php-interface-of-bodyless-methods",
+        _php_chunk_rows(),
+        lambda n: "<?php interface I {\n" + _numbered("function a{}();\n")(n) + "}\n",
+    ),
+    (
+        "php-functions-in-a-function",
+        _php_chunk_rows(),
+        lambda n: "<?php function o() {\n" + _numbered("function a{}(){{}}\n")(n) + "}\n",
+    ),
+    (
+        "php-interface-on-one-line",
+        _php_chunk_rows(),
+        lambda n: "<?php interface I { " + _numbered("function a{}(); ")(n) + "}\n",
+    ),
     ("go-imports", _wanted("go"), _numbered("m/p{}\n")),
     ("proto-imports", _wanted("proto"), _numbered("p{}.proto\n")),
     ("thrift-includes", _wanted("thrift"), _numbered("t{}.thrift\n")),
@@ -518,6 +672,9 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
     ("cmake-same-named-links", _cmake_links, _run("", "a")),
 ]
 _WALK_N = 100_000
+# The walks also held under BOUND_S at 4N: a cost per name that a file repeats is linear
+# at any size, so the growth alone does not bound it
+BOUNDED_WALKS = frozenset({"php-deep-group-uses"})
 
 
 def walk_cost(
@@ -576,6 +733,7 @@ SAMPLES: dict[str, tuple[str, str, str]] = {
     "csharp": ("a.cs", "", "csharp"),
     "kotlin": ("a.kt", "", "kotlin"),
     "swift": ("a.swift", "", "swift"),
+    "php": ("a.php", "<?php\n", "php"),
     "vue": ("a.vue", "", "javascript"),
     "svelte": ("a.svelte", "", "javascript"),
     "astro": ("a.astro", "", "typescript"),

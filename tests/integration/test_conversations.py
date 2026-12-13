@@ -714,6 +714,197 @@ async def test_conversation_import_persists_ts_provenance_dedupes_and_enforces_r
 
 
 @pytest.mark.asyncio
+async def test_undo_import_tombstones_its_batch_and_a_reimport_answers_deleted(
+    agent, ch_client
+) -> None:
+    """`conversation.undo_import` tombstones one batch's turns and their vectors, a page
+    per call until `more` is false. The other batch's turns and a turn appended to a
+    shared thread read back with every field as before, a thread left with no turn loses
+    its title and keeps its live row, and a re-import of an undone turn answers
+    `deleted`."""
+    from datetime import UTC, timedelta
+
+    undone, kept = (f"imp_{uuid.uuid4().hex[:16]}" for _ in range(2))
+    shared, only_undone, only_kept = (f"undo-{uuid.uuid4().hex[:8]}" for _ in range(3))
+    start = (datetime.now(UTC) - timedelta(days=2)).replace(microsecond=0)
+
+    def turn(tid: str, mid: str, batch: str, i: int) -> dict:
+        return {
+            "thread_id": tid,
+            "msg_id": mid,
+            "role": ("user", "assistant")[i % 2],
+            "content": f"imported turn {mid} about the staging deploy",
+            "ts": (start + timedelta(seconds=i)).isoformat(),
+            "metadata": {"import_batch": batch, "source": "claude-code"},
+        }
+
+    turns = [
+        turn(shared, "s-1", undone, 0),
+        turn(shared, "s-2", kept, 1),
+        turn(only_undone, "u-1", undone, 2),
+        turn(only_undone, "u-2", undone, 3),
+        turn(only_kept, "k-1", kept, 4),
+    ]
+    for body in turns:
+        r = await agent.call("conversation.import", body, idempotency_key=uuid.uuid4().hex)
+        assert (r["stored"], r["reason"]) == (True, ""), r
+    appended = await agent.call(
+        "conversation.append",
+        {"thread_id": shared, "msg_id": "live-1", "role": "user", "content": "typed live"},
+    )
+    assert appended["stored"] is True
+
+    # The rows the titler writes for recent threads, titled from their opening turns.
+    for tid in (shared, only_undone):
+        ch_client.command(
+            "INSERT INTO loom.conversation_threads (org, namespace, agent, thread_id, title) "
+            "VALUES ({org:String}, {ns:String}, {agent:String}, {tid:String}, {title:String})",
+            parameters={
+                "org": agent.org,
+                "ns": agent.namespace,
+                "agent": agent.agent,
+                "tid": tid,
+                "title": f"title of {tid}",
+            },
+        )
+
+    params = {"org": agent.org, "ns": agent.namespace, "tids": [shared, only_undone, only_kept]}
+    scope = (
+        "FROM loom.conversations WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND thread_id IN {tids:Array(String)}"
+    )
+
+    def kept_rows() -> list[tuple]:
+        return ch_client.query(
+            f"SELECT * {scope} AND msg_id IN ('s-2', 'k-1', 'live-1') ORDER BY thread_id, msg_id",
+            parameters=params,
+        ).result_rows
+
+    def live() -> list[str]:
+        rows = ch_client.query(
+            f"SELECT msg_id {scope} AND tombstoned_at IS NULL ORDER BY msg_id", parameters=params
+        ).result_rows
+        return [r[0] for r in rows]
+
+    def live_vectors() -> list[str]:
+        rows = ch_client.query(
+            "SELECT msg_id FROM loom.conversation_embeddings FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND thread_id IN {tids:Array(String)} "
+            "AND tombstoned_at IS NULL AND embedding_dim > 0 ORDER BY msg_id",
+            parameters=params,
+        ).result_rows
+        return [r[0] for r in rows]
+
+    async def messages(tid: str) -> list[dict]:
+        got = await agent.call("conversation.get", {"thread_id": tid, "include_messages": True})
+        return got["messages"]
+
+    everything = ["k-1", "live-1", "s-1", "s-2", "u-1", "u-2"]
+    before = kept_rows()
+    before_shared = [m for m in await messages(shared) if m["msg_id"] != "s-1"]
+    before_kept = await messages(only_kept)
+    assert len(before) == 3 and len(before_shared) == 2 and len(before_kept) == 1
+    titled = await agent.call("conversation.get", {"thread_id": only_undone})
+    assert (titled["found"], titled["title"]) == (True, f"title of {only_undone}")
+    assert live() == everything and live_vectors() == everything
+
+    async def undo(dry_run: bool) -> dict:
+        body = {"batch_id": undone, "dry_run": dry_run}
+        return await agent.call("conversation.undo_import", body, idempotency_key=uuid.uuid4().hex)
+
+    counted = await undo(dry_run=True)
+    assert (counted["turns_removed"], counted["threads"], counted["more"]) == (3, 2, False)
+    assert live() == everything
+
+    removed, calls = 0, 0
+    while True:
+        r = await undo(dry_run=False)
+        removed, calls = removed + r["turns_removed"], calls + 1
+        if not r["more"]:
+            break
+        assert calls < 5, r
+    assert removed == 3
+    assert live() == ["k-1", "live-1", "s-2"]
+    assert live_vectors() == ["k-1", "live-1", "s-2"]
+    assert kept_rows() == before
+    assert [m for m in await messages(shared) if m["msg_id"] != "s-1"] == before_shared
+    assert await messages(only_kept) == before_kept
+    assert [m["msg_id"] for m in await messages(shared)] == ["s-2", "live-1"]
+    emptied = await agent.call("conversation.get", {"thread_id": only_undone})
+    assert (emptied["found"], emptied["title"], emptied["msg_count"]) == (True, "", 0)
+    kept_thread = await agent.call("conversation.get", {"thread_id": shared})
+    assert (kept_thread["found"], kept_thread["title"]) == (True, f"title of {shared}")
+
+    again = await undo(dry_run=False)
+    assert (again["turns_removed"], again["threads"], again["more"]) == (0, 0, False)
+    assert (await undo(dry_run=True))["turns_removed"] == 0
+
+    reimported = await agent.call("conversation.import", turns[2], idempotency_key=uuid.uuid4().hex)
+    assert (reimported["stored"], reimported["reason"]) == (False, "deleted")
+    survivor = await agent.call("conversation.import", turns[1], idempotency_key=uuid.uuid4().hex)
+    assert (survivor["stored"], survivor["reason"]) == (True, "duplicate")
+    assert live() == ["k-1", "live-1", "s-2"]
+
+
+@pytest.mark.asyncio
+async def test_undo_import_blanks_the_title_a_stopped_call_left(agent, ch_client) -> None:
+    """A call that stopped after its mutation leaves the title of the thread it emptied,
+    and no page reaches that thread again. The next call blanks the title and the titler's
+    refusal mark; every other field of the thread row reads back as before."""
+    from datetime import UTC, timedelta
+
+    batch = f"imp_{uuid.uuid4().hex[:16]}"
+    tid = f"undo-{uuid.uuid4().hex[:8]}"
+    ts = (datetime.now(UTC) - timedelta(days=1)).replace(microsecond=0)
+    body = {
+        "thread_id": tid,
+        "msg_id": "m-1",
+        "role": "user",
+        "content": "imported turn about the staging deploy",
+        "ts": ts.isoformat(),
+        "metadata": {"import_batch": batch, "source": "claude-code"},
+    }
+    r = await agent.call("conversation.import", body, idempotency_key=uuid.uuid4().hex)
+    assert (r["stored"], r["reason"]) == (True, ""), r
+    params = {"org": agent.org, "ns": agent.namespace, "agent": agent.agent, "tid": tid}
+    ch_client.command(
+        "INSERT INTO loom.conversation_threads (org, namespace, agent, thread_id, title, "
+        "metadata, run_id, user_id, created_at, updated_at) VALUES ({org:String}, "
+        "{ns:String}, {agent:String}, {tid:String}, 'title of the thread', "
+        "'{\"k\": 1, \"title_refused\": true}', 'run-1', 'u-1', "
+        "toDateTime('2026-01-02 03:04:05'), toDateTime('2026-01-03 00:00:00'))",
+        parameters=params,
+    )
+    # What the stopped call's waited mutation left: its turn tombstoned, the title kept.
+    ch_client.command(
+        "ALTER TABLE loom.conversations UPDATE tombstoned_at = now() "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String} "
+        "SETTINGS mutations_sync = 2",
+        parameters=params,
+    )
+
+    def thread_row() -> list[tuple]:
+        return ch_client.query(
+            "SELECT org, namespace, agent, thread_id, title, metadata, run_id, user_id, "
+            "created_at, tombstoned_at FROM loom.conversation_threads FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String}",
+            parameters=params,
+        ).result_rows
+
+    [before] = thread_row()
+    r = await agent.call(
+        "conversation.undo_import", {"batch_id": batch}, idempotency_key=uuid.uuid4().hex
+    )
+    assert (r["turns_removed"], r["threads"], r["more"]) == (0, 1, False)
+    assert thread_row() == [(*before[:4], "", '{"k": 1}', *before[6:])]
+    again = await agent.call(
+        "conversation.undo_import", {"batch_id": batch}, idempotency_key=uuid.uuid4().hex
+    )
+    assert (again["turns_removed"], again["threads"], again["more"]) == (0, 0, False)
+
+
+@pytest.mark.asyncio
 async def test_import_reply_carries_indexed(agent, ch_client) -> None:
     """Each import reply says whether its turn holds a search vector, and why not; a
     re-sent import reports the vector it found."""

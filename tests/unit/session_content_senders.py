@@ -51,7 +51,7 @@ _SINGLE = (
     "sdk/typescript/src/session.ts",
     "sdk/typescript/src/runtime.ts",
     "frontend/src/lib/vitals.ts",
-    "server/cli/shell.py",
+    "server/cli/_ingest_http.py",
 )
 
 
@@ -157,12 +157,8 @@ def _chain(node: ast.AST) -> list[str]:
 def python_sites(text: str, path: str, classes, attrs) -> set[Site]:
     tree = ast.parse(text)
     nodes = list(ast.walk(tree))
-    if path in {"server/cli/shell.py", "sdk/python/loom/memory.py"}:
-        entry_names = (
-            {"_cmd_ingest_transcript", "_post_conversation_turn"}
-            if path.endswith("shell.py")
-            else {"_SetCoalescer"}
-        )
+    if path in {"server/cli/_ingest_http.py", "sdk/python/loom/memory.py"}:
+        entry_names = {"post_turn"} if path.endswith("_ingest_http.py") else {"_SetCoalescer"}
         entries = [
             n
             for n in nodes

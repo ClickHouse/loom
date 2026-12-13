@@ -3572,6 +3572,11 @@ fn memory_health() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.health:conflicted"
     );
+    assert_eq!(
+        encoded["store_writes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.health:store_writes"
+    );
 }
 #[test]
 fn memory_reindex() {
@@ -6603,6 +6608,34 @@ fn conversation_compact() {
         encoded["reason"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "conversation.compact:reason"
+    );
+}
+#[test]
+fn conversation_undo_import() {
+    let value: clickhouse_loom::ConversationUndoImportInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"batch_id\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::ConversationUndoImportOutput =
+        serde_json::from_str("{\"batch_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["turns_removed"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "conversation.undo_import:turns_removed"
+    );
+    assert_eq!(
+        encoded["threads"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "conversation.undo_import:threads"
+    );
+    assert_eq!(
+        encoded["more"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "conversation.undo_import:more"
     );
 }
 #[test]
@@ -14064,6 +14097,38 @@ fn code_index_status() {
     );
 }
 #[test]
+fn code_changed_paths() {
+    let value: clickhouse_loom::CodeChangedPathsInput =
+        serde_json::from_str("{\"base_commit\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeChangedPathsOutput =
+        serde_json::from_str("{\"known\":false,\"base_commit\":\"sample\",\"as_of\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.changed_paths:reason"
+    );
+    assert_eq!(
+        encoded["paths"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.changed_paths:paths"
+    );
+    assert_eq!(
+        encoded["count"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.changed_paths:count"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.changed_paths:truncated"
+    );
+}
+#[test]
 fn code_repos() {
     let value: clickhouse_loom::CodeReposInput = serde_json::from_str("{}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
@@ -14617,6 +14682,46 @@ fn code_repo_group_delete() {
         encoded["members"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.repo_group.delete:members"
+    );
+}
+#[test]
+fn code_diagram() {
+    let value: clickhouse_loom::CodeDiagramInput =
+        serde_json::from_str("{\"kind\":\"module\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeDiagramOutput = serde_json::from_str("{\"summary\":\"sample\",\"as_of\":\"sample\",\"tier\":\"sample\",\"epistemic\":\"sample\",\"mermaid\":\"sample\",\"nodes\":1,\"edges\":1,\"truncated\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["causes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.diagram:causes"
+    );
+    assert_eq!(
+        encoded["omitted_nodes"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.diagram:omitted_nodes"
+    );
+    assert_eq!(
+        encoded["omitted_edges"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.diagram:omitted_edges"
+    );
+    assert_eq!(
+        encoded["node_index"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.diagram:node_index"
+    );
+    assert_eq!(
+        encoded["cached"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.diagram:cached"
+    );
+    assert_eq!(
+        encoded["trace_run_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.diagram:trace_run_id"
     );
 }
 #[test]

@@ -16,6 +16,8 @@ import pytest
 from server.cli import _client, shell
 from server.cli import knowledge_source as cli
 from tests.unit.cli_declaration_cases import CASES, HINT
+from tests.unit.transcript_fakes import Server as TranscriptServer
+from tests.unit.transcript_source_fixtures import clean_client_env, write_claude_session
 
 HEADER = "X-loom-session-protection"  # as urllib stores a header's name
 COMMON = ["--namespace", "docs", "--org", "acme", "--server-url", "http://x", "--token", "t"]
@@ -161,15 +163,20 @@ def test_the_header_is_sent_exactly_when_the_call_declares(
     assert [req.get_header(HEADER) for req in sent] == [None] * 4
 
 
+@pytest.mark.parametrize("kind", ["json", "jsonl", "undo"])
 @pytest.mark.parametrize("env", [{}, {"LOOM_SESSION_PROTECTION": "v1"}], ids=["terminal", "v1"])
 def test_transcript_ingest_never_declares(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sent: list[Any], env: dict[str, str]
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, env: dict[str, str], kind: str
 ) -> None:
     """Fails when `ingest-transcript` sends the header: it posts stored session text, so
-    a deployment with mirrored sources on must keep refusing it."""
+    a deployment with mirrored sources on must keep refusing it. Covers a `.json` file
+    (one append), a `.jsonl` session (capabilities, the run ledger, the import) and
+    `--undo` (capabilities, the undo)."""
+    home = clean_client_env(monkeypatch, tmp_path)
     _streams(monkeypatch, out=True, err=True, env=env)
-    src = tmp_path / "chat.json"
-    src.write_text(json.dumps([{"role": "user", "content": "hi"}]), encoding="utf-8")
+    server = TranscriptServer()
+    server.undo_answers = [(200, {}, {"turns_removed": 1, "threads": 1, "more": False})]
+    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
     args = argparse.Namespace(
         server_url="http://x",
         token="t",
@@ -177,15 +184,30 @@ def test_transcript_ingest_never_declares(
         namespace="n",
         agent="a",
         thread_id=None,
-        file=str(src),
+        file=None,
+        undo="",
         dry_run=False,
     )
+    if kind == "json":
+        args.file = str(tmp_path / "chat.json")
+        Path(args.file).write_text(json.dumps([{"role": "user", "content": "hi"}]))
+    elif kind == "jsonl":
+        args.file = str(write_claude_session(home, "s1", [("user", "hi"), ("assistant", "ok")]))
+    else:
+        args.undo = "imp_0123456789abcdef"
     assert _client.declares() is True
     assert shell._cmd_ingest_transcript(args) == 0
-    [request] = sent
-    assert request.full_url == "http://x/v1/conversation.append"
-    assert request.get_header(HEADER) is None
-    assert request.get_header("Authorization") == "Bearer t"
+    ops = [op for op, _ in server.requests]
+    if kind == "json":
+        assert ops == ["conversation.append"]
+    elif kind == "jsonl":
+        assert set(ops) == {"run.list", "ops.capabilities", "conversation.import"}
+        assert ops.count("conversation.import") == 2
+    else:
+        assert ops == ["ops.capabilities", "conversation.undo_import"]
+    for headers in server.headers:
+        assert HEADER not in headers
+        assert headers["Authorization"] == "Bearer t"
 
 
 @pytest.mark.parametrize("status", ["denied", "unavailable"])

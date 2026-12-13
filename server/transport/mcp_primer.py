@@ -304,6 +304,9 @@ _PLUGIN_SKILLS_CLAUSE = (
     ' `loom_op` with `op="skill.get"` loads a listed skill that fits the task and '
     '`op="skill.list"` names them.'
 )
+# The plugin's connection names no branch or lineage (it runs once per connection), so its
+# routine search serves no session or branch note: the agent asks for them.
+_PLUGIN_SCOPED_CLAUSE = " (`include_scoped: true` for notes kept for this task or branch)"
 
 
 def _fenced(text: str) -> str:
@@ -678,7 +681,9 @@ def _plugin_instructions(
     save = tool["memory.set"]
     text = (
         (code + " " if code and plane != "memory" else "")
-        + "`loom_search` recalls saved memory, "
+        + "`loom_search` recalls saved memory"
+        + _PLUGIN_SCOPED_CLAUSE
+        + ", "
         + (f"{save} saves a fact when the user asks, and " if save else "and ")
         + '`loom_op` (`op="help"`) finds other operations.'
         + (_PLUGIN_SKILLS_CLAUSE if tool["skill.get"] else "")

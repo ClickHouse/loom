@@ -2145,6 +2145,32 @@ first line; the comparison and the rejection stay. A failed read of the panel le
 decisions as they are, and the server answers an acceptance it refuses with its reason.
 See [Suite checks in a proposal's review](regression-suites.md#suite-checks-in-a-proposals-review).
 
+In a namespace that is the reader's own ([own](../architecture/security.md#session-reach)),
+whatever the reader's role, and for a writer of any other namespace, the toolbar holds the
+switch **Waiting for my review**, on when the tab opens. It lists only the session memories
+waiting for the reader's review: every one in the namespace for the single user and for an
+administrator of their own namespace, else the ones the reader wrote. Turned off, the tab
+lists every proposal. Under it the decisions read **Keep** and **Drop**, the plans **Keep…**
+and **Drop…**, and an empty list reads "No memories from your sessions are waiting for
+review" under the switch. An administrator of a namespace that is not their own has no
+switch. The tab reads whether the namespace is the reader's own once, when it opens, and
+counts a failed read as not own. A server a release behind lists every proposal: the switch
+goes off and says that it is not available yet.
+
+In a namespace that is their own, a writer keeps and drops the session memories they wrote
+([who decides](memory/writing.md#proposals)); any other proposal is left undecided with
+"Only its writer decides this here; an administrator decides the rest." A session memory
+whose keep replaces memories its writer saved under the same key says so in its row, its
+review and the accept plan: `Keeping this replaces: "<text>"` for each, up to five, then
+"+N more". A pinned, locked or definition memory is not replaced: it reads
+`Keeping this leaves "<text>" beside it, flagged as a conflict: it is pinned, locked or a definition.`
+The accept plan marks a proposal that lands in Conflicts by the memories its accept flags,
+which leaves out the ones it replaces. A Keep that records the reader as the memory's
+reviewer has the tooltip "Keeping it here records you as its reviewer, so views of verified
+memories include it. A keep through your coding agent does not.": an administrator's keep
+of a session memory another writer captured, as the person who claimed an agent sign-up
+keeps the agent's, and any keep with sign-in off.
+
 The Proposals tab's toolbar lists the queue **Newest first** or **Oldest first**, the
 proposals that waited longest. It counts the list, and says which end it shows when the list
 is cut ("the oldest 100 of 140 proposals"). A server a release behind lists the newest first
@@ -2156,8 +2182,8 @@ the first page again. A server a release behind serves the first page only: the 
 appends nothing and says "More proposals wait. This deployment lists only the first page
 for now." A key that two proposals hold on two pages is not shown as shared until both
 pages are loaded, and a batch that names it leaves that key undecided.
-For an administrator of the namespace each row has a checkbox, except
-a sensitive row and a row whose key another listed proposal holds, which say why and are
+For an administrator of the namespace, and for a writer in a namespace that is their own,
+each row has a checkbox, except a sensitive row and a row whose key another listed proposal holds, which say why and are
 decided from their own review. While rows are selected the toolbar holds **Reject…** and
 **Accept…**, and each opens a plan before anything is sent:
 

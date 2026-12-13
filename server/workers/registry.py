@@ -674,6 +674,15 @@ _WORKERS: tuple[_Worker, ...] = (
         # the retirement queue, which stops starting sources at three quarters
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Always on under the Postgres authority: a pass with no link past its deadline is
+    # one read.
+    _Worker(
+        "worker_account_link_sweep",
+        "server.knowledge.workers.worker_account_links",
+        None,
+        60,
+        runs_under="postgres",
+    ),
     # Deletes the retired chunk versions of imported documents past
     # knowledge_retired_version_purge_seconds; no statement while that is 0. A pass that
     # stopped at a bound of its own is followed by the next one after the behind interval.
@@ -962,6 +971,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "delete_version_check": "finishes deletes their writers asked for",
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
     "knowledge_source_retire": "finishes queued source deletions",
+    "worker_account_link_sweep": "undoes account links that did not complete: a deletion",
     "knowledge_retired_purge": "deletes replaced versions of imported-class documents, by age",
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",

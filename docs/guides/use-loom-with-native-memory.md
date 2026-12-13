@@ -75,6 +75,36 @@ The notice names the place that turned native memory on:
 The notes stay in their folder after you switch native memory off; nothing deletes them.
 The client no longer reads them into its sessions.
 
+## What Loom counts
+
+When a session ends, the plugin's run for it records which store the session saved to:
+
+- **Agent saves to Loom**: the agent's calls of a Loom memory write tool
+  (`loom_memory_set`, `loom_memory_update`, `loom_memory_update_by_id`,
+  `loom_memory_pin`, `loom_memory_bulk_set`, `loom_decision_record`, or `loom_op` naming
+  one of them). A failed call is not counted.
+- **Agent saves to Claude Code auto memory or Codex memories**: the agent's file edits in
+  the native memory folder. `MEMORY.md`, the folder's index, is not counted.
+- **Written by the harness**: native memory files that are new or changed since the
+  session started and that no edit of this session's agent names, such as the summaries
+  Codex writes for its memories. See [Limits](#limits) for what else this count includes.
+
+The plugin counts from file names, times and sizes on your machine; it reads no note and
+sends none. A count shows as "no data" when the plugin cannot know it: all three for a
+session that started before the plugin counted, or that went a day without a tool call
+(the plugin's state for it is then removed), the native and harness counts where the
+plugin cannot locate the native memory folder, the harness count for a folder of more
+than 1,000 files, and a Codex session's Loom saves until its hooks see a Loom tool. A
+session that went off the record sends no counts.
+
+On the dashboard, a run's replay on the Runs page lists them under **Where this run
+saved**, and its **Wrote** column adds the native saves, as in `3 · auto memory 1`. With
+a Loom server of this release or later, only you and your namespace's admins see a run's
+counts; an older server keeps them as ordinary run metadata, which every member of the
+namespace can read. **Health → Namespace** shows the share of agent saves that went to
+native memory over the sessions closed in its window. `LOOM_RUN_LEDGER=off` turns the
+counts off with the session's run.
+
 ## Limits
 
 - Session start and `loom-status` read neither macOS managed preferences nor the Windows
@@ -88,3 +118,7 @@ The client no longer reads them into its sessions.
 - Codex settings written as an inline table, an array or a multi-line value are not read
   at session start or by `loom-status`, which then say nothing about Codex's memories;
   `loom doctor --client` reads them.
+- The harness count also includes edits by other sessions to the same folder, and files
+  the agent wrote with a shell command. Sessions in linked worktrees of one repository
+  share a Claude Code auto memory folder, and Codex keeps one folder for all projects.
+  The namespace's total counts such a file once for each session open when it changed.

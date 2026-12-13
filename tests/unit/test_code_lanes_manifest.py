@@ -33,6 +33,7 @@ RESOLVED_INCLUDE_LANGS = frozenset(
         "python",
         "ruby",
         "kotlin",
+        "php",
     }
 )
 _EDGE_KEY = re.compile(r"^(?P<path>.+) \| (?P<kind>[a-z_]+) \| (?P<target>[a-z_?]+)$")

@@ -37,9 +37,9 @@ from server.memory.app.projections import (
 from server.memory.app.provenance import capture_origin, revision_capture_origin, writer_actor
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
 from server.memory.app.set_commit import count_attribute_tags, set_next
+from server.memory.domain import fact_scope, recheck
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
-from server.memory.domain import recheck
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.expire_reasons import carried_reason
@@ -410,13 +410,13 @@ def _bulk_skip_gate(
     entry: Any,
     entry_sha: str,
     state: _BulkWriteState,
-    identity_dupes: dict[str, tuple[str, str]],
+    dup: tuple[str, str] | None,
 ) -> bool:
     """Phase 4a, per entry: True when the entry writes nothing — an unchanged
-    restatement, an identity duplicate, a value-locked or a pinned target, or, last, a
-    text a required regression suite holds, so an entry is reported under the first
-    refusal a point write would give it. Each still gets a version-0 result row so the
-    response shape is unchanged."""
+    restatement, an identity duplicate (`dup`, the keeper of its bytes and scope key), a
+    value-locked or a pinned target, or, last, a text a required regression suite holds,
+    so an entry is reported under the first refusal a point write would give it. Each
+    still gets a version-0 result row so the response shape is unchanged."""
     # Repeating an earlier entry exactly is unchanged only if that entry lands:
     # `settle_steps` gives it the earlier entry's outcome after the verdicts. An entry
     # that repeats the value with other labels builds its own row.
@@ -444,23 +444,22 @@ def _bulk_skip_gate(
     # The same bytes already live under this identity, in another session or under another
     # key. Reinforce the keeper (an `evidence` event the usage fold turns into
     # reinforcement_count), write nothing, and tell the caller which key holds the fact.
-    _dup = identity_dupes.get(entry_sha)
     # Dedup only stops a new key from repeating a stored fact: a key that already has a row
     # here is being revised. A keeper the batch has built a row over may no longer hold the
     # bytes (a row of its key is a version of the keeper only in the keeper's own session).
-    keeper = state.built.get(_dup[0]) if _dup is not None else None
+    keeper = state.built.get(dup[0]) if dup is not None else None
     if (
-        _dup is not None
+        dup is not None
         # A definition never folds into another row of its bytes: its key is its identity,
         # and another session's row of that key is that session's copy.
         and not is_definition(entry)
         and entry.memory_key not in state.existing_sha
         and entry.memory_key not in state.built
-        and (keeper is None or keeper.row["memory_id"] != _dup[1])
+        and (keeper is None or keeper.row["memory_id"] != dup[1])
     ):
-        state.identity_duplicates[entry.memory_key] = _dup[0]
-        if _dup[1] not in state.identity_dup_ids:
-            state.identity_dup_ids.append(_dup[1])
+        state.identity_duplicates[entry.memory_key] = dup[0]
+        if dup[1] not in state.identity_dup_ids:
+            state.identity_dup_ids.append(dup[1])
         state.results.append(_BulkSetResult(memory_key=entry.memory_key, version=0))
         return True
     # Pin is a write-time invariant. The point path 409s on a conflicting
@@ -498,8 +497,13 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
     `set_commit._only_reinforces` compares, status among them, are not checked: a replayed
     extraction must not revive a row a later write retired. An entry that does change one
     of the three writes the row as active, as memory.set does. Only a level the entry names
-    counts: an extracted fact names none, and keeps the stored one."""
+    counts: an extracted fact names none, and keeps the stored one. The same bytes under
+    another scope key are a revision: the user restated the fact with another limit."""
     live = state.existing_rows.get(entry.memory_key)
+    if live is not None and fact_scope.scope_key(
+        entry.tags or (), live.session_id
+    ) != fact_scope.scope_key(live.tags, live.session_id):
+        return False
     stored_level = str(getattr(live, "sensitivity", "") or "")
     named_level = str(getattr(entry, "sensitivity", "") or "")
     adds_pin = bool(getattr(entry, "pinned", False)) and not state.existing_pinned.get(
@@ -807,10 +811,15 @@ def _row_id(state: _BulkWriteState, memory_key: str) -> str:
     )
 
 
+# content hash and scope key -> (keeper key, keeper memory_id): a keeper of an entry's
+# exact bytes holds them under the entry's scope key (`bulk_set._bulk_identity_dupes`).
+IdentityDupes = dict[tuple[str, tuple[str, ...]], tuple[str, str]]
+
+
 async def _bulk_build_rows(
     input: MemoryBulkSetInput,
     state: _BulkWriteState,
-    identity_dupes: dict[str, tuple[str, str]],
+    identity_dupes: IdentityDupes,
     entity_resolution: dict[str, str],
 ) -> None:
     """Phase 4: walk the entries in order — skip gate, TTL and retention,
@@ -827,7 +836,10 @@ async def _bulk_build_rows(
             _refuse_entry(state, entry.memory_key, UNCHECKED)
             continue
         entry_sha = _content_sha256(entry.value)
-        if _bulk_skip_gate(entry, entry_sha, state, identity_dupes):
+        dup = identity_dupes.get(
+            (entry_sha, fact_scope.scope_key(entry.tags or (), input.session_id))
+        )
+        if _bulk_skip_gate(entry, entry_sha, state, dup):
             continue
         version = next_version()
         head = state.existing_rows.get(entry.memory_key) or state.deleted_heads.get(
