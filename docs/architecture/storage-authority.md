@@ -1746,9 +1746,10 @@ that already confirms a head ClickHouse does not show.
 Every document read that must see the caller's own write reads the same way (`own_write`
 in `server/knowledge/store/documents.py`), inside the op's own sequential scope too: a
 get, a delete or a restore of a document, a write's read of the heads under its source's
-claim, the heads a proposal cites. A delete or a restore still reads its other tables
-with sequential consistency, since Postgres holds no copy of them. Under the ClickHouse
-authority each of these reads is sequentially consistent.
+claim, the heads a proposal cites. A delete or a restore still reads the document's
+chunks and parse record, and a delete its datasets, with sequential consistency, since
+Postgres holds no copy of them. Under the ClickHouse authority each of these reads is
+sequentially consistent.
 
 A namespace costs at most four ClickHouse statements and two Postgres reads, plus one
 head delete for each head that confirmation does not find. A request costs at most 16
