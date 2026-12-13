@@ -29,7 +29,7 @@ deleted, one for the anchors, and one full-length hash per anchor match. A long 
 without the mark is looked for at every position. Each run is hashed from one encoding of
 the string, and the work bound counts hash calls, a long run as several. The policy reads
 still scan the scope's literal rows, so their cost grows with the values the scope
-deleted, except a read of the past under Postgres, below.
+deleted, except in the batched reads of the past under Postgres, below.
 
 Under Postgres a long literal stored without its mark also has a hint row: the literal's
 own row with kind `unmarked`. Builds before the mark recorded long literals without one,
@@ -42,21 +42,22 @@ must be looked for at every position. An instance export leaves hints out, since
 importer writes its own. A hint can outlive its literal's unmarked state, when the mark
 is stored later, and then only widens that scope's scan by one length.
 
-Under Postgres a read of the past checks the refusal scopes of all the keys it serves in
-one batch on one connection (`refused_values_many` in
-`server/memory/store/refusals.py`). Each lookup is an index equality. A user's own
-scopes are read through the primary key. A deletion of a user everywhere and a
-namespace's scope record each captured row under that row's own user, so they are read
-through `memory_refusals_by_fingerprint`, keyed by scope, kind, length and digest
-without the user. Anchors are read through `memory_refusals_by_anchor`, which holds the
-anchor rows alone, keyed by scope, digest, user and length, since a lookup knows an
+Under Postgres a read of the past by key, a list page, a search at a time and a read of
+named versions check the refusal scopes of all the keys they serve in one batch on one
+connection (`refused_values_many` in `server/memory/store/refusals.py`); `memory.history`
+and shared copies still probe one group of keys at a time. The batch first reads which of
+those scopes hold a row, and looks fingerprints up only in them. Each lookup is an index
+equality. A user's own scopes are read through the primary key. A deletion of a user
+everywhere and a namespace's scope record each captured row under that row's own user, so
+they are read through `memory_refusals_by_fingerprint`, keyed by scope, kind, length and
+digest without the user. Anchors are read through `memory_refusals_by_anchor`, which holds
+the anchor rows alone, keyed by scope, digest, user and length, since a lookup knows an
 anchor's digest but bounds its length only from above. Each literal length of a scope
 costs one index descent: every length up to eight tokens, and a longer one only where a
 hint says the scope holds such a literal without its mark. The batch's reads therefore
-grow with the distinct lengths and the fingerprints it looks up, not with how many
-values a scope deleted. With ClickHouse alone a read of the past folds the sizes of its
-scopes into the erasure ledger read ([reads of the
-past](../features/memory/past-time-reads.md)).
+grow with the distinct lengths and the fingerprints it looks up, not with how many values
+a scope deleted. With ClickHouse alone a read of the past folds the sizes of its scopes
+into the erasure ledger read ([reads of the past](../features/memory/past-time-reads.md)).
 
 ClickHouse writers share admission leases with deletion and erasure. A successful delete
 records refusal under the exact head's write fence and every admission stripe of its user,

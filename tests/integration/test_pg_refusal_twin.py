@@ -2,7 +2,7 @@
 digest match of one scope, on a real Postgres migrated from empty.
 
 A read of the past probes the refusal scopes of every served key in one batch
-(`refusals._matched_postgres`). The write fence's own match, one scope at a time
+(`refusals._matched_many_postgres`). The write fence's own match, one scope at a time
 (`refusals._matches_postgres`), is the reference: for every user, scope and text the
 two must agree, or a read serves a text its writer deleted, or withholds one nobody
 did. The rows of a deletion of a user everywhere and of a namespace erasure carry each
@@ -124,7 +124,7 @@ async def test_the_batch_agrees_with_each_keys_own_match(conn: Any) -> None:
         read_probe((ORG, NS, user), values, erasure_only=erasure_only)
         for user, erasure_only, values in reads
     ]
-    batch = await refusals._matched_postgres(conn, probes)
+    batch = await refusals._matched_many_postgres(conn, probes)
     own = [
         await refusals._matches_postgres(
             conn, p.key, list(p.inspected), erasure_only=p.erasure_only, wait=False
@@ -203,6 +203,12 @@ def _probes() -> list[ReadProbe]:
     ]
 
 
+def _every_scope(probes: list[ReadProbe]) -> set[tuple[str, str]]:
+    users = {p.key[2] for p in probes}
+    held = {(kind, u) for u in users for kind in ("identity", "erased_identity", "user_id")}
+    return held | {("namespace", "")}
+
+
 async def test_every_lookup_is_an_index_equality(conn: Any) -> None:
     """The sizes, candidate and anchor statements read loom.memory_refusals only through
     an index whose collation they compare in: a user's own scopes through the primary
@@ -210,7 +216,7 @@ async def test_every_lookup_is_an_index_equality(conn: Any) -> None:
     memory_refusals_by_fingerprint, every anchor through memory_refusals_by_anchor with
     its digest in the index condition. A comparison outside an index's collation, or an
     anchor lookup that misses the partial index's predicate, falls back to another
-    index and fails here."""
+    index or to a filter and fails here."""
     await _populate(conn)
     probes = _probes()
     users = sorted({p.key[2] for p in probes})
@@ -220,11 +226,17 @@ async def test_every_lookup_is_an_index_equality(conn: Any) -> None:
         "memory_refusals_by_fingerprint",
     }
     assert "anchored" not in json.dumps(sizes)
+    # A kind compared outside the index's collation still reads this index, with the
+    # kind as a filter over every row of the scope.
+    for node in sizes:
+        if node["Index Name"] == "memory_refusals_by_fingerprint":
+            assert "(kind " in node["Index Cond"] and "Filter" not in node, node
     fingerprints = sorted(refusals._candidates(refusals._scans(list(probes[0].inspected), [3])))
     pairs = refusals._pairs(probes, [fingerprints] * len(probes))
     (chunk,) = refusals._chunked(pairs)
+    held = _every_scope(probes)
     candidates = await _plan(
-        conn, refusals._PG_CANDIDATES, "o", "ns", *refusals._legs(pairs, chunk)
+        conn, refusals._PG_CANDIDATES, "o", "ns", *refusals._legs(pairs, chunk, held)
     )
     by_index = {n["Index Name"]: n for n in candidates}
     assert set(by_index) == {"memory_refusals_pkey", "memory_refusals_by_fingerprint"}
@@ -238,9 +250,8 @@ async def test_every_lookup_is_an_index_equality(conn: Any) -> None:
     digests = [[("a" * 64,), ("b" * 64,)]] * len(probes)
     anchor_pairs = refusals._pairs(probes, digests)
     (chunk,) = refusals._chunked(anchor_pairs)
-    anchors = await _plan(
-        conn, refusals._PG_ANCHORS, "o", "ns", ANCHOR + 4, *refusals._legs(anchor_pairs, chunk)
-    )
+    legs = refusals._legs(anchor_pairs, chunk, held)
+    anchors = await _plan(conn, refusals._PG_ANCHORS, "o", "ns", ANCHOR + 4, *legs)
     assert len(anchors) == 3
     for node in anchors:
         assert node["Index Name"] == "memory_refusals_by_anchor"

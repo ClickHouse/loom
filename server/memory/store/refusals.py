@@ -1216,7 +1216,10 @@ CROSS JOIN LATERAL (SELECT 1 FROM loom.memory_refusals r
 # The lengths of the anchors no longer than the longest text ($3) a scope holds under
 # each digest, the same three lookups through memory_refusals_by_anchor: its digest
 # leads the units, which the lookup bounds only from above. `kind = 'anchor'` is in the
-# column's own collation, so the planner proves the index's predicate from it.
+# column's own collation, so the planner proves the index's predicate from it. The two
+# legs without a user bound the units inside the aggregate: the index holds user_id
+# before units, so the bound could not narrow the scan there, and in WHERE Postgres 18
+# prices it as a skip scan over user_id and reads memory_refusals_by_fingerprint instead.
 _PG_ANCHORS = """
 SELECT t.scope_kind AS held_kind, t.user_id AS holder, t.digest, a.units
 FROM unnest($4::text[], $5::text[], $6::text[]) AS t(scope_kind, user_id, digest)
@@ -1228,23 +1231,23 @@ WHERE a.units IS NOT NULL
 UNION ALL
 SELECT 'user_id', t.scope_value, t.digest, a.units
 FROM unnest($7::text[], $8::text[]) AS t(scope_value, digest)
-CROSS JOIN LATERAL (SELECT array_agg(r.units) AS units FROM loom.memory_refusals r
-    WHERE r.org = $1 AND r.scope_kind COLLATE "C" = 'user_id'
+CROSS JOIN LATERAL (SELECT array_agg(r.units) FILTER (WHERE r.units <= $3) AS units
+    FROM loom.memory_refusals r WHERE r.org = $1 AND r.scope_kind COLLATE "C" = 'user_id'
     AND r.scope_value COLLATE "C" = t.scope_value AND r.digest COLLATE "C" = t.digest
-    AND r.kind = 'anchor' AND r.units <= $3) AS a
+    AND r.kind = 'anchor') AS a
 WHERE a.units IS NOT NULL
 UNION ALL
 SELECT 'namespace', '', t.digest, a.units
 FROM unnest($9::text[]) AS t(digest)
-CROSS JOIN LATERAL (SELECT array_agg(r.units) AS units FROM loom.memory_refusals r
-    WHERE r.org = $1 AND r.scope_kind COLLATE "C" = 'namespace'
+CROSS JOIN LATERAL (SELECT array_agg(r.units) FILTER (WHERE r.units <= $3) AS units
+    FROM loom.memory_refusals r WHERE r.org = $1 AND r.scope_kind COLLATE "C" = 'namespace'
     AND r.scope_value COLLATE "C" = $2 AND r.digest COLLATE "C" = t.digest
-    AND r.kind = 'anchor' AND r.units <= $3) AS a
+    AND r.kind = 'anchor') AS a
 WHERE a.units IS NOT NULL
 """
 
-# The (user, fingerprint) or (user, anchor) pairs one statement binds, the fingerprints
-# `_found_postgres` binds for one scope; each pair binds up to four tuples.
+# Pairs of user and fingerprint (or anchor) one statement binds, as many as
+# `_found_postgres` binds fingerprints; a pair binds up to four tuples.
 # not a setting: it bounds one statement's parameters.
 _PG_PAIRS = 2000
 
@@ -1270,31 +1273,52 @@ def _chunked(pairs: dict[_Pair, bool]) -> Iterator[list[_Pair]]:
         yield ordered[start : start + _PG_PAIRS]
 
 
-def _legs(pairs: dict[_Pair, bool], chunk: list[_Pair]) -> list[list[Any]]:
-    """The arrays `_PG_CANDIDATES` and `_PG_ANCHORS` bind for `chunk`: (scope, user, item)
-    of the users' own scopes, (user, item) of their scopes everywhere, and each distinct
-    item once for the namespace's scope."""
-    own = [("erased_identity", user, *item) for user, item in chunk]
-    own += [("identity", user, *item) for user, item in chunk if pairs[(user, item)]]
-    wide = [(user, *item) for user, item in chunk]
-    shared = sorted({item for _, item in chunk})
-    return [list(column) for rows in (own, wide, shared) for column in zip(*rows, strict=True)]
+def _columns(rows: Sequence[tuple[Any, ...]], width: int) -> list[list[Any]]:
+    """The `width` columns of `rows`, empty ones when there is no row."""
+    return [[row[at] for row in rows] for at in range(width)]
+
+
+def _legs(
+    pairs: dict[_Pair, bool], chunk: list[_Pair], held: set[tuple[str, str]]
+) -> list[list[Any]]:
+    """The arrays `_PG_CANDIDATES` and `_PG_ANCHORS` bind for `chunk`, only in the scopes
+    `held` names as holding a row, each (held_kind, holder) as `_PG_SIZES` read them. A
+    scope that holds nothing binds empty arrays."""
+    width = len(chunk[0][1])
+    own = [
+        ("erased_identity", user, *item)
+        for user, item in chunk
+        if ("erased_identity", user) in held
+    ]
+    # A point deletion's row refuses only a probe that is not erasure-only.
+    own += [
+        ("identity", user, *item)
+        for user, item in chunk
+        if ("identity", user) in held and pairs[(user, item)]
+    ]
+    wide = [(user, *item) for user, item in chunk if ("user_id", user) in held]
+    shared = sorted({item for _, item in chunk}) if ("namespace", "") in held else []
+    # Bound in this order: the own scopes' (scope_kind, user_id, *item), $3-$7 of
+    # _PG_CANDIDATES and $4-$6 of _PG_ANCHORS; the scopes everywhere's (user, *item),
+    # $8-$11 and $7-$8; the namespace's (*item), $12-$14 and $9.
+    return _columns(own, 2 + width) + _columns(wide, 1 + width) + _columns(shared, width)
 
 
 async def _found_many_postgres(
     conn: Any,
     probes: Sequence[ReadProbe],
-    scope: tuple[str, str],
+    org_ns: tuple[str, str],
+    held: set[tuple[str, str]],
     candidates: Sequence[Sequence[refusals.Fingerprint]],
 ) -> set[int]:
     """The positions of the probes whose scope holds one of the probe's own `candidates`:
     `_found_in_scopes` on Postgres, a statement per `_PG_PAIRS` (user, fingerprint)
-    pairs."""
+    pairs, looked up only in the scopes `held` names."""
     own = [set(mine) for mine in candidates]
     pairs = _pairs(probes, own)
     found: set[int] = set()
     for chunk in _chunked(pairs):
-        for r in await conn.fetch(_PG_CANDIDATES, *scope, *_legs(pairs, chunk)):
+        for r in await conn.fetch(_PG_CANDIDATES, *org_ns, *_legs(pairs, chunk, held)):
             fingerprint = (str(r["kind"]), int(r["units"]), str(r["digest"]))
             found.update(
                 at
@@ -1304,29 +1328,33 @@ async def _found_many_postgres(
     return found
 
 
-async def _matched_postgres(conn: Any, probes: Sequence[ReadProbe]) -> list[bool]:
+async def _matched_many_postgres(conn: Any, probes: Sequence[ReadProbe]) -> list[bool]:
     """For each of `probes`, what `_matches_postgres` answers for its key without waiting:
     one statement reads the sizes of every probe's scopes, then, for the probes whose
     scopes hold a row, their candidates, the anchors of those still unmatched and the
-    passages the anchors found, `_matched_in_scopes` on Postgres."""
+    passages the anchors found, `_matched_in_scopes` on Postgres. Each lookup goes only
+    to the scopes the sizes statement found holding a row."""
     params = _scopes_params(probes, sorted({probe.key[2] for probe in probes}))
-    scope = (params["org"], params["ns"])
-    rows = await conn.fetch(_PG_SIZES, *scope, params["uids"], params["max"], refusals.ANCHOR)
+    org_ns = (params["org"], params["ns"])
+    rows = await conn.fetch(_PG_SIZES, *org_ns, params["uids"], params["max"], refusals.ANCHOR)
+    held = {(str(r["held_kind"]), str(r["holder"])) for r in rows}
     sizes = sizes_of(probes, [(r["held_kind"], r["holder"], r["kind"], r["units"]) for r in rows])
     scans = [
         _scans(list(probe.inspected), own) if own else []
         for probe, own in zip(probes, sizes, strict=True)
     ]
-    found = await _found_many_postgres(conn, probes, scope, [_candidates(own) for own in scans])
+    candidates = [_candidates(own) for own in scans]
+    found = await _found_many_postgres(conn, probes, org_ns, held, candidates)
     unmatched = [[] if at in found else own for at, own in enumerate(scans)]
     anchors = _pairs(probes, [[(digest,) for digest in _anchors(own)] for own in unmatched])
     hits: list[set[tuple[int, str]]] = [set() for _ in probes]
     for chunk in _chunked(anchors):
-        for r in await conn.fetch(_PG_ANCHORS, *scope, params["max"], *_legs(anchors, chunk)):
+        legs = _legs(anchors, chunk, held)
+        for r in await conn.fetch(_PG_ANCHORS, *org_ns, params["max"], *legs):
             for at in _reached(probes, str(r["held_kind"]), str(r["holder"])):
                 hits[at].update((int(units), str(r["digest"])) for units in r["units"])
     passages = [_passages(own, hits[at]) for at, own in enumerate(unmatched)]
-    found |= await _found_many_postgres(conn, probes, scope, passages)
+    found |= await _found_many_postgres(conn, probes, org_ns, held, passages)
     return [at in found for at in range(len(probes))]
 
 
@@ -1338,7 +1366,7 @@ async def refused_values_many(probes: Sequence[ReadProbe]) -> list[bool]:
     if not any(probe.inspected for probe in probes):
         return [False] * len(probes)
     async with pg.connection() as conn:
-        return await _matched_postgres(conn, probes)
+        return await _matched_many_postgres(conn, probes)
 
 
 async def without_forgotten[T](

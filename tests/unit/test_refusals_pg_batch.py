@@ -98,9 +98,9 @@ async def test_the_batch_sends_a_fixed_number_of_statements(
     sizes statement for all their scopes, then one candidate statement holding only the
     probes of the two users whose scopes hold a row, one anchor statement and one
     passage statement, on one connection. Each identity tuple carries its own probe's
-    user, an erasure-only probe's fingerprint gets no point-deletion tuple, and a row
-    under a user's point deletion is credited to that user's probe that is not
-    erasure-only alone."""
+    user, an erasure-only probe's fingerprint gets no point-deletion tuple, a scope the
+    sizes statement found empty is not looked up, and a row under a user's point
+    deletion is credited to that user's probe that is not erasure-only alone."""
     users = [f"u{n:02d}" for n in range(20)]
     probes = [
         read_probe(("o", "ns", user), [_note(user, only)], erasure_only=only)
@@ -117,6 +117,7 @@ async def test_the_batch_sends_a_fixed_number_of_statements(
             # An erasure of u07's: in both of u07's probes.
             _holds("erased_identity", "u07"),
             _holds("erased_identity", "u07", "anchor", 10),
+            _holds("identity", "u07"),
         ],
         candidates=lambda _args: [
             {**_holds("identity", "u07"), "digest": _value(_note("u07", False))[2]}
@@ -147,15 +148,17 @@ async def test_the_batch_sends_a_fixed_number_of_statements(
     assert ("identity", "u07", *_value(kept)) not in identity
     # u03's erasure-only probe reaches no row of the scope it is in.
     assert not [t for t in identity if t[2:] == _value(_note("u03", True))]
-    assert {user for user, *_ in _user_leg(candidates)} == {"u03", "u07"}
-    shared = _namespace_leg(candidates)
-    assert len(shared) == len(set(shared))
+    assert {("identity", "u03"), ("erased_identity", "u07"), ("identity", "u07")} == {
+        t[:2] for t in identity
+    }
+    # No deletion of a user everywhere and nothing in the namespace's scope.
+    assert _user_leg(candidates) == [] and _namespace_leg(candidates) == []
     (anchors,) = conn.of(refusals._PG_ANCHORS)
     # Only u07's erasure-only probe is still unmatched, and it looks only for erasures.
     assert anchors[2] == 11
-    assert {tuple(t) for t in zip(*anchors[3:6], strict=True)} == {
-        ("erased_identity", "u07", digest) for digest in anchors[8]
-    }
+    own = list(zip(*anchors[3:6], strict=True))
+    assert own and {t[:2] for t in own} == {("erased_identity", "u07")}
+    assert anchors[6:] == ([], [], [])
     passages = conn.of(refusals._PG_CANDIDATES)[1]
     assert {t[:2] for t in _identity_leg(passages)} == {("erased_identity", "u07")}
     assert {t[2:4] for t in _identity_leg(passages)} == {("literal", 10)}
@@ -172,7 +175,14 @@ async def test_candidates_are_chunked_by_user_fingerprint_pair(
     """A statement binds up to 2,000 pairs of user and fingerprint, each in the user's
     erasure, point deletion and deletion everywhere and once in the namespace's scope:
     2,000 fingerprints of one user send one statement, 2,001 send two."""
-    conn = _Conn([_holds("identity", "u1")])
+    conn = _Conn(
+        [
+            _holds("identity", "u1"),
+            _holds("erased_identity", "u1"),
+            _holds("user_id", "u1"),
+            _holds("namespace", ""),
+        ]
+    )
     acquired(conn)
     probe = read_probe(("o", "ns", "u1"), _values(count), erasure_only=False)
     assert await refusals.refused_values_many([probe]) == [False]
@@ -188,15 +198,17 @@ async def test_candidates_are_chunked_by_user_fingerprint_pair(
 async def test_the_namespace_leg_binds_a_fingerprint_of_many_users_once(
     acquired: Callable[[_Conn], list[_Conn]],
 ) -> None:
-    """1,000 fingerprints under each of two users send one statement: each user's own
-    scopes take their pairs, and the namespace's scope each fingerprint once."""
-    conn = _Conn([_holds("namespace", "")])
+    """1,000 fingerprints under each of two users send one statement: each user's
+    deletion everywhere takes their pairs, and the namespace's scope each fingerprint
+    once."""
+    conn = _Conn([_holds("user_id", "a"), _holds("user_id", "b"), _holds("namespace", "")])
     acquired(conn)
     probes = [read_probe(("o", "ns", u), _values(1000), erasure_only=False) for u in ("a", "b")]
     assert await refusals.refused_values_many(probes) == [False, False]
     (args,) = conn.of(refusals._PG_CANDIDATES)
     assert len(_user_leg(args)) == 2000
-    assert len(_namespace_leg(args)) == 1000
+    shared = _namespace_leg(args)
+    assert len(shared) == len(set(shared)) == 1000
 
 
 async def test_the_batch_sends_nothing_without_a_value(
@@ -226,7 +238,8 @@ async def test_a_scope_that_holds_only_values_sends_only_value_candidates(
     acquired: Callable[[_Conn], list[_Conn]],
 ) -> None:
     """A scope that holds a row but no literal length and no anchor is matched on whole
-    values alone, for its own user's probes, and sends no anchor or passage lookup."""
+    values alone, for its own user's probes, and sends no anchor or passage lookup. The
+    scopes that hold nothing bind empty arrays."""
     conn = _Conn([_holds("user_id", "u2")])
     acquired(conn)
     probes = [
@@ -237,7 +250,8 @@ async def test_a_scope_that_holds_only_values_sends_only_value_candidates(
     assert [sql for sql, _ in conn.sent] == [refusals._PG_SIZES, refusals._PG_CANDIDATES]
     (args,) = conn.of(refusals._PG_CANDIDATES)
     assert _user_leg(args) == [("u2", *_value(_note("u2", False)))]
-    assert {t[2] for t in _identity_leg(args)} | {t[0] for t in _namespace_leg(args)} == {"value"}
+    assert _identity_leg(args) == set() and _namespace_leg(args) == []
+    assert len(args) == 14 and args[2:7] == ([],) * 5 and args[11:] == ([],) * 3
 
 
 def _legs(sql: str, between: str) -> list[str]:
@@ -281,7 +295,9 @@ def test_the_user_id_leg_binds_the_scope_value_not_the_user() -> None:
 def test_the_anchor_statement_binds_the_digest_before_the_units() -> None:
     """Every anchor lookup is an equality on the scope and the digest in the C collation
     of memory_refusals_by_anchor, then the units bounded from above; `kind = 'anchor'`
-    is in the column's collation, so the index's predicate holds for it."""
+    is in the column's collation, so the index's predicate holds for it. A lookup without
+    the user bounds the units inside the aggregate: the index holds user_id before them,
+    and a bound in WHERE makes Postgres 18 read memory_refusals_by_fingerprint instead."""
     legs = _legs(refusals._PG_ANCHORS, "UNION ALL")
     assert len(legs) == 3
     for leg in legs:
@@ -289,9 +305,10 @@ def test_the_anchor_statement_binds_the_digest_before_the_units() -> None:
             assert f'r.{column} COLLATE "C" = ' in leg
         assert "r.kind = 'anchor'" in leg and "r.kind COLLATE" not in leg
         assert re.findall(r"r\.units [<>=]+ \$?\w+", leg) == ["r.units <= $3"]
-    assert "r.user_id = t.user_id" in legs[0]
+    assert "r.user_id = t.user_id AND r.kind = 'anchor' AND r.units <= $3) AS a" in legs[0]
     for leg in legs[1:]:
         assert "r.user_id" not in leg
+        assert "array_agg(r.units) FILTER (WHERE r.units <= $3) AS units" in leg
 
 
 def _cte(sql: str, name: str) -> str:
