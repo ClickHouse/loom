@@ -201,8 +201,9 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
 
     # After the backup: every kind of removal, and an unlock the restore loses.
     await o.call("memory.delete", {"agent": "a", "user_id": "u2", "memory_key": "k1"})
-    await o.set("u2", "k12", "k12 rewritten after the backup")
-    await o.call("memory.delete", {"agent": "a", "user_id": "u2", "memory_key": "k12"})
+    for rewrite in ("k12 rewritten after the backup", "k12 rewritten again"):
+        await o.set("u2", "k12", rewrite)
+        await o.call("memory.delete", {"agent": "a", "user_id": "u2", "memory_key": "k12"})
     await o.call("memory.unlock", k6)
     assert (await o.call("memory.delete", k6))["tombstoned"]
     scrub = {"memory_id": draft["memory_id"], "version": str(draft["version"]), "reason": "leak"}
@@ -417,9 +418,9 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     again = capsys.readouterr().out
     assert rc == 0 and ": issued" not in again, again
     # A record of the applied copy holds the delete of k12, whose tombstone keeps the
-    # value of the older head the apply tombstoned, at the version of the store's delete,
-    # below the tombstone's own: another restore whose head is a rewrite made after the
-    # delete keeps it.
+    # value of the older head the apply tombstoned, at the version of the store's last
+    # delete of it, below the tombstone's own: another restore whose head is a rewrite
+    # made after that delete keeps it, and one whose head is the first rewrite does not.
     later = tmp_path / "later.jsonl"
     assert await restore_carry.export(store, later, orgs={o.org}) == 0
     carried = [json.loads(line) for line in later.read_text().splitlines()[1:]]
@@ -431,6 +432,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
             if e["kind"] == "memory_delete" and e["memory_key"] == "k12"
         }
 
-    assert deletes_of_k12(carried) == deletes_of_k12(entries) != set()
+    assert len(deletes_of_k12(entries)) == 2, entries
+    assert deletes_of_k12(carried) == {max(deletes_of_k12(entries))}
     head_sql = "SELECT max(version) FROM loom.memory WHERE org = {o:String} AND memory_key = 'k12'"
     assert _count(ch_client, head_sql, o.org) > max(deletes_of_k12(entries))

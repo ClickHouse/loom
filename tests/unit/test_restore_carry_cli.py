@@ -165,6 +165,7 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     assert header["deployment_id"] == DEPLOYMENT
     exported = datetime.fromisoformat(header["exported_at"])
     assert exported - datetime.fromisoformat(header["erasures_from"]) == timedelta(days=89)
+    assert exported - datetime.fromisoformat(header["sessions_from"]) == timedelta(days=6)
     *entries, end = entries
     assert end == {"kind": "end", "entries": 6}
     assert [e["kind"] for e in entries] == [
@@ -272,6 +273,7 @@ def _record(tmp_path: Path, *entries: dict[str, Any], deployment: str = DEPLOYME
         "deployment_id": deployment,
         "exported_at": _iso(NOW),
         "erasures_from": _iso(NOW - timedelta(days=89)),
+        "sessions_from": _iso(NOW - timedelta(days=6)),
     }
     end = {"kind": "end", "entries": len(entries)}
     path.write_text("".join(json.dumps(line) + "\n" for line in (header, *entries, end)))
@@ -868,7 +870,8 @@ def test_an_export_applied_to_a_copy_issues_its_entries(
     assert asyncio.run(restore_carry.export(_store(), out)) == 0
     point = datetime(1999, 12, 31, tzinfo=UTC)
     header, *entries = out.read_text().splitlines()
-    held = json.loads(header) | {"erasures_from": _iso(point - timedelta(days=1))}
+    window = _iso(point - timedelta(days=1))
+    held = json.loads(header) | {"erasures_from": window, "sessions_from": window}
     out.write_text("\n".join([json.dumps(held), *entries]) + "\n")
     grant = _grants(datetime(1999, 1, 1))
     copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.namespace_grants FINAL", grant)))
@@ -1099,6 +1102,34 @@ def test_a_record_of_an_applied_copy_carries_the_delete_at_its_own_version(
     assert copy.names() == ([] if status.startswith("skipped") else ["memory.delete"])
 
 
+def test_a_key_deleted_twice_is_tombstoned_for_its_newest_delete(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The store deleted k1 at v20, rewrote it at v50 and deleted it at v60. The copy's
+    v10 takes one tombstone, for v60: a record of the copy carries that delete, so another
+    restore whose head is the v50 rewrite tombstones it, as the first record's apply does."""
+    from server.memory.app import handlers
+
+    copy = _Copy(monkeypatch, _copy())
+    traces: list[str] = []
+
+    async def carry_tombstone(head: Any, **kwargs: Any) -> int:
+        traces.append(kwargs["trace"])
+        return 61
+
+    monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
+    copy.heads = {"k1": _head(10)}
+    path = _record(tmp_path, _delete(AFTER, "k1", 20), _delete(AFTER, "k1", 60))
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    assert traces == [f"restore-carry:{_iso(NOW)}@60"]
+    assert f"v60 at {_iso(AFTER)}: skipped: deleted in the copy" in capsys.readouterr().out
+    # Its finish is the entry of its kind's: either delete of the key reads it as its own.
+    copy.heads = {"k1": _head(61, tombstoned=True, source_trace=traces[0])}
+    monkeypatch.setattr(handlers, "retire_tombstoned", lambda head: asyncio.sleep(0))
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    assert "issued: finished an earlier apply's tombstone" in capsys.readouterr().out
+
+
 def test_a_sweep_is_audited_once_every_tombstone_of_it_this_run_wrote_stands(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1173,9 +1204,8 @@ def test_a_key_the_record_holds_a_sweep_and_a_delete_of_is_finished_by_its_own_e
     assert ": issued" not in capsys.readouterr().out
     # The sweep's tombstone of the key, and a delete entry of it: the sweep's row decides.
     carried.clear()
-    sweeps = f"restore-carry:{_iso(NOW)}@5"
     copy.heads = {
-        "k1": _head(11, tombstoned=True, source_trace=sweeps, expire_reason="blacklist.sweep:p-1")
+        "k1": _head(11, tombstoned=True, source_trace=TRACE, expire_reason="blacklist.sweep:p-1")
     }
     carried.append({"event_type": "blacklist.sweep", "namespace": "n", "pattern_id": "p-1"})
     assert _run(path, apply=True, ch=copy.ch) == 0
@@ -1264,6 +1294,35 @@ def test_an_unfinished_erasure_of_the_copy_is_named_with_what_finishes_it(
     copy.open = [{"id": "e-open", "org": "o", "scope_type": "namespace"} | row]
     assert _run(_record(tmp_path, _refusal(AFTER)), apply=False, ch=copy.ch) == 0
     assert named in capsys.readouterr().out
+
+
+def test_an_unfinished_session_erasure_of_the_copy_is_to_send_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """It fences no write, so nothing fails on it while the session's turns are served."""
+    copy = _Copy(monkeypatch, _copy())
+    copy.open = [{"id": "e-open", "org": "o"} | _SESSION]
+    rc = _run(_record(tmp_path, _refusal(AFTER)), apply=False, ch=copy.ch)
+    assert rc == restore_carry.UNCARRIED_EXIT
+    assert "send `erasure.request` for the session again" in capsys.readouterr().out
+
+
+def test_a_point_older_than_the_session_erasures_is_refused_unless_asked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The ledger keeps a session saga's rows 6 days for a reader, and a session's erasure
+    records no refusal: one erased since a week-old point is not in the record."""
+    copy = _Copy(monkeypatch, _copy())
+    week = NOW - timedelta(days=7)
+    path = _record(tmp_path, _refusal(AFTER))
+    assert _run(path, apply=False, ch=copy.ch, point=week) == 2
+    assert "older than the session erasures the record holds" in capsys.readouterr().err
+    rc = asyncio.run(
+        restore_carry.apply_record(path, week, apply=False, ch=copy.ch, past_window=True)
+    )
+    assert rc == restore_carry.UNCARRIED_EXIT
+    out = capsys.readouterr().out
+    assert "the session erasures requested before " in out and "are not carried" in out
 
 
 @pytest.mark.parametrize(
@@ -1569,7 +1628,8 @@ def test_a_point_past_the_erasure_window_carries_the_rest_when_asked(
     rc = asyncio.run(
         restore_carry.apply_record(path, old, apply=True, ch=copy.ch, past_window=True)
     )
-    assert rc == 0 and copy.names() == ["memory.delete"]
+    # A session's erasures are not carried: the apply says so.
+    assert rc == restore_carry.UNCARRIED_EXIT and copy.names() == ["memory.delete"]
 
 
 def test_a_copy_that_is_the_copys_head_is_listed_as_the_apply_scrubs_it(
@@ -1652,7 +1712,8 @@ def test_a_point_past_the_erasure_window_names_the_erasures_it_cannot_carry(
     assert f"an erasure of the namespace of o at line 3 of {path} is not carried" in captured.out
     assert "u7" not in captured.out and "n9" not in captured.out
     assert " u1 " not in captured.out and " u0 " not in captured.out
-    assert "2 erasures are not carried" in captured.err
+    assert "the session erasures requested before " in captured.out
+    assert "3 erasures are not carried" in captured.err
 
 
 def test_a_skipped_erasure_the_ledger_ttl_may_have_dropped_is_not_required(
@@ -2360,7 +2421,7 @@ def test_the_fingerprint_and_unhashed_reads_bind_lists_in_parts_one_form_field_c
         return []
 
     ch = RecordingCH().on("FROM loom.memory_refusals WHERE org", asked)
-    run = restore_carry._Apply(ch, False, POINT, "x", "t", NOW, POINT)
+    run = restore_carry._Apply(ch, False, POINT, "x", "t", NOW, POINT, POINT)
     entries = [
         _refusal(AFTER) | {"scope_value": f"namespace-{i:05d}-" + "n" * 40} for i in range(500)
     ]

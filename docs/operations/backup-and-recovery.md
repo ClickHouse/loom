@@ -570,9 +570,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   tombstone of each delete, clear and blacklist sweep, an earlier apply's included at the
   version of the delete it carried, each
   redaction, the live blacklist
-  patterns, the completed erasures of the ledger's last 89 days and the grant
-  revocations, each with its time. An erasure requested before those 89 days is not in
-  it: restore a backup younger than that less the longest an erasure runs. It holds no
+  patterns, the completed erasures of the ledger's last 89 days (a session's, 6: the
+  ledger drops a session saga's rows after 7) and the grant revocations, each with its
+  time. An erasure requested before those days is not in it: restore a backup younger
+  than that less the longest an erasure runs. It holds no
   memory value, but it holds unsalted SHA-256 digests of the deleted and redacted values,
   and of the value the head of a redacted version's key serves when the version's row or
   the head has no hash, which give away a short or guessable value to anyone who hashes
@@ -605,13 +606,16 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   an entry a carried erasure removes as it would issue it; the apply runs the erasures
   first and skips it. The apply refuses a file of another deployment, one cut off or
   unread, a point later than the export, and a run while a worker reported a pass within
-  two lease terms (a minute by default). A point older than the erasures the file holds
-  is refused too; `--past-erasure-window` carries every other kind. The apply names each
-  erasure whose refusals the file holds from the point on and which it does not carry,
-  one requested before the file's window, by the line of the file that holds its user or
-  namespace: its deletes are not carried. It then exits 3 once nothing failed: start the
-  server with its workers off (`LOOM_BACKGROUND_WORKERS=off`) on an address no client is
-  configured for, send `erasure.request` for the user or namespace of each line named,
+  two lease terms (a minute by default). A point older than the erasures the file holds,
+  a session's included, is refused too; `--past-erasure-window` carries every other
+  kind. The apply names each erasure whose refusals the file holds from the point on and
+  which it does not carry, one requested before the file's window, by the line of the
+  file that holds its user or namespace: its deletes are not carried. A session's erasure
+  records no refusal: the apply says those from the point to the file's window are not
+  carried, and the store's audit log names each in an `erasure.completed` row. It then
+  exits 3 once nothing failed: start the server with its workers off
+  (`LOOM_BACKGROUND_WORKERS=off`) on an address no client is configured for, send
+  `erasure.request` for the user, namespace or session of each one named,
   stop it, and start the deployment as usual. A copy taken before its deployment
   recorded an id records none, or another once a start records one: check it is this
   deployment's and pass `--other-deployment`.
@@ -635,7 +639,9 @@ pre-copy of `loom authority migrate`, which the restore did not bring back. An e
 the copy holds unfinished and the file does not carry is named: one requested before the
 file's erasures, which no command runs again. A carried delete in its scope fails until
 the ledger's TTL drops it, 90 days after its request, unless it was abandoned, which the
-refusal check leaves out: run the apply again then.
+refusal check leaves out: run the apply again then. A session's fences no write, and the
+session's turns are in the copy: the apply exits 3, and `erasure.request` for the session,
+sent as above, removes them.
 
 A revocation that would leave a namespace no admin is refused when its other admin was
 granted after the backup: start the server with its workers off

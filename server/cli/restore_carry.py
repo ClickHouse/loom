@@ -339,10 +339,10 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "--past-erasure-window",
         action="store_true",
         help="apply although the point is older than the erasures the record holds (its "
-        "export less the ledger's 89 days): every other kind is carried, and an erasure "
-        "requested before then is not. The apply names the line of the record that holds "
-        "the refusals of each, and exits 3: send `erasure.request` for its user or "
-        "namespace again",
+        "export less the ledger's 89 days, or 6 for a session's): every other kind is "
+        "carried, and an erasure requested before then is not. The apply names the line of "
+        "the record that holds the refusals of each, says a session's are not carried, and "
+        "exits 3: send `erasure.request` for its user, namespace or session again",
     )
     a.add_argument(
         "--checkpoints-after-point",
@@ -527,8 +527,12 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     sql = _UNHASHED.format(served=SERVED_VALUE)
     after: tuple[str | int, ...] = ("", "", "", "", "", 0)
     while True:
-        params = {"org": org, "after": after, "page": _UNHASHED_PAGE}
-        params["carried"] = RESTORE_CARRY_TRACE
+        params = {
+            "org": org,
+            "after": after,
+            "page": _UNHASHED_PAGE,
+            "carried": RESTORE_CARRY_TRACE,
+        }
         page = []
         for r in await ch.query_all(sql, params=params):
             served = r.pop("served")  # the value leaves the row: the record holds none
@@ -557,6 +561,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
     from server.cli.instance_export import stream_rows
     from server.core.ch import sequential_reads
     from server.core.shielded import in_thread
+    from server.erasure.domain.ledger_sql import SESSION_ROW_DAYS
     from server.erasure.store.ledger import LIVE_LEDGER, LIVE_LEDGER_DAYS
 
     def kept(org: str) -> bool:
@@ -591,6 +596,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             "deployment_id": await _deployment_id(ch),
             "exported_at": now.isoformat(),
             "erasures_from": (now - timedelta(days=LIVE_LEDGER_DAYS)).isoformat(),
+            "sessions_from": (now - timedelta(days=SESSION_ROW_DAYS)).isoformat(),
         }
         try:
             f = _created(out)
@@ -637,6 +643,7 @@ def _checked(path: Path) -> dict[str, Any]:
             )
         try:
             _instant(header, "erasures_from", f"{path}:1")
+            _instant(header, "sessions_from", f"{path}:1")
             _instant(header, "exported_at", f"{path}:1")
             if not isinstance(header["deployment_id"], str):
                 raise TypeError("deployment_id")
@@ -690,6 +697,8 @@ async def _apply_refusal(
     header: dict[str, Any], point: datetime, *, ch: Any, other_deployment: bool, past_window: bool
 ) -> str:
     """Why the apply may not run, or ''."""
+    from server.erasure.domain.ledger_sql import SESSION_ROW_DAYS
+
     held = await _deployment_id(ch)
     if header["deployment_id"] != held and not other_deployment:
         return (
@@ -710,6 +719,14 @@ async def _apply_refusal(
             f"(from {oldest.isoformat()}): the erasure ledger keeps their requests that long. "
             "Pass --past-erasure-window to carry every other kind and name each erasure "
             "requested before then, to send again"
+        )
+    sessions = _instant(header, "sessions_from", "")
+    if point < sessions and not past_window:
+        return (
+            f"the point {point.isoformat()} is older than the session erasures the record "
+            f"holds (from {sessions.isoformat()}): the erasure ledger keeps a session's "
+            f"request {SESSION_ROW_DAYS} days. Pass --past-erasure-window to carry every "
+            "other kind, then send `erasure.request` again for each session erased since"
         )
     return await _workers_ran(ch)
 
@@ -764,6 +781,7 @@ async def apply_record(
             record=str(header["exported_at"]),
             exported=_instant(header, "exported_at", ""),
             since=_since(point),
+            sessions_from=_instant(header, "sessions_from", ""),
         )
         return await _apply_run(path, run, checkpoints_after_point)
 
@@ -780,8 +798,9 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
                 file=sys.stderr,
             )
             return 2
-    uncarried = _uncarried_erasures(path, run)
-    await _unfinished_erasures(path, run)
+    run.newest.update(_newest_deletes(path))
+    uncarried = _uncarried_erasures(path, run) + _uncarried_sessions(run)
+    uncarried += await _unfinished_erasures(path, run)
     later = await _later_checkpoints(path, run)
     for row in later:
         print(
@@ -940,19 +959,37 @@ def margin() -> timedelta:
     return timedelta(seconds=2 * write_limit_s())
 
 
-async def _unfinished_erasures(path: Path, run: _Apply) -> None:
+async def _unfinished_erasures(path: Path, run: _Apply) -> int:
     """Name each erasure the copy holds unfinished, however old, that the record does
     not carry: a carried delete in its scope waits for one that will run, as every memory
     write there does. The store holds the rows of each erasure of the record's window,
-    and refused the export on any unfinished, so this one was requested before it."""
+    and refused the export on any unfinished, so this one was requested before it.
+    Returns how many are a session's, which fences no write, so nothing fails on it."""
     carried = {str(e["id"]) for e in _read(path, "erasure")}
+    sessions = 0
     for row in await run.ch.query_all(_COPY_UNFINISHED):
         if str(row["erasure_id"]) not in carried:
+            sessions += row["scope_type"] == "session"
             print(
                 f"  the copy holds erasure {row['erasure_id']} ({row['org']} "
                 f"{row['scope_type']}, {row['status']}), which the record does not carry: "
                 f"{_to_finish(row)}"
             )
+    return sessions
+
+
+def _uncarried_sessions(run: _Apply) -> int:
+    """1, with the line that says so, when the point is older than the session erasures
+    the record holds (`--past-erasure-window`): a session's erasure records no refusal,
+    so none erased since the point is named."""
+    if run.point >= run.sessions_from:
+        return 0
+    print(
+        f"  the session erasures requested before {run.sessions_from.isoformat()} are not "
+        "carried: send `erasure.request` again for each session the store's audit log shows "
+        "erased (`erasure.completed` of scope_type `session`) after the point"
+    )
+    return 1
 
 
 async def _later_checkpoints(path: Path, run: _Apply) -> list[dict[str, Any]]:
@@ -976,6 +1013,12 @@ def _to_finish(row: dict[str, Any]) -> str:
     no write: the refusal check leaves it out."""
     from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
 
+    if row["scope_type"] == "session":
+        # It fences no memory write, and its rows leave the ledger 7 days after its request.
+        return (
+            "a session's erasure fences no write and the session's turns are in the copy: "
+            "send `erasure.request` for the session again"
+        )
     if row["status"] == "failed" and str(row["failure_reason"]).startswith(ABANDONED_REASON_PREFIX):
         return "abandoned, and no command runs it again"
     return (
@@ -999,6 +1042,9 @@ class _Apply:
     # The record's export time, and the time an erasure is run again from (`_since`).
     exported: datetime
     since: datetime
+    # From when the record holds session erasures: the ledger keeps a session saga's rows
+    # `SESSION_ROW_DAYS` for a reader.
+    sessions_from: datetime
     # The marks this run's redaction calls returned, to the second as they are stored, by
     # (org, namespace): a call marks copies on its key and profile versions in its
     # namespace, and a version of the namespace holding one was marked by this run.
@@ -1014,6 +1060,8 @@ class _Apply:
     tombstoned: set[tuple[str, ...]] = field(default_factory=set)
     # The keys an entry of which failed in this run's delete step.
     failed_keys: set[tuple[str, ...]] = field(default_factory=set)
+    # The newest version of the record's deletes of each key (`_newest_deletes`).
+    newest: dict[tuple[str, ...], int] = field(default_factory=dict)
     fingerprints: set[tuple[str, tuple[str, ...]]] = field(default_factory=set)
 
 
@@ -1099,13 +1147,28 @@ def _sweep(e: dict[str, Any]) -> tuple[str, str, str] | None:
     return (str(e["org"]), str(e["namespace"]), swept.removeprefix(SWEEP_REASON_PREFIX))
 
 
+def _newest_deletes(path: Path) -> dict[tuple[str, ...], int]:
+    """The newest version of the record's deletes of each key: the one tombstone the apply
+    writes for the key stands for that delete (`_trace`), which removed every version
+    before it."""
+    from server.memory.store.rows import identity_key
+
+    newest: dict[tuple[str, ...], int] = {}
+    for e in _read(path, "memory_delete"):
+        key = identity_key(e)
+        newest[key] = max(newest.get(key, 0), int(e["version"]))
+    return newest
+
+
 def _trace(run: _Apply, e: dict[str, Any]) -> str:
     """The `source_trace` of the tombstone the apply writes for the entry: the record's,
-    and the version of the delete it carries, which a later export reads
-    (`_entries`)."""
+    and the version of the newest delete of its key the record holds, which a later
+    export reads (`_entries`). A later delete of the key is skipped once the first is
+    carried, so its version would be lost."""
     from server.memory.domain.delete_marks import restore_carry_trace
+    from server.memory.store.rows import identity_key
 
-    return restore_carry_trace(run.record, int(e["version"]))
+    return restore_carry_trace(run.record, run.newest[identity_key(e)])
 
 
 def _own_tombstone(run: _Apply, e: dict[str, Any], head: Any) -> bool:
