@@ -138,8 +138,8 @@ def test_description_save_keeps_a_policy_changed_by_another_admin() -> None:
 
 
 def test_register_carries_logging_set_at() -> None:
-    """A settings save that leaves the recording switch alone keeps its change time, and
-    so does one that sends the value it already holds."""
+    """A settings save that leaves the recording switch alone keeps its change time, and so
+    does one that sends the value it already holds once a change time is stored."""
     stored = _existing(conversation_logging_set_at=1_800_000_000_000)
     assert _row(stored)["conversation_logging_set_at"] == 1_800_000_000_000
     held = _row(stored, conversation_logging_enabled=False)
