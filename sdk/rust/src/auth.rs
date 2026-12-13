@@ -23,6 +23,10 @@ pub trait CredentialProvider: Send + Sync + 'static {
 
     fn token(&self) -> CredentialFuture<'_>;
 
+    /// Record a rejected token without acquiring a replacement. Transports call
+    /// this for every HTTP 401, including when the request cannot be retried.
+    fn invalidate(&self, _rejected: &str) {}
+
     fn refresh<'a>(&'a self, _rejected: &'a str) -> CredentialFuture<'a> {
         self.token()
     }
@@ -34,6 +38,9 @@ impl<T: CredentialProvider + ?Sized> CredentialProvider for Arc<T> {
     }
     fn token(&self) -> CredentialFuture<'_> {
         (**self).token()
+    }
+    fn invalidate(&self, rejected: &str) {
+        (**self).invalidate(rejected);
     }
     fn refresh<'a>(&'a self, rejected: &'a str) -> CredentialFuture<'a> {
         (**self).refresh(rejected)
@@ -112,6 +119,12 @@ impl Auth {
         // A changed cache entry can itself have been invalidated outside this client.
         let token = self.acquire(Some(rejected.to_owned())).await?;
         Ok((token != rejected).then_some(token))
+    }
+
+    pub(crate) fn reject(&self, token: &str) {
+        if let Some(provider) = &self.provider {
+            provider.invalidate(token);
+        }
     }
 
     pub(crate) fn header(token: &str) -> Result<Option<HeaderValue>, Error> {

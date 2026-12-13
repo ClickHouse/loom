@@ -6,9 +6,9 @@ import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { Recent } from "./Recent";
 
-// The three "Applies to" statuses are asked of the server (`applies`); a replica a release
+// The four "Applies to" statuses are asked of the server (`applies`); a replica a release
 // behind names `applies` in `ignored_args` and lists every row, so the page keeps the rows
-// whose scope tags match.
+// whose scope tags match, and says that ended needs a newer server.
 
 const entry = (memory_key: string, over: Partial<MemoryListEntry> = {}): MemoryListEntry => ({
   memory_key,
@@ -39,10 +39,11 @@ const person = entry("d/person", {
   fact_scope: "person",
   fact_scope_label: "(applies to you)",
 });
+const ended = entry("e/ended", { tags: ["scope:session"], fact_scope: "session", fact_scope_ended: true });
 const MIXED = [everywhere, session, branch, person];
 // The same rows from a replica a release behind: tags only.
 const OLDER = MIXED.map(({ fact_scope: _s, fact_branch: _b, fact_scope_label: _l, ...row }) => row);
-const SCOPED: Record<string, MemoryListEntry> = { session, branch, person };
+const SCOPED: Record<string, MemoryListEntry> = { session, branch, person, ended };
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -57,7 +58,7 @@ vi.mock("../api", async (importOriginal) => {
     isAuthDisabled: () => false,
   };
 });
-import { listMemories } from "../api";
+import { ApiError, listMemories } from "../api";
 
 const owner: WhoAmI = {
   authenticated: true,
@@ -78,7 +79,7 @@ const row: MyNamespaceEntry = {
 
 const item = (value: string) => document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
 const toolbar = () => screen.getByLabelText("Search and filters");
-const listed = () => MIXED.map((r) => r.memory_key).filter((k) => screen.queryByText(k));
+const listed = () => [...MIXED, ended].map((r) => r.memory_key).filter((k) => screen.queryByText(k));
 
 async function pick(select: string, value: string) {
   await userEvent.click(within(toolbar()).getByRole("button", { name: select }));
@@ -114,6 +115,7 @@ describe("Memories Applies-to statuses", () => {
     ["session_only", "session", "Applies to: session-only", "b/session", "session only"],
     ["branch_only", "branch", "Applies to: branch-only", "c/branch", "branch feat/x only"],
     ["person_only", "person", "Applies to: one person", "d/person", "applies to you"],
+    ["scope_ended", "ended", "Applies to: ended", "e/ended", "session ended"],
   ])("asks the server for %s and badges the row", async (status, applies, label, key, badge) => {
     render(<Recent />);
     await screen.findByText("a/everywhere");
@@ -146,5 +148,22 @@ describe("Memories Applies-to statuses", () => {
     await waitFor(() => expect(listed()).toEqual(["b/session"]));
     await pick("Status", "person_only");
     await waitFor(() => expect(listed()).toEqual(["d/person"]));
+    // Which rows ended only a newer server can tell.
+    await pick("Status", "scope_ended");
+    expect(await screen.findByText("Ended memories need a newer server")).toBeInTheDocument();
+    expect(listed()).toEqual([]);
+    expect(screen.queryByText(/No memories match/)).not.toBeInTheDocument();
+  });
+
+  it("says ended needs a newer server when the server refuses the value", async () => {
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts): Promise<MemoryListResponse> => {
+      if (opts?.applies === "ended") throw new ApiError({ status: 422, message: "applies: Input should be 'session'" });
+      return { entries: MIXED, total: 4, today: 0, truncated: false };
+    });
+    render(<Recent />);
+    await screen.findByText("a/everywhere");
+    await pick("Status", "scope_ended");
+    expect(await screen.findByText("Ended memories need a newer server")).toBeInTheDocument();
+    expect(screen.queryByText(/Couldn't load/)).not.toBeInTheDocument();
   });
 });

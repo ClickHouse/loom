@@ -1,9 +1,9 @@
 """The curator writes review candidates and correction records, and changes no fact.
 Its modules reach the write path of facts only to ask what a write would do: no handler
 of an operation is named in them but `memory.set`'s, and that one is called as a dry
-run. They reach corrections only to open one, record a stage, close it and cancel it,
-and never the module that accepts a plan. The module that counts a pass's findings names
-the handlers of the two reports it runs, which write nothing."""
+run. They reach corrections only to open one, record a stage, close it, cancel it and
+read where one stands, and never the module that accepts a plan. The module that counts
+a pass's findings names the handlers of the two reports it runs, which write nothing."""
 
 from __future__ import annotations
 
@@ -33,7 +33,8 @@ REPORTS = {"finding_counts.py": {"handle_namespace_audit", "handle_namespace_val
 CORRECTIONS = "corrections"
 ACCEPTING = "corrections_apply"
 # What a curator module calls of the correction functions: the four writes of a
-# correction's own record and the two reads the step decides by.
+# correction's own record, the two reads the step decides by, and the read the status
+# links a reported fact to its newest correction by.
 CORRECTION_CALLS = {
     "open_correction",
     "checkpoint_correction",
@@ -41,9 +42,11 @@ CORRECTION_CALLS = {
     "cancel_correction",
     "newest_attempt",
     "every_replica_stores_corrections",
+    "newest_for_reports",
 }
-# The tuple a correction function is called as: a value, not a function.
-CALLER = "Caller"
+# The tuple a correction function is called as and the row the status's read answers:
+# values, not functions.
+VALUES = {"Caller", "CorrectionLink"}
 
 
 def _handlers() -> set[str]:
@@ -111,15 +114,15 @@ def _correction_calls(tree: ast.AST) -> set[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and (node.module or "").endswith(f"app.{CORRECTIONS}"):
             called.update(alias.name for alias in node.names)
-    return called - {CALLER}
+    return called - VALUES
 
 
 def test_the_curator_writes_only_drafts_and_corrections() -> None:
     """Fails when a module of the curator imports or names the handler of any operation
     but `memory.set`, calls that one without `dry_run=True`, names the module that
     accepts a plan, or calls a correction function other than open, checkpoint, close,
-    cancel and the two reads: each would let a pass change a fact, which only a person's
-    review may."""
+    cancel and the three reads: each would let a pass change a fact, which only a
+    person's review may."""
     handlers = _handlers()
     assert ALLOWED in handlers and len(handlers) > 300
     assert {path.name for path in MODULES} >= {

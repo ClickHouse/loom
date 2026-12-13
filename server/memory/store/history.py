@@ -28,7 +28,9 @@ from server.memory.store.sql import _SEQUENTIAL, _is_full_row, read_your_writes_
 @dataclass(frozen=True, slots=True)
 class HistoryVersion:
     """One version of a key as `list_history` reads it; `value` is the stored
-    text ('' when the value read found none)."""
+    text ('' when the value read found none) and `value_json` the version's JSON
+    column as ClickHouse holds it, which with the text gives the value a ClickHouse
+    head serves (`served_row_value`)."""
 
     memory_id: str
     version: int
@@ -67,6 +69,7 @@ class HistoryVersion:
     rejection_reason: str = ""
     # The next version of the key the history lists; None for the newest.
     next_version: int | None = None
+    value_json: str = ""
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> HistoryVersion:
@@ -105,6 +108,7 @@ class HistoryVersion:
             rejection_reason=str(r.get("rejection_reason") or ""),
             # leadInFrame answers 0 past the last row
             next_version=int(r.get("_next") or 0) or None,
+            value_json=str(r.get("value_json") or ""),
         )
 
 
@@ -272,12 +276,14 @@ async def list_history(
         return [HistoryVersion.from_row(r) for r in rows]
     values = await ch.query_all(
         f"""
-        SELECT memory_id, version, value
+        SELECT memory_id, version, value, value_json
         FROM (
-            SELECT memory_id, version, value FROM loom.memory_versions
+            SELECT memory_id, version, value, toString(value_json) AS value_json
+            FROM loom.memory_versions
             WHERE {ident_where} AND version IN {{vs:Array(UInt64)}}
             UNION ALL
-            SELECT memory_id, version, value FROM loom.memory
+            SELECT memory_id, version, value, toString(value_json) AS value_json
+            FROM loom.memory
             WHERE {ident_where} AND version IN {{vs:Array(UInt64)}}
         )
         LIMIT 1 BY memory_id, version
@@ -286,13 +292,16 @@ async def list_history(
     )
     # Keyed on (memory_id, version): a namespace-wide read spans
     # several writers' rows of the key.
-    by_row = {(str(v["memory_id"]), int(v["version"])): v["value"] for v in values}
-    return [
-        HistoryVersion.from_row(
-            {**r, "value": by_row.get((str(r["memory_id"]), int(r["version"])), "")}
+    by_row = {(str(v["memory_id"]), int(v["version"])): v for v in values}
+    out = []
+    for r in rows:
+        v = by_row.get((str(r["memory_id"]), int(r["version"]))) or {}
+        out.append(
+            HistoryVersion.from_row(
+                {**r, "value": v.get("value", ""), "value_json": v.get("value_json", "")}
+            )
         )
-        for r in rows
-    ]
+    return out
 
 
 async def find_history_target(

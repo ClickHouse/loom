@@ -219,6 +219,29 @@ call such as `Auth::user()` binds the repository's only `user()` method. A name 
 `Controller`, not the repository's own `BaseController`. PHP names bind as written, though
 PHP itself reads function and class names whatever their case.
 
+C# and PHP files carry the HTTP routes they serve as `http_route` facets named
+`<METHOD> <path>`, as TypeScript, JavaScript and Python files do, which `code.tests_for`
+reads:
+
+- C#: ASP.NET Core attribute routes under their controller's `[Route]`, with `[controller]`
+  and `[action]` filled in lower case, and minimal-API `MapGet` … `MapMethods` calls under
+  their `MapGroup` prefixes.
+- PHP: Laravel registrations under their group prefixes (`routes/api.php` under `/api`),
+  a resource route as each of its actions, its parameter written `{id}`
+  (`GET /photos/{id}`), and Symfony route attributes and annotations under their class
+  prefix.
+
+A parameter keeps its name without its constraint or optional mark (`{id:int}`, `{id?}` and
+`{id<\d+>}` are `{id}`), and a route whose path is not a string literal is left out. A C#
+controller with no `[Route]` of its own that derives from a class other than `Controller` or
+`ControllerBase` keeps only its absolute templates, since the `[Route]` it may inherit is not
+read; an abstract or generic C# class's routes that name `[controller]`, and an abstract
+Symfony class's routes, are left out, since each class derived from it serves them under its
+own name or prefix, which is not read; a `Map*` call on a `RouteGroupBuilder` parameter is
+left out, since the prefix its caller gives the group is not read; and a Laravel resource
+route expands to every action whatever `only` or `except` keep. A file keeps its first 400
+routes.
+
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run
 `loom code backfill --org <org> --namespace <ns> --languages <lane> --embed` once per

@@ -349,6 +349,17 @@ class ReindexPosition(NamedTuple):
     session: str
     key: str
 
+    @classmethod
+    def of(cls, row: dict[str, Any]) -> ReindexPosition:
+        """The position of a row `find_memories_to_reindex` returned."""
+        return cls(
+            int(row["created_at_s"]),
+            str(row["agent"]),
+            str(row["user_id"]),
+            str(row["session_id"]),
+            str(row["memory_key"]),
+        )
+
 
 async def find_memories_to_reindex(
     org: str,
@@ -361,7 +372,8 @@ async def find_memories_to_reindex(
     ch: _CHClient | None = None,
 ) -> tuple[list[dict[str, Any]], ReindexPosition | None]:
     """memory.reindex's input: the namespace's live memories, newest first, below
-    `after`, as embedding-mirror rows (`_EMBEDDING_MIRROR_COLUMNS`), and the position
+    `after`, as embedding-mirror rows (`_EMBEDDING_MIRROR_COLUMNS`) with the epoch
+    seconds of their position (`created_at_s`, `ReindexPosition.of`), and the position
     of the last one when the page is full (None once the oldest was read). Without
     `force`, only memories (by the whole identity: one key is often written per user)
     with no vector under `embedding_model`: no live embedding row of the model (the
@@ -415,19 +427,7 @@ async def find_memories_to_reindex(
     )
     if not rows:
         return [], None
-    last = rows[-1]
-    position = (
-        ReindexPosition(
-            int(last["created_at_s"]),
-            str(last["agent"]),
-            str(last["user_id"]),
-            str(last["session_id"]),
-            str(last["memory_key"]),
-        )
-        if len(rows) >= limit
-        else None
-    )
-    rows = [{k: v for k, v in r.items() if k != "created_at_s"} for r in rows]
+    position = ReindexPosition.of(rows[-1]) if len(rows) >= limit else None
     # Each row is written one above the newest of its memory row and its key's rows of
     # this model (an embedding-only re-emit or a stub tombstone can sit above the
     # memory row), not at a version drawn after the embed call: a 'high' write that

@@ -776,14 +776,16 @@ class OverloadedError(LoomServerError):
     review rule checks while the namespace's rule cannot be read (`retry_after_s` 1); a
     session erasure or `conversation.delete` while a live replica lacks the session scope
     (`retry_after_s` 30); a `conversation.delete` while the caller has three session deletes
-    unfinished (`retry_after_s` 60). Safe to resend on an idempotent op, or when it came
-    before the handler ran; `retry_after_s` is the wait."""
+    unfinished (`retry_after_s` 60); a write of a knowledge document whose source's claim
+    another write held past its 10 s wait (`reason: "source_busy"`, `retry_after_s` 2;
+    nothing was written). Safe to resend on an idempotent op, or when it came before the
+    handler ran; `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
     status_code = 503
 
-    def __init__(self, message: str = "", *, retry_after_s: int = 1) -> None:
-        super().__init__(message, retry_after_s=retry_after_s)
+    def __init__(self, message: str = "", *, retry_after_s: int = 1, **extra: Any) -> None:
+        super().__init__(message, retry_after_s=retry_after_s, **extra)
 
 
 class OverrideBusyError(OverloadedError):

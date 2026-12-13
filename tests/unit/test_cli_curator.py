@@ -1419,6 +1419,89 @@ def test_status_prints_reported_lines_and_open_counts() -> None:
     assert lines[1] == "  Reported document (1): kb://a\\nb (report rep-1)"
 
 
+def _corrected(**link: Any) -> dict[str, Any]:
+    """REPORTED with the newest correction on its report, as the server sends it."""
+    stored = {"state": "closed", "result": "", "plan_state": "", "by_curator": True}
+    return {**REPORTED, "correction": {"correction_id": "cor-41", **stored, **link}}
+
+
+def test_a_prepared_correction_is_printed_on_its_row() -> None:
+    """Fails when a reported fact's line lacks its correction's id, when the word after
+    it is not the plan's state, else how the correction ended, else its state, or when
+    a fact with no correction, a null one or one from a server that sends none prints
+    the word."""
+    row = (
+        "  Reported incorrect or outdated (2): refund-window (report rep-9)"
+        "  fix with memory.update_by_id"
+    )
+    for link, said in (
+        ({"result": "awaiting_review", "plan_state": "awaiting_review"}, "awaiting_review"),
+        ({"result": "awaiting_review", "plan_state": "stale"}, "stale"),
+        ({"result": "evidence_unavailable"}, "evidence_unavailable"),
+        ({"state": "open"}, "open"),
+        ({"state": "cancelled"}, "cancelled"),
+    ):
+        flagged = {"items": [_corrected(**link)], "unavailable": ""}
+        assert _report_lines(flagged)[1] == f"{row}  correction cor-41 ({said})", link
+    harmed = _item("retry-policy", "harm_reported", "Reported harmful", count=4)
+    for none in (REPORTED, {**REPORTED, "correction": None}, {**harmed, "correction": None}):
+        (line,) = _report_lines({"items": [none], "unavailable": ""})[1:2]
+        assert "correction" not in line, line
+    # An id is another writer's text: a line break in it is shown escaped.
+    broken = {"items": [_corrected(correction_id="cor\n41", state="open")], "unavailable": ""}
+    assert _report_lines(broken)[1].endswith("  correction cor\\n41 (open)")
+
+
+def test_unread_corrections_are_said() -> None:
+    """Fails when a flagged section whose corrections could not be read prints no line
+    that says so, prints it for a section whose corrections were read, or prints it
+    under another section."""
+    unread = {"items": [REPORTED], "unavailable": "", "corrections_unavailable": True}
+    assert _report_lines(unread)[:3] == [
+        "flagged: 1",
+        "  prepared corrections: not read",
+        "  Reported incorrect or outdated (2): refund-window (report rep-9)"
+        "  fix with memory.update_by_id",
+    ]
+    for read in ({"corrections_unavailable": False}, {}):
+        lines = _report_lines({"items": [REPORTED], "unavailable": "", **read})
+        assert not any("prepared corrections" in line for line in lines), lines
+    stale = cli_curator.render(
+        {"stale": {"items": [], "unavailable": "", "corrections_unavailable": True}},
+        "loom curator status",
+        "support",
+    )
+    assert stale == "stale: 0"
+
+
+CORRECTIONS = [
+    {"code": "prepared", "title": "A correction was prepared", "count": 2},
+    {"code": "evidence_unavailable", "title": "No shared document covers the fact", "count": 1},
+    # A code a later server names, sent without a title, is printed as it is.
+    {"code": "held", "count": 4},
+]
+
+
+def test_the_last_pass_prints_its_correction_counts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the report leaves out how many reported facts the pass ended each
+    way, prints them out of the order sent or without the server's words, or prints a
+    line for a pass that took up no reported fact or a server that sends no counts."""
+    asked = {**ASSIST, "last_pass": {**ASSIST["last_pass"], "corrections": CORRECTIONS}}
+    wire = _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **asked}))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    assert out.splitlines()[3] == (
+        "corrections: 2 A correction was prepared, 1 No shared document covers the fact, 4 held"
+    )
+    assert out.splitlines()[4:] == REPORT
+    for last in ({**ASSIST["last_pass"], "corrections": []}, ASSIST["last_pass"]):
+        wire.reply = {**ANSWER, **ASSIST, "last_pass": last}
+        _, out, _ = _status(capsys, prog="python -m loom")
+        assert "corrections:" not in out and out.splitlines()[3:] == REPORT
+
+
 @pytest.mark.parametrize("code", ["unreadable", "a_later_code"])
 def test_status_says_the_reports_were_not_read_and_prints_no_zero(code: str) -> None:
     """Fails when reports that were not read, or a code this build has no words for,

@@ -3217,6 +3217,11 @@ class MemorySettings(BaseModel):
     # print whole outside token_budget; a row past it is left out and named.
     memory_for_file_whole_tokens: Annotated[int, LIVE] = Field(default=1500, ge=50, le=4000)
 
+    # ---- scoped memories ----
+    # Seconds with no run open in a session lineage after which its session-only memories
+    # have ended (labelled, listed by applies="ended", counted weekly); at least an hour.
+    memory_session_scope_idle_seconds: int = Field(default=86400, ge=3600)
+
     # ---- instruction files ----
     # Rows of loom.memory one locate statement of memory.instructions_sync may read; past it
     # the ids it looks up stay unmatched and the answer notes locate_too_broad.
@@ -7204,7 +7209,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # ranges of the stored opinions and the cut texts. Filing adds the namespace's
     # lease, two sequential reads, one insert and the audit row.
     "curator.opinions_request": 1000,
-    # Up to twenty-four reads, and one more for each further slice of a list of ids or
+    # Up to twenty-five reads, and one more for each further slice of a list of ids or
     # keys. Side by side: the three proposal counts; a GROUP BY over the namespace's
     # usage totals and one over its failed runs with the rows they name; the stale links
     # and a tag read over the namespace's rows, beside the namespace-wide facts that cite
@@ -7215,7 +7220,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # of the ids are not pinned and the served days of the facts listed for their
     # readers; the pinned rows, the lengths of their values,
     # the guide, the usage probe and the pins' `used` labels of the last 30 days. Then
-    # the revisions and hashed values of the facts the lists show. In every mode, three
+    # the revisions and hashed values of the facts the lists show, beside the newest
+    # correction on each listed report when a reported fact is listed. In every mode, three
     # more: the namespace's last 100 pass rows and its last 100 request rows, which hold
     # the stored opinions, and one count over the namespace's decided drafts; a
     # namespace with stored opinions adds one read of the audit log for each slice of
@@ -7283,7 +7289,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "instance.transfer.delete": 200,
     "instance.bundle.put_part": 2000,
     "instance.bundle.get_part": 2000,
-    "knowledge.add": 50,
+    # The source's claim (three Keeper round trips) and the head read again under it add
+    # about 30 ms, 65 ms at p99, on a single-node ClickHouse
+    # (tests/integration/test_source_claim_cost.py); the same holds for upsert and delete.
+    "knowledge.add": 115,
     "knowledge.bulk_add": 2000,
     "knowledge.bulk_delete": 500,
     # The usual call: one namespace, and at most one document's bound of text (512 KiB)
@@ -7304,7 +7313,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.dataset_approve": 30000,
     "knowledge.dedup_list": 400,
     "knowledge.dedup_resolve": 400,
-    "knowledge.delete": 100,
+    # + the source's claim, as knowledge.add's.
+    "knowledge.delete": 165,
     # At most 50 documents, four at a time, in server/knowledge/app/move.py: the clock once
     # a call, then per document about 30 statements (the erasure ledger for both namespaces
     # twice, its claim in both namespaces, not waited for, its rows by (org, namespace,
@@ -7467,11 +7477,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.update": 60000,
     # One LLM call per window plus the reduce; bounded by max_windows.
     "knowledge.synthesize": 60000,
-    # A read and an insert; an ingested document's edit also takes the source's claim
-    # (its lease statements, waiting up to 10 s for another write), reads the document
-    # again and its datasets' catalog (FINAL), and inserts their rows at the new version.
+    # A read, the source's claim (its lease statements, waiting up to 10 s for another
+    # write), the document read again under it and an insert; an ingested document's edit
+    # also reads its datasets' catalog (FINAL) and inserts their rows at the new version.
     "knowledge.update_metadata": 400,
-    "knowledge.upsert": 100,
+    # + the source's claim and the head read under it, as knowledge.add's.
+    "knowledge.upsert": 165,
     "learnings.list": 80,
     "learnings.quality": 120,
     "learnings.review": 150,

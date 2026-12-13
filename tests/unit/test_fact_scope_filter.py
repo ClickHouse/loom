@@ -321,6 +321,8 @@ async def test_loom_search_include_scoped(
 ) -> None:
     """`search.query` leaves a memory off the request's line out of its memory results,
     and serves it, labelled, when the call sets `include_scoped`."""
+    # The session of `other_session` had no run: it has not ended (tests/unit/test_scope_ended.py).
+    RecordingCH(strict=False).install(monkeypatch)
 
     def hits() -> list[_MemorySearchHit]:
         return [
@@ -460,8 +462,10 @@ async def test_procedure_match_on_a_line_leaves_out_procedures_off_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """procedure.match called with a pack's or the stack's line leaves out a procedure kept
-    for another session, judged on the row read for its body; called alone it matches
-    every one."""
+    for another session, or for a branch that merged since it was written, judged on the
+    row read for its body; called alone it matches every one."""
+    from dataclasses import replace
+    from datetime import datetime
     from types import SimpleNamespace
 
     from server.memory.api.models_procedure import ProcedureMatchInput
@@ -471,6 +475,7 @@ async def test_procedure_match_on_a_line_leaves_out_procedures_off_it(
         "own": _procedure_row("own", "s-abc", ["procedure", "scope:session"]),
         "other": _procedure_row("other", "s-other", ["procedure", "scope:session"]),
         "plain": _procedure_row("plain", "-", ["procedure"]),
+        "branch": _procedure_row("branch", "-", ["procedure", *BRANCH_TAGS]),
     }
 
     async def search(_inp: Any) -> Any:
@@ -484,8 +489,11 @@ async def test_procedure_match_on_a_line_leaves_out_procedures_off_it(
     monkeypatch.setattr(memory_repo, "get_many_by_keys", by_keys)
     request = ProcedureMatchInput(org="o", namespace="ns", situation="release")
     matched = await handle_procedure_match(request)
-    assert [m.memory_key for m in matched.matches] == ["own", "other", "plain"]
+    assert [m.memory_key for m in matched.matches] == ["own", "other", "plain", "branch"]
     request._serve_line = LINE
+    matched = await handle_procedure_match(request)
+    assert [m.memory_key for m in matched.matches] == ["own", "plain", "branch"]
+    request._serve_line = replace(LINE, branch_merged_at=datetime(2026, 10, 1))
     matched = await handle_procedure_match(request)
     assert [m.memory_key for m in matched.matches] == ["own", "plain"]
 
@@ -725,6 +733,27 @@ def test_unknown_tags_drop_with_partial() -> None:
     assert dropped == 1 and _keys(hits) == ["everywhere"]
 
 
+def test_a_memory_left_off_its_line_is_counted_at_the_fact_scope_stage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the `loom.memory.drops` stage of a memory left off its line is renamed,
+    or a serving path stops counting it: a query on the counter reads that label."""
+    from server.memory.app import procedure
+
+    counted: list[tuple[str, str, int]] = []
+
+    def record(*, stage: str, reason: str, n: int = 1) -> None:
+        counted.append((stage, reason, n))
+
+    monkeypatch.setattr(serve_line, "record_memory_drop", record)
+    monkeypatch.setattr(procedure, "record_memory_drop", record)
+    rows = [{"memory_key": "other_session", "tags": ["scope:session"], "session_id": "s-other"}]
+    serve_line.drop_out_of_line(rows, LINE, op="memory.for_file", surface="for_file")
+    other = _procedure_row("other", "s-other", ["procedure", "scope:session"])
+    assert procedure._on_line({("ns", "other"): other}, LINE) == {}
+    assert counted == [("fact_scope", "for_file", 1), ("fact_scope", "procedures", 1)]
+
+
 @pytest.fixture
 def list_reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, Any]]]:
     from server.memory.app.query import reset_list_counts_cache
@@ -789,6 +818,48 @@ async def test_applies_in_count_key(list_reads: dict[str, list[dict[str, Any]]])
         "person",
         "person",
     ]
+
+
+async def test_applies_ended_counts_not_remembered(
+    monkeypatch: pytest.MonkeyPatch, list_reads: dict[str, list[dict[str, Any]]]
+) -> None:
+    """What has ended moves with time, not with the namespace version: an ended list reads
+    and counts again on every read, even one that knows the version, and hands the
+    resolved lineages and branches to both reads."""
+    from datetime import datetime
+
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app import scope_ended
+    from server.memory.app.query import _handle_memory_list
+
+    merged = [(f"repo:{REPO}", "branch:feat/x", datetime(2026, 12, 10, 12, 0))]
+
+    async def ended_filter(org: str, ns: str) -> tuple[list[str], list[Any]]:
+        return ["s-old"], merged
+
+    monkeypatch.setattr(scope_ended, "ended_filter", ended_filter)
+    first = await _handle_memory_list(
+        MemoryListInput(org="o", namespace="ns", agent="*", applies="ended")
+    )
+    known = first.namespace_version
+    assert known == "4200"
+    again = await _handle_memory_list(
+        MemoryListInput(org="o", namespace="ns", agent="*", applies="ended", known_version=known)
+    )
+    assert not again.unchanged
+    assert len(list_reads["list"]) == 2
+    assert len(list_reads["count"]) == 4, "total and today, on both reads"
+    for call in list_reads["list"] + list_reads["count"]:
+        assert (call["applies"], call["ended_lineages"], call["merged"]) == (
+            "ended",
+            ["s-old"],
+            merged,
+        )
+    # Any other list that knows the version learns that nothing moved, and reads nothing.
+    other = await _handle_memory_list(
+        MemoryListInput(org="o", namespace="ns", agent="*", applies="branch", known_version=known)
+    )
+    assert other.unchanged and len(list_reads["list"]) == 2
 
 
 def test_applies_sql_by_precedence() -> None:

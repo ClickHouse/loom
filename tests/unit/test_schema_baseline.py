@@ -260,7 +260,9 @@ def test_the_journal_files() -> None:
         "210_usage_events_retention.sql",
         "211_scope_ending.sql",
         "212_code_hook_events.sql",
-        "213_provider_participant_exit_evidence.sql",
+        "213_drop_org_usage.sql",
+        "214_instruction_close_cut.sql",
+        "215_provider_participant_exit_evidence.sql",
     ]
 
 

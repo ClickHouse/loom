@@ -112,7 +112,11 @@ async def _chunk_count(_ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _history(ch: RecordingCH, c: dict[str, Any]) -> None:
     kind = "notion"
-    await sources.worker_history_exists(ch=ch)
+    account = ["8f14e45f-ceea-467f-a0e6-2b1f3c9d0a11"]
+    await sources.worker_restore_inventory(ch=ch)
+    await sources.worker_account_sources(ORG, account, ch=ch)
+    await sources.erase_worker_accounts(ORG, NS, account, ch=ch)
+    await census.worker_account_residue(ORG, account, ch=ch)
     await sources.worker_history_owners(org=ORG, ch=ch)
     await sources.worker_history_owners(ch=ch)
     await sources.connected_history(ch=ch)

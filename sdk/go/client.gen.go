@@ -1064,6 +1064,9 @@ type CuratorCode = wire.CuratorCode
 // CuratorCorrectionCount is a model used by Loom operations.
 type CuratorCorrectionCount = wire.CuratorCorrectionCount
 
+// CuratorCorrectionLink is a model used by Loom operations.
+type CuratorCorrectionLink = wire.CuratorCorrectionLink
+
 // CuratorDraft is a model used by Loom operations.
 type CuratorDraft = wire.CuratorDraft
 
@@ -1685,6 +1688,9 @@ type KnowledgeBulkDeleteResult = wire.KnowledgeBulkDeleteResult
 // KnowledgeBulkEntry is a model used by Loom operations.
 type KnowledgeBulkEntry = wire.KnowledgeBulkEntry
 
+// KnowledgeBulkEntryOutcome is a model used by Loom operations.
+type KnowledgeBulkEntryOutcome = wire.KnowledgeBulkEntryOutcome
+
 // KnowledgeBulkEntryResult is a model used by Loom operations.
 type KnowledgeBulkEntryResult = wire.KnowledgeBulkEntryResult
 
@@ -1771,6 +1777,9 @@ type KnowledgeDeleteOutput = wire.KnowledgeDeleteOutput
 
 // KnowledgeDocCluster is a model used by Loom operations.
 type KnowledgeDocCluster = wire.KnowledgeDocCluster
+
+// KnowledgeEntryRefusal is a model used by Loom operations.
+type KnowledgeEntryRefusal = wire.KnowledgeEntryRefusal
 
 // KnowledgeFormat is a model used by Loom operations.
 type KnowledgeFormat = wire.KnowledgeFormat
@@ -3904,6 +3913,9 @@ type SchemaFieldInput = wire.SchemaFieldInput
 
 // SchemaFieldOutput is a model used by Loom operations.
 type SchemaFieldOutput = wire.SchemaFieldOutput
+
+// ScopedEnded is a model used by Loom operations.
+type ScopedEnded = wire.ScopedEnded
 
 // WireSearchHit is a model used by Loom operations.
 type WireSearchHit = wire.SearchHit

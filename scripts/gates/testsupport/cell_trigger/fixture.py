@@ -261,7 +261,7 @@ def source(spec: dict) -> None:
             if name == "driver"
             else root / "scripts/gates/cell_trigger_acceptance.py"
             if name == "entrypoint"
-            else root / ".github/workflows/docker-smoke.yml"
+            else root / ".github/workflows/cell-nightly.yml"
             if name == "workflow"
             else HERE / name
         )

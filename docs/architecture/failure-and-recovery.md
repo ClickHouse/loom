@@ -71,7 +71,11 @@ when its steps ended, `collection.delete`'s removal of the collection, and the a
 replay rows. For the same reason `code.repo.remove` answers 504 with a minute or less left,
 before it retires the repository's registry row: past that row a retry would find no
 repository, so the namespace delete and the purge's registration after it must not be
-refused.
+refused. `memory.reindex` stops embedding its page a minute before the deadline too, and
+with a minute or less left does not start it and answers 504. A page it stops writes the
+memories embedded by then and answers a `next_cursor` at the last memory it embedded or
+left out, so the next call goes on from there instead of failing the same page again; one
+that decided none answers 504.
 
 Three writes are not held to the deadline (`write_deadline.lifted`):
 
@@ -841,9 +845,11 @@ What it cannot take back:
   row names an original that is gone (and answers `kept`); the download then fails. Any
   write that names an existing original again shares this window.
 
-Concurrent writes: a text write (`knowledge.add`, `knowledge.upsert`) takes no claim, and
-the delete of a live document takes one only for its second look. Under the ClickHouse
-authority, a text write that lands on
+Concurrent writes: every write of a source holds its claim from its read of the source
+to its last insert ([living documents](living-documents.md#concurrent-writes)), so none
+lands during a restore or between a delete's read and its row. A text write of a build a
+release behind takes no claim, during a rolling upgrade. Under the ClickHouse authority,
+such a write that lands on
 the same source during a restore can leave both versions' chunks searchable until the
 next write of that source; one that started before the restore stores its row under a
 lower version, so the restored row hides it: write it again. Under that authority a
@@ -851,7 +857,7 @@ delete's row hides a text write that started before the delete, and a write that
 that newer row once its own row is in retires its own chunks: write it again. The delete
 covers the other order: once its row is in, it reads the source's live chunks older than
 its tombstone with sequential consistency, and retires any it finds as a delete of an
-already deleted source does, under the source's claim and stamped at the delete. Those
+already deleted source does, under its claim and stamped at the delete. Those
 are the chunks of a write that stored them after the delete's first retirement and read
 the source before the delete's row. Chunks at the tombstone's own version stay: a write
 that stamped the same version as the delete is not the delete's to retire, and its own
@@ -860,14 +866,14 @@ searched until the source is deleted again. A write that stamped an older versio
 whose chunks land after that second look reads
 the source after the delete's row, so one of the two checks retires them. A restore of
 the delete brings back the deleted revision's chunks and not that write's, which record
-a later revision. A second look that fails (its read, the claim or the retirement)
-answers 503 with the delete's row in, and repeating the delete retires them. Under the
+a later revision. A second look that fails (its read or the retirement) answers 503
+with the delete's row in, and repeating the delete retires them. Under the
 Postgres authority, whichever of the two commits second answers 409 and retires its own
 chunks. When a restore takes itself back after a later write's row won, it leaves that
 row as it is and retires only its own chunks. A delete of an already deleted source
 retires its leftover chunks under the source's claim, reading the document again under
-it with sequential consistency: one a restore brought back meanwhile is live then and
-keeps its chunks. It retires and counts only the chunks up to the tombstone; a newer
+it with sequential consistency: one a write that takes no claim wrote again meanwhile is
+live then and keeps its chunks. It retires and counts only the chunks up to the tombstone; a newer
 write's chunks, still to commit, stay, and a delete that finds only those answers that
 nothing was deleted.
 

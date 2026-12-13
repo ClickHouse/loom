@@ -105,7 +105,14 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { CACHE_TTL_MS, lastLookup, lookupIndexedRepo, ownIndexed, resolveIndexedRepo } from "../lib/repo-scope.mjs";
+import {
+  CACHE_TTL_MS,
+  lastLookup,
+  lookupIndexedRepo,
+  ownIndexed,
+  resolveIndexedRepo,
+  standsFor,
+} from "../lib/repo-scope.mjs";
 import {
   checkPointer,
   codeLookup,
@@ -152,15 +159,21 @@ const START_LOOKUPS = new Set(["claude-code-session-start", "claude-code-mcp-hea
  *  also when the server gave none: within them the hook asks nothing where
  *  the answer is not that index. A server that is away, or one that refuses
  *  the lookup, so costs the prompts of that time no second bound. The hook
- *  asks itself where there is no such answer, and once where the lookup the
+ *  asks itself where there is no such answer, once where the lookup the
  *  session made as it started went unanswered, so the one prompt of a
- *  headless run is not left without pointers. A lookup that fails leaves the
- *  prompt unsent. `timeoutMs` is the prompt's bound. */
+ *  headless run is not left without pointers, and where an unanswered lookup
+ *  had less time than the prompt's bound (`standsFor`: the code hook's 2 s).
+ *  A lookup that fails leaves the prompt unsent. `timeoutMs` is the prompt's
+ *  bound. */
 async function indexedRepo(root, timeoutMs) {
   const lookup = { consumer: CONSUMER, timeoutMs };
   if (POINTERS === "on") return resolveIndexedRepo(root, lookup);
   const last = lastLookup(root);
-  const stands = last && Date.now() - last.ts < CACHE_TTL_MS && !(last.unresolved && START_LOOKUPS.has(last.by));
+  const stands =
+    last &&
+    Date.now() - last.ts < CACHE_TTL_MS &&
+    standsFor(last, timeoutMs) &&
+    !(last.unresolved && START_LOOKUPS.has(last.by));
   const entry = stands ? last : (await lookupIndexedRepo(root, lookup)).entry;
   return ownIndexed(entry) ? entry : { indexed: false };
 }

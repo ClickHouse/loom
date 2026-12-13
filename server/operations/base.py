@@ -119,10 +119,11 @@ class Operation:
     # pattern_id) and its handler authorizes the row's scope, before the read
     # (`id_namespace.namespace_for_id`) or after it (`row_in_scope`); or it names a
     # namespace only its handler can authorize (`extraction_policy.get`, whose
-    # `scope` field says whether the org's row or the namespace's is meant). A
-    # scoped token has no namespace to show the transport, so the gate only asks
-    # that it hold the role somewhere in the org; the handler decides, and hides
-    # a foreign row as not found.
+    # `scope` field says whether the org's row or the namespace's is meant; an op
+    # addressed by id or by key, such as `memory.verify`, whose `namespace` a
+    # transport may fill on a call by id). A scoped token has no namespace to
+    # show the transport, so the gate only asks that it hold the role somewhere
+    # in the org; the handler decides, and hides a foreign row as not found.
     row_scoped: bool = False
     # The op changes stored state although a VIEWER may call it and a retry
     # is safe (a feedback row, a watch registration, a seen-marker). Only

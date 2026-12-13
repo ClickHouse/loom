@@ -51,8 +51,9 @@ export async function listMemories(
     instructionState?: "present" | "declined";
     // Only the memory a pasted instruction-file marker (`loom:<12 hex>.<8 hex>`) names.
     marker?: string;
-    // Only memories kept for one session, one branch or one person.
-    applies?: "session" | "branch" | "person";
+    // Only memories kept for one session, one branch or one person, or those of them whose
+    // session idled or whose branch merged (`ended`).
+    applies?: "session" | "branch" | "person" | "ended";
     // A list at another time: the record time, the world time, and the cursor of the page
     // after the first. Such a list is in key order and takes no offset.
     knownAsOf?: string;

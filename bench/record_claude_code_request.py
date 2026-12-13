@@ -324,8 +324,16 @@ def loom_proxy(capture: Capture, target: str) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
+class StubServer(ThreadingHTTPServer):
+    """A local stub the hooks call. The session start sends its reads side by side, more
+    than the default backlog of 5: past it a connect is reset (macOS) and that read is
+    lost."""
+
+    request_queue_size = 128
+
+
 def _serve(handler: type[BaseHTTPRequestHandler]) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server = StubServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -354,7 +362,11 @@ def read_shim_log(folder: Path) -> list[dict[str, Any]]:
 # plugin's, or the Loom server's, and the shipped arms send it; an `own:` part is Claude
 # Code's and is kept only as its size.
 CONTEXT_PARTS = (
+    # Claude Code heads a hook's plain stdout one way and a JSON answer's
+    # additionalContext (the session start's, when it also shows the person a
+    # systemMessage) the other.
     ("session_start", "SessionStart:startup hook success: "),
+    ("session_start", "SessionStart hook additional context: "),
     ("own:environment", "# Environment\n"),
     ("deferred_tools", "The following deferred tools are now available via ToolSearch."),
     ("own:agent_types", "Available agent types for the Agent tool:"),

@@ -5985,6 +5985,12 @@
           "type": "integer",
           "description": "Characters of complete source facts included in an extractive session digest; 0 = the built-in 3000. Facts are never clipped to fit."
         },
+        "memory_session_scope_idle_seconds": {
+          "default": 86400,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds with no run open in a session lineage after which its session-only memories have ended (labelled, listed by applies=\"ended\", counted weekly); at least an hour."
+        },
         "memory_set_chunk_max_chunks": {
           "default": 48,
           "type": "integer",

@@ -37,7 +37,7 @@ import {
   ownShaped,
   readEntry,
   supports,
-  tokenHash,
+  tokenId,
   updateEntry,
   verb,
 } from "../lib/capture-review.mjs";
@@ -666,7 +666,7 @@ function context(env) {
     scope,
     key,
     entry: readEntry(key),
-    digest: tokenHash(token),
+    digest: tokenId(token),
     where: { org: scope.org, namespace: scope.namespace },
     post: (op, body, consumer = CONSUMER) =>
       postBoundedResult(op, { ...body, consumer }, { token, serverUrl, timeoutMs: TIMEOUT_MS }),
