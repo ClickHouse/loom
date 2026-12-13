@@ -519,8 +519,9 @@ report SQL read access.
 The Library's **Find a passage** names, beside the count of passages, the method that
 ranked their vector leg: **HNSW index**, **Brute force** or both. Where a namespace with
 an index was ranked by brute force it says why in words, such as "index building" or
-"filtered search", with the place in a search of several. A search with no vector leg
-names no method.
+"filtered search", with the place in a search of several. After it, it names what ranked
+their lexical leg: **Postings** (a namespace's stored term counts), **Text** (its chunks'
+text) or both. A leg the search did not run is not named.
 
 The panel lists **Live sources** when the person has connected sources that keep no copy
 in the places searched. Up to three can be picked; the next **Find** searches them in the
