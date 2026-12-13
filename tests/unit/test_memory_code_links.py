@@ -731,7 +731,7 @@ async def test_the_pending_scan_retries_writes_and_wraps_despite_new_links(monke
         eligible = sorted(key for key in keys if key > (after or ()) and key[0] < before)
         return [], eligible[0] if eligible else None
 
-    async def indexed(*_args):
+    async def indexed(*_args, **_kwargs):
         return "head"
 
     async def publish(*_args):
@@ -2676,7 +2676,7 @@ def _repository(monkeypatch, *, head: str, checked: str, cursor: str, diffs: dic
     async def indexed_head(org, cns):
         return head
 
-    async def checked_head(org, cns):
+    async def checked_head(org, cns, *, mark):
         return state["checked"]
 
     async def set_checked_head(org, cns, at, *, mark):
@@ -6932,7 +6932,7 @@ async def test_the_recheck_reports_the_ranges_it_did_not_search(monkeypatch) -> 
     async def nothing(*a, **k):
         return None
 
-    async def head(org, cns):
+    async def head(org, cns, **_kwargs):
         return "c1"
 
     monkeypatch.setattr(code_link_pass, "repo_reads", lambda org, cns: files)
@@ -7565,7 +7565,7 @@ class _Covering:
         async def set_unparsed(subject, org, cns, paths):
             return None
 
-        async def at_head(org, cns):
+        async def at_head(org, cns, **_kwargs):
             return self.head
 
         async def nothing(*a, **k):

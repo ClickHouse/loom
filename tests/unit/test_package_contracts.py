@@ -275,9 +275,9 @@ def test_the_rename_domain_reads_only_the_code_domain_and_the_standard_library()
     assert len(modules) > 2 and not outside
 
 
-def test_the_follow_engine_imports_nothing_from_the_memory_plane() -> None:
-    """The engine follows any anchor table through its subject; the domain rules let one
-    plane's app import another's, so this names the engine's modules."""
+def test_the_follow_engine_imports_only_the_code_plane_and_the_core() -> None:
+    """The engine follows any anchor table through its subject and reads no setting; the
+    domain rules let one plane's app import another's, so this names the engine's modules."""
     engine = [
         SERVER / "code" / "app" / "anchor_follow.py",
         SERVER / "code" / "app" / "anchor_reads.py",
@@ -287,5 +287,6 @@ def test_the_follow_engine_imports_nothing_from_the_memory_plane() -> None:
         f"{p.relative_to(ROOT)} imports {name}"
         for p in engine
         for name in _all_imports(p)
-        if name == "server.memory" or name.startswith("server.memory.")
+        if name.partition(".")[0] == "server"
+        and not name.startswith(("server.code.", "server.core."))
     ]

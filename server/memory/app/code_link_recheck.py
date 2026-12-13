@@ -117,7 +117,7 @@ async def _recheck_repository(
     """One repository's recheck, settled names and policies, under its lease."""
     files = link_pass.repo_reads(org, cns)
     head = await code.indexed_head(org, cns)
-    checked = await code.checked_head(org, cns)
+    checked = await code.checked_head(org, cns, mark=MEMORY_LINKS.checked_mark)
     await _recheck_pending(org, cns, head, files, result)
     await rehash.refingerprint(org, cns, files, result)
     await anchor_follow.retry_unparsed(MEMORY_LINKS, org, cns, head, files, result)

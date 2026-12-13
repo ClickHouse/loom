@@ -82,9 +82,9 @@ the mirror's answer to be used. Memories' links read
 
 ## Invariants
 
-- The engine imports nothing from the memory plane; the memory plane imports the code
-  plane's engine
-  (`tests/unit/test_package_contracts.py::test_the_follow_engine_imports_nothing_from_the_memory_plane`).
+- The engine imports only the code plane and `server.core`; the memory plane imports the
+  code plane's engine
+  (`tests/unit/test_package_contracts.py::test_the_follow_engine_imports_only_the_code_plane_and_the_core`).
 - A subject's cursor names never change: a rolling upgrade's previous build reads and
   writes the same ones.
 - A subject writes each move as a version above the row the engine read, so a write
