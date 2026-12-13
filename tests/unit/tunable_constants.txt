@@ -401,7 +401,6 @@ server/memory/domain/ask_timeline.py::_MAX_ROWS
 server/memory/domain/context_block.py::DEFAULT_BLOCK_TOKEN_BUDGET
 server/memory/domain/context_block.py::_MMR_CONTAINED_THRESHOLD
 server/memory/domain/excerpt.py::EXCERPT_LIMIT
-server/memory/domain/extracted_facts.py::_KEY_MAX_LEN
 server/memory/domain/files.py::MAX_FILES
 server/memory/domain/files.py::MAX_FILE_CHARS
 server/memory/domain/grounding.py::_MAX_QUOTE_CHARS

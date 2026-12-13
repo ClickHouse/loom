@@ -548,15 +548,15 @@ templates; `customer.require()` renders them from the call's attribution, and th
 them beside the customer header on every chat, embedding, rerank and classify request to the
 gateway.
 
-| Placeholder   | A request                                                                       | A job (`customer.for_org`)                                    |
-| ------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `{org}`       | the org it addresses                                                            | the row's org                                                 |
-| `{namespace}` | the namespace the transport recorded                                            | the row's namespace                                           |
-| `{subject}`   | the token's subject                                                             | the row's writer, else the agent whose own namespace it is in |
-| `{agent}`     | `<agent>` of an agent's subject, `sa:<trust>:<agent>`                           | the same, of that subject                                     |
-| `{tenant}`    | its trust's one required value of the claim `LOOM_INFERENCE_TENANT_CLAIM` names | the same                                                      |
-| `{email}`     | a person's address: the subject, or its verified directory spelling             | the same                                                      |
-| `{user_id}`   | the request's `user_id`, else the subject                                       | the row's `user_id`, else the subject                         |
+| Placeholder   | A request                                                                                                        | A job (`customer.for_org`)                                    |
+| ------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `{org}`       | the org it addresses                                                                                             | the row's org                                                 |
+| `{namespace}` | the namespace the transport recorded                                                                             | the row's namespace                                           |
+| `{subject}`   | the token's subject                                                                                              | the row's writer, else the agent whose own namespace it is in |
+| `{agent}`     | `<agent>` of an agent's subject, `sa:<trust>:<agent>`                                                            | the same, of that subject                                     |
+| `{tenant}`    | its trust's one required value of the claim `LOOM_INFERENCE_TENANT_CLAIM` names                                  | the same                                                      |
+| `{email}`     | a person's address: the subject, or its verified directory spelling                                              | the same                                                      |
+| `{user_id}`   | the user the request's op ledger row names (its `user_id`, or the user its token is pinned to), else the subject | the row's `user_id`, else the subject                         |
 
 - **Empty is left out.** A header whose template renders empty is not sent, so a bare
   placeholder is left out when its value is unknown; text around a placeholder is sent as

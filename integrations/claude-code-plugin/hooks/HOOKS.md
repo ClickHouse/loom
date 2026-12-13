@@ -710,8 +710,9 @@ in.
   record of a session continuing an off-the-record one, at every such start;
   a shared namespace that
   records everyone's sessions (`namespace.get` answers recording on and
-  `own: false`), once on this machine and again after each turn-on, which
-  stamps a later `conversation_logging_set_at`; the personal-token notice,
+  `own: false`), with how a member deletes their own, once on this machine
+  and again after each turn-on, which stamps a later
+  `conversation_logging_set_at`; the personal-token notice,
   once on this machine, when recording is off and the session's token writes
   as itself in a namespace its creator owns (`own: false`,
   `own_with_personal_token: true`), and once more, naming `record_sessions`,

@@ -16,6 +16,7 @@ import { Modal } from "./ui/Modal";
 import { BusyButton } from "./ui/BusyButton";
 import { ListState } from "./ui/ListState";
 import { toastError } from "./Toast";
+import { deleteSession } from "../flows/ThreadActions";
 import { displayAgent } from "../lib/format";
 import { AgentBadge } from "./AgentBadge";
 import { CopyButton } from "./CopyButton";
@@ -163,12 +164,16 @@ export function ThreadReplayDialog({
   thread,
   onClose,
   actions,
+  onDeleted,
 }: {
   identity: Identity;
   thread: ReplayThread | null;
   onClose: () => void;
   /** Under the thread's header: what else the opener offers. */
   actions?: ReactNode;
+  /** Set to offer "Delete my session" where conversation.get says the caller may delete the
+   *  session; called once a delete was sent. */
+  onDeleted?: () => void;
 }) {
   const [threadDetail, setThreadDetail] = useState<ConversationThreadDetail | null>(null);
   const [threadLoading, setThreadLoading] = useState(false);
@@ -191,6 +196,7 @@ export function ThreadReplayDialog({
   const [loadingMore, setLoadingMore] = useState(false);
   // Pages of the open thread read so far, the first included.
   const [pagesRead, setPagesRead] = useState(0);
+  const [deleting, setDeleting] = useState(false);
   // The open thread's reads (detail, memories, "Load more"); aborted when another thread
   // opens, the dialog closes or its opener unmounts, so thread A's answers never land
   // under thread B.
@@ -337,6 +343,21 @@ export function ThreadReplayDialog({
     if (seekingFocus && !loadingMore && pagesRead > 0 && pagesRead < FOCUS_PAGES) void loadMoreMessages(true);
     // `loadMoreMessages` reads the state these name.
   }, [seekingFocus, loadingMore, pagesRead]);
+  const title =
+    threadTitle(threadDetail?.title, threadDetail?.messages?.find((m) => m.role === "user")?.content) ||
+    thread?.knownTitle ||
+    UNTITLED_THREAD;
+  const canDelete = onDeleted !== undefined && threadDetail?.deletable === true;
+  const removeSession = async () => {
+    if (!thread || !threadDetail) return;
+    setDeleting(true);
+    try {
+      const where = { org: identity.org, namespace: thread.namespace };
+      if (await deleteSession(where, threadDetail.agent || "-", thread.thread_id, title)) onDeleted?.();
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   return (
     <Modal
@@ -344,11 +365,7 @@ export function ThreadReplayDialog({
       onOpenChange={(v) => {
         if (!v) onClose();
       }}
-      title={
-        threadTitle(threadDetail?.title, threadDetail?.messages?.find((m) => m.role === "user")?.content) ||
-        thread?.knownTitle ||
-        UNTITLED_THREAD
-      }
+      title={title}
       className="max-w-[820px] w-full"
       initialFocus="dialog"
     >
@@ -379,7 +396,23 @@ export function ThreadReplayDialog({
           )}
         </div>
       )}
-      {actions && <div className="mt-2">{actions}</div>}
+      {(actions || canDelete) && (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          {actions}
+          {canDelete && (
+            <Button
+              type="danger"
+              htmlType="button"
+              iconLeft="trash"
+              loading={deleting}
+              disabled={deleting}
+              onClick={() => void removeSession()}
+            >
+              Delete my session
+            </Button>
+          )}
+        </div>
+      )}
       <div className="mt-4">
         {thread && <SessionBriefPanel org={identity.org} namespace={thread.namespace} sessionId={thread.thread_id} />}
         {threadMemories.length > 0 && (

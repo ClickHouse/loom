@@ -47,7 +47,10 @@ import { Chip, ListRow, MetaList, MetaRow, TipTarget } from "../components/ui";
 import { ListTime } from "../components/ui/ListTime";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import {
+  branchCreatorJoins,
   branchState,
+  closedHint,
+  CREATOR_HINT,
   leavable,
   maintainsOutOfScope,
   OUT_OF_SCOPE_MAINTAINER,
@@ -68,7 +71,6 @@ import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCallOn } from "../lib/canCall";
 import { hasAdminClaim } from "../lib/role";
 import { useStore } from "../lib/state";
-import { creatorJoins } from "../lib/joinActions";
 
 // Loaded with an opened card: the Library loads it too, so it is a chunk of its own.
 const SourcesList = lazy(() => import("./SourcesList").then((m) => ({ default: m.SourcesList })));
@@ -281,26 +283,8 @@ function StandingChip({
   );
 }
 
-const TOKEN_SCOPE_HINT = "Restricted, and this token does not name it";
-const CREATOR_HINT = "Not joinable with this token — the account that created it joins";
 /** The summary's standing where nothing is joinable and a scope waits on the creator. */
 const CREATOR_JOINS = "not joined — the account that created this token joins";
-
-/** A branch closed to a delegated token where its creator's join admits it; the chip and the
- *  card's summary both ask this. */
-function branchCreatorJoins(b: CodeRepoSummary, delegated: boolean): boolean {
-  return (
-    branchState(b, delegated) === "closed" &&
-    b.unreadable_reason !== "token_scope" &&
-    creatorJoins(b.join_policy, b.classification, delegated)
-  );
-}
-
-/** Why a closed branch takes no join, where its row says more than its rule. */
-function closedHint(b: CodeRepoSummary, delegated: boolean): string | undefined {
-  if (b.unreadable_reason === "token_scope") return TOKEN_SCOPE_HINT;
-  return branchCreatorJoins(b, delegated) ? CREATOR_HINT : undefined;
-}
 
 /** A branch chip (the repository detail's branch switcher): member → Open, open/approval
  *  → the request dialog, pending → withdraw. A chip never joins directly. */

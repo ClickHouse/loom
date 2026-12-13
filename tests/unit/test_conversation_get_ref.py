@@ -52,10 +52,15 @@ class World:
     own: bool = True
     creators: dict[str, str] = field(default_factory=dict)
     thread: dict[str, Any] | None = None
+    # The sessions the caller may delete (`deletable_sessions`).
+    deletable: set[tuple[str, str]] = field(default_factory=set)
     # What the reads were asked.
     asked_sources: list[list[str]] = field(default_factory=list)
     reach_asked: list[list[str]] = field(default_factory=list)
     windows: list[tuple[str, str, str, int, int, Any]] = field(default_factory=list)
+    deletable_asked: list[tuple[set[tuple[str, str]], tuple[str, ...]]] = field(
+        default_factory=list
+    )
     sequential: list[bool] = field(default_factory=list)
     threads_read: int = 0
 
@@ -106,6 +111,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def creators(_org: str, writers: Any) -> dict[str, str]:
         return {k: v for k, v in w.creators.items() if k in set(writers)}
 
+    async def deletable(
+        _org: str, sessions: set[tuple[str, str]], mine: tuple[str, ...]
+    ) -> set[tuple[str, str]]:
+        w.deletable_asked.append((sessions, mine))
+        return sessions & w.deletable
+
+    monkeypatch.setattr(app, "deletable_sessions", deletable)
     monkeypatch.setattr(app, "namespaces_to_search", fanout)
     monkeypatch.setattr(app, "session_reach", reach)
     monkeypatch.setattr(app, "token_creators", creators)
@@ -218,6 +230,17 @@ async def test_a_turn_that_reads_as_high_is_left_out_and_never_served(world: Wor
     assert [t.ref for t in out.turns] == ["session:s#1", "session:s#3"]
     held = await _get("session:s#2")
     assert not held.found and held.turns == []
+
+
+async def test_the_window_says_whether_the_caller_may_delete_the_session(world: World) -> None:
+    world.fanout = ["home", "team"]
+    world.holders = {("team", "conversation")}
+    world.turns = _turns(2)
+    assert (await _get("session:s#1")).deletable is False
+    world.deletable = {("team", "s")}
+    assert (await _get("session:s#1")).deletable is True
+    # asked for the session in the namespace it was read in, with the caller's writer list
+    assert world.deletable_asked[-1] == ({("team", "s")}, (ME,))
 
 
 async def test_a_removed_turn_answers_as_a_missing_one(world: World) -> None:

@@ -412,6 +412,11 @@ ledger rows expire after 7: its `erasure.completed` audit row is the lasting rec
 `erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
 live replica runs a build that knows it ([rolling upgrades](../../architecture/rolling-upgrades.md)).
 
+[`conversation.delete`](../conversations-and-sessions.md#compacting-and-deleting) runs a
+session erasure for a writer who wrote the whole session, with that writer as its
+requester. A person may have three such deletes unfinished at a time, so one person cannot
+fill the queue that memory intake reads.
+
 ### The saga
 
 ```mermaid

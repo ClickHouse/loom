@@ -761,8 +761,8 @@ class OverloadedError(LoomServerError):
     memory: a statement found the server's or the ClickHouse user's memory, which every
     query shares, used up; the lock or lease: a sibling held it past its wait; the matchers:
     the org's share of them stayed busy, and the write is refused rather than stored
-    unchecked; a conversation delete or compaction: writes to the thread's embeddings kept
-    landing; insights.query while its replica's probe has no answer from ClickHouse; a
+    unchecked; a conversation compaction: writes to the thread's embeddings kept landing;
+    insights.query while its replica's probe has no answer from ClickHouse; a
     document source a build without items cannot read, while such a build may still serve; a
     source another write changed during an update's or a rotate's probe;
     `knowledge.corrections.open` while a live replica lacks the corrections table
@@ -774,9 +774,10 @@ class OverloadedError(LoomServerError):
     take, until its next hold restamp; `namespace.register` turning a namespace's review
     rule on while a live replica lacks the rule's column (`retry_after_s` 30); a write the
     review rule checks while the namespace's rule cannot be read (`retry_after_s` 1); a
-    session erasure while a live replica lacks the session scope (`retry_after_s` 30). Safe
-    to resend on an idempotent op, or when it came before the handler ran; `retry_after_s`
-    is the wait."""
+    session erasure or `conversation.delete` while a live replica lacks the session scope
+    (`retry_after_s` 30); a `conversation.delete` while the caller has three session deletes
+    unfinished (`retry_after_s` 60). Safe to resend on an idempotent op, or when it came
+    before the handler ran; `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
     status_code = 503

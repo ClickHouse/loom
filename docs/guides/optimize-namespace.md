@@ -27,7 +27,8 @@ command line's inspection commands, left out of the counts; a write from the das
 is counted in `sets`),
 `findings[]` (`code`, `severity`, `count`, `share`, `bytes`, `samples[]`, `detail`,
 `remedy`), `skipped` (rules that could not run: checks, summary reads, the evidence
-read; the rest still return), `coverage`, `healthy` ("no critical finding"), and the
+read and, under the Postgres authority, the judgement of the samples; the rest still
+return), `coverage`, `healthy` ("no critical finding"), and the
 `criticals` / `warnings` / `infos` counts. Samples carry keys, row ids, identity columns
 and counts, never a value. Each finding also carries the [evidence
 fields](../features/namespaces-and-sharing.md#reading-a-namespaces-health); a plan reads

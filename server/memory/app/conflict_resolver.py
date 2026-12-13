@@ -28,7 +28,7 @@ from server.memory.app import intent_marks
 from server.memory.app.projection_errors import ProjectionScope
 from server.memory.domain import conflict_resolution as cr
 from server.memory.domain import memory_stage
-from server.memory.domain.conflicts import ConflictPeer
+from server.memory.domain.conflicts import conflict_peer
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import subject_of
@@ -206,20 +206,6 @@ def _holds(row: Any, namespace: str, sha: str) -> bool:
     )
 
 
-def _conflict_peer(row: Any) -> ConflictPeer:
-    return ConflictPeer(
-        memory_id=str(row.memory_id),
-        memory_key=str(row.memory_key),
-        similarity=1.0,
-        pinned=bool(row.pinned),
-        canonical="",
-        agent=str(row.agent),
-        user_id=str(row.user_id),
-        session_id=str(row.session_id),
-        run_id=str(getattr(row, "run_id", "-") or "-"),
-    )
-
-
 def _field(r: Any, name: str) -> Any:
     return r.get(name) if isinstance(r, Mapping) else getattr(r, name, None)
 
@@ -301,7 +287,7 @@ async def _retire(
         namespace=namespace,
         new_memory_id=str(winner.memory_id),
         new_memory_key=str(winner.memory_key),
-        refined_peers=[_conflict_peer(loser)],
+        refined_peers=[conflict_peer(loser)],
         record_into=into,
         expected_sha256=str(winner.content_sha256 or ""),
         skip_peer=lambda row: str(row.content_sha256 or "") != loser_sha,

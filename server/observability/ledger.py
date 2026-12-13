@@ -347,6 +347,7 @@ def _record_request(event: AgentEvent, error: BaseException | str | None) -> Non
         slo_class=event.slo_class,
         status_class=event.status_class,
         duration_ms=event.latency_ms,
+        budget_ms=event.budget_ms,
         error_code="" if event.success else wire_code(error, event.error_code),
     )
 

@@ -237,7 +237,8 @@ async def _conversation_leg(conv_input: Any | None, scope: ReadFilters) -> Any:
 
     if conv_input is None or scope.narrowed:
         return ConversationSearchOutput(hits=[])
-    return await handle_conversation_search(conv_input)
+    # loom_search offers no delete, so it reads no session's writers.
+    return await handle_conversation_search(conv_input, deletable=False)
 
 
 async def _prepare_knowledge(
