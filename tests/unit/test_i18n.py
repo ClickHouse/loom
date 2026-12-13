@@ -5,6 +5,7 @@ the translations after it lands."""
 
 from __future__ import annotations
 
+import itertools
 import pathlib
 import re
 import subprocess
@@ -13,7 +14,9 @@ import types
 from collections import Counter
 
 import pytest
+from markdown_it import MarkdownIt
 
+from scripts.i18n import chunks
 from scripts.i18n import translate as t
 from tests.unit import markdown_links
 
@@ -26,35 +29,63 @@ def test_page_requests_reconstruct_the_anchored_source(source: str) -> None:
     assert "\n".join(t.english_requests(text)) == t.anchor_headings(text, Counter())
 
 
-def _code_spans_across_blocks(text: str) -> list[int]:
-    """The lines where a code span, paired across the page as the chunker and the
-    translation check pair backticks, crosses a blank line or a table row. Markdown ends a
-    span at either, so such a span means unmatched backticks: the rest of the page reads as
-    inline code no reply may translate, and a large page has no point to split."""
-    from scripts.i18n import chunks
+def _code(span: str) -> str:
+    # Whitespace collapsed, as the translation check compares code; a table cell unescapes \|.
+    return " ".join(span.replace("\\|", "|").split())
 
-    masked = list(text)
+
+def _first_mispaired_line(text: str) -> int | None:
+    """The first line where backticks, paired page-wide as the chunker (code blocks masked) or
+    the translation check (fences masked) pairs them, differ from Markdown's code spans."""
+    tokens = MarkdownIt("commonmark").enable("table").parse(text)
+    blocks = list(text)
     for a, b in chunks._code_blocks(text):
-        masked[a:b] = ["\n" if c == "\n" else " " for c in text[a:b]]
-    joined, rows = "".join(masked), set(chunks._table_rows(text))
-    return [
-        text.count("\n", 0, m.start()) + 1
-        for m in chunks.CODE_SPAN.finditer(joined)
-        if re.search(r"\n[ \t]*\n", m[0]) or any(m.start() < r < m.end() for r in rows)
-    ]
+        blocks[a:b] = ["\n" if c == "\n" else " " for c in text[a:b]]
+    fences = "\n".join(" " * len(s) if fenced else s for s, fenced in chunks.outside_fences(text))
+    first = []
+    for masked in ("".join(blocks), fences):
+        lines, markdown = masked.split("\n"), []
+        for token in tokens:
+            # Markdown pairs nothing in a code or HTML block; the pipeline pairs what is unmasked.
+            if token.type in {"fence", "code_block", "html_block"} and token.map:
+                markdown += [
+                    m[2] for m in chunks.CODE_SPAN.finditer("\n".join(lines[slice(*token.map)]))
+                ]
+            for child in token.children or []:
+                if child.type == "code_inline":
+                    markdown.append(child.content)
+                elif child.type == "html_inline":
+                    markdown += [m[2] for m in chunks.CODE_SPAN.finditer(child.content)]
+        for got, want in itertools.zip_longest(chunks.CODE_SPAN.finditer(masked), markdown):
+            if got is None or want is None or _code(got[2]) != _code(want):
+                first.append(masked.count("\n", 0, got.start() if got else len(masked)) + 1)
+                break
+    return min(first, default=None)
 
 
-def test_no_code_span_crosses_a_table_row_or_blank_line() -> None:
-    stray = "| Field | Meaning |\n| --- | --- |\n| `a` | Use a ```mermaid block. |\n| `b` | x |\n"
-    assert _code_spans_across_blocks(stray) == [3]
-    found = [
-        f"{source}:{line}"
-        for source in t.sources()
-        for line in _code_spans_across_blocks((ROOT / source).read_text())
-    ]
-    assert not found, (
-        "unmatched backticks pair across a table row or blank line; balance or remove them "
-        f"(in a generated reference, in the source comment): {found}"
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        ("| A | B |\n| --- | --- |\n| `a` | Use a ```mermaid block. |\n| `b` | x |\n", 3),
+        ("| A | B |\n| --- | --- |\n| `w` | z |\n| `x` | Use a ``` block, then `y`. |\n", 4),
+        ("Use ``` here and\n`a` there.\n\nSee `b`.\n", 1),
+        ("- `a` and ```\n- `b`\n", 1),
+        ("Text `a`.\n\n    x = `\n\nMore `b` and `c`.\n", 3),
+        ("- `a\n  <summary>` b\n", 1),
+        ("```\na ` b\n\nc\n```\n\nText `d`.\n", None),
+        ("!!! note\n    Use `a` here.\n\n<!-- From `x`. -->\n\n| `a \\| b` |\n| --- |\n", None),
+    ],
+)
+def test_mispaired_backticks_are_found_at_their_first_line(text: str, line: int | None) -> None:
+    assert _first_mispaired_line(text) == line
+
+
+@pytest.mark.parametrize("source", t.sources())
+def test_backticks_pair_as_markdown_reads_them(source: str) -> None:
+    line = _first_mispaired_line((ROOT / source).read_text())
+    assert line is None, (
+        f"{source}:{line}: backticks pair here unlike Markdown: balance or remove a stray one, "
+        "or rewrap a line Markdown reads as HTML (in a generated reference, fix the source)"
     )
 
 
