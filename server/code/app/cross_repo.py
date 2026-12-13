@@ -364,8 +364,9 @@ async def target_keys(
     (`contracts.target_keys_at`); and whether a cap left some out, a target past
     `MAX_TARGETS` or a key past the key cap (`contracts.capped_keys`, IDL names first).
     With `registration`, a handler whose route is registered elsewhere (an Express
-    `router.get(path, handler)`, a Django `path(...)`) also takes that route's keys when
-    no route is served inside a span."""
+    `router.get(path, handler)`, a Django `path(...)`, a Laravel `Route::get(path,
+    [Controller::class, 'method'])`) also takes that route's keys when no route is served
+    inside a span."""
     cut = len(targets) > MAX_TARGETS
     targets = targets[:MAX_TARGETS]
     paths = sorted({str(t.get("path") or "") for t in targets} - {""})
@@ -419,22 +420,40 @@ def _line_at(chunks: Sequence[dict[str, Any]], line: int) -> str:
     return ""
 
 
+def _passes(name: str, classes: Iterable[str]) -> Callable[[str], bool]:
+    """Whether a registration line passes the handler `name`, a function ('' in `classes`)
+    or a method of one of `classes`: as a word outside the line's string literals and not
+    called, so neither the route's path nor its registration call (`router.get(`) is a
+    handler named `orders` or `get`; or, for a method, as a Laravel action, which names it
+    only inside quotes after its class, under any namespace: `'OrderController@show'` or
+    `[OrderController::class, 'show']`. A quoted name without its class
+    (`Route::view('/x', 'show')`) or after another class passes nothing."""
+    word = re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$]|\s*\()")
+    owners = "|".join(re.escape(c) for c in sorted(classes) if c)
+    if not owners:
+        return lambda line: word.search(_QUOTED.sub("", line)) is not None
+    cls, method = rf"(?:[\w\\]*\\)?(?:{owners})", re.escape(name)
+    action = re.compile(
+        rf"""(['"]){cls}@{method}\1|\[\s*{cls}::class\s*,\s*(['"]){method}\2\s*\]"""
+    )
+    return lambda line: (
+        action.search(line) is not None or word.search(_QUOTED.sub("", line)) is not None
+    )
+
+
 async def _registered_routes(
     repo: CodeRepo, org: str, ns: str, targets: list[dict[str, Any]]
 ) -> list[str]:
     """The keys of the routes whose registration line passes a handler target as an
-    argument: the namespace's route sites outside every target's span, and per name (at
-    most `MAX_REGISTRATION_NAMES`, each long enough for the n-gram index to narrow) one
-    chunk read of the sites' lines that hold it. The name counts as a word outside the
-    line's string literals and not called, so neither the route's path nor its
-    registration call (`router.get(`) is a handler named `orders` or `get`."""
-    names = [
-        n
-        for n in dict.fromkeys(
-            contracts.symbol_and_owner(t)[0] for t in targets if t.get("kind") in _HANDLER_KINDS
-        )
-        if len(n.encode()) >= MIN_LITERAL_BYTES
-    ][:MAX_REGISTRATION_NAMES]
+    argument (`_passes`): the namespace's route sites outside every target's span, and per
+    name (at most `MAX_REGISTRATION_NAMES`, each long enough for the n-gram index to
+    narrow) one chunk read of the sites' lines that hold it."""
+    classes: dict[str, set[str]] = {}
+    for t in targets:
+        if t.get("kind") in _HANDLER_KINDS:
+            name, owner = contracts.symbol_and_owner(t)
+            classes.setdefault(name, set()).add(owner)
+    names = [n for n in classes if len(n.encode()) >= MIN_LITERAL_BYTES][:MAX_REGISTRATION_NAMES]
     if not names:
         return []
     sites = [
@@ -449,11 +468,11 @@ async def _registered_routes(
     chunks = await asyncio.gather(*(repo.lines_naming(org, ns, model, at, n) for n in names))
     keys: list[str] = []
     for name, rows in zip(names, chunks, strict=True):
-        handler = re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$]|\s*\()")
+        passes = _passes(name, classes[name])
         files = _by_file(rows, "path")
         for s, (path, line) in zip(sites, at, strict=True):
             held = files.get((path,))
-            if held and handler.search(_QUOTED.sub("", _line_at(held, line))):
+            if held and passes(_line_at(held, line)):
                 keys += contracts.route_query_keys(str(s["name"]))
     return keys
 
