@@ -39,11 +39,13 @@ def stamp_store_writes(meta: dict[str, Any], incoming: Mapping[str, Any], org: s
     if STORE_WRITES not in incoming:
         return
     sent = incoming[STORE_WRITES]
-    if not isinstance(sent, Mapping) or sent.get("client") not in _CLIENTS:
+    # A client that is not a string is no client: a list or an object cannot be hashed.
+    client = sent.get("client") if isinstance(sent, Mapping) else None
+    if not isinstance(client, str) or client not in _CLIENTS:
         meta.pop(STORE_WRITES, None)
         return
     meta[STORE_WRITES] = {
-        "client": sent["client"],
+        "client": client,
         **{name: _count(sent.get(name)) for name in _COUNTS},
         "owner": person_tag(org, session_owner()),
     }

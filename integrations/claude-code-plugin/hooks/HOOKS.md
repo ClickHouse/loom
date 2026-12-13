@@ -1563,18 +1563,26 @@ they had already run; none had the flag on its first <program> run.` The
   (a Loom memory write tool, or `loom_op` naming one), how many native memory
   files it edited (MEMORY.md, the folder's index, aside), and how many native
   files the client wrote itself (new or changed since the session started,
-  with no edit of the agent's). A count that cannot be known is null: all
-  three without the session's log, `native` and `harness` without a native
-  folder, `harness` when the folder holds more than the scan reads, and
-  Codex's `loom` until its hooks saw a Loom tool. `lib/store-writes.mjs`
-  keeps two tmp state files per session: the native folder's file list at
-  the session's first start (`loom-native-snap-<hash>.json`, which a resume
-  keeps) and a log with one line per counted call
-  (`loom-store-writes-<hash>.log`), appended after a tool call by
-  loom-record under Claude Code and by loom-capture under Codex. A failed
-  call and a call made while the session is off are not counted, and a
-  session that ever went off the record sends no counts. Counting reads file
-  times and sizes and sends nothing; `LOOM_RUN_LEDGER=off` turns it off.
+  with no edit of this session's agent). That last count also takes in
+  another session's edits to the same folder (linked worktrees share Claude
+  Code's, and Codex has one for all projects) and the agent's shell writes,
+  and memory.health's total counts such a file once per session open when it
+  changed. A count that cannot be known is null: all three without the
+  session's log, `native` and `harness` when the folder cannot be located,
+  `harness` without the snapshot or when the folder holds more than the scan
+  reads, and Codex's `loom` until its hooks saw a Loom tool.
+  `lib/store-writes.mjs` keeps two tmp state files per session, both
+  written by a new session's start (a resume or compact writes none, so a
+  session that has none stays no data): the native folder's file list
+  (`loom-native-snap-<hash>.json`, from session start's one read of the
+  folder) and a log whose header names the folder, with one line per counted
+  call (`loom-store-writes-<hash>.log`), appended after a tool call by
+  loom-record under Claude Code and by loom-capture under Codex. Every tool
+  call refreshes both files' times, so the stale-state sweep removes them
+  only after a day without one. A failed call and a call made while the
+  session is off are not counted, and a session that ever went off the
+  record sends no counts. Counting reads file times and sizes and sends
+  nothing; `LOOM_RUN_LEDGER=off` turns it off.
 - **loom-validate-gate.** Collects the memory keys this session wrote
   (assistant tool_use blocks naming memory.set / update / update_by_id /
   apply), asks namespace.validate for a report scoped to exactly those keys,

@@ -50,8 +50,10 @@ export function WroteCell({ run, className }: { run: RunRow; className?: string 
   );
 }
 
-/** The run's breakdown by store, for its replay; nothing for a run with no counts. */
-export function StoreWritesSection({ run }: { run: RunRow }) {
+/** The run's breakdown by store, for its replay; nothing for a run with no counts.
+ *  `written` is the memories written under the run as the replay lists them (run.get
+ *  reads them live, so a row written after the close is among them). */
+export function StoreWritesSection({ run, written }: { run: RunRow; written: number }) {
   const counts = storeWrites(run);
   if (!counts) return null;
   const native = NATIVE[counts.client].full;
@@ -59,7 +61,7 @@ export function StoreWritesSection({ run }: { run: RunRow }) {
     ["Agent saves to Loom", counts.loom],
     [`Agent saves to ${native}`, counts.native],
     [`Written by the harness to ${native}`, counts.harness],
-    ["Hook captures", (run.memories_written ?? []).length],
+    ["Hook captures", written],
   ];
   return (
     <Panel tone="surface-2" header={<SectionHeading label="Where this run saved" />}>

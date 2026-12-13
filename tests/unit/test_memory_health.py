@@ -143,15 +143,27 @@ def test_a_recall_credit_counts_for_its_own_row_only() -> None:
 WIDGETS = "https://github.com/acme/widgets.git"
 
 
+# What ClickHouse answers the store-write totals over no run: one row, a zero count and
+# null sums.
+NO_TOTALS = {
+    "sessions": 0,
+    "loom": None,
+    "native": None,
+    "harness": None,
+    "loom_paired": None,
+    "native_paired": None,
+}
+
+
 class _NoRows:
     """A ClickHouse client whose every read answers no rows, but the store-write totals
-    `totals` (none when they raise `fails`); the statements it was asked and their
-    parameters."""
+    `totals` (NO_TOTALS by default, none when they raise `fails`); the statements it was
+    asked and their parameters."""
 
     def __init__(self, totals: dict | None = None, fails: Exception | None = None) -> None:
         self.sqls: list[str] = []
         self.params: list[object] = []
-        self.totals = totals
+        self.totals = totals or NO_TOTALS
         self.fails = fails
 
     async def query_all(self, sql: str, params: object = None) -> list[dict]:
@@ -159,7 +171,7 @@ class _NoRows:
         self.params.append(params)
         return []
 
-    async def query_one(self, sql: str, params: object = None) -> dict | None:
+    async def query_one(self, sql: str, params: object = None) -> dict:
         self.sqls.append(sql)
         self.params.append(params)
         if self.fails is not None:
@@ -352,15 +364,13 @@ async def test_store_writes_totals_and_native_share(monkeypatch) -> None:
 async def test_store_writes_null_without_sessions(monkeypatch) -> None:
     """No counted session in the window is no data, as is a share with nothing to
     divide; `events_only` reads no totals."""
-    none = {"loom": None, "native": None, "harness": None, "loom_paired": 0, "native_paired": 0}
-    out, _ = await _health(monkeypatch, events_only=False, totals={"sessions": 0, **none})
+    out, _ = await _health(monkeypatch, events_only=False, totals=NO_TOTALS)
     assert out.store_writes is None
-    out, _ = await _health(monkeypatch, events_only=False, totals=None)
-    assert out.store_writes is None
-    out, _ = await _health(monkeypatch, events_only=False, totals={"sessions": 2, **none})
+    measured = {**NO_TOTALS, "sessions": 2, "loom_paired": 0, "native_paired": 0}
+    out, _ = await _health(monkeypatch, events_only=False, totals=measured)
     assert out.store_writes is not None
     assert (out.store_writes.sessions, out.store_writes.native_share) == (2, None)
-    out, ch = await _health(monkeypatch, totals={"sessions": 2, **none})
+    out, ch = await _health(monkeypatch, totals=measured)
     assert out.store_writes is None and ch.sqls == []
 
 

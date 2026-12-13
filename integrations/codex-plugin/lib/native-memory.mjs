@@ -170,16 +170,19 @@ export function nativeFiles(state, { limit = SCAN_CAP } = {}) {
   });
 }
 
-/** The state with its notes counted. */
+/** The state with its notes counted from one listing, which `files` keeps
+ *  with one note past the count's cap, so the store-write snapshot can tell a
+ *  folder the scan cannot read whole without listing it again. */
 function counted(state) {
-  const files = nativeFiles(state);
-  return { ...state, count: files.length, newestMs: Math.max(0, ...files.map((f) => f.mtimeMs)) };
+  const files = nativeFiles(state, { limit: SCAN_CAP + 1 });
+  const notes = files.slice(0, SCAN_CAP);
+  return { ...state, files, count: notes.length, newestMs: Math.max(0, ...notes.map((f) => f.mtimeMs)) };
 }
 
 /**
  * Claude Code auto memory in `start`: {client, known, enabled, decidedBy:
- * {kind: "default" | "file" | "managed" | "env", label, file}, dir, count,
- * newestMs, global}. `known` is false only when its folder cannot be told
+ * {kind: "default" | "file" | "managed" | "env", label, file}, dir, files,
+ * count, newestMs, global}. `known` is false only when its folder cannot be told
  * (a project path over 200 characters whose cut folder is not unique).
  * `decidedBy.file` is the settings file a person would change (the user's
  * by default, settings.local.json for the shared settings.json), "" for a
@@ -317,10 +320,18 @@ function exists(p) {
   }
 }
 
+/** One memo per environment object: a hook process reads its folder once
+ *  (session start's store-write snapshot and attention item share the read),
+ *  and a test's fresh env starts empty. */
+const memos = new WeakMap();
+
 /** `client`'s native memory seen from `start` ("claude-code" or "codex"). */
-export function nativeState(client, { start, env = process.env, home } = {}) {
-  const read = client === "codex" ? codexMemoryState : claudeMemoryState;
-  return read({ start, env, ...(home ? { home } : {}) });
+export function nativeState(client, { start, env = process.env, home = env.HOME || os.homedir() } = {}) {
+  if (!memos.has(env)) memos.set(env, new Map());
+  const memo = memos.get(env);
+  const key = `${client}\0${start}\0${home}`;
+  if (!memo.has(key)) memo.set(key, (client === "codex" ? codexMemoryState : claudeMemoryState)({ start, env, home }));
+  return memo.get(key);
 }
 
 /** The marker of `state`'s folder under ~/.loom/state: which on and off

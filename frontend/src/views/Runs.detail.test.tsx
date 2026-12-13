@@ -253,7 +253,8 @@ describe("Runs page", () => {
       metadata: { store_writes: { client: "codex", loom: null, native: 2, harness: null, owner: "person:0" } },
     });
     listRuns.mockResolvedValue([codex]);
-    getRun.mockResolvedValue(detail({ run: codex }));
+    // run.get reads the run's memories live: one written after the close counts too.
+    getRun.mockResolvedValue(detail({ run: codex, memories_written: ["note_b", "note_late"] }));
     render(<Runs />);
     fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
     const dialog = await screen.findByRole("dialog");
@@ -262,7 +263,7 @@ describe("Runs page", () => {
     expect(await stat(dialog, "Agent saves to Loom")).toHaveTextContent("no data");
     expect(await stat(dialog, "Agent saves to Codex memories")).toHaveTextContent("2");
     expect(await stat(dialog, "Written by the harness to Codex memories")).toHaveTextContent("no data");
-    expect(await stat(dialog, "Hook captures")).toHaveTextContent("1");
+    expect(await stat(dialog, "Hook captures")).toHaveTextContent("2");
   });
 
   it("a run with no store-write counts draws no breakdown", async () => {

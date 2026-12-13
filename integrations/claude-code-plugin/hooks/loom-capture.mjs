@@ -54,7 +54,6 @@ import {
 import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
 import { appendRecalledStash, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
 import { offView } from "../lib/session-switches.mjs";
-import { noteStoreWrite } from "../lib/store-writes.mjs";
 import { readJsonFile, readPrivateFile, removeFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 const OBSERVE_OP = "observe.record";
@@ -426,7 +425,7 @@ async function main() {
     planeEnabled("ledger") &&
     runLedgerEnabled()
   ) {
-    noteStoreWrite(payload);
+    (await import("../lib/store-writes.mjs")).noteStoreWrite(payload);
   }
 
   const token = resolveToken();

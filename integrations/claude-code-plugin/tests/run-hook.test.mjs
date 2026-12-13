@@ -17,7 +17,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
-import { sessionStatePath } from "../lib/tmp-state.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
 
@@ -51,35 +50,16 @@ test("completeBody never credits memories and maps the end reason", () => {
   assert.equal(statusFor("prompt_input_exit"), "completed");
 });
 
-test("completeBody carries store_writes", (t) => {
-  // The counts lib/store-writes.mjs kept in $TMPDIR: a log with one Loom save
-  // and no native folder.
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-run-hook-"));
-  const was = process.env.TMPDIR;
-  process.env.TMPDIR = tmp;
-  t.after(() => {
-    if (was === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = was;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  });
+test("completeBody carries store_writes", () => {
+  // The counts lib/store-writes.mjs kept, which loom-run reads at SessionEnd.
+  const counts = { client: "claude-code", loom: 1, native: null, harness: null };
   const on = { off: false, everOff: false, spans: [] };
   const end = { session_id: "sw1", reason: "exit" };
-  assert.deepEqual(completeBody(scope, end, "x", {}, [], on).metadata.store_writes, {
-    client: "claude-code",
-    loom: null,
-    native: null,
-    harness: null,
-  });
-  fs.writeFileSync(sessionStatePath("store-writes", "sw1", { ext: ".log", tmp }), "v1\nl\nr\n", { mode: 0o600 });
-  assert.deepEqual(completeBody(scope, end, "x", {}, [], on).metadata.store_writes, {
-    client: "claude-code",
-    loom: 1,
-    native: null,
-    harness: null,
-  });
+  assert.deepEqual(completeBody(scope, end, "x", {}, [], on, counts).metadata.store_writes, counts);
+  assert.equal("store_writes" in completeBody(scope, end, "x", {}, [], on, null).metadata, false);
   // A session that ever went off sends none.
   const once = { off: false, everOff: true, spans: [[1, 2]] };
-  assert.equal("store_writes" in completeBody(scope, end, "x", {}, [], once).metadata, false);
+  assert.equal("store_writes" in completeBody(scope, end, "x", {}, [], once, counts).metadata, false);
 });
 
 test("lastAssistantText picks the final non-sidechain text block", () => {

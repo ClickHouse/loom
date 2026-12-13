@@ -34,16 +34,16 @@ async def store_write_health(
         degradations.partial("memory.health", "store_writes_unread", e)
         log.debug("store-write totals unread: %s", e)
         return None
-    sessions = int(totals.get("sessions") or 0)
+    sessions = int(totals["sessions"])
     if not sessions:
         return None
-    loom_paired = _count(totals.get("loom_paired")) or 0
-    native_paired = _count(totals.get("native_paired")) or 0
+    loom_paired = _count(totals["loom_paired"]) or 0
+    native_paired = _count(totals["native_paired"]) or 0
     paired = loom_paired + native_paired
     return MemoryHealthStoreWrites(
         sessions=sessions,
-        loom=_count(totals.get("loom")),
-        native=_count(totals.get("native")),
-        harness=_count(totals.get("harness")),
+        loom=_count(totals["loom"]),
+        native=_count(totals["native"]),
+        harness=_count(totals["harness"]),
         native_share=round(native_paired / paired, 4) if paired else None,
     )

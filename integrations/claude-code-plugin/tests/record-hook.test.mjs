@@ -552,7 +552,7 @@ test("PostToolUse notes a store write", async () => {
   const loom = await heldLoom();
   loom.release();
   const log = sessionStatePath("store-writes", SESSION, { ext: ".log", tmp: box.tmp });
-  fs.writeFileSync(log, "v1\n", { mode: 0o600 });
+  fs.writeFileSync(log, "v1 \n", { mode: 0o600 });
   try {
     const save = { tool_name: `${LOOM_TOOL}loom_memory_set`, tool_input: { memory_key: "k", value: "v" } };
     for (const extra of [save, { ...save, tool_response: { is_error: true } }]) {
@@ -560,7 +560,7 @@ test("PostToolUse notes a store write", async () => {
       assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
     }
     assert.ok(await quiet(box));
-    assert.equal(fs.readFileSync(log, "utf8"), "v1\nl\n");
+    assert.equal(fs.readFileSync(log, "utf8"), "v1 \nl\n");
   } finally {
     await loom.close();
     await removeSandbox(box);

@@ -335,7 +335,10 @@ class MemoryHealthStoreWrites(BaseModel):
     loom: int | None = None
     # Agent saves to Claude Code auto memory or Codex memories; null when not measured.
     native: int | None = None
-    # Native memory files the client wrote itself; null when not measured.
+    # Native memory files new or changed during a session that no edit of its own agent
+    # names; null when not measured. They include another session's edits to the same
+    # folder and the agent's shell writes, and a file counts once for each session open
+    # when it changed.
     harness: int | None = None
     # native / (loom + native) over the sessions that measured both, 0..1; null when
     # that sum is 0.

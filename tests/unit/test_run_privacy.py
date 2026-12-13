@@ -119,8 +119,8 @@ def _closed(sent: dict[str, Any], stored: dict[str, Any] | None = None) -> dict[
 
 def test_store_writes_validated_and_stamped() -> None:
     """Fails when a client's own `owner` stands, when an out-of-shape count is kept,
-    when another client's counts are kept, or when a close that sends none drops the
-    stored ones."""
+    when another client's counts are kept, when a client that is not a string fails the
+    close, or when a close that sends none drops the stored ones."""
     forged = {**COUNTS, "owner": _owner(BEN), "loom": 10_001, "harness": True, "extra": 1}
     assert _closed({"store_writes": forged})["store_writes"] == {
         "client": "claude-code",
@@ -133,6 +133,9 @@ def test_store_writes_validated_and_stamped() -> None:
     assert _closed({"store_writes": codex})["store_writes"] == {**codex, "owner": _owner(ANA)}
     assert "store_writes" not in _closed({"store_writes": {**COUNTS, "client": "cursor"}})
     assert "store_writes" not in _closed({"store_writes": [1, 2]})
+    # A client no set can hash is dropped too, not a failed close.
+    for client in (["codex"], {"x": 1}):
+        assert "store_writes" not in _closed({"store_writes": {**COUNTS, "client": client}})
     kept = {**COUNTS, "owner": _owner(ANA)}
     assert _closed({"note": "x"}, {"store_writes": kept})["store_writes"] == kept
 

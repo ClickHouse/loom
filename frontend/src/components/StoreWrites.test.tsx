@@ -68,7 +68,7 @@ describe("WroteCell", () => {
 
 describe("StoreWritesSection", () => {
   it("lists the four stores of a Claude Code session", () => {
-    render(<StoreWritesSection run={run(counts({ harness: null }), ["a", "b"])} />);
+    render(<StoreWritesSection run={run(counts({ harness: null }), ["a"])} written={2} />);
     const figure = (label: string) => screen.getByText(label, { selector: "dt" }).nextElementSibling;
     expect(figure("Agent saves to Loom")).toHaveTextContent("3");
     expect(figure("Agent saves to Claude Code auto memory")).toHaveTextContent("1");
@@ -77,7 +77,7 @@ describe("StoreWritesSection", () => {
   });
 
   it("draws nothing for a run with no counts", () => {
-    const { container } = render(<StoreWritesSection run={run({})} />);
+    const { container } = render(<StoreWritesSection run={run({})} written={0} />);
     expect(container).toBeEmptyDOMElement();
   });
 });

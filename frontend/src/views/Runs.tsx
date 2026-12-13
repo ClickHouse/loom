@@ -897,6 +897,8 @@ export function Runs() {
   // The run the replay draws: the list's row, or what run.get answered for the address's.
   const open = opened?.row ?? fetched;
   const replayed = fetched ?? open;
+  // The memories written under the run: run.get's live read, else the list row's.
+  const written = detail?.memories_written || open?.memories_written || [];
   const notFound = opened?.row === null && missing === opened.id;
   // The page the rows on screen are: the pager pages from it while they are what the list
   // shows, so a second Next during a read asks for the same page; for another filter or
@@ -1340,9 +1342,9 @@ export function Runs() {
             <KeyChipButtons keys={open?.memories_used || []} empty={EMPTY_WHY.used} />
           </Section>
           <Section title="Memories this run wrote">
-            <KeyChipButtons keys={detail?.memories_written || open?.memories_written || []} empty={EMPTY_WHY.written} />
+            <KeyChipButtons keys={written} empty={EMPTY_WHY.written} />
           </Section>
-          {replayed && <StoreWritesSection run={replayed} />}
+          {replayed && <StoreWritesSection run={replayed} written={written.length} />}
           <Section title="Recalled, observed, cost">
             {detailLoading && <Loading layout="inline" label="Loading the run's figures" />}
             {!detailLoading &&

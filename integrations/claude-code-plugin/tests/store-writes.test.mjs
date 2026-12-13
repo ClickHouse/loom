@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { durablePath, writeDurable } from "../lib/durable-state.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { noteStoreWrite, startStoreWrites, storeWritesAtEnd } from "../lib/store-writes.mjs";
-import { sessionStatePath } from "../lib/tmp-state.mjs";
+import { STALE_STATE_MS, sessionStatePath, sweepStaleStateFiles } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const SESSION = "store-writes-1";
@@ -46,7 +46,7 @@ function box(t, { client = "claude-code" } = {}) {
     env,
     mem,
     opts,
-    begin: () => startStoreWrites(payload(), opts),
+    begin: (source = "startup") => startStoreWrites(payload({ source }), opts),
     call: (tool_name, tool_input = {}, extra = {}) =>
       noteStoreWrite(payload({ hook_event_name: "PostToolUse", tool_name, tool_input, ...extra }), { tmp }),
     end: () => storeWritesAtEnd(payload(), opts),
@@ -110,12 +110,14 @@ test("failed call is not counted", (t) => {
   assert.deepEqual(b.end(), { client: "claude-code", loom: 0, native: 0, harness: 0 });
 });
 
-test("missing snapshot is no data", (t) => {
+test("missing snapshot is no harness data", (t) => {
   const b = box(t);
   b.begin();
   fs.rmSync(sessionStatePath("native-snap", SESSION, { tmp: b.tmp }));
   b.call(`${LOOM}loom_memory_set`);
-  assert.deepEqual(b.end(), { client: "claude-code", loom: 1, native: null, harness: null });
+  // The log names the folder: the agent's edits there are still counted.
+  b.call("Write", { file_path: path.join(b.mem, "x.md") });
+  assert.deepEqual(b.end(), { client: "claude-code", loom: 1, native: 1, harness: null });
   // With no log, nothing is known: the session was not counted from its start,
   // and a later call starts no log.
   fs.rmSync(sessionStatePath("store-writes", SESSION, { ext: ".log", tmp: b.tmp }));
@@ -170,10 +172,45 @@ test("resume keeps one snapshot", (t) => {
   const snap = sessionStatePath("native-snap", SESSION, { tmp: b.tmp });
   const first = fs.readFileSync(snap, "utf8");
   note(b.mem, "a.md", Date.now(), "changed while the session was closed");
-  b.begin();
-  assert.equal(fs.readFileSync(snap, "utf8"), first);
+  for (const source of ["resume", "compact", "startup"]) {
+    b.begin(source);
+    assert.equal(fs.readFileSync(snap, "utf8"), first, source);
+  }
   b.call(`${LOOM}loom_memory_set`);
   assert.deepEqual(b.end(), { client: "claude-code", loom: 2, native: 0, harness: 1 });
+});
+
+test("a resumed session with no files stays no data", (t) => {
+  // It started before counting did: what it saved before the resume is not known.
+  const b = box(t);
+  b.begin("resume");
+  b.call(`${LOOM}loom_memory_set`);
+  assert.deepEqual(fs.readdirSync(b.tmp), []);
+  assert.deepEqual(b.end(), { client: "claude-code", loom: null, native: null, harness: null });
+});
+
+test("a session that keeps calling tools outlives the stale-state sweep", (t) => {
+  const b = box(t);
+  note(b.mem, "a.md", Date.now() - 60_000);
+  b.begin();
+  b.call(`${LOOM}loom_memory_set`);
+  const files = fs.readdirSync(b.tmp).map((name) => path.join(b.tmp, name));
+  assert.equal(files.length, 2);
+  const age = () => {
+    const old = (Date.now() - STALE_STATE_MS - 60_000) / 1000;
+    for (const file of files) fs.utimesSync(file, old, old);
+  };
+  // A day of calls that count nothing: each one refreshes both files.
+  age();
+  b.call("Read", { file_path: path.join(b.start, "parser.py") });
+  assert.equal(sweepStaleStateFiles({ tmp: b.tmp }), 0);
+  assert.deepEqual(b.end(), { client: "claude-code", loom: 1, native: 0, harness: 0 });
+  // A day with no call at all: the sweep removes them, and a resume starts no count.
+  age();
+  assert.equal(sweepStaleStateFiles({ tmp: b.tmp }), 2);
+  b.begin("resume");
+  b.call(`${LOOM}loom_memory_set`);
+  assert.deepEqual(b.end(), { client: "claude-code", loom: null, native: null, harness: null });
 });
 
 test("another client counts nothing", (t) => {
@@ -233,6 +270,6 @@ test("codex PostToolUse notes a store write", async (t) => {
   await capture(b, "claude-code", save);
   assert.equal(
     fs.readFileSync(sessionStatePath("store-writes", SESSION, { ext: ".log", tmp: b.tmp }), "utf8"),
-    "v1\nl\n",
+    `v1 ${encodeURIComponent(b.mem)}\nl\n`,
   );
 });

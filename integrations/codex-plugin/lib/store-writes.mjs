@@ -1,17 +1,21 @@
 // Which store a session saved to: Loom (the agent's Loom write tools), the
 // client's native memory (the agent's file edits in its folder), and what the
 // client wrote there itself (native files new or changed since the session
-// started that no edit of the agent explains). The counts ride run.complete's
-// metadata as `store_writes`; a session that ever went off the record sends
-// none. Counting is local and sends nothing:
+// started that no edit of this session's agent names: another session's edits
+// to the same folder and the agent's shell writes count there too). The counts
+// ride run.complete's metadata as `store_writes`; a session that ever went off
+// the record sends none. Counting is local and sends nothing:
 //
-//   $TMPDIR/loom-native-snap-<12 hex>.json   the native files at the session's first start
-//   $TMPDIR/loom-store-writes-<12 hex>.log   `v1`, then one line per counted call:
-//                                            `l` a Loom save, `r` any other Loom tool,
-//                                            `n <rel>` a native file the agent edited
+//   $TMPDIR/loom-native-snap-<12 hex>.json   the native files at the session's start
+//   $TMPDIR/loom-store-writes-<12 hex>.log   `v1 <folder>` (the native folder, URI-encoded,
+//                                            empty when not known), then one line per
+//                                            counted call: `l` a Loom save, `r` any other
+//                                            Loom tool, `n <rel>` a native file the agent edited
 //
-// A resumed session keeps both and counts on. The stale-state sweep removes
-// them a day after their last write.
+// A new session's start writes both; a resumed or compacted one counts on in
+// them, and one that has none (it started before counting did, or went a day
+// without a tool call and the stale-state sweep removed them) stays no data.
+// Each tool call refreshes both files' times, as readRunState does the run's.
 
 import fs from "node:fs";
 import os from "node:os";
@@ -22,10 +26,19 @@ import { hookClient } from "./hook-client.mjs";
 import { checkoutDir, extractFiles, inferActionType, pathUnder } from "./loom-client.mjs";
 import { SCAN_CAP, nativeFiles, nativeState } from "./native-memory.mjs";
 import { sessionView } from "./session-lineage.mjs";
-import { readJsonFile, readPrivateFile, sessionStatePath, writeJsonFile, writePrivateFile } from "./tmp-state.mjs";
+import {
+  readJsonFile,
+  readPrivateFile,
+  sessionStatePath,
+  touchPrivateFile,
+  writeJsonFile,
+  writePrivateFile,
+} from "./tmp-state.mjs";
 
 const CLIENTS = new Set(["claude-code", "codex"]);
-const LOG_HEADER = "v1";
+// The starts that continue a session: its counts go on in the files its first start wrote.
+const CONTINUED = new Set(["resume", "compact"]);
+const LOG_HEAD_RE = /^v1 (\S*)\n/;
 // A longer log is not read: its counts are no data.
 const LOG_MAX = 1024 * 1024;
 // The server's bound on one count.
@@ -38,34 +51,46 @@ const LOOM_TOOL_RE = /(?:^|__)loom_/;
 const snapPath = (sessionId, tmp) => sessionStatePath("native-snap", sessionId, { tmp });
 const logPath = (sessionId, tmp) => sessionStatePath("store-writes", sessionId, { ext: ".log", tmp });
 
-/** The native files of `state`'s folder: {rel: [mtimeMs, size]}, and whether
- *  the folder holds more than the scan reads. */
-function listing(state) {
-  const files = nativeFiles(state, { limit: SCAN_CAP + 1 });
+/** A listing of `nativeFiles(…, {limit: SCAN_CAP + 1})` as the snapshot keeps
+ *  it: {rel: [mtimeMs, size]}, and whether the folder holds more than the scan reads. */
+function listing(files) {
   return {
     files: Object.fromEntries(files.slice(0, SCAN_CAP).map((f) => [f.rel, [f.mtimeMs, f.size]])),
     truncated: files.length > SCAN_CAP,
   };
 }
 
-/** At a session's start: the native folder's files and the log's header,
- *  each written only when the session has none yet. */
+/** At a new session's start: the native folder's files and the log's header
+ *  naming the folder, each written only when the session has none yet. */
 export function startStoreWrites(payload, { client = hookClient(), env = process.env, tmp = os.tmpdir() } = {}) {
   const sessionId = String(payload?.session_id || "");
-  if (!sessionId || !CLIENTS.has(client)) return;
+  if (!sessionId || !CLIENTS.has(client) || CONTINUED.has(payload.source)) return;
+  // One read of the folder, which session start's attention item shares (nativeState's memo).
+  const state = nativeState(client, { start: checkoutDir(payload), env });
+  const dir = state.known ? state.dir : "";
   const snap = snapPath(sessionId, tmp);
-  if (!fs.existsSync(snap)) {
-    const state = nativeState(client, { start: checkoutDir(payload), env });
-    const dir = state.known ? state.dir : "";
-    writeJsonFile(snap, { v: 1, client, dir, ...(dir ? listing(state) : { files: {}, truncated: false }) });
-  }
+  if (!fs.existsSync(snap)) writeJsonFile(snap, { v: 1, ...listing(dir ? state.files : []) });
   const log = logPath(sessionId, tmp);
   if (!fs.existsSync(log)) {
     try {
-      writePrivateFile(log, `${LOG_HEADER}\n`, { append: true });
+      writePrivateFile(log, `v1 ${encodeURIComponent(dir)}\n`, { append: true });
     } catch {
       /* no header: the session's counts read as no data */
     }
+  }
+}
+
+/** The session's log: its native folder ("" when not known) and the text
+ *  after its header; null when it is missing, too long or was not started at
+ *  the session's start. */
+function readLog(sessionId, tmp) {
+  try {
+    const text = readPrivateFile(logPath(sessionId, tmp));
+    const head = LOG_HEAD_RE.exec(text);
+    if (!head || text.length > LOG_MAX) return null;
+    return { dir: decodeURIComponent(head[1]), body: text.slice(head[0].length) };
+  } catch {
+    return null;
   }
 }
 
@@ -78,8 +103,8 @@ function storeLines(payload, tmp) {
   if (SAVE_TOOL_RE.test(name) || (OP_TOOL_RE.test(name) && SAVE_TOOL_RE.test(op))) return ["l"];
   if (LOOM_TOOL_RE.test(name)) return ["r"];
   if (inferActionType(name, false) !== "file_edit") return [];
-  const { dir } = readJsonFile(snapPath(payload.session_id, tmp));
-  if (typeof dir !== "string" || !dir) return [];
+  const dir = readLog(payload.session_id, tmp)?.dir;
+  if (!dir) return [];
   // A patch names its files relative to the session's directory.
   const cwd = checkoutDir(payload);
   return extractFiles(payload.tool_input)
@@ -88,13 +113,16 @@ function storeLines(payload, tmp) {
     .map((rel) => `n ${encodeURIComponent(rel)}`);
 }
 
-/** After a tool call: one append to the session's log when the call saved
- *  something or used a Loom tool. A failed call counts nothing, and neither
- *  does a session whose start wrote no log: its counts are no data. */
+/** After a tool call: both files' times refreshed, so the stale-state sweep
+ *  keeps a session that is still working, and one append to the log when the
+ *  call saved something or used a Loom tool. A failed call counts nothing, and
+ *  neither does a session whose start wrote no log: its counts are no data. */
 export function noteStoreWrite(payload, { tmp = os.tmpdir() } = {}) {
-  if (!payload?.session_id || isErrorEvent("PostToolUse", payload)) return;
+  if (!payload?.session_id) return;
   const log = logPath(payload.session_id, tmp);
-  if (!fs.existsSync(log)) return;
+  if (!touchPrivateFile(log)) return;
+  touchPrivateFile(snapPath(payload.session_id, tmp));
+  if (isErrorEvent("PostToolUse", payload)) return;
   const lines = storeLines(payload, tmp);
   if (!lines.length) return;
   try {
@@ -104,25 +132,12 @@ export function noteStoreWrite(payload, { tmp = os.tmpdir() } = {}) {
   }
 }
 
-/** The log's lines after its header; null when it is missing, too long or
- *  was not started at the session's start. */
-function logLines(sessionId, tmp) {
-  let text;
-  try {
-    text = readPrivateFile(logPath(sessionId, tmp));
-  } catch {
-    return null;
-  }
-  const lines = text.split("\n").filter(Boolean);
-  return text.length <= LOG_MAX && lines[0] === LOG_HEADER ? lines.slice(1) : null;
-}
-
-/** Native files new or changed since the snapshot that no edit in `edited`
- *  (encoded as the log writes them) explains; null when either listing is
- *  missing or cut short. */
-function harnessWrites(snap, edited) {
-  if (snap?.v !== 1 || !snap.dir || snap.truncated || !snap.files || typeof snap.files !== "object") return null;
-  const now = listing({ client: snap.client, dir: snap.dir });
+/** Native files of `client`'s folder `dir` new or changed since the snapshot
+ *  that no edit in `edited` (encoded as the log writes them) names; null when
+ *  either listing is missing or cut short. */
+function harnessWrites(snap, client, dir, edited) {
+  if (!dir || snap?.v !== 1 || snap.truncated || !snap.files || typeof snap.files !== "object") return null;
+  const now = listing(nativeFiles({ client, dir }, { limit: SCAN_CAP + 1 }));
   if (now.truncated) return null;
   return Object.entries(now.files).filter(([rel, [mtimeMs, size]]) => {
     const before = snap.files[rel];
@@ -145,16 +160,16 @@ export function storeWritesAtEnd(
   const sessionId = String(payload?.session_id || "");
   if (!sessionId || !CLIENTS.has(client)) return null;
   if ((view ?? sessionView(sessionId, { env, tmp })).everOff) return null;
-  const lines = logLines(sessionId, tmp);
-  if (!lines) return { client, loom: null, native: null, harness: null };
-  const snap = readJsonFile(snapPath(sessionId, tmp), null);
+  const log = readLog(sessionId, tmp);
+  if (!log) return { client, loom: null, native: null, harness: null };
+  const lines = log.body.split("\n").filter(Boolean);
   const saves = lines.filter((l) => l === "l").length;
   const edits = lines.filter((l) => l.startsWith("n ")).map((l) => l.slice(2));
   const sawLoom = client === "claude-code" || lines.some((l) => l === "l" || l === "r");
   return {
     client,
     loom: sawLoom ? Math.min(COUNT_MAX, saves) : null,
-    native: snap?.dir ? Math.min(COUNT_MAX, edits.length) : null,
-    harness: harnessWrites(snap, new Set(edits)),
+    native: log.dir ? Math.min(COUNT_MAX, edits.length) : null,
+    harness: harnessWrites(readJsonFile(snapPath(sessionId, tmp), null), client, log.dir, new Set(edits)),
   };
 }

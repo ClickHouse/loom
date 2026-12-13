@@ -42,4 +42,5 @@ async def store_write_totals(
     row = await (ch or _default_client()).query_one(
         STORE_WRITE_TOTALS_SQL, params={"org": org, "ns": namespace, "since": since}
     )
-    return dict(row) if row else {"sessions": 0}
+    assert row is not None  # an aggregate with no GROUP BY answers one row
+    return row

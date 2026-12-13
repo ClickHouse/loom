@@ -39,7 +39,8 @@ def test_totals_use_the_primary_key(ch_client: Any) -> None:
         ).result_rows
     ]
     at = next(i for i, line in enumerate(plan) if line.strip() == "PrimaryKey")
-    keys = plan[plan.index(next(line for line in plan[at:] if "Keys:" in line)) + 1 :]
+    k = at + next(i for i, line in enumerate(plan[at:]) if "Keys:" in line)
+    keys = plan[k + 1 :]
     assert [line.strip() for line in keys[:2]] == ["org", "namespace"], "\n".join(plan)
 
 
