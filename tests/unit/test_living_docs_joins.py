@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta
 from itertools import count
 from typing import Any
 
@@ -12,6 +13,7 @@ DOC_A = "repo-doc:abc:docs/a.md"
 DOC_B = "repo-doc:abc:docs/b.md"
 DOC_C = "repo-doc:abc:docs/c.md"
 LONG = "repo-doc:abc:docs/" + "deep/" * 40 + "page.md"
+_START = datetime(2026, 1, 1)
 _TS = count()
 
 
@@ -36,8 +38,9 @@ ANCHORS = [
 
 
 def row(session: str, operation: str, namespace: str = "code-x", **args: Any) -> dict[str, Any]:
-    """A ledger row, later than every row made before it."""
-    ts = f"2026-01-01 00:00:{next(_TS):02d}.000"
+    """A ledger row, later than every row made before it: the export's fixed-width `ts`
+    orders as a string."""
+    ts = f"{_START + timedelta(seconds=next(_TS)):%Y-%m-%d %H:%M:%S}.000"
     return {
         "ts": ts,
         "org": "acme",

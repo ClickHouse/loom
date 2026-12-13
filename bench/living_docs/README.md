@@ -16,9 +16,10 @@ what the read paths do with it:
 | Sessions where a stale hit is followed by a code read, a write or a confirm        | At least 30 %                                                              | `living_docs_joins.py`                               |
 
 The replay calls no model provider when its env file names the fake embedder and LLM, but
-it indexes for hours, so it runs only on request. The labelling is a person's work. Every
-output stays out of commits; the scores land in
-[benchmark results](../../docs/benchmarks/results.md#living-documents).
+it indexes for hours, so it runs only on request. The labelling is a person's work. The
+files of a run (marks, labels, corpus, ledger, state) stay out of commits; its three score
+files are committed as [benchmark results](../../docs/benchmarks/results.md#living-documents)
+describes.
 
 ## 1. History replay
 
@@ -49,10 +50,12 @@ work. The open parts of the repository's marks are then compared with the unit b
 It writes to `out/`: `marks.jsonl` (each part opened or closed), `suppressed.jsonl` (each
 change the `doc_only`, `member_only` or `companion` rule advanced without a part),
 `per_unit.csv`, `corpus.jsonl`, `repos.json` and `state.json`. A killed run continues at
-the unit it was in.
+the unit it was in, with the quiet-rule changes that unit had already made.
 
-A mark part is one anchor's reason on a section's mark: it is what a person labels, and
-what `per_unit.csv` counts. A part opened and closed within one unit is not seen.
+A mark part is one anchor's reason on a section's mark: it is what a person labels. A
+section has one open mark however many of its anchors changed, so `per_unit.csv` counts
+the marks each unit opened, and the parts apart. A part opened and closed within one unit
+is not seen.
 
 ## 2. Labels and the decision
 
@@ -67,30 +70,33 @@ what `per_unit.csv` counts. A part opened and closed within one unit is not seen
 an empty `top_up` is part of the overall figure. A marginal with fewer than 30 parts in the
 whole replay is labelled entirely and reported as small. The same seed draws the same rows.
 
-For each row, open `diff_url` (or diff `commit` in the clone) and the section, and set:
+For each row, open the section and the code change: `diff_url` on GitHub, else
+`git --git-dir work/<host>/<owner>/<name>.git diff <revs>`. Then set:
 
 - `label`: `real_drift` when the section no longer says what the code does, else `noise`;
 - `reason`: for real drift `real_api_change`, `real_behaviour_change` or `other`; for noise
   `renamed_only`, `docstring`, `member_only`, `formatting`, `unrelated_body` or `other`.
 
-Label each row of `suppressed_labels.jsonl` `would_have_been_real_drift` or `not_drift`.
-Then:
+Label each row of `suppressed_labels.jsonl`, read the same way,
+`would_have_been_real_drift` or `not_drift`. Then:
 
 ```bash
 .venv/bin/python bench/living_docs_label.py score --replay out
 ```
 
-`score` prints the table and writes `score.json`. Precision is real drift over labelled
-rows, each with a Wilson 90 % interval. A figure fails when its point estimate is under
-70 % with at least 30 labels, or its upper bound is under 70 % at any count. The decision
-is applied in this order:
+`score` writes `score.json` and prints its Markdown for the results page. Precision is
+real drift over labelled rows, each with a Wilson 90 % interval. A figure fails when its
+point estimate is under 70 % with at least 30 labels, or its upper bound is under 70 % at
+any count. The decision is applied in this order:
 
 1. When `body` fails, body marks default to `label`, and the channels are scored without
    their body labels.
 2. The overall figure must be at least 70 %. A channel or change kind other than `body`
    that fails is fixed, using its top noise reasons, and the replay runs again.
 
-Definition kind and the channel by change kind cells are printed as diagnostics only.
+Definition kind and the channel by change kind cells are printed as diagnostics only. The
+share of suppressed changes that were real drift is printed overall and per quiet rule,
+each with its interval.
 
 ## 3. Top-3 search replay
 
@@ -117,8 +123,8 @@ scanned pages with a text layer. Sources:
   selected by MIME type from its index;
 - PDF and DOCX: the [GovDocs1](https://digitalcorpora.org/corpora/file-corpora/files/)
   file corpus;
-- scans: page images from [RVL-CDIP](https://adamharley.com/rvl-cdip/) made searchable
-  with `tesseract <page> <out> pdf`, and scanned PDFs from GovDocs1.
+- scans: page images from the RVL-CDIP document image dataset made searchable with
+  `tesseract <page> <out> pdf`, and scanned PDFs from GovDocs1.
 
 List them in a manifest, one JSON row each, `{"path", "kind", "scan", "corpus"}`, with
 `path` relative to the manifest. Open each download in its own directory and keep the

@@ -32,13 +32,18 @@ Writes to --out, appending one unit at a time:
                       only members its section does not cite changed), `companion` (a
                       frontmatter file anchor's section row left fresh for a state other
                       than `changed`, which its document row raises)
-    per_unit.csv      mark parts opened per unit, by channel, and parts closed
+    per_unit.csv      a row per unit: the marks it opened (one per section, as Loom counts
+                      them), those with a part of each channel, and the parts it opened
+                      and closed
     corpus.jsonl      at the end: each replayed document with an anchored section, its
                       headings and the symbol names its anchors name (the top-3 replay's
                       corpus queries)
     repos.json        the replayed repositories' LOOM_CODE_REPOS_JSON, which the top-3
                       replay serves marks with
     state.json        progress: a killed run continues at the unit it was in
+    suppressed.<repository>.<i>.jsonl
+                      the quiet-rule changes of the unit in progress, as they are made: a
+                      killed unit keeps them, since its restart does not advance them again
 
 A mark part is one anchor's reason on a section's mark; it is what a person labels
 (`living_docs_label.py`). Running it calls no provider with the fake embedder and LLM in
@@ -61,7 +66,7 @@ import re
 import subprocess
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from itertools import groupby
@@ -73,7 +78,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from bench.code_dependents_replay import load_env  # noqa: E402
-from bench.living_docs_label import CHANNELS, unit_summary, write_jsonl  # noqa: E402
+from bench.living_docs_label import CHANNELS, read_jsonl, unit_summary, write_jsonl  # noqa: E402
 
 DAYS = 90
 PASSES_MAX = 50  # code.refresh calls a unit may take before the replay stops on it
@@ -82,13 +87,23 @@ WAIT_S = 900  # code.refresh's longest wait
 HISTORY_MAX = 500  # episodes of a document read to find the parts a unit closed
 CORPUS_PAGE = 200
 OUTPUTS = ("marks.jsonl", "suppressed.jsonl", "per_unit.csv")
-UNIT_COLUMNS = ("repository", "unit", "tip", "kind", "commits", "marks", *CHANNELS, "closed")
+UNIT_COLUMNS = (
+    "repository",
+    "unit",
+    "tip",
+    "kind",
+    "commits",
+    "marks",
+    *CHANNELS,
+    "parts",
+    "closed",
+)
 # the anchor worker's counts that mean a pass found work
 WORK = ("raised", "advanced", "returned", "baselined", "resolved", "reparsed", "gone", "busy")
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _PR_SUFFIX = re.compile(r"\(#(\d+)\)\s*$")
 _PR_MERGE = re.compile(r"Merge pull request #(\d+)")
-_GITHUB = re.compile(r"github\.com/([^/]+)/([^/]+)")
+_GITHUB = re.compile(r"github\.com[:/]([^/]+)/([^/]+)")
 
 
 @dataclass(frozen=True)
@@ -200,14 +215,15 @@ def remote_of(url: str) -> str:
     return f"{ref}.git"
 
 
-def diff_url(url: str, base: str, tip: str) -> str:
-    """The GitHub page of `tip`'s changes since `base` (of the commit when `base` is '');
-    '' for another host, whose labeller diffs the commits."""
+def diff_fields(url: str, base: str, tip: str) -> dict[str, str]:
+    """Where a labeller reads `tip`'s changes since `base`, or the commit's own when `base`
+    is '': `diff_url`, its GitHub page ('' on another host), and `revs`, what `git diff`
+    takes in the clone (`tip^!`: the commit against its first parent)."""
     m = _GITHUB.search(url.removesuffix(".git"))
-    if not m:
-        return ""
-    page = f"https://github.com/{m.group(1)}/{m.group(2)}"
-    return f"{page}/compare/{base}...{tip}" if base else f"{page}/commit/{tip}"
+    page = f"https://github.com/{m.group(1)}/{m.group(2)}" if m else ""
+    if not base:
+        return {"diff_url": page and f"{page}/commit/{tip}", "revs": f"{tip}^!"}
+    return {"diff_url": page and f"{page}/compare/{base}...{tip}", "revs": f"{base}..{tip}"}
 
 
 def prepare(spec: Spec, work: Path, days: int, until: str) -> dict[str, Any]:
@@ -246,12 +262,20 @@ def repos_json(specs: Sequence[Spec], state: Mapping[str, Any], work: Path, org:
 
 
 def part_id(mark: Any, part: Mapping[str, Any]) -> str:
-    """A part's id in the replay: its episode and its anchor key and opening time."""
-    digest = hashlib.sha256(f"{part['key']}\x00{part['opened_at']}".encode()).hexdigest()
-    return f"{mark.mark_id}/{digest[:10]}"
+    """A part's id in the replay: its episode, then its channel, declaration and opening
+    time, which a relocated section's re-keying keeps (its anchor key does not)."""
+    seed = "\x00".join((part["channel"], part["declared"], part["opened_at"]))
+    return f"{mark.mark_id}/{hashlib.sha256(seed.encode()).hexdigest()[:10]}"
 
 
-def part_row(event: str, repository: str, unit: Unit, url: str, mark: Any, part: Any) -> dict:
+def episode_of(pid: str) -> str:
+    """The mark id a part id begins with."""
+    return pid.partition("/")[0]
+
+
+def part_row(
+    event: str, repository: str, unit: Unit, url: str, mark: Any, part: Any
+) -> dict[str, Any]:
     """A marks.jsonl row. `change_kind` is the part's signature or body for a `changed`
     part, else its state (moved, missing, unresolved)."""
     from server.knowledge.domain.marks import closer_of
@@ -273,8 +297,10 @@ def part_row(event: str, repository: str, unit: Unit, url: str, mark: Any, part:
         "def_kind": part["def_kind"],
         "commit": part["first_commit"],
         # the commit that changed the code, else the whole unit
-        "diff_url": diff_url(
-            url, "" if part["first_commit"] else unit.base, part["first_commit"] or unit.tip
+        **(
+            diff_fields(url, "", part["first_commit"])
+            if part["first_commit"]
+            else diff_fields(url, unit.base, unit.tip)
         ),
         "opened_at": part["opened_at"],
     }
@@ -320,10 +346,23 @@ async def closed_parts(org: str, gone: Mapping[str, Sequence[str]]) -> list[tupl
     return out
 
 
+class Notes:
+    """Where the quiet rules' notes go: the file of the unit in progress, none at a baseline.
+    Each note is appended as it is made, so a killed unit's notes outlive it: the advances
+    they record are committed, and its restart does not make them again."""
+
+    def __init__(self) -> None:
+        self.path: Path | None = None
+
+    def add(self, row: Mapping[str, Any]) -> None:
+        if self.path is not None:
+            write_jsonl(self.path, [row], append=True)
+
+
 @contextmanager
-def quiet_rules_watched(sink: list[dict[str, Any]]) -> Iterator[None]:
-    """The anchor engine with each change a quiet rule advances without a part appended to
-    `sink`: the rules themselves run unchanged."""
+def quiet_rules_watched(notes: Notes) -> Iterator[None]:
+    """The anchor engine with each change a quiet rule advances without a part added to
+    `notes`: the rules themselves run unchanged."""
     from server.knowledge.app.anchor_subject import DocumentAnchors
     from server.knowledge.domain import marks
     from server.knowledge.domain.anchor_rows import is_companion
@@ -332,7 +371,7 @@ def quiet_rules_watched(sink: list[dict[str, Any]]) -> Iterator[None]:
 
     def note(subject: Any, r: Any, path: str, name: str, rule: str) -> None:
         digest = hashlib.sha256(f"{r['anchor_key']}\x00{subject.head}".encode()).hexdigest()
-        sink.append(
+        notes.add(
             {
                 "change_id": digest[:16],
                 "code_namespace": subject.cns,
@@ -427,18 +466,26 @@ async def baseline(spec: Spec, rs: dict[str, Any], org: str, work: Path) -> None
     await reach(org, spec.namespace, base)
 
 
-def unit_row(repository: str, unit: Unit, rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    events = Counter(r["event"] for r in rows)
-    channels = Counter(r["channel"] for r in rows if r["event"] == "opened")
+def unit_row(
+    repository: str, unit: Unit, rows: Sequence[Mapping[str, Any]], before: Collection[str]
+) -> dict[str, Any]:
+    """The unit's per_unit.csv row: `marks` the episodes it opened, one per section as Loom
+    counts them (FR-9), each channel those of them with a part of that channel, and the
+    parts it opened and closed. `before` holds the part ids open before the unit."""
+    was_open = {episode_of(pid) for pid in before}
+    opened = [r for r in rows if r["event"] == "opened"]
+    new = {(m, r["channel"]) for r in opened if (m := episode_of(r["mark_id"])) not in was_open}
+    channels = Counter(channel for _, channel in new)
     return {
         "repository": repository,
         "unit": unit.name,
         "tip": unit.tip,
         "kind": unit.kind,
         "commits": unit.commits,
-        "marks": events["opened"],
+        "marks": len({m for m, _ in new}),
         **{c: channels[c] for c in CHANNELS},
-        "closed": events["closed"],
+        "parts": len(opened),
+        "closed": sum(1 for r in rows if r["event"] == "closed"),
     }
 
 
@@ -460,8 +507,8 @@ def append_unit(
 
 
 def cut_back(out: Path, sizes: Mapping[str, int]) -> None:
-    """Each output as it was when the last unit finished: what a killed run wrote of the
-    unit it was in is written again whole."""
+    """Each output as it was when the last unit finished: the unit a killed run was in is
+    written again whole, its quiet-rule changes from the notes file a restart keeps."""
     for name in OUTPUTS:
         if (out / name).exists():
             os.truncate(out / name, sizes.get(name, 0))
@@ -500,15 +547,17 @@ async def unit_rows(
     ]
 
 
-def suppressed_rows(spec: Spec, unit: Unit, sink: Sequence[Mapping[str, Any]]) -> list[dict]:
+def suppressed_rows(
+    spec: Spec, unit: Unit, notes: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
     """The changes the quiet rules advanced in `unit`, each once, in change id order."""
-    url = diff_url(spec.url, unit.base, unit.tip)
-    once = {s["change_id"]: {**s, "repository": spec.name, "unit": unit.name} for s in sink}
-    return [once[k] | {"diff_url": url} for k in sorted(once)]
+    where = diff_fields(spec.url, unit.base, unit.tip)
+    once = {s["change_id"]: {**s, "repository": spec.name, "unit": unit.name} for s in notes}
+    return [once[k] | where for k in sorted(once)]
 
 
 async def replay_repository(
-    spec: Spec, state: dict[str, Any], org: str, work: Path, out: Path, sink: list[dict]
+    spec: Spec, state: dict[str, Any], org: str, work: Path, out: Path, notes: Notes
 ) -> None:
     """The repository's baseline, then each unit not done yet."""
     from server.code.domain.index.repo_documents import repo_id
@@ -516,6 +565,7 @@ async def replay_repository(
 
     rs = state["repos"][spec.name]
     rid = repo_id(remote_of(spec.url), "")
+    notes.path = None
     if rs["done"] < 0:
         set_query_tag(f"living-docs-replay {spec.name} baseline")
         await baseline(spec, rs, org, work)
@@ -526,14 +576,21 @@ async def replay_repository(
         unit = units[i]
         set_query_tag(f"living-docs-replay {spec.name} {unit.name}")
         git(work / remote_of(spec.url), "update-ref", f"refs/heads/{rs['trunk']}", unit.tip)
-        sink.clear()
+        notes.path = out / f"suppressed.{spec.name}.{i}.jsonl"
         await reach(org, spec.namespace, unit.tip)
         now = await open_parts(org, rid)
         rows = await unit_rows(org, spec, unit, rs["open"], now)
-        append_unit(out, rows, suppressed_rows(spec, unit, sink), unit_row(spec.name, unit, rows))
+        noted = read_jsonl(notes.path) if notes.path.exists() else []
+        append_unit(
+            out,
+            rows,
+            suppressed_rows(spec, unit, noted),
+            unit_row(spec.name, unit, rows, rs["open"]),
+        )
         rs["open"], rs["done"] = held(now), i + 1
         state["sizes"] = {name: (out / name).stat().st_size for name in OUTPUTS}
         save_state(out / "state.json", state)
+        notes.path.unlink(missing_ok=True)
         print(f"{spec.name} {i + 1}/{len(units)} {unit.name}: {len(rows)} parts opened or closed")
 
 
@@ -576,11 +633,11 @@ async def replay(specs: Sequence[Spec], state: dict[str, Any], args: argparse.Na
 
     wire()  # the insert stampers and observers the handlers' writes need
     await get_client().connect()
-    sink: list[dict[str, Any]] = []
+    notes = Notes()
     try:
-        with quiet_rules_watched(sink):
+        with quiet_rules_watched(notes):
             for spec in specs:
-                await replay_repository(spec, state, args.org, args.work, args.out, sink)
+                await replay_repository(spec, state, args.org, args.work, args.out, notes)
         corpus = [row for spec in specs for row in await corpus_rows(args.org, spec)]
         write_jsonl(args.out / "corpus.jsonl", corpus)
     finally:

@@ -1,15 +1,20 @@
 """The release replay's offline parts: the decision rule in its order, the marginal top-ups,
-the sampler's determinism, the label schema and the replay's fetch units."""
+the sampler's determinism, the label schema, the replay's fetch units, part ids and unit
+rows, and the hidden-text and top-3 pass rules."""
 
 from __future__ import annotations
 
 import csv
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
+from bench.living_docs_hidden import score as hidden_score
 from bench.living_docs_label import (
-    CHANNELS,
     FLOOR,
     LABEL_FIELDS,
     MARGINALS,
@@ -18,11 +23,25 @@ from bench.living_docs_label import (
     draw,
     fails,
     label_problems,
+    read_jsonl,
+    render,
     score,
     small_marginals,
     write_jsonl,
 )
-from bench.living_docs_replay import Commit, plan_units
+from bench.living_docs_replay import (
+    UNIT_COLUMNS,
+    Commit,
+    Notes,
+    Spec,
+    Unit,
+    diff_fields,
+    part_id,
+    plan_units,
+    suppressed_rows,
+    unit_row,
+)
+from bench.living_docs_search_replay import QUERIES_MAX, corpus_queries, reduction
 
 NO_SMALL: frozenset[str] = frozenset()
 MARK_FIELDS = ("event", *LABEL_FIELDS)
@@ -41,6 +60,7 @@ def mark(i: int, channel: str, change_kind: str, repository: str = "lib") -> dic
         "change_kind": change_kind,
         "def_kind": "leaf",
         "diff_url": "",
+        "revs": "c1^!",
     }
 
 
@@ -110,6 +130,18 @@ def test_a_failing_channel_names_its_top_noise_reasons_and_stops_the_release() -
     assert report["overall"]["fails"] is False
     assert report["fix_before_release"] == {"channel=automatic": ["renamed_only", "formatting"]}
     assert not report["release"]
+
+
+def test_a_failing_channel_is_fixed_on_the_labels_it_was_scored_on_when_body_fails() -> None:
+    """Body fails on 20 unrelated_body labels: inline, scored without them at 50 %, names
+    its own renamed_only noise, not the body noise that outnumbers it."""
+    rows = labels("inline", "body", 20, 20)
+    rows += labels("inline", "signature", 15, 15, reasons=("renamed_only",))
+    report = decide(rows + passing_rest(), NO_SMALL)
+    assert report["body_marks_default"] == "label"
+    inline = report["marginals"]["channel=inline"]
+    assert (inline["k"], inline["n"], inline["fails"]) == (15, 30, True)
+    assert report["fix_before_release"] == {"channel=inline": ["renamed_only"]}
 
 
 def test_the_release_needs_the_overall_figure_at_seventy_percent_whatever_the_count() -> None:
@@ -199,13 +231,106 @@ def test_a_repository_past_one_mark_per_pull_request_at_p95_is_named_with_its_no
     write_jsonl(tmp_path / "labels.jsonl", rows)
     write_jsonl(tmp_path / "marks.jsonl", ({f: r[f] for f in MARK_FIELDS} for r in rows))
     with (tmp_path / "per_unit.csv").open("w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=["repository", "marks", *CHANNELS])
+        w = csv.DictWriter(f, fieldnames=UNIT_COLUMNS, restval=0)
         w.writeheader()
-        for repo, n in [("mono", 0)] * 18 + [("mono", 3), ("mono", 4), ("lib", 0), ("lib", 1)]:
-            w.writerow({"repository": repo, "marks": n} | dict.fromkeys(CHANNELS, 0))
+        # (marks, parts): mono's busy units open 3 and 4 marks; lib's 5 parts are one mark
+        units = [("mono", 0, 0)] * 18 + [("mono", 3, 9), ("mono", 4, 12), ("lib", 0, 0)]
+        for repo, marks, parts in [*units, ("lib", 1, 5)]:
+            w.writerow({"repository": repo, "marks": marks, "parts": parts})
     report = score(tmp_path)
     assert report["busy_repositories"] == {"mono": ["formatting"]}
     assert report["marks_per_unit"]["mono"]["marks"]["p95"] == 3.0
+    assert report["marks_per_unit"]["lib"]["marks"]["p95"] == 1.0
+    text = render(report)
+    assert "- mono: 3.0 marks per merged pull request at p95; noise formatting." in text
+    assert "| def_kind=leaf | 111/130 = 85.4% (" in text  # a diagnostic, with its interval
+    assert "| inline x body | 30/40 = 75.0% (" in text
+
+
+def test_the_printed_score_lists_what_to_fix_and_the_suppressed_shares_with_intervals() -> None:
+    report = decide([*labels("inline", "body", 36, 4), *passing_rest()], NO_SMALL) | {
+        "fix_before_release": {"change_kind=missing": ["docstring", "formatting"]},
+        "diagnostics": {},
+        "busy_repositories": {},
+        "unlabelled": 0,
+        "suppressed": {"all": Rate(1, 10).as_dict(), "doc_only": Rate(1, 4).as_dict()},
+    }
+    text = render(report)
+    assert "- Fix before the release, then replay again:" in text
+    assert "  - `change_kind=missing`: top noise reasons docstring, formatting." in text
+    assert "| doc_only | 1/4 = 25.0% (" in text
+    assert "| all | 1/10 = 10.0% (" in text
+
+
+def test_a_part_keeps_its_id_when_its_section_relocates_and_its_anchor_is_re_keyed() -> None:
+    episode = SimpleNamespace(mark_id="m-1")
+    part = {"key": "a1", "channel": "inline", "declared": "Invoice", "opened_at": "t0"}
+    pid = part_id(episode, part)
+    assert pid.startswith("m-1/")
+    assert part_id(episode, part | {"key": "a2"}) == pid
+    assert part_id(episode, part | {"channel": "frontmatter"}) != pid
+    assert part_id(episode, part | {"opened_at": "t1"}) != pid
+
+
+def test_a_unit_counts_the_marks_it_opened_once_per_section_and_its_parts_apart() -> None:
+    """Three names one section cites change: one mark of three parts. A part added to a
+    mark open before is a part, not a mark."""
+    unit = Unit("tip", "base", "squash", 1, "#9")
+    opened = [
+        {"event": "opened", "mark_id": "new/1", "channel": "inline"},
+        {"event": "opened", "mark_id": "new/2", "channel": "inline"},
+        {"event": "opened", "mark_id": "new/3", "channel": "automatic"},
+        {"event": "opened", "mark_id": "old/2", "channel": "frontmatter"},
+        {"event": "closed", "mark_id": "gone/1", "channel": "inline"},
+    ]
+    row = unit_row("lib", unit, opened, before={"old/1", "gone/1"})
+    assert set(row) == set(UNIT_COLUMNS)
+    assert (row["marks"], row["inline"], row["automatic"], row["frontmatter"]) == (1, 1, 1, 0)
+    assert (row["parts"], row["closed"]) == (4, 1)
+
+
+def test_a_restarted_unit_keeps_the_quiet_rule_changes_its_first_attempt_noted(
+    tmp_path: Path,
+) -> None:
+    """The notes file outlives the attempt that wrote it; a change noted again is one row."""
+    note = {"change_id": "c1", "anchor": "Invoice", "rule": "doc_only", "commit": "tip"}
+    notes = Notes()
+    notes.add(note)  # a baseline's note goes nowhere
+    assert list(tmp_path.iterdir()) == []
+    notes.path = tmp_path / "suppressed.lib.0.jsonl"
+    notes.add(note)
+    restarted = Notes()
+    restarted.path = notes.path
+    restarted.add(note)
+    restarted.add(note | {"change_id": "c2", "rule": "member_only"})
+    noted = read_jsonl(notes.path)
+    assert len(noted) == 3
+    spec = Spec("lib", "https://github.com/o/n", "")
+    rows = suppressed_rows(spec, Unit("tip", "base", "push", 2, ""), noted)
+    assert [(r["change_id"], r["rule"]) for r in rows] == [
+        ("c1", "doc_only"),
+        ("c2", "member_only"),
+    ]
+    assert rows[0]["revs"] == "base..tip"
+    assert rows[0]["diff_url"] == "https://github.com/o/n/compare/base...tip"
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://github.com/o/n.git", "git@github.com:o/n.git", "ssh://git@github.com/o/n"],
+)
+def test_a_github_remote_in_any_form_links_its_diffs(url: str) -> None:
+    assert diff_fields(url, "", "c1") == {
+        "diff_url": "https://github.com/o/n/commit/c1",
+        "revs": "c1^!",
+    }
+
+
+def test_another_host_has_no_link_and_the_labeller_diffs_revs_in_the_clone() -> None:
+    assert diff_fields("https://git.example.org/o/n.git", "b", "t") == {
+        "diff_url": "",
+        "revs": "b..t",
+    }
 
 
 def commit(sha: str, subject: str, *, parents: int = 1, email: str = "a@x", t: int = 0) -> Commit:
@@ -231,3 +356,72 @@ def test_fetch_units_are_pull_requests_or_series_pushed_together() -> None:
         ("c6", "merge", 1, "c6^0"),
     ]
     assert Counter(u.kind for u in units) == {"merge": 2, "squash": 1, "push": 2}
+
+
+def hidden_run(
+    tmp_path: Path, labels: Sequence[str], *, scan_flag: bool = False, html: int = 300
+) -> dict[str, Any]:
+    """The hidden-text score of the planned corpus (but `html` HTML documents), with a
+    flagged DOCX passage per label and, when asked, a flag on a scan."""
+    plan = {"docx": 400, "html": html, "pdf": 300}
+    docs = [
+        {"path": f"{kind}/{i}", "kind": kind, "scan": kind == "pdf" and i < 100, "corpus": "c"}
+        | {"checked": True, "flags": 0, "error": ""}
+        for kind, n in plan.items()
+        for i in range(n)
+    ]
+    flags = [
+        {"flag_id": f"docx/{i}#b1", "path": f"docx/{i}", "kind": "docx", "scan": False}
+        | {"reason": "white_text", "place": "run", "text": "x"}
+        for i in range(len(labels))
+    ]
+    write_jsonl(
+        tmp_path / "hidden_labels.jsonl",
+        [f | {"label": x} for f, x in zip(flags, labels, strict=True)],
+    )
+    if scan_flag:
+        flags.append(
+            flags[0] | {"flag_id": "pdf/0#b1", "path": "pdf/0", "kind": "pdf", "scan": True}
+        )
+    write_jsonl(tmp_path / "documents.jsonl", docs)
+    write_jsonl(tmp_path / "flags.jsonl", flags)
+    return hidden_score(tmp_path)
+
+
+def test_hidden_text_passes_at_half_a_percent_on_the_planned_corpus_fully_labelled(
+    tmp_path: Path,
+) -> None:
+    one_in_200 = ["visible"] + ["hidden"] * 199
+    assert hidden_run(tmp_path, one_in_200)["passes"]
+    assert not hidden_run(tmp_path, ["visible"] * 2 + ["hidden"] * 198)["passes"]
+    unlabelled = hidden_run(tmp_path, ["", *one_in_200[1:]])
+    assert unlabelled["unlabelled"] == 1 and not unlabelled["passes"]
+    off_plan = hidden_run(tmp_path, one_in_200, html=299)
+    assert not off_plan["corpus"]["as_planned"] and not off_plan["passes"]
+
+
+def test_a_flag_on_a_scan_fails_the_hidden_text_run(tmp_path: Path) -> None:
+    report = hidden_run(tmp_path, ["hidden"] * 200, scan_flag=True)
+    assert report["scan_flags"] == 1 and not report["passes"]
+
+
+def test_the_top3_reduction_is_the_part_of_the_marked_share_that_served_marks_removed() -> None:
+    assert reduction(Rate(10, 30), Rate(6, 30)) == pytest.approx(0.4)
+    assert reduction(Rate(10, 30), Rate(12, 30)) == pytest.approx(-0.2)
+    assert reduction(Rate(0, 30), Rate(0, 30)) is None  # nothing marked to remove
+    assert reduction(Rate(0, 0), Rate(0, 0)) is None
+
+
+def test_corpus_queries_are_each_repositorys_distinct_terms_capped_and_drawn_by_seed() -> None:
+    docs = [
+        {"repository": "b", "headings": [" Setup ", ""], "names": ["Invoice.total"]},
+        {"repository": "b", "headings": ["Setup"], "names": []},
+        {"repository": "a", "headings": [f"h{i:03d}" for i in range(600)], "names": []},
+    ]
+    queries = corpus_queries(docs, seed=7)
+    assert len(queries) == QUERIES_MAX + 2
+    assert len(set(queries[:QUERIES_MAX])) == QUERIES_MAX
+    assert all(q.startswith("h") for q in queries[:QUERIES_MAX])
+    assert queries[QUERIES_MAX:] == ["Invoice.total", "Setup"]
+    assert corpus_queries(list(reversed(docs)), seed=7) == queries
+    assert corpus_queries(docs, seed=8) != queries

@@ -89,6 +89,7 @@ LABEL_FIELDS = (
     "change_kind",
     "def_kind",
     "diff_url",
+    "revs",
 )
 SUPPRESSED_FIELDS = (
     "change_id",
@@ -100,6 +101,7 @@ SUPPRESSED_FIELDS = (
     "name",
     "rule",
     "diff_url",
+    "revs",
 )
 
 
@@ -239,22 +241,23 @@ def small_marginals(marks: Iterable[Mapping[str, Any]]) -> frozenset[str]:
 def decide(labels: Sequence[Mapping[str, Any]], small: frozenset[str]) -> dict[str, Any]:
     """The release decision on labelled marks, body first (module docstring)."""
 
-    def estimate(rows: Sequence[Mapping[str, Any]], field: str, value: str) -> Rate:
-        return rate_of(marginal_rows(rows, field, value, small=f"{field}={value}" in small))
+    def read(rows: Sequence[Mapping[str, Any]], field: str, value: str) -> list[Mapping[str, Any]]:
+        return marginal_rows(rows, field, value, small=f"{field}={value}" in small)
 
-    body = estimate(labels, "change_kind", "body")
-    body_fails = fails(body)
+    body_fails = fails(rate_of(read(labels, "change_kind", "body")))
     # labelled body marks no longer demote, so they no longer count against a channel
     channel_rows = [r for r in labels if r["change_kind"] != "body"] if body_fails else labels
-    marginals = {
-        **{f"channel={c}": estimate(channel_rows, "channel", c) for c in CHANNELS},
-        **{f"change_kind={k}": estimate(labels, "change_kind", k) for k in CHANGE_KINDS},
+    scored = {
+        **{f"channel={c}": read(channel_rows, "channel", c) for c in CHANNELS},
+        **{f"change_kind={k}": read(labels, "change_kind", k) for k in CHANGE_KINDS},
     }
+    marginals = {key: rate_of(rows) for key, rows in scored.items()}
     overall = rate_of(r for r in labels if not r["top_up"])
     # the release needs the overall point estimate at BAR, whatever the count
     overall_fails = overall.point is None or overall.point < BAR
+    # what to fix is read on the labels the failing figure was scored on
     fix = {
-        key: top_reasons(marginal_rows(labels, *key.split("="), small=key in small))
+        key: top_reasons(scored[key])
         for key, rate in marginals.items()
         if key != BODY and fails(rate)
     }
@@ -337,36 +340,62 @@ def _read_csv(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(f))
 
 
-def _row(name: str, rate: Mapping[str, Any]) -> str:
-    cells = [name, str(rate["n"]), str(rate["k"]), "—", "—", "yes" if rate["fails"] else "no"]
-    if rate["point"] is not None:
-        low, high = rate["interval"]
-        cells[3:5] = [f"{rate['point']:.1%}", f"{low:.1%}–{high:.1%}"]
-    return "| " + " | ".join(cells) + " |"
+def share_text(rate: Mapping[str, Any]) -> str:
+    """A rate's dict as `k/n = point (low–high)`, or `—` with nothing labelled."""
+    if rate["point"] is None:
+        return "—"
+    low, high = rate["interval"]
+    return f"{rate['k']}/{rate['n']} = {rate['point']:.1%} ({low:.1%}–{high:.1%})"
+
+
+def _table(head: Sequence[str], rows: Iterable[Sequence[str]]) -> list[str]:
+    lines = ["| " + " | ".join(head) + " |", "| " + " | ".join("---" for _ in head) + " |"]
+    return lines + ["| " + " | ".join(row) + " |" for row in rows]
 
 
 def render(report: Mapping[str, Any]) -> str:
-    """The Markdown of a score, as docs/benchmarks/results.md takes it."""
-    lines = [
-        "| Figure | Labels | Real drift | Precision | 90 % interval | Fails |",
-        "| --- | ---: | ---: | ---: | --- | --- |",
-        _row("overall", report["overall"]),
-        *(
-            _row(name + (" (small)" if rate["small"] else ""), rate)
-            for name, rate in report["marginals"].items()
-        ),
+    """The Markdown of a score, as docs/benchmarks/results.md takes it: the decided figures,
+    the decision, the diagnostics and the suppressed-real shares."""
+    figures = [("overall", report["overall"])] + [
+        (name + (" (small)" if rate["small"] else ""), rate)
+        for name, rate in report["marginals"].items()
+    ]
+    lines = _table(
+        ("Figure", "Real drift of labelled, 90 % interval", "Fails"),
+        ((name, share_text(rate), "yes" if rate["fails"] else "no") for name, rate in figures),
+    )
+    fix = report["fix_before_release"]
+    lines += [
         "",
         f"- Body marks default: `{report['body_marks_default']}`.",
-        f"- Fix before the release: {report['fix_before_release'] or 'none'}.",
+        "- Fix before the release, then replay again:"
+        if fix
+        else "- Fix before the release: none.",
+        *(f"  - `{key}`: top noise reasons {', '.join(reasons)}." for key, reasons in fix.items()),
         f"- Release: {'yes' if report['release'] else 'no'}"
         + ("." if report["complete"] else f" ({report['unlabelled']} rows unlabelled)."),
     ]
-    if "suppressed" in report:
-        rate = report["suppressed"]["all"]
-        lines.append(f"- Suppressed changes that were real drift: {rate['k']} of {rate['n']}.")
     for repo, reasons in report["busy_repositories"].items():
         p95 = report["marks_per_unit"][repo]["marks"]["p95"]
-        lines.append(f"- {repo}: {p95:.1f} marks per merged pull request at p95; noise {reasons}.")
+        noise = ", ".join(reasons) or "none labelled"
+        lines.append(f"- {repo}: {p95:.1f} marks per merged pull request at p95; noise {noise}.")
+    lines += [
+        "",
+        "Diagnostics, never decided on:",
+        "",
+        *_table(
+            ("Cell", "Real drift of labelled, 90 % interval"),
+            ((cell, share_text(rate)) for cell, rate in report["diagnostics"].items()),
+        ),
+    ]
+    if "suppressed" in report:
+        lines += [
+            "",
+            *_table(
+                ("Quiet rule", "Suppressed changes that were real drift, 90 % interval"),
+                ((rule, share_text(rate)) for rule, rate in report["suppressed"].items()),
+            ),
+        ]
     return "\n".join(lines)
 
 

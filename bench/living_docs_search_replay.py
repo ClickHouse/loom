@@ -45,7 +45,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from bench.code_dependents_replay import load_env  # noqa: E402
-from bench.living_docs_label import Rate, read_jsonl  # noqa: E402
+from bench.living_docs_label import Rate, read_jsonl, share_text  # noqa: E402
 
 TOP = 3
 PAGE = 10
@@ -146,7 +146,7 @@ async def replay(args: argparse.Namespace) -> dict[str, Any]:
         AuthInfo(
             subject="living-docs-search-replay",
             org=args.org,
-            namespaces=namespaces,
+            namespaces=tuple(namespaces),
             roles=(Role.VIEWER,),
             is_service_account=False,
         )
@@ -180,18 +180,11 @@ def render(report: Mapping[str, Any]) -> str:
         "| --- | ---: | --- | --- | ---: |",
     ]
     for name, f in report.items():
-        cells = [_share(f["before"]), _share(f["after"])]
+        cells = [share_text(f["before"]), share_text(f["after"])]
         reduction = "—" if f["reduction"] is None else f"{f['reduction']:.0%}"
         label = name + (" (small)" if f["small"] else "")
         lines.append(f"| {label} | {f['queries']} | {cells[0]} | {cells[1]} | {reduction} |")
     return "\n".join(lines)
-
-
-def _share(rate: Mapping[str, Any]) -> str:
-    if rate["point"] is None:
-        return "—"
-    low, high = rate["interval"]
-    return f"{rate['k']}/{rate['n']} = {rate['point']:.1%} ({low:.1%}–{high:.1%})"
 
 
 def main(argv: list[str] | None = None) -> int:
