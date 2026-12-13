@@ -281,6 +281,11 @@ def test_confirm_and_session_guards() -> None:
     ):
         with pytest.raises(ValidationError):
             make(**bad)
+    # each refused ref says why: the sentinel names no session, any other shape is no ref
+    with pytest.raises(ValidationError, match='"-" means no session'):
+        make(ref="session:-#1", confirm_thread_id="-")
+    with pytest.raises(ValidationError, match="ref must look like session:<id>#<turn>"):
+        make(ref="thread t-1 turn 3", confirm_thread_id="t-1")
 
 
 async def test_deletable_reads_whole_session(monkeypatch: pytest.MonkeyPatch) -> None:

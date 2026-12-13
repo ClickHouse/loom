@@ -317,11 +317,17 @@ export function searchRequest(
 // Source held to definitions: the general-purpose languages whose functions and classes
 // the index chunks one by one. There a `function`, a `class_skeleton` and the `symbol` an
 // exact-name search returns name a place to edit; a file's leading comments and imports
-// and its module-level code do not. A unit of any other file is that file's content and
-// counts whatever its kind.
+// and its module-level code do not. A unit of any other file but the C#, PHP, Kotlin and
+// Swift source below is that file's content and counts whatever its kind.
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
+// C#, PHP, Kotlin and Swift source: the `file_header` (leading comments, imports and
+// usings, a package or namespace line) is no place, and every other unit is. These
+// languages' lanes write a `function` per bodied member and no `class_skeleton`, so the
+// lines between members (a class's head, its fields, constants and properties) are
+// `other`, as top-level code is. A file indexed as text is line windows, all `other`.
+const LANE_SOURCE_RE = /\.(?:cs|php|kt|kts|swift)$/i;
 // A test path: a test, tests, __tests__, spec, specs or test data directory, or a
 // test-named file.
 const TEST_PATH_RE =
@@ -457,7 +463,9 @@ function namesFile(text: string, path: string): boolean {
  *  asks for tests, whatever it is, or when `text` names its file; a document when the
  *  query asks for documentation or `text` names it; any other file a fix is not made in
  *  only when `text` names it. In source held to definitions a place is a definition: not
- *  a file's preamble and, unless the query asks for tests, not its module-level code. */
+ *  a file's preamble and, unless the query asks for tests, not its module-level code. In
+ *  C#, PHP, Kotlin and Swift source a place is any unit but the file's preamble
+ *  (`LANE_SOURCE_RE`). */
 function isPlace(unit: PointerUnit, asks: { tests: boolean; docs: boolean }, text: string): boolean {
   const path = String(unit.path || "");
   if (!path) return false;
@@ -467,7 +475,9 @@ function isPlace(unit: PointerUnit, asks: { tests: boolean; docs: boolean }, tex
     if (asks.tests) return true;
     if (!named) return false;
   } else if (!named && ((matches(DOCUMENT_RES) && !asks.docs) || matches(NOT_SOURCE_RES))) return false;
-  if (DEFINITION_KINDS.has(unit.kind ?? "") || !DEFINITION_SOURCE_RE.test(path)) return true;
+  if (DEFINITION_KINDS.has(unit.kind ?? "")) return true;
+  if (LANE_SOURCE_RE.test(path)) return unit.kind !== "file_header";
+  if (!DEFINITION_SOURCE_RE.test(path)) return true;
   return asks.tests && unit.kind === "other";
 }
 

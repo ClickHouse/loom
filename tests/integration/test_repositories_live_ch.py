@@ -286,7 +286,7 @@ async def test_documents_and_chunks_roundtrip(
         "ingested_at": now,
         "content_sha256": sha256_document_text("T\nC"),
     }
-    await documents_repo.insert_one(row, admission=admitting(row), over=0, sources_added=1, ch=ch)
+    await documents_repo.insert_one(row, admission=admitting(row), over=0, ch=ch)
 
     await knowledge_repo.insert_chunks(
         [

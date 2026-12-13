@@ -14,6 +14,7 @@ import contextlib
 import hashlib
 import time
 import uuid
+import weakref
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -722,15 +723,28 @@ def _owner_writes(ch_client: Any, org: str) -> None:
 
 
 async def _connected(work: Any) -> Any:
-    """`work()` with this process's ClickHouse client connected, as a worker's is."""
+    """`work()` with this process's ClickHouse client connected, as a worker's is, on the
+    loop `asyncio.run` gives it. Under the Postgres authority the work opens this
+    process's Postgres pool on that loop (the sources lease's lock, the document heads),
+    and the pool is closed before the loop ends. It is kept in a registry of its own:
+    `pg.close_pool()` refuses while another loop holds a pool, and a test that ran
+    before may have left one on the loop the tests share."""
+    from server.core import pg
     from server.core.ch import get_client
 
     ch = get_client()
-    await ch.connect()
-    try:
-        return await work()
-    finally:
-        await ch.disconnect()
+    with pytest.MonkeyPatch.context() as own:
+        if pg.enabled():
+            for registry in ("_pools", "_opening", "_closing"):
+                own.setattr(pg, registry, weakref.WeakKeyDictionary())
+        await ch.connect()
+        try:
+            return await work()
+        finally:
+            await ch.disconnect()
+            if pg.enabled():
+                await pg.close_pool()
+                assert not pg._pools and not pg._closing, "the pool outlives its loop"
 
 
 async def _pass(org: str) -> Any:
