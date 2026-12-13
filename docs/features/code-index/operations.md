@@ -831,40 +831,32 @@ before it answers, and escapes every label.
   other group reads ([repository groups](repository-groups.md#a-groups-services)).
 - `kind: "change"` draws the symbols a change touches, highlighted, with their direct
   callers and callees. Name the change with `pr_number` or pass a unified `diff` against
-  the indexed commit, not both. A pull request merged inside the indexed commit is read
-  from the PR ledger, else from the mirror, and its diff is mapped as the review brief
-  maps it: reversed, so its old side is the merge the index holds, and placed where the
-  lines are on the indexed commit. Otherwise the pull request is an open one, read through
-  its post-image from the mirror. The touched symbols are the ones `code.impact` finds for
-  the same diff, in its order; the first 40 are drawn and walked one hop on call edges.
-  Past 40 `touched_symbols_capped` is in `causes`, a later touched symbol is drawn only
-  where a walk reaches it, and the summary names where the rest are listed: `code.impact`
-  for an open pull request, the `symbols` section of `code.review_brief` for a merged one.
-  An edge whose call site the change rewrote is drawn thick (`==>`), and the callers and
-  callees on a thick edge are the last neighbours to fold. `unplaced` lists each run of
-  changed lines that no touched symbol holds, such as module-level code, once, as
-  `path:line`: a run that removes or replaces lines at the first of them on the indexed
-  commit, the numbering of the node labels, and a run that only adds lines at its first
-  line on the diff's new side (the result of a `diff`, an open pull request's head, a
-  merged one's parent). A pull request's added lines are placed on its new side, read for
-  up to 50 changed source files. A `diff` has none to read, and neither does a pull
-  request's file past those 50 or one its head did not parse, so a run added there is held
-  by the touched functions that hold it on the indexed commit: every line it replaces, the
-  lines on both sides of it, the decorators of the function below it, or, for an indented
-  run after a function's last line, that function when the run is deeper than its `def`
-  line; a method appended as deep as the `def` line is a new member of the class and is
-  listed. Where the hunk shows neither the `def` line nor another definition at its depth,
-  that line is taken to be one indentation step, as the hunk shows the file's, inside the
-  definition around it; failing that, the function's body lines that it shows set the
-  depth, and a definition shallower than them is taken to be outside the function. In
-  Python, a held run that adds a statement or definition outside the function it edits,
-  such as a new function below an edited one or a new method below an edited method, is
-  listed at that line on the new side. At most 50 entries and 6,000 characters are listed,
-  and the summary counts them all; a file of a merged pull request that changed again
-  since the merge in a way its lines cannot be placed is listed there too
-  (`drifted_since_merge`). A pull request's diff is read up to the 200,000 characters
-  `code.impact` reads, whole files first and never part of a hunk; the summary counts the
-  source files left out (`diff_cut`).
+  the indexed commit, not both. A pull request merged inside the indexed commit is drawn
+  on the indexed commit's lines; any other is an open one, drawn from its head on the
+  mirror. The touched symbols are the ones `code.impact` finds for the same diff, and the
+  first 40 are walked one hop on call edges. Past 40 `touched_symbols_capped` is in
+  `causes` and the summary names where the rest are listed. An edge whose call site the
+  change rewrote is drawn thick (`==>`).
+
+  `unplaced` lists each run of changed lines that no touched symbol holds, once, as
+  `path:line`: a run that replaces lines at its first old line, numbered on the indexed
+  commit as the node labels are, and a run that only adds lines at its first new line, on
+  the diff's new side. A pull request's added lines are placed on its new side (an open
+  pull request's head, a merged one's parent), read for up to 50 changed source files.
+  There, a function whose name the file holds a different number of times on each side (an
+  overload or a property setter added or removed) places none of its added lines, so a run
+  in it is listed. A `diff` has no new side to read, nor has a pull request's file past
+  those 50 or not parsed, so there a run is placed on the indexed commit. A run that
+  replaces lines belongs to the touched symbol holding its first line. A run that only
+  adds lines belongs to the touched symbol holding the line above it, or ending just above
+  it past blank lines, unless its first line of code starts at column 0 and closes no
+  bracket: that new top-level statement is listed.
+
+  At most 50 entries and 6,000 characters are listed, and the summary counts them all. A
+  file of a merged pull request that changed since the merge in a way its lines cannot be
+  placed is listed too (`drifted_since_merge`). A pull request's diff is read up to
+  200,000 characters, whole files first, and the summary counts the source files left out
+  (`diff_cut`). [How a change diagram is built](../../architecture/code-index-architecture.md#diagrams).
 
 `max_nodes` (default 60, at most 200) and `max_edges` (default 120, at most 400) cap the
 drawing. The nodes past the cap fold into one "N more not shown" node, and `omitted_nodes`

@@ -918,71 +918,61 @@ statements.
   `code_index: contract_edges_capped`, and the reply is served but not kept. Every edge
   is dotted and the reply is a lower bound, with tier `contract` when an edge is drawn
   and `""` for a group with none.
-- **Change.** `server/code/app/diagram/change.py` resolves the change's source before the
-  cache is read and without a graph read: a pull request the PR ledger, else the mirror,
-  holds as merged inside the indexed head (`merged_pr_facts`), else an open one named by
-  its head and its merge base with the branch tip as the mirror holds them
-  (`pr_overlay.open_pr_tips`), else a 404. On a miss the touched symbols are
-  `code.impact`'s for the same diff (`impact.diff_touch`). A merged pull request's diff is
-  the one the review brief maps (`review_brief_build.merged_diff` and
-  `reversed_on_index`): reversed, so its old side is the merge commit the index holds,
-  with each file that changed since the merge moved to where its lines are on the indexed
-  head, a test file included (`merged_diff(tests=True)`), since the diagram draws test
-  functions, which the brief does not read as subjects. A file whose lines cannot be moved
-  is left out of the touch, so its lines land on no other code, and is listed in
-  `unplaced` with `drifted_since_merge`. An open pull request is read through its overlay,
-  whose post-image edges carry the head's line numbers. Either diff is cut to
-  `code.impact`'s 200,000 characters at a file boundary (`pr_overlay.cut_diff`), or inside
-  a first file longer than that before the hunk that crosses the cap: a hunk header
-  without its lines reads as changing its whole old range, and with no hunk of that file
-  under the cap nothing is read, since its header alone reads as changing every definition
-  in it. The source files inside the indexed prefixes that the cut leaves out in whole or
-  in part are found as the review brief finds them (`review_brief_build.cut_paths`); the
-  summary counts them and `causes` holds `diff_cut`. The first 40 touched symbols seed one
-  hop of callers and callees (the walk is `_walk_edges`, both directions together); a
-  later touched symbol is drawn, as touched, only where a walk reaches it, and the ones
-  none reaches are counted in the `more` node. An edge is drawn thick when its call line
-  is among the old-side lines the diff rewrites or, for a post-image edge, among the lines
-  it adds; the neighbours on a thick edge rank first, so a lower `max_nodes` folds the
-  changed call sites last. `unplaced` names each run of changed lines (a hunk's run of
-  removed and added lines, or a hunk sent without its lines) that holds a line
-  `place_lines` placed on no definition, once (`diff.unplaced_runs`): a run that removes
-  or replaces lines by the first of them left, an old-side line, and one that only adds
-  lines by the first of them left on the new side. A `diff` reads no new side, and a pull
-  request's file has none when it is past the 50 `_new_side` reads or its head did not
-  parse (`DiffTouch.new_side` names the files read), so `place_lines` places none of the
-  lines added there. For the list such a run is held where the old side holds it in
-  touched definitions (`_not_held`), the ones that touch it: for a run that replaces
-  lines, the innermost definitions that hold them, a class around two of its methods aside
-  (`_FileSpans.owners_of`); for a run that only adds lines, the one
-  `_FileSpans.inserted_in` names, or, where that one is not touched and indentation is the
-  block structure, for decorators, the definition they decorate, the first that starts
-  below them, and for an indented run after a definition's last line, the innermost
-  definition that ends on that line whose body the run is as deep as
-  (`_FileSpans.appended_to`). A row carries no column, so the least depth of a body
-  (`_FileSpans.floor`) is read from the hunks: one past the depth of the definition's own
-  line or of another definition directly in the one around it, since the statements of a
-  block share one depth, any indented line for a top-level one, or one indentation step
-  past the definition around it (`_FileSpans.unit`, the least the hunks show a line go
-  past a block opener directly above it). Where the hunks say none of these, it is the
-  depth of the shallowest line they show in the body, which the body may be shallower
-  than, so a run shallower than that is the definition's unless it starts with a
-  definition or a decorator. The depth tells a statement after a method's last nested
-  block (the method's) from a method appended as deep as its `def` line (the class's).
-  Where indentation is the block structure, a held run that ends the definition it edits
-  and adds a line outside it, past the ones it replaces, counted on both sides, is named
-  by that line, a new-side line (`_new_top`): a line at column 0 or shallower than the
-  body, or, where the body's depth is not shown exactly, a definition shallower than the
-  lines shown; blank lines, comments, decorators and the lines of a string aside. The
-  definition's last line ends outside a string, so the lines the run replaces up to it,
-  read back from there, say whether one is open where the run starts. `causes` still name
-  `code.impact`'s `unmapped_changes`: without a new side the touched symbols stay a floor.
-  The summary's 300 characters cannot hold every count and lever when every cap is hit at
-  once: the counts no other field carries come first (the touched symbols drawn of all,
-  the files cut from the diff, the unplaced runs and drifted files, the changed files not
-  indexed) and fit together, the levers go in a closing sentence that yields first, and a
-  clause past the line yields whole, so only the counts `unplaced`, `omitted_nodes`,
-  `omitted_edges` and `truncated` also carry can be left out.
+- **Change.** `server/code/app/diagram/change.py` draws a pull request or a diff.
+  - The source is resolved before the cache is read and without a graph read: a pull
+    request the PR ledger, else the mirror, holds as merged inside the indexed head
+    (`merged_pr_facts`), else an open one named by its head and its merge base with the
+    branch tip as the mirror holds them (`pr_overlay.open_pr_tips`), else a 404. A merged
+    pull request's diff is the one the review brief maps (`review_brief_build.merged_diff`
+    and `reversed_on_index`): reversed, so its old side is the merge commit the index
+    holds, with each file that changed since the merge moved to where its lines are on the
+    indexed head, a test file included (`merged_diff(tests=True)`), since the diagram
+    draws test functions, which the brief does not read as subjects. A file whose lines
+    cannot be moved is left out of the touch, so its lines land on no other code, and is
+    listed in `unplaced` with `drifted_since_merge`. An open pull request is read through
+    its overlay, whose post-image edges carry the head's line numbers.
+  - Either diff is cut to `code.impact`'s 200,000 characters at a file boundary
+    (`pr_overlay.cut_diff`), or inside a first file longer than that before the hunk that
+    crosses the cap: a hunk header without its lines reads as changing its whole old
+    range, and with no hunk of that file under the cap nothing is read, since its header
+    alone reads as changing every definition in it. The source files inside the indexed
+    prefixes that the cut leaves out in whole or in part are found as the review brief
+    finds them (`review_brief_build.cut_paths`); the summary counts them and `causes`
+    holds `diff_cut`.
+  - On a miss the touched symbols are `code.impact`'s for the same diff
+    (`impact.diff_touch`). The first 40 seed one hop of callers and callees (the walk is
+    `_walk_edges`, both directions together); a later touched symbol is drawn, as touched,
+    only where a walk reaches it, and the ones none reaches are counted in the `more`
+    node. An edge is drawn thick when its call line is among the old-side lines the diff
+    rewrites or, for a post-image edge, among the lines it adds; the neighbours on a thick
+    edge rank first, so a lower `max_nodes` folds the changed call sites last.
+  - `unplaced` names each run of changed lines (a hunk's run of removed and added lines,
+    or a hunk sent without its lines) that holds a line `place_lines` placed on no
+    definition, once (`diff.unplaced_runs`): a run that replaces lines by the first of
+    them left, an old-side line, and one that only adds lines by the first of them left, a
+    new-side line; a blank line is never left. A pull request's file whose head
+    `_new_side` read and parsed (`DiffTouch.new_side`, at most 50 files) has its added
+    lines placed there. A function whose name the file holds a different number of times
+    on each side pairs with no row (`paired_extents`), so a run added in it is named even
+    when its removed lines touch it.
+  - A `diff` has no new side, nor has a pull request's file past those 50 or not parsed,
+    so `place_lines` places none of the lines added there, and a run is left off the list
+    when the touched definitions' old extents hold it (`_held`, over the extents
+    `_FileSpans` reads): a run that replaces lines when one holds its first old line, so a
+    rewritten `def` line is its function's; a run that only adds lines when one holds the
+    old line it follows, or ends above it with only blank lines between them as the hunks
+    show, unless the first of its lines that is neither blank nor a comment starts at
+    column 0 and is no closing bracket (`_new_statement`), a new top-level statement. A
+    row carries no column, so this approximates: a column-0 line added inside a multi-line
+    string is listed, and a method added after a touched method's last line is held.
+    `causes` still name `code.impact`'s `unmapped_changes`: without a new side the touched
+    symbols stay a floor.
+  - The summary's 300 characters cannot hold every count and lever when every cap is hit
+    at once: the counts no other field carries come first (the touched symbols drawn of
+    all, the files cut from the diff, the unplaced runs and drifted files, the changed
+    files not indexed) and fit together, the levers go in a closing sentence that yields
+    first, and a clause past the line yields whole, so only the counts `unplaced`,
+    `omitted_nodes`, `omitted_edges` and `truncated` also carry can be left out.
 - **Reply size.** `fit_to_reply` measures the whole reply as the transport writes it
   (`units.reply_chars`), with the 32-character `trace_run_id` the handler adds, and the
   text in UTF-16 units. It drops nodes and edges from the end of their keep order by the

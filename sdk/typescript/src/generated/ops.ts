@@ -1062,7 +1062,7 @@ export interface CodeDiagramInput {
   agent?: string;
   user_id?: string;
   consumer?: string;
-  /** module: directories and their calls; calls: a symbol's callers and callees; service: a repository group's repositories and the contract edges between them; chan */
+  /** module: directories and their calls; calls: a symbol's callers and callees; service: a group's repositories and contracts; change: what a PR or diff touches. */
   kind: "module" | "calls" | "service" | "change";
   /** module: the directory prefix to draw; '' (default) is the repository root. */
   prefix?: string;

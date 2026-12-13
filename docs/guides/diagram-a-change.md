@@ -65,15 +65,17 @@ says what was drawn and what was cut.
 - A dotted edge is a call resolved by name below confidence 0.8, not by the compiler.
 - `unplaced` lists each run of changed lines that no highlighted symbol holds, such as
   module-level code, once, as `path:line`. A run that removes or replaces lines is named
-  by the first of them on the indexed commit, as the node labels are. A run that only adds
+  by its first line on the indexed commit, as the node labels are. A run that only adds
   lines is named by its first line on the diff's new side: the result of a `diff`, the
-  head of an open pull request, or the merge's parent for a merged one. A line a `diff`
-  adds inside a highlighted function is that function's and is not listed, and so is one a
-  pull request adds in a file whose head was not parsed. A new function or method added
-  below a highlighted one is listed at its line on the new side, in Python even when the
-  same run of lines edits the end of the highlighted one. For a merged pull request
-  `unplaced` also lists a file that changed again since the merge in a way its lines
-  cannot be placed on the indexed commit (`drifted_since_merge` in `causes`).
+  head of an open pull request, or the merge's parent for a merged one. For a `diff`, a
+  line changed inside a highlighted function, or an indented line added directly after it,
+  counts as part of it, and a new statement at column 0 is listed; a pull request's file
+  whose new side was not read is placed the same way. In a file whose new side was read, a
+  function whose name the file holds a different number of times before and after the
+  change (an overload or a property setter added or removed) holds none of the lines added
+  in it, so a run there is listed even when the function is highlighted. For a merged pull
+  request `unplaced` also lists a file that changed again since the merge in a way its
+  lines cannot be placed on the indexed commit (`drifted_since_merge` in `causes`).
 - `epistemic: "lower_bound"` means the diagram may miss nodes or edges; `causes` says
   why ([reading an answer](../features/code-index/overview.md#reading-an-answer)).
 

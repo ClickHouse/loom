@@ -1260,6 +1260,8 @@ def _rows_of(source: str, path: str) -> list[dict[str, Any]]:
                 walk(d.body, "method")
             elif isinstance(d, ast.FunctionDef):
                 out.append({**_row(d.name, path, d.lineno, d.end_lineno or 0), "kind": kind})
+            elif isinstance(d, ast.If):  # a definition under it is the body's own
+                walk(d.body + d.orelse, kind)
 
     walk(ast.parse(source).body, "function")
     return out
@@ -1341,15 +1343,13 @@ _TWO = "def a():\n    return 1\n\n\ndef b():\n    return 2\n"
 _METHODS = "class C:\n    def a(self):\n        return 1\n\n    def b(self):\n        return 2\n"
 _LOOP = "def f():\n    for x in y:\n        g(x)\n"
 _LOOP_METHOD = "class C:\n    def f(self):\n        for x in y:\n            g(x)\n"
-_QUERY = 'def q():\n    return """\nSELECT 1\n"""\n'
-_QUERY_METHOD = "class C:\n    def q(self):\n        return '''\nSELECT 1\n'''\n"
-_DEEP_METHOD = (
-    "class C:\n    def f(self):\n        for x in y:\n            if x:\n                g(x)\n"
-)
-_DECORATED = "import os\n\n\n@lru_cache\ndef f():\n    return 1\n"
-_DECORATED_METHOD = "class C:\n    @lru_cache\n    def f(self):\n        return 1\n"
 _LOOP_METHODS = (
     _LOOP_METHOD.replace("f(self)", "a(self)") + "\n    def b(self):\n        return 2\n"
+)
+# a method defined under an `if` of the class body, which the extractor emits as a member
+_GUARDED = "class C:\n    if FAST:\n        def a(self):\n            return 1\n\n"
+_GUARDED += (
+    "    def b(self):\n        w = []\n        x = 1\n        for v in w:\n            g(v)\n"
 )
 
 
@@ -1362,29 +1362,31 @@ _LOOP_METHODS = (
         (_MODULE, ("@@ -3,1 +3,4 @@", " X = 1", "+Y = 2", "+Z = 3", "+W = 4"), ["src/a.py:4"]),
         # a class body between its members: the class is not touched
         (_MODULE, ("@@ -7,1 +7,2 @@", "     a = 1", "+    b = 2"), ["src/a.py:8"]),
-        # a new top-level function: at its first line that is not blank, also where the
-        # run starts inside `f` by appending to or replacing its last line
+        # a run that only adds lines and starts with a statement at column 0 is a new
+        # top-level statement, at its first line that is not blank: a new function after
+        # `f`'s last line, and a decorator above `f`
         (_MODULE, ("@@ -15,1 +15,4 @@", "     return x", "+", "+", "+def g():"), ["src/a.py:18"]),
-        (
-            _MODULE,
-            ("@@ -15,1 +15,5 @@", "     return x", "+    print(x)", "+", "+", "+def g():"),
-            ["src/a.py:19"],
-        ),
-        (
-            _MODULE,
-            ("@@ -15,1 +15,4 @@", "-    return x", "+    return x + 1", "+", "+", "+def g():"),
-            ["src/a.py:18"],
-        ),
-        # inside `f`, an edit of its `def` line, a decorator added above it, a line appended
-        # to its body, and lines at column 0 inside it (a string's)
+        (_MODULE, ("@@ -12,1 +12,2 @@", " ", "+@cache"), ["src/a.py:13"]),
+        # held by `f`: a run that replaces lines from its first old line in `f`, a rewritten
+        # `def` line included, whatever the run adds; a run that only adds lines after a
+        # line of `f` when its first line that is not blank is indented, whatever follows
         (_MODULE, ("@@ -14,1 +14,2 @@", "     x = 1", "+    y = x"), []),
         (_MODULE, ("@@ -13,1 +13,1 @@", "-def f():", "+def f(y):"), []),
-        (_MODULE, ("@@ -12,1 +12,2 @@", " ", "+@cache"), []),
         (_MODULE, ("@@ -15,1 +15,2 @@", "     return x", "+    print(x)"), []),
         (_MODULE, ("@@ -14,1 +14,4 @@", "     x = 1", '+    q = """', "+SELECT 1", '+"""'), []),
         (
             _MODULE,
             ("@@ -15,1 +15,3 @@", "-    return x", '+    return q("""', "+SELECT 1", '+""")'),
+            [],
+        ),
+        (
+            _MODULE,
+            ("@@ -15,1 +15,4 @@", "-    return x", "+    return x + 1", "+", "+", "+def g():"),
+            [],
+        ),
+        (
+            _MODULE,
+            ("@@ -15,1 +15,5 @@", "     return x", "+    print(x)", "+", "+", "+def g():"),
             [],
         ),
         # in a header-only hunk: inside `f`, and at the top of the file
@@ -1425,11 +1427,9 @@ _LOOP_METHODS = (
             ),
             [],
         ),
-        # a statement appended after a function's last block, deeper than its `def` line,
-        # is the function's: at the end of the file, of a method that ends the class, and
-        # of one between two methods; a method appended as deep as the `def` line is a new
-        # member of the class, and where the hunk does not show the `def` line a run that
-        # starts with a `def` is the class's
+        # an indented statement appended after a touched function's last line: at the end
+        # of the file, of a method that ends the class, of one between two methods, of one
+        # whose `def` line the hunk does not show, and of a method under an `if`
         (
             _LOOP,
             (
@@ -1470,31 +1470,6 @@ _LOOP_METHODS = (
         (
             _LOOP_METHOD,
             (
-                "@@ -1,4 +1,5 @@",
-                " class C:",
-                "     def f(self):",
-                "-        for x in y:",
-                "+        for x in z:",
-                "             g(x)",
-                "+    def n(self):",
-            ),
-            ["src/a.py:5"],
-        ),
-        (
-            _LOOP_METHODS,
-            (
-                "@@ -2,3 +2,4 @@",
-                "     def a(self):",
-                "-        for x in y:",
-                "+        for x in z:",
-                "             g(x)",
-                "+    def n(self):",
-            ),
-            ["src/a.py:5"],
-        ),
-        (
-            _LOOP_METHOD,
-            (
                 "@@ -3,2 +3,3 @@",
                 "-        for x in y:",
                 "+        for x in z:",
@@ -1504,128 +1479,46 @@ _LOOP_METHODS = (
             [],
         ),
         (
-            _LOOP_METHOD,
+            _GUARDED,
             (
-                "@@ -3,2 +3,3 @@",
-                "-        for x in y:",
-                "+        for x in z:",
-                "             g(x)",
-                "+    def n(self):",
-            ),
-            ["src/a.py:5"],
-        ),
-        # where the hunk shows the method's body and not its `def` line, a definition as
-        # deep as that body is the method's
-        (
-            _LOOP_METHOD,
-            (
-                "@@ -3,2 +3,4 @@",
-                "-        for x in y:",
-                "+        for x in z:",
-                "             g(x)",
-                "+        def inner():",
-                "+            pass",
-            ),
-            [],
-        ),
-        # a statement as deep as the method's body, below a block the hunk shows deeper, is
-        # the method's: added by the run that edits its last line, or after it
-        (
-            _DEEP_METHOD,
-            (
-                "@@ -4,2 +4,3 @@",
-                "             if x:",
-                "-                g(x)",
-                "+                g(x, 1)",
+                "@@ -2,3 +2,3 @@",
+                "     if FAST:",
+                "         def a(self):",
+                "-            return 1",
+                "+            return 2",
+                "@@ -8,3 +8,4 @@",
+                "         x = 1",
+                "-        for v in w:",
+                "+        for v in z:",
+                "             g(v)",
                 "+        return 1",
             ),
             [],
         ),
+        # a column-0 comment is read past: the statement below it decides
         (
-            _DEEP_METHOD,
+            _LOOP,
             (
-                "@@ -4,2 +4,3 @@",
-                "-            if x:",
-                "+            if x and y:",
-                "                 g(x)",
-                "+        return 1",
-            ),
-            [],
-        ),
-        # a definition as deep as the method's body, added by the run that edits its last
-        # line below a block the hunk shows deeper: the hunk shows the file's indentation
-        # step, so the method's `def` line is one step inside the class
-        (
-            _DEEP_METHOD,
-            (
-                "@@ -4,2 +4,4 @@",
-                "             if x:",
-                "-                g(x)",
-                "+                g(x, 1)",
-                "+        def inner():",
-                "+            pass",
-            ),
-            [],
-        ),
-        # a string open above the run, closed on the function's last line, which the run
-        # rewrites: its lines at column 0 are the string's, in a function and in a method
-        (_QUERY, ("@@ -3,2 +3,3 @@", " SELECT 1", '-"""', "+WHERE x", '+"""'), []),
-        (
-            _QUERY_METHOD,
-            ("@@ -4,2 +4,3 @@", " SELECT 1", "-'''", "+WHERE x", "+'''"),
-            [],
-        ),
-        # a decorator added above a touched function's decorators, also in a hunk with no
-        # context, and above a method's
-        (
-            _DECORATED,
-            (
-                "@@ -3,4 +3,5 @@",
-                " ",
-                "+@trace",
-                " @lru_cache",
+                "@@ -1,3 +1,5 @@",
                 " def f():",
-                "-    return 1",
-                "+    return 2",
+                "-    for x in y:",
+                "+    for x in z:",
+                "         g(x)",
+                "+# g(x + 1)",
+                "+    return 1",
             ),
             [],
         ),
+        # after blank lines below a touched function's last line: an indented line is the
+        # function's, a column-0 one is a new statement
         (
-            _DECORATED,
-            ("@@ -3,0 +4,1 @@", "+@trace", "@@ -6,1 +7,1 @@", "-    return 1", "+    return 2"),
+            _TWO,
+            ("@@ -1,3 +1,4 @@", " def a():", "-    return 1", "+    return 3", " ", "+    x = 2"),
             [],
         ),
         (
-            _DECORATED_METHOD,
-            (
-                "@@ -1,4 +1,5 @@",
-                " class C:",
-                "+    @trace",
-                "     @lru_cache",
-                "     def f(self):",
-                "-        return 1",
-                "+        return 2",
-            ),
-            [],
-        ),
-        # what the run that edits a method's last line adds after it as deep as the `def`
-        # line is the class's: a method, where the hunk shows only the method's body, and a
-        # class attribute, where it shows the next method's `def` line
-        (
-            _METHODS,
-            ("@@ -3,1 +3,3 @@", "-        return 1", "+        return 3", "+", "+    def n(self):"),
-            ["src/a.py:5"],
-        ),
-        (
-            _METHODS,
-            (
-                "@@ -3,3 +3,4 @@",
-                "-        return 1",
-                "+        return 3",
-                "+    x = 1",
-                " ",
-                "     def b(self):",
-            ),
+            _TWO,
+            ("@@ -1,3 +1,4 @@", " def a():", "-    return 1", "+    return 3", " ", "+x = 2"),
             ["src/a.py:4"],
         ),
     ],
@@ -1634,6 +1527,27 @@ def test_a_raw_diffs_run_is_unplaced_once_unless_a_touched_function_holds_it(
     real_touch, source, hunk, unplaced
 ):
     t = real_touch(_Index(_rows_of(source, "src/a.py")), _file_diff("src/a.py", *hunk), files=[])
+    runs = unplaced_runs(t.unmapped, t.changes, definitions=t.gate_rows[1], touched=t.touched_rows)
+    assert [f"{p}:{n}" for p, n in runs] == unplaced
+
+
+@pytest.mark.parametrize(
+    ("hunk", "unplaced"),
+    [
+        # a closing brace at column 0 is no new statement: the run is `f`'s
+        (("@@ -2,1 +2,4 @@", "   return 1;", "+}", "+", "+int g(void) {"), []),
+        # a definition at column 0 after `f`'s last line is one
+        (
+            ("@@ -2,2 +2,4 @@", "-  return 1;", "+  return 2;", " }", "+", "+int g(void) {"),
+            ["src/a.cc:5"],
+        ),
+    ],
+)
+def test_a_raw_diffs_cpp_run_at_column_0_is_listed_unless_it_closes_a_bracket(
+    real_touch, hunk, unplaced
+):
+    index = _Index([_row("f", "src/a.cc", 1, 3)])
+    t = real_touch(index, _file_diff("src/a.cc", *hunk), files=[])
     runs = unplaced_runs(t.unmapped, t.changes, definitions=t.gate_rows[1], touched=t.touched_rows)
     assert [f"{p}:{n}" for p, n in runs] == unplaced
 

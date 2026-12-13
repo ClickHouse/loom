@@ -673,7 +673,7 @@ One Mermaid flowchart drawn from index rows.
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
-| `kind` | `Literal['module', 'calls', 'service', 'change']` | required | module: directories and their calls; calls: a symbol's callers and callees; service: a repository group's repositories and the contract edges between them; change: what a PR or a diff touches, with callers and callees. |
+| `kind` | `Literal['module', 'calls', 'service', 'change']` | required | module: directories and their calls; calls: a symbol's callers and callees; service: a group's repositories and contracts; change: what a PR or diff touches. |
 | `prefix` | `str` | `''` | module: the directory prefix to draw; '' (default) is the repository root. |
 | `depth` | `int \| None` | `None` | module: directory levels (default 2, at most 4); calls: hops (default 1, at most 3). |
 | `name` | `str` | `''` | calls: the symbol as a name, path:symbol or path:line, as code.symbol takes it. |
@@ -699,7 +699,7 @@ One Mermaid flowchart drawn from index rows.
 | `omitted_nodes` | `int` | The nodes the `more` node stands for. |
 | `omitted_edges` | `int` | The edges read but not drawn: past the cap, or with an end not drawn. |
 | `node_index` | `list[DiagramNode]` | One row per node in id order, the `more` node included. |
-| `unplaced` | `list[str]` | change: "path:line" of each run of changed lines no touched symbol holds, at the first old-side line no symbol holds, else a new-side line; then of a merged PR's files changed since the merge, at a line of the merge; at most 50 entries. |
+| `unplaced` | `list[str]` | change: "path:line" of each run of changed lines no touched symbol holds, old-side for a run that replaces lines, else new-side; then of a merged PR's files changed since the merge, at a line of the merge; at most 50 entries. |
 | `cached` | `bool` | Served from the per-commit cache; for service, and for change from a diff, from this replica's own cache. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 

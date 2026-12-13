@@ -8,9 +8,7 @@ from __future__ import annotations
 import posixpath
 import re
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Collection, Iterable, Iterator
-from functools import cached_property
-from itertools import pairwise
+from collections.abc import Callable, Collection, Iterable
 from typing import Any, Literal, NamedTuple
 
 from server.code.domain.extract.registration import is_registration_caller
@@ -371,10 +369,6 @@ def _file_header_at(lines: list[str], i: int, *, body_seen: bool) -> bool:
 
 
 _DECORATOR_RE = re.compile(r"\s*@\w")
-# A Python line that opens a block, ending in its colon.
-_OPENS_BLOCK = re.compile(
-    r"\s*(?:async\s+)?(?:case|class|def|elif|else|except|finally|for|if|match|try|while|with)\b.*:\s*$"
-)
 
 
 def _indent(text: str) -> int:
@@ -632,9 +626,6 @@ class _FileSpans:
         )
         self.covered = cr.merge_ranges(_span(e) for e in self.extents)
         self.indented = indented
-        self.hunks = hunks
-        # the old lines the hunks show, by line: `floor` reads a row's lines there
-        self.shown = {n: t for h in hunks for n, t in h.old_lines} if indented else {}
         self.parents = _parents(self.rows)
         self.starts = {_span(r)[0]: r for r in self.rows}
         self.ends = {_span(r)[1]: r for r in self.rows}
@@ -651,115 +642,6 @@ class _FileSpans:
     def owners(self, lines: list[int]) -> dict[int, dict[str, Any]]:
         """The innermost row whose old-side extent holds each of `lines` (sorted)."""
         return {n: e["row"] for n, e in _innermost(self.extents, lines).items()}
-
-    def owners_of(self, spans: list[cr.Range]) -> dict[cr.Range, list[dict[str, Any]]]:
-        """By each `(first, last)` of `spans` (disjoint), the innermost rows that hold its
-        old lines (`owners`), which `edited` touches for them, less a row around another of
-        them (a class around two of its methods): in a run whose every line sits in a
-        definition, a line the outer row holds itself is blank or touches it. The lines are
-        those the rows' extents cover, found once for the file and per span by bisection, so
-        the cost follows the file's extent, not what a hunk header claims."""
-        lines = [n for a, b in _clip(cr.merge_ranges(spans), self.covered) for n in range(a, b + 1)]
-        owner = self.owners(lines)
-        out: dict[cr.Range, list[dict[str, Any]]] = {}
-        for a, b in spans:
-            rows = {
-                id(owner[n]): owner[n]
-                for n in lines[bisect_left(lines, a) : bisect_right(lines, b)]
-            }
-            around = {id(p) for r in rows.values() for p in self._around(r)}
-            out[(a, b)] = [r for k, r in rows.items() if k not in around]
-        return out
-
-    def _around(self, row: dict[str, Any]) -> Iterator[dict[str, Any]]:
-        """The rows whose spans hold `row`'s, innermost first."""
-        while (up := self.parents.get(id(row))) is not None:
-            yield up
-            row = up
-
-    @cached_property
-    def start_lines(self) -> list[int]:
-        """The rows' first lines, sorted."""
-        return sorted(self.starts)
-
-    def below(self, line: int) -> dict[str, Any] | None:
-        """The row that starts first below old line `line`."""
-        i = bisect_right(self.start_lines, line)
-        return self.starts[self.start_lines[i]] if i < len(self.start_lines) else None
-
-    @cached_property
-    def members(self) -> dict[int, list[dict[str, Any]]]:
-        """By `id` of each row that holds others, the rows directly inside it."""
-        out: dict[int, list[dict[str, Any]]] = {}
-        for r in self.rows:
-            if (up := self.parents.get(id(r))) is not None:
-                out.setdefault(id(up), []).append(r)
-        return out
-
-    @cached_property
-    def unit(self) -> int | None:
-        """The file's indentation step, as the hunks show it: the least depth a line goes
-        past the block opener directly above it, of the old lines they show and of the
-        lines each run adds. None when they show no such pair."""
-        old = [(t, self.shown[n + 1]) for n, t in self.shown.items() if n + 1 in self.shown]
-        new = [pair for h in self.hunks for b in h.blocks for pair in pairwise(b.added)]
-        steps = [
-            _indent(b) - _indent(a)
-            for a, b in (*old, *new)
-            if _OPENS_BLOCK.match(a) and not is_blank(b) and _indent(b) > _indent(a)
-        ]
-        return min(steps, default=None)
-
-    def _def_depth(self, row: dict[str, Any]) -> int | None:
-        """The depth of `row`'s own line: as the hunks show it or another definition
-        directly in the row around it, since the statements of a block share one depth; 0
-        for a top-level row; else one indentation step (`unit`) past the row around it.
-        None when the hunks do not say."""
-        up = self.parents.get(id(row))
-        for r in [row] if up is None else [row, *self.members[id(up)]]:
-            if (line := self.shown.get(_span(r)[0])) is not None:
-                return _indent(line)
-        if up is None:
-            return 0
-        outer = self._def_depth(up)
-        return None if outer is None or self.unit is None else outer + self.unit
-
-    def floor(self, row: dict[str, Any]) -> tuple[int | None, bool]:
-        """(the least depth of a line of `row`'s body, whether the hunks show it exactly). A
-        row carries no column. Exact: one past the depth of its own line (`_def_depth`).
-        Else the depth of the shallowest line the hunks show in the row, walking up from
-        its last line while they show them, that is indented and neither blank nor a
-        comment (a column-0 line in a body is a string's or a comment), which its body may
-        be shallower than; None when they show none of these."""
-        if (depth := self._def_depth(row)) is not None:
-            return depth + 1, True
-        start, end = _span(row)
-        depths: list[int] = []
-        while end > start and (text := self.shown.get(end)) is not None:
-            if _indent(text) and not is_blank(text) and not text.lstrip().startswith("#"):
-                depths.append(_indent(text))
-            end -= 1
-        return min(depths, default=None), False
-
-    def appended_to(self, after: int, first: str) -> dict[str, Any] | None:
-        """The row that holds an indented run added below old line `after` by the depth of
-        the run's first line that is not blank (`first`): of the rows that end on `after`,
-        innermost first, the first whose body the run is as deep as (`floor`). This tells a
-        statement after a function's last nested block, as deep as its body, from a method
-        appended to a class around it, as deep as its `def` line. Where the hunks do not
-        show the body's depth exactly, a run shallower than the lines they show in it is
-        the row's unless it starts with a definition or a decorator, which may be a member
-        of the row around it. None when no row that ends on `after` holds the run: the row
-        around them, which holds the line below (`inserted_in`), holds it, or none does."""
-        depth = _indent(first)
-        member = bool(_DEFINES_RE.match(first) or _DECORATOR_RE.match(first))
-        row = self.ends.get(after)
-        while row is not None and _span(row)[1] == after:
-            floor, exact = self.floor(row)
-            if (floor is not None and depth >= floor) or not (exact or member):
-                return row
-            row = self.parents.get(id(row))
-        return None
 
     def inserted_in(self, ins: Insertion) -> dict[str, Any] | None:
         """The definition an insertion edits. It sits between two old lines and is inside
@@ -1180,14 +1062,12 @@ class _Run(NamedTuple):
 
     # the line it is named by (`unplaced_runs`)
     line: int
-    # a line it removes or replaces is left: the old side holds it in no definition
-    removes: bool
     # the old lines it replaces, None for a run that only adds lines
     old: cr.Range | None
-    # the insertion a run that only adds lines is
-    insertion: Insertion | None
-    # its lines as the hunk shows them, None for a hunk sent without its lines
-    block: Block | None = None
+    # the old line a run that only adds lines follows
+    after: int | None
+    # the lines it adds as the hunk shows them, none for a hunk sent without its lines
+    added: tuple[str, ...] = ()
 
 
 def unplaced_runs(
@@ -1199,35 +1079,24 @@ def unplaced_runs(
     new_side: Collection[str] = (),
 ) -> list[tuple[str, int]]:
     """`(path, line)` of each run of changed lines that holds a line `place_lines` placed
-    on no definition (`unmapped`), once, in path and line order. A run is one of a hunk's
-    runs of changed lines (`Block`), or a hunk sent without its lines. One that removes or
-    replaces lines is named by the first of them left, else by its first, an old-side line
-    (the revision the index holds); one that only adds lines by the first of them left, a
-    new-side line (the header's first new line for a hunk sent without its lines).
-
-    In a file whose new side was not read (one not in `new_side`), `place_lines` placed no
-    line it adds, and a run is not named for those lines where the old side holds it in
-    `touched` definitions, as an edit inside them is (`_not_held`, over the files'
-    `definitions`, classes included). A statement appended after a touched function's last
-    nested block is held by it, the class around it aside, by the depth of the run's first
-    line (`_FileSpans.appended_to`), and so are decorators added above its decorators. A
-    run outside every touched definition (module-level code, a class body between its
-    members, a method appended after a touched one, a new top-level function) is still
-    named, and so is a held run that adds a statement or definition outside the definition
-    it ends, by that line on the new side (`_new_top`)."""
-    by_path: dict[str, list[dict[str, Any]]] = {}
+    on no definition (`unmapped`), once, in path and line order: a run that replaces lines
+    by the first of them left (old side), one that only adds lines by the first of them
+    left (new side). A file not in `new_side` has none of its added lines placed, so there
+    a run is listed only when no `touched` definition of `definitions` holds it (`_held`)."""
+    touched_ids = {(str(r["path"]), str(r["symbol_id"])) for r in touched}
+    held: dict[str, list[dict[str, Any]]] = {}
     for r in definitions:
-        by_path.setdefault(str(r["path"]), []).append(r)
-    touched_ids: dict[str, set[str]] = {}
-    for r in touched:
-        touched_ids.setdefault(str(r["path"]), set()).add(str(r["symbol_id"]))
+        if (str(r["path"]), str(r["symbol_id"])) in touched_ids:
+            held.setdefault(str(r["path"]), []).append(r)
     out: list[tuple[str, int]] = []
     for p, lines in unmapped.items():
         hunks = changes.get(p, [])
         runs = _unmapped_runs(hunks, lines)
         if p not in new_side:
-            spans = _FileSpans(by_path.get(p, []), hunks, indented=lang_for_path(p) == "python")
-            runs = _not_held(spans, runs, touched_ids.get(p, set()))
+            lang = lang_for_path(p)
+            covered = _FileSpans(held.get(p, []), hunks, indented=lang == "python").covered
+            shown = {n: t for h in hunks for n, t in h.old_lines}
+            runs = [r for r in runs if not _held(r, covered, shown, lang)]
         out += [(p, r.line) for r in runs]
     return sorted(out)
 
@@ -1243,25 +1112,24 @@ def _unmapped_runs(hunks: list[Hunk], lines: list[tuple[int, int, Side]]) -> lis
         if not h.blocks:  # one run: the old range it replaces or the line it follows
             first, count = h.new
             span = h.removed[0] if h.removed else None
-            ins = h.inserted[0] if h.inserted else None
+            ins = h.inserted[0].after if h.inserted else None
             removed = _first_in(old, *span) if span else None
             if removed is not None:
-                out.append(_Run(removed, True, span, ins))
-            elif (ins is not None and ins.after in after) or (
+                out.append(_Run(removed, span, None))
+            elif ins in after or (
                 count > 0 and _first_in(new, first, first + count - 1) is not None
             ):
-                out.append(_Run(span[0] if span else first, False, span, ins))
+                out.append(_Run(span[0] if span else first, span, None if span else ins))
             continue
-        insertions = {i.after: i for i in h.inserted}
         for b in h.blocks:
             span = (b.after + 1, b.after + len(b.removed)) if b.removed else None
             removed = _first_in(old, *span) if span else None
             added = _first_in(new, b.new, b.new + len(b.added) - 1) if b.added else None
             if removed is not None:
-                out.append(_Run(removed, True, span, None, b))
+                out.append(_Run(removed, span, None, b.added))
             elif added is not None:
-                ins = None if span else insertions.get(b.after)
-                out.append(_Run(span[0] if span else added, False, span, ins, b))
+                ins = None if span else b.after
+                out.append(_Run(span[0] if span else added, span, ins, b.added))
     return out
 
 
@@ -1271,101 +1139,32 @@ def _first_in(marked: list[cr.Range], a: int, b: int) -> int | None:
     return max(marked[i][0], a) if i < len(marked) and marked[i][0] <= b else None
 
 
-def _not_held(spans: _FileSpans, runs: list[_Run], touched: set[str]) -> list[_Run]:
-    """`runs` less those left only for lines they add that the old side holds in
-    definitions of `touched`, the ids of the file's touched rows (`unplaced_runs`). A run
-    that replaces lines is held when the innermost definitions that hold them are all
-    touched (`_FileSpans.owners_of`), one that only adds lines when a touched definition
-    holds it (`_inserted_owner`). A held run that adds a statement or definition outside
-    the definition it ends is named by that line instead (`_new_top`), so a function added
-    below a touched one, or a method below a touched method, is listed."""
-    owners = spans.owners_of([r.old for r in runs if not r.removes and r.old])
-    out: list[_Run] = []
-    for r in runs:
-        if r.removes:
-            out.append(r)
-            continue
-        owner = None
-        if r.old is not None:
-            rows = owners[r.old]
-            if rows and all(str(x["symbol_id"]) in touched for x in rows):
-                owner = max(rows, key=lambda x: _span(x)[0])  # the last, which the run may end
-        elif r.insertion is not None:
-            owner = _inserted_owner(spans, r.insertion, r.block, touched)
-        if owner is None:
-            out.append(r)
-        elif (top := _new_top(spans, r.block, owner)) is not None:
-            out.append(r._replace(line=top))
-    return out
+def _held(run: _Run, covered: list[cr.Range], shown: dict[int, str], lang: str) -> bool:
+    """Whether a touched definition's old extent (`covered`) holds `run`, read with no new
+    side: its first old line for a run that replaces lines, else the old line it follows or
+    the last one above it past blank lines (`shown`), unless it is a new top-level
+    statement (`_new_statement`). `    return 1` added after a touched function's last line
+    is held, `X = 1` there is not."""
+    if run.old is not None:
+        return _first_in(covered, run.old[0], run.old[0]) is not None
+    if run.after is None or _new_statement(run.added, lang):
+        return False
+    top = run.after
+    while top in shown and is_blank(shown[top]):
+        top -= 1
+    return _first_in(covered, top, run.after) is not None
 
 
-def _inserted_owner(
-    spans: _FileSpans, ins: Insertion, block: Block | None, touched: set[str]
-) -> dict[str, Any] | None:
-    """The definition of `touched` that the old side holds the run `ins` adds (`block`, its
-    lines) in: the one it touches (`_FileSpans.inserted_in`), or, where that one is not
-    touched and indentation is the block structure, for decorators, the definition they
-    decorate, the first that starts below them (above it, a decorator stack the index
-    does not hold: a Python row starts at its `def` line), and for a run whose first line
-    that is not blank is indented, the one that ends on the line above the run and holds
-    it by depth (`_FileSpans.appended_to`). None when no touched definition holds it."""
-    row = spans.inserted_in(ins)
-    held = row is not None and str(row["symbol_id"]) in touched
-    if not held and spans.indented and block is not None:
-        if ins.decorates:  # only decorators and blank lines may stand between them and it
-            row = spans.below(ins.after)
-        else:
-            first = next((t for t in block.added if not is_blank(t)), "")
-            row = spans.appended_to(ins.after, first) if _indent(first) else None
-    return row if row is not None and str(row["symbol_id"]) in touched else None
-
-
-def _new_top(spans: _FileSpans, block: Block | None, owner: dict[str, Any]) -> int | None:
-    """Where indentation is the block structure, the new line of the first statement or
-    definition outside `owner` that a held run (`block`) adds past the ones it replaces,
-    when the run ends `owner`, the touched definition that holds its last old lines: a line
-    that is neither blank nor a comment nor a decorator nor inside a string, at column 0
-    or shallower than the owner's body (`_FileSpans.floor`); where the hunks do not show
-    that depth exactly, a definition shallower than the lines they show in it, as
-    `appended_to` reads a run. Counted on both sides, so a rewritten `def` line adds none.
-    The owner's last line ends outside a string, so the lines the run replaces up to it,
-    read back from there, say whether one is open where the run starts. None otherwise,
-    and for a hunk sent without its lines."""
-    end = _span(owner)[1]
-    if block is None or not spans.indented or end > block.after + len(block.removed):
-        return None
-    floor, exact = spans.floor(owner)
-    opened = _open_string(reversed(block.removed[: end - block.after]))
-
-    def outside(t: str) -> bool:
-        depth = _indent(t)
-        if is_blank(t) or _DECORATOR_RE.match(t) or t.lstrip().startswith("#"):
-            return False
-        shallower = floor is not None and depth < floor
-        return not depth or (shallower and (exact or bool(_DEFINES_RE.match(t))))
-
-    def tops(lines: tuple[str, ...]) -> list[int]:
-        out: list[int] = []
-        quote = opened
-        for k, t in enumerate(lines):
-            if not quote and outside(t):
-                out.append(k)
-            quote = _open_string((t,), quote)
-        return out
-
-    added, k = tops(block.added), len(tops(block.removed))
-    return block.new + added[k] if len(added) > k else None
-
-
-def _open_string(lines: Iterable[str], quote: str = "") -> str:
-    """The triple quote of the string open after `lines`, read from `quote`, the one open
-    before them ('' for none): an odd count of a triple quote on a line opens or closes
-    one. Read backwards, from where none is open, it is the one open before them."""
-    for t in lines:
-        for q in ('"""', "'''"):
-            if t.count(q) % 2 and quote in ("", q):
-                quote = "" if quote else q
-    return quote
+def _new_statement(added: tuple[str, ...], lang: str) -> bool:
+    """Whether the first of `added` that is neither blank nor a comment starts at column 0
+    and is no closing bracket: `X = 1` is a new top-level statement, `    return 1` and a
+    C++ `}` are not."""
+    comment = ("//", "/*", "*") if lang == "cpp" else ("#",)
+    for t in added:
+        s = t.strip(_ASCII_SPACE)
+        if s and not s.startswith(comment):
+            return t[0] not in _ASCII_SPACE and s[0] not in ")]}"
+    return False
 
 
 def _outside_structs(

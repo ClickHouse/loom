@@ -1813,9 +1813,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(`depth` 1-3); service: a `repo_group`'s repositories and the HTTP, IDL and "
         "package contracts between them; change: a merged or open `pr_number`, or a "
         "`diff` — touched symbols highlighted with their callers and callees, changed call "
-        "sites drawn thick, lines no symbol holds in `unplaced`. Paste `mermaid` unchanged "
-        "inside a ```mermaid code block. Symbol nodes carry path:line; edges come only "
-        "from index rows; `summary` says what was cut and how to narrow."
+        "sites drawn thick, lines no symbol holds in `unplaced`. For a `diff`, an indented "
+        "line added directly after a touched definition counts as part of it, and a new "
+        "column-0 statement is listed. Paste `mermaid` unchanged inside a ```mermaid code "
+        "block. Symbol nodes carry path:line; edges come only from index rows; `summary` "
+        "says what was cut and how to narrow."
     ),
     "code.context_pack": (
         "Briefing at the START of a task, instead of exploring file by file. "
