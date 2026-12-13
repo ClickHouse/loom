@@ -743,10 +743,16 @@ async def test_an_unreadable_repository_answers_as_an_unknown_one(
 
     ns, tag = _ns(), uuid.uuid4().hex[:6]
     rid, name = indexed.rid, indexed.name
-    text = (
-        "---\npaths: [src/gone.py]\n---\n# Guide\n\n"
-        "<!-- loom:covers src/billing.py#charge #nowhere -->\n"
-    )
+
+    def anchored(frontmatter: str = "") -> str:
+        """A missing file and two symbols nothing defines, under one frontmatter block
+        that starts with `frontmatter`."""
+        return (
+            f"---\n{frontmatter}paths: [src/gone.py]\n---\n# Guide\n\n"
+            "<!-- loom:covers src/billing.py#charge #nowhere -->\n"
+        )
+
+    text = anchored()
     read, uri = f"doc://read-{tag}", f"doc://unknown-{tag}"
     with _writer(ns, indexed.trunk):
         reader = await _upsert(ns, read, text, tags=[f"repo:{rid}"])
@@ -771,10 +777,8 @@ async def test_an_unreadable_repository_answers_as_an_unknown_one(
                 ],
             )
         )
-        named = await _upsert(ns, f"doc://named-{tag}", f"---\nloom-repo: {name}\n---\n{text}")
-        nothing = await _upsert(
-            ns, f"doc://nothing-{tag}", f"---\nloom-repo: acme/nothing\n---\n{text}"
-        )
+        named = await _upsert(ns, f"doc://named-{tag}", anchored(f"loom-repo: {name}\n"))
+        nothing = await _upsert(ns, f"doc://nothing-{tag}", anchored("loom-repo: acme/nothing\n"))
         named_outline = await _outline(ns, f"doc://named-{tag}")
         nothing_outline = await _outline(ns, f"doc://nothing-{tag}")
     assert unknown == [

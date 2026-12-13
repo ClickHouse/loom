@@ -81,7 +81,9 @@ def _writer_reads(ctx: WriteContext) -> WriterReads | None:
 
 async def _plan(ctx: WriteContext, at: datetime) -> RevisionPlan:
     if ctx.row is None:
-        return await anchoring.delete_plan(ctx.org, ctx.namespace, ctx.source_uri, at=at)
+        return await anchoring.delete_plan(
+            ctx.org, ctx.namespace, ctx.source_uri, writer=ctx.actor, at=at
+        )
     return await anchoring.plan_revision(
         ctx.row,
         writer=ctx.actor,

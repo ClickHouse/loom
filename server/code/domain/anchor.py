@@ -24,7 +24,8 @@ from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.python_names import import_forms
 
 _TICKS = re.compile(r"`([^`\n]{3,160})`")
-_IDENT = re.compile(r"~?[A-Za-z_]\w*(?:(?:::|\.)~?[A-Za-z_]\w*)*")
+# One code name as written: `Name`, `A::b`, `a.b`, `~Dtor`.
+IDENT = re.compile(r"~?[A-Za-z_]\w*(?:(?:::|\.)~?[A-Za-z_]\w*)*")
 _PYTEST_NODE_ID = re.compile(
     r"(?<![\w./\\-])(?:[A-Za-z]:)?(?:[\w.-]*[/\\])+[\w.-]+\.py(?:::[^\W\d]\w*)+"
 )
@@ -177,7 +178,7 @@ def mentions(text: str, *, cap: int = 16) -> list[Mention]:
     found: list[tuple[int, int, str, bool]] = []
     for m in _TICKS.finditer(text):
         span = m.group(1).strip().split("(", 1)[0]
-        if _IDENT.fullmatch(span):
+        if IDENT.fullmatch(span):
             found.append((m.start(), m.end(), span, False))
     for rx, in_prose in (
         (_QUALIFIED, False),
@@ -225,7 +226,7 @@ _FENCED = re.compile(r"^[ \t]*(```|~~~)[^\n]*\n.*?(?:^[ \t]*\1[^\n]*$|\Z)", re.M
 _URL = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s`]+")
 _QUOTED = re.compile(r"\"[^\"\n]*\"|(?<!\w)'[^'\n]+'(?!\w)")
 _TICKED = re.compile(r"`([^`\n]+)`")
-_TICKED_NAME = re.compile(rf"\s*({_IDENT.pattern})(?:\(\))?\s*")
+_TICKED_NAME = re.compile(rf"\s*({IDENT.pattern})(?:\(\))?\s*")
 # what joins a name to something longer when it touches it: a path, a flag, an anchor,
 # an assignment, an address, a quote
 _JOINS_BEFORE = frozenset("/-#=@\"'.:")

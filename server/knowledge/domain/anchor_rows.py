@@ -103,9 +103,13 @@ def anchor_row(base: Mapping[str, Any] | None = None, *, version: int, **fields:
     return cast(AnchorRow, row)
 
 
-def tombstones(rows: Sequence[AnchorRow], at: datetime) -> list[AnchorRow]:
-    """A tombstone version of each of `rows`, past the version it was read at."""
-    return [anchor_row(r, version=version_after(r["version"], at), tombstoned_at=at) for r in rows]
+def tombstones(rows: Sequence[AnchorRow], at: datetime, *, actor: str) -> list[AnchorRow]:
+    """A tombstone version of each of `rows` written by `actor`, past the version it was
+    read at."""
+    return [
+        anchor_row(r, version=version_after(r["version"], at), actor=actor, tombstoned_at=at)
+        for r in rows
+    ]
 
 
 def full_key(row: Mapping[str, Any]) -> tuple[str, ...]:

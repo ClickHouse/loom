@@ -162,6 +162,7 @@ class _Merge:
     def __init__(self, inp: PlanInput, at: datetime) -> None:
         self.inp = inp
         self.at = at
+        self.actor = inp.identity["actor"]  # the act that writes every version of the plan
         self.changed = _changed(inp)
         self.context = inp.previous_scope != inp.scope
         self.live = {r["anchor_key"]: r for r in inp.stored if r["tombstoned_at"] is None}
@@ -218,7 +219,7 @@ class _Merge:
         elif self.still_cited(r, p):
             self.lost(r, p)
         else:
-            self.rows.extend(tombstones([p], self.at))
+            self.rows.extend(tombstones([p], self.at, actor=self.actor))
             self.reanchored.append((p, self.insert(r, p), self.cause(r["section_key"])))
 
     def still_cited(self, r: AnchorRowIn, p: AnchorRow) -> bool:
@@ -250,6 +251,7 @@ class _Merge:
             "checked_commit": self.commit(r),
             "reason": r["reason"],
             "checked_at": self.at,
+            "actor": self.actor,
         }
         if p["muted_at"] is None:
             ambiguous = r["reason"] == "ambiguous"
@@ -268,6 +270,7 @@ class _Merge:
         row = anchor_row(
             p,
             version=version_after(p["version"], self.at),
+            actor=self.actor,
             section_path=section_path,
             section_sha256=section_sha256,
         )
@@ -297,7 +300,7 @@ def plan(inp: PlanInput, resolved: Sequence[AnchorRowIn], *, at: datetime) -> An
         w = wanted.get(key)
         if w is None:
             cause = m.removal(p)
-            m.rows.extend(tombstones([p], at))
+            m.rows.extend(tombstones([p], at, actor=m.actor))
             m.removed.append((p, cause))
         else:
             path = m.paths.get(w.section_key, [])

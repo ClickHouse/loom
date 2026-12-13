@@ -5056,12 +5056,18 @@ def test_loom_search_under_a_code_scope_serves_no_decision_to_a_non_reader(
 
 # ---- anchor_warnings and the outline: an unreadable repository answers as an unknown one ----
 
-# A missing file and two symbols nothing defines: a reader of the repository is told the
-# commit each was checked at.
-_ANCHORED = (
-    "---\npaths: [src/gone.py]\n---\n# Guide\n\n"
-    "<!-- loom:covers src/billing.py#charge #nowhere -->\n"
-)
+
+def _anchored(frontmatter: str = "") -> str:
+    """A missing file and two symbols nothing defines, under one frontmatter block that
+    starts with `frontmatter`: a reader of the repository is told the commit each was
+    checked at."""
+    return (
+        f"---\n{frontmatter}paths: [src/gone.py]\n---\n# Guide\n\n"
+        "<!-- loom:covers src/billing.py#charge #nowhere -->\n"
+    )
+
+
+_ANCHORED = _anchored()
 _NO_REPO = "0a1b2c3d4e"  # a repository id no registry holds
 
 
@@ -5198,7 +5204,7 @@ def test_an_unreadable_repository_answers_anchor_warnings_and_the_outline_as_an_
             {
                 **at,
                 "source_uri": f"doc://named-{ref}-{tag}",
-                "content": f"---\nloom-repo: {ref}\n---\n{_ANCHORED}",
+                "content": _anchored(f"loom-repo: {ref}\n"),
             },
         )
         for ref in (r.name, "acme/nothing")

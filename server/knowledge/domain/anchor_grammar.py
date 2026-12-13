@@ -22,7 +22,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
-from server.code.domain.anchor import _IDENT, Mention, cited_names, code_spans, mention_worthy
+from server.code.domain.anchor import IDENT, Mention, cited_names, code_spans, mention_worthy
 from server.code.domain.anchor_globs import (
     CompiledGlob,
     GlobSyntax,
@@ -34,6 +34,7 @@ from server.code.domain.index.remote import repo_id_of
 from server.knowledge.domain.frontmatter import TOO_LARGE, Frontmatter
 from server.knowledge.domain.section_split import blank_markers, marker_lines
 from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, SectionLookup, keyed
+from server.memory.domain.instruction_lines import LEARNED, MARKER_RE, SETUP_END, SETUP_START
 
 # Raised by one each time what a parse yields changes, so stored records re-parse.
 PARSE_VERSION = 1
@@ -163,7 +164,7 @@ def parse_entry(entry: str) -> Declared | AnchorWarning:
     if "#" in e:
         left, _, right = e.partition("#")
         right = right.removesuffix("()")
-        if not _IDENT.fullmatch(right):
+        if not IDENT.fullmatch(right):
             return _bad(e, "bad_name")
         if is_glob(left):
             return _bad(e, "glob_symbol")
@@ -221,6 +222,14 @@ def _tokens(anchors: str) -> list[str]:
     return [next(g for g in m.groups() if g is not None) for m in _TOKEN.finditer(anchors)]
 
 
+def _instruction_marker(line: str) -> bool:
+    """Whether a marker line is one Loom writes into an instruction file (the learned
+    section's start, a setup block's ends, a rule's memory marker): no anchor and no
+    typo, and the writer cannot drop it without breaking the instruction sync."""
+    s = line.strip()
+    return s in (LEARNED, SETUP_END) or s.startswith(SETUP_START) or bool(MARKER_RE.fullmatch(s))
+
+
 class _Declarations:
     """The declarations and text warnings `parse_document` gathers, in text order."""
 
@@ -265,6 +274,8 @@ class _Declarations:
             section = self.sections.at(offset)
             section_key = section.key if section is not None else DOCUMENT_KEY
             covers = INLINE_COVERS.match(line)
+            if covers is None and _instruction_marker(line):
+                continue
             entries = _tokens(covers["anchors"]) if covers is not None else []
             if not entries:
                 where = self.sections.address(section_key)

@@ -76,7 +76,12 @@ An anchor is declared through a channel: the frontmatter (`paths`, `globs`, `app
 (`#Name`, `path#Name`), a file and a glob, read by
 `server/knowledge/domain/anchor_grammar.py`; what it cannot read becomes a warning, never
 a refusal. An anchor's key hashes its section key, channel and text, so the same
-declaration in the same section is the same anchor across revisions.
+declaration in the same section is the same anchor across revisions. A
+`<!-- loom:… -->` line other than `loom:covers` draws `bad_syntax`, except the markers
+Loom writes into an instruction file (the learned section's start, a setup block's
+ends, a memory's marker): the repository documents mirror reads `AGENTS.md` and
+`CLAUDE.md`, and the writer cannot drop those markers without breaking the instruction
+sync.
 
 The repository scope is the first level that applies: the trunk the document's
 namespace is, then its `repo:` tags, then its `loom-repo:` value. A well-formed
@@ -90,8 +95,10 @@ Resolution reads the code index of the scope repositories the writer reads
 (`code_readers.CodeReaders`; on a deployment without authentication every caller reads
 every repository, and a worker's write reads its own trunk and, for a source's copy, its
 tagged repositories). A symbol resolves to its one definition, `path#Name` only in that
-file; none is `not_found`, several, or a match in more than one repository, `ambiguous`.
-A file or glob that matches no live file is `missing`. Before a repository's first index
+file; none is `not_found`, several `ambiguous`. A file or glob that matches no live file
+is `missing`. An anchor of any form that more than one scope repository holds is
+`ambiguous` and placed in none (`repo_id` empty), with the warning detail
+`ambiguous_repositories`. Before a repository's first index
 its anchors are `not_indexed`. Rows are anchored at the fetched tip the index pass
 published (`repo_scope.AnchorTarget.tip`), else at the indexed head.
 
@@ -110,7 +117,8 @@ hash did not change keeps its row untouched, whoever writes, unless resolution n
 decides something else about it; a renamed heading versions only the row's section
 path. A changed section's rows are anchored again at the head, a definition that moved
 tombstones its old place, and a removed declaration or section tombstones its rows with
-the cause. Every new version lands past the one read, tombstones included.
+the cause. Every new version lands past the one read, tombstones included, and carries
+the actor of the write or delete that wrote it.
 
 A metadata-only write in an unchanged scope plans nothing: when the record is current
 for the text and holds the same title, parse version, `repo:` tags, scope and indexed
@@ -124,7 +132,10 @@ reads the rows but still inserts nothing: a row in a repository they cannot read
 no warning, and when they read none of the scope's repositories, the rows draw one
 `repository_unknown` per reference, since resolution would refuse them all. A reader's
 commits never reach them through a kept row or a current record. With several
-repositories, a writer who reads some is answered the warnings of the rows in those.
+repositories, a writer who reads some is answered the warnings of the rows in those,
+and of the rows this write resolved and placed in no repository (an anchor more than
+one of their repositories holds); a row in no repository that a reader of more
+repositories resolved draws them no warning.
 
 ### When it runs
 

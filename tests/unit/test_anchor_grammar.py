@@ -25,6 +25,7 @@ from server.knowledge.domain.anchor_grammar import (
     row_inputs,
 )
 from server.knowledge.domain.frontmatter import read_frontmatter
+from server.knowledge.domain.section_split import blank_markers
 from server.knowledge.domain.sections import DOCUMENT_KEY
 
 REPO_A = "0123456789"
@@ -212,6 +213,26 @@ def test_text_warnings_name_the_entry_channel_and_section() -> None:
             "bad_syntax", "<!-- loom:watch src/a.py -->", "inline", "Billing", "unknown_marker"
         ),
         AnchorWarning("bad_syntax", "!src/**", "inline", "Billing", "negation"),
+    ]
+
+
+def test_the_markers_loom_writes_into_an_instruction_file_draw_no_warning() -> None:
+    """The setup block's ends, the learned section's start and a memory marker on a line
+    of its own are blanked like any marker, and a file holding them is answered no
+    warning; a marker Loom does not write still is."""
+    text = (
+        "# Agents\n\n<!-- loom:start (managed by Loom setup: edits here are overwritten) -->\n"
+        "## Loom\n\nUse Loom.\n\n<!-- loom:end -->\n\n"
+        "<!-- loom:learned -->\n## Rules learned in Loom sessions\n\n"
+        "- Run the linter first. <!-- loom:3f2a9c1e7b4d.9e1c22ab -->\n"
+        "<!-- loom:0a1b2c3d4e5f.12345678 -->\n"
+    )
+    parsed = _parse(text)
+    assert (parsed.explicit, parsed.warnings) == ([], [])
+    assert blank_markers(text).count("loom:") == 1  # the marker that ends a rule is text
+    typo = _parse(text + "<!-- loom:learn -->\n")
+    assert [(w.declared, w.detail) for w in typo.warnings] == [
+        ("<!-- loom:learn -->", "unknown_marker")
     ]
 
 

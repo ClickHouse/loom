@@ -66,6 +66,7 @@ class _Planner:
         self.current = current  # the documents whose record already describes them
         self.running = 0
         self.most = 0
+        self.deleters: list[str] = []  # the writer each delete_plan was given
 
     async def plan(self, uri: str) -> RevisionPlan:
         self.running += 1
@@ -80,7 +81,10 @@ class _Planner:
         async def revision(row: DocumentRow, **_: Any) -> RevisionPlan:
             return await self.plan(row.source_uri)
 
-        async def deleted(org: str, ns: str, uri: str, *, at: datetime) -> RevisionPlan:
+        async def deleted(
+            org: str, ns: str, uri: str, *, writer: str, at: datetime
+        ) -> RevisionPlan:
+            self.deleters.append(writer)
             return await self.plan(uri)
 
         monkeypatch.setattr(anchoring, "plan_revision", revision)
@@ -118,9 +122,10 @@ async def test_a_metadata_write_inserts_no_parse_row(monkeypatch: pytest.MonkeyP
 
 async def test_deletes_run_in_the_same_waves(monkeypatch: pytest.MonkeyPatch) -> None:
     ch = RecordingCH().install(monkeypatch)
-    _Planner().install(monkeypatch)
+    planner = _Planner().install(monkeypatch)
     ctxs = [_ctx(i, deleted=True) for i in range(150)]
     await document_effects.after_delete_many(ctxs)
+    assert set(planner.deleters) == {"ada"}  # the deleter writes the tombstones
     assert _inserts(ch) == [
         ("loom.document_anchors", 100),
         ("loom.document_parses", 100),

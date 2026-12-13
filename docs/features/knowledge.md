@@ -3119,8 +3119,11 @@ Entries are separated by blanks, and an entry with a blank is quoted:
 ```
 
 A marker inside fenced code is text. Marker lines are not part of the text search
-reads. A frontmatter is never read as a heading: the section of a document's first
-heading starts after it.
+reads. A `<!-- loom:… -->` line other than `loom:covers` draws a `bad_syntax` warning,
+except the markers Loom writes into an instruction file: `<!-- loom:learned -->`, a
+setup block's `<!-- loom:start … -->` and `<!-- loom:end -->`, and a memory's
+`<!-- loom:<id>.<hash> -->`. A frontmatter is never read as a heading: the section of a
+document's first heading starts after it.
 
 | Frontmatter key                                           | Value             | Effect                                                                                |
 | --------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------- |
@@ -3144,10 +3147,11 @@ The first of these that applies gives the document's repositories:
 
 A document scoped to more than eight repositories keeps the first eight. Anchors are
 resolved on the code index of the scope's repositories the writer reads, and taken at
-the commit the repository was last fetched at. A repository the writer cannot read answers as one Loom
-does not know: the anchor stays unresolved with reason `repository_unknown`, and the
-warning reads the same for both, also when a reader of the repository wrote the same
-text before.
+the commit the repository was last fetched at. An anchor that more than one of those
+repositories holds tracks nothing (`ambiguous`). A repository the writer cannot read
+answers as one Loom does not know: the anchor stays unresolved with reason
+`repository_unknown`, and the warning reads the same for both, also when a reader of
+the repository wrote the same text before.
 
 ### What a write answers
 
@@ -3162,6 +3166,11 @@ text before.
 | `glob_matches_nothing` | A file or glob matches no file at the commit `detail` names.                       |
 | `symbol_unresolved`    | A name has no definition (`not_found@<commit>`) or several (`ambiguous@<commit>`). |
 | `limit_exceeded`       | A bound below was reached; `detail` names it.                                      |
+
+In a document of several repositories, `detail` is `repositories` for a file or glob
+none of them holds, and `ambiguous_repositories` for an anchor more than one of them
+holds: under `glob_matches_nothing` for a file or glob, under `symbol_unresolved` for a
+name.
 
 A document keeps at most 500 declared anchors and 8 globs without a literal directory
 (such as `**/*.ts`); an entry holds at most 1,024 characters and a glob 200. A write

@@ -346,7 +346,10 @@ async def _plan_parsed(
     )
     merged = plan(inp, resolved, at=at)
     warnings = _warnings(parsed, merged.live, refused)
-    answered = _answered(parsed, merged.live, readable) if refused else warnings
+    if refused:
+        answered = _answered(parsed, merged.live, readable, {r["anchor_key"] for r in resolved})
+    else:
+        answered = warnings
     return RevisionPlan(
         row.namespace,
         row.source_uri,
@@ -635,36 +638,33 @@ class _Resolver:
         return sorted(n for n in cited if n in defined)[: grammar.CITED_NAMES_MAX]
 
 
+def _row_warning(r: AnchorRow, *, multi: bool) -> tuple[grammar.WarningCode, str] | None:
+    """The code and detail of the warning one live row draws; None when it draws none."""
+    state, reason = r["state"], r["reason"]
+    if state == "missing" and not r["anchored_commit"]:
+        return "glob_matches_nothing", "repositories" if multi else r["checked_commit"]
+    if state != "unresolved" or reason not in ("not_found", "ambiguous"):
+        return None
+    if reason == "ambiguous" and not r["repo_id"]:  # found in several scope repositories
+        symbol = r["kind"] == "symbol"
+        return ("symbol_unresolved" if symbol else "glob_matches_nothing"), "ambiguous_repositories"
+    if r["qualified_name"] == "*":
+        return "symbol_unresolved", f"{reason}@{r['checked_commit']}"
+    return None
+
+
 def _row_warnings(parsed: ParsedDocument, rows: Sequence[AnchorRow]) -> list[AnchorWarning]:
     """The warnings live rows draw: a file or a glob that matched nothing, a symbol with
-    no definition or several."""
+    no definition or several, and any anchor found in more than one scope repository."""
     multi = len(parsed.scope.repo_ids) > 1
     where = SectionLookup(parsed.sections)
     found: list[AnchorWarning] = []
     for r in rows:
-        section = where.address(r["section_key"])
-        channel = cast(grammar.Channel, r["channel"])
-        if r["state"] == "missing" and not r["anchored_commit"]:
-            detail = "repositories" if multi else r["checked_commit"]
-            found.append(
-                AnchorWarning("glob_matches_nothing", r["declared"], channel, section, detail)
-            )
-        elif (
-            r["state"] == "unresolved"
-            and r["qualified_name"] == "*"
-            and r["reason"]
-            in (
-                "not_found",
-                "ambiguous",
-            )
-        ):
-            if r["reason"] == "ambiguous" and not r["repo_id"]:
-                detail = "ambiguous_repositories"
-            else:
-                detail = f"{r['reason']}@{r['checked_commit']}"
-            found.append(
-                AnchorWarning("symbol_unresolved", r["declared"], channel, section, detail)
-            )
+        if drawn := _row_warning(r, multi=multi):
+            code, detail = drawn
+            channel = cast(grammar.Channel, r["channel"])
+            section = where.address(r["section_key"])
+            found.append(AnchorWarning(code, r["declared"], channel, section, detail))
     return found
 
 
@@ -691,15 +691,25 @@ def _warnings(
 
 
 def _answered(
-    parsed: ParsedDocument, rows: Sequence[AnchorRow], readable: Mapping[str, AnchorTarget]
+    parsed: ParsedDocument,
+    rows: Sequence[AnchorRow],
+    readable: Mapping[str, AnchorTarget],
+    resolved: Collection[str] = (),
 ) -> list[AnchorWarning]:
     """The warnings a writer who does not read every scope repository is answered, worded
-    as an unknown repository would draw them: the stored rows of a repository they cannot
-    read draw none, and when they read none of the scope, the live rows draw one
-    `repository_unknown` per reference, since resolution then refuses every row."""
+    as an unknown repository would draw them. Rows of a repository they cannot read draw
+    none. A row in no repository draws its warning only when this write resolved it
+    (`resolved`, anchor keys), on the repositories the writer reads: one an earlier
+    reader resolved may be ambiguous because of a repository this writer cannot read.
+    When they read none of the scope, the live rows draw one `repository_unknown` per
+    reference, since resolution then refuses every row."""
     read = {t.repository.code_namespace for t in readable.values()}
     live = [r for r in rows if r["tombstoned_at"] is None]
-    seen = [r for r in live if r["code_namespace"] in read]
+    seen = [
+        r
+        for r in live
+        if r["code_namespace"] in read or (not r["code_namespace"] and r["anchor_key"] in resolved)
+    ]
     scope = parsed.scope
     unknown = _unknown_references(scope, scope.repo_ids) if live and not readable else []
     return _bounded([*parsed.warnings, *_row_warnings(parsed, seen), *unknown])
@@ -769,20 +779,23 @@ def record_of(
     )
 
 
-async def delete_plan(org: str, namespace: str, source_uri: str, *, at: datetime) -> RevisionPlan:
-    """Tombstones of a deleted document's live anchor rows and of its parse record."""
+async def delete_plan(
+    org: str, namespace: str, source_uri: str, *, writer: str, at: datetime
+) -> RevisionPlan:
+    """Tombstones of a deleted document's live anchor rows and of its parse record, each
+    written by `writer`, the deleter."""
     with sequential_reads():
         rec = (await document_parses.records(org, namespace, [source_uri])).get(source_uri)
         cns = _code_namespaces(org, rec["repo_ids"] if rec is not None else []) | {""}
         stored = await document_anchors.for_documents(
             org, namespace, [source_uri], code_namespaces=sorted(cns), with_tombstones=False
         )
-    live = rec is not None and rec["tombstoned_at"] is None
+    live = rec if rec is not None and rec["tombstoned_at"] is None else None
     return RevisionPlan(
         namespace,
         source_uri,
-        anchors=tombstones(stored.get(source_uri, []), at),
-        parse=document_parses.tombstone(rec, at) if live and rec is not None else None,
+        anchors=tombstones(stored.get(source_uri, []), at, actor=writer),
+        parse=document_parses.tombstone(live, at, actor=writer) if live is not None else None,
         outcome=AnchorOutcome(),
     )
 

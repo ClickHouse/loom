@@ -51,6 +51,7 @@ class _World:
             Definition("src/b.py", "dup", "dup", start_line=1, end_line=2),
         ]
         self.files = {"src/billing.py", "src/refund.py", "src/a.py", "src/b.py"}
+        self.indexed = {BILLING.code_namespace}  # the code namespaces holding defs and files
         self.records: dict[str, ParseRow] = {}
         self.rows: list[AnchorRow] = []
 
@@ -76,16 +77,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         }
 
     async def candidates(org: str, ns: str, *, names: list[str]) -> list[Definition]:
-        return [d for d in w.defs if d.name in names] if ns == BILLING.code_namespace else []
+        return [d for d in w.defs if d.name in names] if ns in w.indexed else []
 
     async def present(org: str, ns: str, paths: Sequence[str]) -> set[str]:
-        return set(paths) & w.files if ns == BILLING.code_namespace else set()
+        return set(paths) & w.files if ns in w.indexed else set()
 
     async def glob_hits(org: str, ns: str, globs: Sequence[tuple[str, str]]) -> set[int]:
         return {
             i
             for i, (prefix, re2) in enumerate(globs)
-            if any(f.startswith(prefix) and matches_re2(re2, f) for f in w.files)
+            if ns in w.indexed
+            and any(f.startswith(prefix) and matches_re2(re2, f) for f in w.files)
         }
 
     async def records(org: str, ns: str, uris: Sequence[str]) -> dict[str, ParseRow]:
@@ -417,6 +419,36 @@ async def test_a_writer_who_reads_some_scope_repositories_is_answered_only_their
     assert private.outcome.warnings == []
 
 
+@pytest.mark.parametrize("unknown_tag", [False, True])
+async def test_an_anchor_found_in_several_repositories_warns_for_every_kind(
+    world: _World, unknown_tag: bool
+) -> None:
+    """A symbol, a file and a glob that two readable scope repositories both hold track
+    nothing, and each says so, also beside a tag no repository answers. A writer who
+    reads only one of them is never told of the other through the reader's rows."""
+    world.indexed.add(PRIVATE.code_namespace)
+    tags = [f"repo:{BILLING.repo_id}", f"repo:{PRIVATE.repo_id}"]
+    if unknown_tag:
+        tags.append("repo:0a1b2c3d4e")
+    text = "---\npaths: [src/billing.py, src/**]\n---\n# Guide\n\n<!-- loom:covers #charge -->\n"
+    first = _doc(text, namespace="docs", tags=tags)
+    plan = await _plan(first, reads=_reads(BILLING.code_namespace, PRIVATE.code_namespace))
+    rows = _by_declared(plan)
+    assert {(r["state"], r["reason"], r["repo_id"]) for r in rows.values()} == {
+        ("unresolved", "ambiguous", "")
+    }
+    assert [(w.code, w.declared, w.detail) for w in plan.outcome.warnings] == [
+        ("glob_matches_nothing", "src/billing.py", "ambiguous_repositories"),
+        ("glob_matches_nothing", "src/**", "ambiguous_repositories"),
+        ("symbol_unresolved", "#charge", "ambiguous_repositories"),
+    ]
+    world.store(plan)
+    retitled = first.model_copy(update={"version": 2, "title": "Billing guide"})
+    at = T0 + timedelta(minutes=1)
+    one = await _plan(retitled, reads=_reads(BILLING.code_namespace), prior=first, at=at)
+    assert one.outcome.warnings == []
+
+
 async def test_warnings_are_bounded(world: _World) -> None:
     many = ", ".join(f"'!x{i}'" for i in range(WARNINGS_MAX + 20))
     plan = await _plan(_doc(f"---\npaths: [{many}]\n---\n# Guide\n"))
@@ -491,7 +523,9 @@ async def test_the_same_text_written_after_a_delete_takes_its_new_revision(
     first = _doc("# Guide\n")
     world.store(await _plan(first))
     at = T0 + timedelta(minutes=1)
-    world.store(await anchoring.delete_plan(ORG, first.namespace, first.source_uri, at=at))
+    world.store(
+        await anchoring.delete_plan(ORG, first.namespace, first.source_uri, writer="ada", at=at)
+    )
     back = first.model_copy(update={"version": 3, "revision": 3})
     again = await _plan(back, prior=first, at=at + timedelta(minutes=1))
     assert again.parse is not None
@@ -516,13 +550,17 @@ async def test_a_write_without_a_principal_reads_its_trunk_and_a_sync_copy_its_t
     )
 
 
-async def test_a_delete_tombstones_the_live_rows_and_the_record(world: _World) -> None:
+async def test_a_delete_tombstones_the_live_rows_and_the_record_as_the_deleter(
+    world: _World,
+) -> None:
     world.store(await _plan(_doc(GUIDE)))
     at = T0 + timedelta(minutes=1)
-    plan = await anchoring.delete_plan(ORG, BILLING.code_namespace, "doc://guide.md", at=at)
+    uri = "doc://guide.md"
+    plan = await anchoring.delete_plan(ORG, BILLING.code_namespace, uri, writer="bob", at=at)
     assert len(plan.anchors) == 3
-    assert {r["tombstoned_at"] for r in plan.anchors} == {at}
-    assert plan.parse is not None and plan.parse["tombstoned_at"] == at
+    assert {(r["tombstoned_at"], r["actor"]) for r in plan.anchors} == {(at, "bob")}
+    assert plan.parse is not None
+    assert (plan.parse["tombstoned_at"], plan.parse["actor"]) == (at, "bob")
     world.store(plan)
-    again = await anchoring.delete_plan(ORG, BILLING.code_namespace, "doc://guide.md", at=at)
+    again = await anchoring.delete_plan(ORG, BILLING.code_namespace, uri, writer="bob", at=at)
     assert again.anchors == [] and again.parse is None

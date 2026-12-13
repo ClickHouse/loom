@@ -114,11 +114,11 @@ async def warning_counts(
     return {(str(r["namespace"]), str(r["source_uri"])): int(r["warnings"]) for r in rows}
 
 
-def tombstone(row: ParseRow, at: datetime) -> ParseRow:
-    """A tombstone version of `row`: the document is gone; its next write parses again."""
-    return cast(
-        ParseRow, {**row, "tombstoned_at": at, "version": version_after(row["version"], at)}
-    )
+def tombstone(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:
+    """A tombstone version of `row` written by `actor`: the document is gone; its next
+    write parses again."""
+    version = version_after(row["version"], at)
+    return cast(ParseRow, {**row, "actor": actor, "tombstoned_at": at, "version": version})
 
 
 async def insert(rows: Sequence[ParseRow], *, ch: _CHClient | None = None) -> None:

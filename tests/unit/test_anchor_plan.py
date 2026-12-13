@@ -16,7 +16,7 @@ from server.knowledge.domain.anchor_plan import (
     plan,
     to_resolve,
 )
-from server.knowledge.domain.anchor_rows import AnchorRow, version_after, version_ns
+from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, version_after, version_ns
 from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, keyed
 
 URI = "doc://guide.md"
@@ -222,6 +222,27 @@ def test_removed_rows_are_tombstoned_with_their_cause() -> None:
     assert [cause for _, cause in gone.removed] == ["section_removed"]
     rescoped = plan(_input(sections, [], first.rows, scope=()), [], at=T1)
     assert [cause for _, cause in rescoped.removed] == ["context_changed"]
+
+
+def test_every_version_a_plan_writes_carries_its_writers_actor() -> None:
+    """A tombstone, a renamed heading's version and a lost definition's version are
+    written by this write's actor, not by the stored row's."""
+    sections, w, first = _first_write()
+    theirs = [anchor_row(first.rows[0], version=first.rows[0]["version"], actor="bob")]
+    renamed = _sections(TEXT.replace("## Billing", "## Payments"), sections)
+    edited = _sections(TEXT.replace("Call `charge`.", "Call `charge` again."), sections)
+    gone = _resolved(
+        w, edited, state="unresolved", reason="not_found", qualified_name="*", head=NEXT
+    )
+    moved = _resolved(w, edited, path="src/pay.py", head=NEXT)
+    plans = [
+        plan(_input(sections, [], theirs), [], at=T1),
+        plan(_input(renamed, [w], theirs, previous=sections), [], at=T1),
+        plan(_input(edited, [w], theirs, previous=sections), [gone], at=T1),
+        plan(_input(edited, [w], theirs, previous=sections), [moved], at=T1),
+    ]
+    assert [len(p.rows) for p in plans] == [1, 1, 1, 2]
+    assert {r["actor"] for p in plans for r in p.rows} == {"ada"}
 
 
 def test_a_row_declared_again_lands_past_its_tombstone() -> None:
