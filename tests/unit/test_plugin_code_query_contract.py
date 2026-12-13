@@ -17,7 +17,7 @@ from server.code.api.models_symbol import (
     CodeSymbolInput,
     CodeSymbolOutput,
 )
-from server.code.app.index.ingest_chunks import _chunks_for
+from server.code.app.index.ingest_chunks import chunks_and_facets
 from server.code.app.index.ingest_parse import _PARSERS, parse_file
 from server.code.app.search import priors, rerank, shape
 from server.code.app.search.definitions import _traces
@@ -294,7 +294,7 @@ def test_prompt_pack_leaves_out_only_the_preamble_of_a_lane_file():
         pytest.importorskip(grammar)
         parsed = parse_file(path, source)
         assert parsed is not None, path
-        chunks = _chunks_for(parsed, path, source, 6000)[0]
+        chunks = chunks_and_facets(parsed, path, source, 6000)[0]
         assert {chunk.kind for chunk in chunks} == {"file_header", "function", "other"}, path
         constant = [chunk.kind for chunk in chunks if "attempts = 3" in chunk.content.lower()]
         assert constant == ["other"], path

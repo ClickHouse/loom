@@ -449,9 +449,10 @@ export function accept(res, minConfidence = null, picked = false) {
 // assignments as `other`, on paths (`conftest.py`, `ci/`) that are not test
 // paths, and its ranking applies no kind prior to such a query for that
 // reason. So does the `other` a picked answer puts first (`isPlace`). A unit
-// of any other file is that file's content and counts whatever its kind: a
-// line window of a file the index reads as text, a notebook's cells, a
-// component's template, a schema, a shell script, configuration.
+// of any other file but the C#, PHP, Kotlin and Swift source below is that
+// file's content and counts whatever its kind: a line window of a file the
+// index reads as text, a notebook's cells, a component's template, a schema,
+// a shell script, configuration.
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;

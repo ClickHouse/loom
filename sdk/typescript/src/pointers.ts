@@ -317,8 +317,8 @@ export function searchRequest(
 // Source held to definitions: the general-purpose languages whose functions and classes
 // the index chunks one by one. There a `function`, a `class_skeleton` and the `symbol` an
 // exact-name search returns name a place to edit; a file's leading comments and imports
-// and its module-level code do not. A unit of any other file is that file's content and
-// counts whatever its kind.
+// and its module-level code do not. A unit of any other file but the C#, PHP, Kotlin and
+// Swift source below is that file's content and counts whatever its kind.
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
