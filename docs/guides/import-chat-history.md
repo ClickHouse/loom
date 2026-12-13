@@ -77,7 +77,7 @@ It opens every file and database read only and writes nothing beside them.
 | `gemini`      | `tmp/<project>/chats/session-*.json` and `.jsonl` under `~/.gemini` (`$GEMINI_CLI_HOME` replaces `~`) and `~/.cache/.gemini`                                         |
 | `opencode`    | the `opencode*.db` store (or `$OPENCODE_DB`) and the older `storage/` folder under `$XDG_DATA_HOME/opencode`, default `~/.local/share/opencode`                      |
 | `vscode`      | GitHub Copilot chat in VS Code: `workspaceStorage/*/chatSessions/` and `globalStorage/emptyWindowChatSessions/` in the user folder of `Code` and `Code - Insiders`   |
-| `copilot-cli` | `session-state/*/events.jsonl` under `$COPILOT_HOME`, default `~/.copilot`                                                                                           |
+| `copilot-cli` | `session-state/*/events.jsonl` and the older flat `session-state/*.jsonl` under `$COPILOT_HOME`, default `~/.copilot`                                                |
 | `cursor`      | the Cursor IDE's `globalStorage/state.vscdb` in the user folder of `Cursor`, and cursor-agent's `chats/*/*/store.db` under `$CURSOR_CONFIG_DIR`, default `~/.cursor` |
 
 A user folder is `<config>/<product>/User`, where `<config>` is `$XDG_CONFIG_HOME` (default
@@ -86,6 +86,9 @@ A user folder is `<config>/<product>/User`, where `<config>` is `$XDG_CONFIG_HOM
 A session import is a dry run unless you pass `--apply`. With no other flag it takes the
 sessions of the current checkout: the nearest folder at or above the current directory
 that holds `.git` (the current directory itself outside a checkout), and its subfolders.
+The project of a VS Code or Cursor session in a remote window (Remote-SSH, WSL, a dev
+container) is the window's URI, which is in no local checkout: `--discover` takes it, and
+so does `--project` with the URI or its last path component.
 
 - `--project` names another project, by path or by its last path component, and can be
   repeated. `--discover` takes every project.
@@ -278,6 +281,9 @@ Ranking and the excerpt length are in
   `sessions/`; import one with `--file`.
 - **cursor-agent records no time per message.** Its turns start at the time the chat was
   created, one millisecond apart, in their order.
+- **Cursor and Copilot CLI answers are imported as stored.** An answer the tool is still
+  writing when the import runs is stored cut short, and a later run does not replace it.
+  Let the answer finish first, or delete the thread and import it again.
 - **A Cursor conversation's size is its record's.** A listing shows the size of its
   `composerData` row, not of its messages, so a scan of a large store reads no message.
 - **Turns an earlier build imported keep their import time.** A later import finds them

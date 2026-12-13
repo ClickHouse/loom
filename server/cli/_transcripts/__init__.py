@@ -88,6 +88,10 @@ def _norm(path: str | Path) -> str:
 
 
 def _under(project: str, root: str) -> bool:
+    # A project that is no absolute path (a remote window's URI) is on no local checkout:
+    # resolving it would place it under the current directory.
+    if not Path(project).expanduser().is_absolute():
+        return False
     p = _norm(project)
     return p == root or p.startswith(root.rstrip(os.sep) + os.sep)
 

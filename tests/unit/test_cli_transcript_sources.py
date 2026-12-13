@@ -5,8 +5,10 @@ what is left out, and that a store in a format nobody knows is skipped by name."
 from __future__ import annotations
 
 import json
+import nturl2path
 import shutil
 import sqlite3
+import sys
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +18,7 @@ import pytest
 
 from server.cli._transcripts import (
     CLIENT_IDS,
+    checkout_root,
     claude_code,
     client,
     codex,
@@ -26,9 +29,10 @@ from server.cli._transcripts import (
     scan_sessions,
     select_sessions,
     vscode_copilot,
+    vscode_layout,
 )
 from server.cli._transcripts.model import ScanContext, SessionInfo, Skipped
-from server.cli._transcripts.vscode_layout import user_dir
+from server.cli._transcripts.vscode_layout import path_of, uri_path, user_dir
 from server.identity.app.token_clients import CONFIG_PATHS
 from tests.unit.transcript_source_fixtures import (
     clean_client_env,
@@ -63,7 +67,8 @@ from tests.unit.transcript_source_fixtures import (
 
 
 def _ctx(home: Path, **env: str) -> ScanContext:
-    return ScanContext(home, env, "linux", [], say=lambda _t: None)
+    # This OS: VS Code and Cursor keep their user folder where the OS says.
+    return ScanContext(home, env, sys.platform, [], say=lambda _t: None)
 
 
 def _texts(info: SessionInfo, ctx: ScanContext) -> list[tuple[str, str]]:
@@ -445,7 +450,7 @@ def test_vscode_workspace_copies_dedupe(home: Path) -> None:
 
 
 def test_vscode_project_from_working_directory_or_workspace_json(
-    home: Path, tmp_path: Path
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     user = vscode_user(home)
     requests = vscode_requests(TURNS)
@@ -467,7 +472,10 @@ def test_vscode_project_from_working_directory_or_workspace_json(
         "empty": "",
         "insiders": "",
     }
-    assert select_sessions(list(found.values()), under=Path("/srv/app")) == []
+    # Resolved as a path, the URI would lie under the current directory's checkout.
+    monkeypatch.chdir(tmp_path)
+    for root in (Path("/srv/app"), checkout_root(Path.cwd())):
+        assert select_sessions(list(found.values()), under=root) == []
     appdata = tmp_path / "appdata"
     win = ScanContext(home, {"APPDATA": str(appdata)}, "win32", [], say=lambda _t: None)
     mac = ScanContext(home, {}, "darwin", [], say=lambda _t: None)
@@ -475,6 +483,18 @@ def test_vscode_project_from_working_directory_or_workspace_json(
     assert user_dir(win, "Code") == appdata / "Code" / "User"
     assert user_dir(mac, "Cursor") == home / "Library" / "Application Support" / "Cursor" / "User"
     assert user_dir(xdg, "Code") == tmp_path / "Code" / "User"
+
+
+def test_folder_uris_become_local_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    remote = "vscode-remote://ssh-remote%2Bbox/srv/app"
+    parts = {"scheme": "vscode-remote", "authority": "ssh-remote+box", "path": "/srv/app"}
+    assert path_of({**parts, "fsPath": "/srv/app", "external": remote}) == remote
+    assert path_of({**parts, "fsPath": "/srv/app"}) == ""
+    assert path_of({"scheme": "file", "path": "/work/100%25 done"}) == "/work/100%25 done"
+    # Windows: VS Code writes the drive's colon percent-encoded.
+    monkeypatch.setattr(vscode_layout, "url2pathname", nturl2path.url2pathname)
+    assert uri_path("file:///c%3A/Users/me/proj") == "C:\\Users\\me\\proj"
+    assert path_of({"scheme": "file", "path": "/c:/Users/me/proj"}) == "C:\\Users\\me\\proj"
 
 
 # ---- GitHub Copilot CLI -----------------------------------------------------------------
@@ -577,13 +597,21 @@ def test_cursor_composer_headers_order_bubbles(home: Path) -> None:
 
 
 def test_cursor_legacy_inline_conversation(home: Path) -> None:
+    # A value stored as TEXT: its listed size is its bytes, not its characters.
+    text = json.dumps(
+        {"composerId": "text", "conversation": [{"type": 1, "text": "café ✓"}]},
+        ensure_ascii=False,
+    )
     write_cursor_state_db(
         vscode_user(home, "Cursor"),
         [cursor_composer("old", TURNS, inline=True), cursor_composer("draft", [])],
+        rows=[("composerData:text", text)],
     )
     ctx, found = _cursor(home)
-    assert set(found) == {"old"}
+    assert set(found) == {"old", "text"}
     assert _texts(found["old"], ctx) == TURNS
+    assert _texts(found["text"], ctx) == [("user", "café ✓")]
+    assert found["text"].size_bytes == len(text.encode()) > len(text)
     assert ctx.skipped == []
 
 
@@ -593,11 +621,21 @@ def test_cursor_project_from_composer_headers(home: Path) -> None:
     by_bubble.bubbles[0]["workspaceProjectDir"] = "/work/bubble"
     by_uri = cursor_composer("by-uri", TURNS, folder="", inline=True)
     by_uri.bubbles[0]["workspaceUris"] = ["file:///work/uri"]
+    remote = cursor_composer("remote", TURNS, folder="")
+    remote.uri = {
+        "$mid": 1,
+        "scheme": "vscode-remote",
+        "authority": "ssh-remote+box",
+        "path": "/srv/app",
+        "fsPath": "/srv/app",
+        "external": "vscode-remote://ssh-remote%2Bbox/srv/app",
+    }
     composers = [
         cursor_composer("by-header", TURNS, folder="/work/header"),
         cursor_composer("by-workspace", TURNS, folder=""),
         by_bubble,
         by_uri,
+        remote,
         cursor_composer("nowhere", TURNS, folder=""),
     ]
     write_cursor_state_db(user, composers)
@@ -608,6 +646,7 @@ def test_cursor_project_from_composer_headers(home: Path) -> None:
         "by-workspace": "/work/older",
         "by-bubble": "/work/bubble",
         "by-uri": "/work/uri",
+        "remote": "vscode-remote://ssh-remote%2Bbox/srv/app",  # not the local /srv/app
         "nowhere": "",
     }
 
@@ -647,6 +686,38 @@ def test_cursor_agent_store_decodes_root_blob(home: Path, tmp_path: Path) -> Non
     assert cursor.child_ids(protobuf_children(ids, extra=b"\x10\x05\x1a\x02hi")) == ids
     assert cursor.child_ids(b"\x0b") is None  # wire type 3
     assert cursor.child_ids(b"\x0a\x20" + b"\x00" * 5) is None  # cut short
+
+
+def test_cursor_agent_reads_a_long_chat_in_batches(home: Path) -> None:
+    """More message ids than one statement binds: the turns come back in root order."""
+    turns = [("user" if i % 2 == 0 else "assistant", f"turn {i}") for i in range(1201)]
+    turns[1100] = turns[3]  # one blob, listed in the first batch and again in the third
+    write_cursor_agent_store(home, "long", cursor_agent_messages(turns))
+    ctx = _ctx(home)
+    [info] = cursor.scan(ctx)
+    assert _texts(info, ctx) == turns
+
+
+def test_cursor_agent_store_removed_after_its_read_ends_no_scan(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """cursor-agent deletes a chat while the scan reads it: the stores after it are
+    still listed."""
+    for agent, cwd in (("a1", "/work/a"), ("a2", "/work/b")):
+        write_cursor_agent_store(home, agent, cursor_agent_messages(TURNS), cwd=cwd)
+    read, removed = cursor._read, list[Path]()
+
+    def read_then_remove(ctx: ScanContext, db: Path, reader: Any) -> Any:
+        got = read(ctx, db, reader)
+        if not removed:
+            db.unlink()
+            removed.append(db)
+        return got
+
+    monkeypatch.setattr(cursor, "_read", read_then_remove)
+    ctx = _ctx(home)
+    assert {i.session_id for i in cursor.scan(ctx)} == {"a1", "a2"}
+    assert len(removed) == 1 and ctx.skipped == []
 
 
 def test_cursor_agent_unwraps_user_query(home: Path) -> None:

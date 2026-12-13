@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import sys
 import tempfile
 from collections.abc import Sequence
 from contextlib import closing
@@ -17,6 +18,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+from server.cli._transcripts.model import ScanContext
+from server.cli._transcripts.vscode_layout import user_dir
 
 Turns = Sequence[tuple[str, str]]  # (role, text)
 
@@ -386,8 +390,9 @@ def write_session_record(
 
 
 def vscode_user(home: Path, product: str = "Code") -> Path:
-    """The Linux user folder of VS Code (`Code`, `Code - Insiders`) or Cursor."""
-    return home / ".config" / product / "User"
+    """The user folder of VS Code (`Code`, `Code - Insiders`) or Cursor on this OS, where
+    a scan run here reads it."""
+    return user_dir(ScanContext(home, os.environ, sys.platform, [], say=lambda _t: None), product)
 
 
 def vscode_requests(turns: Turns, start: datetime | None = None) -> list[dict[str, Any]]:
@@ -514,6 +519,7 @@ class CursorComposer:
     created: int
     folder: str = ""  # where its composer header places it; "" no header
     inline: bool = False  # an older composer: its bubbles inside composerData
+    uri: dict[str, Any] = field(default_factory=dict)  # its header's URI, else `fsPath` folder
 
 
 def cursor_composer(
@@ -556,9 +562,9 @@ def write_cursor_state_db(
     path.parent.mkdir(parents=True, exist_ok=True)
     headers = {
         "allComposers": [
-            {"composerId": c.id, "workspaceIdentifier": {"uri": {"fsPath": c.folder}}}
+            {"composerId": c.id, "workspaceIdentifier": {"uri": c.uri or {"fsPath": c.folder}}}
             for c in composers
-            if c.folder
+            if c.folder or c.uri
         ]
     }
     with closing(sqlite3.connect(path)) as conn:

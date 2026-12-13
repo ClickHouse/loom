@@ -4,11 +4,16 @@ folder a workspace storage folder belongs to."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.request import url2pathname
 
 from server.cli._transcripts.model import ScanContext
+
+# VS Code writes a drive's colon percent-encoded (`file:///c%3A/Users`), and Python 3.12's
+# `url2pathname` on Windows finds a drive only by a literal `:`.
+_ENCODED_DRIVE = re.compile(r"^/([A-Za-z])%3[Aa](?=/|$)")
 
 
 def user_dir(ctx: ScanContext, product: str) -> Path:
@@ -25,6 +30,11 @@ def user_dir(ctx: ScanContext, product: str) -> Path:
     return base / product / "User"
 
 
+def _local(path: str) -> str:
+    """The percent-encoded path of a `file:` URI as a local path."""
+    return url2pathname(_ENCODED_DRIVE.sub(r"/\1:", path))
+
+
 def uri_path(uri: str) -> str:
     """A `file:` URI as a local path. Another scheme (a remote window) is kept whole, so
     it never matches a folder on this machine."""
@@ -32,20 +42,25 @@ def uri_path(uri: str) -> str:
     if parts.scheme != "file":
         return uri
     host = "" if parts.netloc in ("", "localhost") else parts.netloc
-    return url2pathname(f"//{host}{parts.path}" if host else parts.path)
+    return _local(f"//{host}{parts.path}" if host else parts.path)
 
 
 def path_of(value: object) -> str:
-    """A folder as the editor stores it: a path, a URI, or URI components (`fsPath`, or
-    `scheme` and `path`); "" when it is none of them."""
+    """A folder as the editor stores it: a path, a URI, or URI components (`scheme`, and
+    `fsPath` or `path`); "" when it is none of them. The components of another scheme (a
+    remote window) give its URI, `external`, never the path on the remote machine."""
     if isinstance(value, str):
         return uri_path(value) if "://" in value else value.strip()
     if not isinstance(value, dict):
         return ""
-    if isinstance(value.get("fsPath"), str):
-        return str(value["fsPath"])
-    if value.get("scheme") == "file" and isinstance(value.get("path"), str):
-        return url2pathname(value["path"])
+    scheme, external = value.get("scheme"), value.get("external")
+    if scheme not in (None, "file"):
+        return external if isinstance(external, str) else ""
+    fs_path, path = value.get("fsPath"), value.get("path")
+    if isinstance(fs_path, str):
+        return fs_path
+    if scheme == "file" and isinstance(path, str):
+        return _local(quote(path))  # `path` is decoded: a `%` in a folder name stays
     return ""
 
 

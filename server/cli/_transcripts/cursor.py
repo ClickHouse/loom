@@ -2,10 +2,11 @@
 and the cursor-agent CLI's chats in `$CURSOR_CONFIG_DIR/chats/*/<agent id>/store.db`
 (default `~/.cursor`).
 
-The IDE store can be tens of gigabytes. A scan reads only its `composerData:` rows, by a
-range of the unique key, never a `LIKE`; a conversation's `bubbleId:<composer id>:` rows
-are read the same way when it is listed or imported. A modern composer lists its bubbles
-in `fullConversationHeadersOnly`; an older one holds them inline in `conversation`.
+The IDE store can be tens of gigabytes. A scan reads the composer headers, one `ItemTable`
+row, and the `composerData:` rows by a range of the unique key, never a `LIKE`; a
+conversation's `bubbleId:<composer id>:` rows are read the same way when it is listed or
+imported. A modern composer lists its bubbles in `fullConversationHeadersOnly`; an older
+one holds them inline in `conversation`.
 
 A cursor-agent store holds content-addressed blobs: the root blob is a protobuf message
 whose field 1 lists the 32-byte ids of the message blobs in order, and each message blob
@@ -39,8 +40,10 @@ from server.cli._transcripts.vscode_layout import path_of, user_dir, workspace_f
 
 UNKNOWN_STORE = "unknown Cursor store format"
 UNKNOWN_AGENT = "unknown cursor-agent store format"
+# The size is the row's bytes: `length` of a TEXT value counts characters.
 _COMPOSERS_SQL = (
-    "SELECT key, value FROM cursorDiskKV WHERE key >= 'composerData:' AND key < 'composerData;'"
+    "SELECT key, value, length(CAST(value AS BLOB)) FROM cursorDiskKV"
+    " WHERE key >= 'composerData:' AND key < 'composerData;'"
 )
 # not a setting: SQLite builds before 3.32 bind at most 999 parameters per statement
 _IDS_PER_SELECT = 500
@@ -133,13 +136,16 @@ def _read_composers(conn: sqlite3.Connection) -> _IdeStore | None:
     ).fetchone()
     folders = _header_folders(_json(row[0]) if row else None)
     composers, unknown = [], 0
-    for key, raw in conn.execute(_COMPOSERS_SQL):
+    for key, raw, size in conn.execute(_COMPOSERS_SQL):
         data = _json(raw)
         if not isinstance(data, dict):
             continue  # a null or malformed value: that row only
         listed, held = data.get("fullConversationHeadersOnly"), data.get("conversation")
         if not isinstance(listed, list) and not isinstance(held, list):
-            unknown += "_v" in data
+            # A versioned composer with neither list is in a format this reader does not
+            # know; a row without `_v` holds no conversation.
+            if "_v" in data:
+                unknown += 1
             continue
         heads = listed if isinstance(listed, list) else []
         inline = held if isinstance(held, list) else []
@@ -147,7 +153,6 @@ def _read_composers(conn: sqlite3.Connection) -> _IdeStore | None:
             continue  # a draft
         cid = str(key).removeprefix("composerData:")
         bubble = "" if cid in folders else _bubble_folder(_first_bubble(conn, cid, heads, inline))
-        size = len(raw) if isinstance(raw, (bytes, str)) else 0
         composers.append(
             _Composer(cid, data.get("createdAt"), data.get("lastUpdatedAt"), size, bubble)
         )
@@ -356,6 +361,9 @@ def _agent_sessions(ctx: ScanContext) -> Iterator[SessionInfo]:
     base = ctx.env.get("CURSOR_CONFIG_DIR", "").strip()
     chats = (Path(base).expanduser() if base else ctx.home / ".cursor") / "chats"
     for db in sorted(chats.glob("*/*/store.db")):
+        st = guarded(ctx, db, LABEL, db.stat)  # a chat deleted since the glob: that one only
+        if st is None:
+            continue
         head, reason = read_or_reason(db, LABEL, partial(_read, ctx, db, _agent_head))
         if reason or head is None:
             ctx.skipped.append(Skipped(db, reason or UNKNOWN_AGENT))
@@ -374,7 +382,7 @@ def _agent_sessions(ctx: ScanContext) -> Iterator[SessionInfo]:
             session_id=db.parent.name,
             project=cwd if isinstance(cwd, str) else "",
             path=db,
-            size_bytes=db.stat().st_size,
+            size_bytes=st.st_size,
             first_ts=first,
             last_ts=iso_from_ms(meta.get("updatedAtMs")) or first,
         )

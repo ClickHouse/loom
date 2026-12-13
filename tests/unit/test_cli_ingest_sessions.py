@@ -60,6 +60,7 @@ from tests.unit.transcript_source_fixtures import (
     write_session_record,
     write_vscode_json,
     write_vscode_jsonl,
+    write_vscode_workspace,
 )
 
 TOKEN = "tok-12345678"
@@ -304,6 +305,28 @@ def test_default_project_is_the_checkout_root_and_matches_subdirectories(
     )
     listed = sorted(line.split()[1] for line in out if line.startswith("  "))
     assert listed == ["root", "sub"]
+
+
+def test_default_project_leaves_out_a_remote_window(
+    home: Path,
+    tmp_path: Path,
+    srv: Server,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A VS Code session of a Remote-SSH window is no session of the local checkout."""
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    user = vscode_user(home)
+    write_vscode_workspace(user, "local", folder=repo.as_uri())
+    write_vscode_json(user, "local", "here", vscode_requests(TURNS))
+    write_vscode_workspace(user, "remote", folder="vscode-remote://ssh-remote%2Bbox/srv/app")
+    write_vscode_json(user, "remote", "there", vscode_requests(TURNS))
+    monkeypatch.chdir(repo)
+    assert _run(*LISTED) == 0
+    assert [line.split()[1] for line in _out(capsys) if line.startswith("  ")] == ["here"]
+    assert _run(*APPLY) == 0
+    assert {b["thread_id"] for b in srv.posted("conversation.import")} == {"here"}
 
 
 def test_default_project_without_git_is_cwd(
