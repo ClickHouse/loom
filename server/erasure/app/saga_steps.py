@@ -150,7 +150,8 @@ async def _step_delete_search_misses_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_code_search_trace_by_user(org: str, user_id: str) -> int:
-    """The user's code traces and outcome rows, under the user id or any of its spellings."""
+    """The user's code traces and outcome rows: those filed under the user id, and those
+    made with a token of any of the user's spellings (`CODE_CALLER`)."""
     return await ledger_steps.delete_code_search_trace_by_user(
         org, user_id, await folded_spellings(org, user_id)
     )

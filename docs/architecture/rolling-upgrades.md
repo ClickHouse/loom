@@ -4461,7 +4461,10 @@ full stop covers it.
      still records `completed`. File every user erasure completed since the rollout
      began again once N serves alone; it finds only these rows
      ([agent-use telemetry](agent-use-telemetry.md#erasure)). A namespace erasure needs
-     no second run: both builds delete both tables by namespace.
+     no second run: both builds delete both tables by namespace. A rollback leaves the
+     columns and indexes in place, and N-1 ignores them.
+     `tests/unit/test_code_agent_use_migration.py` checks that rows N-1 inserts read with
+     the defaults, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

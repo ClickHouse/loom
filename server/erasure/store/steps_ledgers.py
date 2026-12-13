@@ -475,13 +475,13 @@ async def scrub_usage_labels_by_user(
     )
 
 
-_CODE_TRACE_TABLES_NS = ("loom.code_search_trace", "loom.code_search_outcome")
+_CODE_TRACE_TABLES = ("loom.code_search_trace", "loom.code_search_outcome")
 
 
 async def delete_code_search_trace_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    return await _delete_many(_CODE_TRACE_TABLES_NS, org, NS_EQ, {"ns": namespace}, ch)
+    return await _delete_many(_CODE_TRACE_TABLES, org, NS_EQ, {"ns": namespace}, ch)
 
 
 async def delete_code_search_trace_by_user(
@@ -490,7 +490,7 @@ async def delete_code_search_trace_by_user(
     """The user's code traces and outcome rows: those filed under the user id and those
     made with a token of any of the user's spellings (`CODE_CALLER`)."""
     params = {"uid": user_id, "label_actors": label_actors(spellings)}
-    return await _delete_many(_CODE_TRACE_TABLES_NS, org, CODE_CALLER, params, ch)
+    return await _delete_many(_CODE_TRACE_TABLES, org, CODE_CALLER, params, ch)
 
 
 # Knowledge gaps: a miss keeps the asker and the normalised query; a gap keeps counts.

@@ -6,9 +6,10 @@
 -- (`tool`, `hook`, `worker` or `unknown`). A build that predates this file names its
 -- columns on insert, so its rows take the defaults: unattributed, no client, no actor.
 --
--- The bloom indexes serve a read of one session and the user erasure's `actor IN` match.
--- They are metadata only: parts written from here on carry them, and older parts age out
--- under the 180-day TTL.
+-- The bloom indexes are for a read of one session's calls and a read of a caller's own
+-- calls by `actor`. The user erasure's `(user_id OR actor)` match gets no help from them:
+-- `user_id` has no index, so it reads the org's rows whole. They are metadata only: parts
+-- written from here on carry them, and older parts age out under the 180-day TTL.
 ALTER TABLE loom.code_search_trace
     ADD COLUMN IF NOT EXISTS `session_id` String DEFAULT '-',
     ADD COLUMN IF NOT EXISTS `client` LowCardinality(String) DEFAULT '',

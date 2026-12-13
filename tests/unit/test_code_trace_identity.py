@@ -21,6 +21,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.code.api.models_outcome import CodeOutcomeInput
 from server.code.app import outcome
+from server.code.app.call_identity import CallIdentity, code_call_identity
 from server.identity.app.restricted_access import digest_text
 from server.observability import invocation
 from server.operations.base import Role
@@ -28,7 +29,7 @@ from server.settings import settings
 from tests.unit.schema_ddl import column_names
 
 ORG, PUB, PRIV = "acme", "code-pub", "code-priv"
-# What a Claude Code hook declares on a call (`lib/prompt-context.mjs`).
+# What a code hook declares on a call (`lib/prompt-context.mjs`), with its client.
 HOOK = {"conversation_id": "sess-7", "client": "codex", "origin": "hook", "transport": "http"}
 IDENTITY = {"session_id": "sess-7", "client": "codex", "actor": "human:kim", "origin": "hook"}
 
@@ -122,18 +123,27 @@ def test_a_call_that_declares_nothing_is_unattributed(rows) -> None:
     assert _identity(row) == {"session_id": "-", "client": "sdk", "actor": "-", "origin": "unknown"}
 
 
-def test_the_identity_is_read_on_the_request_path_before_the_deferred_write(rows) -> None:
-    """The write task runs after the request's context is gone: the row keeps what the
-    request carried when it scheduled the write."""
+def test_the_identity_is_read_on_the_request_path_before_the_deferred_write(
+    rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The identity is read once, while the request schedules the write, and the deferred
+    write stores what that read returned."""
+    reads: list[CallIdentity] = []
+
+    def read() -> CallIdentity:
+        reads.append(ident := code_call_identity())
+        return ident
+
+    monkeypatch.setattr(cc, "code_call_identity", read)
 
     async def go() -> None:
         _as_caller(_schedule, HOOK, _auth())
-        assert rows == [], "the insert is deferred"
+        assert len(reads) == 1 and rows == [], "read while scheduling, before the insert"
         await asyncio.gather(*list(cc._TRACE_TASKS))
 
     asyncio.run(go())
     (row,) = rows
-    assert _identity(row) == IDENTITY
+    assert len(reads) == 1 and _identity(row) == IDENTITY
 
 
 def test_the_identity_columns_are_the_last_of_the_table_s_columns() -> None:

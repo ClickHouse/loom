@@ -14,12 +14,12 @@ headers or its MCP `_meta.loom` (`server/observability/invocation.py`), the toke
 consumer. It reads context variables only, so the trace writer calls it on the request path
 and builds the row before its deferred insert. Each field takes the first rule that holds.
 
-| Field        | Rule, first match wins                                                                                                                                                                                                                                                                                                          |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `session_id` | the conversation id the request declared (`X-Loom-Conversation-Id`, or `conversation_id` in `_meta.loom`); else `-`, which means unattributed                                                                                                                                                                                   |
-| `client`     | the declared client (`X-Loom-Client`, or `client` in `_meta.loom`) when it is one of `CLIENT_IDS` (`server/code/domain/clients.py`); else `unknown` for a call a hook made (`X-Loom-Call-Origin: hook`) that names no client; else `mcp` for an MCP call; else `dashboard` for the dashboard's consumer (`loom-ui`); else `sdk` |
-| `actor`      | the token's principal as `kind:subject`, case-folded (`label_actor` in `server/memory/app/provenance.py`); `-` with no token. Never read from the body                                                                                                                                                                          |
-| `origin`     | the declared origin, `tool` or `hook`; `worker` for the server's own worker passes, which no caller can declare; else `unknown`                                                                                                                                                                                                 |
+| Field        | Rule, first match wins                                                                                                                                                                                                                                                                                                                                                |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `session_id` | the conversation id the request declared (`X-Loom-Conversation-Id`, or `conversation_id` in `_meta.loom`); else `-`, which means unattributed                                                                                                                                                                                                                         |
+| `client`     | the declared client (`X-Loom-Client`, or `client` in `_meta.loom`) when it is one of `CLIENT_IDS` in any letter case (`server/code/domain/clients.py`), stored lower-case; else `unknown` for a call a hook made (`X-Loom-Call-Origin: hook`) that names no client; else `mcp` for an MCP call; else `dashboard` for the dashboard's consumer (`loom-ui`); else `sdk` |
+| `actor`      | the token's principal as `kind:subject`, case-folded (`label_actor` in `server/memory/app/provenance.py`); `-` with no token. Never read from the body                                                                                                                                                                                                                |
+| `origin`     | the declared origin, `tool` or `hook`; `worker` for the server's own worker passes, which no caller can declare; else `unknown`                                                                                                                                                                                                                                       |
 
 The client ids are `claude-code`, `codex`, `cursor`, `copilot`, `gemini`, `opencode`,
 `mcp` (another MCP client), `sdk` (an SDK or a plain HTTP caller), `dashboard` and
@@ -50,9 +50,11 @@ answer:
 | `origin`     | `LowCardinality(String)` | `''`    |
 
 `session_bloom_idx` and `actor_bloom_idx` are bloom-filter skip indexes on `session_id`
-and `actor`: one serves a read of one session, the other the user erasure's `actor IN`
-match. They cover the parts written after the migration; older parts age out under the
-table's 180-day TTL.
+and `actor`, for a read of one session's calls and a read of a caller's own calls by
+`actor`. They cover the parts written after the migration; older parts age out under the
+table's 180-day TTL. The user erasure's predicate, `(user_id OR actor)`, reads the org's
+rows whole: `user_id` has no index, and a skip index drops a granule from a disjunction
+only when every arm is false in it.
 
 `loom.code_search_outcome` holds the identity tuple the request named, `agent` (default
 `'-'`) and `user_id` (default `'-'`), and the session, client and actor of the call, with
@@ -79,7 +81,8 @@ restricted row keeps them, so the ledger still says who asked.
 ## Erasure
 
 Both tables are covered by the census (`server/erasure/store/census.py`) and by one saga
-step in each scope, `code_search_trace.delete` (`server/erasure/store/steps_ledgers.py`).
+step in the `namespace` and `user_id` scopes, `code_search_trace.delete`
+(`server/erasure/store/steps_ledgers.py`). A `session` erasure leaves them.
 
 - A `namespace` erasure deletes every trace and outcome row of the namespace.
 - A `user_id` erasure deletes the rows filed under the user id and the rows made with a

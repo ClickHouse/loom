@@ -37,10 +37,11 @@ def _added() -> dict[str, set[str]]:
 def _before(table: str) -> str:
     """The table as a build before the migration created it: schema.sql's DDL without the
     columns and indexes the migration adds."""
+    added = _added()[table]
     lines = [
         line
         for line in ddl(table).splitlines()
-        if not ((m := _DECLARED.match(line)) and m[1] in _added()[table])
+        if not ((m := _DECLARED.match(line)) and m[1] in added)
     ]
     close = lines.index(")")
     lines[close - 1] = lines[close - 1].rstrip(",")
