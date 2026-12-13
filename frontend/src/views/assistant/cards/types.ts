@@ -1,6 +1,7 @@
 // A card: one of Loom's own reads, made with the person's token when they choose a starter,
 // shown in the conversation beside the assistant's answer. Its data comes from the read, not
-// from the model's text, so it is exact and costs no model call.
+// from the model's text, so it is exact and costs no model call, except the tune card's
+// entity type drafts, which an admin turns on (`draftEntityTypes`).
 import type { InspectSubject } from "../../../api";
 
 /** The read a card shows; `graph` reads nothing (the card links to the Graph). */
@@ -20,6 +21,8 @@ export interface CardArgs {
   windowSeconds?: number;
   /** The mentor's agent; empty for the namespace's most active writer. */
   agent?: string;
+  /** The tune card also drafts entity types (a model call). */
+  draftEntityTypes?: boolean;
   subject?: InspectSubject;
   id?: string;
   entity?: string;

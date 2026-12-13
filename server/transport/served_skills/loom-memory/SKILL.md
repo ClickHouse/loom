@@ -56,12 +56,12 @@ saving a stated fact: the server handles duplicates and conflicts.
   it under another key. In that namespace an accepted fact you may write is
   changed by a knowledge correction (`knowledge.corrections.open` via
   `loom_op`), which an admin accepts.
-- `abstain` and `below_threshold` are answers; `verified: false` or a stale
-  `valid_at` means say so; a moved key answers with `canonical_key`.
-- `code_state: changed`, `unresolved` or `missing`: check the code before
-  relying on the memory ("Reading what Loom hands back" in `reference.md`).
+- What `abstain`, `below_threshold`, `verified: false`, a stale `valid_at`,
+  `canonical_key` and `code_state` mean: "Reading what Loom hands back" in
+  `reference.md`.
 - To change a document, send the `revision` your `knowledge.get` returned as
-  `expected_revision`, with the `title`, `tags` and `metadata` it answered:
+  `expected_revision`, and the `title`, `tags` and `metadata` it answered: an
+  upsert replaces them. `outcome`, `revision` 0 and the whole loop:
   "Changing a document someone else may change" in `reference.md`.
 - A line marked `(undecided)` is an idea nobody decided: ask the user before
   acting on it, and never rewrite it as decided yourself. The user decides it

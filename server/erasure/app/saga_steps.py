@@ -35,6 +35,7 @@ from server.erasure.store import refusals as refusal_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_index_vectors as index_vector_steps
 from server.erasure.store import steps_ledgers as ledger_steps
+from server.erasure.store import steps_living_documents as living_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
@@ -188,6 +189,20 @@ async def _step_delete_code_links_by_ns(org: str, namespace: _NS) -> int:
     """The namespace's code links, as `_step_delete_code_links_by_user`."""
     async with queue_lease(wait_s=_LINK_PASS_WAIT_S):
         return await memory_steps.delete_code_links_by_namespace(org, namespace)
+
+
+async def _step_delete_living_documents_by_user(org: str, user_id: str) -> int:
+    """The parse records and anchors of the documents the user wrote, by whole key, under
+    any spelling the directory ties to the user."""
+    deleted, _documents = await living_steps.delete_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+    return deleted
+
+
+async def _step_delete_living_documents_by_ns(org: str, namespace: _NS) -> int:
+    """The namespace's parse records and anchors."""
+    return await living_steps.delete_by_namespace(org, namespace)
 
 
 async def _step_tombstone_documents_by_ns(org: str, namespace: _NS) -> int:
@@ -725,6 +740,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # after the chunks they are copies of.
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_user),
     ("documents.tombstone", _step_tombstone_documents_by_user),
+    # After the documents: a parse that read a document before its tombstone and wrote
+    # after this step is residue the census finds, and a resumed saga runs it again.
+    ("living_documents.delete", _step_delete_living_documents_by_user),
     # The user as a principal (`user:<user_id>`): what a grant, a group or the
     # tree still says about them.
     ("grants.revoke", _step_revoke_grants_by_user),
@@ -801,6 +819,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
     ("documents.tombstone", _step_tombstone_documents_by_ns),
+    ("living_documents.delete", _step_delete_living_documents_by_ns),
     *_LATE_STEPS_NS,
     # After every step that removes memory content: the pre-copy's next pass copies the
     # namespace again from what they left.

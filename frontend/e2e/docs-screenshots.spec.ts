@@ -394,6 +394,7 @@ const CODE_REPOS = [
 function coverage() {
   const lang = (name: string, files: number, symbols: number, scip: number) => ({
     lang: name,
+    tier: scip ? "compiler" : "fast",
     files,
     files_errored: 0,
     files_first_at: agoCh(900),
@@ -412,6 +413,7 @@ function coverage() {
     namespace: CODE_NS,
     as_of_commit: "4be19a0c7d2e5f13",
     languages: [lang("python", 1042, 15880, 15880), lang("typescript", 242, 2462, 0)],
+    text_languages: [],
     tiers: [{ tier: "scip", edges: 52110, edges_last_at: agoCh(0.4) }],
     gaps: null,
     pr_history_from: "2024-01-03",

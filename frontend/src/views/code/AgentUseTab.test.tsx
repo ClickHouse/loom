@@ -1,10 +1,10 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodeRepoSummary } from "../../api";
-import { codeAgentUse, type CodeAgentUse } from "../../api/agentUse";
+import { codeAgentSessions, codeAgentUse, type CodeAgentUse } from "../../api/agentUse";
 import { ApiError } from "../../lib/errors";
 import { axeViolations } from "../../test/axe";
-import { report, reportNote, reportRow } from "../../test/agentUse";
+import { report, reportNote, reportRow, sessionsPage } from "../../test/agentUse";
 import { codeRepoFixture } from "../../test/codeRepos";
 import { must } from "../../test/must";
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
@@ -17,6 +17,7 @@ import { AgentUseTab } from "./AgentUseTab";
 vi.mock("../../api/agentUse", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/agentUse")>()),
   codeAgentUse: vi.fn(),
+  codeAgentSessions: vi.fn(),
 }));
 
 const MAIN: CodeRepoSummary = { ...codeRepoFixture, namespace: "code-app", repo: "acme/app", branch: "main" };
@@ -142,6 +143,7 @@ beforeEach(() => {
   // The fixture's days are this year's, so a day prints without its year.
   vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-10T12:00:00Z") });
   vi.mocked(codeAgentUse).mockReset().mockResolvedValue(ANSWER);
+  vi.mocked(codeAgentSessions).mockReset().mockResolvedValue(sessionsPage([]));
 });
 afterEach(() => {
   cleanup();
@@ -162,6 +164,18 @@ describe("the Agent use tab", () => {
       "Data starts Nov 20 · last 28 days · Code lookups and local read paths are recorded per session; this repository's maintainers see every session.",
     );
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("underlines each link set in its muted text, so it is told from the words around it without colour", async () => {
+    // The link colour on muted text is under 3:1 against that text (WCAG 1.4.1): a link there
+    // with no underline reads as more of the sentence.
+    show();
+    await screen.findByText("By client");
+    for (const name of [/How to run the benchmark/, /About these numbers/]) {
+      const link = screen.getByRole("link", { name });
+      expect(must(link.parentElement, "the link's text block")).toHaveClass("text-text-muted");
+      expect(link).toHaveClass("underline");
+    }
   });
 
   it("names the day data starts only when the server places it inside the window", async () => {
@@ -248,6 +262,25 @@ describe("the Agent use tab", () => {
     );
     await act(async () => later.resolve(ANSWER));
     await waitFor(() => expect(document.querySelector("[aria-busy]")).toBeNull());
+  });
+
+  it("reads the sessions again on Refresh, with the same filters", async () => {
+    const user = userEvent.setup();
+    const sessions = () => vi.mocked(codeAgentSessions).mock.calls.map(([q]) => q);
+    show();
+    await screen.findByText("By client");
+    await pick(user, "Client", "cursor");
+    await waitFor(() => expect(sessions().at(-1)).toMatchObject({ client: "cursor" }));
+    const before = sessions().length;
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(sessions()).toHaveLength(before + 1));
+    expect(sessions().at(-1)).toEqual({
+      org: "dev",
+      namespace: "code-app",
+      branch: "",
+      since_days: 28,
+      client: "cursor",
+    });
   });
 
   it("words each reason with its count, the code in its tip, fixable reasons first as warnings", async () => {

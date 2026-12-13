@@ -67,17 +67,15 @@ SERVED: dict[str, dict[str, Served]] = {
     "loom-memory": {
         "SKILL.md": Served(
             replace=(
+                (  # the section it points to is not served: the plugin's hooks name the namespace
+                    '- A rule the user states for everyone about a file: "Team file rules" in\n'
+                    "  `reference.md`.\n",
+                    "",
+                ),
                 (
                     "The plugin's hooks already capture every turn of the session: never write\n"
                     "the conversation yourself. This skill is",
                     "This skill is",
-                ),
-                (  # the line that names the namespace comes from the plugin's hooks
-                    "- A rule the user states for everyone about a file goes to the repository's\n"
-                    '  primary code namespace (the primer\'s "Team file rules" line):'
-                    " `memory.set`\n"
-                    '  with `files` and tag `constraint` ("Team file rules" in `reference.md`).\n',
-                    "",
                 ),
                 (
                     "with nothing to read first; a Loom\ndefect is `improve-loom-for-my-repo`.",

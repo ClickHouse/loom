@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from datetime import datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from pydantic import BaseModel
 
@@ -40,6 +40,9 @@ from server.memory.store.fact_graph import (
 )
 from server.observability import degradations, metrics
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.memory.app.graph_write_marks import LastWrite
 
 log = logging.getLogger(__name__)
 
@@ -93,9 +96,7 @@ async def _reads_own_graph_writes[T](
 
     settling = False
     try:
-        wrote, started = await _after_own_projections(org, namespace)
-        window = timedelta(seconds=float(settings.ch_read_your_writes_window_s))
-        settling = wrote is not None and started - wrote < window
+        settling = _settling(await _after_own_projections(org, namespace))
     except Exception as e:  # noqa: BLE001 — a graph read never fails on the graph marks
         degradations.partial(op, "graph_marks_unread", e)
         log.warning("%s: graph marks unread (%s); reading now", op, e)
@@ -389,10 +390,26 @@ async def _supported_rows(
     return rows
 
 
-async def _after_own_projections(org: str, ns: str) -> tuple[datetime | None, datetime]:
+def _settling(marks: LastWrite) -> bool:
+    """Whether a graph read reads with sequential consistency: a write that counts at the
+    read (`write_now`) settles it exactly when the window is open, and either store's
+    last graph write settles it inside the replication window of that store's clock."""
+    window = timedelta(seconds=float(settings.ch_read_your_writes_window_s))
+    return (
+        (marks.write_now and window > timedelta(0))
+        or _within(marks.keeper_written, marks.started, window)
+        or _within(marks.pg_written, marks.pg_now, window)
+    )
+
+
+def _within(written: datetime | None, now: datetime | None, window: timedelta) -> bool:
+    return written is not None and now is not None and now - written < window
+
+
+async def _after_own_projections(org: str, ns: str) -> LastWrite:
     """Wait (at most `memory_facts_projection_wait_s`) for the graph projections of
     (org, ns) in flight, so a walk sees the edges a write just made. Returns
-    `graph_write_marks.last_write`'s (last write, server clock)."""
+    `graph_write_marks.last_write`'s marks."""
     import time
 
     from server.memory.app import after_write
@@ -405,10 +422,18 @@ async def _after_own_projections(org: str, ns: str) -> tuple[datetime | None, da
     )
 
 
-# Walks remembered per seed and arguments, checked against the graph-write marks: (expires
-# at, read started at, walk), on the ClickHouse server's clock, since the marks are shared
-# across processes and stamped by that clock too, and the start is read before the walk is.
-_walks: TtlCache[tuple[Any, ...], tuple[datetime, datetime, FactsTraverseOutput]] = TtlCache(
+class _Walked(NamedTuple):
+    expires: datetime
+    started: datetime
+    generation: int | None
+    walk: FactsTraverseOutput
+
+
+# Walks remembered per seed and arguments, checked against the graph-write marks. The
+# expiry and the start are the ClickHouse server's clock, as the KeeperMap's stamps are,
+# and the start is read before the walk is; the generation is Postgres's, None unless the
+# marks are kept in Postgres too. No stamp of one store is compared with the other's clock.
+_walks: TtlCache[tuple[Any, ...], _Walked] = TtlCache(
     lambda: settings.memory_facts_traverse_ttl_s, name="memory.facts_walks", maxsize=512
 )
 
@@ -419,18 +444,24 @@ async def _remembered_walk(input: FactsTraverseInput) -> FactsTraverseOutput:
 
     org, ns = input.org, input.namespace
     try:
-        # A write in the walk's own millisecond retires it (`>` below).
-        wrote, started = await _after_own_projections(org, ns)
+        marks = await _after_own_projections(org, ns)
     except Exception as e:  # noqa: BLE001 — a walk never fails on its memo's marks
         degradations.partial("facts.traverse", "graph_marks_unread", e)
         log.warning("facts.traverse: graph marks unread (%s); walking without the memo", e)
         return await _handle_facts_traverse_uncached(input)
+    started = marks.started
     key = _traverse_key(input)
     hit = _walks.get(key)
-    if hit is not None and hit[0] > started and (wrote is None or hit[1] > wrote):
-        return hit[2].model_copy(deep=True)
-    window = timedelta(seconds=float(settings.ch_read_your_writes_window_s))
-    settling = wrote is not None and started - wrote < window
+    if (
+        hit is not None
+        and not marks.write_now
+        and hit.expires > started
+        # A write in the walk's own millisecond retires it (`>`).
+        and (marks.keeper_written is None or hit.started > marks.keeper_written)
+        and hit.generation == marks.generation
+    ):
+        return hit.walk.model_copy(deep=True)
+    settling = _settling(marks)
     with degradations.unit():
         if settling and read_your_writes_enabled() and not sequential_reads_active():
             with sequential_reads():
@@ -438,10 +469,10 @@ async def _remembered_walk(input: FactsTraverseInput) -> FactsTraverseOutput:
         else:
             out = await _handle_facts_traverse_uncached(input)
         whole = degradations.keepable()  # a walk a read left smaller is not kept
-    if settling or not whole:
+    if settling or marks.write_now or not whole:
         return out
     expires = started + timedelta(seconds=settings.memory_facts_traverse_ttl_s)
-    _walks.put(key, (expires, started, out.model_copy(deep=True)))
+    _walks.put(key, _Walked(expires, started, marks.generation, out.model_copy(deep=True)))
     return out
 
 

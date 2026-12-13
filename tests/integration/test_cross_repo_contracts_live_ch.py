@@ -1,11 +1,12 @@
 """`code.callers` and `code.impact` across a repository group's repositories, against a
 live ClickHouse and real git repositories indexed by an in-process `loom code backfill`.
 
-A TypeScript call of a Python route shows as a caller of the route's handler, a change
-to a protobuf message lists the Python and Go repositories that use it, and a call
-without `repo_group` names the group it did not search. A renamed, edited or deleted
-client file leaves no caller at its old path. The group is a stored row; the caller reads
-every configured namespace, since authorization is the group tests' subject.
+A TypeScript call of a Python route, or of a Laravel route registered away from its
+controller method, shows as a caller of the route's handler, a change to a protobuf
+message lists the Python and Go repositories that use it, and a call without `repo_group`
+names the group it did not search. A renamed, edited or deleted client file leaves no
+caller at its old path. The group is a stored row; the caller reads every configured
+namespace, since authorization is the group tests' subject.
 
 Skips without LOOM_CH_HOST (house rule).
 """
@@ -32,6 +33,22 @@ router = APIRouter()
 @router.get("/v1/orders/{order_id}")
 def get_order(order_id: str):
     return {"id": order_id}
+"""
+_LARAVEL_ROUTES = """<?php
+use App\\Http\\Controllers\\OrderController;
+
+Route::get('/v1/orders/{id}', [OrderController::class, 'show']);
+"""
+_LARAVEL_CONTROLLER = """<?php
+namespace App\\Http\\Controllers;
+
+class OrderController extends Controller
+{
+    public function show(string $id)
+    {
+        return Order::findOrFail($id);
+    }
+}
 """
 _WEB_ORDERS = """const API = process.env.API_URL;
 
@@ -222,13 +239,11 @@ async def world(ch_client: Any, tmp_path: Path, monkeypatch: Any) -> _World:
     return _World(unique_org("crossrepo"), tmp_path, monkeypatch)
 
 
-async def _callers(world: _World, ns: str, **kw: Any) -> Any:
+async def _callers(world: _World, ns: str, name: str = "get_order", **kw: Any) -> Any:
     from server.code.api.models_symbol import CodeCallersInput
     from server.code.app.symbol.graph import handle_code_callers
 
-    return await handle_code_callers(
-        CodeCallersInput(org=world.org, namespace=ns, name="get_order", **kw)
-    )
+    return await handle_code_callers(CodeCallersInput(org=world.org, namespace=ns, name=name, **kw))
 
 
 def _sites(out: Any) -> list[str]:
@@ -281,6 +296,28 @@ async def test_a_typescript_call_of_a_python_route_is_a_caller_of_its_handler(
     out = await _callers(world, api, repo_group="orders")
     assert out.cross_repo is not None and out.cross_repo.rows == []
     assert out.cross_repo.per_member == {web: 0}
+
+
+async def test_a_typescript_call_of_a_laravel_route_is_a_caller_of_its_controller_method(
+    world: _World,
+) -> None:
+    """The route is registered in `routes/web.php`, away from the method, which the
+    registration names only inside quotes after its class."""
+    api = await world.repository(
+        "orders-php",
+        {
+            "routes/web.php": _LARAVEL_ROUTES,
+            "app/Http/Controllers/OrderController.php": _LARAVEL_CONTROLLER,
+        },
+    )
+    web = await world.repository("web", {"src/orders.ts": _WEB_ORDERS})
+    await world.group("orders", api, web)
+
+    out = await _callers(world, api, "show", repo_group="orders")
+    assert out.cross_repo is not None
+    assert [(r.site, r.match, r.key) for r in out.cross_repo.rows] == [
+        ("src/orders.ts:4", "http_route", "^GET /v1/orders/{}")
+    ]
 
 
 async def test_a_protobuf_message_change_lists_every_consuming_repository(

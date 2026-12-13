@@ -1059,6 +1059,16 @@ export LOOM_API_KEY=$(loom mint-token --subject bench-raw-vs-extracted --org dev
   --consumer eval-raw-vs-extracted --traffic-class bench --ttl-days 7)
 ```
 
+The run erases each namespace it wrote with an `erasure.request` of its own (scope
+`namespace`), which admin on that namespace may request: that is why the token carries
+`--roles admin`. An erasure of one namespace tombstones its rows instead of purging them.
+Neither the idle collector nor a prefix `loom namespaces-gc` scan sees a tombstoned
+namespace, so the bytes stay until you purge the run's namespaces by name:
+`loom namespaces-gc --org <org> --include-registered --idle-hours 0 --erase --namespace <ns> …`.
+The run's last line prints that command with every namespace it erased. The preflight
+erases its probe namespace the same way before any paid call, and a token that cannot is
+refused with the mint command above.
+
 **The data.** LongMemEval-S reads `bench/datasets/longmemeval_s_cleaned.json`
 ([datasets](#third-party-datasets)). BEAM reads its chats from `<OUT>/beam-data`, so a
 resume finds them again. Pull them once, without a server and without spend:
@@ -1067,6 +1077,25 @@ resume finds them again. Pull them once, without a server and without spend:
 PYTHONPATH=$PWD .venv/bin/python bench/beam.py --data-dir /tmp/loom_raw_vs_extracted/beam-data \
   --fetch "100K:$(seq -s, 1 20);500K:$(seq -s, 1 35)" --dry
 ```
+
+**Load on the server.** The harness waits up to 600 seconds for an extraction, import,
+erasure or other call of its own (`LOOM_CALL_TIMEOUT_S` in `bench/raw_sessions.py`); the
+agent loops' tool calls keep 60 seconds. An extraction makes more than one model call on
+the server, and a call the harness gave up on still runs and is still paid for. An
+extraction is sent once; a 5xx comes back after the server paid for the model, so the item
+breaks instead of paying twice. The extraction and import calls of all items together stay
+at half the server's ClickHouse connection pool (`LOOM_CH_POOL_MAXSIZE` in the env file,
+32 of the default 64), which leaves the rest to the loops' searches and the server's own
+workers. The dry run and each stage's first lines print the bound.
+
+**The estimate.** The dry run prices an item's extraction per write body. Each model call
+reads the extraction prompt (`EXTRACTION_PROMPT_TOKENS`) besides the body's text
+(`EXTRACTION_IN_PER_CHAR` input tokens a character) and writes `EXTRACTION_OUT_PER_CHAR`
+output tokens a character, with `EXTRACTION_CACHED_SHARE` of the input read from the
+prompt cache. The low end takes the larger cached share and the smaller output, the high
+end the other two. The constants come from a run's server-recorded tokens and cost per
+item set against the items' characters; recalibrate them the same way when the extraction
+prompt or model changes. Loops, judges and embeddings add their planning figures.
 
 **The runbook.** Each step prints the next one.
 

@@ -248,8 +248,7 @@ test("every primer line fits, for 9+ memories and a long namespace", () => {
 });
 
 test("attentionItem: slot 2 when some expire, 3 otherwise; the gap once per token; nothing unknown", () => {
-  const item = (state, entry = {}, on = true) =>
-    attentionItem({ state, entry, on, namespace: "ns", tokenId: digest });
+  const item = (state, entry = {}, on = true) => attentionItem({ state, entry, on, namespace: "ns", tokenId: digest });
   const base = { own: true, supported: true, waiting: 2, expiring_3d: 0 };
   assert.equal(item(base).slot, 3);
   assert.equal(item({ ...base, expiring_3d: 1 }).slot, 2);

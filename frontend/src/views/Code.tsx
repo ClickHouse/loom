@@ -8,9 +8,22 @@
  * the open one in the address (`?tab=`): Health (watermarks, lag, workers, CI
  * breadcrumb), Explore (search/symbol/callers — the same ops agents call), PR
  * packs (precomputed per-PR context), Access (who can read it, how tokens get
- * the claim), Agent use (how coding agents used the index, a lazy chunk).
+ * the claim), Agent use (how coding agents used the index, a lazy chunk). A
+ * coding-agent session's timeline opens at `?session=`, from the Agent use tab
+ * or a run, in the same chunk.
  */
-import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useId,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -29,6 +42,8 @@ import { repoRoleWord } from "../lib/namespace";
 import { restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
+import { useUrlParam } from "../lib/useUrlParam";
+import { isSessionId } from "../lib/sessionId";
 import { hasPlatformAdminClaim, holdsAdminGrant } from "../lib/role";
 import { fmtInt, relativeTime, listTime } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
@@ -51,6 +66,7 @@ import { ListToolbar } from "../components/ui/ListToolbar";
 import { BusyButton } from "../components/ui/BusyButton";
 import { stageFlips, stageLabel } from "../lib/codeStage";
 import { confirmAction } from "../components/ConfirmDialog";
+import { CopyButton } from "../components/CopyButton";
 import {
   listCodeRepos,
   codeRefresh,
@@ -86,6 +102,7 @@ import {
   type CodeId,
   type NamespaceInfo,
   type CodeCoverage,
+  type CodeTextLanguage,
   type CodeIndexErrorRow,
   type CodeRecentCommitRow,
   type CostRow,
@@ -136,8 +153,9 @@ import { useRowNav } from "../lib/useRowNav";
 const RegisterTrackerSourceDialog = lazy(() =>
   import("../flows/TrackerSourceDialogs").then((m) => ({ default: m.RegisterTrackerSourceDialog })),
 );
-// The Agent use tab loads when it opens.
+// The Agent use tab and a session's timeline load with one chunk when either opens.
 const AgentUseTab = lazy(() => import("./code/AgentUse").then((m) => ({ default: m.AgentUseTab })));
+const SessionTimelinePage = lazy(() => import("./code/AgentUse").then((m) => ({ default: m.SessionTimelinePage })));
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -157,7 +175,10 @@ export function CodeView() {
   const identity = useIdentity();
   const [repos, setRepos] = useState<CodeRepoSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState(() => urlParam("repo"));
+  // The open repository is the address's (`?repo=`), read on every render: Back from a
+  // session's timeline lands on the repository and its tab, also after a reload of it.
+  const selected = useUrlParam("repo");
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
 
   // The page announces a first index that became searchable or failed between two polls
   // (the approvals bell has no generic feed yet).
@@ -194,9 +215,9 @@ export function CodeView() {
 
   // The open tab belongs to the repository: another branch keeps it, the list drops it.
   const select = (ns: string | null, keepTab = false) => {
-    setSelected(ns);
     setViewParam("repo", ns);
     if (!keepTab) setViewParam("tab", null);
+    redraw();
   };
 
   const current = useMemo(
@@ -208,6 +229,23 @@ export function CodeView() {
     () => (current ? (repos ?? []).filter((r) => r.repo === current.repo) : []),
     [repos, current],
   );
+
+  // A session's timeline is the page's object at its address (`?session=`), drawn in place of
+  // the list and the repository. An id the timeline would refuse is dropped unread, with the
+  // compare and the window that go with it.
+  const session = useUrlParam("session");
+  const timeline = isSessionId(session);
+  useEffect(() => {
+    if (session === null || timeline) return;
+    for (const key of ["session", "compare", "hours"]) setViewParam(key, null);
+  }, [session, timeline]);
+  if (timeline) {
+    return (
+      <Suspense fallback={<Loading label="Loading the session" />}>
+        <SessionTimelinePage key={session} org={identity.org} session={session} repos={repos} />
+      </Suspense>
+    );
+  }
 
   if (selected && current) {
     return (
@@ -1945,6 +1983,41 @@ function StageCard({
   );
 }
 
+/** The source languages the repository holds only as text, and for a language the server now
+ *  parses whose files are still text from before its parser, the command that re-reads them. */
+function TextOnlyLanguages({ langs }: { langs: CodeTextLanguage[] }) {
+  const line = (t: CodeTextLanguage) =>
+    `${t.name} · ${t.extensions.join(" ")} · ${fmtInt(t.files)} ${t.files === 1 ? "file" : "files"}`;
+  const textOnly = langs.filter((t) => !t.next_step);
+  return (
+    <div className="space-y-1 text-xs">
+      {textOnly.length > 0 && (
+        <div>
+          <span className="text-text-muted">Searched only as text, with no symbols or callers: </span>
+          {textOnly.map(line).join(", ")}
+        </div>
+      )}
+      {langs
+        .filter((t) => t.next_step)
+        .map((t) => (
+          <div key={t.name} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>
+              {line(t)}
+              <span className="text-text-muted">: searched only as text until an operator re-reads them with</span>
+            </span>
+            <Mono>{t.next_step}</Mono>
+            <CopyButton
+              text={t.next_step}
+              label="Copy command"
+              ariaLabel={`Copy command for ${t.name}`}
+              className="shrink-0"
+            />
+          </div>
+        ))}
+    </div>
+  );
+}
+
 /**
  * Why the caller cannot call code.refresh (WRITER) on the repository, or null: `callReason`
  * named by the repository's label, as the Access tab names it. A repository has readers and
@@ -2201,6 +2274,7 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
               size="sm"
               headers={[
                 { label: "Language" },
+                { label: "Tier" },
                 { label: "Files" },
                 { label: "Last file indexed" },
                 { label: "Chunks · embedded · described" },
@@ -2220,6 +2294,9 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
                         ) : (
                           <span className="text-text-muted">(outside indexed paths)</span>
                         ),
+                      },
+                      {
+                        label: l.tier ? l.tier.replaceAll("_", " ") : <span className="text-text-muted">—</span>,
                       },
                       {
                         label: (
@@ -2287,9 +2364,12 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
                   };
                 })}
             />
+            {!!cov.text_languages?.length && <TextOnlyLanguages langs={cov.text_languages} />}
             <div className="text-xs text-text-muted">
-              Symbols agents can trust for exact callers/callees are the compiler (scip) column; languages with only
-              tree-sitter symbols answer search and definitions but their call graph is heuristic.
+              Compiler: callers and callees come from compiler (scip) symbols, which agents can trust as exact. Fast:
+              syntax (tree-sitter) symbols answer search and definitions, and the call graph is heuristic. Text search
+              only: search and grep find the files, and no parser reads the language; any syntax symbols on a config row
+              come from its Dockerfiles, Makefiles and CI files.
               {cov.tiers.map((t) => (
                 <span key={t.tier} className="ml-3">
                   {t.tier} edges {fmtInt(t.edges)} · {ago(t.edges_last_at)}
