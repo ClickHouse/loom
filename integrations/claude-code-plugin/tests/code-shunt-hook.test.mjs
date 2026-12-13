@@ -123,32 +123,30 @@ async function withServer(answers, fn) {
 }
 
 // The index's outline of BIG, as code.outline serves it: whole, in source order.
-const OUTLINE = {
-  "/v1/code.outline": {
-    entries: [
-      { kind: "function", qualified_name: "f0", signature: "int f0()", start_line: 1, end_line: 1, tier: "scip" },
-      {
-        kind: "function",
-        qualified_name: "f450",
-        signature: "int f450()",
-        start_line: 451,
-        end_line: 451,
-        tier: "scip",
-      },
-      {
-        kind: "function",
-        qualified_name: "f899",
-        signature: "int f899()",
-        start_line: 900,
-        end_line: 900,
-        tier: "scip",
-      },
-    ],
-    total: 3,
-    returned: 3,
-    elided: 0,
+const BIG_ENTRIES = [
+  { kind: "function", qualified_name: "f0", signature: "int f0()", start_line: 1, end_line: 1, tier: "scip" },
+  {
+    kind: "function",
+    qualified_name: "f450",
+    signature: "int f450()",
+    start_line: 451,
+    end_line: 451,
+    tier: "scip",
   },
-};
+  {
+    kind: "function",
+    qualified_name: "f899",
+    signature: "int f899()",
+    start_line: 900,
+    end_line: 900,
+    tier: "scip",
+  },
+];
+/** code.outline's answer read at `commit` (the entry's indexed commit for an
+ *  answer to be given), listing `entries`. */
+const outlineAt = (commit, entries = BIG_ENTRIES) => ({
+  "/v1/code.outline": { entries, total: entries.length, returned: entries.length, elided: 0, as_of: { commit } },
+});
 const lookups = (seen) => seen.filter((s) => s.url !== "/v1/code.outcome").map((s) => s.url);
 
 const readOf = (dir, rel) => ({
@@ -197,7 +195,7 @@ test("a checkout behind the index is answered for a file no commit since the bas
   const { dir, head } = checkout({ "src/a.cpp": BIG });
   // The checkout does not hold the indexed commit: the server lists what changed
   // between the base (HEAD, with no remote ref) and it.
-  const answers = { ...OUTLINE, "/v1/code.changed_paths": { known: true, paths: ["src/b.cpp"] } };
+  const answers = { ...outlineAt(FAR_BEHIND), "/v1/code.changed_paths": { known: true, paths: ["src/b.cpp"] } };
   await withServer(answers, async (url, seen) => {
     const r = await runHook(readOf(dir, "src/a.cpp"), { tmp: seed(dir, { asOf: FAR_BEHIND }), url });
     assert.equal(
@@ -232,7 +230,7 @@ test("a checkout behind the index is answered for a file no commit since the bas
     });
   });
   // A file the server lists runs: it differs from the indexed commit.
-  const listed = { ...OUTLINE, "/v1/code.changed_paths": { known: true, paths: ["src/a.cpp"] } };
+  const listed = { ...outlineAt(FAR_BEHIND), "/v1/code.changed_paths": { known: true, paths: ["src/a.cpp"] } };
   await withServer(listed, async (url, seen) => {
     const r = await runHook(readOf(dir, "src/a.cpp"), { tmp: seed(dir, { asOf: FAR_BEHIND }), url });
     assert.equal(r.deny, null);
@@ -240,7 +238,10 @@ test("a checkout behind the index is answered for a file no commit since the bas
     assert.deepEqual(lookups(seen), ["/v1/code.changed_paths"]);
   });
   // A server that does not hold the base answers nothing for the checkout.
-  const unknown = { ...OUTLINE, "/v1/code.changed_paths": { known: false, reason: "base_unknown", paths: [] } };
+  const unknown = {
+    ...outlineAt(FAR_BEHIND),
+    "/v1/code.changed_paths": { known: false, reason: "base_unknown", paths: [] },
+  };
   await withServer(unknown, async (url, seen) => {
     const r = await runHook(readOf(dir, "src/a.cpp"), { tmp: seed(dir, { asOf: FAR_BEHIND }), url });
     assert.equal(r.deny, null);
@@ -250,7 +251,7 @@ test("a checkout behind the index is answered for a file no commit since the bas
 });
 
 test("off the record, or for a tool call of a no-recall prompt, the shunt asks nothing and the read runs", async () => {
-  const { dir } = checkout({ "src/a.cpp": BIG });
+  const { dir, head } = checkout({ "src/a.cpp": BIG });
   for (const state of [
     { off: true, ever_off: true, spans: [[1, null]] },
     { no_recall: { turn: "prompt-1", at_ms: 1 } },
@@ -260,7 +261,7 @@ test("off the record, or for a tool call of a no-recall prompt, the shunt asks n
       ...newRecord({ session_id: "e2e" }, 1, "claude-code"),
       ...state,
     });
-    await withServer(OUTLINE, async (url, seen) => {
+    await withServer(outlineAt(head), async (url, seen) => {
       const r = await runHook(readOf(dir, "src/a.cpp"), { tmp, url });
       assert.equal(r.deny, null, JSON.stringify(state));
       assert.deepEqual(seen, [], JSON.stringify(state));
@@ -269,9 +270,9 @@ test("off the record, or for a tool call of a no-recall prompt, the shunt asks n
 });
 
 test("a whole-file read the index cannot outline in full runs", async () => {
-  const { dir } = checkout({ "src/a.cpp": BIG });
-  const cut = { "/v1/code.outline": { ...OUTLINE["/v1/code.outline"], total: 900, elided: 897 } };
-  for (const [name, answers] of Object.entries({ cut, empty: { "/v1/code.outline": { entries: [] } }, silent: {} })) {
+  const { dir, head } = checkout({ "src/a.cpp": BIG });
+  const cut = { "/v1/code.outline": { ...outlineAt(head)["/v1/code.outline"], total: 900, elided: 897 } };
+  for (const [name, answers] of Object.entries({ cut, empty: outlineAt(head, []), silent: {} })) {
     await withServer(answers, async (url) => {
       const r = await runHook(readOf(dir, "src/a.cpp"), { tmp: seed(dir), url });
       assert.equal(r.deny, null, name);
@@ -283,7 +284,7 @@ test("a whole-file read the index cannot outline in full runs", async () => {
   assert.equal(down.deny, null, "an unreachable server");
   assert.match(down.log, /\tpass\tRead\t\d+\t\tindex_unanswered\t/);
   // A lookup nothing answered counts too: the file is read for the rest of the session.
-  await withServer(OUTLINE, async (url, seen) => {
+  await withServer(outlineAt(head), async (url, seen) => {
     assert.equal((await runHook(readOf(dir, "src/a.cpp"), { tmp: downTmp, url })).deny, null);
     assert.deepEqual(lookups(seen), []);
   });
@@ -303,9 +304,9 @@ test("a whole-file read the index cannot outline in full runs", async () => {
 });
 
 test("local_first stands the shunt down, even when HEAD is the indexed commit: the calls run and are counted", async () => {
-  const { dir } = checkout({ "src/a.cpp": BIG });
+  const { dir, head } = checkout({ "src/a.cpp": BIG });
   for (const env of [{ LOOM_CODE_LOCAL_FIRST: "on" }, { CLAUDE_PLUGIN_OPTION_LOCAL_FIRST: "true" }]) {
-    await withServer(OUTLINE, async (url, seen) => {
+    await withServer(outlineAt(head), async (url, seen) => {
       const tmp = seed(dir);
       const r = await runHook(readOf(dir, "src/a.cpp"), { tmp, url, env });
       assert.equal(r.deny, null);
@@ -384,15 +385,17 @@ test("a one-file grep asking for line numbers or context runs as content", async
 });
 
 test("a symbol grep is answered by the index only while every named file is unchanged", async () => {
-  const { dir } = checkout({ "src/a.h": "bool renameTempPartAndAdd(\n", "src/a.cpp": "// def\n" });
+  const { dir, head } = checkout({ "src/a.h": "bool renameTempPartAndAdd(\n", "src/a.cpp": "// def\n" });
+  const qualified = "DB::MergeTreeData::renameTempPartAndAdd";
   const answers = {
+    ...outlineAt(head, [{ kind: "function", qualified_name: qualified, start_line: 7327, end_line: 7344 }]),
     "/v1/code.symbol": {
       definitions: [
         {
           path: "src/a.cpp",
           start_line: 7327,
           end_line: 7344,
-          symbol: "DB::MergeTreeData::renameTempPartAndAdd",
+          symbol: qualified,
           tier: "scip",
         },
       ],
@@ -422,7 +425,7 @@ test("a symbol grep is answered by the index only while every named file is unch
   await withServer(answers, async (url, seen) => {
     const again = await runHook({ ...cmd, session_id: "e2e-modified" }, { tmp: seed(dir), url });
     assert.equal(again.deny, null);
-    assert.match(again.log, /\tpass\tBash:grep\t0\t\tmodified\tsrc\/a\.cpp\t/);
+    assert.match(again.log, /\tpass\tBash:grep\t0\t\tmodified\tsrc\/a\.h\t/, "the changed file is named");
     assert.deepEqual(lookups(seen), []);
   });
 });
@@ -438,6 +441,8 @@ const SYMBOL = {
     definitions: [{ path: "src/a.cpp", start_line: 7327, end_line: 7344, symbol: "DB::renameTempPartAndAdd" }],
   },
 };
+// The definition SYMBOL names as its file's outline lists it at the indexed commit.
+const DEFINITION = { kind: "function", qualified_name: "DB::renameTempPartAndAdd", start_line: 7327, end_line: 7344 };
 
 test("a shell command with nothing to judge starts no git while the checkout's entry is fresh, and renews one that has lapsed", {
   skip: process.platform === "win32",
@@ -498,7 +503,7 @@ test("a shell command with nothing to judge starts no git while the checkout's e
 });
 
 test("a Bash command of several parts is never refused: its reads are counted, the index is not asked", async () => {
-  const { dir } = checkout({
+  const { dir, head } = checkout({
     "src/a.cpp": BIG,
     "src/small.cpp": "int x;\n",
     "src/a.h": "bool renameTempPartAndAdd(\n",
@@ -506,7 +511,7 @@ test("a Bash command of several parts is never refused: its reads are counted, t
   // As a Git Bash command names it on Windows: forward slashes.
   const cdDir = dir.replace(/\\/g, "/");
   const env = { LOOM_SHUNT_READ_CAP: "200" };
-  await withServer({ ...OUTLINE, ...SYMBOL }, async (url, seen) => {
+  await withServer({ ...outlineAt(head, [...BIG_ENTRIES, DEFINITION]), ...SYMBOL }, async (url, seen) => {
     const tmp = seed(dir);
     const r = await runHook(bashOf(dir, `cd ${cdDir}; wc -l src/a.cpp; cat src/small.cpp; cat src/a.cpp`), {
       tmp,
@@ -563,9 +568,9 @@ test("a Bash command of several parts is never refused: its reads are counted, t
 });
 
 test("under Codex a shell read or symbol grep is judged as under Claude Code, in the directory the command names", async () => {
-  const { dir } = checkout({ "src/a.cpp": BIG, "src/a.h": "bool renameTempPartAndAdd(\n" });
+  const { dir, head } = checkout({ "src/a.cpp": BIG, "src/a.h": "bool renameTempPartAndAdd(\n" });
   const codex = (tool_name, tool_input) => ({ tool_name, tool_input, cwd: dir, session_id: "cx", turn_id: "turn-1" });
-  await withServer({ ...OUTLINE, ...SYMBOL }, async (url, seen) => {
+  await withServer({ ...outlineAt(head, [...BIG_ENTRIES, DEFINITION]), ...SYMBOL }, async (url, seen) => {
     // An argv array with its `bash -lc` wrapper, run in `workdir`.
     const cat = await runHook(codex("shell", { command: ["bash", "-lc", "cat a.cpp"], workdir: "src" }), {
       tmp: seed(dir),
@@ -632,7 +637,7 @@ test("a ranged read, a grep for a local variable and a grep for test names in on
 });
 
 test("a symbol grep the index answers with several definitions runs, and so does one naming a changed file", async () => {
-  const { dir } = checkout({ "src/a.h": "bool renameTempPartAndAdd(\n", "src/a.cpp": "// def\n" });
+  const { dir, head } = checkout({ "src/a.h": "bool renameTempPartAndAdd(\n", "src/a.cpp": "// def\n" });
   const one = SYMBOL["/v1/code.symbol"].definitions[0];
   const grep = (session) => ({
     tool_name: "Grep",
@@ -645,7 +650,7 @@ test("a symbol grep the index answers with several definitions runs, and so does
     assert.equal(r.deny, null);
     assert.match(r.log, /\tpass\tGrep\t\d+\t\tindex_unanswered\t/);
   });
-  await withServer(SYMBOL, async (url, seen) => {
+  await withServer({ ...outlineAt(head, [DEFINITION]), ...SYMBOL }, async (url, seen) => {
     assert.match((await runHook(grep("one"), { tmp: seed(dir), url })).deny, /DB::renameTempPartAndAdd is defined/);
     // The refusal shows no lead block, so the lookup does not wait for one.
     assert.equal(seen.find((s) => s.url === "/v1/code.symbol").body.lead, false);
@@ -655,7 +660,7 @@ test("a symbol grep the index answers with several definitions runs, and so does
       url,
     });
     assert.equal(r.deny, null, "the header differs from the indexed commit");
-    assert.match(r.log, /\tpass\tBash:grep\t\d+\t\tmodified\t/);
+    assert.match(r.log, /\tpass\tBash:grep\t\d+\t\tmodified\tsrc\/a\.h\t/);
   });
 });
 
@@ -675,9 +680,9 @@ const carriesPlanted = (seen) => outcomes(seen).some((s) => JSON.stringify(s.bod
 const posix = process.platform !== "win32";
 
 test("a deny claims the pending batch, posts it as code.outcome and removes it", async () => {
-  const { dir } = checkout({ "src/a.cpp": BIG });
+  const { dir, head } = checkout({ "src/a.cpp": BIG });
   const tmp = seed(dir);
-  await withServer(OUTLINE, async (url, seen) => {
+  await withServer(outlineAt(head), async (url, seen) => {
     const r = await runHook(readOf(dir, "src/a.cpp"), { tmp, url, env: reporting });
     assert.ok(r.deny);
     await settle();
@@ -694,10 +699,10 @@ test("a deny claims the pending batch, posts it as code.outcome and removes it",
 });
 
 test("the read cap denies a file twice per session, then passes it as cap_spent", async () => {
-  const { dir } = checkout({ "src/a.cpp": BIG });
+  const { dir, head } = checkout({ "src/a.cpp": BIG });
   const tmp = seed(dir);
   const env = { LOOM_SHUNT_READ_CAP: "200" };
-  await withServer(OUTLINE, async (url, seen) => {
+  await withServer(outlineAt(head), async (url, seen) => {
     // Each a different call: the identical call again would run as a repeat.
     for (let i = 0; i < 2; i++) {
       const r = await runHook(rangedRead(dir, 500 + i), { tmp, url, env });
@@ -723,15 +728,15 @@ test("the read cap denies a file twice per session, then passes it as cap_spent"
     assert.equal(r.deny, null);
     assert.match(r.log, /\tpass\tRead\t\d+\t\tindex_unanswered\tsrc\/a\.cpp\t1\t500/);
   });
-  await withServer(OUTLINE, async (url) => {
+  await withServer(outlineAt(head), async (url) => {
     assert.ok((await runHook(rangedRead(dir), { tmp: quiet, url, env })).deny, "the budget is still whole");
   });
 });
 
 test("a tail slice over the read cap is refused with the declarations of the file's last lines", async () => {
-  const { dir } = checkout({ "src/a.cpp": BIG });
+  const { dir, head } = checkout({ "src/a.cpp": BIG });
   const cmd = { tool_name: "Bash", tool_input: { command: "tail -n 300 src/a.cpp" }, cwd: dir, session_id: "e2e" };
-  await withServer(OUTLINE, async (url) => {
+  await withServer(outlineAt(head), async (url) => {
     const r = await runHook(cmd, { tmp: seed(dir), url, env: { LOOM_SHUNT_READ_CAP: "200" } });
     assert.match(
       r.deny,
@@ -742,7 +747,7 @@ test("a tail slice over the read cap is refused with the declarations of the fil
 });
 
 test("a budget another hook spends during a lookup is kept", async () => {
-  const { dir } = checkout({ "src/a.cpp": BIG });
+  const { dir, head } = checkout({ "src/a.cpp": BIG });
   const tmp = seed(dir);
   const counts = () => readSessionState("shunt-cap", "e2e", { tmp });
   // The stand-in server spends a symbol budget while it answers, as a parallel hook would.
@@ -752,10 +757,12 @@ test("a budget another hook spends during a lookup is kept", async () => {
       return answer;
     },
   });
-  await withServer(spending("sym:one", { entries: [] }), (url) => runHook(readOf(dir, "src/a.cpp"), { tmp, url }));
+  await withServer(spending("sym:one", outlineAt(head, [])["/v1/code.outline"]), (url) =>
+    runHook(readOf(dir, "src/a.cpp"), { tmp, url }),
+  );
   assert.deepEqual(counts(), { "sym:one": 1, "miss:src/a.cpp": 1 });
   const env = { LOOM_SHUNT_READ_CAP: "200" };
-  const ranged = await withServer(spending("sym:two", OUTLINE["/v1/code.outline"]), (url) =>
+  const ranged = await withServer(spending("sym:two", outlineAt(head)["/v1/code.outline"]), (url) =>
     runHook(rangedRead(dir), { tmp, url, env }),
   );
   assert.ok(ranged.deny);
@@ -765,11 +772,11 @@ test("a budget another hook spends during a lookup is kept", async () => {
 test("symlinks planted at the shunt's tmp files are not followed and cannot lock the agent out", {
   skip: !posix,
 }, async () => {
-  const { dir } = checkout({ "src/a.cpp": BIG });
+  const { dir, head } = checkout({ "src/a.cpp": BIG });
   const tmp = seed(dir);
   const planted = {};
   const victims = {};
-  await withServer(OUTLINE, async (url, seen) => {
+  await withServer(outlineAt(head), async (url, seen) => {
     Object.assign(planted, {
       log: logPath(tmp),
       pending: pendingPath(tmp, url),
@@ -795,11 +802,11 @@ test("symlinks planted at the shunt's tmp files are not followed and cannot lock
 });
 
 test("a hard link planted at the pending batch is neither posted nor truncated", { skip: !posix }, async () => {
-  const { dir } = checkout({ "src/a.cpp": BIG, "src/b.cpp": BIG });
+  const { dir, head } = checkout({ "src/a.cpp": BIG, "src/b.cpp": BIG });
   const tmp = seed(dir);
   const victim = path.join(tmp, "victim-log");
   fs.writeFileSync(victim, plantedBatch);
-  await withServer(OUTLINE, async (url, seen) => {
+  await withServer(outlineAt(head), async (url, seen) => {
     fs.linkSync(victim, pendingPath(tmp, url));
     for (const rel of ["src/a.cpp", "src/b.cpp"]) {
       assert.ok((await runHook(readOf(dir, rel), { tmp, url, env: reporting })).deny, rel);
@@ -824,7 +831,7 @@ test("a flush also posts the batch another session left behind", async () => {
     prefixes: [],
     asOf: headOf(other),
   });
-  await withServer(OUTLINE, async (url, seen) => {
+  await withServer(outlineAt(headOf(other)), async (url, seen) => {
     const a = await runHook({ ...readOf(dir, "src/a.cpp"), session_id: "A" }, { tmp, url, env: reporting });
     assert.equal(a.deny, null, "a modified file passes; nothing is flushed yet");
     await settle();
@@ -844,9 +851,9 @@ test("a flush also posts the batch another session left behind", async () => {
 });
 
 test("a flush leaves another reporting scope's batch alone", async () => {
-  const { dir } = checkout({ "src/a.cpp": BIG });
+  const { dir, head } = checkout({ "src/a.cpp": BIG });
   const tmp = seed(dir);
-  await withServer(OUTLINE, async (url, seen) => {
+  await withServer(outlineAt(head), async (url, seen) => {
     // Another repository's batch, and one this repository's lines would go to under another server.
     const others = [pendingPath(tmp, url, "X", "code-other"), pendingPath(tmp, "http://127.0.0.1:9", "Y")];
     for (const f of others) fs.writeFileSync(f, plantedBatch, { mode: 0o600 });
@@ -942,10 +949,10 @@ test("an answered tracker search whose budget cannot be written passes, and writ
 });
 
 test("an over-cap read whose budget cannot be written passes as budget_unrecorded", { skip: !posix }, async () => {
-  const { dir } = checkout({ "src/a.cpp": BIG });
+  const { dir, head } = checkout({ "src/a.cpp": BIG });
   const tmp = seed(dir);
   plantCap(tmp);
-  const r = await withServer(OUTLINE, (url) =>
+  const r = await withServer(outlineAt(head), (url) =>
     runHook(rangedRead(dir), { tmp, url, env: { LOOM_SHUNT_READ_CAP: "200" } }),
   );
   assert.equal(r.deny, null);

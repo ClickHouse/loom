@@ -19,7 +19,7 @@ import {
   symbolInPattern,
   underPrefixes,
 } from "../lib/code-shunt.mjs";
-import { mcpTool } from "../lib/adapters/claude-code.mjs";
+import { loomTool } from "../lib/adapters/claude-code.mjs";
 import {
   denyGhSearchWithAnswer,
   otherSearchRepo,
@@ -39,6 +39,9 @@ import {
   readsOnly,
   splitOutsideQuotes,
 } from "../lib/shell-command.mjs";
+
+// The tools as the server lists them: the texts are the same whichever name a client's model sees.
+const mcpTool = loomTool;
 
 const PREFIXES = ["src/", "base/", "programs/", "tests/", "ci/"];
 

@@ -1494,9 +1494,17 @@ The base comes from one of three cases (`localChanges` in `lib/code-policy.mjs`)
 | It does not: behind the index, a shallow clone, an unfetched branch                  | `git merge-base HEAD <ref>`, where `<ref>` is the indexed branch on the remote the entry matched through, on `origin` or on `upstream`, else that remote's or `origin`'s `HEAD`; `HEAD` when there is none | `code.changed_paths(base_commit=B, as_of=asOf)` | `server`                                                             |
 | The server does not hold `B` or `asOf`, is older than the plugin, or does not answer | none                                                                                                                                                                                                       | none                                            | `unknown`: every call in the checkout runs with `index_base_unknown` |
 
-When more than 20,000 files differ, the server caps its list, or a local diff does not
-finish in time, every call runs with `base_diff_capped`. A symbol answer also needs its
-definition's file unchanged, since its line numbers come from that file.
+When more than 20,000 files are in a local diff, more than 5,000 in the server's list (it
+caps the list there), or a local diff does not finish in time, every call runs with
+`base_diff_capped`. A symbol answer also needs its definition's file unchanged, since its
+line numbers come from that file.
+
+The proof covers `asOf` as the hook's repository entry names it, and that entry is cached
+for up to ten minutes while the index moves on. So an answer must also have been read at
+`asOf`: a read answer is the outline whose `as_of.commit` is `asOf`, and a symbol answer
+needs the outline of its definition's file at `asOf` to list the definition at the same
+lines, since `code.symbol` does not name the commit it read. Any other answer runs as
+`index_unanswered`.
 
 The committed part depends on commits alone, so it is cached in `$TMPDIR` per checkout,
 `HEAD` and `asOf` (`code-local`): a day when built from commits, ten minutes when the

@@ -12,6 +12,7 @@ import { ALLOW_OUTPUT, CLIENT, mcpTool, parse, reply } from "../lib/adapters/cla
 import { MAX_REFUSAL_CHARS, readAnswer, refusalText } from "../lib/code-shunt.mjs";
 import { CLIENT_IDS } from "../lib/code-contract.mjs";
 import { DENYING_POLICY, PLUGIN, STALLING_MODULE, payload, pluginCopy, runEntry } from "./code-hook-entry.mjs";
+import { withEnv } from "./host-env.mjs";
 
 const CWD = "/work/repo";
 const posix = process.platform !== "win32";
@@ -90,6 +91,14 @@ test("each verdict is the exact output Claude Code reads", () => {
   });
 });
 
+test("a refusal names each Loom tool as Claude Code's model sees it: the plugin's full name under the plugin", () => {
+  withEnv({ CLAUDE_PLUGIN_ROOT: PLUGIN }, () => {
+    assert.equal(mcpTool("code.symbol"), "mcp__plugin_clickhouse-loom_loom__loom_code_symbol");
+    assert.equal(mcpTool("code.outline"), "mcp__plugin_clickhouse-loom_loom__loom_code_outline");
+  });
+  withEnv({ CLAUDE_PLUGIN_ROOT: undefined }, () => assert.equal(mcpTool("code.symbol"), "loom_code_symbol"));
+});
+
 test("a refusal of the maximum size reaches the model whole", () => {
   const declarations = Array.from({ length: 400 }, (_, i) => ({
     qualified_name: `DB::Namespace::Class::method_${i}`,
@@ -98,12 +107,14 @@ test("a refusal of the maximum size reaches the model whole", () => {
     end_line: i * 10 + 9,
   }));
   const args = { path: 'src/a b/"x".cpp', sha: "0123456789ab", namespace: "code-x" };
-  const answer = readAnswer({ ...args, lineCount: 4000, declarations, mcpTool });
-  const text = refusalText({ sha: args.sha, tool: "Read", path: args.path, answer });
+  const text = withEnv({ CLAUDE_PLUGIN_ROOT: PLUGIN }, () => {
+    const answer = readAnswer({ ...args, lineCount: 4000, declarations, mcpTool });
+    return refusalText({ sha: args.sha, tool: "Read", path: args.path, answer });
+  });
   assert.ok(text.length <= MAX_REFUSAL_CHARS && text.length > MAX_REFUSAL_CHARS - 200, String(text.length));
   assert.match(
     text,
-    /\n\d+ more declarations omitted; call loom_code_outline path="src\/a b\/\\"x\\".cpp" namespace="code-x" for all\n/,
+    /\n\d+ more declarations omitted; call mcp__plugin_clickhouse-loom_loom__loom_code_outline path="src\/a b\/\\"x\\".cpp" namespace="code-x" for all\n/,
   );
   const { stdout } = reply({ action: "deny", text, events: [] });
   assert.equal(JSON.parse(stdout).hookSpecificOutput.permissionDecisionReason, text);

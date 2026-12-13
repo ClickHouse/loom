@@ -6,7 +6,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { mcpTool } from "../lib/adapters/claude-code.mjs";
+import { loomTool } from "../lib/adapters/claude-code.mjs";
+
+// The tools as the server lists them: the text is the same whichever name a client's model sees.
+const mcpTool = loomTool;
 import { MAX_REFUSAL_CHARS, readAnswer, refusalText, symbolAnswer } from "../lib/code-shunt.mjs";
 
 const PLUGIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");

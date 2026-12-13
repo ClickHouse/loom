@@ -21,9 +21,17 @@ export function toolInput(payload) {
   return input && typeof input === "object" && !Array.isArray(input) ? input : {};
 }
 
-/** How the model sees a Loom op's MCP tool: `code.symbol` is `loom_code_symbol`. */
-export function mcpTool(op) {
+/** A Loom op's MCP tool as the server lists it: `code.symbol` is `loom_code_symbol`. */
+export function loomTool(op) {
   return `loom_${op.replaceAll(".", "_")}`;
+}
+
+/** How Claude Code's model sees a Loom op's MCP tool, so a deferred tool can
+ *  be loaded by name: under this plugin (CLAUDE_PLUGIN_ROOT) the tools of its
+ *  `.mcp.json` server `loom` are `mcp__plugin_clickhouse-loom_loom__<tool>`;
+ *  elsewhere the tool as the server lists it. */
+export function mcpTool(op) {
+  return process.env.CLAUDE_PLUGIN_ROOT ? `mcp__plugin_clickhouse-loom_loom__${loomTool(op)}` : loomTool(op);
 }
 
 /** A Grep call with no output_mode that passes a line-only flag (`-n`, `-A`,

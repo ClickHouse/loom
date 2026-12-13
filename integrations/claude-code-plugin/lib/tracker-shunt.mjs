@@ -51,7 +51,7 @@ function trackerShuntOn() {
  */
 export async function judgeTracker(call, search, ctx) {
   if (!trackerShuntOn()) return null;
-  const repo = await indexedCheckout(call);
+  const repo = await indexedCheckout(call, ctx.deadline);
   if (!repo || repo.off || !repo.namespace) return null;
   const sessionId = sessionKey(call);
   const key = `qa:${crypto.createHash("sha1").update(String(search.query)).digest("hex").slice(0, 16)}`;

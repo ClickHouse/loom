@@ -861,11 +861,13 @@ indexed commit. A file in neither that list nor `git diff` from the base to
 runs. A commit since the indexed one gives `changed_since_index`, an edit
 `modified`, a new or ignored file `untracked`. When there is no base both
 hold, or the server cannot tell (`index_base_unknown`), or more than 20,000
-files differ (`base_diff_capped`), nothing in the checkout is answered. The
+files are in the checkout's own diff or more than 5,000 in the server's list
+(`base_diff_capped`), nothing in the checkout is answered. The
 committed part is cached in the OS temp dir per checkout, `HEAD` and indexed
 commit: a day, ten minutes when the server could not tell, a minute after a
-failure. `git status` runs on every call, so an edit is seen at once. A
-symbol answer also needs its definition's file unchanged.
+failure. `git status` runs on every call, so an edit is seen at once. An
+answer also needs the index to have read it at the indexed commit, and a
+symbol answer its definition's file unchanged.
 
 **The refusal** opens with "Answered from the Loom code index at `<sha7>`
 instead of running `<tool>` on `<path>`; this is the result, not an error.",
@@ -879,8 +881,9 @@ declaration list ends with the `code.outline` call for the rest.
 **Off switches.** `LOOM_CODE_SHUNT=off`, `local_first` /
 `LOOM_CODE_LOCAL_FIRST=on`, and `git config loom.codeShunt off` (or
 `local_first`) in one repository stand the shunt down: every read and search
-runs, the server is not asked, and the calls are counted as `shunt_off` while
-the checkout's repository lookup is cached.
+runs and the index is not asked. The calls are counted as `shunt_off` while
+the checkout's repository lookup is cached, on the server too (`code.outcome`)
+unless `LOOM_SHUNT_REPORT=off`.
 
 **Which index.** A checkout reads the index of its own branch; on a branch the
 server does not index, the repository's default branch (the server's

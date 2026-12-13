@@ -7,13 +7,14 @@ import path from "node:path";
 import { ALLOW_BY_CLIENT } from "../allow-output.mjs";
 import { promptIdOf } from "../prompt-context.mjs";
 import { commandText, normalizeToolName } from "../shell-command.mjs";
-import { field, hookOutput, toolInput } from "./claude-code.mjs";
-
-// Its model sees the Loom tools by the names Claude Code's does.
-export { mcpTool } from "./claude-code.mjs";
+import { field, hookOutput, loomTool, toolInput } from "./claude-code.mjs";
 
 export const CLIENT = "codex";
 export const ALLOW_OUTPUT = ALLOW_BY_CLIENT[CLIENT];
+
+// Its model sees a Loom op's MCP tool as the server lists it, whatever
+// CLAUDE_PLUGIN_ROOT says.
+export const mcpTool = loomTool;
 
 /** The policy's call for a shell command; null for any other tool. */
 export function parse(payload) {

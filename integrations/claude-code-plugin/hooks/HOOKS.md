@@ -889,8 +889,10 @@ in.
   code.changed_paths from that base to the indexed commit, and clean in
   `git status` (asked on every call). Any other file runs, as
   changed_since_index, modified or untracked; with no such base, or over
-  20,000 changed files, nothing in the checkout is answered
-  (index_base_unknown, base_diff_capped). The committed part is cached in
+  20,000 files in the checkout's own diff or 5,000 in the server's list,
+  nothing in the checkout is answered (index_base_unknown,
+  base_diff_capped). An answer the index read at another commit than the
+  indexed one runs (index_unanswered). The committed part is cached in
   $TMPDIR per checkout, HEAD and indexed commit. A refusal opens with
   "Answered from the Loom code index at <sha7> instead of running <tool> on
   <path>; this is the result, not an error." and ends with "To run the
@@ -2744,7 +2746,7 @@ its `run.complete` and exits at once.
 
 ## Local-first mode (off by default)
 
-`LOOM_CODE_LOCAL_FIRST=on` (or the plugin option `local_first`) is the one switch for people who want their working tree searched, not the index: the code guard stands down entirely, whatever the commits (every grep and Read runs locally), and the session primer says so and skips the repo map. Everyone else keeps the default: the index answers files without local changes however far behind the checkout or the index is — no commit-distance or fetch-overdue stand-down — and only modified files are read or grepped locally.
+`LOOM_CODE_LOCAL_FIRST=on` (or the plugin option `local_first`) is the one switch for people who want their working tree searched, not the index: the code guard stands down entirely, whatever the commits (every grep and Read runs locally), and the session primer says so and skips the repo map; `git config loom.codeShunt local_first` (or `off`) does the same for the guard in one repository. Everyone else keeps the default: the index answers only files unchanged since the indexed commit, and nothing in a checkout with no base commit both it and the server hold; there is no commit-distance or fetch-overdue stand-down, and every other file is read or grepped locally.
 
 ## Settings
 

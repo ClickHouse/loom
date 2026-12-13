@@ -100,9 +100,10 @@ export function shuntOn() {
 }
 
 /** Whether `git config loom.codeShunt` turns the hook off in the repository
- *  at `root`: `off` or `local_first`. */
-function repositoryOff(root) {
-  const v = git(["config", "--get", "loom.codeShunt"], root).toLowerCase();
+ *  at `root`: `off` or `local_first`. A git call the deadline left no time
+ *  for leaves the hook on: nothing it judges then has time to be answered. */
+function repositoryOff(root, deadline) {
+  const v = (gitBefore(deadline, ["config", "--get", "loom.codeShunt"], root) || "").toLowerCase();
   return v === "off" || v === "local_first";
 }
 
@@ -125,14 +126,15 @@ const checkouts = new WeakMap();
 /** The indexed repository of the call's checkout, with its `root` and `off`
  *  (the developer turned the hook off: shuntOn, or `git config
  *  loom.codeShunt`, and then only the cached entry is read, with no request);
- *  null outside a checkout or in one no index holds. Every request this
- *  process makes from here on names the call's session, prompt and tool call. */
-export function indexedCheckout(call) {
-  if (!checkouts.has(call)) checkouts.set(call, lookUpCheckout(call));
+ *  null outside a checkout or in one no index holds. `deadline` (epoch ms)
+ *  bounds the git config call. Every request this process makes from here on
+ *  names the call's session, prompt and tool call. */
+export function indexedCheckout(call, deadline) {
+  if (!checkouts.has(call)) checkouts.set(call, lookUpCheckout(call, deadline));
   return checkouts.get(call);
 }
 
-async function lookUpCheckout(call) {
+async function lookUpCheckout(call, deadline) {
   attributeHook({
     session_id: call.session_id,
     prompt_id: call.prompt_id,
@@ -141,7 +143,7 @@ async function lookUpCheckout(call) {
   });
   const root = gitToplevel(call.cwd);
   if (!root) return null;
-  const off = !shuntOn() || repositoryOff(root);
+  const off = !shuntOn() || repositoryOff(root, deadline);
   const repo = off ? readCache(root) : await resolveIndexedRepo(root);
   return repo?.indexed ? { ...repo, root, off } : null;
 }
@@ -191,11 +193,18 @@ const GIT_TIMEOUT_MS = 1500;
 // commits (a day) or wait on a push, a pull or an upgrade (ten minutes).
 const TRANSIENT_CAUSES = new Set(["no_mirror", "unreachable"]);
 
-/** One git call bounded by what is left before `deadline`: its stdout, or
- *  null when it failed, timed out or had under 50 ms to run. */
-function gitBefore(deadline, args, cwd, raw = false) {
+/** How long a git call may run that ends 150 ms before `deadline`: 0 when
+ *  that leaves it under 50 ms, and it is not run. */
+function gitMs(deadline) {
   const timeoutMs = Math.min(GIT_TIMEOUT_MS, deadline - Date.now() - 150);
-  return timeoutMs < 50 ? null : git(args, cwd, { timeoutMs, raw, fallback: null });
+  return timeoutMs < 50 ? 0 : timeoutMs;
+}
+
+/** One git call bounded by what is left before `deadline` (gitMs): its
+ *  stdout, or null when it failed, timed out or had no time to run. */
+function gitBefore(deadline, args, cwd, raw = false) {
+  const timeoutMs = gitMs(deadline);
+  return timeoutMs ? git(args, cwd, { timeoutMs, raw, fallback: null }) : null;
 }
 
 /** The paths that differ between two commits, renames under both names; null
@@ -277,8 +286,10 @@ async function changedPaths(entry, base, asOf, { deadline, now, post, tmp }) {
  * Cached per (root, HEAD, asOf) in $TMPDIR: a day when built from commits
  * alone, ten minutes for a commit the server does not hold, a minute for a
  * failure. A cached server answer is kept only while its remote ref has not
- * moved. With no time left before `deadline` the state is `unknown` and not
- * kept. opts: {deadline, now, post, cap, tmp}, all for tests but `deadline`.
+ * moved. A git call or request the deadline left no time for makes the state
+ * `unknown` with cause `no_time`, not kept: the call runs unanswered
+ * (localReason). opts: {deadline, now, post, cap, tmp}, all for tests but
+ * `deadline`.
  */
 export async function localChanges(root, entry, opts = {}) {
   const {
@@ -300,8 +311,10 @@ export async function localChanges(root, entry, opts = {}) {
     if (ttl) writeJsonFile(file, out);
     return { ...out, committedSet: new Set(out.committed) };
   };
-  if (!SHA_RE.test(head)) return done({ cause: "no_head" });
-  if (!SHA_RE.test(asOf)) return done({ cause: "as_of_unknown" }, UNKNOWN_MS);
+  // A git call that ran out of time is the deadline's doing, not the checkout's.
+  const noTime = () => done({ cause: "no_time" });
+  if (!SHA_RE.test(head)) return gitMs(deadline) ? done({ cause: "no_head" }) : noTime();
+  if (!SHA_RE.test(asOf)) return done({ cause: "as_of_unknown" });
   const cached = readJsonFile(file, null);
   if (
     cached?.v === 1 &&
@@ -316,7 +329,7 @@ export async function localChanges(root, entry, opts = {}) {
   // Case 1: the checkout holds asOf, so git alone tells which files differ from it.
   if (gitBefore(deadline, ["cat-file", "-e", `${asOf}^{commit}`], root) != null) {
     const names = diffNames(deadline, root, asOf, "HEAD");
-    if (names == null) return done({ mode: "capped", cause: "git_failed" }, TRANSIENT_MS);
+    if (names == null) return gitMs(deadline) ? done({ mode: "capped", cause: "git_failed" }, TRANSIENT_MS) : noTime();
     if (names.length > cap) return done({ mode: "capped", cause: "local_diff" }, DAY_MS);
     return done({ mode: "local", committed: names.sort() }, DAY_MS);
   }
@@ -327,10 +340,11 @@ export async function localChanges(root, entry, opts = {}) {
   const base = merged && SHA_RE.test(merged) ? merged : head;
   const remote = { base, ref: from?.ref || "", remoteSha: from?.sha || "" };
   const local = base === head ? [] : diffNames(deadline, root, base, "HEAD");
-  if (local == null) return done({ ...remote, mode: "capped", cause: "git_failed" }, TRANSIENT_MS);
+  if (local == null)
+    return gitMs(deadline) ? done({ ...remote, mode: "capped", cause: "git_failed" }, TRANSIENT_MS) : noTime();
   if (local.length > cap) return done({ ...remote, mode: "capped", cause: "local_diff" }, DAY_MS);
   const answer = await changedPaths(entry, base, asOf, { deadline, now, post, tmp });
-  if (!answer) return done({ ...remote, cause: "no_time" });
+  if (!answer) return noTime();
   if (answer.known) {
     const committed = [...new Set([...local, ...answer.paths.map(String)])].sort();
     if (committed.length > cap) return done({ ...remote, mode: "capped", cause: "local_diff" }, DAY_MS);
@@ -360,9 +374,11 @@ export function pathState(state, statusLine, rel) {
 }
 
 /** Why `rel` must run locally in this call (pathState), "" when it is unchanged
- *  since the indexed commit; index_unanswered when git could not tell in time. */
+ *  since the indexed commit; index_unanswered when git or the server could not
+ *  tell in time. */
 async function localReason(job, rel) {
   const state = await job.localState();
+  if (state.cause === "no_time") return INDEX_UNANSWERED.reason;
   const asked = state.mode === "local" || state.mode === "server";
   const status = asked ? worktreeStatus(job.repo.root, rel, job.deadline) : "";
   return status == null ? INDEX_UNANSWERED.reason : pathState(state, status, rel);
@@ -429,7 +445,7 @@ export async function judge(call, ctx) {
   // fresh and waits for no lookup of its own.
   if (shell && !bulks.length && (!shuntOn() || !lookupDue(call.cwd))) return ALLOW;
   if (call.kind === "grep" && !envSwitch("LOOM_SHUNT_GREP", true)) return ALLOW;
-  const repo = await indexedCheckout(call);
+  const repo = await indexedCheckout(call, ctx.deadline);
   // No freshness stand-down: neither commit distance nor an overdue mirror
   // fetch turns the hook off; the unchanged check decides file by file.
   if (!repo) return ALLOW;
@@ -518,8 +534,11 @@ function lookupMs(job) {
   return timeLeft(job.deadline, LOOKUP_TIMEOUT_MS);
 }
 
-/** The index's declarations in `span` of `rel`: one bounded code.outline. []
- *  when it did not answer for the whole span. */
+/** The index's declarations in `span` of `rel` at the entry's indexed commit:
+ *  one bounded code.outline. [] when it did not answer for the whole span;
+ *  null when it answered from another commit than the entry names (the entry
+ *  is cached, and the index may have moved since), whose lines the unchanged
+ *  proof does not cover. */
 async function indexedDeclarations(job, rel, span, timeoutMs) {
   const { repo } = job;
   if (!repo.namespace) return [];
@@ -535,26 +554,43 @@ async function indexedDeclarations(job, rel, span, timeoutMs) {
     },
     { timeoutMs },
   );
+  if (outline && outline.as_of?.commit !== repo.asOf) return null;
   return declarationsInSpan(outline, span);
 }
 
+/** Whether the index's outline of the file of `d` (code.symbol's one
+ *  definition), read at the entry's indexed commit, lists it at the same
+ *  lines. code.symbol does not say which commit it read, and its answer names
+ *  the definition's lines. */
+async function definedAtIndexedCommit(job, d) {
+  const timeoutMs = lookupMs(job);
+  if (!timeoutMs) return false;
+  const start = Number(d.start_line);
+  const end = Number(d.end_line) || start;
+  const listed = await indexedDeclarations(job, String(d.path), { start, end: start }, timeoutMs);
+  return Boolean(
+    listed?.some((e) => e.qualified_name === d.symbol && e.start_line === start && (e.end_line || start) === end),
+  );
+}
+
 /** The declarations a refusal of this read would list, [] when the index does
- *  not hold them all. A whole file (`missKey` set) is asked about once per
- *  session: a lookup that gave none, whether the index answered with an empty
- *  or cut outline or did not answer, is kept in the counts file under that
- *  key, so an unreachable server costs each file one wait. A lookup the
- *  deadline leaves no time for is not made and not kept. The counts are read
- *  again for the write: another hook of the session may have spent a budget
- *  during the lookup. */
+ *  not hold them all at the indexed commit. A whole file (`missKey` set) is
+ *  asked about once per session: a lookup that gave none, whether the index
+ *  answered with an empty or cut outline or did not answer, is kept in the
+ *  counts file under that key, so an unreachable server costs each file one
+ *  wait. A lookup the deadline leaves no time for is not made and not kept,
+ *  and neither is an answer from another commit: the entry, once renewed,
+ *  names it. The counts are read again for the write: another hook of the
+ *  session may have spent a budget during the lookup. */
 async function readDeclarations(job, rel, span, missKey) {
   if (missKey && capBudgetSpent(readCapCounts(job.sessionId), missKey, 1)) return [];
   const timeoutMs = lookupMs(job);
   if (!timeoutMs) return [];
   const declarations = await indexedDeclarations(job, rel, span, timeoutMs);
-  if (missKey && !declarations.length) {
+  if (missKey && declarations?.length === 0) {
     writeCapCounts(job.sessionId, spendCapBudget(readCapCounts(job.sessionId), missKey));
   }
-  return declarations;
+  return declarations || [];
 }
 
 /**
@@ -618,14 +654,16 @@ async function readShapedItem(job, opts) {
 }
 
 /**
- * The verdict on a grep: `ctx` = {rel, isFile, pattern, outputMode}. A
+ * The verdict on a grep: `ctx` = {rel, isFile, pattern, outputMode, files}. A
  * one-file grep for a symbol is refused with the symbol's one definition, once
  * per symbol per session (the spend shares the read-cap counts under `sym:`),
- * when the grepped file and the definition's file are both unchanged since the
- * indexed commit. It runs when it works around an answer this session just had
- * for the symbol, inside a `compound` command, and when the index holds no
+ * when the grepped files and the definition's file are unchanged since the
+ * indexed commit and the definition's file's outline at that commit lists it
+ * at the same lines. It runs when it works around an answer this session just
+ * had for the symbol, inside a `compound` command, and when the index holds no
  * single definition or does not answer in time; a lookup the deadline leaves
- * no time for spends nothing. `word` names the tool in the refusal.
+ * no time for spends nothing. A verdict that a changed file decided names it
+ * as `path`. `word` names the tool in the refusal.
  */
 async function grepVerdict(job, ctx, { compound, word }) {
   const symbol = ctx.isFile ? symbolInPattern(ctx.pattern) : "";
@@ -636,7 +674,7 @@ async function grepVerdict(job, ctx, { compound, word }) {
   if (files.some((f) => f == null)) return { reason: "not_indexed" };
   for (const f of files) {
     const local = await localReason(job, f);
-    if (local) return { reason: local };
+    if (local) return { reason: local, path: f };
   }
   if (job.answers.some((r) => r.kind === "grep" && r.sym === symbol)) return REPEAT_ALLOWED;
   const key = `sym:${symbol}`;
@@ -663,9 +701,12 @@ async function grepVerdict(job, ctx, { compound, word }) {
   );
   const definition = soleDefinition(result);
   if (!definition) return INDEX_UNANSWERED;
-  // The answer names the definition's lines: its file must be unchanged too.
-  const defLocal = await localReason(job, String(definition.path));
-  if (defLocal) return { reason: defLocal };
+  // The answer names the definition's lines: its file must be unchanged too,
+  // and the lines must be the indexed commit's.
+  const defPath = String(definition.path);
+  const defLocal = await localReason(job, defPath);
+  if (defLocal) return { reason: defLocal, path: defPath };
+  if (!(await definedAtIndexedCommit(job, definition))) return INDEX_UNANSWERED;
   const answer = symbolAnswer({
     pattern: ctx.pattern,
     symbol,
@@ -675,7 +716,7 @@ async function grepVerdict(job, ctx, { compound, word }) {
     mcpTool: job.mcpTool,
   });
   const text = refusalText({ sha: repo.asOf, tool: word, path: files.join(", "), answer });
-  return { reason: "hit", text, answer: { kind: "grep", path: String(definition.path), sym: symbol } };
+  return { reason: "hit", text, answer: { kind: "grep", path: defPath, sym: symbol } };
 }
 
 /** The Read tool. A path outside the checkout is not judged. */
@@ -701,7 +742,7 @@ async function grepItem(job, call) {
   const isFile = isFileAt(abs);
   if (isFile == null) return null;
   // Grep output size is unknowable up front: tokens 0 either way.
-  const item = (verdict) => decided(call.tool, verdict, { tokens: 0, path: rel || "" });
+  const item = (verdict) => decided(call.tool, verdict, { tokens: 0, path: verdict.path ?? (rel || "") });
   if (job.off) return item(SHUNT_OFF);
   // Claude Code's Grep lists matching files unless asked for the lines. A
   // one-file grep that asks for line numbers or context wants the lines:
@@ -754,7 +795,7 @@ async function bulkItem(job, { bulk, cwd, compound }) {
   const rel = pathUnder(root, abs);
   const isFile = isFileAt(abs);
   if (isFile == null) return null;
-  const item = (verdict) => decided("Bash:grep", verdict, { tokens: 0, path: rel || "" });
+  const item = (verdict) => decided("Bash:grep", verdict, { tokens: 0, path: verdict.path ?? (rel || "") });
   if (job.off) return item(SHUNT_OFF);
   if (job.repeat) return item(REPEAT_ALLOWED);
   const word = bulk.cmd === "git" ? "git grep" : bulk.cmd || "grep";

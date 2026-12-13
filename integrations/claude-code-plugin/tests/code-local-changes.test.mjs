@@ -17,12 +17,14 @@ import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
 
 const BIG = Array.from({ length: 900 }, (_, i) => `def f${i}():\n    return ${i}`).join("\n") + "\n";
-const OUTLINE = {
+/** The index's outline of a file, read at `commit`. */
+const outlineAt = (commit) => ({
   entries: [{ kind: "function", qualified_name: "f0", signature: "def f0()", start_line: 1, end_line: 2 }],
   total: 1,
   returned: 1,
   elided: 0,
-};
+  as_of: { commit },
+});
 // A commit no checkout here holds: one the server indexed after the clone.
 const SERVER_ONLY = "0123456789abcdef0123456789abcdef01234567";
 
@@ -142,7 +144,7 @@ test("(1) a local branch: a file a commit since the indexed one changed runs, an
   const { dir, sha } = repository(t);
   git(dir, "checkout", "-q", "-b", "feature");
   commit(dir, { "a.py": `${BIG}# mine\n` });
-  await session(t, { [dir]: { asOf: sha } }, { "/v1/code.outline": OUTLINE }, async ({ seen }) => {
+  await session(t, { [dir]: { asOf: sha } }, { "/v1/code.outline": outlineAt(sha) }, async ({ seen }) => {
     assert.equal(await readDecision(dir, "a.py"), "changed_since_index");
     assert.equal(await readDecision(dir, "b.py"), "answered");
     assert.deepEqual(changedPathsOf(seen), [], "the checkout holds the indexed commit: git alone answers");
@@ -156,7 +158,7 @@ test("(2) a checkout behind the index: the server lists what changed since the b
   commit(upstream.dir, { "c.py": `${BIG}# two\n` });
   const asOf = commit(upstream.dir, { "c.py": `${BIG}# three\n` });
   const answers = {
-    "/v1/code.outline": OUTLINE,
+    "/v1/code.outline": outlineAt(asOf),
     "/v1/code.changed_paths": { known: true, paths: ["c.py"], reason: "" },
   };
   await session(t, { [dir]: { asOf } }, answers, async ({ seen }) => {
@@ -175,7 +177,7 @@ test("(3) a depth-1 clone of an older commit asks the server with the base at HE
   const head = git(dir, "rev-parse", "HEAD");
   const asOf = commit(upstream.dir, { "a.py": `${BIG}# three\n` });
   const answers = {
-    "/v1/code.outline": OUTLINE,
+    "/v1/code.outline": outlineAt(asOf),
     "/v1/code.changed_paths": ({ base_commit }) => ({ known: base_commit === head, paths: ["a.py"], reason: "" }),
   };
   await session(t, { [dir]: { asOf } }, answers, async ({ seen }) => {
@@ -195,7 +197,7 @@ test("(4) a linked worktree on another branch has its own state and its own entr
   git(dir, "worktree", "add", "-q", "-b", "other", wt);
   commit(wt, { "a.py": `${BIG}# other\n` });
   const roots = { [dir]: { asOf: sha }, [wt]: { asOf: sha } };
-  await session(t, roots, { "/v1/code.outline": OUTLINE }, async ({ tmp }) => {
+  await session(t, roots, { "/v1/code.outline": outlineAt(sha) }, async ({ tmp }) => {
     assert.equal(await readDecision(wt, "a.py"), "changed_since_index");
     assert.equal(await readDecision(wt, "b.py"), "answered");
     assert.equal(await readDecision(dir, "a.py"), "answered", "the main checkout is still at the indexed commit");
@@ -243,7 +245,7 @@ test("(5) a base the server does not hold answers nothing in the checkout, asked
 test("(5) through the hook: a server that cannot tell answers no file", async (t) => {
   const { dir } = repository(t);
   const answers = {
-    "/v1/code.outline": OUTLINE,
+    "/v1/code.outline": outlineAt(SERVER_ONLY),
     "/v1/code.changed_paths": { known: false, reason: "base_unknown", paths: [] },
   };
   await session(t, { [dir]: { asOf: SERVER_ONLY } }, answers, async ({ seen }) => {
@@ -257,7 +259,7 @@ test("(5) through the hook: a server that cannot tell answers no file", async (t
 test("(6) a list the server caps, or a local diff over the cap, answers nothing in the checkout", async (t) => {
   const { dir, sha } = repository(t);
   const answers = {
-    "/v1/code.outline": OUTLINE,
+    "/v1/code.outline": outlineAt(SERVER_ONLY),
     "/v1/code.changed_paths": { known: false, reason: "capped", paths: [] },
   };
   await session(t, { [dir]: { asOf: SERVER_ONLY } }, answers, async () => {
@@ -283,7 +285,7 @@ test("(7) untracked and ignored files run as untracked", async (t) => {
   const sha = commit(dir, { ".gitignore": "*.gen.py\n" });
   fs.writeFileSync(path.join(dir, "d.py"), BIG);
   fs.writeFileSync(path.join(dir, "x.gen.py"), BIG);
-  await session(t, { [dir]: { asOf: sha } }, { "/v1/code.outline": OUTLINE }, async () => {
+  await session(t, { [dir]: { asOf: sha } }, { "/v1/code.outline": outlineAt(sha) }, async () => {
     assert.equal(await readDecision(dir, "d.py"), "untracked");
     assert.equal(await readDecision(dir, "x.gen.py"), "untracked");
     assert.equal(await readDecision(dir, "b.py"), "answered");
@@ -292,7 +294,7 @@ test("(7) untracked and ignored files run as untracked", async (t) => {
 
 test("(8) an edit after the state is cached runs at once: the working tree is asked on every call", async (t) => {
   const { dir, sha } = repository(t);
-  await session(t, { [dir]: { asOf: sha } }, { "/v1/code.outline": OUTLINE }, async () => {
+  await session(t, { [dir]: { asOf: sha } }, { "/v1/code.outline": outlineAt(sha) }, async () => {
     assert.equal(await readDecision(dir, "b.py", "same"), "answered");
     fs.appendFileSync(path.join(dir, "b.py"), "# edited\n");
     assert.equal(await readDecision(dir, "b.py", "same"), "modified", "never answered, and not a mere repeat");
@@ -311,7 +313,7 @@ test("(9) a rename since the indexed commit makes both names local", async (t) =
   assert.equal(pathState(state, worktreeStatus(dir, "a.py"), "a.py"), "changed_since_index");
   assert.equal(pathState(state, worktreeStatus(dir, "renamed.py"), "renamed.py"), "changed_since_index");
   assert.equal(pathState(state, worktreeStatus(dir, "b.py"), "b.py"), "");
-  await session(t, { [dir]: { asOf: sha } }, { "/v1/code.outline": OUTLINE }, async () => {
+  await session(t, { [dir]: { asOf: sha } }, { "/v1/code.outline": outlineAt(sha) }, async () => {
     assert.equal(await readDecision(dir, "renamed.py"), "changed_since_index");
     assert.equal(await readDecision(dir, "b.py"), "answered");
   });
@@ -345,30 +347,72 @@ test("(10) a fetch that moves the remote ref makes the base recompute", async (t
   assert.deepEqual(bases, [first, second]);
 });
 
+/** The index's outline of a definition's file, read at `commit`: pkg.render_value at lines 3-4. */
+const definedAt = (commit) => ({
+  entries: [{ kind: "function", qualified_name: "pkg.render_value", start_line: 3, end_line: 4 }],
+  total: 1,
+  returned: 1,
+  elided: 0,
+  as_of: { commit },
+});
+
+const symbolGrep = (dir, sessionId) => ({
+  ...call(dir, sessionId),
+  tool: "Grep",
+  kind: "grep",
+  grep: { pattern: "render_value", path: "b.py", output_mode: "content", input: {}, wants_lines: false },
+});
+
 test("(11) a symbol answer whose definition is in a changed file runs", async (t) => {
   const { dir, sha } = repository(t);
   git(dir, "checkout", "-q", "-b", "feature");
   commit(dir, { "a.py": `${BIG}# mine\n` });
   const symbol = (where) => ({
     "/v1/code.symbol": { definitions: [{ path: where, start_line: 3, end_line: 4, symbol: "pkg.render_value" }] },
-  });
-  const grep = (sessionId) => ({
-    ...call(dir, sessionId),
-    tool: "Grep",
-    kind: "grep",
-    grep: { pattern: "render_value", path: "b.py", output_mode: "content", input: {}, wants_lines: false },
+    "/v1/code.outline": definedAt(sha),
   });
   await session(t, { [dir]: { asOf: sha } }, symbol("a.py"), async ({ seen }) => {
-    const v = await judge(grep(), ample());
+    const v = await judge(symbolGrep(dir), ample());
     assert.deepEqual(
-      [v.action, v.events[0].decision, v.events[0].reason],
-      ["allow", "ran_locally", "changed_since_index"],
+      [v.action, v.events[0].decision, v.events[0].reason, v.events[0].path],
+      ["allow", "ran_locally", "changed_since_index", "a.py"],
     );
     assert.equal(seen.filter((s) => s.url === "/v1/code.symbol").length, 1);
   });
   await session(t, { [dir]: { asOf: sha } }, symbol("c.py"), async () => {
-    const v = await judge(grep(), ample());
+    const v = await judge(symbolGrep(dir), ample());
     assert.equal(v.action, "deny");
     assert.match(v.text, /pkg\.render_value is defined at c\.py:3-4 \(code-x\), unchanged since [0-9a-f]{7}\./);
+  });
+});
+
+test("(12) an answer the index read at another commit than the entry names runs", async (t) => {
+  // The entry is cached while the index moves on: the proof covers the
+  // entry's commit, so only an answer read at that commit is given.
+  const { dir, sha } = repository(t);
+  const moved = commit(dir, { "b.py": `${BIG}# merged\n` });
+  git(dir, "reset", "-q", "--hard", sha);
+  let at = moved;
+  const answers = {
+    "/v1/code.outline": () => outlineAt(at),
+    "/v1/code.symbol": { definitions: [{ path: "c.py", start_line: 3, end_line: 4, symbol: "pkg.render_value" }] },
+  };
+  await session(t, { [dir]: { asOf: sha } }, answers, async ({ seen }) => {
+    assert.equal(await readDecision(dir, "b.py", "moved"), "index_unanswered");
+    assert.equal(seen.filter((s) => s.url === "/v1/code.outline").length, 1);
+    const grep = await judge(symbolGrep(dir), ample());
+    assert.deepEqual([grep.action, grep.events[0].reason], ["allow", "index_unanswered"]);
+    // Not remembered as a file the index cannot outline: once the index
+    // answers at the entry's commit, the same session's read is answered.
+    at = sha;
+    assert.equal(await readDecision(dir, "b.py", "moved"), "answered");
+  });
+  // At the entry's commit the outline puts the definition on other lines than
+  // code.symbol read: the symbol answer runs too.
+  const elsewhere = definedAt(sha);
+  elsewhere.entries = [{ ...elsewhere.entries[0], start_line: 5, end_line: 6 }];
+  await session(t, { [dir]: { asOf: sha } }, { ...answers, "/v1/code.outline": elsewhere }, async () => {
+    const grep = await judge(symbolGrep(dir), ample());
+    assert.deepEqual([grep.action, grep.events[0].reason], ["allow", "index_unanswered"]);
   });
 });

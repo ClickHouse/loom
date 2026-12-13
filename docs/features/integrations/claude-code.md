@@ -2839,8 +2839,9 @@ file in that list or in `git diff` from the base to `HEAD` runs as `changed_sinc
 an edit runs as `modified`, and a new or ignored file as `untracked` (`git status`, asked on
 every call). With no base both hold, a server that cannot tell, or one older than the
 plugin, nothing in the checkout is answered (`index_base_unknown`), nor when more than
-20,000 files differ (`base_diff_capped`). A symbol answer also needs its definition's file
-unchanged. Staleness alone does not turn the shunt off: however far the checkout is from
+20,000 files are in the checkout's own diff or more than 5,000 in the server's list
+(`base_diff_capped`). An answer also needs the index to have read it at the indexed
+commit, and a symbol answer its definition's file unchanged. Staleness alone does not turn the shunt off: however far the checkout is from
 the indexed commit, a file unchanged since that commit is answered, and the refusal names
 it.
 
@@ -2861,8 +2862,9 @@ carries `namespace="<ns>"` with each value quoted as in JSON, and the text stays
 ### Turning it off
 
 `LOOM_CODE_SHUNT=off` stands the shunt down everywhere, `git config loom.codeShunt off` (or
-`local_first`) in one repository. Either way every read and search runs, the server is not
-asked, and the calls are counted as `shunt_off`. To search your working tree for
+`local_first`) in one repository. Either way every read and search runs and the index is
+not asked; the calls are counted as `shunt_off`, on the server too (`code.outcome`) unless
+`LOOM_SHUNT_REPORT=off`. To search your working tree for
 everything, set `local_first` / `LOOM_CODE_LOCAL_FIRST=on`: the shunt stands down the same
 way and the primer skips the code map.
 

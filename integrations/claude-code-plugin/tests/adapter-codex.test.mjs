@@ -12,6 +12,7 @@ import { MAX_REFUSAL_CHARS, readAnswer, refusalText } from "../lib/code-shunt.mj
 import { reply as claudeReply } from "../lib/adapters/claude-code.mjs";
 import { CLIENT_IDS } from "../lib/code-contract.mjs";
 import { DENYING_POLICY, payload, pluginCopy, runEntry } from "./code-hook-entry.mjs";
+import { withEnv } from "./host-env.mjs";
 
 const CWD = path.resolve("/work/repo");
 
@@ -58,7 +59,8 @@ test("Codex reads Claude Code's output, with its own allow output", () => {
 });
 
 test("a refusal of the maximum size reaches Codex whole, naming its MCP tools", () => {
-  assert.equal(mcpTool("code.outline"), "loom_code_outline");
+  // Codex runs the same scripts, CLAUDE_PLUGIN_ROOT or not: its model sees the tool as the server lists it.
+  withEnv({ CLAUDE_PLUGIN_ROOT: "/plugin" }, () => assert.equal(mcpTool("code.outline"), "loom_code_outline"));
   const declarations = Array.from({ length: 400 }, (_, i) => ({
     qualified_name: `pkg.module.Class.method_${i}`,
     signature: `def method_${i}(self, context, limit)`,

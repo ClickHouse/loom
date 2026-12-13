@@ -21,16 +21,20 @@ import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
 
 const BIG = Array.from({ length: 900 }, (_, i) => `int f${i}() { return ${i}; }`).join("\n") + "\n";
+// The index's outline of src/a.cpp, read at the entry's indexed commit: it
+// also lists the definition SYMBOL names, so a symbol answer is confirmed.
 const OUTLINE = {
-  "/v1/code.outline": {
+  "/v1/code.outline": (asOf) => ({
     entries: [
       { kind: "function", qualified_name: "f0", signature: "int f0()", start_line: 1, end_line: 1, tier: "scip" },
       { kind: "function", qualified_name: "f899", signature: "int f899()", start_line: 900, end_line: 900 },
+      { kind: "function", qualified_name: "DB::renameTempPartAndAdd", start_line: 7327, end_line: 7344 },
     ],
-    total: 2,
-    returned: 2,
+    total: 3,
+    returned: 3,
     elided: 0,
-  },
+    as_of: { commit: asOf },
+  }),
 };
 const SYMBOL = {
   "/v1/code.symbol": {
@@ -64,10 +68,12 @@ const headOf = (dir) => execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir })
 
 /** `fn(ctx)` against a stub server, in a fresh checkout and TMPDIR whose
  *  repository entry (with `entry` on top) is seeded, with the hook's settings
- *  reset and `env` on top. */
+ *  reset and `env` on top. An answer that is a function is called with the
+ *  entry's indexed commit. */
 async function inSession(answers, env, fn, entry = {}) {
   const dir = checkout();
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-policy-tmp-")));
+  const asOf = entry.asOf ?? headOf(dir);
   const seen = [];
   const server = http.createServer((req, res) => {
     let raw = "";
@@ -77,7 +83,8 @@ async function inSession(answers, env, fn, entry = {}) {
     req.on("end", () => {
       seen.push({ url: req.url, body: raw ? JSON.parse(raw) : {} });
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify(answers[req.url] || {}));
+      const answer = answers[req.url];
+      res.end(JSON.stringify((typeof answer === "function" ? answer(asOf) : answer) || {}));
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -90,9 +97,9 @@ async function inSession(answers, env, fn, entry = {}) {
     repo: "x/y",
     branch: "main",
     prefixes: [],
-    asOf: headOf(dir),
     fetchedAt: "",
     ...entry,
+    asOf,
   });
   placeCache(tmp, url, "t");
   const settings = Object.fromEntries(
@@ -286,8 +293,27 @@ test("a lookup the deadline leaves no time for is not made: the read or symbol g
   });
 });
 
+test("a git call the deadline leaves under 50 ms for is skipped: the call runs as index_unanswered and asks nothing", async () => {
+  await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir, seen }) => {
+    const starved = () => ({ deadline: Date.now() + 100, segments: [], mcpTool });
+    const read = readCall(dir, "src/a.cpp");
+    const symbol = grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" });
+    for (const call of [read, symbol]) {
+      const v = await judge(call, starved());
+      assert.deepEqual([v.action, v.events.map((e) => e.reason)], ["allow", ["index_unanswered"]], call.tool);
+    }
+    assert.deepEqual(seen, []);
+    assert.deepEqual(
+      fs.readdirSync(process.env.TMPDIR).filter((n) => n.includes("code-local")),
+      [],
+      "a state the deadline cut short is not kept",
+    );
+    assert.equal((await judge(read, ample())).action, "deny");
+  });
+});
+
 test("a one-file grep that asks for lines runs as content, and a symbol grep is answered once per session", async () => {
-  await inSession(SYMBOL, {}, async ({ dir }) => {
+  await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir, seen }) => {
     const lines = await judge(grepCall(dir, { pattern: "f1", path: "src/a.cpp", "-n": true }), ample());
     assert.equal(lines.action, "rewrite");
     assert.deepEqual(lines.input, { pattern: "f1", path: "src/a.cpp", "-n": true, output_mode: "content" });
@@ -298,6 +324,14 @@ test("a one-file grep that asks for lines runs as content, and a symbol grep is 
     const symbol = grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" });
     const first = await judge(symbol, ample());
     assert.equal(first.action, "deny");
+    // The definition's file's outline confirms its lines at the indexed commit.
+    assert.deepEqual(
+      seen.map((x) => [x.url, x.body.path ?? x.body.name]),
+      [
+        ["/v1/code.symbol", "renameTempPartAndAdd"],
+        ["/v1/code.outline", "src/a.cpp"],
+      ],
+    );
     const sha = headOf(dir).slice(0, 7);
     assert.equal(
       first.text,

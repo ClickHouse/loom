@@ -383,6 +383,7 @@ generated from the same schemas.
 - Only merged code on configured branches. Your working tree is yours to grep: the
   code hook answers only for files unchanged since the indexed commit, and never lays
   your changes over the index.
+- The index does not check code as you edit: your editor's diagnostics do.
 - The fast-tier graph binds by name and declines ambiguous sites. Languages without a
   compiler tier never answer `exact`.
 - Open pull requests are not indexed. `pr_number` on `code.callers` / `code.impact`
