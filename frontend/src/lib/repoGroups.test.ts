@@ -138,18 +138,17 @@ describe("groupNameProblem", () => {
 
   // Fails if the dialog sends a name code.repo_group.set answers 422 for.
   it.each(["", "-checkout", "Checkout", "check out", "a".repeat(64)])("refuses %j", (name) => {
-    expect(groupNameProblem(name, taken, true)).toBe(PATTERN);
+    expect(groupNameProblem(name, taken)).toBe(PATTERN);
   });
 
   it.each(["checkout-2", "a", "0-day", "a".repeat(63)])("takes %j", (name) => {
-    expect(groupNameProblem(name, taken, true)).toBeNull();
+    expect(groupNameProblem(name, taken)).toBeNull();
   });
 
-  it("refuses a name a visible group has on create, not on edit", () => {
-    expect(groupNameProblem("checkout", taken, true)).toBe(
+  it("refuses a name a visible group has", () => {
+    expect(groupNameProblem("checkout", taken)).toBe(
       "A group named checkout exists. Open it from the list to change it.",
     );
-    expect(groupNameProblem("checkout", taken, false)).toBeNull();
   });
 });
 
@@ -167,7 +166,10 @@ describe("membersProblem", () => {
   // say which branch to ask about.
   it("names each chosen branch the caller does not maintain", () => {
     expect(membersProblem(["code-app", "code-web"], BY_NS)).toBe(
-      "You do not maintain acme/web @ main. A maintainer of each can add it to a group, or you can ask to maintain it.",
+      "You do not maintain acme/web @ main. A maintainer of it can add it to a group, or you can ask to maintain it.",
+    );
+    expect(membersProblem(["code-app", "code-web", "code-vault"], BY_NS)).toBe(
+      "You do not maintain acme/web @ main and acme/vault @ main. A maintainer of each can add it to a group, or you can ask to maintain it.",
     );
     expect(membersProblem(["code-app", "code-app-dev"], BY_NS)).toBeNull();
   });

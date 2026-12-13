@@ -401,8 +401,9 @@ The Repositories page lists the org's [repository groups](repository-groups.md) 
 a branch you read, under the repositories, each with its description and its members. A
 member you read is a chip. A member you cannot read shows its name with **Join** when its
 repository is open or **Request access** when a maintainer approves readers; either opens
-the same dialog as the repository's card. A member you already asked for shows
-"requested". The members you cannot see are counted, never named.
+the page's join dialog, where **Join** admits you at once and **Request access** goes to a
+maintainer. A member you already asked for shows "requested". The members you cannot see
+are counted, never named.
 
 **New group** opens a dialog with a name, an optional description and every branch you
 read. A group holds 2 to 16 branches, and you must maintain each one: **Create group**

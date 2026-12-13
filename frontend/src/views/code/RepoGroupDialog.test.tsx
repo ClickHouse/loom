@@ -163,6 +163,15 @@ describe("creating a group", () => {
     );
   });
 
+  // Fails if Enter in the field, which the unavailable Save refuses, leaves no word on screen.
+  it("shows a name problem when Enter is pressed in the field", async () => {
+    const user = userEvent.setup();
+    open();
+    await user.type(nameField(), "Platform{Enter}");
+    expect(nameField()).toHaveAttribute("aria-invalid", "true");
+    expect(vi.mocked(setRepoGroup)).not.toHaveBeenCalled();
+  });
+
   it("refuses the name of a group the caller sees", async () => {
     const user = userEvent.setup();
     open({ taken: ["platform"] });

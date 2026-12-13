@@ -75,12 +75,12 @@ export function changeReason(g: RepositoryGroup, byNs: ReposByNamespace): string
   return "Only someone who maintains every member of this group can change it.";
 }
 
-/** What is wrong with a group name, or null. `taken` holds the names of the groups the
- *  caller sees; one it cannot see answers 409 on create. */
-export function groupNameProblem(name: string, taken: ReadonlySet<string>, creating: boolean): string | null {
+/** What is wrong with a new group's name, or null. `taken` holds the names of the groups
+ *  the caller sees; one it cannot see answers 409 on create. */
+export function groupNameProblem(name: string, taken: ReadonlySet<string>): string | null {
   if (!NAME_RE.test(name))
     return "Use lowercase letters, digits and hyphens, starting with a letter or digit, up to 63 characters.";
-  if (creating && taken.has(name)) return `A group named ${name} exists. Open it from the list to change it.`;
+  if (taken.has(name)) return `A group named ${name} exists. Open it from the list to change it.`;
   return null;
 }
 
@@ -91,6 +91,8 @@ export function membersProblem(chosen: readonly string[], byNs: ReposByNamespace
   if (chosen.length > MAX_GROUP_MEMBERS)
     return `A group holds at most ${MAX_GROUP_MEMBERS} branches; ${chosen.length} are chosen.`;
   const labels = notMaintained(chosen, byNs);
+  if (labels.length === 1)
+    return `You do not maintain ${labels[0]}. A maintainer of it can add it to a group, or you can ask to maintain it.`;
   return labels.length
     ? `You do not maintain ${andList(labels)}. A maintainer of each can add it to a group, or you can ask to maintain it.`
     : null;

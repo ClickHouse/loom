@@ -67,7 +67,7 @@ export function RepoGroupDialog({
     ? rows.filter((v) => v.label.toLocaleLowerCase().includes(filter) || v.namespace.includes(filter))
     : rows;
   const trimmed = name.trim();
-  const nameProblem = creating ? (nameTaken ?? groupNameProblem(trimmed, taken, true)) : null;
+  const nameProblem = creating ? (nameTaken ?? groupNameProblem(trimmed, taken)) : null;
   const problem = nameProblem ?? membersProblem(chosen, byNs);
 
   const toggle = (namespace: string, on: boolean) =>
@@ -128,6 +128,11 @@ export function RepoGroupDialog({
             setNameTaken(null);
           }}
           onBlur={() => setTouched(true)}
+          // Enter clicks Save, and an unavailable Save cancels the click without a word
+          // (Unavailable): Enter shows the name's problem as leaving the field does.
+          onKeyDown={(e) => {
+            if (e.key === "Enter") setTouched(true);
+          }}
           placeholder="checkout"
           {...fieldError("repo-group-name-error", (touched || nameTaken) && nameProblem)}
         />
