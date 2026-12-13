@@ -493,9 +493,10 @@ be read locally. The summary line says what was left out and names the next call
 `code.read` of the first outlined or left-out file by path that a range read serves (one
 with indexed chunks, whose source the server holds), and the `prefix` of the child
 directory with the most tokens left out for the budget. A bundle reads only as many
-declaration rows as its budget could carry outline lines; when a scope has more, the
-summary names the file the rows stop at, and the files after it in path order have no
-outline.
+declaration rows as its budget could carry outline lines, those of hand-written files
+first and those of generated files from the rows left, each in path order; when a scope
+has more, the summary names the file the rows stop at, and the files read after it have
+no outline.
 
 The default budget is 16,000 tokens; HTTP takes up to 64,000. Over MCP the budget is
 capped at 20,000 and filled to 85 %, never past 12,000, so the reply stays under the

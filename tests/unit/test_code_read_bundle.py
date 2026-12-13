@@ -73,6 +73,12 @@ def assert_within(out: CodeReadOutput, budget: Budget, *, notes: list[Any] | Non
         assert f.tokens == bundle.block_tokens(f.path, f.text)
 
 
+def plan(files: list[FilePlan], budget: Budget, reserve_env: int, whole_env: int) -> None:
+    """`bundle.plan` as a bundle runs it, all whole when `bundle.fits_whole` says so."""
+    all_whole = bundle.fits_whole(files, budget, reserve_env, whole_env)
+    bundle.plan(files, budget, reserve_env, all_whole=all_whole)
+
+
 def sent_budgets(refusal: ValidationError) -> tuple[int, int] | None:
     """The least and the largest `token_budget` a refusal names, None when it names none."""
     if str(refusal).startswith("no token_budget leaves room"):
@@ -108,6 +114,7 @@ def test_a_scope_under_budget_is_every_file_whole(env: Env) -> None:
     assert_within(out, bundle.budget_for(None, mcp=False))
     (trace,) = env.traces
     assert trace["route"] == "prefix_bundle" and trace["path_prefix"] == "src/pkg/"
+    assert trace["abstain"] is False and trace["retrieval_risk"] == "low"
     assert trace["returned_paths"] == sorted(texts)
 
 
@@ -330,6 +337,34 @@ def test_a_generated_outline_takes_only_the_room_hand_written_code_leaves(env: E
     ]
     assert "b0" in bodies
     assert [(r.path, r.reason) for r in out.bundle.left_out] == [("pkg/gen/api_pb2.py", "budget")]
+
+
+def test_a_generated_file_sorting_first_takes_no_hand_written_outline_rows(env: Env) -> None:
+    # 9,000 declarations in a generated module, past the 8,726 rows an MCP bundle reads,
+    # beside a hand-written file that sorts after it: the hand-written rows are read
+    # first, so that file keeps its outline and its hottest body, and the generated one
+    # gets the rows left, which its outline does not fit.
+    names = [f"set_field_{i:04}" for i in range(9_000)]
+    text, units = py_file(names, body=1, width=1)
+    env.world.add("svc/api_pb2.py", text, units=units, fan_in=dict.fromkeys(names, 1_000), chunks=0)
+    hand = [f"c{i}" for i in range(12)]
+    text, units = py_file(hand, body=100, width=40)
+    fan_in = {name: 50 if i == 0 else 1 for i, name in enumerate(hand)}
+    env.world.add("svc/customizations.py", text, units=units, fan_in=fan_in)
+    budget = bundle.budget_for(None, mcp=True)
+    out = env.call(prefix="svc/", mcp=True)
+    assert out.bundle is not None
+    assert_within(out, budget)
+    assert env.world.outline_rows == bundle.outline_rows_max(budget) == 8_726
+    (carried,) = out.bundle.files
+    assert carried.path == "svc/customizations.py" and carried.mode == "outline"
+    lines = carried.text.split("\n")
+    assert [line.split(" ")[2] for line in lines if line.split(" ")[1:2] == ["function"]] == [
+        f"{name}(x)" for name in hand
+    ]
+    assert [line.split(" ")[3] for line in lines if line.startswith("--- body ")][:1] == ["c0"]
+    assert [(r.path, r.reason) for r in out.bundle.left_out] == [("svc/api_pb2.py", "budget")]
+    assert "outline rows capped at svc/api_pb2.py, later files have none" in out.bundle.summary
 
 
 def test_the_exact_pass_leaves_out_a_generated_outline_first() -> None:
@@ -582,7 +617,7 @@ def test_promotion_makes_a_file_whole_when_that_is_cheaper() -> None:
     cold.outline = ["1-4000 function big(x)"]
     cold.units = [Unit("cold.py", 1, 4_000, "big", ("big",), 0)]
     budget = bundle.budget_for(3_000, mcp=False)
-    bundle.plan([hot, cold], budget, 400, 300)
+    plan([hot, cold], budget, 400, 300)
     assert hot.mode == "full" and hot.bodies == []
     assert cold.mode == "outline" and cold.bodies == []
 
@@ -805,7 +840,7 @@ def test_an_outline_is_measured_only_when_a_block_needs_it() -> None:
         f.units = [Unit(f.path, s, e, n, (n,)) for n, s, e in units_]
         files.append(f)
     budget = bundle.budget_for(None, mcp=False)
-    bundle.plan(files, budget, 500, 400)
+    plan(files, budget, 500, 400)
     for f in files:
         f.text = text
     scope = Scope(prefix="", files=3, tokens=0, expected_output=0, no_mirror=False)
@@ -822,7 +857,7 @@ def test_a_300_body_file_over_budget_renders_each_block_once(
     f.outline = [f"{s}-{e} function {n}(x)" for n, s, e in units_]
     f.units = [Unit("big.py", s, e, n, (n,), 300 - i) for i, (n, s, e) in enumerate(units_)]
     budget = bundle.budget_for(6_000, mcp=True)
-    bundle.plan([f], budget, 500, 400)
+    plan([f], budget, 500, 400)
     f.text = text
     scope = Scope(prefix="", files=1, tokens=0, expected_output=0, no_mirror=False)
     rendered: list[int] = []
@@ -860,7 +895,7 @@ def test_plan_and_fit_run_off_the_event_loop(monkeypatch: pytest.MonkeyPatch, en
 
     monkeypatch.setattr(read_bundle.asyncio, "to_thread", spy)
     env.call(prefix="")
-    assert ran == ["_outline_files", "plan", "fit"]
+    assert ran == ["_outline_files", "fits_whole", "plan", "fit"]
 
 
 @pytest.mark.parametrize(("least", "most", "mcp"), [(500, 64_000, False), (500, 20_000, True)])
@@ -907,6 +942,28 @@ def test_the_degraded_notes_are_costed_in_the_reply(
             out = env.call(prefix="pkg/", token_budget=token_budget)
         assert sum(isinstance(n, str) for n in notes) == 4
         assert_within(out, bundle.budget_for(token_budget, mcp=False), notes=notes)
+
+
+def test_a_bundle_every_file_whole_reads_no_fan_in(env: Env) -> None:
+    # Fan-in ranks the outlines and bodies of a bundle over its budget only: one every
+    # file whole reads none, so a caller read that would fail neither notes it nor keeps
+    # it out of the cache. Over budget, the read is made, noted and the bundle not kept.
+    for i in range(3):
+        text, units = py_file([f"f{i}", f"g{i}"], body=30, width=40)
+        env.world.add(f"m{i}.py", text, units=units, fan_in={f"f{i}": 3})
+    env.world.fan_in_error = BackendUnavailableError("caller counts unread")
+    with degradations.scoped() as notes:
+        out = env.call(prefix="")
+    assert out.bundle is not None and {f.mode for f in out.bundle.files} == {"full"}
+    assert env.world.caller_reads == [] and not [n for n in notes if isinstance(n, str)]
+    env.call(prefix="")
+    assert env.world.file_reads == 1 and len(env.store.rows) == 1
+    with degradations.scoped() as notes:
+        out = env.call(prefix="", token_budget=1_500)
+    assert out.bundle is not None and "outline" in {f.mode for f in out.bundle.files}
+    assert env.world.caller_reads and any("fan_in_unread" in str(n) for n in notes)
+    env.call(prefix="", token_budget=1_500)
+    assert env.world.file_reads == 3 and len(env.store.rows) == 1
 
 
 def test_without_a_mirror_the_bundle_is_outlines_noted_and_not_kept(env: Env) -> None:
@@ -1098,6 +1155,8 @@ def test_past_2000_files_the_reply_is_counts_and_an_empty_bundle(
     assert {c.dir for c in out.counts.children} == {f"big/d{i}/" for i in range(5)}
     assert env.world.blob_reads == []
     assert bundle.reply_tokens(dumped(out)) <= out.bundle.total_tokens <= 16_000
+    (trace,) = env.traces  # no file carried: the row abstains in both columns
+    assert trace["abstain"] is True and trace["retrieval_risk"] == "abstain"
 
 
 def test_past_2000_files_the_total_stays_within_the_budget(env: Env) -> None:

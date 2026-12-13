@@ -337,23 +337,31 @@ def left_out_room(effective: int) -> int:
     return min(1_500, effective // 10)
 
 
-def plan(files: Sequence[FilePlan], budget: Budget, reserve_env: int, whole_env: int) -> None:
-    """Set each file's mode and bodies from estimates. Every readable file whole when
-    they all fit (an unreadable one as its outline); else outlines by score, then bodies
-    by fan-in, then a file whose whole text costs no more than its outline and bodies is
-    promoted to whole, then the bodies that still fit, then the readable files without an
-    outline that still fit whole, smallest first, and last the outlines of the files
-    declared without their text that fit what is left. `reserve_env` is the reply besides
-    its files and left-out rows with the `summary_bound`; `whole_env` the same with the
-    summary of every file whole."""
-    for f in files:
-        f.reason = "budget" if f.readable or f.outline else "unreadable"
+def fits_whole(files: Sequence[FilePlan], budget: Budget, reserve_env: int, whole_env: int) -> bool:
+    """Whether every readable file fits whole by the estimate beside the outlines of the
+    files a bundle does not read whole. It reads no fan-in, so a bundle checks it before
+    reading any. `reserve_env` is the reply besides its files and left-out rows with the
+    `summary_bound`; `whole_env` the same with the summary of every file whole, reserved
+    when every file is readable."""
     need = sum(
         file_cost_estimate(f.path, f.size_bytes) if f.readable else _outline_cost(f)
         for f in files
         if f.readable or f.outline
     )
-    if need <= budget.effective - (whole_env if all(f.readable for f in files) else reserve_env):
+    return need <= budget.effective - (whole_env if all(f.readable for f in files) else reserve_env)
+
+
+def plan(files: Sequence[FilePlan], budget: Budget, reserve_env: int, *, all_whole: bool) -> None:
+    """Set each file's mode and bodies from estimates. With `all_whole` (`fits_whole`),
+    every readable file whole (an unreadable one as its outline); else outlines by score,
+    then bodies by fan-in, then a file whose whole text costs no more than its outline and
+    bodies is promoted to whole, then the bodies that still fit, then the readable files
+    without an outline that still fit whole, smallest first, and last the outlines of the
+    files declared without their text that fit what is left. `reserve_env` is the reply
+    besides its files and left-out rows with the `summary_bound`."""
+    for f in files:
+        f.reason = "budget" if f.readable or f.outline else "unreadable"
+    if all_whole:
         for f in files:
             f.mode = "full" if f.readable else "outline" if f.outline else "left_out"
         return

@@ -1015,11 +1015,16 @@ so one spelling names the same scope in both ops.
   most 800 ids whose ids and definitions (`path:line`) each render within one form field
   (`ch_params.FIELD_BYTES`), a unit's ids in one batch (`caller_counts`, four at a time),
   and the source of the files the plan carries in one `git cat-file --batch`
-  (`gitrepo.read_blobs`), at most 8 MB a request.
+  (`gitrepo.read_blobs`), at most 8 MB a request. A bundle that fits whole by the
+  estimate reads no call sites: fan-in only ranks the outlines and bodies of one over
+  its budget.
   The declarations stop at two rows (one per tier) for every outline line the effective
   budget could carry, at 11 characters a line and 4 characters a token: 46,544 rows at
-  64,000 tokens. The read grows with the budget, not with the scope, and the summary
-  names the file it stopped at; later files have no outline. Outlines and units are
+  64,000 tokens. The read grows with the budget, not with the scope. The hand-written
+  files' declarations are read first, then those of the files declared without their
+  text from the rows left, each in path order, so a generated file never takes a
+  hand-written file's rows. The summary names the file the read stopped at; the files
+  read after it have no outline. Outlines and units are
   built from the rows in a worker thread, as the plan and the exact pass are. A file
   larger than `code_ingest_max_file_bytes`, and any past 8 MB, is never read whole: the
   read stops at the first blob past that cap, so the plan gives such a file its outline.
@@ -1063,7 +1068,8 @@ so one spelling names the same scope in both ops.
   bundle does not read whole, each readable file is `full` and each other file is its
   outline (left out as `unreadable` without one). That check reserves the summary of
   every file whole when every file is readable, else the longest summary the bundle can
-  write. Otherwise files are ranked by the fan-in of their units: outlines are kept in
+  write, and runs before fan-in is read. Otherwise fan-in is read and files are ranked
+  by the fan-in of their units: outlines are kept in
   that order, then unit bodies by fan-in, then a file whose whole text costs no more than
   its outline and bodies becomes `full`, and the bodies that still fit are added. Then
   the readable files without an outline (no declarations, as in Markdown, configuration
@@ -1091,8 +1097,9 @@ so one spelling names the same scope in both ops.
   longest summary the scope can carry, the `degraded` notes the
   build recorded, what the request adds (its as_of block and the notes recorded before
   the build, rounded up to 250 characters), and 50 tokens for the fields the transport
-  adds (`namespace_resolved`, a default-namespace note). A note recorded after the plan,
-  from a failed source read, comes out of the room kept for left-out rows. A budget
+  adds (`namespace_resolved`, a default-namespace note). A note recorded after the
+  refusal check, from a failed fan-in or source read, comes out of the room kept for
+  left-out rows. A budget
   without room for those fields is refused, a scope of more than 2,000 files included,
   with the least and the largest `token_budget` of the transport that have room: room in
   tokens grows with the budget, and over MCP room in characters shrinks with it, since

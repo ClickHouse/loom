@@ -201,6 +201,7 @@ def _trace(
         if out.bundle is not None
         else estimate_json_tokens(out.counts.model_dump() if out.counts else {})
     )
+    abstain = out.bundle is not None and not files
     schedule_code_trace(
         org=org,
         ns=ns,
@@ -212,8 +213,8 @@ def _trace(
         returned_scores=[],
         top_k=len(files) or (out.counts.files if out.counts is not None else 0),
         tokens_returned=tokens,
-        abstain=out.bundle is not None and not files,
-        retrieval_risk="low",
+        abstain=abstain,
+        retrieval_risk="abstain" if abstain else "low",
         embedding_model="",
         started_monotonic=started,
         trace_run_id=out.trace_run_id,
@@ -423,23 +424,30 @@ class _Reads:
             return await self._over_max(totals["scope_files"])
         files = [_file_plan(r, self.cap) for r in rows]
         capped = await self._outlines(files)
-        counted = await self._fan_in(files)
         await self._note_no_mirror()
+        tokens = sum(bundle.file_cost_estimate(f.path, f.size_bytes) for f in files)
+        widest = max(bundle.escaped_len(f.path) for f in files)
+        bound = self._bound(len(files), tokens, widest)
+        skeleton = self.skeleton(bundle_block=bound)
+        if not bundle.leaves_room(b, *skeleton):
+            raise self._too_small(*skeleton)
+        all_whole = await asyncio.to_thread(
+            bundle.fits_whole, files, b, skeleton[0], self._whole_reserve()
+        )
+        counted = (0, 0)
+        if not all_whole:  # fan-in ranks outlines and bodies; a bundle all whole reads none
+            counted = await self._fan_in(files)
+            skeleton = self.skeleton(bundle_block=bound)  # with a failed read's note
+        await asyncio.to_thread(bundle.plan, files, b, skeleton[0], all_whole=all_whole)
         scope = bundle.Scope(
             prefix=self.prefix,
             files=len(files),
-            tokens=sum(bundle.file_cost_estimate(f.path, f.size_bytes) for f in files),
+            tokens=tokens,
             expected_output=totals["expected_output_files"],
             no_mirror=not self.git_dir,
             fan_in_units=counted,
             outline_capped=capped,
         )
-        widest = max(bundle.escaped_len(f.path) for f in files)
-        bound = self._bound(scope.files, scope.tokens, widest)
-        skeleton = self.skeleton(bundle_block=bound)
-        if not bundle.leaves_room(b, *skeleton):
-            raise self._too_small(*skeleton)
-        await asyncio.to_thread(bundle.plan, files, b, skeleton[0], self._whole_reserve())
         with code_span("bundle.blobs"):
             await self._sources(files)
         said = bundle.summary(
@@ -480,15 +488,22 @@ class _Reads:
 
     async def _outlines(self, files: list[FilePlan]) -> str:
         """Each file's outline lines and units, from at most the rows the budget could
-        carry (`outline_rows_max`); the file the rows were capped at, or ''."""
+        carry (`outline_rows_max`): the hand-written files' first, then those of the files
+        declared without their text from the rows left, each in path order, so a generated
+        file never takes a hand-written one's rows. The file the rows were capped at, or
+        ''; no file read after it has rows."""
+        raw: dict[str, list[dict[str, Any]]] = {}
+        left, capped = bundle.outline_rows_max(self.budget), ""
         with code_span("bundle.outlines"):
-            raw, capped = await self.repo.outline_rows_for_paths(
-                self.org,
-                self.ns,
-                [f.path for f in files],
-                kinds=OUTLINE_DEFAULT_KINDS,
-                max_rows=bundle.outline_rows_max(self.budget),
-            )
+            for declared in (False, True):
+                paths = [f.path for f in files if f.declared_only is declared]
+                if capped or not paths:
+                    continue
+                rows, capped = await self.repo.outline_rows_for_paths(
+                    self.org, self.ns, paths, kinds=OUTLINE_DEFAULT_KINDS, max_rows=left
+                )
+                raw.update(rows)
+                left -= sum(map(len, rows.values()))
             await asyncio.to_thread(_outline_files, files, raw)
         return capped
 
