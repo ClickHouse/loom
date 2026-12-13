@@ -72,7 +72,7 @@ second, and no background read of it is sent until then: an entry inside the sta
 answers a fail-open check (`loom.budget.backoff_served_total`). A check that no entry can
 answer sends no read for a second after the failure: a fail-open check goes ahead
 uncapped (`loom.budget.unverified_total`), and the assistant's share and status answer
-503 `BACKEND_UNAVAILABLE`, to be asked again in a second. After that second such a check
+503 `BACKEND_UNAVAILABLE`, to be asked again in a second. After that second, such a check
 reads in line again, sharing a read in flight that covers the figures it needs. A TTL of 0
 reads on every check.
 

@@ -291,7 +291,7 @@ _entries: TtlCache[_Key, _Entry] = TtlCache(
 )
 # When each namespace's last read failed, kept while it backs off.
 # not a setting: a memory bound
-_failed_at: TtlCache[_Key, float] = TtlCache(1.0, name="budget.retry", maxsize=50_000)
+_failed_at: TtlCache[_Key, float] = TtlCache(1.0, name="budget.failed_at", maxsize=50_000)
 # The read in flight per (org, namespace, whether it reads every named user), the
 # background read's included.
 _loading: dict[tuple[str, str, bool], tuple[asyncio.Task[Any], int | None]] = {}
