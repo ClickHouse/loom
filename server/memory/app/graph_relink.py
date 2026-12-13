@@ -28,8 +28,13 @@ runs seven legs in each:
   row stores and its value still names: a link at its current value, as a revision
   that sends no entities keeps them (`set_entities.revision_entities`).
 
-The last three read a row's text. A first sweep reads every row for them; a later one
-reads the rows whose head was written since the sweep before it began.
+A first sweep reads every key link and every row. A later one reads, for the third and
+fourth legs, the key links seen since the sweep before it began, and for the last
+three, which read a row's text, the rows whose head was written since then. A row
+written since under a key link seen before was written by a build that links its own
+facts: it holds nothing by that link, and a later sweep gives it no link at no value.
+Under FINAL a page reads only the heads of its own rows, found by their sort keys
+(`store.graph_relink._heads_sql`).
 
 The judgement is the write path's, read where the write path reads it. A fact of a row
 that was erased gets no link: the candidates are read from the rows as they are."""
@@ -249,7 +254,13 @@ async def _key_links(
 
 async def _link_key_triples(ch: Any, at: Cursor, progress: Progress, page: int) -> store.Page:
     read = await store.unlinked_page(
-        ch, store.TRIPLES, org=at.org, namespace=at.namespace, after=at.after, limit=page
+        ch,
+        store.TRIPLES,
+        org=at.org,
+        namespace=at.namespace,
+        after=at.after,
+        limit=page,
+        since=at.written_since(),
     )
     if read.candidates:
         held = await _triples_held_by_key(ch, at, read.candidates)
@@ -285,7 +296,13 @@ async def _pairs_held_by_key(
 
 async def _link_key_pairs(ch: Any, at: Cursor, progress: Progress, page: int) -> store.Page:
     read = await store.unlinked_page(
-        ch, store.PAIRS, org=at.org, namespace=at.namespace, after=at.after, limit=page
+        ch,
+        store.PAIRS,
+        org=at.org,
+        namespace=at.namespace,
+        after=at.after,
+        limit=page,
+        since=at.written_since(),
     )
     candidates = read.candidates
     if not candidates:

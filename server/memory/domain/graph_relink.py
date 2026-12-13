@@ -60,9 +60,9 @@ class Cursor:
         return (self.keyed, self.sweeps, self.org, self.namespace)
 
     def written_since(self) -> datetime | None:
-        """The time from which the legs that judge a row by its text read rows: a row
-        whose head was written since the sweep before this one began, less the clock
-        margin. None in a first sweep, which reads every row."""
+        """The time from which a sweep reads key links and rows: a key link seen, or a
+        row whose head was written, since the sweep before this one began, less the
+        clock margin. None in a first sweep, which reads every one."""
         try:
             return datetime.fromisoformat(self.since) - _CLOCK_MARGIN if self.since else None
         except ValueError:

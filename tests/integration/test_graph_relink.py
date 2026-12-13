@@ -6,6 +6,7 @@ its own namespace by calling it."""
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -551,21 +552,24 @@ async def test_a_later_sweep_links_what_a_retirement_since_the_sweep_before_kept
     knows = ("alice", "know", "bob")
     two_hours_ago = naive_utc_now() - timedelta(hours=2)
     loser = await _legacy_stated(ch, org, "Alice knows Bob", knows, "old", two_hours_ago)
+    # The first sweep, while the row is live and holds the triple.
+    await relink_namespace(ch, Cursor(0, org, NS))
+    at_value = (org, NS, str(loser["memory_id"]), USER, _sha(loser), knows, True)
+    assert await _triple_links(ch, org) == [at_value]
     winner = _row(org, "s1", "Alice knows Bob well", naive_utc_now(), memory_key="new")
     await M.insert_memory_versions([winner], ch=ch)
     await _retired_behind(ch, loser, winner, dated=dated)
-    at_no_value = (org, NS, str(loser["memory_id"]), USER, NO_VALUE, knows, False)
     began_after = (naive_utc_now() + timedelta(hours=1)).isoformat()
     began_before = (naive_utc_now() - timedelta(hours=1)).isoformat()
 
     # A sweep whose predecessor began after the retirement leaves it.
     await relink_namespace(ch, Cursor(1, org, NS, since=began_after))
-    assert await _triple_links(ch, org) == [at_no_value]
+    assert await _triple_links(ch, org) == [at_value]
 
     since = await relink_namespace(ch, Cursor(1, org, NS, since=began_before))
 
     assert await _triple_links(ch, org) == sorted(
-        [at_no_value, (org, NS, str(winner["memory_id"]), USER, _sha(winner), knows, True)]
+        [at_value, (org, NS, str(winner["memory_id"]), USER, _sha(winner), knows, True)]
     )
     assert since.found == 1
 
@@ -761,6 +765,81 @@ async def test_a_later_sweep_judges_only_the_rows_written_since_the_sweep_before
     assert await _triple_links(ch, org) == sorted(
         [at_first, (org, NS, mid, USER, sha256_value(SAID_AGAIN), PARIS, False)]
     )
+
+
+async def _sweeps_around(
+    ch: Any, org: str, monkeypatch: pytest.MonkeyPatch, between: Callable[[], Awaitable[None]]
+) -> tuple[Any, Any, Any, _Inserts]:
+    """The first two sweeps over a graph fixture in the test's namespace, `between` run
+    after the first, then a sweep of every key link and row: (first, second, every,
+    what the last inserted)."""
+    from server.memory.app import graph_relink
+
+    ours = (org, NS)
+
+    async def only_ours(ch: Any, *, org: str, namespace: str, limit: int) -> list:
+        return [ours][:limit] if ours >= (org, namespace) else []
+
+    monkeypatch.setattr(graph_relink.store, "namespaces_from", only_ours)
+    await _legacy_naming(ch, org, "Alice knows Bob", "held", "alice", "bob")
+    await _legacy_stated(ch, org, "I no longer like jazz", JAZZ, "denied")
+    first = await graph_relink.relink(ch, Cursor())
+    await between()
+    second = await graph_relink.relink(ch, first.cursor)
+    inserts = _Inserts(ch)
+    every = await graph_relink.relink_namespace(inserts, Cursor(2, org, NS))
+    assert (first.swept, second.swept, every.finished) == (True, True, True)
+    return first, second, every, inserts
+
+
+async def test_a_later_sweep_links_what_a_sweep_of_every_key_link_and_row_would(
+    ch, org, monkeypatch
+) -> None:
+    # A later sweep reads the key links seen and the rows written since the sweep
+    # before began. Fails when it leaves a fact a sweep of every key link and row would
+    # link: of a key link seen between the two sweeps, of a row restored then, or kept
+    # by a row retired then.
+    from server.memory import store as M
+
+    deleted = await _legacy_stated(ch, org, "I like folk", FOLK, "deleted")
+    await _rewritten(ch, org, deleted, tombstoned_at=naive_utc_now(), status="tombstoned")
+    loser = await _legacy_stated(ch, org, "Cara knows Dan", ("cara", "know", "dan"), "old")
+
+    async def between() -> None:
+        await _legacy_stated(ch, org, "I like rock", ROCK, "fresh", naive_utc_now())
+        await _rewritten(ch, org, deleted, tombstoned_at=None, status="active")
+        winner = _row(org, "s1", "Cara knows Dan well", naive_utc_now(), memory_key="new")
+        await M.insert_memory_versions([winner], ch=ch)
+        await _retired_behind(ch, loser, winner)
+
+    first, second, every, inserts = await _sweeps_around(ch, org, monkeypatch, between)
+
+    assert (first.found, second.found) == (5, 3)
+    assert (every.found, every.keyed, inserts.rows) == (0, 0, {})
+
+
+async def test_a_row_published_after_a_sweep_passed_it_is_linked_by_the_next(
+    ch, org, monkeypatch
+) -> None:
+    # Under Postgres a row committed an hour ago can reach ClickHouse after a sweep
+    # passed its namespace, its key link seen at its commit; that sweep began no later
+    # than the commit (`_sweep_start`). Fails when the next sweep reads key links from
+    # the first one's own clock: the row would be read by no later sweep.
+    from server.memory.app import graph_relink
+
+    committed = naive_utc_now() - timedelta(hours=1)
+
+    async def owed_since_commit(refused: list[str]) -> str:
+        return committed.replace(microsecond=0).isoformat()
+
+    async def published() -> None:
+        await _legacy_stated(ch, org, "I like soul", ("user", "like", "soul"), "late", committed)
+
+    monkeypatch.setattr(graph_relink, "_sweep_start", owed_since_commit)
+    first, second, every, inserts = await _sweeps_around(ch, org, monkeypatch, published)
+
+    assert (first.found, second.found) == (3, 1)
+    assert (every.found, every.keyed, inserts.rows) == (0, 0, {})
 
 
 # The columns the build before names when it writes a link: all but its row's key.

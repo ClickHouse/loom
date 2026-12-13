@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import datetime
 from typing import Any
 
@@ -765,3 +766,50 @@ async def test_a_pass_the_shut_gate_turns_away_asks_postgres_nothing(
     monkeypatch.setattr(org_registry, "work_refused", shut)
     progress = await graph_relink.relink(object(), Cursor(), pages=0)
     assert progress.cursor == Cursor()
+
+
+# A read of `loom.memory` under FINAL, and what picks its rows when it does so by the
+# whole sort key.
+_FINAL_READ = re.compile(r"FROM loom\.memory FINAL")
+_BY_SORT_KEY = re.compile(
+    r"\s+PREWHERE org = \{org:String\} AND namespace = \{ns:String\}"
+    r"\s+AND \(agent, user_id, session_id, memory_key\) IN"
+)
+
+
+@pytest.mark.parametrize("since", ["", "2031-05-01T10:00:00"])
+async def test_a_later_sweep_reads_the_key_links_seen_since_and_a_page_its_own_heads(
+    since: str,
+) -> None:
+    # Fails when a sweep after the first reads every key link of a namespace again, or
+    # when a page reads its heads under FINAL by an id or a key name alone: FINAL then
+    # merges the namespace's heads, once a page.
+    from server.memory.app import graph_relink
+    from server.memory.store import graph_relink as store
+    from tests.unit.ch_fake import RecordingCH
+
+    retired = {"agent": "bot", "user_id": "u1", "session_id": "s1", "memory_key": "k1"}
+    ch = RecordingCH(strict=False).on(
+        "status = 'superseded'", lambda sql, params: [] if "FINAL" in sql else [retired]
+    )
+    cursor = Cursor(1, "acme", "team", since=since)
+
+    progress = await graph_relink.relink_namespace(ch, cursor)
+
+    assert progress.finished
+    keys = [
+        *ch.statements("FROM loom.entity_triple_memories"),
+        *ch.statements("FROM loom.entity_edge_memories"),
+    ]
+    assert len(keys) == 2
+    for read in keys:
+        assert ("seen_at >= {since:DateTime}" in read.sql) == bool(since)
+        assert read.params.get("since") == cursor.written_since()
+    # What a page with candidates reads of their rows.
+    await store.unlinked_of_rows(ch, store.PAIRS, org="acme", namespace="team", rows=[ROW_ID])
+    await store.values_of(ch, org="acme", namespace="team", rows=[ROW_ID])
+    finals = [(s.sql, m.end()) for s in ch.statements() for m in _FINAL_READ.finditer(s.sql)]
+    # The heads of both key legs, of the carried and declared legs, of the retired
+    # rows, and of the candidates' rows.
+    assert len(finals) == 7
+    assert all(_BY_SORT_KEY.match(sql, end) for sql, end in finals)
