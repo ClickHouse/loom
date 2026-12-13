@@ -13,9 +13,8 @@ writes are kept in order, how a write stores only over the revision its writer r
 how each one says what it did. [Browsing documents](#browsing-documents) describes how a
 reader lists documents as folders, reads a range of a document's lines and greps them. A
 document's original can also hide text from its reader; [hidden text](#hidden-text)
-describes how the extractor marks it.
-[Sections and section keys](#sections-and-section-keys) and
-[anchors](#anchors-channels-forms-repository-scope) describe how a write records the
+describes how the extractor marks it. [Sections and section keys](#sections-and-section-keys)
+and [anchors](#anchors-channels-forms-repository-scope) describe how a write records the
 document's sections and the code its text says it describes.
 
 | Term         | Meaning                                                                                                                               |
@@ -71,17 +70,15 @@ person names it: its title when no other heading has it, else its heading path, 
 ## Anchors: channels, forms, repository scope
 
 An anchor is declared through a channel: the frontmatter (`paths`, `globs`, `applyTo`,
-`fileMatchPattern`, `covers`; the document level) or an inline
-`<!-- loom:covers … -->` marker (the section it sits in). Its forms are a symbol
-(`#Name`, `path#Name`), a file and a glob, read by
-`server/knowledge/domain/anchor_grammar.py`; what it cannot read becomes a warning, never
-a refusal. An anchor's key hashes its section key, channel and text, so the same
-declaration in the same section is the same anchor across revisions. A
-`<!-- loom:… -->` line other than `loom:covers` draws `bad_syntax`, except the markers
-Loom writes into an instruction file (the learned section's start, a setup block's
-ends, a memory's marker): the repository documents mirror reads `AGENTS.md` and
-`CLAUDE.md`, and the writer cannot drop those markers without breaking the instruction
-sync.
+`fileMatchPattern`, `covers`; the document level) or an inline `<!-- loom:covers … -->`
+marker (the section it sits in). Its forms are a symbol (`#Name`, `path#Name`), a file
+and a glob, read by `server/knowledge/domain/anchor_grammar.py`; what it cannot read
+becomes a warning, never a refusal. An anchor's key hashes its section key, channel and
+text, so the same declaration in the same section is the same anchor across revisions.
+A `<!-- loom:… -->` line other than `loom:covers` draws `bad_syntax`, except the markers
+Loom writes into an instruction file (the learned section's start, a setup block's ends,
+a memory's marker): the repository documents mirror reads `AGENTS.md` and `CLAUDE.md`,
+and the writer cannot drop those markers without breaking the instruction sync.
 
 The repository scope is the first level that applies: the trunk the document's
 namespace is, then its `repo:` tags, then its `loom-repo:` value. A well-formed
@@ -98,9 +95,9 @@ tagged repositories). A symbol resolves to its one definition, `path#Name` only 
 file; none is `not_found`, several `ambiguous`. A file or glob that matches no live file
 is `missing`. An anchor of any form that more than one scope repository holds is
 `ambiguous` and placed in none (`repo_id` empty), with the warning detail
-`ambiguous_repositories`. Before a repository's first index
-its anchors are `not_indexed`. Rows are anchored at the fetched tip the index pass
-published (`repo_scope.AnchorTarget.tip`), else at the indexed head.
+`ambiguous_repositories`. Before a repository's first index its anchors are
+`not_indexed`. Rows are anchored at the fetched tip the index pass published
+(`repo_scope.AnchorTarget.tip`), else at the indexed head.
 
 When the scope names a repository the writer cannot read, an anchor found in none of
 the repositories they read is stored refused in the first such repository (in none when
@@ -154,8 +151,8 @@ or `after_delete` inside its claim, right after its insert (a route's list:
 at once: they are planned eight at a time and inserted in waves of 100, one insert per
 table a wave, anchors before parse records, since the record names the revision its
 anchors were written for. A failure is logged and counted
-(`loom.knowledge.anchoring{outcome}`), the write stands and answers no
-warnings, and the next write parses again; a nested claim is raised.
+(`loom.knowledge.anchoring{outcome}`), the write stands and answers no warnings, and the
+next write parses again; a nested claim is raised.
 
 `knowledge.outline` reads the record and the live rows of the repositories it names, and
 serves code details (repository, path, name, lines, commits) only to a caller who reads
