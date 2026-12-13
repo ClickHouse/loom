@@ -392,12 +392,29 @@ def test_a_session_the_caller_sees_no_row_of_answers_as_missing(
     assert ask(session_id="nothing").empty_reason == "trace_log_off"
 
 
+# Over MAX_SCOPE_NAMESPACES: more names than one parameter holds.
+MANY = frozenset(f"n{i:04d}" for i in range(1001))
+
+
 def test_an_org_wide_reader_finds_the_session_namespaces_org_wide(wired: Any) -> None:
-    many = frozenset(f"n{i:04d}" for i in range(1001)) | READABLE
-    repo = wired(admin=set(), own=[ALICE], readable=many)
+    repo = wired(admin=set(), own=[ALICE], readable=MANY | READABLE)
     repo.session("s1", ev(T0))
     ask(session_id="s1")
     assert repo.asked[0][1][2] is None
+    # The lane binds the session's own namespaces in place of every readable one.
+    lane = repo.asked[-1][1]
+    assert (lane["namespaces"], lane["admin_ns"]) == (["ns-a"], [])
+
+
+def test_a_maintainer_of_too_many_namespaces_reads_the_lane_on_the_sessions_own(
+    wired: Any,
+) -> None:
+    repo = wired(admin=set(MANY | {"ns-a"}), own=[BOB], readable=MANY | READABLE)
+    repo.session("s1", ev(T0))
+    ask(session_id="s1")
+    lane = repo.asked[-1][1]
+    assert lane["actors"] == [ALICE]
+    assert lane["namespaces"] == lane["admin_ns"] == ["ns-a"]
 
 
 def test_a_rebuilt_timeline_splits_its_pages_at_the_same_steps(wired: Any) -> None:
@@ -434,7 +451,7 @@ def test_later_pages_read_the_window_of_page_1_and_page_2_is_cut_from_the_cache(
     assert repo.asked[0][1][1] == Window(since=until - timedelta(hours=720), until=until)
     monkeypatch.setattr(app, "utc_now", lambda: NOW + timedelta(minutes=5))
     second = ask(session_id="s1", limit=2, cursor=first.next_cursor)
-    assert len(repo.asked) == reads  # a cache hit reads no table
+    assert len(repo.asked) == reads  # a cache hit runs none of the session's statements
     assert len(second.steps) == 1 and not second.next_cursor
     app._TIMELINE_CACHE.clear()
     ask(session_id="s1", limit=2, cursor=first.next_cursor)
@@ -487,13 +504,6 @@ def test_a_maintainer_sees_the_session_persons_unattributed_calls_where_it_maint
     assert (out.own, out.actor) == (False, ALICE)
 
 
-def test_the_lane_holds_200_calls(wired: Any) -> None:
-    repo = wired(admin=set(), own=[ALICE])
-    repo.session("s1", ev(T0))
-    repo.lane = [call(T0 + timedelta(seconds=i)) for i in range(tl.LANE_CAP + 1)]
-    assert len(ask(session_id="s1").unattributed) == tl.LANE_CAP
-
-
 def test_compare_with_a_session_the_caller_sees_marks_only_here(wired: Any) -> None:
     repo = wired(admin={"ns-a"}, own=[])
     repo.session("s1", ev(T0, path="src/a.py"), ev(T0 + timedelta(seconds=1), path="src/b.py"))
@@ -505,6 +515,31 @@ def test_compare_with_a_session_the_caller_sees_marks_only_here(wired: Any) -> N
     # The other session is read with the same caller's visibility.
     compared = [q for kind, q in repo.asked if kind == "events" and q.session_id == "s2"]
     assert compared[0].admin_ns == ("ns-a",)
+
+
+def test_the_compared_session_and_the_lane_are_read_together(
+    wired: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = wired(admin={"ns-a"}, own=[])
+    repo.session("s1", ev(T0, path="src/a.py"))
+    repo.session("s2", ev(T0, path="src/b.py", actor=BOB))
+    lane_asked = asyncio.Event()
+    events, lane = repo.session_events, repo.unattributed_calls
+
+    async def after_the_lane(q: tl.SessionQuery) -> list[tl.HookEventRow]:
+        if q.session_id == "s2":
+            # Read one after the other, the lane would start only once this returned.
+            await asyncio.wait_for(lane_asked.wait(), 5)
+        return await events(q)
+
+    async def the_lane(org: str, **kw: Any) -> list[tl.CodeCallRow]:
+        lane_asked.set()
+        return await lane(org, **kw)
+
+    monkeypatch.setattr(repo, "session_events", after_the_lane)
+    monkeypatch.setattr(repo, "unattributed_calls", the_lane)
+    out = ask(session_id="s1", compare_with="s2")
+    assert out.compare is not None and out.compare.only_here.paths == ["src/a.py"]
 
 
 def test_a_compared_session_the_caller_sees_nothing_of_gives_no_compare(wired: Any) -> None:

@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from server.code.domain.agent_use import Window
-from server.code.domain.session_timeline import SessionQuery
+from server.code.domain.session_timeline import LANE_CAP, SessionQuery
 from server.code.store.index import CodeRepo
 from server.code.store.index import agent_use as store
 from server.core.datetimes import utc_now
@@ -210,6 +210,27 @@ def test_the_lane_reads_the_actors_calls_that_named_no_session_in_the_span(
     assert lane(admin_ns=[], own=["alice"]) == ["t-1", "t-b", "t-2"]
     # A maintainer reads another person's lane only where it maintains.
     assert lane(admin_ns=["ns-b"], own=["carol"]) == ["t-b"]
+
+
+@needs_clickhouse
+def test_the_lane_reads_the_first_200_calls(ch: _Recorded) -> None:
+    calls = [
+        trace(T0 + timedelta(seconds=i), session_id="-", trace_run_id=f"t-{i:03d}")
+        for i in range(LANE_CAP + 1)
+    ]
+    ch.load("code_search_trace", calls)
+    rows = _read(
+        _repo(ch).unattributed_calls(
+            ORG,
+            first=T0,
+            last=T0 + timedelta(seconds=LANE_CAP),
+            namespaces=["ns-a"],
+            actors=["alice"],
+            admin_ns=[],
+            own=["alice"],
+        )
+    )
+    assert [r.trace_run_id for r in rows] == [c["trace_run_id"] for c in calls[:LANE_CAP]]
 
 
 @needs_clickhouse

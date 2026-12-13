@@ -8,7 +8,7 @@ maintains, its own elsewhere. Every statement that returns rows carries that pre
 so a session the caller sees no row of answers as missing (`no_such_session`), as does a
 run whose namespace it cannot read, never a 403 that confirms either exists. The whole
 timeline is cached for 30 s per caller, reach, session and window, so a page read within
-them reads no table."""
+them runs none of the session's statements."""
 
 from __future__ import annotations
 
@@ -208,10 +208,11 @@ async def _lane(
         admin_ns=admin_ns,
         own=own,
     )
-    return [
-        timeline.call_step(r, repo_of.get(r.namespace, r.namespace))
-        for r in rows[: timeline.LANE_CAP]
-    ]
+    return [timeline.call_step(r, repo_of.get(r.namespace, r.namespace)) for r in rows]
+
+
+async def _none() -> None:
+    return None
 
 
 async def _timeline(
@@ -245,14 +246,20 @@ async def _timeline(
         )
     merged, q = mine
     steps = merged.steps
-    compare = None
-    if input.compare_with:
-        theirs = await _session(
+    span = (min(s.ts for s in steps), max(s.ts for s in steps))
+    # The compare marks steps without moving one, so the lane reads the same span beside it.
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (
+        _session(
             input.compare_with, window, reach, own, org=org, client=input.client, repo_of=repo_of
         )
-        if theirs is not None:
-            compare, steps = timeline.compare(steps, theirs[0].steps, input.compare_with)
-    span = (min(s.ts for s in steps), max(s.ts for s in steps))
+        if input.compare_with
+        else _none(),
+        _lane(merged, q, reach, own, repo_of, span),
+    )
+    theirs, lane = await gather_or_cancel(*reads)
+    compare = None
+    if theirs is not None:
+        compare, steps = timeline.compare(steps, theirs[0].steps, input.compare_with)
     return CodeSessionTimelineOutput(
         session_id=sid,
         client=merged.client,
@@ -263,6 +270,6 @@ async def _timeline(
         steps=steps,
         total_steps=len(steps),
         truncated=merged.truncated,
-        unattributed=await _lane(merged, q, reach, own, repo_of, span),
+        unattributed=lane,
         compare=compare,
     )

@@ -549,7 +549,7 @@ WHERE org = {{org:String}}
   AND {_SEES}
   AND client != 'dashboard'
 ORDER BY ts, trace_run_id
-LIMIT {LANE_CAP + 1}
+LIMIT {LANE_CAP}
 """
 
 
@@ -858,7 +858,7 @@ class AgentUseMixin(CodeRepoBase):
         admin_ns: list[str],
         own: list[str],
     ) -> list[CodeCallRow]:
-        """Up to LANE_CAP + 1 code calls on `namespaces` by one of `actors` that named no
+        """Up to LANE_CAP code calls on `namespaces` by one of `actors` that named no
         session, from `first` to `last` (whole seconds, both kept), not the dashboard's:
         those on `admin_ns` or by one of `own` only."""
         params = {
