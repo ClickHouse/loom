@@ -63,31 +63,29 @@ def _changed_sources(root, pins):
 
 def test_shipped_automatic_senders_have_an_admission_class_or_reviewed_exception():
     classified = {name for name, op in OPERATIONS_BY_NAME.items() if op.session_content}
-    assert FLOOR <= classified, "These ops send session content: keep their session_content flag"
+    assert FLOOR <= classified, "An op in FLOOR is gone or no longer marked session_content"
     sites = collect(ROOT)
     reviewed = json.loads(Path(__file__).with_name("session_content_senders.json").read_text())
     exceptions = reviewed["sites"]
     assert not _unclassified(sites, classified, exceptions), (
-        "A send with no entry. If it carries session content no agent chose (a prompt, "
-        "transcript, files or a figure derived from them), set its op's session_content flag, "
-        "which every caller of the op then passes, or stop sending it; otherwise add its key "
-        "to sites in session_content_senders.json with a reason and a category"
+        "Sends of ops not marked session_content with no entry in sites: new, or changed "
+        "since their review"
     )
     assert set(exceptions) == {site.key for site in sites if site.op not in classified}, (
-        "Delete each entry in sites whose send the census no longer finds"
+        "Entries in sites with no matching send: it changed, went away, or its op is now "
+        "marked session_content"
     )
     assert not _changed_sources(ROOT, reviewed["reviewed_source_sha256"]), (
-        "Review what every send these files hold or build a body for now carries, then renew "
-        "their digests, or drop the pin of a file that no longer holds or builds one"
+        "Pinned files changed or gone since their review"
     )
     assert {site.path for site in sites if site.key in exceptions} <= set(
         reviewed["reviewed_source_sha256"]
-    ), "Pin the file of each send in sites by its digest"
+    ), "Files holding a send in sites with no pin"
     assert all(
         entry["reason"]
         and entry["category"] in {"scope", "reference", "explicit", "delivery", "bootstrap"}
         for entry in exceptions.values()
-    )
+    ), "Each entry needs a reason and a category: scope, reference, explicit, delivery, bootstrap"
 
 
 def test_independent_delivery_roots_are_present_in_the_actual_census():
@@ -99,7 +97,7 @@ def test_independent_delivery_roots_are_present_in_the_actual_census():
         "integrations/generic/ingest.sh",
         "server/cli/_ingest_http.py",
         "sdk/python/loom/memory.py",
-    } <= paths
+    } <= paths, "A delivery root dropped out of the census in session_content_senders.py"
     for plugin in ("claude-code-plugin", "codex-plugin"):
         assert f"integrations/{plugin}/hooks/loom-capture.mjs" in paths
         assert f"integrations/{plugin}/lib/flush-job.mjs" in paths
@@ -193,7 +191,7 @@ def test_session_capture_producers_keep_their_named_operations_in_the_census():
         "conversation.append",
         "memory.set_from_messages",
         "conversation.create",
-    } <= {site.op for site in sites}
+    } <= {site.op for site in sites}, "A session capture producer dropped out of the census"
 
 
 def test_cli_urllib_request_collects_the_formatted_url_operation():
@@ -217,4 +215,6 @@ def test_unchanged_call_with_changed_argument_provenance_invalidates_source_revi
     path.write_text(
         'query = messages[-1].content\nclient.call("knowledge.search", {"query": query})\n'
     )
+    assert _changed_sources(tmp_path, pins) == {path.name}
+    path.unlink()
     assert _changed_sources(tmp_path, pins) == {path.name}

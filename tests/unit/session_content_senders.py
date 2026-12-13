@@ -167,7 +167,9 @@ def python_sites(text: str, path: str, classes, attrs) -> set[Site]:
         ]
         if not entries:
             raise ValueError(
-                "automatic sender entry point changed: " + ", ".join(sorted(entry_names))
+                "automatic sender entry point changed: "
+                + ", ".join(sorted(entry_names))
+                + " (update entry_names in tests/unit/session_content_senders.py)"
             )
         nodes = [child for entry_node in entries for child in ast.walk(entry_node)]
     parents = {child: parent for parent in nodes for child in ast.iter_child_nodes(parent)}
