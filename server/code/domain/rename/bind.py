@@ -44,6 +44,7 @@ from server.code.domain.rename.index_facts import CALL_EDGE_KINDS, Def, IndexFac
 from server.code.domain.rename.modules import (
     ModuleSet,
     Resolver,
+    imported_only,
     indexed_modules,
     may_export,
     names_module,
@@ -593,21 +594,17 @@ def _module_member(f: _File, i: int, o: Occ) -> Verdict:
     into = _into(f, receiver_specs(v, o.receiver))
     if not any(into):
         return _OTHER
-    if not _imported_only(v):
+    if not imported_only(v):
         return SITE, "dynamic_dispatch"
     return (EDIT, f.plan.new) if all(into) else (SITE, "unbound_import")
-
-
-def _imported_only(v: Variable) -> bool:
-    """Whether every binding of `v` is an import."""
-    return len(v.decls) == len(v.imports)
 
 
 def _all_entry(f: _File, i: int, o: Occ) -> Verdict:
     """An `__all__` entry exports the target from a file of the set, and whatever an
     unbound import binds from a file that holds one. In a file outside the set that
     binds no module-level variable of the name, it exports what a star import supplies,
-    as a free read there reads it."""
+    as a free read there reads it; with no star import, what the module's `__getattr__`
+    returns (PEP 562), which may be the target."""
     v = f.module_var(o.name)
     if v is not None and v.id in f.unbound:
         return SITE, "unbound_import"
@@ -615,7 +612,9 @@ def _all_entry(f: _File, i: int, o: Occ) -> Verdict:
         return SITE, "star_import"
     if f.path in f.plan.modules.paths:
         return EDIT, f.plan.new
-    return f.star if v is None else _OTHER
+    if v is not None:
+        return _OTHER
+    return f.star if f.ff.star_specs else (SITE, "name_in_string")
 
 
 def _dotted(f: _File, i: int, o: Occ) -> Verdict:
@@ -652,18 +651,20 @@ def _string_module(f: _File, dotted: str, segment: str) -> Verdict:
 
 
 def _annotation(f: _File, i: int, o: Occ) -> Verdict:
-    """A string annotation: the exact name of the target is renamed inside its quotes;
-    within a larger annotation, or naming an unbound import, it is left to the agent."""
-    v = f.module_var(o.name)
-    if v is not None and v.id in f.unbound:
+    """A string annotation reads the name late, from the scopes around it, as a type
+    checker does: a class body or a function that binds the name holds another object.
+    The exact name of the target is renamed inside its quotes; within a larger
+    annotation, naming an unbound import, or bound in no scope, it is left to the agent."""
+    v = _type_var(f, o.scope, o.name)
+    if v is None:
+        return SITE, "annotation_string"
+    if v.id in f.unbound:
         return SITE, "unbound_import"
-    if v is not None and v.id in f.rivals:
+    if v.id in f.rivals:
         return SITE, "star_import"
-    if v is not None and v.id not in f.targets:
+    if v.id not in f.targets:
         return _OTHER
-    if v is not None and o.spec == o.name:
-        return EDIT, f.plan.new
-    return SITE, "annotation_string"
+    return (EDIT, f.plan.new) if o.spec == o.name else (SITE, "annotation_string")
 
 
 def _lookup(lookups: frozenset[str]) -> Callable[[_File, int, Occ], Verdict]:
@@ -865,9 +866,9 @@ def _names_owner(f: _File, v: Variable, dotted: str) -> bool:
     A variable bound both by the owner's class or import and by anything else
     (`Owner = wrap(Owner)`, an `except ImportError:` fallback) may be another object."""
     if dotted == v.name:
-        return v.id in f.owner_vars and (_imported_only(v) or v.kinds == ("class",))
+        return v.id in f.owner_vars and (imported_only(v) or v.kinds == ("class",))
     head, _, last = dotted.rpartition(".")
-    owner = last == f.plan.place.owner and _imported_only(v)
+    owner = last == f.plan.place.owner and imported_only(v)
     into = _into(f, receiver_specs(v, head)) if owner else []
     return bool(into) and all(into)
 
@@ -906,13 +907,14 @@ def _other_class(f: _File, cls: Variable, dotted: str) -> bool:
         pairs = [(imp.module_spec, imp.imported) for imp in cls.imports]
     found = [(p.resolve(f.path, spec, f.ff.grammar), name) for spec, name in pairs]
     imported = all(r.kind == "path" and (r.path, name) in p.other_owners for r, name in found)
-    if not _imported_only(cls):  # bound here other than by an import
+    if not imported_only(cls):  # bound here other than by an import
         return not head and (f.path, dotted) in p.other_owners and imported
     return bool(found) and imported
 
 
 def _type_var(f: _File, scope: int, root: str) -> Variable | None:
-    """The variable a type's root names from `scope`, None when the file binds none."""
+    """The variable a type's root names from `scope`, read late: a binding anywhere in a
+    scope the read sees counts. None when the file binds none."""
     for s in lookup_chain(f.ff.scopes, scope):
         if found := f.by_scope.get((s.id, root)):
             return found[0]
@@ -927,10 +929,8 @@ def _by_edges(f: _File, o: Occ) -> Verdict:
     elsewhere = any(e.to_id in p.other_ids for e in sure)
     if into_target and elsewhere:
         return SITE, "ambiguous_binding"
-    if into_target and _alone(f.ff, o):
-        return EDIT, p.new
-    if elsewhere:
-        return _OTHER
+    if (into_target or elsewhere) and _alone(f.ff, o):
+        return (EDIT, p.new) if into_target else _OTHER
     if any(e.to_id in p.target_ids for e in hits) and not into_target:
         return SITE, "weak_binding"
     return SITE, "dynamic_dispatch"
@@ -950,9 +950,13 @@ def _structural(f: _File, i: int, o: Occ) -> Verdict:
 
 
 def _member_dotted(f: _File, i: int, o: Occ) -> Verdict:
-    """`"pkg.models.Owner.old"` names the member through its class's module."""
+    """`"pkg.models.Owner.old"` names the member through its class's module, and
+    `"pkg.sub.Sub.old"` through a subclass in its family, which inherits it, for the
+    agent."""
     module, _, cls = o.spec.rpartition(".")
-    return _string_module(f, module, cls) if cls == f.plan.place.owner else _MENTION
+    if cls == f.plan.place.owner:
+        return _string_module(f, module, cls)
+    return (SITE, "name_in_string") if any(n == cls for *_, n in f.plan.family) else _MENTION
 
 
 _MEMBER_ROLES: dict[str, Callable[[_File, int, Occ], Verdict]] = {

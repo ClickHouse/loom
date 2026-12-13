@@ -163,6 +163,21 @@ def _use(source: str) -> dict[int, str]:
             {1: "edit", 2: "annotation_string+edit"},
         ),
         ('def f(x: "Foo"): pass\nFoo = 1\n', {}),  # the module's own Foo is another
+        # a string annotation reads the name from the scopes around it: a class body's or
+        # a function's own Foo is another, a function's import of the target is the target
+        (
+            "from pkg.models import Foo\nclass Form:\n    class Foo: ...\n"
+            '    def build(self) -> "Foo": ...\n',
+            {1: "edit"},
+        ),
+        (
+            'from pkg.models import Foo\ndef f():\n    Foo = make()\n    x: "Foo" = Foo\n',
+            {1: "edit"},
+        ),
+        (
+            'def f():\n    from pkg.models import Foo\n    x: "Foo" = Foo()\n',
+            {2: "edit", 3: "edit"},
+        ),
         # a type parameter, which the annotations of its def or class read
         ("from pkg.models import Foo\ndef f[Foo](x: Foo) -> Foo: ...\n", {1: "edit"}),
         ("from pkg.models import Foo\nclass C[Foo](list[Foo]): ...\n", {1: "edit"}),
@@ -261,7 +276,8 @@ def test_an_import_of_a_submodule_named_like_the_target_binds_the_module() -> No
 
 
 def test_a_module_that_only_ends_like_the_targets_is_not_renamed() -> None:
-    # `json` is the standard library's, though `app.utils.json` ends with it
+    # `json` is likely the standard library's, but `app.utils.json` ends with it: an
+    # import from it and a receiver of it are left to check
     dumps = Def("app.utils.json::dumps", "dumps", "function", "app/utils/json.py", 1, 1, ("t",))
     files = {
         "app/utils/json.py": "def dumps(): pass\n",
@@ -275,6 +291,7 @@ def test_a_module_that_only_ends_like_the_targets_is_not_renamed() -> None:
     labels, _ = _run(files, _ix(dumps, includes=includes))
     assert labels == {
         ("app/utils/json.py", 1): "edit",
+        ("app/api.py", 3): "unbound_import",
         ("app/api.py", 4): "unbound_import",
         ("app/api.py", 5): "unbound_import",
         ("tests/test_api.py", 1): "name_in_string",
@@ -607,14 +624,59 @@ def test_a_module_that_star_imports_the_target_and_binds_the_name_is_left_to_che
     }
 
 
+@pytest.mark.parametrize("rebind", ["class Foo(Foo): pass\n", "Foo = wrap(Foo)\n"])
+def test_an_import_of_the_target_its_file_binds_again_is_left_to_check(rebind: str) -> None:
+    # app.forms.Foo is another object, which its importers read
+    forms = Def("app.forms::Foo", "Foo", "class", "app/forms.py", 2, 2, ("f",))
+    files = {
+        "pkg/models.py": MODELS,
+        "app/forms.py": f"from pkg.models import Foo\n{rebind}",
+        "app/use.py": "from app.forms import Foo\nFoo()\n",
+    }
+    includes = {
+        "app/forms.py": frozenset({"pkg/models.py"}),
+        "app/use.py": frozenset({"app/forms.py"}),
+    }
+    labels, _ = _run(files, _ix(FOO, includes=includes, same_name=(FOO, forms)))
+    assert labels == {
+        ("pkg/models.py", 1): "edit",
+        **{(p, n): "unbound_import" for p in ("app/forms.py", "app/use.py") for n in (1, 2)},
+    }
+
+
 def test_an_all_entry_is_renamed_in_a_file_that_re_exports_the_target() -> None:
     files = {
         "pkg/models.py": MODELS,
         "pkg/__init__.py": 'from .models import *\n__all__ = ["Foo"]\n',
-        "app/use.py": '__all__ = ["Foo"]\n',
+        "app/use.py": 'from other import Foo\n__all__ = ["Foo"]\n',
     }
     labels, _ = _run(files, _ix(FOO, includes={"pkg/__init__.py": frozenset({"pkg/models.py"})}))
     assert labels == {("pkg/models.py", 1): "edit", ("pkg/__init__.py", 2): "edit"}
+
+
+LAZY_BARREL = (
+    '__all__ = ["Foo"]\n'
+    "def __getattr__(name):\n"
+    '    return getattr(import_module(".models", __name__), name)\n'
+)
+LAZY_USE = "from pkg import Foo\nFoo()\nimport pkg\npkg.Foo()\nfrom pkg import Foo as F\n"
+
+
+@pytest.mark.parametrize("submodule", [False, True])
+def test_a_name_a_barrel_hands_out_from_its_getattr_is_left_to_check(submodule: bool) -> None:
+    # `pkg` binds no Foo and has no star import: `from pkg import Foo` and `pkg.Foo` read
+    # its module `__getattr__`, which returns the target, unless `pkg/Foo.py` is a
+    # submodule, which they bind
+    files = {"pkg/models.py": MODELS, "pkg/__init__.py": LAZY_BARREL, "app/use.py": LAZY_USE}
+    includes = {"app/use.py": frozenset({"pkg/__init__.py"})}
+    indexed = frozenset({"pkg/Foo.py"} if submodule else ())
+    labels, _ = _run(files, _ix(FOO, includes=includes, indexed=indexed))
+    reads = () if submodule else (1, 2, 4, 5)
+    assert labels == {
+        ("pkg/models.py", 1): "edit",
+        ("pkg/__init__.py", 1): "name_in_string",
+        **{("app/use.py", n): "unbound_import" for n in reads},
+    }
 
 
 @pytest.mark.parametrize(
@@ -986,6 +1048,11 @@ def test_a_member_targets_definition_file(generic: str) -> None:
             'sorted(xs, key=attrgetter("save"))\nmethodcaller("save")\n',
             {1: "name_in_string", 2: "name_in_string", 3: "name_in_string", 4: "name_in_string"},
         ),
+        # a patch through a family subclass, which inherits the method
+        (
+            'patch("pkg.models.Sub.save")\npatch("pkg.models.Apart.save")\n',
+            {1: "name_in_string", 2: "mention"},
+        ),
         ("f(save=1)\n", {}),  # a method target: keyword arguments are another function's
         ("patch.multiple(Owner, save=DEFAULT)\n", {1: "name_in_string"}),
     ],
@@ -1121,6 +1188,17 @@ def test_edges_decide_a_member_whose_receiver_the_parse_cannot_type(
         "def run(x):\n    x.save()\n", same_name=(SAVE, other), edges_at={("app/use.py", 2): hits}
     )
     assert labels.get(("app/use.py", 2)) == expected
+
+
+def test_an_edge_into_another_definition_binds_no_member_beside_another_on_its_line() -> None:
+    other = Def("x::Other::save", "save", "function", "x.py", 1, 1, ("o",))
+    hits = (EdgeHit("o", "f", "calls", "scip", 1.0),)
+    labels = _member(
+        "def run(a, b):\n    a.save(); b.save()\n",
+        same_name=(SAVE, other),
+        edges_at={("app/use.py", 2): hits},
+    )
+    assert labels[("app/use.py", 2)] == "dynamic_dispatch"
 
 
 def test_an_override_family_and_an_external_base_are_reported() -> None:
