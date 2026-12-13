@@ -38,7 +38,7 @@ from server.core.pg_lease import lease_deadline
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.domain import lock as _lock
 from server.memory.domain.admission import admit
-from server.memory.domain.head_row import HEAD_COLUMNS, head_row
+from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
 from server.memory.domain.memory_types import is_embedded, is_namespace_definition
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
@@ -166,9 +166,9 @@ def decode_row(stored: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
-# A head `c`'s typed columns, and with its row what every head read selects for
-# `decode_head`.
-_HEAD_TYPED = ", ".join(f"c.{col}" for col in HEAD_COLUMNS)
+# `_HEAD_TYPED`: the typed columns of head `c`; `_HEAD`: those plus `c.row`, the select list
+# `decode_head` reads.
+_HEAD_TYPED = ", ".join(f"c.{col}" for col in TYPED_HEAD_FIELDS)
 _HEAD = f"{_HEAD_TYPED}, c.row"
 
 
@@ -742,8 +742,8 @@ CROSS JOIN LATERAL (
 async def _locked_heads(
     conn: Any, keys: Sequence[IdentityKey]
 ) -> dict[IdentityKey, dict[str, Any]]:
-    """The head of each of `keys` that has one, decoded, locked in key order by the
-    transaction `conn` holds."""
+    """`commit_versions`' locked read: the head of each of `keys` that has one, decoded,
+    locked in key order by the commit's transaction `conn`."""
     locked = await conn.fetch(_LOCK_HEADS, *_key_arrays(keys))
     return {identity_key(h): decode_head(h) for h in locked}
 
@@ -1232,7 +1232,7 @@ PAYLOAD_CLEARED = "payload cleared, nothing to send"
 # `decode_head` (read only then, through the `memory_current_by_id` index).
 _SENT_ROW = (
     "coalesce(r.row, (SELECT jsonb_build_object("
-    + ", ".join(f"'{col}', c.{col}" for col in (*HEAD_COLUMNS, "row"))
+    + ", ".join(f"'{col}', c.{col}" for col in (*TYPED_HEAD_FIELDS, "row"))
     + ") FROM loom.memory_current c WHERE c.org = r.org AND c.memory_id = r.memory_id "
     "AND c.namespace = r.namespace AND c.seq = r.seq))"
 )
@@ -1449,6 +1449,8 @@ async def claim_due(
             targets=int(r["targets"]),
             lease_token=int(r["lease_token"]),
             attempts=int(r["attempts"]),
+            # `_SENT_ROW`: the revision's stored row, or for a cleared one (`from_head`) its
+            # head's typed columns and row in one object
             row=decode_head(r["row"]) if r["from_head"] else decode_row(r["row"]),
             audit=decode_audit(r["audit"]),
             deadline=lease_deadline(settings.pg_delivery_lease_seconds, started),
@@ -3055,24 +3057,22 @@ async def newest_live_ids(
 ) -> list[dict[str, Any]]:
     """`usage.newest_key_ids` from the authority: for each (namespace, memory_key), the live
     head inside `scope` with the newest `updated_at`, the later commit on a tie, read through
-    `memory_current_by_key` (storage-authority.md, usage credit)."""
+    `memory_current_newest_live` (storage-authority.md, usage credit)."""
     wanted = sorted({p for p in pairs if not pg.unstorable(p)})
     if not wanted or pg.unstorable(org):
         return []  # no head holds what Postgres cannot store
     args: list[Any] = [org, [ns for ns, _k in wanted], [k for _ns, k in wanted]]
-    # Each copy of the key in the scope, the live ones first: a key whose first copy is
-    # deleted has no live one. Liveness is not a filter, which would let the planner read
-    # the partial index memory_current_newest_live, whose key reads `row`.
+    # The ORDER BY spells out the index's collation, so the index can serve it.
     sql = f"""
         SELECT h.memory_id::text AS memory_id, k.ns AS namespace, k.key AS memory_key
         FROM unnest($2::text[], $3::text[]) AS k(ns, key)
         CROSS JOIN LATERAL (
-            SELECT memory_id, row->>'tombstoned_at' IS NULL AS live FROM loom.memory_current
-            WHERE org = $1 AND namespace = k.ns AND memory_key = k.key{_scope_sql(scope, args)}
-            ORDER BY live DESC, (row->>'updated_at') COLLATE "C" DESC, seq DESC
+            SELECT memory_id FROM loom.memory_current
+            WHERE org = $1 AND namespace = k.ns AND memory_key = k.key
+              AND row->>'tombstoned_at' IS NULL{_scope_sql(scope, args)}
+            ORDER BY (row->>'updated_at') COLLATE "C" DESC, seq DESC
             LIMIT 1
         ) AS h
-        WHERE h.live
         """
     return [dict(r) for r in await pg.fetch(sql, *args)]
 

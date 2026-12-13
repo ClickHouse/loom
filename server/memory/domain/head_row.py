@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from typing import Any
 
 # The typed columns of `loom.memory_current` that are also `loom.memory` fields.
-HEAD_COLUMNS = (
+TYPED_HEAD_FIELDS = (
     "org",
     "namespace",
     "agent",
@@ -25,9 +25,9 @@ HEAD_COLUMNS = (
 
 
 def head_row(head: Mapping[str, Any]) -> dict[str, Any]:
-    """The stored row of `head` (a read of `HEAD_COLUMNS` and `row`) with those columns laid
-    over it, the id as text, as a row stores it."""
+    """The stored row of `head` (a read of `TYPED_HEAD_FIELDS` and `row`) with those columns
+    laid over it, the id as text, as a row stores it."""
     row = dict(head["row"])
-    row.update({col: head[col] for col in HEAD_COLUMNS})
+    row.update({col: head[col] for col in TYPED_HEAD_FIELDS})
     row["memory_id"] = str(row["memory_id"])
     return row

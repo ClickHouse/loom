@@ -15,7 +15,7 @@ import pytest
 from server.core import pg
 from server.erasure.store import consent, steps_pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.memory.domain.head_row import HEAD_COLUMNS
+from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.store import pg_memory
 from server.memory.store.reads import _GUIDANCE_COLUMNS
 from tests.integration._pg_database import own_database
@@ -97,7 +97,9 @@ async def _head(
 
 async def _slim(conn: Any) -> None:
     """Every head's `row` without the typed columns."""
-    await conn.execute("UPDATE loom.memory_current SET row = row - $1::text[]", list(HEAD_COLUMNS))
+    await conn.execute(
+        "UPDATE loom.memory_current SET row = row - $1::text[]", list(TYPED_HEAD_FIELDS)
+    )
     assert not await conn.fetchval("SELECT count(*) FROM loom.memory_current WHERE row ? 'org'")
 
 

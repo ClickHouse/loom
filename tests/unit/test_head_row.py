@@ -6,7 +6,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from server.memory.domain.head_row import HEAD_COLUMNS, head_row
+from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
 from server.memory.store import pg_memory
 
 MEMORY_ID = uuid.uuid4()
@@ -40,7 +40,7 @@ def test_a_slim_head_reads_as_the_full_head() -> None:
 
 
 def test_the_typed_columns_win_over_the_row() -> None:
-    stale = {**SERVED, **{col: "stale" for col in HEAD_COLUMNS}}
+    stale = {**SERVED, **{col: "stale" for col in TYPED_HEAD_FIELDS}}
     row = head_row(_head(stale))
-    assert {col: row[col] for col in HEAD_COLUMNS} == {**TYPED, "memory_id": str(MEMORY_ID)}
+    assert {col: row[col] for col in TYPED_HEAD_FIELDS} == {**TYPED, "memory_id": str(MEMORY_ID)}
     assert "seq" not in row  # the journal's number is no loom.memory field

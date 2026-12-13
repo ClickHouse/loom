@@ -43,13 +43,12 @@ WITH cur AS (
 )
 SELECT cur.n, cur.counted_at, EXISTS (SELECT 1 FROM up) AS applied FROM cur
 """
-# The live heads of one org, as each store serves them. The memories count reads each of the
-# org's heads (org-quotas.md): liveness is not a filter, which would let the planner read
-# the partial index memory_current_newest_live, whose key reads `row`.
+# The live heads of one org, as each store serves them; the memories count reads the
+# partial index memory_current_newest_live alone.
 _LIVE = {
     org_quota.MEMORIES: (
-        "SELECT count(*) FILTER (WHERE (row->>'tombstoned_at') IS NULL) "
-        "FROM loom.memory_current WHERE org = $1"
+        "SELECT count(*) FROM loom.memory_current "
+        "WHERE org = $1 AND (row->>'tombstoned_at') IS NULL"
     ),
     org_quota.DOCUMENTS: "SELECT count(*) FROM loom.knowledge_heads WHERE org = $1 AND NOT deleted",
 }

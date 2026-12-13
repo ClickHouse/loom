@@ -16,7 +16,7 @@ import pytest
 
 from server.core import pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
-from server.memory.domain.head_row import HEAD_COLUMNS
+from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.domain.search_types import RowKey
 from server.memory.store import pg_memory
 
@@ -74,7 +74,7 @@ def _record(
     own, else `_head`'s), the stored row and its counters."""
     typed = {**_head(), **row}
     return {
-        **{col: typed.get(col, "") for col in HEAD_COLUMNS},
+        **{col: typed.get(col, "") for col in TYPED_HEAD_FIELDS},
         "row": pg_memory.encode_row(row),
         "folded_evidence": evidence,
         "folded_recall": recall,

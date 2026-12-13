@@ -91,11 +91,8 @@ a newer one started (one replica, a `Recreate` rollout) it is every org counted 
 rollback ended. ClickHouse keeps the newest beat of each schema version for good, so the
 pass finds it however long ago that was. No limit is checked against a sum the older build
 left off, and each org is counted again. A difference after an org's first count means a
-commit skipped its count; it is corrected and counted in `loom.org_usage.recount_drift`. The
-memories count reads each of the org's heads, and the text of a TOASTed one, since no index
-holds liveness ([storage authority](storage-authority.md#search)): with the heads in memory,
-500,000 heads of 600 bytes take about 0.1 s, and 50,000 of 4 kB about 0.24 s. One org's
-count runs at most `LOOM_ORG_USAGE_RECOUNT_TIMEOUT_S` (120 s, at most 300), since its
+commit skipped its count; it is corrected and counted in `loom.org_usage.recount_drift`. One
+org's count runs at most `LOOM_ORG_USAGE_RECOUNT_TIMEOUT_S` (120 s, at most 300), since its
 snapshot holds back the Postgres vacuum horizon; a count stopped there is counted in
 `loom.org_usage.recount_timeouts`, the org keeps its counters (an org never counted stays
 unchecked), the worker passes it over for `LOOM_ORG_USAGE_RECOUNT_INTERVAL_S` and goes on

@@ -231,34 +231,6 @@ async def test_the_recount_counts_the_live_heads_and_corrects_the_sum(dsn: str) 
     assert await usage_counts.recount("o", DOCUMENTS, timeout_s=10) == 0
 
 
-async def test_the_memories_recount_counts_the_live_heads_without_the_live_index(
-    dsn: str,
-) -> None:
-    """The count reads each of the org's heads, deleted ones too: no plan of it reads the
-    partial index memory_current_newest_live, even one that may not scan the table."""
-    import asyncpg
-
-    conn = await asyncpg.connect(dsn)
-    try:
-        await conn.execute(
-            "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
-            "memory_key, memory_id, version, seq, content_sha256, row) "
-            "SELECT 'o', 'ns', 'a', '-', '-', 'k' || i, gen_random_uuid(), 1, i, '', "
-            "CASE WHEN i % 4 = 0 THEN jsonb_build_object('tombstoned_at', '2026-01-01T00:00:00') "
-            "ELSE '{}' END FROM generate_series(1, 8) AS i"
-        )
-        await conn.execute("SET enable_seqscan = off")
-        sql = usage_counts._LIVE[MEMORIES].replace("$1", "'o'")
-        plan = await conn.fetchval(f"EXPLAIN (FORMAT JSON) {sql}")  # JSON text
-    finally:
-        await conn.close()
-    assert '"Relation Name": "memory_current"' in plan
-    assert "memory_current_newest_live" not in plan
-    await _apply(dsn, "o", MEMORIES, 1)
-    assert await usage_counts.recount("o", MEMORIES, timeout_s=10) == 5  # 6 live heads
-    assert await _sum("o", MEMORIES) == 6
-
-
 async def test_the_knowledge_head_sites_apply_their_deltas(
     dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

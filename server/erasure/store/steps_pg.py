@@ -42,7 +42,7 @@ from uuid import UUID
 
 from server.core import org_quota, pg, usage_counts
 from server.knowledge.domain.suites import PG_TABLES
-from server.memory.domain.head_row import HEAD_COLUMNS, head_row
+from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -402,15 +402,20 @@ async def _capture_history(
         "r.user_id, coalesce(r.memory_key, r.row->>'memory_key', '') AS memory_key "
         f"FROM loom.memory_revisions r WHERE {where_r}"
     )
-    heads = f"SELECT {', '.join(HEAD_COLUMNS)}, row FROM loom.memory_current WHERE {where_c}"
+    heads = f"SELECT {', '.join(TYPED_HEAD_FIELDS)}, row FROM loom.memory_current WHERE {where_c}"
     batch: list[dict[str, Any]] = []
-    for sql, is_head in ((revisions, False), (heads, True)):
-        async for source in conn.cursor(sql, *args):
-            # A head's payload is its row with its typed columns laid over it.
-            batch.append({**dict(source), "row": head_row(source)} if is_head else dict(source))
-            if len(batch) >= 1000:
-                await capture(batch)
-                batch = []
+
+    async def add(source: dict[str, Any]) -> None:
+        batch.append(source)
+        if len(batch) >= 1000:
+            await capture(batch)
+            batch.clear()
+
+    async for source in conn.cursor(revisions, *args):
+        await add(dict(source))
+    async for source in conn.cursor(heads, *args):
+        # A head's payload is its row with its typed columns laid over it.
+        await add({**dict(source), "row": head_row(source)})
     await capture(batch)
 
 
