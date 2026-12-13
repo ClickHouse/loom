@@ -4987,9 +4987,13 @@ full stop covers it.
      writes parse records, anchors or marks (rules 247 and 253). N's `namespace.register`
      `document_repo` and `document_auto_anchors`, `update_metadata.auto_anchors`, the
      `code.repo.set_documents` switches and a source's `repo` are fields N-1 does not
-     know: it names them in `ignored_args` and stores nothing. A document write N-1 serves
-     keeps `auto_anchors_off`, which `loom.documents` carries through `rmt_carry` (rule
-     2), so the document's switch survives it. The rest N-1 rewrites without them: N-1's
+     know: it names them in `ignored_args` and stores nothing. Under the ClickHouse
+     authority a document write N-1 serves keeps `auto_anchors_off`, which
+     `loom.documents` carries through `rmt_carry` (rule 2). Under the Postgres authority
+     N-1 commits the head's `row` without the column, which N reads as 0: the document's
+     switch is lost and its automatic anchors come back at its next parse, so an
+     operator sets it again (`knowledge.update_metadata` `auto_anchors`) once every
+     process runs N. The rest N-1 rewrites without them: N-1's
      `code.repo.set_documents` stores the anchor switches at their defaults, which N's
      reconcile applies on its next cycle, and N-1's update of a source drops its `repo`,
      so N's sync retags its documents without one. An erasure N-1 runs leaves the

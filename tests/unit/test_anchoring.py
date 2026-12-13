@@ -1048,7 +1048,8 @@ async def test_the_namespace_switch_removes_automatic_anchors_in_its_setters_nam
     assert _automatic_rows(again) == []
     assert [r["anchor_key"] for r in again.anchors if r["tombstoned_at"]] == [row["anchor_key"]]
     close = anchoring.close_of(_doc(text), "ada", T0)
-    auto = anchoring._auto_close(AutoPolicy(False, "namespace"), world.namespace_rules, {}, close)
+    policy = AutoPolicy(False, "namespace")
+    auto = anchoring._auto_close(policy, world.namespace_rules, {}, close, switched=True)
     assert (auto.how, auto.by, auto.by_kind) == ("auto_anchors_off", "human:bea", "person")
 
 
@@ -1277,4 +1278,39 @@ async def test_turning_automatic_anchors_off_closes_their_parts_in_the_setters_n
         "auto_anchors_off",
         "human:bea",
         "dashboard",
+    )
+
+
+async def test_a_move_into_a_repository_whose_switch_is_off_closes_in_the_writers_name(
+    world: _World,
+) -> None:
+    """A write that moves the document into a repository whose switch is off turns its
+    automatic anchors off by the writer's own act: the open part closes in the writer's
+    name, not in the name of who set that switch."""
+    world.namespace_rules = NamespaceAnchorRules(
+        document_repo=BILLING.repo_id, document_repo_ref="acme/billing"
+    )
+    text = "# Guide\n\nCall `refund`.\n"
+    doc = _doc(text, namespace="docs")
+    first = await _plan(doc)
+    world.store(first)
+    (row,) = _automatic_rows(first)
+    world.marks = [_open_mark_on(row)]
+    world.options[PRIVATE.repo_id] = repo_documents.Options(
+        auto_anchors=False, auto_anchors_set_by="human:bea", auto_anchors_channel="dashboard"
+    )
+    moved = _doc(f"---\nloom-repo: acme/private\n---\n{text}", namespace="docs", version=2)
+    plan = await _plan(
+        moved,
+        reads=_reads(BILLING.code_namespace, PRIVATE.code_namespace),
+        prior=doc,
+        at=T0 + timedelta(minutes=1),
+    )
+    assert plan.parse is not None and plan.parse["repo_ids"] == [PRIVATE.repo_id]
+    assert [r["anchor_key"] for r in plan.anchors if r["tombstoned_at"]] == [row["anchor_key"]]
+    (closed,) = plan.marks.transitions
+    assert (closed.after.open, closed.after.closed_how, closed.after.closed_by) == (
+        False,
+        "auto_anchors_off",
+        "ada",
     )

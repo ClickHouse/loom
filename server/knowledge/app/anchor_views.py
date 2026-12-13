@@ -202,7 +202,12 @@ async def outline(
         {r["code_namespace"] for r in found.rows} | {r.code_namespace for r in repos}
     )
     readable = {cns for cns, ok in readers.items() if ok}
-    reads_scope = bool(repos) and all(r.code_namespace in readable for r in repos)
+    # a scope repository the registry lacks is one the caller does not read
+    reads_scope = (
+        bool(repos)
+        and len(repos) == len(rec["repo_ids"])
+        and all(r.code_namespace in readable for r in repos)
+    )
     current = document_parses.is_current(
         rec, content_sha256=doc.content_sha256, version=doc.version
     )

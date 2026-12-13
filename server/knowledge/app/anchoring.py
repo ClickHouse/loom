@@ -575,7 +575,10 @@ async def _plan_parsed(
         stored=stored.anchors,
     )
     merged = plan(inp, need, resolution.rows, at=at)
-    auto_close = _auto_close(parsed.auto, namespace_rules, targets, close)
+    # the setter of a switch closes the parts only when the switch changed since the
+    # previous parse; a scope change is the writer's own act
+    switched = inp.rules_changed and inp.previous_scope == inp.scope
+    auto_close = _auto_close(parsed.auto, namespace_rules, targets, close, switched=switched)
     marked = plan_marks(
         _mark_input(row, parsed, rec, merged, inp, stored.marks, close, auto_close), at=at
     )
@@ -631,14 +634,17 @@ def _auto_close(
     rules: NamespaceAnchorRules,
     targets: Mapping[str, AnchorTarget],
     close: Close,
+    *,
+    switched: bool,
 ) -> Close:
     """How a part closes when automatic anchors were turned off: in the name of who set
-    the namespace's or the repository's switch that turned them off, else as the write
-    closes (the document's switch, its frontmatter key, a marker)."""
+    the namespace's or the repository's switch that turned them off when that switch
+    changed since the previous parse (`switched`), else as the write closes (a scope
+    change, the document's switch, its frontmatter key, a marker)."""
     by, channel = "", ""
-    if auto.off_by == "namespace":
+    if switched and auto.off_by == "namespace":
         by, channel = rules.set_by, rules.channel
-    elif auto.off_by in ("repository", "excluded_path") and auto.off_repo in targets:
+    elif switched and auto.off_by in ("repository", "excluded_path") and auto.off_repo in targets:
         options = targets[auto.off_repo].options
         by, channel = options.auto_anchors_set_by, options.auto_anchors_channel
     if not by:

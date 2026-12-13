@@ -3183,14 +3183,14 @@ the repository wrote the same text before.
 `knowledge.add`, `knowledge.upsert` and each `knowledge.bulk_add` entry answer
 `anchor_warnings`, a list of `{code, declared, channel, section, detail}`:
 
-| `code`                 | When                                                                               |
-| ---------------------- | ---------------------------------------------------------------------------------- |
-| `bad_syntax`           | An entry, a marker or the frontmatter Loom cannot read; `detail` says why.         |
-| `no_repository_scope`  | The document declares anchors and no repository applies.                           |
-| `repository_unknown`   | A `repo:` tag or the `loom-repo:` value names no repository the writer reads.      |
-| `glob_matches_nothing` | A file or glob matches no file at the commit `detail` names.                       |
-| `symbol_unresolved`    | A name has no definition (`not_found@<commit>`) or several (`ambiguous@<commit>`). |
-| `limit_exceeded`       | A bound below was reached; `detail` names it.                                      |
+| `code`                 | When                                                                                                                                   |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `bad_syntax`           | An entry, a marker or the frontmatter Loom cannot read; `detail` says why.                                                             |
+| `no_repository_scope`  | The document declares anchors and no repository applies.                                                                               |
+| `repository_unknown`   | A `repo:` tag, the `loom-repo:` value or the namespace's default repository (`detail` `default`) names no repository the writer reads. |
+| `glob_matches_nothing` | A file or glob matches no file at the commit `detail` names.                                                                           |
+| `symbol_unresolved`    | A name has no definition (`not_found@<commit>`) or several (`ambiguous@<commit>`).                                                     |
+| `limit_exceeded`       | A bound below was reached; `detail` names it.                                                                                          |
 
 In a document of several repositories, `detail` is `repositories` for a file or glob
 none of them holds, and `ambiguous_repositories` for an anchor more than one of them
@@ -3212,19 +3212,22 @@ In a document with a repository, each name a section writes as code (`` `refund`
 becomes an anchor of that section when it resolves to one definition, preferring the
 files the section's or the document's file anchors name: the first 16 of a section's
 first 64 names. A name the index does not have yet waits (`pending`) while the index
-trails the fetched commit, and expires after `memory_code_links_pending_days` if it never
-resolves. Automatic anchors draw no warnings. A document keeps at most 4,000 anchor rows.
+trails the fetched commit, a qualified name (`Invoice.total`) also while it does not, and
+expires after `memory_code_links_pending_days` if it never resolves. A name that resolves
+to nothing draws no warning. A section with more than 16 names that resolve draws
+`limit_exceeded` with `detail` `automatic:16/<n>`, and a document keeps at most 4,000
+anchor rows (`anchor_rows:4000`).
 
 Automatic anchors are on only when every level allows them; explicit anchors hold at
 every level:
 
-| Level         | Turned off by                                                                                               |
-| ------------- | ----------------------------------------------------------------------------------------------------------- |
-| repository    | `code.repo.set_documents` `auto_anchors: false`                                                             |
+| Level         | Turned off by                                                                                                |
+| ------------- | ------------------------------------------------------------------------------------------------------------ |
+| repository    | `code.repo.set_documents` `auto_anchors: false`                                                              |
 | excluded path | a `code.repo.set_documents` `auto_anchor_exclude` glob matching the file's path, else the document's address |
-| namespace     | `namespace.register` `document_auto_anchors: false`                                                         |
-| document      | `knowledge.update_metadata` `auto_anchors: false`, kept through every later write and sync                  |
-| frontmatter   | `loom-auto-anchors: false`                                                                                  |
+| namespace     | `namespace.register` `document_auto_anchors: false`                                                          |
+| document      | `knowledge.update_metadata` `auto_anchors: false`, kept through every later write and sync                   |
+| frontmatter   | `loom-auto-anchors: false`                                                                                   |
 | section       | a `<!-- loom:auto-anchors off -->` line in the section (above the first heading: the whole document)         |
 
 The default exclusions are `CHANGELOG*`, `HISTORY*`, `RELEASE*`, `**/release-notes/**`,

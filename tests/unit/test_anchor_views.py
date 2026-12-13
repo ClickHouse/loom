@@ -397,3 +397,29 @@ async def test_marker_sections_are_read_from_the_text_when_the_record_trails_it(
     out = await _outline(_recorded(), now)
     assert out.anchors_current is False
     assert out.automatic is not None and out.automatic.off_sections == ["Guide"]
+
+
+async def test_an_unknown_scope_repository_answers_as_one_the_caller_cannot_read(
+    reads: set[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scope repository the registry lacks counts as one the caller does not read: the
+    outline of a scope with it equals the one with a repository the caller cannot read,
+    so it tells neither apart, and serves no automatic block."""
+    private = Repository("abcdef0123", "acme/private", "acme-private")
+    reads.add(BILLING.code_namespace)
+    found = _recorded()
+    assert found.record is not None
+    rec = cast(
+        document_parses.ParseRow,
+        {**found.record, "repo_ids": [BILLING.repo_id, private.repo_id]},
+    )
+    scoped = DocumentAnchors(rec, found.rows)
+    unknown = await _outline(scoped)
+    monkeypatch.setattr(
+        anchor_views,
+        "repositories_by_id",
+        lambda org: {BILLING.repo_id: BILLING, private.repo_id: private},
+    )
+    unreadable = await _outline(scoped)
+    assert unknown.model_dump() == unreadable.model_dump()
+    assert unknown.automatic is None and unknown.repositories == ["acme/billing"]

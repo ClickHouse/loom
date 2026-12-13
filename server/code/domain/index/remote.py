@@ -219,14 +219,20 @@ def pr_web_url(repo: str, number: int, *, git_remote: str = "", forge: str = "")
     return f"https://github.com/{repo}/pull/{number}"
 
 
-def _host_owner_name(remote: str) -> str:
-    """`host/owner/name` of a remote, lower-cased, with the scheme, user, port and `.git`
-    dropped (the plugins' `repoIdentity`); '' when it has no owner/name."""
+def _identity_parts(remote: str) -> list[str]:
+    """The path parts of a remote, lower-cased, with the scheme, user, port and `.git`
+    dropped."""
     u = re.sub(r"^[a-z+]+://", "", (remote or "").strip(), flags=re.I)
     u = re.sub(r"^[^@/]+@", "", u)
     u = re.sub(r":(\d+)?/", "/", u, count=1).replace(":", "/", 1)
     u = re.sub(r"\.git$", "", u.rstrip("/"), flags=re.I).rstrip("/").lower()
-    parts = [p for p in u.split("/") if p]
+    return [p for p in u.split("/") if p]
+
+
+def _host_owner_name(remote: str) -> str:
+    """`host/owner/name` of a remote (`_identity_parts`; the plugins' `repoIdentity`); ''
+    when it has no owner/name."""
+    parts = _identity_parts(remote)
     return "/".join(parts[:3]) if len(parts) >= 3 else ""
 
 
@@ -238,12 +244,13 @@ def repo_tag(remote: str) -> str:
 
 
 def written_ref(ref: str) -> str:
-    """A repository reference as it may be shown back: stripped, and a git remote URL
-    reduced to `host/owner/name`, so no scheme, user info, port or `.git` is kept."""
+    """A repository reference as it may be shown back: stripped, and a git remote, or
+    any reference with user info, reduced to `host/owner/name` or to as much of it as it
+    names, so no scheme, user info, port or `.git` is kept."""
     ref = ref.strip()
-    if "://" not in ref and not _SCP_RE.fullmatch(ref):
+    if "://" not in ref and "@" not in ref:
         return ref
-    return _host_owner_name(ref) or ref
+    return "/".join(_identity_parts(ref)[:3])
 
 
 def repo_id_of(ref: str) -> str:
