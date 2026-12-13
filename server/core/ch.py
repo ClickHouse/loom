@@ -421,6 +421,17 @@ def sequential_reads() -> Iterator[None]:
             _sequential_site_var.reset(site)
 
 
+@contextmanager
+def plain_reads() -> Iterator[None]:
+    """The CH queries in this block read without sequential consistency, inside a
+    caller's `sequential_reads()` too: for a read another store answers freshness for."""
+    token = sequential_reads_var.set(False)
+    try:
+        yield
+    finally:
+        sequential_reads_var.reset(token)
+
+
 def sequential_reads_active() -> bool:
     return bool(sequential_reads_var.get())
 

@@ -776,7 +776,9 @@ predicate evaluated in ClickHouse. Loom tracks it with generations:
 - every commit in a namespace advances the namespace's generation, in the same
   transaction, and numbers its revisions with it;
 - a blacklist change advances the policy generation of its scope; an admission
-  compares both at commit.
+  compares both at commit. Its blacklist check reads the patterns again when a policy
+  generation it captured is newer than the process's copy covers, or the copy is past
+  its TTL, and reads no `loom.blacklist_version` watermark.
 
 When the namespace generation moved, the gap (the revisions committed after the
 captured one) is examined inside the commit, which holds the generation lock, so no
@@ -911,8 +913,11 @@ ClickHouse retrieves and ranks; Postgres says what is current
   only against the checked pool.
 - **Duplicates.** Whether a fact hit is a `duplicate`, and which canonical it names, is read
   from its key's head before the window is cut, so a duplicate verdict is hidden from its
-  commit on. The canonical that takes the duplicate's slot is read from ClickHouse, and
-  validation judges it against its own head.
+  commit on. The canonical that takes the duplicate's slot is read from the heads by id, and
+  validation judges it against its own head. A superseded hit's successor, and the canonical
+  or successor `memory.get` and `memory.list` name, are read from the heads too. Each read
+  applies its status and the reader's scope before it picks the newest copy of an id, as the
+  ClickHouse statement does, so an id held under two keys answers alike in both modes.
 - **Refill.** Dropped hits are replaced from the ranked remainder, one round of at most
   a page, without the assembler's per-key, per-session and token caps; the response's
   `stale_dropped` counts them, so a short page says why. A parked page is checked the
@@ -1055,6 +1060,11 @@ its own wait covers every row its transaction read.
 - `decision.record` checks its writers this way after its record lands, and a delete of a
   decision retires its record this way in its flush, so each waits for one more standby
   round trip.
+- Two checks before a ClickHouse write read the heads this way: whether a row a write left
+  `high` still is, before its links to entities it no longer declares are deleted (after the
+  response), and whether a copied vector's key is `high` or deleted, before the copy is
+  tombstoned. The vector check also runs inside requests, `memory.touch` and a proposal
+  decision among them, which then hold a pooled connection through one standby round trip.
 - A knowledge job version ClickHouse lacks is projected again by the ingest run only when
   `pg_jobs.get(..., durable=True)` returns the same version: one only the primary holds
   would come back through `pg_jobs.adopt` after a failover lost it.
@@ -1741,6 +1751,14 @@ deleted, absent or an earlier row. So when a read finds such a source live, it r
 that source again with sequential consistency; the text read does so in the statement
 that already confirms a head ClickHouse does not show.
 
+Every document read that must see the caller's own write reads the same way (`own_write`
+in `server/knowledge/store/documents.py`), inside the op's own sequential scope too: a
+get, a delete or a restore of a document, a write's read of the heads under its source's
+claim, the heads a proposal cites. A delete or a restore still reads the document's
+chunks and parse record, and a delete its datasets, with sequential consistency, since
+Postgres holds no copy of them. Under the ClickHouse authority each of these reads is
+sequentially consistent.
+
 A namespace costs at most four ClickHouse statements and two Postgres reads, plus one
 head delete for each head that confirmation does not find. A request costs at most 16
 ClickHouse statements, 8 of them sequential.
@@ -1974,7 +1992,7 @@ upgrades](rolling-upgrades.md#the-rules), rule 42).
 | A row ClickHouse keeps refusing                      | parked after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` failed publishes; the namespace's other revisions publish                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | A write built from an erased memory                  | 404 `RESOURCE_NOT_FOUND`, nothing committed: the erasure's deletion evidence refuses it at the commit                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | A string holding a NUL character or a lone surrogate | 422 `VALIDATION_FAILED` before the commit: Postgres text and jsonb cannot store it (a knowledge document keeps such text in base64, and refuses it only in a source URI or a writer's id)                                                                                                                                                                                                                                                                                                                                  |
-| A recheck time during a rolling upgrade              | a commit of a row with a recheck time answers 503 `OVERLOADED` with a 30-second retry, nothing committed, while a live process of a build without the recheck columns serves, or when no live process was read (ClickHouse did not answer, or no server runs), or while a process of such a build beat within the live window and the shutdown drain budget; once a process has seen every live process keep the columns and no such beat within that margin, it checks no more ([rolling upgrades](rolling-upgrades.md#the-rules), rule 248)                                                                                                                 |
+| A recheck time during a rolling upgrade              | a commit of a row with a recheck time answers 503 `OVERLOADED` with a 30-second retry, nothing committed, while a live process of a build without the recheck columns serves, or when no live process was read (ClickHouse did not answer, or no server runs), or while a process of such a build beat within the live window and the shutdown drain budget; once a process has seen every live process keep the columns and no such beat within that margin, it checks no more ([rolling upgrades](rolling-upgrades.md#the-rules), rule 249)                                                                                                                 |
 | An erasure's idempotency fence                       | a request with an `Idempotency-Key` in that org answers 503 `IDEMPOTENT_IN_PROGRESS` while the fence's two statements run, and retries                                                                                                                                                                                                                                                                                                                                                                                     |
 
 ## No impact between modes
@@ -1991,10 +2009,10 @@ A ClickHouse-authority server opens no Postgres connection. Two tests hold this:
   table, or by a lease's name prefix), each FINAL read (by table) and each sequential
   read (by the code that entered its sequential scope, which
   `LOOM_CH_LOG_COMMENT_SEQ_SITE` writes into `log_comment`). A registry's refresh read
-  is not flagged, except the blacklist's version watermark: the test waits out its
-  check interval, so each write sends it. Nor is a scan a process caches, named by its
-  statement, so another FINAL read of its table is flagged. Each flag must match an
-  entry of `tests/mode_shapes.py` for the op of its request: `P_ALLOWED` names the
+  is not flagged, except the blacklist's version watermark: the test waits out its check
+  interval, so a write that read it would send it. Nor is a scan a process caches, named
+  by its statement, so another FINAL read of its table is flagged. Each flag must match
+  an entry of `tests/mode_shapes.py` for the op of its request: `P_ALLOWED` names the
   change that takes the statement off the path and the release it lands in, `P_KEPT` a
   statement kept for good, with its reason. A flag no entry names fails, an entry no
   request of its op matches fails, so the change that takes a statement off the path

@@ -2250,6 +2250,122 @@ async def live_versions_by_ids(
     return {str(r["memory_id"]): int(r["version"]) for r in rows if not r["lapsed"]}
 
 
+async def _newest_in_scope(
+    columns: str,
+    org: str,
+    namespaces: Sequence[str],
+    memory_ids: Sequence[str],
+    *,
+    scope: Any,
+    where: str = "",
+) -> list[Any]:
+    """`columns` of the newest live head of each id in each of `namespaces` inside `scope`
+    (and `where`). The filters run before the pick, as ClickHouse's `LIMIT 1 BY` reads
+    do: a newer copy of the id under another key that fails them hides no older one."""
+    nss = [n for n in namespaces if not pg.unstorable(n)]
+    if not memory_ids or not nss or pg.unstorable(org):
+        return []
+    args: list[Any] = [[UUID(mid) for mid in memory_ids], org, nss]
+    filters = (
+        "memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = ANY($3::text[])"
+        + _scope_sql(scope, args)
+        + _live_sql(include_tombstoned=False, include_expired=True)
+        + where
+    )
+    return await pg.fetch(
+        f"SELECT DISTINCT ON (namespace, memory_id) {columns} FROM loom.memory_current "
+        f"WHERE {filters} ORDER BY namespace, memory_id, version DESC",
+        *args,
+    )
+
+
+async def keys_by_ids(
+    org: str, namespaces: Sequence[str], memory_ids: Sequence[str], *, scope: Any
+) -> dict[tuple[str, str], str]:
+    """The key of the newest live head of each id in each of `namespaces` inside `scope`,
+    whatever its status, keyed by (namespace, id): the ids a scoped read may name and a
+    superseded row's successor (`dedup.live_ids_in_scope`, `superseded_successors`)."""
+    rows = await _newest_in_scope(
+        "namespace, memory_id, memory_key", org, namespaces, memory_ids, scope=scope
+    )
+    return {(r["namespace"], str(r["memory_id"])): r["memory_key"] for r in rows}
+
+
+async def active_heads_by_ids(
+    org: str, namespaces: Sequence[str], memory_ids: Sequence[str], *, scope: Any
+) -> list[dict[str, Any]]:
+    """The newest live `active` head of each id in each of `namespaces` inside `scope`: the
+    canonical that takes a hidden duplicate's slot (`dedup.canonical_rows_by_ids`)."""
+    rows = await _newest_in_scope(
+        "row",
+        org,
+        namespaces,
+        memory_ids,
+        scope=scope,
+        where=" AND coalesce(row->>'status', 'active') = 'active'",
+    )
+    return [decode_row(r["row"]) for r in rows]
+
+
+async def superseded_heads(org: str, rows: Sequence[RowKey], *, scope: Any) -> list[dict[str, Any]]:
+    """The live `superseded` head of each row a search pooled in `scope`: its identity, the
+    `superseded_by` id and when it was retired (`invalid_at`, else `updated_at`, else
+    `created_at`)."""
+    keys = sorted({(org, *r) for r in rows if r.memory_key and not pg.unstorable((org, *r))})
+    if not keys:
+        return []
+    args: list[Any] = _key_arrays(keys)
+    found = await pg.fetch(
+        "SELECT c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
+        "coalesce(c.row->>'superseded_by', '') AS superseded_by, "
+        "coalesce(c.row->>'invalid_at', c.row->>'updated_at', c.row->>'created_at') "
+        "AS superseded_at"
+        + _EXACT_KEYS
+        + "WHERE c.row->>'tombstoned_at' IS NULL AND c.row->>'status' = 'superseded'"
+        + _scope_sql(scope, args),
+        *args,
+    )
+    return [{**r, "superseded_at": datetime.fromisoformat(r["superseded_at"])} for r in found]
+
+
+async def high_entities_by_ids(
+    org: str, namespace: str, memory_ids: Sequence[str]
+) -> dict[str, list[str]]:
+    """The entities of the newest `high` head of each id in (`org`, `namespace`), a deleted
+    one included, keyed by the id. Read durably (`_read`): the answer decides which links
+    ClickHouse deletes."""
+    if not memory_ids or pg.unstorable(org) or pg.unstorable(namespace):
+        return {}
+    rows = await _read(
+        "SELECT DISTINCT ON (memory_id) memory_id, row->'entities' AS entities "
+        "FROM loom.memory_current WHERE memory_id = ANY($1::uuid[]) AND org = $2 "
+        "AND namespace = $3 AND row->>'sensitivity' = 'high' "
+        "ORDER BY memory_id, version DESC",
+        [UUID(mid) for mid in memory_ids],
+        org,
+        namespace,
+        durable=True,
+    )
+    return {str(r["memory_id"]): r["entities"] or [] for r in rows}
+
+
+async def head_sensitivities(keys: Sequence[IdentityKey]) -> dict[IdentityKey, str]:
+    """The live head's sensitivity per exact key, a key with none absent. Read durably
+    (`_read`): the answer decides which copied vectors ClickHouse tombstones."""
+    keys = [k for k in keys if not pg.unstorable(k)]
+    if not keys:
+        return {}
+    rows = await _read(
+        "SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
+        "coalesce(c.row->>'sensitivity', '') AS sensitivity"
+        + _EXACT_KEYS
+        + "WHERE c.row->>'tombstoned_at' IS NULL",
+        *_key_arrays(keys),
+        durable=True,
+    )
+    return {identity_key(r): r["sensitivity"] for r in rows}
+
+
 # The head fields a graph fence tests (`graph_holders`).
 _FENCE_FIELDS = ("status", "tombstoned_at", "expires_at", "valid_to", "sensitivity", "entities")
 # Stripping the nulls leaves a sparse field out, so `decode_row` sets its default.

@@ -115,8 +115,9 @@ async def _record(doc: DocumentRow, at: datetime, restored_version: int) -> None
 async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestoreOutput:
     org, ns, uri = input.org, input.namespace, input.source_uri
     # Sequential from the first read: a restore right after the caller's delete must see it.
+    # Under the Postgres authority the document's head answers for the delete instead.
     with own_write_reads():
-        doc = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+        doc = await documents_repo.get_one(org, ns, uri, include_superseded=True, own_write=True)
         if doc is None:
             return KnowledgeRestoreOutput(restored=False, reason="not_found")
         if doc.superseded_at is None:
@@ -150,7 +151,9 @@ async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRest
             raise BackendUnavailableError(
                 "another write of this source holds it", operation="knowledge.restore"
             )
-        current = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+        current = await documents_repo.get_one(
+            org, ns, uri, include_superseded=True, own_write=True
+        )
         if current is None or current.version != doc.version:
             raise PreconditionFailedError(
                 "the document changed while it was restored; call knowledge.restore again"

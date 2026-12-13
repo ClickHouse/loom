@@ -128,6 +128,7 @@ const Audit = lazy(() => VIEW_LOADERS["admin:activity"]().then((m) => ({ default
 const Spending = lazy(() => VIEW_LOADERS["admin:usage"]().then((m) => ({ default: m.Spending })));
 const Agents = lazy(() => VIEW_LOADERS["admin:agents"]().then((m) => ({ default: m.Agents })));
 const AdminUsersView = lazy(() => VIEW_LOADERS["admin:users"]().then((m) => ({ default: m.Users })));
+const Orgs = lazy(() => VIEW_LOADERS["admin:orgs"]().then((m) => ({ default: m.Orgs })));
 const DeploymentSettings = lazy(() =>
   VIEW_LOADERS["admin:settings"]().then((m) => ({ default: m.DeploymentSettings })),
 );
@@ -854,6 +855,8 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
       return <Agents />;
     case "admin:users":
       return <AdminUsersView />;
+    case "admin:orgs":
+      return <Orgs />;
     case "admin:settings":
       return <DeploymentSettings />;
     case "admin:transfers":

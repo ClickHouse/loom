@@ -964,12 +964,14 @@ async def rows_at_keys(
     identities, live ones before deleted ones. Tombstones and every status are included,
     with no value: the identity, `memory_id`, `status`, `duplicate_of`, `tombstoned_at`,
     the stored `content_sha256` and the copy lineage. ClickHouse's rows under either
-    authority.
+    authority: under the Postgres authority the caller reads inside the barrier
+    (`pg_validation.published_reads`), which reads sequentially when a write is recent.
     Two rows tell whether the key is free, whatever number of agents, users and sessions
     hold it, so the answer never exceeds twice the keys."""
     keys = sorted({k for k in memory_keys if k})
     if not keys:
         return []
+    sequential = read_your_writes_enabled() and not pg.enabled()
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT memory_id, agent, user_id, session_id, memory_key, status, duplicate_of,
@@ -981,7 +983,7 @@ async def rows_at_keys(
         ORDER BY memory_key, (agent, user_id, session_id) = ('-', '-', '-') DESC,
                  tombstoned_at IS NULL DESC
         LIMIT 2 BY memory_key
-        {_SEQUENTIAL if read_your_writes_enabled() else ""}
+        {_SEQUENTIAL if sequential else ""}
         """,
         params={"org": org, "ns": namespace, "keys": keys},
     )

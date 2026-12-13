@@ -103,9 +103,13 @@ present. Missing heads, erased content and unproven legacy sources are removed b
 retirement version without inserting plaintext or a marker. Definition promotion and
 demotion acquire the namespace claim before borrowing a source connection.
 
-Deferred extraction checks caller data in current and prior messages, names, instructions,
-schema enums and pipeline arguments. Standard protocol fields do not become refusal
-patterns. Enqueue, claim and every payload-carrying transition share this admission.
+A capture, inline or deferred, checks the caller data that `refusals.transcript_content`
+reads before it extracts or queues anything: the content, name and any non-standard role
+of current and prior messages, session values, tags, served keys, changed files,
+instructions, schema names and enums, pipeline arguments, the observation date and the
+record key. A capture with one match is refused whole with 422 and the reason
+`forgotten`. Standard protocol fields do not become refusal patterns. Enqueue, claim and
+every payload-carrying transition share this admission.
 A transition also requires its exact source revision and payload hash to remain present.
 A refused job ends through a control-only update bound to that same source; its transcript
 is never copied into the terminal update. A missing source cannot be recreated.

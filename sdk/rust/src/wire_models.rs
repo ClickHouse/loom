@@ -3623,6 +3623,8 @@ pub struct KnowledgeAddOutput {
     pub source_uri: String,
     #[serde(default = "default_knowledge_add_output_anchor_warnings")]
     pub anchor_warnings: Vec<AnchorWarningOut>,
+    #[serde(default = "default_knowledge_add_output_properties_skipped")]
+    pub properties_skipped: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4068,6 +4070,8 @@ pub struct KnowledgeGetOutput {
     pub source_link: Option<String>,
     #[serde(default = "default_knowledge_get_output_source_modified_at")]
     pub source_modified_at: Option<String>,
+    #[serde(default = "default_knowledge_get_output_properties")]
+    pub properties: Option<std::collections::HashMap<String, String>>,
     #[serde(default = "default_knowledge_get_output_as_recorded")]
     pub as_recorded: KnowledgeGetOutputAsRecorded,
     #[serde(default = "default_knowledge_get_output_passages")]
@@ -30576,6 +30580,8 @@ pub struct KnowledgeBulkEntryOutcome {
     pub refused: Option<KnowledgeEntryRefusal>,
     #[serde(default = "default_knowledge_bulk_entry_outcome_anchor_warnings")]
     pub anchor_warnings: Vec<AnchorWarningOut>,
+    #[serde(default = "default_knowledge_bulk_entry_outcome_properties_skipped")]
+    pub properties_skipped: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34284,6 +34290,12 @@ pub struct KnowledgeListEntry {
         deserialize_with = "present_value"
     )]
     pub anchor_warnings: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub properties: Option<Option<std::collections::HashMap<String, String>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34388,6 +34400,12 @@ pub struct KnowledgeListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub property_equals: Option<std::collections::HashMap<String, String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub order: Option<KnowledgeListInputOrder>,
     #[serde(
         default,
@@ -34432,6 +34450,7 @@ impl KnowledgeListInput {
             until: None,
             uri_prefix: None,
             include_superseded: None,
+            property_equals: None,
             order: None,
             limit: None,
             cursor: None,
@@ -34485,6 +34504,13 @@ impl KnowledgeListInput {
     }
     pub fn include_superseded(mut self, include_superseded: bool) -> Self {
         self.include_superseded = Some(include_superseded);
+        self
+    }
+    pub fn property_equals(
+        mut self,
+        property_equals: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.property_equals = Some(property_equals);
         self
     }
     pub fn order(mut self, order: KnowledgeListInputOrder) -> Self {
@@ -42754,6 +42780,8 @@ pub struct KnowledgeUpsertOutput {
     pub source_uri: String,
     #[serde(default = "default_knowledge_upsert_output_anchor_warnings")]
     pub anchor_warnings: Vec<AnchorWarningOut>,
+    #[serde(default = "default_knowledge_upsert_output_properties_skipped")]
+    pub properties_skipped: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84732,6 +84760,9 @@ fn default_anchor_warning_out_detail() -> String {
 fn default_knowledge_add_output_anchor_warnings() -> Vec<AnchorWarningOut> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_add_output_properties_skipped() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_get_output_title() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -84775,6 +84806,9 @@ fn default_knowledge_get_output_source_link() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_source_modified_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_properties() -> Option<std::collections::HashMap<String, String>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_as_recorded() -> KnowledgeGetOutputAsRecorded {
@@ -89095,6 +89129,9 @@ fn default_knowledge_bulk_entry_outcome_refused() -> Option<KnowledgeEntryRefusa
 fn default_knowledge_bulk_entry_outcome_anchor_warnings() -> Vec<AnchorWarningOut> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_bulk_entry_outcome_properties_skipped() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_bulk_add_output_outcomes() -> Option<Vec<KnowledgeBulkEntryOutcome>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -91079,6 +91116,9 @@ fn default_knowledge_upsert_output_source_uri() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_upsert_output_anchor_warnings() -> Vec<AnchorWarningOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_upsert_output_properties_skipped() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_vector_search_set_output_reason() -> VectorSearchSetOutputReason {

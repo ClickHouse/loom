@@ -1816,8 +1816,11 @@ export interface CodeReadInput {
   path?: string | null;
   start_line?: number | null;
   end_line?: number | null;
+  /** Path prefix to read as one bundle ('' = whole repository); not with path or ranges. */
   prefix?: string | null;
+  /** Bundle cap in estimated tokens: default 16000; over MCP at most 20000, filled to 85% and never over 12000. */
   token_budget?: number | null;
+  /** With prefix: token counts per child directory and whether the bundle fits, no source. */
   count_only?: boolean;
 }
 
@@ -5042,6 +5045,7 @@ export interface KnowledgeAddOutput {
   namespace?: string;
   source_uri?: string;
   anchor_warnings?: AnchorWarningOut[];
+  properties_skipped?: string[];
 }
 
 export interface KnowledgeBulkEntry {
@@ -5092,6 +5096,7 @@ export interface KnowledgeBulkEntryOutcome {
   current?: DocumentCurrent | null;
   refused?: KnowledgeEntryRefusal | null;
   anchor_warnings?: AnchorWarningOut[];
+  properties_skipped?: string[];
 }
 
 export interface KnowledgeEntryRefusal {
@@ -5839,6 +5844,7 @@ export interface KnowledgeGetOutput {
   content_sha256?: string | null;
   source_link?: string | null;
   source_modified_at?: string | null;
+  properties?: Record<string, string> | null;
   as_recorded?: "" | "exact" | "identified";
   passages?: DocumentPassage[] | null;
   doc_version?: number | null;
@@ -6218,6 +6224,7 @@ export interface KnowledgeListInput {
   until?: string | null;
   uri_prefix?: string[];
   include_superseded?: boolean;
+  property_equals?: Record<string, string>;
   order?: "ingested" | "recent";
   limit?: number;
   cursor?: string | null;
@@ -6242,6 +6249,7 @@ export interface KnowledgeListEntry {
   source_link?: string | null;
   source_modified_at?: string | null;
   anchor_warnings?: number;
+  properties?: Record<string, string> | null;
 }
 
 export interface DirectoryPrefix {
@@ -8409,6 +8417,7 @@ export interface KnowledgeUpsertOutput {
   namespace?: string;
   source_uri?: string;
   anchor_warnings?: AnchorWarningOut[];
+  properties_skipped?: string[];
 }
 
 export interface KnowledgeVectorSearchSetInput {
@@ -17675,7 +17684,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
   { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true },
-  { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"delimiter": ""} },
+  { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"delimiter": "", "property_equals": ""} },
   { name: "knowledge.move", group: "knowledge", method: "move", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.outline", group: "knowledge", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "knowledge.query", group: "knowledge", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
