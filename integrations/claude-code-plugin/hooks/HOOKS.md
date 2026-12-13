@@ -713,8 +713,8 @@ in.
   `out_of_date.items` (`lib/out-of-date.mjs`): the user's own memories of the
   checkout's repository that a merged or closed PR or issue made out of date.
   The pack is sent with `attention_slot: true` and `X-Loom-Repo`; the server
-  renders each line and leaves those memories out of the pack's sections. Two
-  print under Claude Code and one under Codex, with the pack's `instruction`
+  renders each line and leaves those memories out of the pack's sections. Up to
+  two print under Claude Code and one under Codex, with the pack's `instruction`
   as the slot's trailer and the rest counted in `Also waiting`; a printed one
   is the session's one question. With none listed, the pack's
   `out_of_date.gap` is a last-slot item behind the others, weekly per
