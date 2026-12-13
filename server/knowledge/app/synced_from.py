@@ -93,7 +93,7 @@ async def _states(org: str, names: dict[str, set[str]]) -> dict[tuple[str, str],
             states = await store.read_states(org, namespace, sorted(wanted))
         except Exception as e:  # noqa: BLE001 — the hit is the answer; its age is left empty
             degradations.partial("knowledge", "synced_at_unread", e)
-            log.warning("knowledge.search sync state unread: %s", type(e).__name__)
+            log.warning("sync state unread: %s", type(e).__name__)
             continue
         for name, state in states.items():
             found[namespace, name] = json_object(state["detail"])

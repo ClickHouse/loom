@@ -13,7 +13,14 @@ import pytest
 
 from server.auth.reader_identity import ReaderIdentity
 from server.core import pg, request_work
-from server.knowledge.app import pg_serving, search, source_access, source_search_passes
+from server.knowledge.app import (
+    hit_documents,
+    pg_serving,
+    search,
+    source_access,
+    source_search_passes,
+    synced_from,
+)
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.app.source_search import Hydrated
 from server.knowledge.domain.access_list import AccessList
@@ -21,6 +28,7 @@ from server.knowledge.store import source_candidates
 from server.memory.api.models_lifecycle import MemoryStackInput, _StackEntry
 from server.memory.app import stack
 from server.settings import settings
+from tests.unit.test_knowledge_search_synced_from import _address, _copy, _state, _Store
 
 NS = "acl-" + "1" * 24
 SID = "11111111-1111-4111-8111-111111111111"
@@ -204,6 +212,27 @@ async def test_private_token_overflow_cannot_leave_the_ordinary_stack_truncated(
     world.state.admit = False
     baseline = await stack.run_checked_stack(request(token_budget=200), world.plan)
     assert actual.model_dump() == (await baseline.current()).model_dump()
+
+
+async def test_a_lost_proof_serves_the_ordinary_copy_with_its_source_state(world, monkeypatch):
+    """A marked stack reads its copies' source state once, for its mixed selection and
+    the ordinary one together. Fails when the read covers the mixed selection alone: a
+    worker's copy only the ordinary selection holds reads `unknown` once the proof is
+    lost."""
+    copy = replace(hit(_address("page-1")), source_class="imported")
+    world.state.first = [hit("first-a"), copy]
+    store = _Store([_copy("docs", "page-1")], {"docs": {"notes": _state(status="blocked")}})
+    monkeypatch.setattr(hit_documents.documents, "page_documents", store.page_documents)
+    monkeypatch.setattr(synced_from.store, "read_states", store.read_states)
+    reads = ([("acme", [("docs", copy.source_uri)])], [("acme", "docs", ["notes"])])
+    checked = await stack.run_checked_stack(request(), world.plan)
+    assert [e.value for e in checked.output.entries] == ["prefix", "private", "first-a"]
+    assert (store.document_reads, store.state_reads) == reads
+    world.state.revoked = True
+    served = (await checked.current()).entries[-1]
+    assert served.memory_key == copy.source_uri
+    assert served.use_guidance.freshness.source == "not_syncing"
+    assert (store.document_reads, store.state_reads) == reads
 
 
 async def test_suppressed_mixed_widening_uses_saved_complete_ordinary_wider_pass(world):
