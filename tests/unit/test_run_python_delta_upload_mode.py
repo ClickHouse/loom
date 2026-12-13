@@ -330,6 +330,44 @@ def test_the_manual_python_pass_goes_where_the_entry_and_its_tree_say(
     assert fields[6] == (os.path.abspath(own) if moved else "-")
 
 
+@pytest.mark.parametrize(("py_worker", "owner"), [(False, "none"), (True, "worker")])
+def test_the_manual_python_pass_judges_the_head_it_builds_not_the_branch_tip(
+    monkeypatch, capsys, py_worker: bool, owner: str
+) -> None:
+    """The pass builds git_head, so a pyproject.toml only the branch tip has gives it no
+    Python tier. The Python worker builds the tip, so with it on the entry stays the worker's."""
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import gitrepo, producer_inference, repo_registry
+    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
+    from server.code.domain.index import repos
+    from server.code.store import index as store_index
+    from server.core import ch
+    from server.settings import settings
+    from tests.unit.code_fixtures import repo_config
+
+    cfg = repo_config(org="org", namespace="code-x", git_branch="main")
+    head = "a" * 40
+    repo = AsyncMock()
+    repo.get_state.return_value = ""
+    repo.get_states.return_value = {"git_head": head, TREE_KEY: f"{head}:{tree_scope(cfg)}:go"}
+    tip_tree = AsyncMock(return_value=["go", "python"])
+    monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
+    monkeypatch.setattr(settings, "code_scip_py_delta_enabled", py_worker)
+    monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
+    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+    monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value="b" * 40))
+    monkeypatch.setattr(producer_inference, "commit_producers", tip_tree)
+    monkeypatch.setenv("ORG_ARG", "org")
+    monkeypatch.setenv("NS_ARG", "code-x")
+
+    exec(_ident_snippet(), {})
+
+    assert capsys.readouterr().out.split()[5] == owner
+    assert tip_tree.await_count == (1 if py_worker else 0)
+
+
 def test_the_identity_read_loads_the_repository_registry_before_listing_entries(
     monkeypatch, capsys
 ) -> None:

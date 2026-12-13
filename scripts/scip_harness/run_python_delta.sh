@@ -92,8 +92,10 @@ async def m():
     head = await repo.get_state(org, ns, "git_head")
     bare = os.path.abspath(cfg.git_dir or settings.code_git_dir) if cfg else ""
     producer = cfg.scip_producer if cfg else ""
-    owns = cfg is not None and await worker_owns(repo, cfg, "python")
-    if owns and settings.code_scip_py_delta_enabled:
+    py_worker = settings.code_scip_py_delta_enabled
+    # the worker builds the branch tip and this pass git_head: each judges its own commit
+    owns = cfg is not None and await worker_owns(repo, cfg, "python", at_head=not py_worker)
+    if owns and py_worker:
         owner = "worker"
     elif cfg and not owns:
         # the entry excludes the tier, or neither it nor its tree calls for one

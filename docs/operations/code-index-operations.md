@@ -565,7 +565,9 @@ instance indexes runs no tier here, so it has no rules and no such notes. A tier
 running, because the entry excludes it or the tree loses its last build file for it,
 keeps its watermark. `compiler_tiers` shows no card for it, and neither
 `commit_coverage` nor a coverage watch waits for it. `run_python_delta.sh` runs a
-Python tier only when the entry runs it. For an entry whose `scip_producer` is `go` or
+Python tier only when the entry runs it at `git_head`, the commit the script builds. A
+Python build file only the branch tip has waits until the parser lands that commit, unless
+the Python worker is on and runs it. For an entry whose `scip_producer` is `go` or
 `typescript`, that tier's worker moves the entry's checkout, so the script indexes Python's
 own checkout beside it (`<checkout>.python`), the one the Python worker uses. A first run
 starts it empty and fetches from the mirror, or from the entry's checkout's origin when
