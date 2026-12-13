@@ -156,3 +156,35 @@ async def within_cache_life(check: Callable[[], bool]) -> bool:
             return False
         await asyncio.sleep(1)
     return True
+
+
+# The note in `degraded` of a search whose term leg was not done within its wait.
+TERM_LEG_NOT_JOINED = "memory.search: term_definitions_withheld (TimeoutError)"
+
+
+async def term_leg_joined[T](read: Callable[[], Awaitable[T]], *, max_wait: float = 15.0) -> T:
+    """The first answer of `read` whose search waited for its term leg.
+
+    A search waits `memory_term_leg_wait_ms` for the leg and answers without the
+    definitions past it. How long the leg's reads take is the machine's, so a case
+    that asserts what the leg served reads an answer that joined it.
+    """
+
+    async def joined() -> tuple[T] | None:
+        answer = await read()
+        notes = getattr(answer, "degraded", None)
+        if notes is None and isinstance(answer, dict):
+            notes = answer.get("degraded")  # an answer nothing degraded carries no key
+        # Wrapped: an SDK search result with no hit is an empty list.
+        return None if TERM_LEG_NOT_JOINED in (notes or ()) else (answer,)
+
+    (answer,) = await eventually(
+        joined,
+        max_wait=max_wait,
+        description=(
+            f"an answer without the note {TERM_LEG_NOT_JOINED!r}: no search waited for its"
+            " term leg. On a machine that cannot finish the leg in its wait, start the"
+            " server under test with LOOM_MEMORY_TERM_LEG_WAIT_MS raised"
+        ),
+    )
+    return answer
