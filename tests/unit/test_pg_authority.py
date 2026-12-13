@@ -2177,17 +2177,21 @@ async def test_a_guard_reads_the_blacklist_again_when_another_replica_changed_it
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The write captured a policy generation the cache was not loaded at: the guard
-    reloads before it checks, whatever the cache's own refresh interval says."""
+    reloads before it checks, whatever the cache's own staleness says, and neither the
+    check nor the reload reads the watermark."""
     from server.memory.app import blacklist_guard
 
-    loads: list[int] = []
+    loads: list[bool] = []
+    checks: list[bool] = []
 
-    async def _refresh() -> None:
-        loads.append(1)
+    async def _refresh(*, watermark: bool = True) -> None:
+        loads.append(watermark)
 
-    async def _fresh() -> bool:
+    async def _fresh(*, watermark: bool = True) -> bool:
+        checks.append(watermark)
         return False
 
+    monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(blacklist_guard, "_refresh_cache", _refresh)
     monkeypatch.setattr(blacklist_guard, "_is_stale", _fresh)
     monkeypatch.setattr(blacklist_guard, "_covered", {})
@@ -2195,7 +2199,8 @@ async def test_a_guard_reads_the_blacklist_again_when_another_replica_changed_it
     await blacklist_guard._ensure_loaded({("o", "*"): 3})
     await blacklist_guard._ensure_loaded({("o", "*"): 4})
     await blacklist_guard._ensure_loaded(None)
-    assert len(loads) == 2
+    assert loads == [False, False]
+    assert checks == [False, True]  # a write without generations keeps the watermark
 
 
 def _hit(key: str, *, user: str | None = "u", version: int = 5, source: str = "fact") -> Any:

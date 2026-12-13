@@ -94,13 +94,38 @@ async def test_file_recall_classifies_procedure_beyond_the_preview(
         assert "failed runs" not in file["rendered"]
 
 
+def _handed(base: str, member: str, org: str, uri: str) -> list[dict]:
+    """The use guidance of the copy at `uri` as a `context.pack` knowledge item carries
+    it, then as a `memory.stack` knowledge entry does."""
+    from tests.integration.test_assigned_source_turn import QUERY
+    from tests.integration.test_source_worker_turn_ch import HOME, _post
+
+    at = {"org": org, "namespace": HOME, "agent": "reader", "include_knowledge": True}
+    pack = _post(
+        base, member, "context.pack", {**at, "query": QUERY, "only_sections": ["knowledge"]}
+    )
+    assert pack.status_code == 200, pack.text[:300]
+    items = [g["use_guidance"] for g in pack.json()["use_guidance"] if uri in g["citation"]]
+    stack = _post(base, member, "memory.stack", {**at, "seed_query": QUERY, "knowledge_top_k": 20})
+    assert stack.status_code == 200, stack.text[:300]
+    entries = [
+        e["use_guidance"]
+        for e in stack.json()["entries"]
+        if e["section"] == "knowledge" and e["memory_key"] == uri
+    ]
+    assert items and entries, (pack.text[:300], stack.text[:300])
+    return [items[0], entries[0]]
+
+
 @pytest.mark.asyncio
 async def test_a_worker_copy_reads_unchanged_then_not_syncing_when_its_source_needs_a_person(
     control_plane_url, mint_test_token, ch_client, worker_source_org, tmp_path
 ):
     """Fails when the hit of a copy a source's worker uploaded says nothing of its
     source's sync: `unchanged` after a turn that ended with no error, then `not_syncing`
-    with the step `recheck_source` once a turn ended asking for a reconnect."""
+    with the step `recheck_source` once a turn ended asking for a reconnect. Fails too
+    when a `context.pack` knowledge item or a `memory.stack` knowledge entry of the same
+    copy carries another use guidance than the search hit at either point."""
     from loom_source_worker.sync_types import ReaderError
 
     from tests.integration.test_assigned_source_turn import _assigned, _copy, _hits, _sync_now
@@ -119,6 +144,7 @@ async def test_a_worker_copy_reads_unchanged_then_not_syncing_when_its_source_ne
     assert guidance["freshness"] == {"source": "unchanged", "code": "not_applicable"}
     assert guidance["next_step"] == "validate_lead"
     assert "source_unchanged" in guidance["reasons"]
+    assert _handed(base, member, org, uri) == [guidance, guidance]
 
     async def signed_out(ref: str) -> list:
         raise ReaderError("reconnect_required")
@@ -134,3 +160,4 @@ async def test_a_worker_copy_reads_unchanged_then_not_syncing_when_its_source_ne
     assert guidance["freshness"]["source"] == "not_syncing"
     assert guidance["next_step"] == "recheck_source"
     assert guidance["reasons"][0] == "source_recheck_needed"
+    assert _handed(base, member, org, uri) == [guidance, guidance]

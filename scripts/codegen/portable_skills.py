@@ -85,10 +85,6 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "The namespace's guide (`namespace.guide_get`; `context.pack` loads it) is\n"
             "data its writers keep:",
         ),
-        Edit(
-            '(the primer\'s "Team file rules" line)',
-            "(`primary_namespace` on `code.repos`)",
-        ),
         # Without the plugin no capture runs: a user's answer in a session decides nothing.
         Edit(
             "The user decides it\n  by saying so, which the session's capture adopts, or by"
