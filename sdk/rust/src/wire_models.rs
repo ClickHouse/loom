@@ -3293,10 +3293,22 @@ pub enum KnowledgeAddOutputOutcome {
     Published,
     #[serde(rename = "unchanged")]
     Unchanged,
+    #[serde(rename = "conflict")]
+    Conflict,
     #[serde(rename = "deleted")]
     Deleted,
     #[serde(rename = "updated")]
     Updated,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DocumentCurrent {
+    pub revision: Integer,
+    pub content_sha256: String,
+    pub actor: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub written_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3310,6 +3322,10 @@ pub struct KnowledgeAddOutput {
     pub written: Option<bool>,
     #[serde(default = "default_knowledge_add_output_conflict")]
     pub conflict: bool,
+    #[serde(default = "default_knowledge_add_output_current")]
+    pub current: Option<DocumentCurrent>,
+    #[serde(default = "default_knowledge_add_output_note")]
+    pub note: String,
     pub doc_id: String,
     pub chunks_created: Integer,
     pub embedding_model: String,
@@ -3409,6 +3425,12 @@ pub struct KnowledgeAddInput {
         deserialize_with = "present_nullable"
     )]
     pub source_class: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expected_revision: Option<Option<Integer>>,
 }
 impl KnowledgeAddInput {
     pub fn new(source_uri: impl Into<String>, content: impl Into<String>) -> Self {
@@ -3429,6 +3451,7 @@ impl KnowledgeAddInput {
             agent: None,
             session_id: None,
             source_class: None,
+            expected_revision: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -3501,6 +3524,14 @@ impl KnowledgeAddInput {
     }
     pub fn source_class_null(mut self) -> Self {
         self.source_class = Some(None);
+        self
+    }
+    pub fn expected_revision(mut self, expected_revision: impl Into<Integer>) -> Self {
+        self.expected_revision = Some(Some(expected_revision.into()));
+        self
+    }
+    pub fn expected_revision_null(mut self) -> Self {
+        self.expected_revision = Some(None);
         self
     }
     pub async fn send(
@@ -29478,6 +29509,8 @@ pub enum KnowledgeBulkEntryOutcomeOutcome {
     Published,
     #[serde(rename = "unchanged")]
     Unchanged,
+    #[serde(rename = "conflict")]
+    Conflict,
     #[serde(rename = "refused")]
     Refused,
 }
@@ -29499,6 +29532,8 @@ pub struct KnowledgeBulkEntryOutcome {
     pub written: bool,
     #[serde(default = "default_knowledge_bulk_entry_outcome_conflict")]
     pub conflict: bool,
+    #[serde(default = "default_knowledge_bulk_entry_outcome_current")]
+    pub current: Option<DocumentCurrent>,
     #[serde(default = "default_knowledge_bulk_entry_outcome_refused")]
     pub refused: Option<KnowledgeEntryRefusal>,
 }
@@ -29558,6 +29593,12 @@ pub struct KnowledgeBulkEntry {
         deserialize_with = "present_nullable"
     )]
     pub source_modified_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expected_revision: Option<Option<Integer>>,
 }
 impl KnowledgeBulkEntry {
     pub fn new(content: impl Into<String>, source_uri: impl Into<String>) -> Self {
@@ -29570,6 +29611,7 @@ impl KnowledgeBulkEntry {
             metadata: None,
             source_link: None,
             source_modified_at: None,
+            expected_revision: None,
         }
     }
     pub fn title(mut self, title: impl Into<String>) -> Self {
@@ -29602,6 +29644,14 @@ impl KnowledgeBulkEntry {
     }
     pub fn source_modified_at_null(mut self) -> Self {
         self.source_modified_at = Some(None);
+        self
+    }
+    pub fn expected_revision(mut self, expected_revision: impl Into<Integer>) -> Self {
+        self.expected_revision = Some(Some(expected_revision.into()));
+        self
+    }
+    pub fn expected_revision_null(mut self) -> Self {
+        self.expected_revision = Some(None);
         self
     }
 }
@@ -31755,6 +31805,8 @@ pub enum KnowledgeDeleteOutputOutcome {
     Published,
     #[serde(rename = "unchanged")]
     Unchanged,
+    #[serde(rename = "conflict")]
+    Conflict,
     #[serde(rename = "deleted")]
     Deleted,
     #[serde(rename = "updated")]
@@ -31772,6 +31824,8 @@ pub struct KnowledgeDeleteOutput {
     pub written: Option<bool>,
     #[serde(default = "default_knowledge_delete_output_conflict")]
     pub conflict: bool,
+    #[serde(default = "default_knowledge_delete_output_current")]
+    pub current: Option<DocumentCurrent>,
     pub deleted: bool,
     pub chunks_tombstoned: Integer,
 }
@@ -31792,6 +31846,12 @@ pub struct KnowledgeDeleteInput {
     )]
     pub namespace: Option<String>,
     pub source_uri: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expected_revision: Option<Option<Integer>>,
 }
 impl KnowledgeDeleteInput {
     pub fn new(source_uri: impl Into<String>) -> Self {
@@ -31799,6 +31859,7 @@ impl KnowledgeDeleteInput {
             org: None,
             namespace: None,
             source_uri: source_uri.into(),
+            expected_revision: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -31807,6 +31868,14 @@ impl KnowledgeDeleteInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn expected_revision(mut self, expected_revision: impl Into<Integer>) -> Self {
+        self.expected_revision = Some(Some(expected_revision.into()));
+        self
+    }
+    pub fn expected_revision_null(mut self) -> Self {
+        self.expected_revision = Some(None);
         self
     }
     pub async fn send(
@@ -41108,6 +41177,8 @@ pub enum KnowledgeUpdateMetadataOutputOutcome {
     Published,
     #[serde(rename = "unchanged")]
     Unchanged,
+    #[serde(rename = "conflict")]
+    Conflict,
     #[serde(rename = "deleted")]
     Deleted,
     #[serde(rename = "updated")]
@@ -41125,6 +41196,8 @@ pub struct KnowledgeUpdateMetadataOutput {
     pub written: Option<bool>,
     #[serde(default = "default_knowledge_update_metadata_output_conflict")]
     pub conflict: bool,
+    #[serde(default = "default_knowledge_update_metadata_output_current")]
+    pub current: Option<DocumentCurrent>,
     pub updated: bool,
     #[serde(default = "default_knowledge_update_metadata_output_title")]
     pub title: String,
@@ -41176,6 +41249,12 @@ pub struct KnowledgeUpdateMetadataInput {
         deserialize_with = "present_value"
     )]
     pub reindex: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expected_revision: Option<Option<Integer>>,
 }
 impl KnowledgeUpdateMetadataInput {
     pub fn new(source_uri: impl Into<String>) -> Self {
@@ -41187,6 +41266,7 @@ impl KnowledgeUpdateMetadataInput {
             description: None,
             tags: None,
             reindex: None,
+            expected_revision: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -41225,6 +41305,14 @@ impl KnowledgeUpdateMetadataInput {
         self.reindex = Some(reindex);
         self
     }
+    pub fn expected_revision(mut self, expected_revision: impl Into<Integer>) -> Self {
+        self.expected_revision = Some(Some(expected_revision.into()));
+        self
+    }
+    pub fn expected_revision_null(mut self) -> Self {
+        self.expected_revision = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -41243,6 +41331,8 @@ pub enum KnowledgeUpsertOutputOutcome {
     Published,
     #[serde(rename = "unchanged")]
     Unchanged,
+    #[serde(rename = "conflict")]
+    Conflict,
     #[serde(rename = "deleted")]
     Deleted,
     #[serde(rename = "updated")]
@@ -41260,6 +41350,10 @@ pub struct KnowledgeUpsertOutput {
     pub written: Option<bool>,
     #[serde(default = "default_knowledge_upsert_output_conflict")]
     pub conflict: bool,
+    #[serde(default = "default_knowledge_upsert_output_current")]
+    pub current: Option<DocumentCurrent>,
+    #[serde(default = "default_knowledge_upsert_output_note")]
+    pub note: String,
     pub doc_id: String,
     pub chunks_created: Integer,
     pub chunks_superseded: Integer,
@@ -41364,6 +41458,12 @@ pub struct KnowledgeUpsertInput {
         deserialize_with = "present_nullable"
     )]
     pub source_class: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expected_revision: Option<Option<Integer>>,
 }
 impl KnowledgeUpsertInput {
     pub fn new(source_uri: impl Into<String>, content: impl Into<String>) -> Self {
@@ -41384,6 +41484,7 @@ impl KnowledgeUpsertInput {
             agent: None,
             session_id: None,
             source_class: None,
+            expected_revision: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -41456,6 +41557,14 @@ impl KnowledgeUpsertInput {
     }
     pub fn source_class_null(mut self) -> Self {
         self.source_class = Some(None);
+        self
+    }
+    pub fn expected_revision(mut self, expected_revision: impl Into<Integer>) -> Self {
+        self.expected_revision = Some(Some(expected_revision.into()));
+        self
+    }
+    pub fn expected_revision_null(mut self) -> Self {
+        self.expected_revision = Some(None);
         self
     }
     pub async fn send(
@@ -82316,6 +82425,12 @@ fn default_knowledge_add_output_written() -> Option<bool> {
 fn default_knowledge_add_output_conflict() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_add_output_current() -> Option<DocumentCurrent> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_add_output_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_add_output_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -86519,6 +86634,9 @@ fn default_knowledge_bulk_add_output_skipped_checks_required() -> Vec<DocumentCh
 fn default_knowledge_bulk_entry_outcome_conflict() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_bulk_entry_outcome_current() -> Option<DocumentCurrent> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_entry_refusal_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -86938,6 +87056,9 @@ fn default_knowledge_delete_output_written() -> Option<bool> {
 }
 fn default_knowledge_delete_output_conflict() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_delete_output_current() -> Option<DocumentCurrent> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_format_extensions() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -88364,6 +88485,9 @@ fn default_knowledge_update_metadata_output_written() -> Option<bool> {
 fn default_knowledge_update_metadata_output_conflict() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_update_metadata_output_current() -> Option<DocumentCurrent> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_update_metadata_output_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -88387,6 +88511,12 @@ fn default_knowledge_upsert_output_written() -> Option<bool> {
 }
 fn default_knowledge_upsert_output_conflict() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_upsert_output_current() -> Option<DocumentCurrent> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_upsert_output_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_upsert_output_duplicate_of_uri() -> String {
     serde_json::from_str("\"\"").expect("schema default")

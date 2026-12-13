@@ -2152,6 +2152,44 @@ def test_writes_addressed_by_id_do_not_cross_the_namespace(control_plane_url, se
     )
 
 
+def test_guarded_write_names_nothing_across_namespaces(control_plane_url, seed, tokens) -> None:
+    """A guarded knowledge write's `conflict` names the live revision, its hash, its
+    writer and its time: a caller without the role on namespace A gets a refusal with
+    none of them, A's document stays as it was, and a conflict in the caller's own
+    namespace at the same address names that namespace's document only."""
+    a_doc = {"org": seed.org, "namespace": seed.ns_a, "source_uri": seed.document_uri}
+    before = _post(control_plane_url, tokens["a_writer"], "knowledge.get", a_doc).json()
+    assert before.get("found") is True and before.get("revision") == 1, before
+    writes = [
+        ("knowledge.upsert", {"content": "overwritten by tenant B", "expected_revision": 1}),
+        ("knowledge.upsert", {"content": "created by tenant B", "expected_revision": 0}),
+        ("knowledge.update_metadata", {"title": "tenant B", "expected_revision": 7}),
+        ("knowledge.delete", {"expected_revision": 7}),
+    ]
+    for who in ("b_writer", "other_org"):
+        for op, body in writes:
+            r = _post(control_plane_url, tokens[who], op, {**a_doc, **body})
+            assert r.status_code in (403, 404), (who, op, r.status_code, r.text[:200])
+            assert '"current"' not in r.text and before["content_sha256"] not in r.text
+            assert not seed.leaked(r.text), (who, op)
+    after = _post(control_plane_url, tokens["a_writer"], "knowledge.get", a_doc).json()
+    assert {k: after.get(k) for k in ("revision", "doc_id", "content", "title")} == {
+        k: before.get(k) for k in ("revision", "doc_id", "content", "title")
+    }
+    own = {**a_doc, "namespace": seed.ns_b, "content": "tenant B's", "expected_revision": 1}
+    r = _post(control_plane_url, tokens["b_writer"], "knowledge.upsert", own)
+    assert r.status_code == 200, r.text[:200]
+    out = r.json()
+    assert (out["outcome"], out["revision"], out["written"]) == ("conflict", 0, False)
+    assert out["current"] == {
+        "revision": 0,
+        "content_sha256": "",
+        "actor": "",
+        "written_at": None,
+    }
+    assert not seed.leaked(r.text) and before["content_sha256"] not in r.text
+
+
 def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(
     control_plane_url, seed, tokens
 ) -> None:

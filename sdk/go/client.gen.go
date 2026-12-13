@@ -1235,6 +1235,9 @@ type DocumentChunks = wire.DocumentChunks
 // DocumentCount is a model used by Loom operations.
 type DocumentCount = wire.DocumentCount
 
+// DocumentCurrent is a model used by Loom operations.
+type DocumentCurrent = wire.DocumentCurrent
+
 // DocumentDecisions is a model used by Loom operations.
 type DocumentDecisions = wire.DocumentDecisions
 
