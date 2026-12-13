@@ -6,14 +6,7 @@ on a write this server did check."""
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import pytest
-
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "sdk" / "python"))
-sys.path.insert(0, str(ROOT))
 
 
 @pytest.mark.asyncio
