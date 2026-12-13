@@ -534,10 +534,14 @@ Every call that names a namespace draws from token buckets keyed by namespace
 and **op class**: `memory`, `memory.read` (exact-key reads such as
 `memory.get`), `memory.import`, `knowledge.search`, `knowledge.query`,
 `knowledge.read` (the other `read_only` knowledge ops, `knowledge.inspect`,
-`knowledge.schema_checks.list` and `knowledge.citations.check` aside, the admin
-reads `knowledge.suites.get`, `knowledge.suites.list` and
-`knowledge.suites.results`, and the writer reads `knowledge.corrections.get` and
-`knowledge.corrections.list`), `knowledge.citations.check`,
+`knowledge.schema_checks.list` and `knowledge.citations.check` aside,
+`knowledge.reports.list`, the writer reads `knowledge.corrections.get`,
+`knowledge.corrections.list` and `knowledge.source.worker_resources`, and the
+admin reads `knowledge.suites.get`, `knowledge.suites.list`,
+`knowledge.suites.results`, `knowledge.gaps.list`,
+`knowledge.query_history.list`, `knowledge.source.worker_profiles`,
+`knowledge.source.push_status` and `knowledge.source.worker_assign_preview`),
+`knowledge.citations.check`,
 `knowledge.add`,
 `code`, `insights.query`, `assistant.ask` (its chat route too), `skill.delete`,
 `source.worker.poll` (`knowledge.source.worker.claim` and
