@@ -10,6 +10,17 @@ the hook is independent of both.
 
 ## Install
 
+`loom install --client cursor --record-sessions` (or a yes to its "Keep full session
+transcripts?" question on a terminal) registers this hook for you: it keeps the token in
+`~/.loom/config.json`, writes a wrapper,
+`~/.loom/code-hook/<version>/cursor/loom-session-hook.sh`, that sets `LOOM_BASE_URL`,
+`LOOM_NAMESPACE` (the token's one namespace) and the `loom` CLI's directory on `PATH`,
+then runs this hook from the bundle `loom` ships, and adds the wrapper to
+`~/.cursor/hooks.json` as a `sessionEnd` entry. Step 5 is still yours.
+`loom install --remove --client cursor` takes the entry and the wrapper out.
+
+For a custom setup, follow the steps by hand:
+
 1. Install the `loom` CLI from a Loom checkout (`pip install -e .`) or from
    git (`pip install "git+https://github.com/ClickHouse/loom@<release tag>"`),
    and make sure `python3` is on `PATH`.
@@ -44,16 +55,16 @@ the hook is independent of both.
    on the dashboard's Conversations page, or `conversation.set_logging`). Until then the
    server accepts the turns and stores none.
 
-| Variable                     | Default                 | Meaning                                                                                         |
-| ---------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------- |
-| `LOOM_NAMESPACE`             | required                | namespace the thread is written to                                                              |
-| `LOOM_API_KEY`               | `~/.loom/token`         | the token; read by the CLI from the environment, never passed on the command line               |
-| `LOOM_BASE_URL`              | `http://localhost:7777` | Loom server                                                                                     |
-| `LOOM_AGENT`                 | `cursor`                | `agent` on the conversation rows                                                                |
-| `LOOM_BIN`                   | `loom`                  | the CLI to run                                                                                  |
-| `LOOM_CAPTURE_CONVERSATIONS` | `true`                  | `false` turns the hook into a no-op                                                             |
-| `LOOM_INGEST_MAX_BYTES`      | `16777216`              | a larger transcript is skipped, not truncated                                                   |
-| `LOOM_INGEST_TIMEOUT`        | `120`                   | seconds the CLI may run (needs `timeout` or `gtimeout`); keep it under the `hooks.json` timeout |
+| Variable                     | Default                                               | Meaning                                                                                         |
+| ---------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `LOOM_NAMESPACE`             | required                                              | namespace the thread is written to                                                              |
+| `LOOM_API_KEY`               | `~/.loom/config.json`'s `token`, else `~/.loom/token` | the token; read by the CLI from the environment, never passed on the command line               |
+| `LOOM_BASE_URL`              | `http://localhost:7777`                               | Loom server                                                                                     |
+| `LOOM_AGENT`                 | `cursor`                                              | `agent` on the conversation rows                                                                |
+| `LOOM_BIN`                   | `loom`                                                | the CLI to run                                                                                  |
+| `LOOM_CAPTURE_CONVERSATIONS` | `true`                                                | `false` turns the hook into a no-op                                                             |
+| `LOOM_INGEST_MAX_BYTES`      | `16777216`                                            | a larger transcript is skipped, not truncated                                                   |
+| `LOOM_INGEST_TIMEOUT`        | `120`                                                 | seconds the CLI may run (needs `timeout` or `gtimeout`); keep it under the `hooks.json` timeout |
 
 ## What Cursor sends, and what the hook reads
 

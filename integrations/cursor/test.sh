@@ -56,7 +56,7 @@ run_hook() {
   set +e
   printf '%s' "$stdin" | env -i PATH="$PATH" HOME="$WORK/home" TMPDIR="$WORK" \
     FAKE_DIR="$WORK/fake" FAKE_EXIT="${FAKE_EXIT:-0}" FAKE_SLEEP="${FAKE_SLEEP:-0}" \
-    LOOM_BIN="$WORK/loom" LOOM_API_KEY="$TOKEN" LOOM_NAMESPACE="${NS-ns1}" \
+    LOOM_BIN="$WORK/loom" LOOM_API_KEY="${KEY-$TOKEN}" LOOM_NAMESPACE="${NS-ns1}" \
     ${EXTRA_ENV:+$EXTRA_ENV} \
     bash "$HOOK" "$@" >"$WORK/out" 2>"$WORK/err"
   CODE=$?
@@ -158,6 +158,22 @@ printf '# user\nhi\n' >"$WORK/t.md"
 run_hook "" "$WORK/t.md"
 [[ "$CODE" -eq 0 ]] || fail "exit $CODE"
 grep -qx "$WORK/t.md" "$WORK/fake/argv" || fail "file not passed through"
+pass
+
+CASE="no token anywhere sends nothing"
+KEY="" run_hook "$(payload c "$WORK/t.jsonl")"
+expect_reply
+[[ ! -f "$WORK/fake/argv" ]] || fail "CLI was called"
+[[ "$ERR" == *"no token"* ]] || fail "no diagnostic"
+pass
+
+CASE="a token in ~/.loom/config.json, where loom install writes it, is enough"
+mkdir -p "$WORK/home/.loom"
+printf '{"url": "http://localhost:7777", "token": "%s"}\n' "$TOKEN" >"$WORK/home/.loom/config.json"
+KEY="" run_hook "$(payload c "$WORK/t.jsonl")"
+expect_reply
+[[ -f "$WORK/fake/argv" ]] || fail "CLI not called"
+rm -f "$WORK/home/.loom/config.json"
 pass
 
 if command -v timeout >/dev/null 2>&1; then

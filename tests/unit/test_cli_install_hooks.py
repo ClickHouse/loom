@@ -1,0 +1,671 @@
+"""`loom install` and `loom install --remove` for the code hook of Cursor (Grok Build),
+GitHub Copilot CLI, Gemini CLI and OpenCode (`server.cli.install_hooks`), in a temporary
+home with a fake `node` on PATH."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import dataclasses
+import json
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+import server.cli.install as cli
+import server.cli.install_hooks as hooks
+from server.cli.jsonc_edit import JsoncEditError, remove_nested_key, upsert_nested_key
+from server.code.domain.clients import HOOK_CLIENTS
+
+REAL_NODE = shutil.which("node")
+VERSION = hooks.bundle_version()
+
+# Answers `--version`, the self-test's read of the bundle's Cursor allow literal, and the
+# self-test's hook run, from the environment.
+FAKE_NODE = """#!/usr/bin/env bash
+case "$1" in
+  --version) echo "${FAKE_NODE_VERSION:-v20.0.0}" ;;
+  --input-type=module) printf '%s' "${FAKE_ALLOW-{\\}}" ;;
+  *) cat >/dev/null; printf '%s\\n' "${FAKE_HOOK-{\\}}" ;;
+esac
+"""
+
+
+def _token(namespaces: list[str]) -> str:
+    claims = base64.urlsafe_b64encode(json.dumps({"namespaces": namespaces}).encode())
+    return "e30." + claims.decode().rstrip("=") + ".sig"
+
+
+TOKEN = _token(["team-a"])
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    for name in (
+        "XDG_CONFIG_HOME",
+        "OPENCODE_CONFIG_DIR",
+        "COPILOT_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "LOOM_API_KEY",
+        "LOOM_CLIENT_ID",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    node = tmp_path / "bin" / "node"
+    node.parent.mkdir()
+    node.write_text(FAKE_NODE)
+    node.chmod(0o755)
+    loom = tmp_path / "bin" / "loom"
+    loom.write_text("#!/bin/sh\n")
+    loom.chmod(0o755)
+    found = {"node": str(node), "loom": str(loom)}
+    monkeypatch.setattr(hooks.shutil, "which", lambda name: found.get(name))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
+    return home
+
+
+@pytest.fixture
+def cursor_verified(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cursor as it is once a recorded session confirms its allow output."""
+    table = dict(HOOK_CLIENTS)
+    table["cursor"] = dataclasses.replace(table["cursor"], allow_verified=True)
+    monkeypatch.setattr(hooks, "HOOK_CLIENTS", table)
+    monkeypatch.setattr(cli, "HOOK_CLIENTS", table)
+
+
+def _install(*argv: str) -> int:
+    parser = argparse.ArgumentParser()
+    cli._add_install_flags(parser)
+    return cli._cmd_install(
+        parser.parse_args([*argv, "--token", TOKEN, "--server-url", "https://loom.test"])
+    )
+
+
+def _remove(*clients: str) -> int:
+    parser = argparse.ArgumentParser()
+    cli._add_install_flags(parser)
+    return cli._cmd_install(parser.parse_args(["--remove", "--client", *clients]))
+
+
+def _bundle(home: Path, version: str = VERSION) -> Path:
+    return home / ".loom" / "code-hook" / version
+
+
+def _command(home: Path, node: str, event: str, client: str) -> str:
+    return f"'{node}' '{_bundle(home)}/hooks/loom-code-shunt.mjs' {event} {client}"
+
+
+def _node() -> str:
+    found = hooks.shutil.which("node")
+    assert found
+    return found
+
+
+def _snapshot(home: Path) -> dict[str, bytes]:
+    return {
+        str(p.relative_to(home)): p.read_bytes()
+        for p in sorted(home.rglob("*"))
+        if p.is_file() and ".loom/code-hook" not in str(p)
+    }
+
+
+# ---- what install writes -------------------------------------------------------------
+
+
+def test_copilot_gets_its_own_hook_file_and_an_mcp_entry_with_the_client_header(
+    home: Path,
+) -> None:
+    assert _install("--client", "copilot") == 0
+    written = json.loads((home / ".copilot" / "hooks" / "loom-code-hook.json").read_text())
+    node = _node()
+    assert written == {
+        "version": 1,
+        "hooks": {
+            "preToolUse": [
+                {
+                    "type": "command",
+                    "matcher": "bash|view|grep|rg|.*loom_code_(symbol|callers)",
+                    "timeoutSec": 5,
+                    "bash": _command(home, node, "PreToolUse", "copilot") + " || true",
+                }
+            ],
+            "sessionEnd": [
+                {
+                    "type": "command",
+                    "timeoutSec": 5,
+                    "bash": _command(home, node, "SessionEnd", "copilot") + " || true",
+                }
+            ],
+        },
+    }
+    mcp = json.loads((home / ".copilot" / "mcp-config.json").read_text())
+    assert mcp["mcpServers"]["loom"] == {
+        "type": "http",
+        "url": "https://loom.test/mcp?toolset=coding",
+        "headers": {"Authorization": f"Bearer {TOKEN}", "X-Loom-Client": "copilot"},
+        "tools": ["*"],
+    }
+    assert (_bundle(home) / "hooks" / "loom-code-shunt.mjs").is_file()
+    config = json.loads((home / ".loom" / "config.json").read_text())
+    assert config == {"url": "https://loom.test", "token": TOKEN}
+    assert (home / ".loom" / "config.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_copilot_follows_copilot_home(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "copilot"))
+    assert _install("--client", "copilot") == 0
+    assert (tmp_path / "copilot" / "hooks" / "loom-code-hook.json").is_file()
+    assert (tmp_path / "copilot" / "mcp-config.json").is_file()
+
+
+def test_gemini_entries_merge_under_hooks_and_keep_the_users_own(home: Path) -> None:
+    settings = home / ".gemini" / "settings.json"
+    settings.parent.mkdir()
+    mine = {"matcher": "write_file", "hooks": [{"type": "command", "command": "./lint.sh"}]}
+    before = {"ui": {"theme": "Dracula"}, "hooks": {"BeforeTool": [mine], "AfterTool": [mine]}}
+    settings.write_text(json.dumps(before, indent=2) + "\n")
+    assert _install("--client", "gemini") == 0
+    written = json.loads(settings.read_text())
+    node = _node()
+
+    def entry(event: str) -> dict[str, object]:
+        return {
+            "type": "command",
+            "name": "loom-code-hook",
+            "timeout": 5000,
+            "command": _command(home, node, event, "gemini"),
+        }
+
+    assert written["ui"] == {"theme": "Dracula"}
+    assert written["hooks"] == {
+        "BeforeTool": [
+            mine,
+            {
+                "matcher": "read_file|grep_search|search_file_content|run_shell_command"
+                "|mcp_.*_loom_code_(symbol|callers)",
+                "hooks": [entry("PreToolUse")],
+            },
+        ],
+        "AfterTool": [mine],
+        "SessionEnd": [{"hooks": [entry("SessionEnd")]}],
+    }
+    assert written["mcpServers"]["loom"]["headers"]["X-Loom-Client"] == "gemini"
+
+
+def test_opencode_gets_a_plugin_directory_that_loads_the_bundle(home: Path) -> None:
+    assert _install("--client", "opencode") == 0
+    plugin = home / ".config" / "opencode" / "plugins" / "loom-code-hook" / "server.js"
+    assert plugin.read_text() == (
+        "// Written by `loom install --client opencode`; "
+        "`loom install --remove --client opencode` deletes it.\n"
+        f'export {{ default }} from "file://{_bundle(home)}/opencode/plugin.mjs";\n'
+    )
+    mcp = json.loads((home / ".config" / "opencode" / "opencode.json").read_text())
+    assert mcp["mcp"]["servers"]["loom"]["headers"]["X-Loom-Client"] == "opencode"
+
+
+def test_cursor_entries_merge_into_hooks_json_once_its_allow_output_is_verified(
+    home: Path, cursor_verified: None
+) -> None:
+    path = home / ".cursor" / "hooks.json"
+    path.parent.mkdir()
+    mine = {"command": "./hooks/audit.sh"}
+    path.write_text(json.dumps({"version": 1, "hooks": {"preToolUse": [mine]}}, indent=2) + "\n")
+    assert _install("--client", "cursor", "--no-record-sessions") == 0
+    node = _node()
+    assert json.loads(path.read_text()) == {
+        "version": 1,
+        "hooks": {
+            "preToolUse": [
+                mine,
+                {
+                    "command": _command(home, node, "PreToolUse", "cursor"),
+                    "matcher": "Shell|Grep|Read|MCP:.*loom_code_(symbol|callers)",
+                    "timeout": 5,
+                },
+            ],
+            "sessionEnd": [{"command": _command(home, node, "SessionEnd", "cursor"), "timeout": 5}],
+        },
+    }
+
+
+def test_cursor_without_a_verified_allow_output_gets_mcp_and_no_code_hook(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert not HOOK_CLIENTS["cursor"].allow_verified
+    assert _install("--client", "cursor") == 0
+    out = capsys.readouterr().out
+    assert "cursor: the code hook was not installed: no recorded Cursor (Grok Build)" in out
+    assert not (home / ".cursor" / "hooks.json").exists()
+    mcp = json.loads((home / ".cursor" / "mcp.json").read_text())
+    assert mcp["mcpServers"]["loom"]["headers"]["X-Loom-Client"] == "cursor"
+
+
+def test_hook_flag_on_cursor_without_a_verified_allow_output_exits_2(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _install("--client", "cursor", "--hook") == 2
+    assert "no recorded Cursor (Grok Build) session" in capsys.readouterr().err
+    assert not (home / ".cursor").exists()
+
+
+# ---- reruns, upgrades and removal ----------------------------------------------------
+
+
+@pytest.mark.parametrize("client", ["copilot", "gemini", "opencode", "cursor"])
+def test_a_second_run_is_byte_identical_and_remove_restores_the_users_files(
+    home: Path, client: str, cursor_verified: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    user = {
+        "gemini": (".gemini/settings.json", {"ui": {"theme": "x"}, "hooks": {"AfterTool": []}}),
+        "cursor": (".cursor/hooks.json", {"version": 1, "hooks": {"stop": [{"command": "x"}]}}),
+        "copilot": (".copilot/mcp-config.json", {"mcpServers": {"git": {"command": "uvx"}}}),
+        "opencode": (".config/opencode/opencode.json", {"theme": "dark"}),
+    }
+    name, doc = user[client]
+    (home / name).parent.mkdir(parents=True)
+    (home / name).write_text(json.dumps(doc, indent=2) + "\n")
+    (home / ".loom").mkdir()
+    (home / ".loom" / "config.json").write_text(json.dumps({"url": "u", "token": "t"}))
+    pristine = _snapshot(home)
+
+    assert _install("--client", client, "--no-record-sessions") == 0
+    first = _snapshot(home)
+    capsys.readouterr()
+    assert _install("--client", client, "--no-record-sessions") == 0
+    assert _snapshot(home) == first
+    assert f"✓ {client}: code hook unchanged → " in capsys.readouterr().out
+
+    assert _remove(client) == 0
+    after = _snapshot(home)
+    # ~/.loom/config.json keeps the url and token other clients read.
+    assert after.pop(".loom/config.json") == first[".loom/config.json"]
+    pristine.pop(".loom/config.json")
+    assert after == pristine
+    assert not (home / ".loom" / "code-hook").exists() or not any(
+        (home / ".loom" / "code-hook").iterdir()
+    )
+    capsys.readouterr()
+    assert _remove(client) == 0
+    assert capsys.readouterr().out == f"{client}: nothing to remove\n"
+
+
+def test_remove_prints_one_line_per_thing_it_removes(
+    home: Path, cursor_verified: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    (_bundle(home, "1.2.250") / "hooks").mkdir(parents=True)
+    wrapper = _bundle(home) / "cursor" / "loom-session-hook.sh"
+    assert wrapper.is_file()
+    capsys.readouterr()
+    assert _remove("cursor") == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "✓ cursor: removed the code hook entries from ~/.cursor/hooks.json",
+        "✓ cursor: removed MCP entry 'loom' from ~/.cursor/mcp.json",
+        f"✓ cursor: removed the capture wrapper ~/.loom/code-hook/{VERSION}/cursor/"
+        "loom-session-hook.sh",
+        "✓ removed code-hook bundle 1.2.250 (no client names it)",
+        f"✓ removed code-hook bundle {VERSION} (no client names it)",
+    ]
+    assert not (home / ".cursor" / "hooks.json").exists()
+    assert (home / ".loom" / "config.json").is_file()
+
+
+def test_remove_leaves_an_mcp_entry_install_did_not_write(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mcp = home / ".gemini" / "settings.json"
+    mcp.parent.mkdir()
+    text = json.dumps({"mcpServers": {"loom": {"httpUrl": "https://other/mcp"}}}, indent=2)
+    mcp.write_text(text + "\n")
+    assert _remove("gemini") == 0
+    assert mcp.read_text() == text + "\n"
+    out = capsys.readouterr().out
+    assert "left 'loom' in ~/.gemini/settings.json" in out
+    assert "delete it by hand" in out
+
+
+def test_a_newer_bundle_moves_the_entries_and_prunes_the_old_version(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _install("--client", "copilot") == 0
+    path = home / ".copilot" / "hooks" / "loom-code-hook.json"
+    old = _bundle(home, "1.2.250")
+    _bundle(home).rename(old)
+    path.write_text(path.read_text().replace(f"/{VERSION}/", "/1.2.250/"))
+    capsys.readouterr()
+    assert _install("--client", "copilot") == 0
+    out = capsys.readouterr().out
+    assert f"✓ copilot: code hook updated 1.2.250 → {VERSION} → ~/.copilot/hooks/" in out
+    assert "  Stop recording: LOOM_SHUNT_REPORT=off" in out
+    assert "✓ removed code-hook bundle 1.2.250 (no client names it)" in out
+    assert not old.exists()
+    assert "/1.2.250/" not in path.read_text()
+
+
+# ---- output and choices --------------------------------------------------------------
+
+
+def test_the_first_install_prints_what_the_hook_does_and_records(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _install("--client", "copilot") == 0
+    out = capsys.readouterr().out
+    node = _node()
+    block = (
+        "✓ copilot: code hook → ~/.copilot/hooks/loom-code-hook.json "
+        "(preToolUse: bash, view, grep, rg; sessionEnd)\n"
+        f"  runs {node} ~/.loom/code-hook/{VERSION}/hooks/loom-code-shunt.mjs\n"
+        "  experimental, checked with GitHub Copilot CLI 1.0.125; view, grep and rg are "
+        "observed, never refused\n"
+        "  Code lookups and the paths and line ranges of local reads and searches the hook "
+        "checks are recorded per session; the repository's maintainers can see them.\n"
+        "  Hook off for one repository: git config loom.codeShunt off    "
+        "Hook off everywhere: LOOM_CODE_SHUNT=off (reads are still recorded)\n"
+        "  Stop recording: LOOM_SHUNT_REPORT=off (in the environment GitHub Copilot CLI "
+        "starts in)\n"
+        "  Check: loom doctor --client\n"
+        "  Remove: loom install --remove --client copilot\n"
+    )
+    assert block in out
+
+
+def test_a_dry_run_writes_nothing(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _install("--client", "gemini", "copilot", "--dry-run") == 0
+    assert not any(p.is_file() for p in home.rglob("*"))
+    out = capsys.readouterr().out
+    assert "would write ~/.gemini/settings.json:" in out
+    assert "would write ~/.copilot/hooks/loom-code-hook.json:" in out
+    assert TOKEN not in out
+
+
+def test_no_hook_writes_the_mcp_entry_only(home: Path) -> None:
+    assert _install("--client", "gemini", "--no-hook") == 0
+    written = json.loads((home / ".gemini" / "settings.json").read_text())
+    assert "hooks" not in written and "loom" in written["mcpServers"]
+    assert not (home / ".loom").exists()
+
+
+def test_auto_detect_without_a_terminal_writes_mcp_only_and_says_how_to_add_the_hook(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (home / ".gemini").mkdir()
+    (home / ".gemini" / "settings.json").write_text("{}\n")
+    parser = argparse.ArgumentParser()
+    cli._add_install_flags(parser)
+    assert cli._cmd_install(parser.parse_args(["--token", TOKEN])) == 0
+    assert "To add the code hook: loom install --client gemini" in capsys.readouterr().out
+    assert "hooks" not in json.loads((home / ".gemini" / "settings.json").read_text())
+
+
+def test_auto_detect_on_a_terminal_asks_and_installs_on_yes(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (home / ".gemini").mkdir()
+    (home / ".gemini" / "settings.json").write_text("{}\n")
+    (home / ".copilot").mkdir()
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    asked: list[str] = []
+
+    def answer(prompt: str) -> str:
+        asked.append(prompt)
+        return "y" if "Gemini CLI" in prompt else "n"
+
+    monkeypatch.setattr("builtins.input", answer)
+    parser = argparse.ArgumentParser()
+    cli._add_install_flags(parser)
+    assert cli._cmd_install(parser.parse_args(["--token", TOKEN])) == 0
+    assert "hooks" in json.loads((home / ".gemini" / "settings.json").read_text())
+    assert not (home / ".copilot" / "hooks").exists()
+    copilot = next(p for p in asked if "GitHub Copilot CLI" in p)
+    assert copilot == (
+        "Add the Loom code hook for GitHub Copilot CLI? It answers whole-file reads and "
+        "one-file symbol searches from the code index, and records the paths of the reads "
+        "and searches it checks; the repository's maintainers can see them. Experimental, "
+        "checked with GitHub Copilot CLI 1.0.125; view, grep and rg are observed, never "
+        "refused. [y/N] "
+    )
+
+
+def test_hook_with_auto_detect_installs_every_detected_hook_without_asking(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (home / ".gemini").mkdir()
+    (home / ".gemini" / "settings.json").write_text("{}\n")
+    (home / ".copilot").mkdir()
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail(prompt))
+    parser = argparse.ArgumentParser()
+    cli._add_install_flags(parser)
+    assert cli._cmd_install(parser.parse_args(["--token", TOKEN, "--hook"])) == 0
+    assert (home / ".copilot" / "hooks" / "loom-code-hook.json").is_file()
+    assert "hooks" in json.loads((home / ".gemini" / "settings.json").read_text())
+
+
+def test_the_cursor_question_carries_the_observed_read(
+    home: Path, cursor_verified: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    asked: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or "n")
+    assert hooks.chosen_clients(["cursor"], named=False, hook=None, dry_run=False) == []
+    assert "checked with Cursor (Grok Build) 3.32.10; Read is observed, never refused" in asked[0]
+
+
+def test_hook_on_a_plugin_client_says_the_plugin_ships_it(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli, "_install_claude_code_mcp", lambda **kwargs: True)
+    monkeypatch.setattr(cli, "_install_claude_code_capture", lambda *a, **k: True)
+    assert _install("--client", "claude-code", "--hook") == 0
+    assert (
+        "Claude Code: the code hook ships with the plugin; --hook has no effect"
+        in capsys.readouterr().out
+    )
+
+
+def test_cursor_capture_asks_the_record_sessions_question_and_writes_its_wrapper(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    assert _install("--client", "cursor") == 0
+    out = capsys.readouterr().out
+    assert cli.RECORD_SESSIONS_COPY in out
+    assert "turns are stored once namespace team-a has Record conversations on" in out
+    wrapper = _bundle(home) / "cursor" / "loom-session-hook.sh"
+    assert wrapper.stat().st_mode & 0o777 == 0o700
+    text = wrapper.read_text()
+    assert "export LOOM_BASE_URL='https://loom.test' LOOM_NAMESPACE='team-a'" in text
+    assert f"exec '{_bundle(home)}/cursor/cursor-session-hook.sh' \"$@\"" in text
+    assert TOKEN not in text
+    assert json.loads((home / ".cursor" / "hooks.json").read_text()) == {
+        "version": 1,
+        "hooks": {"sessionEnd": [{"command": f"'{wrapper}'", "timeout": 150}]},
+    }
+
+
+def test_cursor_capture_is_kept_on_a_rerun_and_goes_with_no_record_sessions(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    hooks_json = home / ".cursor" / "hooks.json"
+    written = hooks_json.read_bytes()
+    capsys.readouterr()
+    # A rerun on a terminal keeps the stored answer without asking again.
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail(prompt))
+    assert _install("--client", "cursor") == 0
+    assert hooks_json.read_bytes() == written
+    assert "transcript capture" not in capsys.readouterr().out
+    assert _install("--client", "cursor", "--no-record-sessions") == 0
+    assert not hooks_json.exists()
+    assert not (_bundle(home) / "cursor" / "loom-session-hook.sh").exists()
+
+
+def test_cursor_capture_needs_a_token_with_one_namespace(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    parser = argparse.ArgumentParser()
+    cli._add_install_flags(parser)
+    args = parser.parse_args(
+        ["--client", "cursor", "--record-sessions", "--token", _token(["a", "b"])]
+    )
+    assert cli._cmd_install(args) == 0
+    assert "does not name exactly one namespace" in capsys.readouterr().out
+    assert not (home / ".cursor" / "hooks.json").exists()
+
+
+# ---- failures ------------------------------------------------------------------------
+
+
+def test_the_cursor_self_test_refuses_when_the_hook_prints_another_allow(
+    home: Path,
+    cursor_verified: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("FAKE_ALLOW", '{"permission":"allow"}')
+    monkeypatch.setenv("FAKE_HOOK", "{}")
+    assert _install("--client", "cursor", "--no-record-sessions") == 1
+    err = capsys.readouterr().err
+    assert (
+        "ERROR (cursor): the code hook did not print Cursor's allow output; "
+        "~/.cursor/hooks.json was not changed" in err
+    )
+    assert "installed: none; failed: cursor" in err
+    assert not (home / ".cursor" / "hooks.json").exists()
+
+
+@pytest.mark.skipif(REAL_NODE is None, reason="needs node on PATH")
+def test_the_shipped_hook_passes_the_cursor_self_test(home: Path) -> None:
+    bundle, _ = hooks.install_bundle(dry_run=False)
+    assert REAL_NODE
+    hooks._cursor_self_test(REAL_NODE, bundle)
+
+
+@pytest.mark.parametrize("version", ["v16.20.0", ""])
+def test_an_old_or_missing_node_skips_the_hook_and_still_writes_mcp(
+    home: Path,
+    version: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    if version:
+        monkeypatch.setenv("FAKE_NODE_VERSION", version)
+    else:
+        monkeypatch.setattr(hooks.shutil, "which", lambda name: None)
+    assert _install("--client", "gemini", "copilot") == 1
+    err = capsys.readouterr().err
+    found = f"{version} at " if version else "none"
+    assert f"ERROR (gemini): the code hook needs Node 18 or newer on PATH (found: {found}" in err
+    assert "installed: none; failed: gemini, copilot" in err
+    assert "hooks" not in json.loads((home / ".gemini" / "settings.json").read_text())
+    assert (home / ".copilot" / "mcp-config.json").is_file()
+    assert not (home / ".copilot" / "hooks").exists()
+
+
+def test_a_failing_client_does_not_stop_the_next(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings = home / ".gemini" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text('{"hooks": {"BeforeTool": {"not": "a list"}}}\n')
+    assert _install("--client", "gemini", "copilot") == 1
+    err = capsys.readouterr().err
+    assert 'ERROR (gemini): ~/.gemini/settings.json: "hooks.BeforeTool" is not a list' in err
+    assert "installed: copilot; failed: gemini" in err
+    assert (home / ".copilot" / "hooks" / "loom-code-hook.json").is_file()
+
+
+def test_a_config_with_comments_is_refused_with_the_entries_to_add(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings = home / ".gemini" / "settings.json"
+    settings.parent.mkdir()
+    text = '{\n  // mine\n  "ui": {}\n}\n'
+    settings.write_text(text)
+    failed = hooks.install_hooks(
+        ["gemini"], server_url="https://loom.test", token=TOKEN, dry_run=False, record_sessions=None
+    )
+    assert failed == ["gemini"]
+    err = capsys.readouterr().err
+    assert "~/.gemini/settings.json holds comments" in err
+    assert 'Add this under "hooks" yourself:' in err and '"BeforeTool"' in err
+    assert settings.read_text() == text
+
+
+def test_windows_writes_mcp_only(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mcp = tmp_path / "gemini.json"
+    monkeypatch.setattr(cli, "_resolve_install_path", lambda client: mcp)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _install("--client", "gemini") == 0
+    assert "gemini: the code hook supports macOS and Linux in this build" in capsys.readouterr().out
+    assert "hooks" not in json.loads(mcp.read_text())
+    assert not (home / ".loom").exists()
+
+
+def test_a_missing_bundle_fails_the_client(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(hooks, "BUNDLE", tmp_path / "absent")
+    assert _install("--client", "copilot") == 1
+    assert (
+        "ERROR (copilot): this loom has no code-hook bundle (integrations/code-hook); "
+        "reinstall loom" in capsys.readouterr().err
+    )
+
+
+def test_remove_refuses_other_clients_with_their_own_command(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _remove("claude-code", "cursor") == 2
+    err = capsys.readouterr().err
+    assert "claude plugin uninstall clickhouse-loom@loom" in err
+    assert _remove("codex") == 2
+    assert "codex plugin remove loom@loom" in capsys.readouterr().err
+    parser = argparse.ArgumentParser()
+    cli._add_install_flags(parser)
+    assert cli._cmd_install(parser.parse_args(["--remove"])) == 2
+    assert "--remove needs --client" in capsys.readouterr().err
+
+
+# ---- the JSONC removal ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{\n  // keep\n  "theme": "dark"\n}\n',
+        '{"mcp": {"servers": {"other": {"url": "x"}}}}',
+        '{"mcp": {"servers": {}, "other": 1}, "theme": "dark",}',
+        "{}",
+    ],
+)
+def test_remove_nested_key_takes_out_what_upsert_added(text: str) -> None:
+    entry = {"type": "remote", "url": "http://h"}
+    added, _ = upsert_nested_key(text, ("mcp", "servers"), "loom", entry)
+    removed, value = remove_nested_key(added, ("mcp", "servers"), "loom")
+    assert value == entry
+    assert "loom" not in removed
+    assert remove_nested_key(removed, ("mcp", "servers"), "loom") == (removed, None)
+    if "// keep" in text:
+        assert "// keep" in removed
+
+
+def test_remove_nested_key_drops_sections_it_empties_and_keeps_the_rest() -> None:
+    text = '{\n  "a": 1, // one\n  "mcp": {"servers": {"loom": {"url": "x"}}},\n  "b": 2\n}\n'
+    removed, value = remove_nested_key(text, ("mcp", "servers"), "loom")
+    assert value == {"url": "x"}
+    assert removed == '{\n  "a": 1, // one\n  "b": 2\n}\n'
+    with pytest.raises(JsoncEditError):
+        remove_nested_key('{"mcp": 1}', ("mcp", "servers"), "loom")

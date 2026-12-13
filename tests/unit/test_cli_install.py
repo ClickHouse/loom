@@ -10,6 +10,7 @@ import pytest
 
 import server.cli.install as cli
 from server.cli.jsonc_edit import JsoncEditError, upsert_nested_key
+from server.code.domain.clients import HOOK_INSTALL_CLIENTS
 from server.identity.app.token_clients import MCP_CLIENTS, client_config
 
 
@@ -22,7 +23,10 @@ def _no_plugin_home(tmp_path_factory, monkeypatch: pytest.MonkeyPatch):
 
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    # The code hook's files (~/.loom/code-hook, ~/.loom/config.json) follow $HOME.
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("CLAUDE_CONFIG_DIR", "COPILOT_HOME", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(name, raising=False)
     return home
 
 
@@ -111,7 +115,7 @@ def test_install_one_gemini_writes_http_url_and_keeps_other_settings(
         # Gemini CLI reads streamable HTTP from httpUrl, and is a coding agent
         assert d["mcpServers"]["loom"] == {
             "httpUrl": "https://h/mcp?toolset=coding",
-            "headers": {"Authorization": f"Bearer {token}"},
+            "headers": {"Authorization": f"Bearer {token}", "X-Loom-Client": "gemini"},
         }
         assert d["ui"] == {"theme": "Dracula"} and d["mcpServers"]["other"] == other
 
@@ -145,7 +149,7 @@ def test_install_one_refuses_a_settings_file_with_comments_and_prints_the_entry(
     assert pasted == {
         "loom": {
             "httpUrl": "https://h/mcp?toolset=coding",
-            "headers": {"Authorization": "Bearer <token>"},
+            "headers": {"Authorization": "Bearer <token>", "X-Loom-Client": "gemini"},
         }
     }
     assert token not in err
@@ -535,7 +539,7 @@ def test_install_reads_the_saved_token_and_the_shared_base_url(
     entry = json.loads(cfg.read_text())["mcpServers"]["loom"]
     assert entry == {
         "url": "https://hosted.example/mcp?toolset=coding",
-        "headers": {"Authorization": "Bearer SAVED"},
+        "headers": {"Authorization": "Bearer SAVED", "X-Loom-Client": "cursor"},
     }
 
 
@@ -597,13 +601,20 @@ def test_install_gives_each_client_the_toolset_the_server_setup_gives(
     client: str, tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An empty --toolset writes the URL the dashboard's and the token setup's
-    entry for the client carries: `coding` for a coding agent, else bare."""
+    entry for the client carries: `coding` for a coding agent, else bare. A client whose
+    code hook `loom install` installs also gets the `X-Loom-Client` header."""
     cfg = tmp_path / client / "config.json"
     monkeypatch.setattr(cli, "_resolve_install_path", lambda c: cfg)
     assert cli._install_one(client, token="T", server_url="https://h", name="loom", dry_run=False)
     setup = client_config(client, "https://h/mcp", "T")
     key = setup["config_key"]
-    assert json.loads(cfg.read_text())[key] == setup["config"][key]
+    expected = setup["config"][key]
+    if client in HOOK_INSTALL_CLIENTS:
+        held = expected
+        while "loom" not in held:
+            held = next(iter(held.values()))
+        held["loom"]["headers"]["X-Loom-Client"] = client
+    assert json.loads(cfg.read_text())[key] == expected
 
 
 _ZED_SETTINGS = """\
@@ -1577,7 +1588,7 @@ def _opencode_entry(token: str) -> dict[str, object]:
     return {
         "type": "remote",
         "url": "https://h/mcp?toolset=coding",
-        "headers": {"Authorization": f"Bearer {token}"},
+        "headers": {"Authorization": f"Bearer {token}", "X-Loom-Client": "opencode"},
     }
 
 
@@ -1910,7 +1921,7 @@ def test_codex_asks_on_a_terminal(
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     asked: list[str] = []
     monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or reply)
-    assert cli._codex_record_sessions(None, dry_run=False) is answer
+    assert cli._record_sessions_answer(None, dry_run=False) is answer
     assert asked == ["Keep full session transcripts? [y/N] "]
     assert cli.RECORD_SESSIONS_COPY in capsys.readouterr().out
 
@@ -1921,9 +1932,9 @@ def test_codex_without_a_terminal_or_in_a_dry_run_writes_no_answer(
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("nobody to ask"))
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    assert cli._codex_record_sessions(None, dry_run=True) is None
+    assert cli._record_sessions_answer(None, dry_run=True) is None
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
-    assert cli._codex_record_sessions(None, dry_run=False) is None
+    assert cli._record_sessions_answer(None, dry_run=False) is None
     assert cli._install_codex_capture("https://h", "T", dry_run=False, record_sessions=None)
     assert "record_sessions" not in _codex_config(tmp_path)
 

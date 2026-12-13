@@ -12,15 +12,22 @@ can recall those lessons.
 
 Cursor gets Loom in three pieces:
 
-| Piece              | What it gives                                      | How                                                                                                                                                     |
-| ------------------ | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| MCP tools          | the `loom_*` tools in Cursor's agent               | the [plugin](#plugin), the [install link](#mcp-tools) for a local single-user server, or `loom install --client cursor` ([MCP clients](mcp-clients.md)) |
-| Skills             | the root [skills](standalone-skills.md)            | the [plugin](#plugin), or `npx skills add ClickHouse/loom --skill loom loom-memory loom-code loom-status`                                               |
-| Transcript capture | each conversation's turns in `conversation.append` | the `sessionEnd` hook `integrations/cursor/cursor-session-hook.sh`                                                                                      |
+| Piece              | What it gives                                      | How                                                                                                                                                      |
+| ------------------ | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MCP tools          | the `loom_*` tools in Cursor's agent               | the [plugin](#plugin), the [install link](#mcp-tools) for a local single-user server, or `loom install --client cursor` ([MCP clients](mcp-clients.md))  |
+| Skills             | the root [skills](standalone-skills.md)            | the [plugin](#plugin), or `npx skills add ClickHouse/loom --skill loom loom-memory loom-code loom-status`                                                |
+| Transcript capture | each conversation's turns in `conversation.append` | the `sessionEnd` hook `integrations/cursor/cursor-session-hook.sh`, which `loom install --client cursor --record-sessions` registers ([below](#install)) |
 
-The Cursor plugin carries the MCP entry and the `loom`, `loom-memory`, `loom-code` and `loom-status` skills, and has no
-hooks: no code shunt and no capture of tool calls, runs or working memory; the
-[Claude Code](claude-code.md) and [Codex](codex.md) plugins have those.
+The Cursor plugin carries the MCP entry and the `loom`, `loom-memory`, `loom-code` and
+`loom-status` skills, and has no hooks. The code hook, which answers whole-file reads and
+one-file symbol searches from the code index, installs with `loom install --client cursor`
+once a recorded Cursor session confirms the output it prints for a call it lets run; until
+then that command writes the MCP entry and transcript capture only
+([code hook in other clients](../../guides/code-hook-in-other-clients.md#cursor-grok-build)).
+Its checked version and the tools it would refuse or only observe are in the
+[client table](../code-index/agent-use.md#clients-with-a-code-hook). Capture of tool
+calls, runs and working memory is in the [Claude Code](claude-code.md) and
+[Codex](codex.md) plugins.
 
 ## Plugin
 
@@ -151,11 +158,22 @@ access to that index. When saved lessons exist for the hit, they can accompany t
 
 ## Transcript capture
 
-A hook you register yourself. `cursor-session-hook.sh` hands a finished conversation's
+A `sessionEnd` hook. `cursor-session-hook.sh` hands a finished conversation's
 transcript to `loom ingest-transcript`, which posts each turn to `conversation.append`.
 Turns are stored only when the namespace has conversation logging on.
 
 ### Install
+
+`loom install --client cursor --record-sessions` registers the hook (on a terminal,
+answering yes to its "Keep full session transcripts?" question does the same). It keeps
+the token in `~/.loom/config.json`, writes a wrapper,
+`~/.loom/code-hook/<version>/cursor/loom-session-hook.sh`, that sets `LOOM_BASE_URL`,
+`LOOM_NAMESPACE` (the token's one namespace; a token with several gets no capture) and the
+`loom` CLI's directory on `PATH` before it runs the hook, and adds the wrapper to
+`~/.cursor/hooks.json` as a `sessionEnd` entry. Step 5 below is still yours.
+`loom install --remove --client cursor` takes the entry and the wrapper out.
+
+For a custom setup, register the hook by hand:
 
 1. Install the `loom` CLI from a Loom checkout (`pip install -e .`) or from git
    (`pip install "git+https://github.com/ClickHouse/loom"`), with `python3` on `PATH`.
@@ -186,16 +204,16 @@ Turns are stored only when the namespace has conversation logging on.
    on the dashboard's Conversations page, or `conversation.set_logging`). Until then the
    server accepts the turns and stores none.
 
-| Variable                     | Default                 | Meaning                                                                                         |
-| ---------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------- |
-| `LOOM_NAMESPACE`             | required                | namespace the thread is written to                                                              |
-| `LOOM_API_KEY`               | `~/.loom/token`         | the token; the CLI reads it from the environment, so it never appears on the command line       |
-| `LOOM_BASE_URL`              | `http://localhost:7777` | Loom server                                                                                     |
-| `LOOM_AGENT`                 | `cursor`                | `agent` on the conversation rows                                                                |
-| `LOOM_BIN`                   | `loom`                  | the CLI to run                                                                                  |
-| `LOOM_CAPTURE_CONVERSATIONS` | `true`                  | `false` turns the hook into a no-op                                                             |
-| `LOOM_INGEST_MAX_BYTES`      | `16777216`              | a larger transcript is skipped, not truncated                                                   |
-| `LOOM_INGEST_TIMEOUT`        | `120`                   | seconds the CLI may run (needs `timeout` or `gtimeout`); keep it under the `hooks.json` timeout |
+| Variable                     | Default                                               | Meaning                                                                                         |
+| ---------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `LOOM_NAMESPACE`             | required                                              | namespace the thread is written to                                                              |
+| `LOOM_API_KEY`               | `~/.loom/config.json`'s `token`, else `~/.loom/token` | the token; the CLI reads it from the environment, so it never appears on the command line       |
+| `LOOM_BASE_URL`              | `http://localhost:7777`                               | Loom server                                                                                     |
+| `LOOM_AGENT`                 | `cursor`                                              | `agent` on the conversation rows                                                                |
+| `LOOM_BIN`                   | `loom`                                                | the CLI to run                                                                                  |
+| `LOOM_CAPTURE_CONVERSATIONS` | `true`                                                | `false` turns the hook into a no-op                                                             |
+| `LOOM_INGEST_MAX_BYTES`      | `16777216`                                            | a larger transcript is skipped, not truncated                                                   |
+| `LOOM_INGEST_TIMEOUT`        | `120`                                                 | seconds the CLI may run (needs `timeout` or `gtimeout`); keep it under the `hooks.json` timeout |
 
 ### What the hook reads
 

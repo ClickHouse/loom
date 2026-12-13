@@ -34,6 +34,9 @@ class HookClient:
     # calls of the tool an answer named are measured: by the server (MCP calls carry the
     # session) or by the hook's follow-up row with a fixture
     tool_follow_verified: bool
+    # a recorded session showed that the allow output lib/allow-output.mjs holds for the
+    # client lets a call run; until then `loom install` writes no code hook entry for it
+    allow_verified: bool
 
     @property
     def install_hint(self) -> str:
@@ -84,6 +87,7 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                 mcp_attributed="session",
                 refusal_verified=True,
                 tool_follow_verified=True,
+                allow_verified=True,
             ),
             HookClient(
                 id="codex",
@@ -95,6 +99,7 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                 mcp_attributed="client",
                 refusal_verified=True,
                 tool_follow_verified=False,
+                allow_verified=True,
             ),
             HookClient(
                 id="cursor",
@@ -106,6 +111,7 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                 mcp_attributed="header",
                 refusal_verified=False,
                 tool_follow_verified=False,
+                allow_verified=False,
             ),
             HookClient(
                 id="copilot",
@@ -117,6 +123,7 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                 mcp_attributed="header",
                 refusal_verified=False,
                 tool_follow_verified=False,
+                allow_verified=True,
             ),
             HookClient(
                 id="gemini",
@@ -133,6 +140,7 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                 mcp_attributed="header",
                 refusal_verified=True,
                 tool_follow_verified=True,
+                allow_verified=True,
             ),
             HookClient(
                 id="opencode",
@@ -144,9 +152,14 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                 mcp_attributed="header",
                 refusal_verified=True,
                 tool_follow_verified=True,
+                allow_verified=True,
             ),
         )
     }
+)
+# The clients whose code hook `loom install --client <id>` installs.
+HOOK_INSTALL_CLIENTS: tuple[str, ...] = tuple(
+    c for c in HOOK_CLIENTS if c not in PLUGIN_HOOK_CLIENTS
 )
 # Clients whose calls the adoption report counts: every agent client; people's dashboard
 # calls are not.

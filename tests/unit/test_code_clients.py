@@ -69,6 +69,17 @@ def test_the_plugin_clients_get_their_hook_from_the_plugin():
     assert clients.HOOK_CLIENTS["cursor"].install_hint == "loom install --client cursor"
 
 
+def test_loom_install_installs_the_hook_of_the_clients_without_a_plugin():
+    assert clients.HOOK_INSTALL_CLIENTS == ("cursor", "copilot", "gemini", "opencode")
+    # Cursor's allow literal waits on a recorded session (lib/allow-output.mjs), so
+    # `loom install` writes no code hook entry for it until one does.
+    waiting = {c.id for c in clients.HOOK_CLIENTS.values() if not c.allow_verified}
+    assert waiting == {"cursor"}
+    root = Path(__file__).resolve().parents[2]
+    allow = (root / "integrations/claude-code-plugin/lib/allow-output.mjs").read_text()
+    assert "Unverified" in allow
+
+
 def test_the_client_table_has_one_aligned_row_per_hook_client():
     text = clients.render_client_table(clients.HOOK_CLIENTS)
     rows = text.splitlines()

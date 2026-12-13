@@ -1,0 +1,796 @@
+"""The code hook of the clients whose hook ships with no Loom plugin (`HOOK_INSTALL_CLIENTS`:
+Cursor (Grok Build), GitHub Copilot CLI, Gemini CLI, OpenCode), for `loom install`.
+
+Install copies the bundle the server package ships (`integrations/code-hook/`) to
+~/.loom/code-hook/<version>/, writes url + token to ~/.loom/config.json, which the hook
+reads, and points the client's hook configuration at the bundle: entries merged into
+Cursor's ~/.cursor/hooks.json and Gemini CLI's ~/.gemini/settings.json, a file of its own
+in Copilot CLI's hooks directory, a plugin directory of its own in OpenCode's. `--remove`
+takes out those entries, the MCP entry install wrote, Cursor's capture wrapper, and the
+bundle versions no client names any more.
+
+An entry is Loom's when it names a path under ~/.loom/code-hook/<version>/ (`_OURS`):
+install replaces such entries, which moves them to the new version, and removal deletes
+exactly those; no other entry is read or rewritten. The entries are shell command lines
+with a resolved Node path, so the hook installs on macOS and Linux only.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from server.cli._client import jwt_claims
+from server.cli._paths import write_private
+from server.cli.install import (
+    _has_json_comments,
+    _record_sessions_answer,
+    _resolve_install_path,
+    opencode_config_dir,
+    write_loom_config,
+)
+from server.cli.jsonc_edit import JsoncEditError, remove_nested_key
+from server.code.domain.clients import HOOK_CLIENTS, HOOK_INSTALL_CLIENTS, PLUGIN_HOOK_CLIENTS
+from server.core.paths import SHIPPED_ROOT
+from server.identity.app.token_clients import config_path_keys
+
+BUNDLE = SHIPPED_ROOT / "integrations" / "code-hook"
+MIN_NODE = (18, 0, 0)
+# not a setting: how long `node --version` and the Cursor self-test may take
+NODE_TIMEOUT_S = 5
+# The timeout each client's entry carries: the hook prints its allow output at its own
+# deadline (HOOK_DEADLINE_MS in lib/code-contract.mjs), before it.
+HOOK_TIMEOUT_S = 5  # not a setting: above the hook's fixed deadline
+# Cursor's capture runs `loom ingest-transcript` for up to its 120 s LOOM_INGEST_TIMEOUT
+# (integrations/cursor/README.md).
+CAPTURE_TIMEOUT_S = 150  # not a setting: above the capture's own timeout
+
+_SHUNT = "hooks/loom-code-shunt.mjs"
+_WRAPPER = "cursor/loom-session-hook.sh"
+_OPENCODE_PLUGIN = "opencode/plugin.mjs"
+# A path into an installed bundle; the group is the bundle version.
+_OURS = re.compile(
+    r"/\.loom/code-hook/([0-9A-Za-z.+-]+)/"
+    r"(?:hooks/loom-code-shunt\.mjs|cursor/loom-session-hook\.sh|opencode/plugin\.mjs)"
+)
+_VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+-]*")
+# Each client's pre-tool and session-end events, as its hook configuration names them.
+_EVENTS = {
+    "cursor": ("preToolUse", "sessionEnd"),
+    "copilot": ("preToolUse", "sessionEnd"),
+    "gemini": ("BeforeTool", "SessionEnd"),
+    "opencode": ("execute.before", ""),
+}
+# The matcher alternative for a call of the Loom tool a hook answer named, in each client's
+# MCP tool naming (Cursor `MCP:<tool>`, Gemini CLI `mcp_<server>_<tool>`); OpenCode's plugin
+# sees every call.
+_TOOL_CALL = {
+    "cursor": "MCP:.*loom_code_(symbol|callers)",
+    "copilot": ".*loom_code_(symbol|callers)",
+    "gemini": "mcp_.*_loom_code_(symbol|callers)",
+}
+# What the Cursor self-test reads the expected output with: the installed bundle's own
+# allow literal, never a copy of it.
+_READ_CURSOR_ALLOW = (
+    "const m = await import(process.argv[1]); process.stdout.write(m.ALLOW_BY_CLIENT.cursor)"
+)
+# The recorded Cursor `Shell` payload (integrations/claude-code-plugin/tests/fixtures/
+# hook-payloads/cursor/shell.json) running `true`, which reads nothing: the hook lets it
+# run without judging it. The directory is filled in per run.
+_CURSOR_SELFTEST_PAYLOAD: dict[str, Any] = {
+    "conversation_id": "loom-install-self-test",
+    "generation_id": "loom-install-self-test",
+    "model": "auto",
+    "hook_event_name": "preToolUse",
+    "cursor_version": "3.32.10",
+    "workspace_roots": [],
+    "user_email": None,
+    "transcript_path": None,
+    "tool_name": "Shell",
+    "tool_input": {"command": "true", "cwd": "", "timeout": 30000},
+    "tool_use_id": "loom-install-self-test",
+    "cwd": "",
+}
+
+
+class HookInstallError(Exception):
+    """One client's hook was not installed or removed; the message is printed as
+    `ERROR (<client>): …`, never as a traceback."""
+
+
+# ---- where things live -------------------------------------------------------------
+
+
+def bundles_dir() -> Path:
+    return Path(os.path.expanduser("~/.loom/code-hook"))
+
+
+def hook_config(client: str) -> Path:
+    """The file that holds the client's hook entries: Cursor's user hooks.json beside its
+    mcp.json, a file Loom owns in Copilot CLI's hooks directory, Gemini CLI's
+    settings.json, and the entry of the OpenCode plugin directory Loom owns."""
+    if client == "cursor":
+        return _resolve_install_path("cursor").with_name("hooks.json")
+    if client == "copilot":
+        return _resolve_install_path("copilot").parent / "hooks" / "loom-code-hook.json"
+    if client == "gemini":
+        return _resolve_install_path("gemini")
+    return opencode_config_dir() / "plugins" / "loom-code-hook" / "server.js"
+
+
+def _tilde(path: Path) -> str:
+    home = os.path.expanduser("~")
+    text = str(path)
+    return "~" + text[len(home) :] if text.startswith(home + os.sep) else text
+
+
+def _sq(value: str) -> str:
+    """`value` as one single-quoted shell word."""
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+def _words(values: Sequence[str]) -> str:
+    return values[0] if len(values) == 1 else f"{', '.join(values[:-1])} and {values[-1]}"
+
+
+# ---- Node and the bundle -----------------------------------------------------------
+
+
+def resolve_node() -> tuple[str, str]:
+    """(the absolute path of the `node` on PATH, its version), when it is Node 18 or newer."""
+    node = shutil.which("node")
+    found = "none"
+    if node:
+        try:
+            version = subprocess.run(
+                [node, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=NODE_TIMEOUT_S,
+                check=False,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            version = ""
+        parts = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", version)
+        if parts and tuple(map(int, parts.groups())) >= MIN_NODE:
+            return os.path.abspath(node), version
+        found = f"{version or 'no version'} at {node}"
+    raise HookInstallError(
+        f"the code hook needs Node 18 or newer on PATH (found: {found}), so it was not installed"
+    )
+
+
+def bundle_version() -> str:
+    """The shipped bundle's version, from its code-hook.json."""
+    try:
+        version = json.loads((BUNDLE / "code-hook.json").read_text(encoding="utf-8"))["version"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise HookInstallError(
+            "this loom has no code-hook bundle (integrations/code-hook); reinstall loom"
+        ) from e
+    if not isinstance(version, str) or not _VERSION.fullmatch(version):
+        raise HookInstallError(f"the code-hook bundle names no usable version ({version!r})")
+    return version
+
+
+def install_bundle(*, dry_run: bool) -> tuple[Path, bool]:
+    """(~/.loom/code-hook/<version>/, whether it was written): the shipped bundle copied
+    there unless an identical copy is. The copy is built beside it and renamed into place,
+    so no hook runs a half-copied bundle; a different copy under the same version (a
+    development build) is replaced whole, Cursor's capture wrapper kept."""
+    version = bundle_version()
+    target = bundles_dir() / version
+    names = [p.relative_to(BUNDLE) for p in BUNDLE.rglob("*") if p.is_file()]
+    if all(
+        (target / n).is_file() and (target / n).read_bytes() == (BUNDLE / n).read_bytes()
+        for n in names
+    ):
+        return target, False
+    if dry_run:
+        print(f"would copy the code hook bundle {version} to {_tilde(target)}")
+        return target, True
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=f".{version}.", dir=target.parent))
+        try:
+            shutil.copytree(BUNDLE, staging, dirs_exist_ok=True)
+            for script in staging.rglob("*.sh"):
+                script.chmod(0o755)
+            if (target / _WRAPPER).is_file():
+                shutil.copy2(target / _WRAPPER, staging / _WRAPPER)
+            if target.exists():
+                old = target.rename(target.with_name(f"{staging.name}.old"))
+                staging.rename(target)
+                shutil.rmtree(old)
+            else:
+                staging.rename(target)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+    except OSError as e:
+        raise HookInstallError(f"could not copy the code hook bundle to {target}: {e}") from e
+    return target, True
+
+
+def prune_bundles(*, keep: str = "") -> None:
+    """Remove each installed bundle version but `keep` that no client's hook configuration
+    names."""
+    root = bundles_dir()
+    if not root.is_dir():
+        return
+    named = {keep}
+    for client in HOOK_INSTALL_CLIENTS:
+        try:
+            named.update(_OURS.findall(hook_config(client).read_text(encoding="utf-8")))
+        except (OSError, UnicodeDecodeError):
+            continue
+    for version in sorted(root.iterdir()):
+        if version.name.startswith(".") or not version.is_dir() or version.name in named:
+            continue
+        shutil.rmtree(version)
+        print(f"✓ removed code-hook bundle {version.name} (no client names it)")
+
+
+# ---- hook entries ------------------------------------------------------------------
+
+
+def _matcher(client: str) -> str:
+    hook = HOOK_CLIENTS[client]
+    return "|".join((*hook.judged_tools, *hook.observed_tools, _TOOL_CALL[client]))
+
+
+def _entries(client: str, node: str, bundle: Path) -> dict[str, list[dict[str, Any]]]:
+    """The hook entries `loom install` writes for `client`, by event. Every client starts
+    the entry as `PreToolUse <client>` / `SessionEnd <client>`, whatever it calls the event:
+    the hook reads the client after an event word only."""
+    pre, end = _EVENTS[client]
+
+    def run(event: str) -> str:
+        return f"{_sq(node)} {_sq(str(bundle / _SHUNT))} {event} {client}"
+
+    if client == "cursor":
+        return {
+            pre: [
+                {
+                    "command": run("PreToolUse"),
+                    "matcher": _matcher(client),
+                    "timeout": HOOK_TIMEOUT_S,
+                }
+            ],
+            end: [{"command": run("SessionEnd"), "timeout": HOOK_TIMEOUT_S}],
+        }
+    if client == "copilot":
+        # `|| true`: Copilot CLI denies the call on any non-zero exit, a Node that cannot
+        # start included.
+        return {
+            pre: [
+                {
+                    "type": "command",
+                    "matcher": _matcher(client),
+                    "timeoutSec": HOOK_TIMEOUT_S,
+                    "bash": f"{run('PreToolUse')} || true",
+                }
+            ],
+            end: [
+                {
+                    "type": "command",
+                    "timeoutSec": HOOK_TIMEOUT_S,
+                    "bash": f"{run('SessionEnd')} || true",
+                }
+            ],
+        }
+
+    def hook(event: str) -> dict[str, Any]:
+        return {
+            "type": "command",
+            "name": "loom-code-hook",
+            "timeout": HOOK_TIMEOUT_S * 1000,
+            "command": run(event),
+        }
+
+    return {
+        pre: [{"matcher": _matcher(client), "hooks": [hook("PreToolUse")]}],
+        end: [{"hooks": [hook("SessionEnd")]}],
+    }
+
+
+def _opencode_plugin(bundle: Path) -> str:
+    """OpenCode's plugin entry: it re-exports the bundle's plugin module."""
+    return (
+        "// Written by `loom install --client opencode`; "
+        "`loom install --remove --client opencode` deletes it.\n"
+        f"export {{ default }} from {json.dumps((bundle / _OPENCODE_PLUGIN).as_uri())};\n"
+    )
+
+
+def _wrappers(text: str) -> list[Path]:
+    """The Cursor capture wrappers `text` names."""
+    return sorted(
+        {
+            bundles_dir() / m.group(1) / _WRAPPER
+            for m in _OURS.finditer(text)
+            if m.group(0).endswith(_WRAPPER)
+        }
+    )
+
+
+def _ours(value: object) -> bool:
+    return _OURS.search(json.dumps(value)) is not None
+
+
+def _without_ours(entries: list[Any]) -> tuple[list[Any], int | None]:
+    """The entries without Loom's, and where the first of Loom's stood (None when there was
+    none). In a Gemini CLI matcher group only Loom's hooks go; the group goes when that
+    leaves it empty."""
+    kept: list[Any] = []
+    at: int | None = None
+    for entry in entries:
+        inner = entry.get("hooks") if isinstance(entry, dict) else None
+        if isinstance(inner, list) and any(_ours(h) for h in inner):
+            at = len(kept) if at is None else at
+            rest = [h for h in inner if not _ours(h)]
+            if rest:
+                kept.append({**entry, "hooks": rest})
+        elif _ours(entry):
+            at = len(kept) if at is None else at
+        else:
+            kept.append(entry)
+    return kept, at
+
+
+def _swap(doc: dict[str, Any], ours: dict[str, list[dict[str, Any]]], path: Path) -> bool:
+    """Put `ours` in place of Loom's entries under doc["hooks"]: an event's entries go where
+    its first entry of Loom's stood, else last. An event, and `hooks` itself, that held only
+    Loom's entries and gets none goes. Whether doc held an entry of Loom's."""
+    hooks = doc.get("hooks", {})
+    if not isinstance(hooks, dict):
+        raise HookInstallError(
+            f'{_tilde(path)}: "hooks" is not an object; the file was not changed'
+        )
+    found = False
+    for event in [*hooks, *(e for e in ours if e not in hooks)]:
+        entries = hooks.get(event, [])
+        if not isinstance(entries, list):
+            if event in ours:
+                raise HookInstallError(
+                    f'{_tilde(path)}: "hooks.{event}" is not a list; the file was not changed'
+                )
+            continue
+        kept, at = _without_ours(entries)
+        found = found or at is not None
+        cut = len(kept) if at is None else at
+        merged = kept[:cut] + ours.get(event, []) + kept[cut:]
+        if merged:
+            hooks[event] = merged
+        elif at is not None:
+            del hooks[event]
+    if hooks:
+        doc["hooks"] = hooks
+    elif found:
+        doc.pop("hooks", None)
+    return found
+
+
+def _load(path: Path, hint: str) -> tuple[dict[str, Any], str]:
+    """(the JSON object in `path`, its text); ({}, "") when there is no file."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}, ""
+    except (OSError, UnicodeDecodeError) as e:
+        raise HookInstallError(f"could not read {_tilde(path)} ({e})") from e
+    try:
+        doc = json.loads(text)
+    except json.JSONDecodeError as e:
+        if _has_json_comments(text):
+            raise HookInstallError(
+                f"{_tilde(path)} holds comments, which `loom install` cannot keep when it "
+                f"rewrites the file; the file was not changed. {hint}"
+            ) from e
+        raise HookInstallError(
+            f"{_tilde(path)} is not valid JSON ({e}); the file was not changed"
+        ) from e
+    if not isinstance(doc, dict):
+        raise HookInstallError(
+            f"{_tilde(path)} top level is not a JSON object; the file was not changed"
+        )
+    return doc, text
+
+
+def _dump(doc: dict[str, Any]) -> str:
+    return json.dumps(doc, indent=2) + "\n"
+
+
+def _render(client: str, path: Path, ours: dict[str, list[dict[str, Any]]]) -> tuple[str, str]:
+    """(the hook configuration's text now, its text with `ours` in place of Loom's entries);
+    "" for no file. Copilot CLI's file is Loom's whole: it holds `ours` or goes."""
+    if client == "copilot":
+        before = path.read_text(encoding="utf-8") if path.is_file() else ""
+        return before, _dump({"version": 1, "hooks": ours}) if ours else ""
+    hint = (
+        'Add this under "hooks" yourself:\n' + json.dumps(ours, indent=2)
+        if ours
+        else "Delete the entries that name ~/.loom/code-hook yourself."
+    )
+    doc, before = _load(path, hint)
+    if not _swap(doc, ours, path) and not ours:
+        return before, before
+    if client == "cursor" and ours and "version" not in doc:
+        doc = {"version": 1, **doc}
+    return before, "" if doc in ({}, {"version": 1}) else _dump(doc)
+
+
+def _put(path: Path, text: str, *, dry_run: bool) -> None:
+    """Write `text` to `path` (owner-only), or remove `path` when `text` is ""."""
+    if dry_run:
+        return
+    try:
+        if text:
+            write_private(path, text)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as e:
+        raise HookInstallError(f"could not write {_tilde(path)} ({e})") from e
+
+
+# ---- install -----------------------------------------------------------------------
+
+
+def checked_clause(client: str) -> str:
+    """`experimental, checked with <label> <versions>[; <tools> is/are observed, never
+    refused]`, from HOOK_CLIENTS."""
+    hook = HOOK_CLIENTS[client]
+    clause = f"experimental, checked with {hook.label} {', '.join(hook.checked_versions)}"
+    observed = hook.observed_tools
+    if observed:
+        clause += (
+            f"; {_words(observed)} {'is' if len(observed) == 1 else 'are'} observed, never refused"
+        )
+    return clause
+
+
+def not_verified_line(client: str) -> str:
+    """The line for a client whose allow output no recorded session has confirmed."""
+    return (
+        f"{client}: the code hook was not installed: no recorded {HOOK_CLIENTS[client].label} "
+        "session has confirmed the hook output that lets a call run"
+    )
+
+
+def _only_namespace(token: str) -> str:
+    """The one namespace the token names, else ""."""
+    named = jwt_claims(token).get("namespaces")
+    if isinstance(named, list) and len(named) == 1 and isinstance(named[0], str):
+        return "" if named[0] in ("", "*") else named[0]
+    return ""
+
+
+class _Install:
+    """One `loom install` run's code hooks. Node, the bundle and ~/.loom/config.json are
+    settled once, for the first client that needs them."""
+
+    def __init__(
+        self, server_url: str, token: str, *, dry_run: bool, record_sessions: bool | None
+    ) -> None:
+        self.server_url = server_url
+        self.token = token
+        self.dry_run = dry_run
+        self.record_sessions = record_sessions
+        self._node = ""
+        self._bundle: tuple[Path, bool] | None = None
+
+    @property
+    def bundle_name(self) -> str:
+        """The version of the bundle this run installed, else ""."""
+        return self._bundle[0].name if self._bundle else ""
+
+    def node(self) -> str:
+        if not self._node:
+            self._node = resolve_node()[0]
+        return self._node
+
+    def bundle(self) -> tuple[Path, bool]:
+        if self._bundle is None:
+            bundle = install_bundle(dry_run=self.dry_run)
+            if not write_loom_config(
+                self.server_url, self.token, label="code hook", dry_run=self.dry_run
+            ):
+                raise HookInstallError("the hook reads its server and token from that file")
+            self._bundle = bundle
+        return self._bundle
+
+    def install(self, client: str) -> None:
+        path = hook_config(client)
+        ours: dict[str, list[dict[str, Any]]] = {}
+        node = ""
+        bundle: Path | None = None
+        fresh = False
+        if HOOK_CLIENTS[client].allow_verified:
+            node = "" if client == "opencode" else self.node()
+            bundle, fresh = self.bundle()
+            if client == "cursor" and not self.dry_run:
+                _cursor_self_test(node, bundle)
+            ours = {} if client == "opencode" else _entries(client, node, bundle)
+        if client == "cursor":
+            capture = self._cursor_capture(path)
+            if capture:
+                ours.setdefault(_EVENTS["cursor"][1], []).append(capture)
+        if client == "opencode":
+            before = path.read_text(encoding="utf-8") if path.is_file() else ""
+            after = _opencode_plugin(bundle) if bundle else before
+        else:
+            before, after = _render(client, path, ours)
+        _put(path, after, dry_run=self.dry_run)
+        if not self.dry_run:
+            # A capture wrapper the file no longer names (capture turned off) goes.
+            for wrapper in set(_wrappers(before)) - set(_wrappers(after)):
+                wrapper.unlink(missing_ok=True)
+        if self.dry_run and after != before:
+            print(
+                f"would write {_tilde(path)}:\n{after}" if after else f"would remove {_tilde(path)}"
+            )
+        if bundle is None:
+            print(not_verified_line(client))
+        elif not self.dry_run:
+            _report(client, path, node, bundle, before=before, changed=fresh or after != before)
+
+    def _cursor_capture(self, path: Path) -> dict[str, Any] | None:
+        """Cursor's transcript capture entry when the person keeps capture, after the
+        record-sessions question (a stored entry is kept without asking): its wrapper,
+        written into the bundle, exports the server, the token's namespace and the `loom`
+        CLI's directory, then runs the shipped capture script."""
+        had = path.is_file() and _WRAPPER in path.read_text(encoding="utf-8")
+        answer = _record_sessions_answer(
+            self.record_sessions, dry_run=self.dry_run, stored=True if had else None
+        )
+        if not (had if answer is None else answer):
+            return None
+        namespace = _only_namespace(self.token)
+        if not namespace:
+            print(
+                "cursor: transcript capture was not installed: the token does not name exactly "
+                "one namespace, so set LOOM_NAMESPACE in the hook yourself "
+                "(integrations/cursor/README.md)"
+            )
+            return None
+        bundle, _ = self.bundle()
+        wrapper = bundle / _WRAPPER
+        loom = Path(shutil.which("loom") or Path(sys.executable).with_name("loom")).resolve()
+        text = (
+            "#!/usr/bin/env bash\n"
+            "# Written by `loom install --client cursor`; "
+            "`loom install --remove --client cursor` deletes it.\n"
+            f"export LOOM_BASE_URL={_sq(self.server_url.rstrip('/'))} "
+            f"LOOM_NAMESPACE={_sq(namespace)}\n"
+            f'export PATH={_sq(str(loom.parent))}:"$PATH"\n'
+            f'exec {_sq(str(bundle / "cursor" / "cursor-session-hook.sh"))} "$@"\n'
+        )
+        if wrapper.is_file() and wrapper.read_text(encoding="utf-8") == text:
+            return {"command": _sq(str(wrapper)), "timeout": CAPTURE_TIMEOUT_S}
+        if not self.dry_run:
+            _put(wrapper, text, dry_run=False)
+            wrapper.chmod(0o700)
+        print(f"✓ cursor: transcript capture → {_tilde(path)} (sessionEnd runs {_tilde(wrapper)})")
+        print(
+            f"  turns are stored once namespace {namespace} has Record conversations on (the "
+            "dashboard's Conversations page, or conversation.set_logging)"
+        )
+        return {"command": _sq(str(wrapper)), "timeout": CAPTURE_TIMEOUT_S}
+
+
+def _cursor_self_test(node: str, bundle: Path) -> None:
+    """Run the installed hook on a call it lets run, as Cursor would, and refuse unless it
+    exits 0 printing exactly the bundle's Cursor allow output: Cursor blocks a call whose
+    hook output does not match its schema."""
+    with tempfile.TemporaryDirectory() as cwd:
+        payload = {
+            **_CURSOR_SELFTEST_PAYLOAD,
+            "workspace_roots": [cwd],
+            "tool_input": {**_CURSOR_SELFTEST_PAYLOAD["tool_input"], "cwd": cwd},
+        }
+        allow = (bundle / "lib" / "allow-output.mjs").as_uri()
+        try:
+            expected = subprocess.run(
+                [node, "--input-type=module", "-e", _READ_CURSOR_ALLOW, allow],
+                capture_output=True,
+                text=True,
+                timeout=NODE_TIMEOUT_S,
+                check=True,
+            ).stdout
+            hook = subprocess.run(
+                [node, str(bundle / _SHUNT), "PreToolUse", "cursor"],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                timeout=NODE_TIMEOUT_S,
+                cwd=cwd,
+                check=False,
+            )
+            ok = hook.returncode == 0 and hook.stdout.removesuffix("\n") == expected
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+    if not ok:
+        raise HookInstallError(
+            "the code hook did not print Cursor's allow output; ~/.cursor/hooks.json was not "
+            "changed"
+        )
+
+
+def _report(
+    client: str, path: Path, node: str, bundle: Path, *, before: str, changed: bool
+) -> None:
+    version = bundle.name
+    if not changed:
+        print(f"✓ {client}: code hook unchanged → {_tilde(path)} ({version})")
+        return
+    older = sorted(set(_OURS.findall(before)) - {version})
+    hook = HOOK_CLIENTS[client]
+    if older:
+        print(f"✓ {client}: code hook updated {older[-1]} → {version} → {_tilde(path)}")
+    else:
+        pre, end = _EVENTS[client]
+        tools = ", ".join((*hook.judged_tools, *hook.observed_tools))
+        print(f"✓ {client}: code hook → {_tilde(path)} ({pre}: {tools}{f'; {end}' if end else ''})")
+    runs = (
+        f"in {hook.label}'s process: {_tilde(bundle / _OPENCODE_PLUGIN)}"
+        if client == "opencode"
+        else f"{node} {_tilde(bundle / _SHUNT)}"
+    )
+    for line in (
+        f"runs {runs}",
+        checked_clause(client),
+        "Code lookups and the paths and line ranges of local reads and searches the hook "
+        "checks are recorded per session; the repository's maintainers can see them.",
+        "Hook off for one repository: git config loom.codeShunt off    "
+        "Hook off everywhere: LOOM_CODE_SHUNT=off (reads are still recorded)",
+        f"Stop recording: LOOM_SHUNT_REPORT=off (in the environment {hook.label} starts in)",
+        "Check: loom doctor --client",
+        f"Remove: loom install --remove --client {client}",
+    ):
+        print(f"  {line}")
+
+
+def chosen_clients(
+    clients: Sequence[str], *, named: bool, hook: bool | None, dry_run: bool
+) -> list[str]:
+    """The clients whose code hook this run installs. A client named with --client gets it
+    unless --no-hook. Auto-detect writes MCP entries only: on a terminal it asks once per
+    detected client, `--hook` installs every detected one without asking, and otherwise
+    it prints the command that adds one."""
+    if named:
+        if hook:
+            for client in clients:
+                if client in PLUGIN_HOOK_CLIENTS:
+                    print(
+                        f"{HOOK_CLIENTS[client].label}: the code hook ships with the plugin; "
+                        "--hook has no effect"
+                    )
+        return [] if hook is False else [c for c in clients if c in HOOK_INSTALL_CLIENTS]
+    detected = [c for c in clients if c in HOOK_INSTALL_CLIENTS]
+    offered = [c for c in detected if HOOK_CLIENTS[c].allow_verified]
+    if hook is False or not detected:
+        return []
+    if hook:
+        for client in detected:
+            if client not in offered:
+                print(not_verified_line(client))
+        return offered
+    if dry_run or not sys.stdin.isatty():
+        for client in offered:
+            print(f"To add the code hook: loom install --client {client}")
+        return []
+    return [c for c in offered if _ask(c)]
+
+
+def _ask(client: str) -> bool:
+    label = HOOK_CLIENTS[client].label
+    clause = checked_clause(client)
+    try:
+        reply = input(
+            f"Add the Loom code hook for {label}? It answers whole-file reads and one-file "
+            "symbol searches from the code index, and records the paths of the reads and "
+            "searches it checks; the repository's maintainers can see them. "
+            f"{clause[0].upper()}{clause[1:]}. [y/N] "
+        )
+    except EOFError:
+        return False
+    return reply.strip().lower() in {"y", "yes"}
+
+
+def install_hooks(
+    clients: Sequence[str],
+    *,
+    server_url: str,
+    token: str,
+    dry_run: bool,
+    record_sessions: bool | None,
+) -> list[str]:
+    """Install each client's code hook, printing what each got; the clients that failed.
+    One failing client does not stop the others."""
+    if sys.platform == "win32":
+        for client in clients:
+            print(f"{client}: the code hook supports macOS and Linux in this build")
+        return []
+    run = _Install(server_url, token, dry_run=dry_run, record_sessions=record_sessions)
+    failed = []
+    for client in clients:
+        try:
+            run.install(client)
+        except HookInstallError as e:
+            print(f"ERROR ({client}): {e}", file=sys.stderr)
+            failed.append(client)
+    if not dry_run:
+        prune_bundles(keep=run.bundle_name)
+    return failed
+
+
+# ---- remove ------------------------------------------------------------------------
+
+
+def remove_hooks(clients: Sequence[str], *, name: str, dry_run: bool) -> int:
+    """`loom install --remove`: per client, Loom's hook entries, the MCP entry named `name`
+    when it carries the `X-Loom-Client` header install writes, and Cursor's capture
+    wrapper; then the bundle versions no client names. Exit 1 when a client failed."""
+    failed = False
+    for client in clients:
+        try:
+            done, left = _remove(client, name=name, dry_run=dry_run)
+        except HookInstallError as e:
+            print(f"ERROR ({client}): {e}", file=sys.stderr)
+            failed = True
+            continue
+        for line in done or [f"{client}: nothing to remove"]:
+            print(line)
+        if left:
+            print(left)
+    if not dry_run:
+        prune_bundles()
+    return 1 if failed else 0
+
+
+def _remove(client: str, *, name: str, dry_run: bool) -> tuple[list[str], str]:
+    verb = "would remove" if dry_run else "removed"
+    done: list[str] = []
+    path = hook_config(client)
+    before = ""
+    if client == "opencode":
+        if path.is_file() and _OURS.search(path.read_text(encoding="utf-8")):
+            if not dry_run:
+                shutil.rmtree(path.parent)
+            done.append(f"✓ {client}: {verb} the code hook plugin {_tilde(path.parent)}")
+    else:
+        before, after = _render(client, path, {})
+        if after != before:
+            _put(path, after, dry_run=dry_run)
+            done.append(f"✓ {client}: {verb} the code hook entries from {_tilde(path)}")
+    left = ""
+    mcp = _resolve_install_path(client)
+    if mcp.is_file():
+        text = mcp.read_text(encoding="utf-8")
+        try:
+            after, entry = remove_nested_key(text, config_path_keys(client), name)
+        except JsoncEditError as e:
+            raise HookInstallError(
+                f"{_tilde(mcp)} could not be read ({e.reason}); it was not changed"
+            ) from e
+        headers = entry.get("headers") if isinstance(entry, dict) else None
+        if isinstance(headers, dict) and headers.get("X-Loom-Client") == client:
+            _put(mcp, "" if re.fullmatch(r"\s*\{\s*\}\s*", after) else after, dry_run=dry_run)
+            done.append(f"✓ {client}: {verb} MCP entry '{name}' from {_tilde(mcp)}")
+        elif entry is not None:
+            left = (
+                f"left '{name}' in {_tilde(mcp)}: it has no X-Loom-Client: {client} header, "
+                "which `loom install` writes; delete it by hand"
+            )
+    for wrapper in _wrappers(before):
+        if not dry_run:
+            wrapper.unlink(missing_ok=True)
+        done.append(f"✓ {client}: {verb} the capture wrapper {_tilde(wrapper)}")
+    return done, left
