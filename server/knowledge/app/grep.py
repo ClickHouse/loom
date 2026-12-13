@@ -330,8 +330,11 @@ async def _scan_batch(
                 passed = next(i for i, r in enumerate(sub) if r.hit)
                 return result.merged(Scanned([], passed, passed, "deadline"))
             page.statements += 1
-            fetched = await document_grep.grep_texts(req.org, hits, bytes_max=bytes_max)
-            texts = await served(req.org, fetched)
+            # Q-G3's dict stays unnamed: `served` may answer a copy, and a name would hold
+            # every text of the sub-batch through its scan and the next fetch.
+            texts = await served(
+                req.org, await document_grep.grep_texts(req.org, hits, bytes_max=bytes_max)
+            )
         scan = partial(
             grep_match.scan_rows,
             iter_doc_texts(sub, texts),

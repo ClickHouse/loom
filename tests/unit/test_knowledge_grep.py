@@ -10,6 +10,7 @@ import asyncio
 import random
 import subprocess
 import sys
+import weakref
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -352,6 +353,14 @@ async def test_scanned_documents_counts_rows_read_up_to_the_stop(store: FakeStor
     assert store.texts_calls == [[("team", "1.md"), ("team", "3.md")]]
 
 
+async def test_a_batch_with_no_hit_row_fetches_no_text(store: FakeStore) -> None:
+    store.docs = {("team", f"{i}.md"): (1, "x\n") for i in range(3)}
+    store.hit = lambda text: False
+    page = await _grep()
+    assert (page.lines, page.scanned_documents, page.truncated) == ([], 3, False)
+    assert store.texts_calls == []
+
+
 async def test_the_hit_keys_of_one_text_fetch_fit_one_bound_parameter(
     store: FakeStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -436,6 +445,37 @@ async def test_rows_their_head_does_not_serve_are_dropped_under_postgres(
     # A dropped row is not counted; one Postgres read for the sub-batch.
     assert page.scanned_documents == len(found)
     assert asked == [[("team", "a.md"), ("team", "b.md")]]
+
+
+class _Text(str):
+    """A fetched text a weak reference can follow."""
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_no_text_of_a_sub_batch_is_held_into_the_next_fetch(
+    store: FakeStore, monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    store.docs = {("team", f"{i}.md"): (1, f"hit {i}\n") for i in range(3)}
+    fetch = store.grep_texts
+    fetched: list[weakref.ref[_Text]] = []
+    alive: list[int] = []  # the earlier sub-batches' texts still referenced at each fetch
+
+    async def texts(org: str, keys: Any, **kw: Any) -> dict[GrepKey, tuple[int, str]]:
+        alive.append(sum(ref() is not None for ref in fetched))
+        out = {k: (rev, _Text(text)) for k, (rev, text) in (await fetch(org, keys)).items()}
+        fetched.extend(weakref.ref(text) for _, text in out.values())
+        return out
+
+    async def serving(org: str, keys: list[Key]) -> dict[Key, Serving]:
+        return {}
+
+    monkeypatch.setattr(document_grep, "grep_texts", texts)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg_documents, "serving", serving)
+    monkeypatch.setattr(grep, "GREP_TEXT_FETCH_MAX", 1)  # one hit row a sub-batch
+    page = await _grep()
+    assert len(page.lines) == 3
+    assert alive == [0, 0, 0]
 
 
 async def test_large_hit_text_is_scanned_off_the_event_loop(

@@ -363,16 +363,17 @@ before a carriage return. Grep reads no chunk: chunk text leaves out headings, e
 sections, Loom's marker lines and words split across windows, and merged parts carry no
 text index to prune with.
 
-A call reads at most 64 MiB a statement (`max_bytes_to_read`, overflow mode `throw`):
-past it the batch shrinks to a quarter, down to one document, which has no ceiling. It
-starts no batch once it has read 512 MiB of text or scanned 64 MiB of hit text, nor a
-batch or a read of hit text after 2 seconds. After the first batch, the statement that
-reads a batch's sizes has a 1 second limit, and one past it ends the call. The first
-batch runs whatever the clock says, so every call moves past its cursor. A call stops
-between documents, or at its `limit + 1`th matching line, and its cursor names that
-place: `(namespace, source_uri, line)`, line 0 meaning past the document. The cursor is
-bound by its MAC to the org, the pattern, its mode and case, the prefixes and the
-namespaces.
+The statements that read a batch's sizes and its hit text read at most 64 MiB each
+(`max_bytes_to_read`, overflow mode `throw`). A sizes statement past it shrinks the batch
+to a quarter, down to one document, whose statements have no ceiling. The statement that
+reads the next keys carries the call's 512 MiB instead, and a read past it fails the call.
+A call starts no batch once it has read 512 MiB of text or scanned 64 MiB of hit text, nor
+a batch or a read of hit text after 2 seconds. After the first batch, the statement that
+reads a batch's sizes has a 1 second limit, and one past it ends the call. The first batch
+runs whatever the clock says, so every call moves past its cursor. A call stops between
+documents, or at its `limit + 1`th matching line, and its cursor names that place:
+`(namespace, source_uri, line)`, line 0 meaning past the document. The cursor is bound by
+its MAC to the org, the pattern, its mode and case, the prefixes and the namespaces.
 
 Each document is encoded once and scanned as bytes with an index of its line feeds
 (`doc_lines.LineIndex`), so a call holds one sub-batch of text and one document's
