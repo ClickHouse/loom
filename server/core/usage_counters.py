@@ -8,16 +8,18 @@ id across revisions, so the totals cover every version of it. Every read serves 
 counter as the greater of the two, the rule the usage fold applies to Postgres's counter
 rows: evidence counts the first write plus each evidence event, recall each recall
 credit, and the last recall is the later time. Under the Postgres authority
-`memory.get` and `memory.bulk_get` serve those counter rows instead, one fold pass
-behind. A statement takes the rule as SQL (`COUNTERS` with `usage_join`), a read that
-has the rows already as Python (`raised` over `TOTALS_BY_ID`).
+`memory.get`, `memory.bulk_get` and `memory.list` by score serve those counter rows
+instead, one fold pass behind. A statement takes the rule as SQL (`COUNTERS` with
+`usage_join`), a read that has the rows already as Python (`raised` over
+`TOTALS_BY_ID`).
 
 `loom.memory_usage_totals` is keyed by memory_id, so one writer's memories spread over
 every granule of the namespace's totals. A statement that orders or filters one writer's
 rows by the counters (`memory.list` by score, the stack's recent section) joins
 `folded_join` instead, the totals as the usage fold last copied them into
 `loom.memory_reinforcement`, whose key leads with the writer, and raises the rows it
-serves to the totals by id.
+serves to the totals by id. Under the Postgres authority the score list serves its
+heads' counter rows instead and orders its page by them.
 
 The statement reads `loom.memory` without a table alias and joins `usage_join(...)`; the
 expressions below name the row's own columns through the table (`memory.`), so a select
