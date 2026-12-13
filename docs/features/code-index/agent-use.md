@@ -104,7 +104,7 @@ The net saving of an answer is the local result it replaced, less the answer's s
 | `no_readable_repositories` | the scope holds no code repository you can read                            |
 | `no_hook_events`           | no code hook event or code call in the window                              |
 
-`sessions_visible` says whose sessions the scope shows you: everyone's when you maintain every repository in it (admin on each namespace), else your own. A report is cached for 60 seconds. A scope too large to report within the op's 3-second budget answers a retryable 503 that names how to narrow it: fewer days, one branch or one client.
+`sessions_visible` says whose sessions the scope shows you: everyone's when you maintain every repository in it (admin on each namespace), else your own. A report is cached for 60 seconds. A scope too large to report within the op's latency budget (3 seconds by default) answers 422 `SCOPE_TOO_LARGE`, which names how to narrow it: fewer days, one branch or one client.
 
 ## Turning it off
 

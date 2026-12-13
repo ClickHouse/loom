@@ -2,16 +2,18 @@
 for one repository, a repository group or every repository the caller reads.
 
 Any reader of the scope's namespaces sees its aggregates; no session id or actor is in
-the answer. The statements run concurrently inside what is left of the op's 3 s budget,
-and a scope too big for it answers a retryable 503 naming how to narrow it, never a
-partial report. A report is cached for 60 s per caller, scope and minute."""
+the answer. The statements run concurrently inside what is left of the op's latency
+budget, and a scope too big for it answers 422 SCOPE_TOO_LARGE naming how to narrow it,
+never a partial report. A report is cached for 60 s per caller, scope and minute."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
 import time
 from collections.abc import Awaitable, Callable, Iterable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -24,22 +26,20 @@ from server.code.app.reach import CodeReach, code_reach
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain import agent_use as report
 from server.code.domain.clients import REPORT_CLIENTS
-from server.code.domain.index.repos import configured_repos
+from server.code.domain.index.repos import RepoConfig, configured_repos
 from server.code.store.index import CodeRepo
 from server.code.store.index.agent_use import ROW_CAP
 from server.core.ch import statement_timeout, stops_when_cut
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, error_code
 from server.core.datetimes import utc_now
-from server.core.errors import BackendTimeoutError, OverloadedError, ValidationError
+from server.core.errors import BackendTimeoutError, ScopeTooLargeError, ValidationError
 from server.core.ttl_cache import TtlCache
 from server.memory.app.provenance import label_actor
 from server.observability import degradations
+from server.observability.budgets import request_time_left_s
 from server.settings import settings
 
 OP = "code.agent_use"
-# The scope's activity read and the report's statements share it.
-# not a setting: the op's budget, `OP_BUDGETS_P99_MS["code.agent_use"]`
-REPORT_BUDGET_S = 3.0
 # not a setting: the least a statement is given when the budget is nearly spent
 _MIN_STATEMENT_S = 0.5
 
@@ -49,25 +49,28 @@ _REPORT_CACHE: TtlCache[tuple[Any, ...], str] = TtlCache(
 )
 
 
-def _too_big(op: str) -> OverloadedError:
-    return OverloadedError(
-        f"{op}: too many events to report within the budget; "
-        "ask for fewer days (since_days), one branch or one client",
-        retry_after_s=1,
+def _too_big(op: str) -> ScopeTooLargeError:
+    return ScopeTooLargeError(
+        f"{op}: too many events to report within the op's latency budget; "
+        "ask for fewer days (since_days), one branch or one client"
     )
 
 
-async def report_reads[T](started: float, op: str, reads: Callable[[], Awaitable[T]]) -> T:
-    """The report's statements inside what is left of the op's budget, counted from
-    `started` (the handler's `time.monotonic()` at entry). A statement past it is the
-    scope's size, not a fault: a retryable 503, never a 504 or a 500."""
-    remaining_s = max(_MIN_STATEMENT_S, REPORT_BUDGET_S - (time.monotonic() - started))
+async def report_reads[T](op: str, reads: Callable[[], Awaitable[T]]) -> T:
+    """The report's statements inside what is left of `op`'s latency budget, at least
+    `_MIN_STATEMENT_S`; unbounded with no request bound. A statement past it is the scope's
+    size, which a resend of the same scope meets again: a 422 that names how to narrow it,
+    never the 504 or 500 the timeout would answer."""
+    left_s = request_time_left_s(op)
+    bound = (
+        nullcontext() if math.isinf(left_s) else statement_timeout(max(_MIN_STATEMENT_S, left_s))
+    )
     try:
-        with statement_timeout(remaining_s), stops_when_cut():
+        with bound, stops_when_cut():
             return await reads()
     except BackendTimeoutError as e:  # the client's deadline fired first
         raise _too_big(op) from e
-    except Exception as e:  # only TIMEOUT_EXCEEDED becomes the 503; any other re-raises
+    except Exception as e:  # only TIMEOUT_EXCEEDED becomes the 422; any other re-raises
         if error_code(e) == TIMEOUT_EXCEEDED_CODE:  # ClickHouse cancelled the statement
             raise _too_big(op) from e
         raise
@@ -93,7 +96,7 @@ class Scope:
         return [ns for nss in self.repos.values() for ns in nss]
 
 
-def check_scope(inp: Any, op: str) -> None:
+def check_scope(inp: CodeAgentUseInput, op: str) -> None:
     """The scope's rules: one repository or a group, and a branch of a named repository."""
     if inp.named_namespace and inp.repo_group.strip():
         raise ValidationError(f"{op}: give namespace or repo_group, not both")
@@ -101,7 +104,7 @@ def check_scope(inp: Any, op: str) -> None:
         raise ValidationError(f"{op}: branch needs namespace: the repository it is a branch of")
 
 
-def _branches(org: str, ns: str, readable: frozenset[str]) -> list[Any]:
+def _branches(org: str, ns: str, readable: frozenset[str]) -> list[RepoConfig]:
     """The readable branches of the repository `ns` is a branch of; none when `ns` is not
     a code namespace the caller reads, which answers as missing, never 403."""
     mine, siblings = repo_siblings(org, ns)
@@ -111,8 +114,8 @@ def _branches(org: str, ns: str, readable: frozenset[str]) -> list[Any]:
 
 
 async def _candidates(
-    inp: Any, org: str, reach: CodeReach, *, op: str
-) -> tuple[ScopeKind, list[Any], list[str]]:
+    inp: CodeAgentUseInput, org: str, reach: CodeReach, *, op: str
+) -> tuple[ScopeKind, list[RepoConfig], list[str]]:
     """(kind, the readable repository configs in scope, the group's members)."""
     if ns := inp.named_namespace:
         cfgs = _branches(org, ns, reach.readable)
@@ -131,14 +134,13 @@ async def _candidates(
 
 
 async def resolve_scope(
-    inp: Any,
+    inp: CodeAgentUseInput,
     *,
     op: str,
     org: str,
     reach: CodeReach,
     window: report.Window,
     clients: tuple[str, ...],
-    started: float,
 ) -> Scope:
     """The repositories of the request's scope with activity in the window, grouped by
     their mirror and ranked by it (`report.keep_active`). Raises only for a repository
@@ -152,9 +154,7 @@ async def resolve_scope(
         # Org-wide when the list would not fit a parameter; the ranking reads the scope's.
         named = None if kind == "readable" or len(cands) > report.MAX_SCOPE_NAMESPACES else cands
         activity = await report_reads(
-            started,
-            op,
-            lambda: CodeRepo().scope_activity(org, window, clients, namespaces=named),
+            op, lambda: CodeRepo().scope_activity(org, window, clients, namespaces=named)
         )
     kept, left_out, capped = report.keep_active(repos, activity)
     members_left_out = None
@@ -217,12 +217,13 @@ async def _read(q: report.ReportQuery, own: list[str] | None) -> _Read:
 _EMPTY_READ = _Read([], [], [], [], [], [], 0, 0, 0)
 
 
-async def _own_spellings(org: str) -> list[str]:
+async def _own_spellings(org: str) -> list[str] | None:
+    """The caller's actor spellings; None when they could not be read."""
     try:
         return await own_actor_spellings(org)
     except Exception as e:  # noqa: BLE001 — fail closed: aggregates only, no own sessions
         degradations.partial("identity", "own_actor_spellings_unread", e)
-        return []
+        return None
 
 
 async def handle_code_agent_use(input: CodeAgentUseInput) -> CodeAgentUseOutput:
@@ -250,7 +251,7 @@ async def handle_code_agent_use(input: CodeAgentUseInput) -> CodeAgentUseOutput:
         )
         if (hit := _REPORT_CACHE.get(key)) is not None:
             return CodeAgentUseOutput.model_validate_json(hit)
-        out = await _report(input, org, reach, window, clients, log_on, started)
+        out = await _report(input, org, reach, window, clients, log_on)
         if degradations.keepable():
             _REPORT_CACHE.put(key, out.model_dump_json(), started=started)
     return out
@@ -263,11 +264,8 @@ async def _report(
     window: report.Window,
     clients: tuple[str, ...],
     log_on: bool,
-    started: float,
 ) -> CodeAgentUseOutput:
-    scope = await resolve_scope(
-        input, op=OP, org=org, reach=reach, window=window, clients=clients, started=started
-    )
+    scope = await resolve_scope(input, op=OP, org=org, reach=reach, window=window, clients=clients)
     namespaces = scope.namespaces
     q = report.ReportQuery(
         org=org,
@@ -281,7 +279,7 @@ async def _report(
     seen = namespaces or scope.candidates
     visible: Literal["all", "own"] = "all" if seen and set(seen) <= reach.admin else "own"
     own = await _own_spellings(org) if visible == "own" and namespaces else None
-    read = await report_reads(started, OP, lambda: _read(q, own)) if namespaces else _EMPTY_READ
+    read = await report_reads(OP, lambda: _read(q, own)) if namespaces else _EMPTY_READ
     if scope.capped or any(
         len(rows) >= ROW_CAP
         for rows in (read.funnel, read.answers, read.direct, read.follows, read.sessions)
@@ -306,7 +304,7 @@ async def _report(
         rows_before=read.before,
         legacy_decisions=read.legacy,
         sessions_visible=visible,
-        own_rows=read.own,
+        own_rows=None if own is None else read.own,
         shown=len(scope.repos),
         left_out=scope.left_out,
         members_left_out=scope.members_left_out,

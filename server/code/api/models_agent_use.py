@@ -1,6 +1,7 @@
 """Wire models of `code.agent_use`: how coding agents used the code index, per
-repository, client and week. The report's rows and notes are domain values
-(`server.code.domain.agent_use`), which the fold builds."""
+repository, client and week. The report's rows, notes and closed sets are domain values
+(`server.code.domain.agent_use`), which the fold builds; this module is their import
+surface for the op's readers."""
 
 from __future__ import annotations
 
@@ -10,8 +11,29 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from server.code.api.models_common import _KeepsNamedNamespace
-from server.code.domain.agent_use import AgentUseNote, AgentUseRow, TopPath
+from server.code.domain.agent_use import (
+    EMPTY_REASONS,
+    NEW_OP_KEYS,
+    NOTE_CODES,
+    AgentUseNote,
+    AgentUseRow,
+    Ratio,
+    TopPath,
+)
 from server.code.domain.clients import CLIENT_IDS
+
+__all__ = [
+    "EMPTY_REASONS",
+    "NEW_OP_KEYS",
+    "NOTE_CODES",
+    "AgentUseNote",
+    "AgentUseRow",
+    "CodeAgentUseInput",
+    "CodeAgentUseOutput",
+    "Ratio",
+    "TopPath",
+    "client_filter",
+]
 
 
 def client_filter(v: str) -> str:

@@ -5,7 +5,6 @@ unreadable namespace answers as one with no repository, never a 403."""
 from __future__ import annotations
 
 import asyncio
-import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -68,7 +67,6 @@ def resolve(readable: set[str], **kw: Any) -> app.Scope:
             reach=reach,
             window=WINDOW,
             clients=("claude-code",),
-            started=time.monotonic(),
         )
     )
 

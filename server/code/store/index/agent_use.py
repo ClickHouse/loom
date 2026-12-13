@@ -290,27 +290,27 @@ ORDER BY re_ran_n + worked_around_n DESC, answers_n DESC, path_ns, top_path
 LIMIT 20
 """
 
-# The second grouping set is the per-client total, its repo_key '': every scope
+# Only the agent's own calls, so a key whose traces are all a hook's or a worker's has no
+# row. The second grouping set is the per-client total, its repo_key '': every scope
 # namespace has a label, so '' names no repository.
 _DIRECT_CALLS_SQL = f"""
 SELECT
     {_REPO} AS repo_key,
     client AS client_id,
     toMonday(ts, 'UTC') AS week_start,
-    countIf({_DIRECT}) AS direct_n,
-    countIf({_DIRECT} AND abstain = 1) AS abstained_n,
-    countIf({_DIRECT} AND session_id = '-') AS unattributed_n,
-    uniqExactIf(session_id, {_DIRECT} AND session_id != '-') AS direct_sessions_n,
-    countIf({_DIRECT} AND op = 'code.rename_plan') AS rename_plan_n,
-    countIf({_DIRECT} AND op = 'code.diagram') AS diagram_n,
-    countIf({_DIRECT} AND op = 'code.read' AND route IN {{prefix_routes:Array(String)}})
-        AS read_prefix_n
+    count() AS direct_n,
+    countIf(abstain = 1) AS abstained_n,
+    countIf(session_id = '-') AS unattributed_n,
+    uniqExactIf(session_id, session_id != '-') AS direct_sessions_n,
+    countIf(op = 'code.rename_plan') AS rename_plan_n,
+    countIf(op = 'code.diagram') AS diagram_n,
+    countIf(op = 'code.read' AND route IN {{prefix_routes:Array(String)}}) AS read_prefix_n
 FROM loom.code_search_trace
 WHERE org = {{org:String}}
   AND namespace IN {{ns:Array(String)}}
   AND ts >= {{since_s:DateTime}} AND ts < {{until_s:DateTime}}
   AND client IN {{clients:Array(String)}}
-  AND {_AGENT_TRACE}
+  AND {_AGENT_TRACE} AND {_DIRECT}
 GROUP BY GROUPING SETS ((repo_key, client_id, week_start), (client_id))
 LIMIT {ROW_CAP}
 """

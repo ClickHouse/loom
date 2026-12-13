@@ -171,8 +171,11 @@ client (`client = ''`) is not counted. The `shunt_hit` and `shunt_pass` outcome 
 older plugins are counted apart, as `client_unknown_events`.
 
 **Cost.** The statements run at once, each on at most 4 threads, inside what is left of
-the op's 3-second budget (`report_reads`); a statement past it answers a retryable 503
-(`OverloadedError`) that names how to narrow the report, never a partial one. The reads
+the op's latency budget, 3 seconds unless an operator changes it (`report_reads`). A
+statement past it answers 422 `SCOPE_TOO_LARGE` (`ScopeTooLargeError`) that names how to
+narrow the report, never a partial one. It is a 4xx, not a retryable 503, because the
+same scope runs out of time again: a client that resent it would run every statement
+again before the caller saw the advice. The reads
 that count hook events use `FINAL`, so a batch stored twice counts once, with the
 settings that keep the skip indexes and PREWHERE under it. A report is cached for 60
 seconds per caller, scope and minute, unless a read degraded.
@@ -195,8 +198,10 @@ seconds per caller, scope and minute, unless a read degraded.
   keeps its aggregates and notes the degradation `identity/own_actor_spellings_unread`;
   it never widens to `all`.
 - The org-wide form ranks the caller's repositories by events, then calls, and reports
-  the 50 most active, within 20 million rows scanned and 1,000 namespaces; the
-  `repositories_truncated` note counts the rest.
+  the 50 most active, within 10 million rows scanned and 1,000 namespaces; the
+  `repositories_truncated` note counts the rest. The ceiling is what the report reads
+  inside its budget: with the statements running at once, a scope of 10 million hook
+  events and traces reports in about 2 seconds, and one of 15 million reaches 3.
 
 ## Erasure
 

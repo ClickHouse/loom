@@ -410,6 +410,8 @@ def test_no_own_sessions_only_for_a_reader_without_any() -> None:
     rows, totals = fold(funnel=[funnel("answered")])
     assert "no_own_sessions" in _codes(rows, totals, sessions_visible="own")
     assert "no_own_sessions" not in _codes(rows, totals, sessions_visible="own", own_rows=1)
+    # Spellings that could not be read looked for no session, so none is said to be missing.
+    assert "no_own_sessions" not in _codes(rows, totals, sessions_visible="own", own_rows=None)
     assert "no_own_sessions" not in _codes(rows, totals, sessions_visible="all")
     assert "no_own_sessions" not in _codes([], [], sessions_visible="own")
 

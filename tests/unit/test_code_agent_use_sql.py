@@ -393,6 +393,14 @@ def test_direct_calls_count_agents_own_calls_with_exact_client_totals(ch: _Recor
 
 
 @needs_clickhouse
+def test_a_key_with_only_a_workers_traces_has_no_direct_calls_row(ch: _Recorded) -> None:
+    # A worker pass names no client, so its trace is stamped `sdk`, a client the report counts.
+    ch.load("code_search_trace", [trace(T0, origin="worker", client="sdk", namespace="ns-b")])
+    got = _read(CodeRepo(ch).direct_call_rows(_q()))  # type: ignore[arg-type]
+    assert [(d.repo, d.client) for d in got] == []
+
+
+@needs_clickhouse
 def test_an_mcp_answer_is_credited_to_its_first_follow_up(ch: _Recorded) -> None:
     ch.load(
         "code_hook_events",

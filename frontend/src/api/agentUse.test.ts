@@ -35,8 +35,8 @@ afterEach(() => {
 });
 
 describe("the adoption report client", () => {
-  // Fails if a field is left out: the server reads a missing branch or client as every
-  // branch or client, but a missing since_days would not be the tab's default window.
+  // Fails if a field is left out: the body names the tab's window, branch and client
+  // explicitly rather than relying on the server's defaults.
   it("asks for one repository over the default window", async () => {
     const fetchMock = stubFetch(REPORT);
     expect(await codeAgentUse({ org: "acme", namespace: "code-api" })).toEqual(REPORT);

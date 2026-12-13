@@ -58,10 +58,11 @@ MAX_REPOSITORIES = 50
 # parameter (server/core/ch_params.py), at up to 60 bytes a name.
 # not a setting: derived from the parameter bound
 MAX_SCOPE_NAMESPACES = 1000
-# The events and traces the op's 3 s budget can scan; past it the report keeps fewer
-# repositories.
+# The events and traces in scope a report reads inside the op's 3 s budget; past it the
+# report keeps fewer repositories. Measured with the statements running at once: 10 M
+# rows report in about 2 s, 15 M reach 3 s.
 # not a setting: derived from the op's budget
-AGENT_USE_MAX_SCAN_ROWS = 20_000_000
+AGENT_USE_MAX_SCAN_ROWS = 10_000_000
 
 # Every judged or observed tool name of HOOK_CLIENTS is in exactly one of these three; a
 # shell tool's events name their program, as `Bash:cat` or `Shell:rg`.
@@ -313,13 +314,13 @@ def keep_active(
         if live:
             events = sum(activity[ns][0] for ns in live)
             calls = sum(activity[ns][1] for ns in live)
-            ranked.append((-events, -calls, label, live))
-    ranked.sort()
+            ranked.append((events, calls, label, live))
+    ranked.sort(key=lambda r: (-r[0], -r[1], r[2]))
     kept: dict[str, list[str]] = {}
     scanned = held = 0
     capped = False
     for events, calls, label, live in ranked:
-        rows = -events - calls
+        rows = events + calls
         if kept and (
             len(kept) == MAX_REPOSITORIES
             or scanned + rows > AGENT_USE_MAX_SCAN_ROWS
@@ -490,7 +491,7 @@ class NoteFacts:
     rows_before: int  # events in scope before `since` (0 or 1)
     legacy_decisions: int  # decisions in N-1 plugins' shunt outcome rows
     sessions_visible: Literal["all", "own"]
-    own_rows: int  # the caller's own rows in scope (0 or 1); 0 when not read
+    own_rows: int | None  # the caller's own rows in scope (0, 1 or 2); None when not read
     shown: int  # repositories in the report
     left_out: int  # active repositories not in it
     members_left_out: int | None  # group members among them; None outside a group scope
@@ -571,7 +572,7 @@ def build_notes(
                 "'followed' is a lower bound.",
                 t.client,
             )
-    if facts.sessions_visible == "own" and not facts.own_rows and rows:
+    if facts.sessions_visible == "own" and facts.own_rows == 0 and rows:
         add(
             "no_own_sessions",
             "None of your sessions are in this window. Maintainers of these repositories see "

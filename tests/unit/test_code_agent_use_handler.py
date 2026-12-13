@@ -4,6 +4,7 @@ sessions it says are visible, the cache, and a scope too big for the budget."""
 from __future__ import annotations
 
 import asyncio
+import math
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -14,8 +15,8 @@ from server.code.api.models_agent_use import CodeAgentUseInput, CodeAgentUseOutp
 from server.code.app import agent_use as app
 from server.code.app.reach import CodeReach
 from server.code.domain import agent_use as au
-from server.core import ch
-from server.core.errors import BackendTimeoutError, OverloadedError
+from server.core import ch, request_work
+from server.core.errors import BackendTimeoutError, ScopeTooLargeError
 from server.observability import degradations
 from server.settings import settings
 
@@ -29,7 +30,8 @@ CONFIGS = [
 
 
 class _Repo:
-    """Every report statement, answering canned rows and counting its calls."""
+    """Every report statement, answering canned rows, counting its calls and keeping the
+    deadline each was given."""
 
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -39,6 +41,7 @@ class _Repo:
 
     async def scope_activity(self, *a: Any, **kw: Any) -> dict[str, tuple[int, int]]:
         self.calls.append("activity")
+        self.timeouts.append(ch.statement_timeout_var.get())
         return {"api": (10, 2), "api-rel": (1, 0), "web": (3, 1)}
 
     async def _row(self, name: str, value: Any) -> Any:
@@ -105,6 +108,7 @@ def repo(monkeypatch: pytest.MonkeyPatch) -> _Repo:
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: CONFIGS)
     monkeypatch.setattr(app, "configured_repos", lambda: CONFIGS)
     monkeypatch.setattr(settings, "code_trace_log_enabled", True)
+    monkeypatch.setattr(settings, "latency_budget_multiplier", 1.0)
     app._REPORT_CACHE.clear()
     return stub
 
@@ -126,8 +130,11 @@ def own_of(monkeypatch: pytest.MonkeyPatch, result: list[str] | Exception) -> No
 
 
 def call(**kw: Any) -> CodeAgentUseOutput:
+    """One request: its own degradations and its own latency budget."""
+
     async def run() -> CodeAgentUseOutput:
         degradations.begin()
+        request_work.begin()
         return await app.handle_code_agent_use(CodeAgentUseInput(org=ORG, **kw))
 
     return asyncio.run(run())
@@ -178,12 +185,15 @@ def test_unread_own_spellings_give_aggregates_only_and_a_degradation(
 
     async def run() -> tuple[CodeAgentUseOutput, list[str]]:
         degradations.begin()
+        request_work.begin()
         out = await app.handle_code_agent_use(CodeAgentUseInput(org=ORG))
         return out, degradations.current()
 
     out, noted = asyncio.run(run())
     assert out.rows and repo.own_asked == []
     assert any("own_actor_spellings_unread" in n for n in noted)
+    # No session was looked for, so none is said to be missing.
+    assert "no_own_sessions" not in [n.code for n in out.notes]
     assert len(app._REPORT_CACHE._items) == 0  # a degraded answer is not kept
 
 
@@ -233,36 +243,53 @@ def test_no_readable_repository_is_an_empty_answer_not_a_refusal(
         BackendTimeoutError("read ran past its bound", statement_class="read", timeout_s=3),
     ],
 )
-def test_a_scope_too_big_for_the_budget_is_a_retryable_503(
+def test_a_scope_too_big_for_the_budget_is_a_422_naming_how_to_narrow_it(
     repo: _Repo, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
     reach_of(monkeypatch, admin={"api", "api-rel", "web"})
     repo.fail = error
-    with pytest.raises(OverloadedError) as raised:
+    with pytest.raises(ScopeTooLargeError) as raised:
         call()
-    assert raised.value.status_code == 503
-    assert raised.value.extra["retry_after_s"] == 1
+    # A 4xx: no SDK resends the same scope, which would run out of time again.
+    assert (raised.value.status_code, raised.value.code) == (422, "SCOPE_TOO_LARGE")
+    assert "retry_after_s" not in raised.value.extra
     text = str(raised.value)
     assert "since_days" in text and "one branch" in text and "one client" in text
 
 
-def test_another_error_is_not_turned_into_a_503(
-    repo: _Repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_another_error_is_raised_unchanged(repo: _Repo, monkeypatch: pytest.MonkeyPatch) -> None:
     reach_of(monkeypatch, admin={"api", "api-rel", "web"})
     repo.fail = Exception("Code: 60. DB::Exception: Unknown table")
     with pytest.raises(Exception, match="Code: 60"):
         call()
 
 
-def test_statements_get_what_is_left_of_the_budget(
-    repo: _Repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    clock = iter([100.0, 101.0, 101.0, 102.9, 102.9, 102.9])
-    monkeypatch.setattr(app.time, "monotonic", lambda: next(clock, 102.9))
+def test_statements_get_what_is_left_of_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+    left = iter([2.0, 0.2, math.inf])
+
+    def time_left(op: str) -> float:
+        asked.append(op)
+        return next(left)
+
+    monkeypatch.setattr(app, "request_time_left_s", time_left)
 
     async def read() -> float:
         return ch.statement_timeout_var.get()
 
-    assert asyncio.run(app.report_reads(100.0, app.OP, read)) == pytest.approx(2.0)
-    assert asyncio.run(app.report_reads(100.0, app.OP, read)) == pytest.approx(0.5)
+    assert asyncio.run(app.report_reads(app.OP, read)) == 2.0
+    assert asyncio.run(app.report_reads(app.OP, read)) == app._MIN_STATEMENT_S
+    # No request bound (a test, a worker): the deadline outside the block, unchanged.
+    assert asyncio.run(app.report_reads(app.OP, read)) == ch.statement_timeout_var.get()
+    assert asked == [app.OP] * 3
+
+
+def test_the_activity_read_and_the_statements_share_the_ops_budget(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reach_of(monkeypatch, admin={"api", "api-rel", "web"})
+    call()
+    activity, *statements = repo.timeouts
+    # One deadline for every statement: what the activity read left of the op's 3 s.
+    assert len(statements) == 8 and len(set(statements)) == 1
+    assert 3.0 >= activity >= statements[0] >= app._MIN_STATEMENT_S

@@ -57,7 +57,9 @@ class ScopeTooLargeError(ValidationError):
     """422 — a memory.search or memory.search_trace reads the whole namespace and the
     namespace holds more vector rows than `search_scope_ceiling_rows`. Narrow it with
     read_scope (own_user with user_id, own_session with session_id), user_id, session_id
-    or session_ids, or an agent under scope private."""
+    or session_ids, or an agent under scope private. Also `code.agent_use` when its
+    statements ran past the op's latency budget: narrow it with fewer days (since_days),
+    one branch or one client."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
