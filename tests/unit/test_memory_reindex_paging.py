@@ -12,7 +12,6 @@ import pytest
 
 from server.core import write_deadline
 from server.core.errors import RequestDeadlineError, ValidationError
-from server.erasure.app.saga import HANDOFF_BEFORE_DEADLINE_S
 from tests.unit.test_memory_reindex_mirror import _CH, _at, _memory_mirror_row, _run
 
 
@@ -207,34 +206,58 @@ def _slow(rows: list[dict[str, Any]], *at: int) -> list[dict[str, Any]]:
     ]
 
 
-def test_the_write_deadline_ends_a_page_at_the_last_row_decided(monkeypatch: Any) -> None:
+@pytest.mark.parametrize(
+    ("refused", "processed", "left_out", "written"),
+    [
+        # [k3, k2, k1, k0] refused, [k3, k2] embedded, [k1, k0] refused, [k1] outlasts it
+        ((0,), 2, 0, ["k3", "k2"]),
+        # [k3, k2] refused, [k3] embedded, [k2] left out, [k1, k0] refused, [k1] outlasts it
+        ((0, 2), 1, 1, ["k3"]),
+    ],
+)
+def test_the_write_deadline_ends_a_page_at_the_last_row_decided(
+    monkeypatch: Any, refused: tuple[int, ...], processed: int, left_out: int, written: list[str]
+) -> None:
     """A page of refused texts on a slow provider can outlast the request's write deadline.
     The embedding stops in time for the writes: the rows decided are written and the cursor
-    names the last of them, so the next call goes on from there instead of failing the same
-    page again."""
+    names the last of them, a row left out too, so the next call goes on from there instead
+    of failing the same page again. The page is the walk's last (short of the limit), so
+    the cursor comes from the early end alone."""
+    from server.memory.app.ops import _reindex_position
     from tests.unit.test_memory_reindex_mirror import _run_with
 
-    monkeypatch.setattr(write_deadline, "left_s", lambda: HANDOFF_BEFORE_DEADLINE_S + 0.5)
-    ch = _PagingCH(_slow(_refuse(_memories(4), 0), 1))
+    left = write_deadline.HANDOFF_BEFORE_DEADLINE_S + 0.5
+    monkeypatch.setattr(write_deadline, "left_s", lambda: left)
+    ch = _PagingCH(_slow(_refuse(_memories(4), *refused), 1))
     embedder = _SlowOnOneText()
-    out = _run_with(monkeypatch, ch, embedder, force=True, limit=4)
-    # The page [k3, k2, k1, k0] is refused, [k3, k2] embedded, [k1, k0] refused, and [k1]
-    # outlasts the deadline.
-    assert out.processed == 2 and out.left_out == 0 and _keys(ch) == ["k3", "k2"]
+    out = _run_with(monkeypatch, ch, embedder, force=True, limit=5)
+    assert (out.processed, out.left_out, _keys(ch)) == (processed, left_out, written)
+    assert out.next_cursor
+    assert _reindex_position(out.next_cursor, ("memory.reindex", "o", "n", "force")).key == "k2"
     embedder.slow = False
-    out = _run_with(monkeypatch, ch, embedder, force=True, limit=4, cursor=out.next_cursor)
+    out = _run_with(monkeypatch, ch, embedder, force=True, limit=5, cursor=out.next_cursor)
     assert out.processed == 1 and out.left_out == 1 and out.next_cursor is None
-    assert _keys(ch) == ["k3", "k2", "k1"]
+    assert _keys(ch) == [*written, "k1"]
 
 
-def test_a_page_the_deadline_ends_before_any_row_is_decided_is_refused(monkeypatch: Any) -> None:
+@pytest.mark.parametrize("case", ["a minute or less left", "nothing decided in time"])
+def test_a_page_with_no_row_decided_before_the_deadline_is_refused(
+    monkeypatch: Any, case: str
+) -> None:
+    """With a minute or less left the page does not start: no embedder call, whose answer
+    (a cached one comes back at once) could start the writes late."""
     from tests.unit.test_memory_reindex_mirror import _run_with
 
-    monkeypatch.setattr(write_deadline, "left_s", lambda: HANDOFF_BEFORE_DEADLINE_S - 1)
-    ch = _PagingCH(_slow(_memories(2), 0, 1))
+    handoff = write_deadline.HANDOFF_BEFORE_DEADLINE_S
+    if case == "a minute or less left":
+        left, rows, embedder = handoff - 1, _memories(2), _RefusesOneText()
+    else:
+        left, rows, embedder = handoff + 0.3, _slow(_memories(2), 0, 1), _SlowOnOneText()
+    monkeypatch.setattr(write_deadline, "left_s", lambda: left)
+    ch = _PagingCH(rows)
     with pytest.raises(RequestDeadlineError, match="smaller limit"):
-        _run_with(monkeypatch, ch, _SlowOnOneText(), force=True)
-    assert _keys(ch) == []
+        _run_with(monkeypatch, ch, embedder, force=True)
+    assert _keys(ch) == [] and embedder.calls == (0 if case == "a minute or less left" else 1)
 
 
 class _RefusesEverything(_RefusesOneText):

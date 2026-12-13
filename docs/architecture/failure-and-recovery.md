@@ -71,9 +71,10 @@ when its steps ended, `collection.delete`'s removal of the collection, and the a
 replay rows. For the same reason `code.repo.remove` answers 504 with a minute or less left,
 before it retires the repository's registry row: past that row a retry would find no
 repository, so the namespace delete and the purge's registration after it must not be
-refused. `memory.reindex` stops embedding its page a minute before the deadline too: it
-writes the memories embedded by then and answers a `next_cursor` at the last of them, so
-the next call goes on from there instead of failing the same page again.
+refused. `memory.reindex` stops embedding its page a minute before the deadline too, and
+does not start it with less left: it writes the memories embedded by then and answers a
+`next_cursor` at the last memory it embedded or left out, so the next call goes on from
+there instead of failing the same page again.
 
 Three writes are not held to the deadline (`write_deadline.lifted`):
 
