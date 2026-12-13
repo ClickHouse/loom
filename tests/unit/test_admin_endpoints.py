@@ -706,7 +706,7 @@ def test_tenant_quota_set_writes_the_override_through_and_applies_it_here(
 def test_tenant_quota_set_on_clickhouse_only_refuses_a_memories_or_documents_limit(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A ClickHouse-only deployment holds no memories or documents limit: a set of one
+    """A ClickHouse-only deployment holds no memories or documents limit: setting one
     answers 409 naming the Postgres memory authority and stores nothing, a clear removes the
     row an earlier build stored, and code_repos is stored and applied as in Postgres
     mode."""
