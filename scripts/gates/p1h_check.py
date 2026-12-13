@@ -5,21 +5,22 @@ vector index beside the document indexes, one named check per number.
     uv run python -P -m scripts.gates.p1h_check --documents          # the document half
 
 (a) Ready indexes a build pass covers: every `ready` build row of loom.memory_vector_state
-    stamped within STAMP_FRESH_SECONDS, and every memory_vector_index pass in
-    loom.worker_status inside PASS_BUDGET_SECONDS, beside the count of indexed namespaces.
+    stamped within STAMP_FRESH_SECONDS, and no memory_vector_index pass in
+    loom.worker_status cut at the worker's deadline, MAX_PASS_SECONDS, beside the count of
+    indexed namespaces. The rows of an org the build refuses are counted, not judged.
 (b) Merge cost: the CPU of each merge of loom.memory_vectors into a part of LAW_ROWS rows or
     more (system.part_log) against the measured law, beside each replica's graph build
     threads. Recorded with it: the new parts each writer's inserts made, with their rate,
     and the index inserts that failed, each of which left its rows unsent (under the
     Postgres authority, a delivery owed to the delivery worker).
-(c) Cache fit: each replica's vector index cache size and the bytes it holds, its cache
-    misses on document searches and on the memory build's reads against one load per graph
-    part, and the builds that failed with `cache_too_small`. `--documents` reads the
-    document index's half alone.
-(d) The window after an erasure or a purge: per indexed namespace, the time from the newest
-    erasure reset or purge request to the next ready row; rebuilds a day by reason
-    (`loom.vector_index.builds`, from Prometheus); the build's and the merges' CPU.
-    Recorded: (d) has no pass line.
+(c) Cache fit: each replica's vector index cache size and the bytes it holds, within the
+    share the build gives the graphs, its cache misses on document searches and on the
+    memory build's statements against one load per graph part, and the builds that failed
+    with `cache_too_small`. `--documents` reads the document index's half alone.
+(d) The window after an erasure or a purge: per indexed namespace, the time from its newest
+    erasure reset or purge request in the window to the ready row of the build that
+    answered it; rebuilds a day by reason (`loom.vector_index.builds`, from Prometheus);
+    the build's and the merges' CPU. Recorded: (d) has no pass line.
 
 The tool is not in the image: run it from a clone at the deployed version with the
 deployment's `LOOM_*` environment. It sends SELECTs only. Each system table is read on
@@ -33,13 +34,14 @@ measured: nothing to judge in the window, or a read failed.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import re
 import statistics
 import sys
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple, cast
@@ -47,12 +49,13 @@ from typing import Any, NamedTuple, cast
 if (_ROOT := str(Path(__file__).resolve().parents[2])) not in sys.path:  # run as a file
     sys.path.insert(0, _ROOT)
 
+from server.core import org_registry
 from server.core.ch_errors import error_code
 from server.core.ch_names import split_table
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.build import PASS_BUDGET_SECONDS
+from server.core.vectors.index.build import MAX_PASS_SECONDS, PASS_INTERVAL_SECONDS
 from server.core.vectors.index.domain import IndexSpec, IndexState
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import MEMORY_INDEX
@@ -86,7 +89,7 @@ CACHE_SIZE = "vector_similarity_index_cache_size"
 BUILD_THREADS = "max_build_vector_similarity_index_thread_pool_size"
 
 
-def window(alias: str = "") -> str:
+def in_log_window(alias: str = "") -> str:
     """The rows of a system log table from the last `{hours}` hours."""
     return (
         f"{alias}event_date >= toDate(now() - toIntervalHour({{hours:UInt32}})) "
@@ -108,12 +111,20 @@ GRAPH_PARTS = (
     "WHERE database = {db:String} AND table IN {tables:Array(String)} AND active "
     "AND secondary_indices_uncompressed_bytes > 0 GROUP BY replica"
 )
-# Every part event of the index tables in the window, on every replica: with the parts held
-# now, at least every part that held a graph at some time in the window.
+# The parts with a graph that a part event of the window names, once each however many
+# replicas logged it: with the parts held now, every part a replica could load a graph of in
+# the window. An insert's part has no graph (`materialize_skip_indexes_on_insert = 0`) and
+# is at level 0; a merge builds its part's graph, and its level, the fourth field of the
+# name, is above 0. The parts a merge read and the parts removed count too: a replica may
+# have loaded their graphs before. Counted once for the cell, not by replica: where the
+# replicas share their parts (SharedMergeTree) only the replica that merged a part logs it,
+# and every replica may load its graph.
 CHURN = (
-    "SELECT count() AS churn FROM system.part_log WHERE "
-    + window()
-    + " AND database = {db:String} AND table IN {tables:Array(String)}"
+    "SELECT uniqExact(table, part) AS churn FROM (SELECT table, "
+    "arrayJoin(arrayPushBack(merged_from, part_name)) AS part FROM system.part_log WHERE "
+    + in_log_window()
+    + " AND database = {db:String} AND table IN {tables:Array(String)} AND error = 0) "
+    "WHERE toUInt32OrZero(splitByChar('_', part)[4]) > 0"
 )
 # The reads of the graphs by replica: document searches (a read of the document index
 # outside the workers) and, with `with_build`, every statement of the memory build.
@@ -122,7 +133,7 @@ READS = (
     "count() AS statements, sum(ProfileEvents['VectorSimilarityIndexCacheMisses']) AS misses, "
     "sum(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']) / 1e6 "
     "AS cpu_s FROM system.query_log WHERE "
-    + window()
+    + in_log_window()
     + " AND type = 'QueryFinish' AND ((query_kind = 'Select' AND has(tables, {chunks:String}) "
     "AND NOT startsWith(log_comment, 'worker.')) "
     "OR ({with_build:UInt8} = 1 AND startsWith(log_comment, {build:String}))) "
@@ -132,7 +143,7 @@ MERGE_ROWS = (
     "SELECT hostName() AS replica, rows, duration_ms / 1000 AS seconds, "
     "(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']) / 1e6 "
     "AS cpu_s FROM system.part_log WHERE "
-    + window()
+    + in_log_window()
     + " AND database = {db:String} AND table = {table:String} "
     "AND event_type = 'MergeParts' AND error = 0 ORDER BY event_time"
 )
@@ -143,27 +154,38 @@ NEW_PARTS = (
     "SELECT if(q.writer = '', 'unattributed', q.writer) AS writer, count() AS parts "
     "FROM system.part_log AS p LEFT JOIN (SELECT query_id, "
     "any(splitByChar(' ', log_comment)[1]) AS writer FROM system.query_log WHERE "
-    + window()
+    + in_log_window()
     + " AND type = 'QueryFinish' AND query_kind IN ('Insert', 'AsyncInsertFlush') "
     "AND has(tables, {qualified:String}) "
     "GROUP BY query_id) AS q ON p.query_id = q.query_id WHERE "
-    + window("p.")
+    + in_log_window("p.")
     + " AND p.database = {db:String} AND p.table = {table:String} AND p.event_type = 'NewPart' "
     "GROUP BY writer"
 )
+# An insert refused before it started logs no table, so it is also known by its text.
 FAILED_INSERTS = (
     "SELECT splitByChar(' ', log_comment)[1] AS writer, count() AS failed "
     "FROM system.query_log WHERE "
-    + window()
+    + in_log_window()
     + " AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing') "
-    "AND query_kind = 'Insert' AND has(tables, {qualified:String}) GROUP BY writer"
+    "AND query_kind = 'Insert' "
+    "AND (has(tables, {qualified:String}) OR startsWith(query, {insert:String})) "
+    "GROUP BY writer"
 )
 PASSES = (
     "SELECT dateDiff('millisecond', pass_started, pass_finished) / 1000 AS seconds "
     "FROM loom.worker_status FINAL "
     "WHERE worker = {worker:String} AND pass_started > now() - toIntervalHour({hours:UInt32})"
 )
-NOW = "SELECT toUnixTimestamp64Milli(now64(3)) AS now_ms"
+
+
+def states_sql(spec: IndexSpec) -> str:
+    """The build's own state read, with the clock it computed the ages by: (d) dates an
+    erasure's reset from the same now."""
+    build_states = index_state.sql(spec).build_states
+    return f"SELECT *, toUnixTimestamp64Milli(now64(3)) AS now_ms FROM ({build_states})"
+
+
 STATEMENTS = (
     SERVER_SETTINGS,
     CACHE_HELD,
@@ -174,7 +196,6 @@ STATEMENTS = (
     NEW_PARTS,
     FAILED_INSERTS,
     PASSES,
-    NOW,
 )
 
 _SYSTEM_TABLE = re.compile(r"\bsystem\.\w+")
@@ -222,28 +243,46 @@ class Replica(NamedTuple):
     build_misses: int
 
 
+# How a window ended: the build that answered its event is ready again, or is not yet; or
+# its end is unknown, because a later build stamped its own start and ready times over that
+# build's.
+READY_AGAIN = "ready"
+NOT_READY = "not ready"
+UNKNOWN = "unknown"
+
+
 class Window(NamedTuple):
     org: str
     namespace: str
     rows: int
     # `erasure` or `purge`, whichever came last.
     event: str
-    # Until the next ready row when `closed`, else since the event.
-    seconds: float
-    closed: bool
+    answer: str
+    # Until the ready row when READY_AGAIN, since the event when NOT_READY, else None.
+    seconds: float | None
 
 
 # (a)
 
 
-def check_freshness(states: Sequence[IndexState], passes: Sequence[float]) -> Check:
-    """Every ready index stamped within STAMP_FRESH_SECONDS and every build pass inside
-    PASS_BUDGET_SECONDS. A namespace whose method is no longer `hnsw` is being turned off,
-    and its row is not judged."""
+def check_freshness(
+    states: Sequence[IndexState], passes: Sequence[float], refused: Collection[str] | None
+) -> Check:
+    """Every ready index stamped within STAMP_FRESH_SECONDS and no build pass cut at the
+    worker's deadline. A namespace whose method is no longer `hnsw` is being turned off,
+    and its row is not judged. Nor is the row of an org the build refuses (`refused`, as
+    `org_registry.work_refused` reads it): the build neither builds nor stamps its
+    indexes."""
+    if refused is None:
+        return Check(FRESHNESS, UNMEASURED, ["the build takes no org: it cannot read the orgs"])
     indexed = [s for s in states if s.method == vi.HNSW]
-    ready = [s for s in indexed if s.build == vi.READY]
+    judged = [s for s in indexed if org_registry.takes_work(s.org, refused)]
+    ready = [s for s in judged if s.build == vi.READY]
     stale = sorted((s for s in ready if not s.fresh()), key=lambda s: -s.build_age_ms)
-    lines = [f"indexed namespaces {len(indexed):,}, ready {len(ready):,}"]
+    lines = [
+        f"indexed namespaces {len(indexed):,}, ready {len(ready):,}; of orgs the build "
+        f"refuses, not judged {len(indexed) - len(judged):,}"
+    ]
     if ready:
         oldest = max(s.build_age_ms for s in ready) / 1000
         lines.append(
@@ -255,11 +294,11 @@ def check_freshness(states: Sequence[IndexState], passes: Sequence[float]) -> Ch
         lines.append(
             f"memory_vector_index passes {len(passes):,}: median "
             f"{statistics.median(passes):,.1f} s, longest {max(passes):,.1f} s; "
-            f"pass line: none past {PASS_BUDGET_SECONDS:.0f} s"
+            f"pass line: none cut at the worker's deadline, {MAX_PASS_SECONDS:.0f} s"
         )
     else:
         lines.append("no memory_vector_index pass in the window")
-    if stale or any(p > PASS_BUDGET_SECONDS for p in passes):
+    if stale or any(p >= MAX_PASS_SECONDS for p in passes):
         return Check(FRESHNESS, FAIL, lines)
     return Check(FRESHNESS, PASS if ready and passes else UNMEASURED, lines)
 
@@ -302,7 +341,7 @@ def check_merges(
         f"{len(outside):,}; pass line: each one's CPU within {LAW_MARGIN:.0%} of "
         f"{LAW_CPU_S} CPU-s x (rows / {LAW_ROWS:,}) ^ {low_e}-{high_e}",
     ]
-    for m in (outside or judged)[:SHOWN]:
+    for m in sorted(outside or judged, key=lambda m: -m.rows)[:SHOWN]:
         low, high = law_band(m.rows)
         lines.append(
             f"{m.replica}: {m.rows:,} rows, {m.cpu_s:,.1f} CPU-s in {m.seconds:,.1f} s; "
@@ -327,8 +366,11 @@ def check_cache(
 ) -> Check:
     """Every ready graph held on every replica after its first read, and no build failed
     with `cache_too_small`. A replica that holds its graphs misses once on each part whose
-    graph it loads, so its misses stay within the graph parts it holds now plus every
-    part event of the window; one that drops graphs misses again on each read."""
+    graph it loads, so its misses stay within the graph parts it holds now plus `churn`,
+    the parts with a graph the window's part events name (CHURN); one that drops graphs
+    misses again on each read. The graphs a replica holds stay within the share of its
+    cache the build gives them (INDEX_CACHE_SHARE): ClickHouse drops a part's graph with
+    the part, so held bytes past it are graphs that leave no room for the next one."""
     lines = []
     ready = 0
     for spec, rows in states.items():
@@ -342,13 +384,16 @@ def check_cache(
     over = []
     for r in replicas:
         loads = r.graph_parts + churn
-        build = f"; memory build reads {r.build_reads:,}, misses {r.build_misses:,}"
+        build = f"; memory build statements {r.build_reads:,}, misses {r.build_misses:,}"
         lines.append(
             f"{r.name}: cache {mib(r.cache_bytes)}, held {mib(r.held_bytes)}; document "
             f"searches {r.searches:,}, misses {r.search_misses:,}{build if memory else ''}; "
             f"at most {loads:,} graph loads"
         )
-        if r.search_misses + r.build_misses > loads:
+        if (
+            r.search_misses + r.build_misses > loads
+            or r.held_bytes > vi.INDEX_CACHE_SHARE * r.cache_bytes
+        ):
             over.append(r.name)
     too_small = [
         (spec, s)
@@ -365,7 +410,8 @@ def check_cache(
         for spec, s in too_small[:SHOWN]
     ]
     lines.append(
-        "pass line: no replica misses more than once per graph part, and no cache_too_small build"
+        "pass line: no replica misses more than once per graph part or holds more than "
+        f"{vi.INDEX_CACHE_SHARE:.0%} of its cache, and no cache_too_small build"
     )
     if over or too_small:
         return Check(CACHE, FAIL, lines)
@@ -376,9 +422,20 @@ def check_cache(
 # (d)
 
 
-def window_of(state: IndexState, now_ms: int) -> Window | None:
-    """The window after the namespace's newest erasure reset or purge request: closed by
-    the ready row of a build that began after it. None with neither."""
+# How long after its event the build begins the build that answers it, at most: in its next
+# pass after an erasure's reset, and at its next audit, within an audit period, after a
+# purge request. A pass starts an interval after the last one ends and is cut at its
+# deadline.
+_ONE_PASS_MS = int((PASS_INTERVAL_SECONDS + MAX_PASS_SECONDS) * 1000)
+ANSWER_MS = {vi.RESET_ERASURE: _ONE_PASS_MS, vi.PURGE: vi.AUDIT_SECONDS * 1000 + _ONE_PASS_MS}
+
+
+def window_of(state: IndexState, now_ms: int, *, hours: int) -> Window | None:
+    """The window after the namespace's newest erasure reset or purge request, when that
+    came in the last `hours`; None otherwise. `now_ms` is the clock the state's ages were
+    computed by. The window closes at the ready row of the build whose start answered the
+    event (ANSWER_MS). A build that began later, worn, stale or for another purge,
+    holds its own start and ready times, so that window's end is UNKNOWN."""
     events = []
     if state.reset_reason == vi.RESET_ERASURE and state.reset:
         events.append((now_ms - state.reset, vi.RESET_ERASURE))
@@ -387,51 +444,64 @@ def window_of(state: IndexState, now_ms: int) -> Window | None:
     if not events:
         return None
     age_ms, event = min(events)
+    if age_ms > hours * 3_600_000:
+        return None
     named_by = (state.org, state.namespace, state.counted_rows(), event)
     started_ms = state.ages_ms.get(vi.STARTED_AT)
-    ready_ms = state.ages_ms.get(vi.READY_AT)
-    if started_ms is not None and ready_ms is not None and started_ms <= age_ms:
-        return Window(*named_by, (age_ms - ready_ms) / 1000, True)
-    return Window(*named_by, age_ms / 1000, False)
+    if started_ms is not None and started_ms <= age_ms:
+        if age_ms - started_ms > ANSWER_MS[event]:
+            return Window(*named_by, UNKNOWN, None)
+        ready_ms = state.ages_ms.get(vi.READY_AT)
+        if ready_ms is not None:
+            return Window(*named_by, READY_AGAIN, (age_ms - ready_ms) / 1000)
+    return Window(*named_by, NOT_READY, age_ms / 1000)
 
 
-def _said(w: Window | None) -> str:
+def _describe(w: Window | None) -> str:
     if w is None:
-        return "no erasure or purge"
-    if w.closed:
+        return "no erasure or purge in the window"
+    if w.answer == READY_AGAIN:
         return f"{w.event}, ready again after {w.seconds:,.0f} s"
-    return f"{w.event}, not ready again {w.seconds:,.0f} s after it"
+    if w.answer == NOT_READY:
+        return f"{w.event}, not ready again {w.seconds:,.0f} s after it"
+    return f"{w.event}, its end unknown: a later build began since"
+
+
+def _longest(seconds: Sequence[float | None], suffix: str = "") -> str:
+    known = [s for s in seconds if s is not None]
+    return f", longest {max(known):,.0f} s{suffix}" if known else ""
 
 
 def check_window(
     states: Sequence[IndexState],
     now_ms: int,
-    rebuilds: Mapping[str, float] | None,
+    rebuilds: Mapping[str, float] | str,
     build_cpu_s: float,
     merge_cpu_s: float,
     *,
     hours: int,
 ) -> Check:
-    """The windows, the rebuilds a day by reason and the build's CPU, recorded."""
+    """The windows, the rebuilds a day by reason and the build's CPU, recorded.
+    `rebuilds` is why they were not read when it is a string."""
     day = 24 / hours
     indexed = [s for s in states if s.method == vi.HNSW]
-    windows = [w for w in (window_of(s, now_ms) for s in indexed) if w is not None]
-    closed = [w.seconds for w in windows if w.closed]
-    still = [w.seconds for w in windows if not w.closed]
+    windows = [w for s in indexed if (w := window_of(s, now_ms, hours=hours)) is not None]
+    ready = [w.seconds for w in windows if w.answer == READY_AGAIN]
+    waiting = [w.seconds for w in windows if w.answer == NOT_READY]
+    unknown = sum(w.answer == UNKNOWN for w in windows)
     lines = [
-        f"namespaces with an erasure or a purge {len(windows):,}: ready again {len(closed):,}"
-        + (f", longest {max(closed):,.0f} s" if closed else "")
-        + f"; still building {len(still):,}"
-        + (f", longest {max(still):,.0f} s so far" if still else "")
+        f"namespaces with an erasure or a purge in the window {len(windows):,}: ready again "
+        f"{len(ready):,}{_longest(ready)}; not ready again {len(waiting):,}"
+        f"{_longest(waiting, ' so far')}; end unknown {unknown:,}"
     ]
     if indexed:
         largest = max(indexed, key=lambda s: s.counted_rows())
         lines.append(
             f"largest indexed namespace {named(largest)} ({largest.counted_rows():,} rows): "
-            f"{_said(window_of(largest, now_ms))}"
+            f"{_describe(window_of(largest, now_ms, hours=hours))}"
         )
-    if rebuilds is None:
-        lines.append("rebuilds a day by reason: not read (pass --prometheus)")
+    if isinstance(rebuilds, str):
+        lines.append(f"rebuilds a day by reason: not read ({rebuilds})")
     else:
         said = ", ".join(f"{k} {n * day:,.1f}" for k, n in sorted(rebuilds.items()))
         lines.append(f"rebuilds a day by reason: {said or 'none'}")
@@ -439,7 +509,7 @@ def check_window(
         f"build statements {build_cpu_s * day:,.1f} CPU-s a day; merges "
         f"{merge_cpu_s * day:,.1f} CPU-s a day"
     )
-    return Check(WINDOW, UNMEASURED if rebuilds is None else RECORDED, lines)
+    return Check(WINDOW, UNMEASURED if isinstance(rebuilds, str) else RECORDED, lines)
 
 
 # The reads
@@ -453,6 +523,25 @@ def prometheus_query(url: str, promql: str) -> list[dict[str, Any]]:
     if body.get("status") != "success":
         raise RuntimeError(f"Prometheus answered {body.get('status')}: {body.get('error', '')}")
     return list(body["data"]["result"])
+
+
+def refused_orgs() -> list[str] | None:
+    """The orgs the build refuses, read as its pass reads them
+    (`org_registry.work_refused`): from the cell's Postgres on a cell, from the
+    deployment's own org directory with no router and auth on, none otherwise."""
+    from server.cli._ch import disconnect
+    from server.core.ch import get_client
+
+    async def read() -> list[str] | None:
+        ch = get_client()
+        try:
+            if org_registry.gates_locally():
+                await ch.connect()  # the directory is a ClickHouse table
+            return await org_registry.work_refused()
+        finally:
+            await disconnect(ch)
+
+    return asyncio.run(read())
 
 
 class Cell:
@@ -498,10 +587,20 @@ class Cell:
             self._memo[key] = read()
         return cast(T, self._memo[key])
 
+    def _states(self, spec: IndexSpec) -> tuple[list[IndexState], int]:
+        def read() -> tuple[list[IndexState], int]:
+            rows = self.rows(states_sql(spec))
+            return [vi.index_state(r) for r in rows], int(rows[0]["now_ms"]) if rows else 0
+
+        return self._once(spec, read)
+
     def states(self, spec: IndexSpec) -> list[IndexState]:
         """The state of every namespace of the index, as the build reads it."""
-        sql = index_state.sql(spec).build_states
-        return self._once(spec, lambda: [vi.index_state(r) for r in self.rows(sql)])
+        return self._states(spec)[0]
+
+    def read_at(self, spec: IndexSpec) -> int:
+        """ClickHouse's clock when it read `states(spec)`, in milliseconds."""
+        return self._states(spec)[1]
 
     def passes(self) -> list[float]:
         rows = self.rows(PASSES, {"worker": MEMORY_INDEX.worker, "hours": self.hours})
@@ -522,7 +621,14 @@ class Cell:
     def _index_params(self) -> dict[str, Any]:
         """The memory index table, as the system tables name it."""
         name = MEMORY_INDEX.index_name
-        return {"hours": self.hours, "db": self.db, "table": name, "qualified": f"{self.db}.{name}"}
+        qualified = f"{self.db}.{name}"
+        return {
+            "hours": self.hours,
+            "db": self.db,
+            "table": name,
+            "qualified": qualified,
+            "insert": f"INSERT INTO {qualified} ",
+        }
 
     def merges(self) -> list[Merge]:
         return self._once(
@@ -583,30 +689,28 @@ class Cell:
 
     def churn(self, specs: Sequence[IndexSpec]) -> int:
         params = {"hours": self.hours, "db": self.db, "tables": [s.index_name for s in specs]}
-        return sum(int(r["churn"]) for r in self.rows(CHURN, params))
+        return int(self.rows(CHURN, params)[0]["churn"])
 
     def build_cpu_s(self) -> float:
         reads = self.reads(with_build=True)
         return sum(float(r["cpu_s"] or 0) for (_, build), r in reads.items() if build)
 
-    def now_ms(self) -> int:
-        return int(self.rows(NOW)[0]["now_ms"])
-
-    def rebuilds(self) -> dict[str, float] | None:
-        """The memory index's builds begun again in the window, by reason; None with no
-        Prometheus to read them from."""
+    def rebuilds(self) -> dict[str, float] | str:
+        """The memory index's builds begun again in the window, by reason; why they were
+        not read, with no Prometheus or one that did not answer."""
         if not self.prometheus:
-            return None
+            return "pass --prometheus"
         match = f'index="{MEMORY_INDEX.index_name}"'
         if self.job:
             match += f",job={json.dumps(self.job)}"
         promql = (
             f"sum by (reason) (increase(loom_vector_index_builds_total{{{match}}}[{self.hours}h]))"
         )
-        return {
-            str(s["metric"].get("reason", "")): float(s["value"][1])
-            for s in prometheus_query(self.prometheus, promql)
-        }
+        try:
+            samples = prometheus_query(self.prometheus, promql)
+        except Exception as e:  # noqa: BLE001 — (d)'s ClickHouse figures still print
+            return f"Prometheus: {type(e).__name__}: {e}"
+        return {str(s["metric"].get("reason", "")): float(s["value"][1]) for s in samples}
 
 
 def cache(cell: Cell, *, documents: bool) -> Check:
@@ -623,7 +727,10 @@ def steps(cell: Cell, *, documents: bool) -> list[tuple[str, Callable[[], Check]
     if documents:
         return [(CACHE, lambda: cache(cell, documents=True))]
     return [
-        (FRESHNESS, lambda: check_freshness(cell.states(MEMORY_INDEX), cell.passes())),
+        (
+            FRESHNESS,
+            lambda: check_freshness(cell.states(MEMORY_INDEX), cell.passes(), refused_orgs()),
+        ),
         (
             MERGES,
             lambda: check_merges(
@@ -639,7 +746,7 @@ def steps(cell: Cell, *, documents: bool) -> list[tuple[str, Callable[[], Check]
             WINDOW,
             lambda: check_window(
                 cell.states(MEMORY_INDEX),
-                cell.now_ms(),
+                cell.read_at(MEMORY_INDEX),
                 cell.rebuilds(),
                 cell.build_cpu_s(),
                 sum(m.cpu_s for m in cell.merges()),

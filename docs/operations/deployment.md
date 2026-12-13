@@ -731,12 +731,17 @@ oldest release Loom runs on.
 
 `scripts/gates/p1h_check.py` reads a cell's vector index numbers from ClickHouse and judges
 each against its pass line. Run its document half (`--documents`) on a cell before it takes
-its first org. Run the whole check on a cell whose memory index is on, after a day of
-traffic, before setting `LOOM_MEMORY_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` above 0 on other
-cells. Like the recall tool above, it runs from a clone at the deployed version with the
-deployment's `LOOM_*` environment and sends only reads. It reads each system table on every
-replica of `LOOM_CH_CLUSTER`, and every replica must answer; a server that does not know the
-cluster is read alone, and the run says so.
+its first org, once a test load has built document indexes of the size the cell will hold
+(`hnsw` set on namespaces of at least `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` chunks, each
+build `ready`) and run document searches over them: (c) judges the misses of those searches,
+so on a cell with no ready document index or no search in the window it reads nothing and
+the run exits 2, which says only that the cell cannot be measured yet. Run the whole check
+on a cell whose memory index is on, after a day of traffic, before setting
+`LOOM_MEMORY_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` above 0 on other cells. Like the recall
+tool above, it runs from a clone at the deployed version with the deployment's `LOOM_*`
+environment and sends only reads. It reads each system table on every replica of
+`LOOM_CH_CLUSTER`, and every replica must answer; a server that does not know the cluster is
+read alone, and the run says so.
 
 ```bash
 uv run python -P -m scripts.gates.p1h_check --documents
@@ -745,23 +750,25 @@ uv run python -P -m scripts.gates.p1h_check --prometheus <url> --prometheus-job 
 
 | Check                                      | What it reads                                                                                                                                                                                                                                 | Pass line                                                                                                                           |
 | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| (a) ready indexes a build pass covers      | the age of each `ready` build row in `loom.memory_vector_state`, and each `memory_vector_index` pass in `loom.worker_status`, beside the count of indexed namespaces                                                                          | every ready stamp within 600 s, and no pass past 100 s                                                                              |
+| (a) ready indexes a build pass covers      | the age of each `ready` build row in `loom.memory_vector_state`, leaving out the orgs the build refuses (suspended or deleting), and each `memory_vector_index` pass in `loom.worker_status`, beside the count of indexed namespaces          | every ready stamp within 600 s, and no pass cut at the worker's 420 s deadline                                                      |
 | (b) merge cost                             | the CPU of each merge of `loom.memory_vectors` in `system.part_log`, beside each replica's `max_build_vector_similarity_index_thread_pool_size`; recorded with it, the new parts each writer's inserts made and the index inserts that failed | each merge into 51,100 rows or more within 25% of 19.64 CPU-s × (rows / 51,100) ^ 1.22-1.33, the cost measured on 3,072-dim vectors |
-| (c) cache fit                              | each replica's `vector_similarity_index_cache_size` and `VectorSimilarityIndexCacheBytes`, the `VectorSimilarityIndexCacheMisses` of document searches and of the memory build's reads, and the builds failed with `cache_too_small`          | no replica misses more than once per graph part, and no `cache_too_small` build                                                     |
-| (d) the window after an erasure or a purge | the time from each indexed namespace's newest erasure reset or purge request to its next ready row, `loom.vector_index.builds` by reason from Prometheus, and the build's and the merges' CPU                                                 | none: recorded                                                                                                                      |
+| (c) cache fit                              | each replica's `vector_similarity_index_cache_size` and `VectorSimilarityIndexCacheBytes`, the `VectorSimilarityIndexCacheMisses` of document searches and of the memory build's statements, and the builds failed with `cache_too_small`     | no replica misses more than once per graph part or holds graphs past 80% of its cache, and no `cache_too_small` build               |
+| (d) the window after an erasure or a purge | the time from each indexed namespace's newest erasure reset or purge request in the window to the ready row of the build that answered it, `loom.vector_index.builds` by reason from Prometheus, and the build's and the merges' CPU          | none: recorded                                                                                                                      |
 
 `--documents` runs (c) over `loom.chunk_vectors` alone. A replica that keeps its graphs
 misses once on each part whose graph it loads, so (c) bounds its misses by the graph parts
-it holds plus the part events of the window; one whose cache drops graphs misses again on
-every read. Under the Postgres authority, each failed index insert in (b) left a delivery
-owed to the delivery worker.
+it holds plus the parts with a graph that the window's part events name; one whose cache
+drops graphs misses again on every read. Under the Postgres authority, each failed index
+insert in (b) left a delivery owed to the delivery worker. In (d), a build begins again in
+the next pass after an erasure and at the next audit, within the hour, after a purge; when a
+later build has begun since, the window's end is reported as unknown.
 
 The logs are read over the last 24 hours (`--hours`). The tool exits 0 when every check
 passed or was recorded, 1 when one failed, and 2 when one could not be measured: nothing to
 judge in the window (no ready index, no merge into 51,100 rows, no read of a graph), no
-`--prometheus` for (d), or a read that failed. A failed (b) means the cell's merges cost
-other than the measured law: size the cell's ClickHouse from the figures it printed before
-turning the memory index on.
+`--prometheus` for (d) or a Prometheus that did not answer, or a read that failed. A failed
+(b) means the cell's merges cost other than the measured law: size the cell's ClickHouse
+from the figures it printed before turning the memory index on.
 
 ### Log retention
 

@@ -144,13 +144,15 @@ partition an org. `chunk_vectors` partitions by namespace too, so
 `knowledge_vector_index_max_namespaces_per_org: 1` keeps it at one partition an org;
 `memory_vectors` holds no partition while `memory_vector_index_max_namespaces_per_org`
 keeps its default, 0 ([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)).
-Before the cell takes its first org, run the document half of the [vector index
-check](deployment.md#check-the-vector-indexes-at-cell-scale): every replica's cache must
-hold the cell's document graphs.
 `shared` and `working_memory` partition by `(org, namespace)`, and no value here bounds
 them: each namespace that holds a row is a partition, so 500 orgs with three namespaces
 that share memory give `shared` 1,500. Watch their partition counts in `system.parts`:
 they pass the advice first where orgs keep many namespaces.
+
+Before the cell takes its first org, load it with document indexes of the size it will hold,
+search them, and run the document half of the [vector index
+check](deployment.md#check-the-vector-indexes-at-cell-scale): every replica's cache must
+hold the cell's document graphs.
 
 Originals go to the bucket, so no ClickHouse backup carries their bytes: the pod role needs
 S3 rights on `document_s3_prefix`, and the bucket versioning with a

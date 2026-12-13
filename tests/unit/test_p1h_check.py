@@ -12,7 +12,7 @@ import pytest
 
 from scripts.gates import p1h_check as p1h
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index.build import PASS_BUDGET_SECONDS
+from server.core.vectors.index.build import MAX_PASS_SECONDS
 from server.core.vectors.index.domain import IndexState
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import MEMORY_INDEX
@@ -25,11 +25,14 @@ NOW_MS = 1_800_000_000_000
 @pytest.fixture(autouse=True)
 def _cluster(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "ch_cluster", "default")
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(p1h, "refused_orgs", lambda: [])
 
 
 def state(
     namespace: str = "ns",
     *,
+    org: str = "acme",
     method: str = vi.HNSW,
     build: str = vi.READY,
     age_s: float = 60,
@@ -43,7 +46,7 @@ def state(
     """One namespace's state as the build reads it; every time an age in seconds."""
     ages = {vi.STARTED_AT: started_s, vi.READY_AT: ready_s}
     return IndexState(
-        org="acme",
+        org=org,
         namespace=namespace,
         method=method,
         method_age_ms=0,
@@ -61,26 +64,39 @@ def state(
 # (a) ready indexes a build pass covers
 
 
-def test_fresh_ready_stamps_and_passes_inside_the_budget_pass() -> None:
-    check = p1h.check_freshness([state("a", age_s=30), state("b", age_s=600)], [12.0, 99.5])
+def test_fresh_ready_stamps_and_passes_before_the_deadline_pass() -> None:
+    # a pass runs past the 100 s budget when a batch starts just before it: not judged
+    passes = [12.0, 99.5, 230.0]
+    check = p1h.check_freshness([state("a", age_s=30), state("b", age_s=600)], passes, [])
     assert check.verdict == p1h.PASS
     assert "indexed namespaces 2, ready 2" in check.lines[0]
 
 
 def test_a_ready_stamp_past_the_freshness_fails() -> None:
-    check = p1h.check_freshness([state("a"), state("old", age_s=601)], [10.0])
+    check = p1h.check_freshness([state("a"), state("old", age_s=601)], [10.0], [])
     assert check.verdict == p1h.FAIL
     assert any("acme/old" in line for line in check.lines)
 
 
-def test_a_pass_past_the_budget_fails() -> None:
-    check = p1h.check_freshness([state()], [10.0, PASS_BUDGET_SECONDS + 0.1])
+def test_a_pass_cut_at_the_worker_deadline_fails() -> None:
+    check = p1h.check_freshness([state()], [10.0, MAX_PASS_SECONDS], [])
     assert check.verdict == p1h.FAIL
 
 
 def test_a_stale_build_row_of_a_namespace_turned_off_is_not_judged() -> None:
     off = state("off", method=vi.BRUTE_FORCE, age_s=5000)
-    assert p1h.check_freshness([state(), off], [10.0]).verdict == p1h.PASS
+    assert p1h.check_freshness([state(), off], [10.0], []).verdict == p1h.PASS
+
+
+def test_the_stale_rows_of_an_org_the_build_refuses_are_not_judged() -> None:
+    suspended = state("ns", org="paused", age_s=5000)
+    check = p1h.check_freshness([state(), suspended], [10.0], ["paused"])
+    assert check.verdict == p1h.PASS
+    assert "ready 1; of orgs the build refuses, not judged 1" in check.lines[0]
+
+
+def test_freshness_is_not_measured_while_the_build_takes_no_org() -> None:
+    assert p1h.check_freshness([state()], [10.0], None).verdict == p1h.UNMEASURED
 
 
 @pytest.mark.parametrize(
@@ -90,7 +106,7 @@ def test_a_stale_build_row_of_a_namespace_turned_off_is_not_judged() -> None:
 def test_freshness_with_no_ready_index_or_no_pass_is_not_measured(
     states: list[IndexState], passes: list[float]
 ) -> None:
-    assert p1h.check_freshness(states, passes).verdict == p1h.UNMEASURED
+    assert p1h.check_freshness(states, passes, []).verdict == p1h.UNMEASURED
 
 
 # (b) merge cost
@@ -122,6 +138,17 @@ def test_merges_inside_the_band_pass_and_smaller_ones_are_recorded() -> None:
 def test_a_merge_outside_the_band_fails(cpu_s: float) -> None:
     check = p1h.check_merges([merge(600_000, cpu_s)], {"r1": 16}, {}, {}, hours=24)
     assert check.verdict == p1h.FAIL
+
+
+def test_the_largest_merges_are_listed_first() -> None:
+    merges = [
+        merge(rows, 19.64 * (rows / p1h.LAW_ROWS) ** 1.28)
+        for rows in range(60_000, 700_000, 60_000)
+    ]
+    check = p1h.check_merges(merges, {}, {}, {}, hours=24)
+    listed = [line for line in check.lines if line.startswith("r1:")]
+    assert len(listed) == p1h.SHOWN
+    assert listed[0].startswith("r1: 660,000 rows") and listed[-1].startswith("r1: 420,000 rows")
 
 
 def test_merges_with_none_at_the_law_size_are_not_measured() -> None:
@@ -186,7 +213,15 @@ def test_the_memory_build_reads_count_in_the_whole_check() -> None:
     within = replica(search_misses=6, build_reads=50, build_misses=4)
     check = p1h.check_cache([within], churn=0, states=states)
     assert check.verdict == p1h.PASS
-    assert any("memory build reads 50" in line for line in check.lines)
+    assert any("memory build statements 50" in line for line in check.lines)
+
+
+def test_a_replica_whose_graphs_pass_the_cache_share_fails() -> None:
+    states = {DOCUMENT_INDEX: [ready()]}
+    full = replica("r1", cache_bytes=5 << 30, held_bytes=(5 << 30) * 81 // 100)
+    check = p1h.check_cache([full, replica("r2")], churn=0, states=states)
+    assert check.verdict == p1h.FAIL
+    assert any("80% of its cache" in line for line in check.lines)
 
 
 @pytest.mark.parametrize(
@@ -205,25 +240,61 @@ def test_cache_with_no_ready_graph_or_no_read_is_not_measured(
 # (d) the window after an erasure or a purge
 
 
-def test_the_window_runs_from_the_event_to_the_next_ready_row() -> None:
+def window(s: IndexState, hours: int = 24) -> p1h.Window | None:
+    return p1h.window_of(s, NOW_MS, hours=hours)
+
+
+def test_the_window_runs_from_the_event_to_the_answering_build_ready_row() -> None:
     erased = state(reset_s=600, reset_reason=vi.RESET_ERASURE, started_s=590, ready_s=200)
-    assert p1h.window_of(erased, NOW_MS) == p1h.Window("acme", "ns", 0, "erasure", 400.0, True)
+    assert window(erased) == p1h.Window("acme", "ns", 0, "erasure", p1h.READY_AGAIN, 400.0)
 
 
 def test_a_purge_the_build_has_not_answered_leaves_the_window_open() -> None:
     # the build began before the purge: the next audit begins it again
     purged = state(purge_s=300, started_s=4000, ready_s=3800)
-    assert p1h.window_of(purged, NOW_MS) == p1h.Window("acme", "ns", 0, "purge", 300.0, False)
+    assert window(purged) == p1h.Window("acme", "ns", 0, "purge", p1h.NOT_READY, 300.0)
+
+
+def test_a_purge_answered_at_the_next_audit_closes_its_window() -> None:
+    purged = state(purge_s=4000, started_s=500, ready_s=100)
+    assert window(purged) == p1h.Window("acme", "ns", 0, "purge", p1h.READY_AGAIN, 3900.0)
 
 
 def test_the_newer_of_an_erasure_and_a_purge_opens_the_window() -> None:
     both = state(reset_s=900, reset_reason=vi.RESET_ERASURE, purge_s=100, started_s=50, ready_s=10)
-    window = p1h.window_of(both, NOW_MS)
-    assert window is not None and (window.event, window.seconds) == ("purge", 90.0)
+    w = window(both)
+    assert w is not None and (w.event, w.seconds) == ("purge", 90.0)
 
 
 def test_a_reset_that_is_not_an_erasure_opens_no_window() -> None:
-    assert p1h.window_of(state(reset_s=60, reset_reason=vi.RESET_SET), NOW_MS) is None
+    assert window(state(reset_s=60, reset_reason=vi.RESET_SET)) is None
+
+
+@pytest.mark.parametrize(
+    "older",
+    [
+        # an erasure ready again after 400 s, ten days ago
+        state(reset_s=864_000, reset_reason=vi.RESET_ERASURE, started_s=863_990, ready_s=863_600),
+        # a purge two days ago
+        state(purge_s=172_800),
+    ],
+)
+def test_an_event_before_the_hours_opens_no_window(older: IndexState) -> None:
+    assert window(older) is None
+
+
+@pytest.mark.parametrize(
+    "rebuilt",
+    [
+        # an erasure ready again after 400 s, then a worn rebuild three days ago
+        state(reset_s=864_000, reset_reason=vi.RESET_ERASURE, started_s=259_200, ready_s=258_800),
+        # a purge two days ago, then a stale rebuild a day ago
+        state(purge_s=172_800, started_s=86_400, ready_s=86_100),
+    ],
+)
+def test_a_later_build_leaves_the_window_end_unknown(rebuilt: IndexState) -> None:
+    w = window(rebuilt, hours=720)
+    assert w is not None and (w.answer, w.seconds) == (p1h.UNKNOWN, None)
 
 
 def test_windows_and_rebuilds_are_recorded() -> None:
@@ -236,21 +307,25 @@ def test_windows_and_rebuilds_are_recorded() -> None:
         ready_s=200,
     )
     small = state("small", detail={"rows": 700_000}, purge_s=30, started_s=4000, ready_s=3900)
+    later = state("later", purge_s=7200, started_s=60, ready_s=10, detail={"rows": 600_000})
     check = p1h.check_window(
-        [big, small], NOW_MS, {"purge": 2.0, "erasure": 1.0}, 100.0, 50.0, hours=12
+        [big, small, later], NOW_MS, {"purge": 2.0, "erasure": 1.0}, 100.0, 50.0, hours=12
     )
     assert check.verdict == p1h.RECORDED
     text = "\n".join(check.lines)
     assert "acme/big (1,000,000 rows): erasure, ready again after 400 s" in text
-    assert "still building 1" in text
+    assert (
+        "in the window 3: ready again 1, longest 400 s; not ready again 1, longest 30 s so far; "
+        "end unknown 1"
+    ) in text
     assert "erasure 2.0, purge 4.0" in text
     assert "build statements 200.0 CPU-s a day; merges 100.0 CPU-s a day" in text
 
 
 def test_windows_without_the_rebuild_counts_are_not_measured() -> None:
-    check = p1h.check_window([state()], NOW_MS, None, 0.0, 0.0, hours=24)
+    check = p1h.check_window([state()], NOW_MS, "pass --prometheus", 0.0, 0.0, hours=24)
     assert check.verdict == p1h.UNMEASURED
-    assert any("--prometheus" in line for line in check.lines)
+    assert any("not read (pass --prometheus)" in line for line in check.lines)
 
 
 # The run, over a fake client
@@ -281,6 +356,7 @@ def state_row(namespace: str, **fields: Any) -> dict[str, Any]:
         "dropped_at_age_ms": None,
         "ready_at_age_ms": 200_000,
         "audited_at_age_ms": 200_000,
+        "now_ms": NOW_MS,
     }
     return {**row, **fields}
 
@@ -336,8 +412,6 @@ class FakeCH:
                 {"replica": "r1", "build": 1, "statements": 1440, "misses": 2, "cpu_s": 90.0},
                 {"replica": "r2", "build": 0, "statements": 40, "misses": 4, "cpu_s": 1.5},
             ]
-        if "AS now_ms" in sql:
-            return [{"now_ms": NOW_MS}]
         raise AssertionError(f"unexpected statement: {sql}")
 
 
@@ -369,6 +443,35 @@ def test_a_run_prints_each_check_and_exits_0_when_all_pass(
     ]
 
 
+def test_a_prometheus_that_does_not_answer_leaves_the_windows_printed(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refused(url: str, promql: str) -> list[dict[str, Any]]:
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(p1h, "prometheus_query", refused)
+    assert p1h.main(["--prometheus", "http://prom:9090"], ch=FakeCH()) == 2
+    out = capsys.readouterr().out
+    assert "(d) the window after an erasure or a purge: NOT MEASURED" in out
+    assert "acme/mem (1,000,000 rows): erasure, ready again after 400 s" in out
+    assert "not read (Prometheus: OSError: connection refused)" in out
+
+
+def test_freshness_leaves_out_the_orgs_the_build_refuses(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Stale(FakeCH):
+        def answer(self, sql: str) -> list[dict[str, Any]]:
+            if "loom.memory_vector_state" in sql:
+                return [state_row("mem", build_age_ms=700_000)]
+            return super().answer(sql)
+
+    assert p1h.main([], ch=Stale()) == 1
+    monkeypatch.setattr(p1h, "refused_orgs", lambda: ["acme"])
+    assert p1h.main([], ch=Stale()) == 2
+    assert "ready 0; of orgs the build refuses, not judged 1" in capsys.readouterr().out
+
+
 def test_every_system_table_is_read_on_every_replica() -> None:
     fake = FakeCH()
     p1h.main([], ch=fake)
@@ -382,7 +485,7 @@ def test_every_system_table_is_read_on_every_replica() -> None:
 
 def test_a_failed_check_exits_1() -> None:
     fake = FakeCH()
-    fake.passes = [{"seconds": PASS_BUDGET_SECONDS + 1}]
+    fake.passes = [{"seconds": MAX_PASS_SECONDS + 1}]
     assert p1h.main([], ch=fake) == 1
 
 
@@ -414,10 +517,9 @@ def test_documents_reads_only_the_document_half_of_the_cache_check(
     out = capsys.readouterr().out
     assert code == 0, out
     assert "(c)" in out and not any(name in out for name in ("(a)", "(b)", "(d)"))
-    assert "memory build reads" not in out
+    assert "memory build statements" not in out
     assert prometheus == []
     for sql, params, _ in fake.calls:
-        assert sql != p1h.NOW
         for name in ("memory_vector", "worker_status", "MergeParts", "NewPart"):
             assert name not in sql, sql
         assert params.get("tables", ["chunk_vectors"]) == ["chunk_vectors"]
@@ -448,12 +550,13 @@ def test_every_statement_parses() -> None:
         "table": "memory_vectors",
         "tables": ["chunk_vectors"],
         "qualified": "loom.memory_vectors",
+        "insert": "INSERT INTO loom.memory_vectors ",
         "chunks": "loom.chunk_vectors",
         "build": "worker.memory_vector_index",
         "with_build": 1,
         "worker": "memory_vector_index",
     }
-    for sql in p1h.STATEMENTS:
+    for sql in (*p1h.STATEMENTS, p1h.states_sql(MEMORY_INDEX)):
         bound = {k: v for k, v in params.items() if "{" + k + ":" in sql}
         for text in (sql, p1h.on_every_replica(sql, "default")):
             assert clickhouse_local.run([], f"SELECT explain FROM (EXPLAIN AST {text})", bound)
