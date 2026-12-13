@@ -452,7 +452,8 @@ async def test_evidence_unavailable_is_tried_again_when_a_passage_appears(world:
 async def test_a_namespace_with_no_shared_document_is_not_searched(world: _World) -> None:
     """Fails when a search, and the embedding it starts with, is made for a namespace
     that holds no shared document, when the step asks whether it holds one more than
-    once a pass, or when a namespace with no reported fact is asked at all."""
+    once a pass, when a namespace with no reported fact is asked at all, or when a
+    read that fails opens or closes a correction."""
     assert await world.step() == {} and world.shared_reads == 0
     world.fact(1)
     world.fact(2)
@@ -464,13 +465,17 @@ async def test_a_namespace_with_no_shared_document_is_not_searched(world: _World
     assert len(world.corrections()) == 2
     assert (world.searches, world.prompts, world.shared_reads) == ([], [], 2)
 
-    # A read that fails is read as no shared document.
+    # A read that fails ends the step: a fact with no earlier correction gets none.
+    world.fact(3)
+    before = [dict(r) for r in world.corrections()]
     world.shared = RuntimeError("store down")
-    assert await world.step() == {"evidence_unavailable": 2}
-    assert world.searches == [] and len(world.failures) == 1
+    with pytest.raises(RuntimeError, match="store down"):
+        await world.step()
+    assert world.corrections() == before
+    assert (world.searches, world.prompts, world.shared_reads) == ([], [], 3)
 
     world.shared = True
-    assert await world.step() == {"prepared": 2}
+    assert await world.step() == {"prepared": 2, "waiting": 1}
     assert (len(world.searches), len(world.prompts), world.shared_reads) == (2, 2, 4)
 
 

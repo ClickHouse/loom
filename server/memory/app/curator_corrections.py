@@ -661,8 +661,8 @@ async def run_step(
         if not facts:
             return done
         capture = await capture_consent.resolve_or_off(org, namespace)
-        # Read once a pass, as the question walk reads it; one that fails counts as none.
-        shared = await questions.holds(gates.shared_documents(org, namespace))
+        # Read once a pass; a read that fails raises, and the pass prepares nothing.
+        shared = bool(await gates.shared_documents(org, namespace))
         at = _Pass(org, namespace, began, pass_run_id(started_s), capture, shared)
         opened = 0
         for n, (target, report, memory_id) in enumerate(facts):
