@@ -42,13 +42,10 @@ async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator
     """Hold the lock for the block, and for `Hold.keep_s` after it when the block sets that:
     a background task keeps the session, so cancelling the block cannot end the lock early.
     The session is outside the pool, so a write whose body needs pooled connections, or
-    nests a second lease, never waits on a pool its own locks fill. It is reused
-    (`pg.lock_session`): once the hold ends, its release ends every advisory lock on it and
-    keeps it for the next write; a session cut off in the two lock statements is terminated
-    instead. On top of `wait_s`, a new session's wait for a short place, its connect and its
-    first statement are each bounded as a pooled acquire is; a reused session's first
-    statement is bounded by `first_timeout_s`, and a reused session that fails it is
-    replaced once, with a second place wait and connect."""
+    nests a second lease, never waits on a pool its own locks fill; `pg.lock_session` says
+    how it is reused. On top of `wait_s`, a new session's place wait and connect are each
+    bounded as a pooled acquire is, and every first statement by `first_timeout_s`; a stale
+    reused session is replaced once (`_locked`), with one more place wait and connect."""
     hold = Hold()
     async with AsyncExitStack() as stack:
         try:
