@@ -1,6 +1,6 @@
 """run_python_delta.sh in upload mode indexes the namespace's git_head, not
 wherever its checkout was left: it brings the checkout to git_head (from the
-bare clone when readable, else the checkout's origin), stays quiet when the
+bare clone when readable, else the entry's checkout or an origin), stays quiet when the
 watermark is already there, and leaves alone an entry the in-process python
 worker owns, indexes Python's own checkout when a go/typescript worker moves the entry's,
 and stops at an entry another Loom instance indexes. The server-side reads are a stub `python` that answers the identity
@@ -204,6 +204,76 @@ def test_a_checkout_that_shares_another_repositorys_git_metadata_is_left_alone(
     assert _git(outer, "rev-parse", "HEAD") == repos["c1"]
     assert _git(outer, "diff", "--cached", "--name-only") == ""
     assert (outer / "a.py").read_text() == "edited\n"
+    assert not Path(str(repos["calls"])).exists()
+
+
+def _worker_checkout(path: Path, bare: Path, sha: str) -> None:
+    """A checkout made as the compiler worker makes one: `git init`, then one commit
+    fetched from the bare clone onto `refs/loom/scip-head`. It names no origin."""
+    path.mkdir()
+    _git(path, "init", "-q")
+    _git(path, "fetch", "-q", str(bare), f"+{sha}:refs/loom/scip-head")
+    _git(path, "checkout", "-q", "--force", sha)
+
+
+@pytest.mark.parametrize("own_state", ["absent", "behind"])
+def test_the_python_checkout_fetches_from_the_entry_checkout_before_a_remote(
+    repos, own_state: str
+) -> None:
+    """The workers fill both checkouts from the bare clone and give neither an origin. When
+    the operator cannot read the bare clone, Python's own checkout fetches git_head from
+    the entry's checkout, which holds it."""
+    bare = Path(str(repos["bare"]))
+    entry = bare.parent / "entry"
+    _worker_checkout(entry, bare, str(repos["c2"]))
+    own = Path(f"{entry}.python")
+    if own_state == "behind":
+        _worker_checkout(own, bare, str(repos["c1"]))
+    done = _script(
+        {**repos, "checkout": entry},
+        FAKE_IDENT=f"org code-x {repos['c1']} {repos['c2']} {bare}-unreadable manual {own}",
+    )
+    assert done.returncode == 0, done.stderr
+    assert _git(own, "rev-parse", "HEAD") == repos["c2"]
+    assert _git(own, "remote") == ""
+    assert _git(entry, "rev-parse", "HEAD") == repos["c2"]
+    assert _git(entry, "status", "--porcelain") == ""
+    calls = Path(str(repos["calls"])).read_text()
+    assert f"--source-root {own.resolve()}" in calls
+    assert f"--commit {repos['c2']} --base {repos['c1']}" in calls
+
+
+def test_the_python_checkout_takes_the_entry_checkout_s_origin_when_neither_holds_git_head(
+    repos,
+) -> None:
+    """Python's own checkout, made by its worker, names no origin. When neither checkout
+    holds git_head and the bare clone cannot be read, it fetches from the entry's origin."""
+    bare = Path(str(repos["bare"]))
+    own = Path(f"{repos['checkout']}.python")
+    _worker_checkout(own, bare, str(repos["c1"]))
+    done = _script(
+        repos,
+        FAKE_IDENT=f"org code-x {repos['c1']} {repos['c2']} {bare}-unreadable manual {own}",
+    )
+    assert done.returncode == 0, done.stderr
+    assert _git(own, "rev-parse", "HEAD") == repos["c2"]
+    assert _git(own, "remote", "get-url", "origin") == str(bare)
+
+
+def test_the_python_checkout_stops_when_nothing_serves_git_head(repos) -> None:
+    """With the bare clone unreadable, the entry's checkout behind git_head and no origin
+    anywhere, the pass says so and stops before it checks out or indexes anything."""
+    bare = Path(str(repos["bare"]))
+    entry = bare.parent / "entry"
+    _worker_checkout(entry, bare, str(repos["c1"]))
+    own = Path(f"{entry}.python")
+    done = _script(
+        {**repos, "checkout": entry},
+        FAKE_IDENT=f"org code-x {repos['c1']} {repos['c2']} {bare}-unreadable manual {own}",
+    )
+    assert done.returncode == 1
+    assert f"nothing serves {repos['c2']}" in done.stderr
+    assert _git(entry, "rev-parse", "HEAD") == repos["c1"]
     assert not Path(str(repos["calls"])).exists()
 
 

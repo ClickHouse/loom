@@ -132,15 +132,13 @@ PYEOF
     echo ">> python tier current at $HEAD_SHA — nothing to do"
     exit 0
   fi
+  ENTRY_CHECKOUT=""
   if [[ "$OWN_CHECKOUT" != "-" ]]; then
-    # A first pass starts it empty, fetching from the bare clone or the entry's origin.
-    ORIGIN_URL=$(git -C "$CHECKOUT" remote get-url origin 2>/dev/null || true)
+    # a first pass starts it empty; the entry's checkout stays a fetch source below
+    ENTRY_CHECKOUT=$CHECKOUT
     mkdir -p "$OWN_CHECKOUT"
     if [[ -z "$(ls -A "$OWN_CHECKOUT")" ]]; then
       git init -q "$OWN_CHECKOUT"
-      if [[ -n "$ORIGIN_URL" ]]; then
-        git -C "$OWN_CHECKOUT" remote add origin "$ORIGIN_URL"
-      fi
     fi
     echo ">> $NS: the $OWN_CHECKOUT checkout holds the python tier beside the entry's"
     CHECKOUT=$(absolute_dir "$OWN_CHECKOUT")
@@ -151,12 +149,26 @@ PYEOF
     exit 1
   fi
   # Bring the checkout to git_head. The bare clone is the fetch source the
-  # worker uses; when this host user cannot read it (it belongs to the
-  # server's uid), the checkout's own origin serves the same commits.
+  # worker uses. When this host user cannot read it (it belongs to the server's
+  # uid), the entry's checkout serves the commit if it holds it, then origin.
   if ! git -C "$CHECKOUT" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
-    SOURCE=origin
+    ENTRY_OK=""
+    if [[ -n "$ENTRY_CHECKOUT" ]] && checkout_root "$ENTRY_CHECKOUT"; then
+      ENTRY_OK=1
+    fi
     if [[ "$BARE" != "-" ]] && git -C "$BARE" rev-parse --git-dir >/dev/null 2>&1; then
       SOURCE=$BARE
+    elif [[ -n "$ENTRY_OK" ]] && git -C "$ENTRY_CHECKOUT" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
+      SOURCE=$ENTRY_CHECKOUT
+    elif git -C "$CHECKOUT" remote get-url origin >/dev/null 2>&1; then
+      SOURCE=origin
+    elif [[ -n "$ENTRY_OK" ]] && ORIGIN_URL=$(git -C "$ENTRY_CHECKOUT" remote get-url origin 2>/dev/null); then
+      # the worker's checkouts name no origin, an operator's clone does
+      git -C "$CHECKOUT" remote add origin "$ORIGIN_URL"
+      SOURCE=origin
+    else
+      echo "run_python_delta: nothing serves $HEAD_SHA to $CHECKOUT: the bare clone cannot be read, no checkout holds the commit and none names an origin" >&2
+      exit 1
     fi
     # a remote that refuses a bare-SHA want still serves it through its branches
     git -C "$CHECKOUT" "${NO_GC[@]}" fetch --quiet --recurse-submodules=no "$SOURCE" "$HEAD_SHA" \
