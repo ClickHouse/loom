@@ -13,6 +13,7 @@ from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 from tests.integration.test_pg_authority import pg_authority as pg_authority
 from tests.integration.test_pg_authority import pg_conn as pg_conn
+from tests.integration.test_pg_authority import process_ch as process_ch
 
 if TYPE_CHECKING:
     from asyncpg import Connection
@@ -878,3 +879,108 @@ async def _assert_registration_fence(case: _Case, monkeypatch: pytest.MonkeyPatc
         async with sources_lease(org, namespace):
             async with setup_source.account_fence(setup, owner.owner, routes):
                 pass
+
+
+async def _lock_holder(pg_conn: Connection, org: str, namespace: str) -> int | None:
+    """The backend that holds this namespace's source lock."""
+    from server.core import pg
+
+    return await pg_conn.fetchval(
+        f"WITH k AS (SELECT {pg.SOURCES_LOCK_KEY} AS key) "
+        "SELECT pid FROM pg_locks, k WHERE locktype = 'advisory' AND granted "
+        "AND objsubid = 1 AND classid::bigint = (k.key >> 32) & 4294967295 "
+        "AND objid::bigint = k.key & 4294967295",
+        org,
+        namespace,
+    )
+
+
+async def _assert_unlocked(pg_conn: Connection, pid: int, org: str, namespace: str) -> None:
+    """The session holds no advisory lock, and a frame's shared lock is free at once."""
+    from server.core import pg
+
+    held = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = $1"
+    assert await pg_conn.fetchval(held, pid) == 0
+    async with pg_conn.transaction():
+        assert await pg_conn.fetchval(
+            f"SELECT pg_try_advisory_xact_lock_shared({pg.SOURCES_LOCK_KEY})", org, namespace
+        )
+
+
+async def _write_on(pg_conn: Connection, org: str, namespace: str) -> int:
+    """One source write; the backend that held its lock."""
+    from server.knowledge.app.sources import sources_lease
+
+    async with sources_lease(org, namespace):
+        pid = await _lock_holder(pg_conn, org, namespace)
+    assert pid is not None
+    await _assert_unlocked(pg_conn, pid, org, namespace)
+    return pid
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("process_ch")  # the source lease is a ClickHouse claim
+async def test_source_writes_reuse_an_unlocked_session(pg_conn: Connection) -> None:
+    from server.core import pg
+
+    org = unique_org("source-lock-reuse")
+    try:
+        async with asyncio.timeout(15):
+            first = await _write_on(pg_conn, org, "docs")
+            assert await _write_on(pg_conn, org, "docs") == first
+            assert await _write_on(pg_conn, org, "other") == first
+    finally:
+        async with asyncio.timeout(10):
+            await pg.close_pool()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("process_ch")
+async def test_a_write_that_raises_releases_its_lock_and_keeps_its_session(
+    pg_conn: Connection,
+) -> None:
+    from server.core import pg
+    from server.knowledge.app.sources import sources_lease
+
+    org = unique_org("source-lock-raise")
+    pid = None
+    try:
+        async with asyncio.timeout(15):
+            with pytest.raises(ValueError, match="in the write"):
+                async with sources_lease(org, "docs"):
+                    pid = await _lock_holder(pg_conn, org, "docs")
+                    raise ValueError("in the write")
+            assert pid is not None
+            await _assert_unlocked(pg_conn, pid, org, "docs")
+            assert await _write_on(pg_conn, org, "docs") == pid
+    finally:
+        async with asyncio.timeout(10):
+            await pg.close_pool()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("process_ch")
+async def test_a_terminated_backend_is_replaced(pg_conn: Connection) -> None:
+    from server.core import pg
+
+    org = unique_org("source-lock-ended")
+
+    def idle_locks() -> int:
+        return pg.pool_reading()["dedicated"]["short"]["idle_locks"]
+
+    async def none_idle() -> bool:
+        return idle_locks() == 0
+
+    try:
+        async with asyncio.timeout(15):
+            pid = await _write_on(pg_conn, org, "docs")
+            assert idle_locks() == 1
+            assert await pg_conn.fetchval("SELECT pg_terminate_backend($1)", pid)
+            # No further write needed: the session leaves the stack when the server ends it.
+            await eventually(
+                none_idle, max_wait=5, interval=0.05, description="the ended session leaves"
+            )
+            assert await _write_on(pg_conn, org, "docs") != pid
+    finally:
+        async with asyncio.timeout(10):
+            await pg.close_pool()

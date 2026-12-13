@@ -22934,6 +22934,8 @@ pub struct ConversationEntry {
     pub msg_id: String,
     #[serde(default = "default_conversation_entry_agent")]
     pub agent: String,
+    #[serde(default = "default_conversation_entry_by")]
+    pub by: String,
     pub role: ConversationEntryRole,
     pub content: String,
     pub reasoning: String,
@@ -87897,6 +87899,9 @@ fn default_conversation_get_output_msg_count() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_conversation_entry_agent() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_conversation_entry_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_conversation_get_output_messages() -> Vec<ConversationEntry> {
