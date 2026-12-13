@@ -1163,6 +1163,39 @@ async def test_a_compare_and_set_write_and_a_delete_of_the_version_it_read_let_o
 
 
 @pytest.mark.usefixtures("in_process")
+async def test_an_apply_delete_held_at_its_commit_is_refused_over_a_write_since_its_read(
+    pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the key lock off, only the tombstone's commit holds an apply's delete to the
+    version it read: a write that lands between that read and the commit stays the head,
+    and the row answers refused."""
+    from server.memory.api.models_apply import ApplyRowRef, ApplyTarget, MemoryApplyInput
+    from server.memory.app.apply_ops import handle_memory_apply
+    from server.memory.app.write import handle_memory_set
+    from server.memory.domain.resolved_head import ROW_CHANGED_DETAIL
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    first = await handle_memory_set(_in(org, ns, "the deploy window is friday"))
+    delete = handle_memory_apply(
+        MemoryApplyInput(
+            org=org,
+            namespace=ns,
+            agent="a",
+            action="delete",
+            reason="old notes",
+            dry_run=False,
+            target=ApplyTarget(rows=[ApplyRowRef(memory_key="k", version=first.version)]),
+        )
+    )
+    write = handle_memory_set(_in(org, ns, "the deploy window is monday"))
+    applied, wrote = await _race(_pause_commit(monkeypatch, _tombstone), delete, write)
+    (row,) = applied.rows
+    assert (row.status, row.detail) == ("refused", ROW_CHANGED_DETAIL), row
+    head = await _head(pg_conn, org, ns, "k")
+    assert (head["content_sha256"], head["gone"]) == (wrote.content_sha256, None)
+
+
+@pytest.mark.usefixtures("in_process")
 async def test_a_pin_landing_while_a_delete_finds_the_key_moved_on_stays_the_head(
     pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

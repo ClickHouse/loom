@@ -637,9 +637,10 @@ async def test_a_thousand_rows_with_writes_racing_apply_nothing_over_a_newer_hea
 async def test_rows_deleted_while_a_client_updates_them_keep_every_update_under_postgres(
     control_plane_url: str, mint_test_token, ns: str
 ) -> None:
-    """Under Postgres each delete's commit checks the head it was held to, and no key lease
-    orders it: 200 keys deleted in one call while a second client updates every tenth key,
-    and every update that answered 200 is the value read back, with no row failed."""
+    """200 keys deleted in one call under Postgres while a second client updates every tenth
+    key: every update that answered 200 is the value read back, and no row failed. Most
+    updates land before the call reaches their key; test_pg_authority.py holds a delete at
+    its commit to cover a write landing between its read and its tombstone."""
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=10) as c:
         health = (await c.get("/v1/health")).json()
     if health.get("storage_authority") != "postgres":
