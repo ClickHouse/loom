@@ -138,7 +138,7 @@ An empty page 1 names why in `empty_reason`: `trace_log_off`, `no_readable_repos
 
 ## One session's timeline
 
-[`code.session_timeline`](../../reference/operations/code.md#codesession_timeline) shows one coding-agent session in order: each code op the agent called (`code_call`) and each local read or search its code hook checked (`local`), across every code namespace you read. It is served over HTTP and the SDKs, not as an MCP tool. Name the session (`session_id`) or a run whose session it is (`run_id`), not both. `-` names neither: it marks a call that named no session, and an SDK `Agent` and `loom call` send it in whichever of the two you leave out:
+[`code.session_timeline`](../../reference/operations/code.md#codesession_timeline) shows one coding-agent session in order: each code op the agent called (`code_call`) and each local read or search its code hook checked (`local`), across every code namespace you read. It is served over HTTP and the SDKs, not as an MCP tool. Name the session (`session_id`) or a run whose session it is (`run_id`), not both. `-` in either field names nothing: it is the identity tuple's value for no session or run, and an SDK `Agent` and `loom call` send it in whichever of the two you leave out:
 
 ```bash
 loom call code.session_timeline session_id=<session>

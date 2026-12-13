@@ -231,7 +231,7 @@ class CodeSessionTimelineInput(BaseModel):
     @model_validator(mode="after")
     def _one_target(self) -> Self:
         if bool(self.session_id) == bool(self.run_id):
-            raise ValueError("give exactly one of session_id and run_id")
+            raise ValueError("give exactly one of session_id and run_id ('-' names neither)")
         for name in ("session_id", "compare_with"):
             value = getattr(self, name)
             if value and not _ID.fullmatch(value):
