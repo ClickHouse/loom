@@ -574,7 +574,7 @@ IGNORABLE_PASSAGE = (
 )
 NO_LINK_QUOTE = "Each parcel is weighed and logged on arrival."
 # Each is a value the check keeps and a quote of `IGNORABLE_PASSAGE`.
-FORMAT_CHARACTERS = {
+IGNORABLE_CHARACTERS = {
     # No link: a zero-width non-joiner spells the Persian word for "books".
     "a zero-width non-joiner in a word": (
         f"{VALUE} The shelf label reads \u06a9\u062a\u0627\u0628\u200c\u0647\u0627.",
@@ -614,13 +614,13 @@ FORMAT_CHARACTERS = {
 }
 
 
-@pytest.mark.parametrize("case", list(FORMAT_CHARACTERS))
-async def test_a_format_character_alone_refuses_nothing(world: _World, case: str) -> None:
+@pytest.mark.parametrize("case", list(IGNORABLE_CHARACTERS))
+async def test_an_ignorable_character_alone_refuses_nothing(world: _World, case: str) -> None:
     """Fails when a value is refused for a character that may draw as nothing and hides
     no link: one a language or an emoji is spelled with, one a quoted link holds and the
     value copies, or one a quoted link holds where the value writes the link as it
     reads. A value that grades `medium` or `high` would end `sensitive_value` here."""
-    value, quote = FORMAT_CHARACTERS[case]
+    value, quote = IGNORABLE_CHARACTERS[case]
     world.answers = [_answer(value=value, quotes=[{"passage": 1, "text": quote}])]
     walked = world.walk((_gap(), [_hit(IGNORABLE_PASSAGE)]))
     await world.step(walked)
