@@ -9831,6 +9831,52 @@ pub struct CodeCandidateSitesWire {
     pub note: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CrossRepoRowMatch {
+    #[serde(rename = "http_route")]
+    HttpRoute,
+    #[serde(rename = "idl")]
+    Idl,
+    #[serde(rename = "package_export")]
+    PackageExport,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CrossRepoRow {
+    pub namespace: String,
+    pub repo: String,
+    pub site: String,
+    pub line_text: String,
+    #[serde(rename = "match")]
+    pub r#match: CrossRepoRowMatch,
+    pub key: String,
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CrossRepoBlockEpistemic {
+    #[serde(rename = "lower_bound")]
+    LowerBound,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CrossRepoBlock {
+    pub rows: Vec<CrossRepoRow>,
+    pub per_member: std::collections::HashMap<String, Integer>,
+    pub truncated: bool,
+    #[serde(default = "default_cross_repo_block_epistemic")]
+    pub epistemic: CrossRepoBlockEpistemic,
+    pub causes: Vec<String>,
+    #[serde(default = "default_cross_repo_block_keys")]
+    pub keys: Integer,
+    #[serde(default = "default_cross_repo_block_note")]
+    pub note: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeCallersOutput {
@@ -9874,6 +9920,8 @@ pub struct CodeCallersOutput {
     pub by_hop_counts: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_code_callers_output_candidate_sites")]
     pub candidate_sites: Option<CodeCandidateSitesWire>,
+    #[serde(default = "default_code_callers_output_cross_repo")]
+    pub cross_repo: Option<CrossRepoBlock>,
     #[serde(default = "default_code_callers_output_trace_run_id")]
     pub trace_run_id: String,
 }
@@ -10001,6 +10049,12 @@ pub struct CodeCalleesInput {
         deserialize_with = "present_value"
     )]
     pub edge_kinds: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub repo_group: Option<String>,
 }
 impl Default for CodeCalleesInput {
     fn default() -> Self {
@@ -10030,6 +10084,7 @@ impl CodeCalleesInput {
             candidate_min_confidence: None,
             pr_number: None,
             edge_kinds: None,
+            repo_group: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -10121,6 +10176,10 @@ impl CodeCalleesInput {
     }
     pub fn edge_kinds(mut self, edge_kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.edge_kinds = Some(edge_kinds.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn repo_group(mut self, repo_group: impl Into<String>) -> Self {
+        self.repo_group = Some(repo_group.into());
         self
     }
     pub async fn send(
@@ -10255,6 +10314,12 @@ pub struct CodeCallersInput {
         deserialize_with = "present_value"
     )]
     pub edge_kinds: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub repo_group: Option<String>,
 }
 impl Default for CodeCallersInput {
     fn default() -> Self {
@@ -10284,6 +10349,7 @@ impl CodeCallersInput {
             candidate_min_confidence: None,
             pr_number: None,
             edge_kinds: None,
+            repo_group: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -10375,6 +10441,10 @@ impl CodeCallersInput {
     }
     pub fn edge_kinds(mut self, edge_kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.edge_kinds = Some(edge_kinds.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn repo_group(mut self, repo_group: impl Into<String>) -> Self {
+        self.repo_group = Some(repo_group.into());
         self
     }
     pub async fn send(
@@ -13488,6 +13558,8 @@ pub struct CodeImpactOutput {
     pub epistemic: String,
     #[serde(default = "default_code_impact_output_causes")]
     pub causes: Vec<String>,
+    #[serde(default = "default_code_impact_output_cross_repo")]
+    pub cross_repo: Option<CrossRepoBlock>,
     #[serde(default = "default_code_impact_output_by_hop_counts")]
     pub by_hop_counts: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_code_impact_output_truncated")]
@@ -13651,6 +13723,12 @@ pub struct CodeImpactInput {
         deserialize_with = "present_value"
     )]
     pub touched_ids: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub repo_group: Option<String>,
 }
 impl Default for CodeImpactInput {
     fn default() -> Self {
@@ -13683,6 +13761,7 @@ impl CodeImpactInput {
             pr_number: None,
             new_side_sha: None,
             touched_ids: None,
+            repo_group: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -13781,6 +13860,10 @@ impl CodeImpactInput {
     }
     pub fn touched_ids(mut self, touched_ids: bool) -> Self {
         self.touched_ids = Some(touched_ids);
+        self
+    }
+    pub fn repo_group(mut self, repo_group: impl Into<String>) -> Self {
+        self.repo_group = Some(repo_group.into());
         self
     }
     pub async fn send(
@@ -83195,6 +83278,18 @@ fn default_code_candidate_sites_wire_note() -> String {
 fn default_code_callers_output_candidate_sites() -> Option<CodeCandidateSitesWire> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_cross_repo_block_epistemic() -> CrossRepoBlockEpistemic {
+    serde_json::from_str("\"lower_bound\"").expect("schema default")
+}
+fn default_cross_repo_block_keys() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_cross_repo_block_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_callers_output_cross_repo() -> Option<CrossRepoBlock> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_code_callers_output_trace_run_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -84022,6 +84117,9 @@ fn default_code_impact_output_epistemic() -> String {
 }
 fn default_code_impact_output_causes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_impact_output_cross_repo() -> Option<CrossRepoBlock> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_code_impact_output_by_hop_counts() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")

@@ -1632,6 +1632,36 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
     )
 
 
+def _touch_rows(
+    input: MemoryTouchInput,
+    wanted: list[str],
+    by_key: dict[str, Any],
+    new_expires_at: datetime | None,
+) -> tuple[list[dict[str, Any]], list[Any], dict[str, int]]:
+    """One version row for each wanted key that has a head: the rows, the head each is
+    built from, in the same order, and the version each key is written at."""
+    import server.memory.store as memory_repo
+
+    touch_rows: list[dict[str, Any]] = []
+    touched: list[Any] = []
+    versions: dict[str, int] = {}
+    for key in wanted:
+        existing = by_key.get(key)
+        if existing is None:
+            continue
+        version = version_over(existing)
+        versions[key] = version
+        # Mirror every persisted column; only the touch deltas override.
+        overrides: dict[str, Any] = {"version": version, "expires_at": new_expires_at}
+        if input.on_expire:
+            overrides["on_expire"] = input.on_expire
+        if input.expire_reason:
+            overrides["expire_reason"] = input.expire_reason[:512]
+        touch_rows.append(memory_repo.build_memory_version_row(existing, **overrides))
+        touched.append(existing)
+    return touch_rows, touched, versions
+
+
 async def handle_memory_touch(
     input: MemoryTouchInput, *, expected_version: int | None = None
 ) -> MemoryTouchOutput:
@@ -1683,23 +1713,7 @@ async def handle_memory_touch(
     if not input.clear_expiry:
         new_expires_at = datetime.now(UTC) + timedelta(seconds=input.ttl_seconds or 0)
     naive_expiry = new_expires_at.replace(tzinfo=None) if new_expires_at else None
-    touch_rows: list[dict[str, Any]] = []
-    touched: list[Any] = []  # the head each touch row is built from
-    versions: dict[str, int] = {}
-    for key in wanted:
-        existing = by_key.get(key)
-        if existing is None:
-            continue
-        version = version_over(existing)
-        versions[key] = version
-        # Mirror every persisted column; only the touch deltas override.
-        overrides: dict[str, Any] = {"version": version, "expires_at": new_expires_at}
-        if input.on_expire:
-            overrides["on_expire"] = input.on_expire
-        if input.expire_reason:
-            overrides["expire_reason"] = input.expire_reason[:512]
-        touch_rows.append(memory_repo.build_memory_version_row(existing, **overrides))
-        touched.append(existing)
+    touch_rows, touched, versions = _touch_rows(input, wanted, by_key, new_expires_at)
     if touch_rows:
 
         def revived() -> None:

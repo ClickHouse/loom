@@ -98,10 +98,10 @@ TOKENIZER_NOTE = (
     "2.8 for YAML), measured against o200k_base; current Claude models can count up to about "
     "35 % more tokens for the same text, and other tokenizers differ too."
 )
-# not a setting: Claude Code saves an MCP text result over 50,000 characters to a file and
-# hands the model its path; 2,000 characters of margin cover the transport's own notes
+# Claude Code saves an MCP text result over 50,000 characters to a file and hands the
+# model its path; 2,000 characters of margin cover the transport's own notes
 # (namespace_resolved, ignored_args).
-MCP_REPLY_MAX_CHARS = 48_000
+MCP_REPLY_MAX_CHARS = 48_000  # not a setting: it follows that client's 50,000 limit
 # not a setting: the `_meta["anthropic/maxResultSizeChars"]` value tools/list declares for
 # LARGE_REPLY_TOOLS; a margin over MCP_REPLY_MAX_CHARS, never a second budget.
 RESULT_SIZE_HINT_CHARS = 100_000

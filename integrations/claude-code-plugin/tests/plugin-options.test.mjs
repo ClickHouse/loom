@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   applyPluginOptions,
+  captureReviewEnv,
   helperEnvHidden,
   endpointModeNotice,
   useHooksServer,
@@ -572,6 +573,35 @@ test("the manifest declares one complete endpoint for roster and mode", () => {
   const mcp = JSON.parse(fs.readFileSync(new URL("../.mcp.json", import.meta.url), "utf8"));
   assert.equal(mcp.mcpServers.loom.url, "${user_config.server_url}");
   assert.match(mcp.mcpServers.loom.headersHelper, /loom-mcp-headers\.mjs/);
+});
+
+test("the manifest declares capture review's option, off, with the switches that override it", () => {
+  const m = JSON.parse(fs.readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
+  const option = m.userConfig.capture_review;
+  assert.deepEqual([option.type, option.title, option.default], ["boolean", "Hold session memories for review", false]);
+  assert.equal(
+    option.description,
+    "Off by default. On: in a namespace that is yours alone (with a token that acts as you), memories Loom learns " +
+      "from your sessions are not used until you keep them (what your agent saves on purpose is not held); ones " +
+      'offered to you and left for 14 days are dropped. Saying "hold Loom memories" or "stop holding Loom memories" ' +
+      "in a session overrides this, and LOOM_CAPTURE_REVIEW overrides both.",
+  );
+});
+
+test("captureReviewEnv: the shell's option, else the one the last session saved", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-review-env-"));
+  try {
+    const env = { CLAUDE_PLUGIN_ROOT: "/plugin", LOOM_BASE_URL: "http://127.0.0.1:9" };
+    assert.equal(captureReviewEnv({}, { tmp }).CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW, "");
+    saveInstall({ ...env, CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW: "true" }, { tmp });
+    assert.equal(captureReviewEnv({}, { tmp }).CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW, "true");
+    assert.equal(
+      captureReviewEnv({ CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW: "false" }, { tmp }).CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW,
+      "false",
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("the primer says when LOOM_MODE does not change a Claude Code install's planes", () => {

@@ -26,7 +26,7 @@ from server.core.hashing import sha256_value
 from server.settings import settings
 from server.workers import pass_context
 from server.workers import supervisor as sup
-from server.workers.registry import WorkerSpec, enabled_workers
+from server.workers.registry import WorkerSpec, enabled_workers, worker_spec
 
 # ---------------------------------------------------------------- supervisor
 
@@ -205,6 +205,12 @@ def test_the_three_workers_carry_their_idle_interval_in_the_registry(
     copy_rules = by_name["copy_rule_runs"]
     assert copy_rules.behind_interval_seconds == settings.copy_rule_runs_behind_interval_seconds
     assert copy_rules.behind_interval_seconds < copy_rules.interval_seconds
+    # the community pass comes back soon while it is behind
+    communities = worker_spec("entity_communities")
+    assert (
+        communities.behind_interval_seconds == settings.entity_communities_behind_interval_seconds
+    )
+    assert communities.behind_interval_seconds < communities.interval_seconds
 
 
 # ------------------------------------------------------- code_embed_recovery

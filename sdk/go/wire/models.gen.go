@@ -1002,6 +1002,7 @@ type CodeCallersInput struct {
 	CandidateMinConfidence Optional[float64]  `json:"candidate_min_confidence,omitempty"`
 	PrNumber               *int64             `json:"pr_number,omitempty"`
 	EdgeKinds              *[]string          `json:"edge_kinds,omitempty"`
+	RepoGroup              *string            `json:"repo_group,omitempty"`
 }
 
 // CodeCallersOutput is the response from code.callers.
@@ -1031,6 +1032,7 @@ type CodeCallersOutput struct {
 	Causes          *[]string                        `json:"causes,omitempty"`
 	ByHopCounts     *map[string]int64                `json:"by_hop_counts,omitempty"`
 	CandidateSites  Optional[CodeCandidateSitesWire] `json:"candidate_sites,omitempty"`
+	CrossRepo       Optional[CrossRepoBlock]         `json:"cross_repo,omitempty"`
 	TraceRunID      *string                          `json:"trace_run_id,omitempty"`
 }
 
@@ -1733,6 +1735,7 @@ type CodeImpactInput struct {
 	PrNumber         *int64             `json:"pr_number,omitempty"`
 	NewSideSHA       *string            `json:"new_side_sha,omitempty"`
 	TouchedIds       *bool              `json:"touched_ids,omitempty"`
+	RepoGroup        *string            `json:"repo_group,omitempty"`
 }
 
 // CodeImpactOutput is the response from code.impact.
@@ -1757,6 +1760,7 @@ type CodeImpactOutput struct {
 	AmbiguousCalls       *int64                        `json:"ambiguous_calls,omitempty"`
 	Epistemic            *string                       `json:"epistemic,omitempty"`
 	Causes               *[]string                     `json:"causes,omitempty"`
+	CrossRepo            Optional[CrossRepoBlock]      `json:"cross_repo,omitempty"`
 	ByHopCounts          *map[string]int64             `json:"by_hop_counts,omitempty"`
 	Truncated            *bool                         `json:"truncated,omitempty"`
 	ResolvedBy           *string                       `json:"resolved_by,omitempty"`
@@ -4551,6 +4555,28 @@ type Coverage struct {
 	RetentionDays   *int64               `json:"retention_days"`
 	ValidBasis      Optional[ValidBasis] `json:"valid_basis,omitempty"`
 	Summary         string               `json:"summary"`
+}
+
+// CrossRepoBlock is a model used by Loom operations.
+type CrossRepoBlock struct {
+	Rows      []CrossRepoRow   `json:"rows"`
+	PerMember map[string]int64 `json:"per_member"`
+	Truncated bool             `json:"truncated"`
+	Epistemic *string          `json:"epistemic,omitempty"`
+	Causes    []string         `json:"causes"`
+	Keys      *int64           `json:"keys,omitempty"`
+	Note      *string          `json:"note,omitempty"`
+}
+
+// CrossRepoRow is a model used by Loom operations.
+type CrossRepoRow struct {
+	Namespace string `json:"namespace"`
+	Repo      string `json:"repo"`
+	Site      string `json:"site"`
+	LineText  string `json:"line_text"`
+	Match     string `json:"match"`
+	Key       string `json:"key"`
+	Hint      string `json:"hint"`
 }
 
 // CuratorAsked is a model used by Loom operations.

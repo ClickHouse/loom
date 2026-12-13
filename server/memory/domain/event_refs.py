@@ -179,7 +179,7 @@ _BRANCHES = tuple(
 )
 _FILE_EXTENSION = re.compile(r"\.[A-Za-z]\w{0,5}$")
 # The longest branch name kept: the mirror cuts a PR's `head_ref` at 200 characters.
-_MAX_BRANCH_CHARS = 200
+_MAX_BRANCH_CHARS = 200  # not a setting: it follows the mirror's cut
 
 
 def extract(text: str, *, near_cues: frozenset[str] = NEAR_CUES) -> list[Found]:
