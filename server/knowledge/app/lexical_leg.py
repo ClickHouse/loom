@@ -39,8 +39,8 @@ from server.knowledge.store import chunk_terms, lexical, source_candidates
 # ordered by exact distance, and it bounds the row read at that many keys.
 _PAGES_RANKED = 2
 # The windows a postings ranking reads at most, each twice the one before: 62 times
-# the page in all. More dead ids than that above a page is a state the hourly check of
-# the postings removes, and the page is then returned short.
+# the page in all. Past them the page is returned short. The postings worker removes
+# the ids whose chunks are gone, at most 500 versions of a namespace every two minutes.
 _WINDOWS = 5  # not a setting: bounds the statements of one search
 # What the row read returns beside a hit's columns.
 _FIELDS = (

@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import random
 import re
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from typing import Any
 import pytest
 
 from server.core import bm25
+from server.core.past_time import record_bound_ns
 from server.core.vectors import quantized_setting
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import bm25 as knowledge_bm25
@@ -344,6 +346,68 @@ async def test_a_state_row_ahead_of_its_postings_is_not_trusted(
 
 async def _unreadable(*_args: Any, **_kwargs: Any) -> Any:
     raise ConnectionError("the state table does not answer")
+
+
+async def test_a_search_at_a_past_time_ranks_from_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, counted: dict[str, list[Any]]
+) -> None:
+    """A complete namespace read at a record time before one of its versions was
+    retired. Fails when the leg ranks it from postings, which leave out every version
+    retired by now: the version live at that time is not found."""
+    ch = _db(tmp_path, after=[_chunk("retired", "deploy window"), _chunk("kept", "deploy")])
+    ch.create(_retire("retired"), _COMPLETE.format(ns="n"))
+    _serve(monkeypatch, ch)
+    an_hour_ago = record_bound_ns(datetime.now(UTC) - timedelta(hours=1))
+    page = await lexical_leg.rank(_q(["deploy"], record_ns=an_hour_ago), ch=ch)
+    assert sorted(h.source_uri for h in page.hits) == ["kept", "retired"]
+    assert counted["ranked"] == [("text", 1)] and not ch.rankings()
+    # Read now, the same namespace ranks from its postings and the version is retired.
+    now = await lexical_leg.rank(_q(["deploy"]), ch=ch)
+    assert [h.source_uri for h in now.hits] == ["kept"]
+    assert counted["ranked"][-1] == ("postings", 1) and len(ch.rankings()) == 1
+
+
+class _Walked(list[dict[str, Any]]):
+    """An org's state rows, counting each walk of them."""
+
+    walks = 0
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        self.walks += 1
+        return super().__iter__()
+
+
+class _Counts:
+    """Each namespace asked holds two live chunks with a vector and their chunk rows."""
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        counted = {"n": 2, "avgdl": 3.0, "rankable": 2, "chunk_rows": 2}
+        return [{"namespace": ns} | counted for ns in params["nss"]]
+
+
+async def test_a_search_looks_its_namespaces_up_and_walks_no_state_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An org's state is read once and kept, and a search asks it for its own
+    namespaces. Fails when each search walks every state row of the org to learn which
+    namespaces are complete: a search would cost more with each namespace of the org."""
+    rows = _Walked(
+        {"namespace": ns, "slot": "terms", "value": value}
+        for ns, value in (("n", "complete"), ("old", "filling"), ("other", "complete"))
+    )
+
+    async def read_state(*_args: Any, **_kwargs: Any) -> _Walked:
+        return rows
+
+    monkeypatch.setattr(index_state, "read_state", read_state)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: object())
+    asked: dict[str, Any] = {"org": "o", "namespaces": ["n", "old", "absent"]}
+    asked["embedding_model"] = MODEL
+    assert await knowledge_bm25.postings_namespaces(_Counts(), **asked) == frozenset({"n"})
+    walked = rows.walks
+    assert walked > 0
+    assert await knowledge_bm25.postings_namespaces(_Counts(), **asked) == frozenset({"n"})
+    assert rows.walks == walked
 
 
 def _dead_postings(n: int, *, count: int = 9) -> str:

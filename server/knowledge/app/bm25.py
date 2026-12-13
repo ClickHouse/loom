@@ -33,6 +33,7 @@ from typing import Any, NamedTuple, Protocol
 from server.core import bm25
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
+from server.core.repo_base import _Reads
 from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import state as index_state
 from server.knowledge.domain.chunk_terms import COMPLETE, TERMS
@@ -50,12 +51,6 @@ class _StatsClient(Protocol):
         self, sql: str, params: dict[str, Any] | None = ...
     ) -> dict[str, Any] | None: ...
 
-    async def query_all(
-        self, sql: str, params: dict[str, Any] | None = ...
-    ) -> list[dict[str, Any]]: ...
-
-
-class _Rows(Protocol):
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = ...
     ) -> list[dict[str, Any]]: ...
@@ -142,7 +137,7 @@ _CORPUS_SQL = (
 
 
 async def _corpus(
-    ch: _Rows, *, org: str, namespaces: list[str], embedding_model: str
+    ch: _Reads, *, org: str, namespaces: list[str], embedding_model: str
 ) -> dict[str, _Corpus]:
     """What `corpus_stats` sums, by namespace: the kept entries, and one read of the
     namespaces that have none."""
@@ -173,22 +168,19 @@ async def _corpus(
 
 
 async def postings_namespaces(
-    ch: _Rows, *, org: str, namespaces: list[str], embedding_model: str
+    ch: _Reads, *, org: str, namespaces: list[str], embedding_model: str
 ) -> frozenset[str]:
     """The namespaces of `namespaces` the lexical leg ranks from postings: those whose
-    `terms` row says `complete` in the org's kept state (`index_state.state_rows`) and
+    `terms` row says `complete` in the org's kept state (`index_state.slot_values`) and
     whose chunk rows of versions that are not retired are not fewer than their live
     chunks that carry a vector, both as the corpus read counted them. The count is
     one-sided: it refuses a replica that holds the state row and not yet the postings.
     Fail closed: a state or a count that cannot be read names no namespace, and a
     namespace this does not name ranks from its text."""
-    rows = await index_state.state_rows(DOCUMENT_INDEX, org)
-    if rows is None:
+    values = await index_state.slot_values(DOCUMENT_INDEX, org)
+    if values is None:
         return frozenset()
-    complete = {
-        str(r["namespace"]) for r in rows if r.get("slot") == TERMS and r.get("value") == COMPLETE
-    }
-    asked = [ns for ns in namespaces if ns in complete]
+    asked = [ns for ns in namespaces if values.get((ns, TERMS)) == COMPLETE]
     if not asked:
         return frozenset()
     try:

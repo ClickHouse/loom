@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from typing import Any, Protocol
+from typing import Any
 
 from server.core import bm25, rmt_carry
 from server.core.ch import (
@@ -445,16 +445,6 @@ _AFTER_ROW = (
 RankedRow = tuple[int, int, int]
 
 
-class _Reader(Protocol):
-    async def query_all(
-        self,
-        sql: str,
-        params: dict[str, Any] | None = ...,
-        *,
-        settings: dict[str, Any] | None = ...,
-    ) -> list[dict[str, Any]]: ...
-
-
 def token_params(tokens: Sequence[str]) -> dict[str, Any]:
     """The parameters `score_sql` and the candidate rule name for `tokens`."""
     return {"toks": list(tokens)} | {f"t{i}": token for i, token in enumerate(tokens)}
@@ -494,12 +484,8 @@ def _candidates(*, shared_only: bool, key_set: Sequence[str] = ()) -> str:
     return " AND ".join(terms)
 
 
-def _named(params: dict[str, Any], *unnamed: str) -> dict[str, Any]:
-    return {name: value for name, value in params.items() if name not in unnamed}
-
-
 async def ranked(
-    ch: _Reader,
+    ch: lexical._Reader,
     params: dict[str, Any],
     *,
     tokens: int,
@@ -515,7 +501,7 @@ async def ranked(
     `key_set`. `params` binds the scope, `token_params`, `idfs` and `avgdl`, and what
     `key_set` names."""
     having = f"HAVING {_AFTER_ROW}" if after else ""
-    bound = _named(params, "q", "top_k") | {"window": int(window)}
+    bound = lexical._without(params, "q", "top_k") | {"window": int(window)}
     if after:
         bound |= {"after_bits": after[0], "after_id": after[1], "after_idx": after[2]}
     return await ch.query_all(
@@ -535,7 +521,7 @@ async def ranked(
 
 
 async def keys(
-    ch: _Reader, org: str, namespaces: Sequence[str], ids: Sequence[tuple[int, int]]
+    ch: lexical._Reader, org: str, namespaces: Sequence[str], ids: Sequence[tuple[int, int]]
 ) -> dict[tuple[int, int], tuple[str, str, int, int]]:
     """The key in loom.chunks of each `(version id, chunk)` of `ids` whose chunk row
     the namespaces hold: `(namespace, source_uri, chunk_idx, doc_version)`. A key read:
@@ -558,7 +544,7 @@ async def keys(
 
 
 async def group_nearest(
-    ch: _Reader,
+    ch: lexical._Reader,
     where: list[str],
     params: dict[str, Any],
     *,
@@ -585,6 +571,6 @@ async def group_nearest(
         LIMIT {{places:UInt32}}
         {vector_search_settings(limit=places, table="loom.chunks")}
         """,
-        params=_named(params, "top_k") | {"bits": int(bits), "places": int(places)},
+        params=lexical._without(params, "top_k") | {"bits": int(bits), "places": int(places)},
         **lexical.text_index_settings(where),
     )
