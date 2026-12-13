@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+from dataclasses import replace
 from typing import Any
 
 from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
@@ -24,7 +25,15 @@ from server.code.app.index.mirrors import history_dir, present_dir
 from server.code.app.spans import code_span, set_code_span_attributes
 from server.code.app.stable_head import at_stable_head
 from server.code.domain import bundle, dir_scope
-from server.code.domain.bundle import TRANSPORT_ALLOWANCE, Budget, FilePlan, Unit, largest_budget
+from server.code.domain.bundle import (
+    TRANSPORT_ALLOWANCE,
+    Budget,
+    FilePlan,
+    Fitted,
+    Scope,
+    Unit,
+    largest_budget,
+)
 from server.code.domain.extract.py_notebooks import is_notebook_path
 from server.code.domain.index.graph_stamp import graph_stamp
 from server.code.domain.index.repos import RepoConfig, repo_for_namespace
@@ -125,11 +134,13 @@ async def handle(input: CodeReadInput, org: str, ns: str, started: float) -> Cod
     }
     if count:  # `fits` answers for this server's bundle, noted when it has no mirror
         parts["mirror"] = bool(git_dir)
-    reads = _Reads(repo, org, ns, prefix, budget, reserve, cfg=cfg, git_dir=git_dir, cap=cap)
+    scope_build = _ScopeBuild(
+        repo, org, ns, prefix, budget, reserve, cfg=cfg, git_dir=git_dir, cap=cap
+    )
 
     async def build() -> dict[str, Any]:
         async def attempt(_head: str) -> dict[str, Any]:
-            return await (reads.build_counts() if count else reads.build_bundle())
+            return await (scope_build.build_counts() if count else scope_build.build_bundle())
 
         payload, at, _kept = await at_stable_head(
             repo, org, ns, attempt, what="reading the bundle", head=head
@@ -243,7 +254,7 @@ def _trace(
     )
 
 
-class _Reads:
+class _ScopeBuild:
     """One namespace's bundle or count build on this server, whose mirror of the
     repository is `git_dir` ('' without one), reading no file past `cap` bytes
     (`_read_cap`)."""
@@ -423,7 +434,7 @@ class _Reads:
         if len(rows) > bundle.BUNDLE_MAX_FILES:
             return await self._over_max(totals["scope_files"])
         files = [_file_plan(r, self.cap) for r in rows]
-        capped = await self._outlines(files)
+        capped, capped_generated = await self._outlines(files)
         await self._note_no_mirror()
         tokens = sum(bundle.file_cost_estimate(f.path, f.size_bytes) for f in files)
         widest = max(bundle.escaped_len(f.path) for f in files)
@@ -434,32 +445,29 @@ class _Reads:
         all_whole = await asyncio.to_thread(
             bundle.fits_whole, files, b, skeleton[0], self._whole_reserve()
         )
-        counted = (0, 0)
-        if not all_whole:  # fan-in ranks outlines and bodies; a bundle all whole reads none
-            counted = await self._fan_in(files)
-            skeleton = self.skeleton(bundle_block=bound)  # with a failed read's note
-        await asyncio.to_thread(bundle.plan, files, b, skeleton[0], all_whole=all_whole)
-        scope = bundle.Scope(
+        scope = Scope(
             prefix=self.prefix,
             files=len(files),
             tokens=tokens,
             expected_output=totals["expected_output_files"],
             no_mirror=not self.git_dir,
-            fan_in_units=counted,
             outline_capped=capped,
+            outline_capped_generated=capped_generated,
         )
+        if not all_whole:  # fan-in ranks outlines and bodies, which a bundle all whole lacks
+            scope = replace(scope, fan_in_units=await self._fan_in(files))
+            skeleton = self.skeleton(bundle_block=bound)  # with a failed read's note
+        await asyncio.to_thread(bundle.plan, files, b, skeleton[0], all_whole=all_whole)
         with code_span("bundle.blobs"):
             await self._sources(files)
-        said = bundle.summary(
-            scope, b, full=len(files), outline=0, bodies=0, left=0, unread=0, first="", child=""
-        )
-        # Costed again: a failed read has noted it since.
-        skeleton, whole = (
-            self.skeleton(bundle_block=bound),
-            self.skeleton(bundle_block=self._bundle_block(said)),
-        )
-        with code_span("bundle.exact"):
-            fitted = await asyncio.to_thread(bundle.fit, files, b, scope, skeleton, whole)
+        fitted = await self._fit(files, scope, bound)
+        if all_whole and any(f.text is not None and f.mode != "full" for f in files):
+            # The escaped text ran past the estimate, so the exact pass demoted a file
+            # planned whole: fan-in ranks which files go and the bodies an outline
+            # carries. The plan and the pass run again over the texts already read.
+            scope = replace(scope, fan_in_units=await self._fan_in(files))
+            await asyncio.to_thread(bundle.plan, files, b, skeleton[0], all_whole=True)
+            fitted = await self._fit(files, scope, bound)
         block = {
             "summary": fitted.summary,
             "files": fitted.files,
@@ -470,6 +478,26 @@ class _Reads:
             "fill": b.fill,
         }
         return {"bundle": block}
+
+    async def _fit(self, files: list[FilePlan], scope: Scope, bound: BundleBlock) -> Fitted:
+        """`bundle.fit` over the texts read, the reply's own fields costed with the notes
+        recorded so far, a failed read's among them: with the `summary_bound`, and with
+        the summary of every file whole."""
+        said = bundle.summary(
+            scope,
+            self.budget,
+            full=len(files),
+            outline=0,
+            bodies=0,
+            left=0,
+            unread=0,
+            first="",
+            child="",
+        )
+        skeleton = self.skeleton(bundle_block=bound)
+        whole = self.skeleton(bundle_block=self._bundle_block(said))
+        with code_span("bundle.exact"):
+            return await asyncio.to_thread(bundle.fit, files, self.budget, scope, skeleton, whole)
 
     async def _over_max(self, scope_files: int) -> dict[str, Any]:
         """A scope past BUNDLE_MAX_FILES: its counts, children fitted to the budget, and
@@ -486,24 +514,26 @@ class _Reads:
             "counts": counts.model_dump(),
         }
 
-    async def _outlines(self, files: list[FilePlan]) -> str:
+    async def _outlines(self, files: list[FilePlan]) -> tuple[str, bool]:
         """Each file's outline lines and units, from at most the rows the budget could
         carry (`outline_rows_max`): the hand-written files' first, then those of the files
         declared without their text from the rows left, each in path order, so a generated
-        file never takes a hand-written one's rows. The file the rows were capped at, or
-        ''; no file read after it has rows."""
+        file never takes a hand-written one's rows. The file the rows were capped at ('' for
+        none), no file read after it having rows, and whether it is one declared without
+        its text, which leaves every hand-written file its rows."""
         raw: dict[str, list[dict[str, Any]]] = {}
-        left, capped = bundle.outline_rows_max(self.budget), ""
+        left, capped = bundle.outline_rows_max(self.budget), ("", False)
         with code_span("bundle.outlines"):
             for declared in (False, True):
                 paths = [f.path for f in files if f.declared_only is declared]
-                if capped or not paths:
+                if capped[0] or not paths:
                     continue
-                rows, capped = await self.repo.outline_rows_for_paths(
+                rows, at = await self.repo.outline_rows_for_paths(
                     self.org, self.ns, paths, kinds=OUTLINE_DEFAULT_KINDS, max_rows=left
                 )
                 raw.update(rows)
                 left -= sum(map(len, rows.values()))
+                capped = at, bool(at) and declared
             await asyncio.to_thread(_outline_files, files, raw)
         return capped
 

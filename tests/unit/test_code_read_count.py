@@ -203,9 +203,10 @@ REFUSED = {"refused"}
             ((OUTLINES, REFUSED), (BOTH, REFUSED)),
         ),
         # The note a bundle without a mirror carries leaves no room beside a 75-character
-        # path over HTTP and a 12-character one over MCP, where a mirror's bundle has room.
+        # path over HTTP at 500, nor beside a 12-character one over MCP at 510, where a
+        # mirror's bundle has room.
         ("q" * 64 + "/", 500, (1, 1, False), range(1, 700, 7), ((REFUSED,) * 2, (BOTH, REFUSED))),
-        ("q/", 500, (1, 1, False), range(1, 700, 7), ((OUTLINES, REFUSED), (BOTH, BOTH))),
+        ("q/", 510, (1, 1, False), range(1, 700, 7), ((OUTLINES, REFUSED), (BOTH, BOTH))),
     ],
 )
 def test_fits_agrees_with_the_bundle_at_the_edge(

@@ -352,14 +352,16 @@ def fits_whole(files: Sequence[FilePlan], budget: Budget, reserve_env: int, whol
 
 
 def plan(files: Sequence[FilePlan], budget: Budget, reserve_env: int, *, all_whole: bool) -> None:
-    """Set each file's mode and bodies from estimates. With `all_whole` (`fits_whole`),
-    every readable file whole (an unreadable one as its outline); else outlines by score,
-    then bodies by fan-in, then a file whose whole text costs no more than its outline and
-    bodies is promoted to whole, then the bodies that still fit, then the readable files
-    without an outline that still fit whole, smallest first, and last the outlines of the
-    files declared without their text that fit what is left. `reserve_env` is the reply
-    besides its files and left-out rows with the `summary_bound`."""
+    """Set each file's mode and bodies from estimates, whatever an earlier plan and exact
+    pass left. With `all_whole` (`fits_whole`), every readable file whole (an unreadable
+    one as its outline); else outlines by score, then bodies by fan-in, then a file whose
+    whole text costs no more than its outline and bodies is promoted to whole, then the
+    bodies that still fit, then the readable files without an outline that still fit
+    whole, smallest first, and last the outlines of the files declared without their text
+    that fit what is left. `reserve_env` is the reply besides its files and left-out rows
+    with the `summary_bound`."""
     for f in files:
+        f.mode, f.bodies = "left_out", []
         f.reason = "budget" if f.readable or f.outline else "unreadable"
     if all_whole:
         for f in files:
@@ -428,6 +430,9 @@ class Scope:
     no_mirror: bool  # no source on this server: outlines only
     fan_in_units: tuple[int, int] = (0, 0)  # (counted, all) when not every unit was counted
     outline_capped: str = ""  # the file the outline rows were cut at; later ones have none
+    # the cut fell in the files declared without their text, read after the hand-written
+    # ones: only the generated files after it have none
+    outline_capped_generated: bool = False
 
 
 def summary(
@@ -479,7 +484,8 @@ def summary(
             read, every = scope.fan_in_units
             text += f"; fan-in read for {read:,} of {counted(every, 'unit', 'units')}"
         if scope.outline_capped:
-            text += f"; outline rows capped at {scope.outline_capped}, later files have none"
+            later = "generated files after it" if scope.outline_capped_generated else "later files"
+            text += f"; outline rows capped at {scope.outline_capped}, {later} have none"
         calls = []
         if first:
             calls.append(
@@ -501,8 +507,8 @@ def summary_bound(prefix: str, budget: Budget, *, files: int, tokens: int, wides
     and a bundle's room for its own fields agree. Every clause, each number at its
     largest (the transport's largest budget, a unit for every declaration row that budget
     reads, fan-in counted for FAN_IN_UNITS_MAX of them, EXPECTED_OUTPUT_WIDEST
-    expected-output files), each path `widest` characters long. Its cost bounds the real
-    summary's in compact and in ASCII-escaped JSON alike."""
+    expected-output files, the outline cap's longer clause), each path `widest` characters
+    long. Its cost bounds the real summary's in compact and in ASCII-escaped JSON alike."""
     largest = largest_budget(budget)
     units, path = outline_rows_max(largest), "x" * widest
     scope = Scope(
@@ -513,6 +519,7 @@ def summary_bound(prefix: str, budget: Budget, *, files: int, tokens: int, wides
         no_mirror=True,
         fan_in_units=(FAN_IN_UNITS_MAX, units),
         outline_capped=path,
+        outline_capped_generated=True,
     )
     return summary(
         scope,

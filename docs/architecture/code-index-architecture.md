@@ -1016,15 +1016,16 @@ so one spelling names the same scope in both ops.
   (`ch_params.FIELD_BYTES`), a unit's ids in one batch (`caller_counts`, four at a time),
   and the source of the files the plan carries in one `git cat-file --batch`
   (`gitrepo.read_blobs`), at most 8 MB a request. A bundle that fits whole by the
-  estimate reads no call sites: fan-in only ranks the outlines and bodies of one over
-  its budget.
+  estimate reads call sites only when the exact pass demotes one of its files: fan-in
+  only ranks outlines and bodies.
   The declarations stop at two rows (one per tier) for every outline line the effective
   budget could carry, at 11 characters a line and 4 characters a token: 46,544 rows at
   64,000 tokens. The read grows with the budget, not with the scope. The hand-written
   files' declarations are read first, then those of the files declared without their
   text from the rows left, each in path order, so a generated file never takes a
   hand-written file's rows. The summary names the file the read stopped at; the files
-  read after it have no outline. Outlines and units are
+  read after it have no outline: every later file, or, when it stopped in a generated
+  file, the generated files after that one. Outlines and units are
   built from the rows in a worker thread, as the plan and the exact pass are. A file
   larger than `code_ingest_max_file_bytes`, and any past 8 MB, is never read whole: the
   read stops at the first blob past that cap, so the plan gives such a file its outline.
@@ -1092,7 +1093,11 @@ so one spelling names the same scope in both ops.
   reply fits its effective tokens and, over MCP, its 48,000 characters, the outline of a
   file declared without its text is left out, else the weakest body goes, else the
   lowest-ranked whole file becomes an outline (left out without one), else the last
-  outline is left out. Then the bodies that still fit are added at their exact cost. The
+  outline is left out. Then the bodies that still fit are added at their exact cost. When
+  the pass demotes a file of a bundle planned every file whole, whose escaped text ran
+  past the estimate, fan-in is read then, and the plan and the pass run again over the
+  texts already read, so the least-called file goes first and its outline carries its
+  most-called bodies. The
   rest of the reply is costed with the numbers of the transport's largest budget: the
   longest summary the scope can carry, the `degraded` notes the
   build recorded, what the request adds (its as_of block and the notes recorded before

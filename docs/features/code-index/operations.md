@@ -496,7 +496,8 @@ directory with the most tokens left out for the budget. A bundle reads only as m
 declaration rows as its budget could carry outline lines, those of hand-written files
 first and those of generated files from the rows left, each in path order; when a scope
 has more, the summary names the file the rows stop at, and the files read after it have
-no outline.
+no outline: every later file, or, when the rows stop in a generated file, the generated
+files after it.
 
 The default budget is 16,000 tokens; HTTP takes up to 64,000. Over MCP the budget is
 capped at 20,000 and filled to 85 %, never past 12,000, so the reply stays under the
@@ -514,11 +515,12 @@ id: each of those comes back as its outline when it has declarations, else is le
 as `unreadable`; while the scope holds any of them, `fits` is false. A bundle then
 reads each file whole when the server holds its source, though a file whose JSON-escaped
 text runs longer than the estimate (tabs, quotes, non-ASCII) can still come back as an
-outline. A budget without room for a bundle's own fields (its summary at its longest for
-the scope's file count and longest path, `as_of`, room for left-out rows) is refused
-with a 422 that names the least and the largest `token_budget` with room for them, or,
-when no budget of the transport has room, says to read a narrower prefix; `fits` is
-false at any budget the bundle refuses. A scope of more than 2,000 files answers with
+outline, the least-called file first, with its most-called bodies. A budget without room
+for a bundle's own fields (its summary at its longest for the scope's file count and
+longest path, `as_of`, room for left-out rows) is refused with a 422 that names the
+least and the largest `token_budget` with room for them, or, when no budget of the
+transport has room, says to read a narrower prefix; `fits` is false at any budget the
+bundle refuses. A scope of more than 2,000 files answers with
 its counts and an empty bundle (and `fits` false): read a child directory. Vendored and
 excluded paths are never indexed, so no bundle holds them; a generated file, whose
 declarations the index holds without its text, comes back as its outline, never with

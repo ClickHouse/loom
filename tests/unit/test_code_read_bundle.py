@@ -364,7 +364,8 @@ def test_a_generated_file_sorting_first_takes_no_hand_written_outline_rows(env: 
     ]
     assert [line.split(" ")[3] for line in lines if line.startswith("--- body ")][:1] == ["c0"]
     assert [(r.path, r.reason) for r in out.bundle.left_out] == [("svc/api_pb2.py", "budget")]
-    assert "outline rows capped at svc/api_pb2.py, later files have none" in out.bundle.summary
+    said = "outline rows capped at svc/api_pb2.py, generated files after it have none"
+    assert said in out.bundle.summary
 
 
 def test_the_exact_pass_leaves_out_a_generated_outline_first() -> None:
@@ -577,7 +578,7 @@ def test_the_bound_from_counts_is_no_shorter_than_a_summary_the_bundle_writes(
     bound = bundle.summary_bound(
         "src/", budget, files=files, tokens=tokens, widest=bundle.escaped_len(path)
     )
-    for scope in (
+    capped = (
         Scope(
             prefix="src/",
             files=files,
@@ -586,9 +587,12 @@ def test_the_bound_from_counts_is_no_shorter_than_a_summary_the_bundle_writes(
             no_mirror=True,
             fan_in_units=(4_000, units),
             outline_capped=path,
-        ),
-        Scope(prefix="src/", files=files, tokens=tokens, expected_output=0, no_mirror=False),
-    ):
+            outline_capped_generated=generated,
+        )
+        for generated in (False, True)
+    )
+    plain = Scope(prefix="src/", files=files, tokens=tokens, expected_output=0, no_mirror=False)
+    for scope in (*capped, plain):
         said = bundle.summary(
             scope,
             budget,
@@ -907,15 +911,15 @@ def test_the_skeleton_costs_the_same_at_every_budget_of_a_transport(
     def skeletons(token_budget: int) -> list[tuple[int, int]]:
         budget = bundle.budget_for(token_budget, mcp=mcp)
         repo: Any = FakeRepo(env.world)
-        reads = read_bundle._Reads(
+        scope_build = read_bundle._ScopeBuild(
             repo, "org", "ns", "src/", budget, 250, cfg=None, git_dir=GIT_DIR, cap=1_000
         )
-        block = reads._bundle_block("src/: a summary")
+        block = scope_build._bundle_block("src/: a summary")
         counts = CountBlock(total_tokens=9_999, files=12, budget=budget.budget, fits=False)
         return [
-            reads.skeleton(bundle_block=block),
-            reads.skeleton(counts=counts),
-            reads.skeleton(bundle_block=block, counts=counts),
+            scope_build.skeleton(bundle_block=block),
+            scope_build.skeleton(counts=counts),
+            scope_build.skeleton(bundle_block=block, counts=counts),
         ]
 
     assert skeletons(least) == skeletons(most)
@@ -964,6 +968,50 @@ def test_a_bundle_every_file_whole_reads_no_fan_in(env: Env) -> None:
     assert env.world.caller_reads and any("fan_in_unread" in str(n) for n in notes)
     env.call(prefix="", token_budget=1_500)
     assert env.world.file_reads == 3 and len(env.store.rows) == 1
+
+
+def tabbed_go(names: list[str], *, body: int = 50) -> tuple[str, list[tuple[str, int, int]]]:
+    """A Go file of one function per name, each `body` lines indented by four tabs, which
+    escape past the estimate's 1.08 (8 bytes a line, 13 characters escaped), and each
+    function's (name, start line, end line) for `World.add`."""
+    lines: list[str] = []
+    units: list[tuple[str, int, int]] = []
+    for n in names:
+        start = len(lines) + 1
+        lines.append(f"func {n}() {{")
+        lines.extend(["\t\t\t\tx()"] * body)
+        lines.append("}")
+        units.append((n, start, len(lines)))
+    return "\n".join(lines) + "\n", units
+
+
+def test_a_whole_estimate_the_exact_pass_demotes_reads_fan_in(env: Env) -> None:
+    # The count says the scope fits at 2,500 tokens, and the bundle plans every file whole,
+    # but the escaped text runs past the budget. Fan-in is read then: the less-called file
+    # is the outline, though it sorts first, and carries its most-called bodies.
+    cold = dict(zip([f"a{k}" for k in range(8)], [1, 9, 2, 8, 3, 7, 4, 6], strict=True))
+    hot = {f"b{k}": 100 if k == 0 else 1 for k in range(8)}
+    for path, fan_in in (("svc/a.go", cold), ("svc/b.go", hot)):
+        text, units = tabbed_go(list(fan_in))
+        env.world.add(path, text, units=units, fan_in=fan_in, lang="go")
+    counts = env.call(prefix="svc/", count_only=True, token_budget=2_500).counts
+    assert counts is not None and counts.fits
+    out = env.call(prefix="svc/", token_budget=2_500)
+    assert out.bundle is not None
+    assert_within(out, bundle.budget_for(2_500, mcp=False))
+    assert env.world.caller_reads
+    files = {f.path: f for f in out.bundle.files}
+    assert {p: f.mode for p, f in files.items()} == {"svc/a.go": "outline", "svc/b.go": "full"}
+    carried = {
+        line.split(" ")[3]: int(line.rsplit("fan-in ", 1)[1].rstrip(")"))
+        for line in files["svc/a.go"].text.split("\n")
+        if line.startswith("--- body ")
+    }
+    assert 0 < len(carried) < len(cold)
+    assert carried == {name: cold[name] for name in carried}
+    assert sorted(carried.values()) == sorted(cold.values())[-len(carried) :]
+    said = f"1 full, 1 outline with {len(carried)} bodies by fan-in"
+    assert said in out.bundle.summary
 
 
 def test_without_a_mirror_the_bundle_is_outlines_noted_and_not_kept(env: Env) -> None:
