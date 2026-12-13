@@ -121,6 +121,11 @@ async def test_a_proposal_is_read_by_key_with_its_proposer(
             "flagged_total": 0,
             # The call did not ask for mine, so none is expiring.
             "expiring": False,
+            # Its tags name no role and no coding client, and it is no decision record, so
+            # it carries no stage and prints no label.
+            "said_by": "",
+            "stage": "",
+            "label": "",
         }
 
         counted = await post(
