@@ -1541,11 +1541,15 @@ offers **Undo**: after a confirmation it saves the guide's previous text on top 
 revision the draft wrote and keeps the guide's summary; when the guide changed since, it
 restores nothing and says to open the guide to merge. A guide draft also opens in the guide
 editor on top of the guide read now, on its conflict view when the guide changed since the
-draft was read, for a person who wants to change it before saving. A relation verb draft
-has **Accept** and **Reject** (the card does not ask for entity type drafts), which send its own
+draft was read, for a person who wants to change it before saving. A relation verb or
+entity type draft has **Accept** and **Reject**, which send its own
 `namespace.register_ontology` write, the name as accepted or as tombstoned, and then show
 **Accepted** or **Rejected** in their place; both are unavailable, with the reason, to a
-role below admin. Any other draft is copied, its "How to apply" saying who applies it and
+role below admin. The card reads without entity type drafts, which take a model call:
+**Draft entity types**, a toggle unavailable to a role below admin, reads the card again
+with them (`draft_entity_types`), and **Read again** keeps them until it is pressed off.
+**Apply selected** sends the same inputs either way: entity types are only accepted or
+rejected. Any other draft is copied, its "How to apply" saying who applies it and
 where. The tick boxes and **Apply selected** are unavailable, with the reason, to a role
 below writer on the namespace the drafts were read in. A card restored from History shows
 "Read <time>", keeps no outcome, and applies nothing until it is read again. The assistant

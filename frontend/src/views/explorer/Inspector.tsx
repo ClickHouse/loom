@@ -161,6 +161,16 @@ function isSearchMemoryType(t: string): t is "semantic" | "procedural" | "prefer
   return t === "semantic" || t === "procedural" || t === "preference";
 }
 
+/** The entity's accepted type as a fact of the read names it, "" when none does: a type
+ *  belongs to the entity, so every fact that names it carries the same one. */
+function entityType(facts: FactRow[] | null, entity: string): string {
+  for (const f of facts ?? []) {
+    if (f.subject === entity && f.subject_type) return f.subject_type;
+    if (f.object === entity && f.object_type) return f.object_type;
+  }
+  return "";
+}
+
 function FactList({
   facts,
   error,
@@ -201,21 +211,29 @@ function FactList({
               {e}
             </Link>
           );
+          // An end with an accepted type names it after its link.
+          const end = (e: string, type: string | undefined) => (
+            <>
+              {link(e)}
+              {type && <span className="text-text-muted"> ({type})</span>}
+            </>
+          );
           return (
             <li key={`${f.subject}|${f.relation}|${f.object}`} className="pane-card text-xs">
               <div className="flex items-start gap-1.5">
                 <span className="flex-1 min-w-0 leading-snug break-words">
                   {about && f.subject === about ? (
                     <>
-                      <span className="text-text-muted">{rel}</span> {link(f.object)}
+                      <span className="text-text-muted">{rel}</span> {end(f.object, f.object_type)}
                     </>
                   ) : about && f.object === about ? (
                     <>
-                      {link(f.subject)} <span className="text-text-muted">{rel}</span>
+                      {end(f.subject, f.subject_type)} <span className="text-text-muted">{rel}</span>
                     </>
                   ) : (
                     <>
-                      {link(f.subject)} <span className="text-text-muted">{rel}</span> {link(f.object)}
+                      {end(f.subject, f.subject_type)} <span className="text-text-muted">{rel}</span>{" "}
+                      {end(f.object, f.object_type)}
                     </>
                   )}
                 </span>
@@ -560,6 +578,7 @@ export function Inspector({
 
   const isSeed = n.entity === model.seed;
   const parent = n.parent;
+  const nodeType = entityType(facts, n.entity);
   const deg = degree(n.entity, n.via_co_occur);
   const isPinned = pinned.has(n.entity);
   const isCollapsed = collapsed.has(n.entity);
@@ -595,6 +614,7 @@ export function Inspector({
         <MetaRow label="degree">
           {deg.n} — {deg.what}
         </MetaRow>
+        {nodeType && <MetaRow label="type">{nodeType}</MetaRow>}
         {hasCommunities && (
           <MetaRow label="community">
             <span className="inline-flex items-start gap-1.5 min-w-0">

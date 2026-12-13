@@ -145,7 +145,7 @@ function read(card: TurnCard, scope: { org: string; namespace: string }, signal:
     case "knowledge.inspect":
       return inspectKnowledge(scope, { signal });
     case "namespace.tune":
-      return tuneNamespace(scope, { signal });
+      return tuneNamespace(scope, { draftEntityTypes: a.draftEntityTypes, signal });
     case "namespace.worklist":
       return readWorklist(scope, signal);
     case "graph":

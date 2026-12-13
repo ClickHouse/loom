@@ -20,6 +20,8 @@ export interface CardArgs {
   windowSeconds?: number;
   /** The mentor's agent; empty for the namespace's most active writer. */
   agent?: string;
+  /** The tune card also drafts entity types (a model call). */
+  draftEntityTypes?: boolean;
   subject?: InspectSubject;
   id?: string;
   entity?: string;

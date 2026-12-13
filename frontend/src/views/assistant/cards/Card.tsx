@@ -27,7 +27,8 @@ import { CardSection } from "./section";
 import { InventoryPopulations, InventoryScopeNote, InventorySections } from "../Inventory";
 import { INSPECTED_AS } from "../subjects";
 import { AuditBody } from "./AuditBody";
-import { ROLE_LOADING } from "../../../lib/callReason";
+import { callReason, ROLE_LOADING } from "../../../lib/callReason";
+import { useNamespaceRoleRead } from "../../../lib/namespaceRole";
 import { isFresh, readCard, startStarter, useCardGate } from "./cardStore";
 import { MentorBody } from "./MentorBody";
 import type { OverTimeRead } from "./overTime";
@@ -92,8 +93,9 @@ function footer(card: TurnCard): ReactNode {
 }
 
 /** The selects a card re-reads with, with no model call: the audit's window, the mentor's
- *  agent and window. */
+ *  agent and window; and the tune card's entity type drafts, which take one. */
 function Controls({ card, reread }: { card: TurnCard; reread: (args: CardArgs) => void }) {
+  if (card.op === "namespace.tune") return <TuneControls card={card} reread={reread} />;
   if (card.op === "namespace.audit")
     return (
       <div className="w-40">
@@ -136,6 +138,26 @@ function Controls({ card, reread }: { card: TurnCard; reread: (args: CardArgs) =
     );
   }
   return null;
+}
+
+/** The tune card's "Draft entity types", a toggle the card reads again with. Off by
+ *  default: the drafts take a model call over the entities the namespace's facts are most
+ *  about, and the server drafts them only for an admin of the namespace, so turning them on
+ *  is an admin's; turning them off is anyone's. Never disabled while it reads: a read again
+ *  replaces the one in flight. */
+function TuneControls({ card, reread }: { card: TurnCard; reread: (args: CardArgs) => void }) {
+  const namespace = useChat((s) => s.namespace) ?? "";
+  const whoami = useStore((s) => s.whoami);
+  const roleRead = useNamespaceRoleRead(namespace);
+  const on = card.args.draftEntityTypes === true;
+  const reason = on ? null : callReason("namespace.register_ontology", roleRead, whoami, namespace);
+  return (
+    <Unavailable reason={reason} tip="One model call drafts the types of the entities the facts are most about.">
+      <Button type="secondary" htmlType="button" aria-pressed={on} onClick={() => reread({ draftEntityTypes: !on })}>
+        Draft entity types
+      </Button>
+    </Unavailable>
+  );
 }
 
 /** The frame's "Read again". A read that finds the op not served removes it: leaving with

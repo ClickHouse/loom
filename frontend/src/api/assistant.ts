@@ -269,13 +269,24 @@ export interface NamespaceTune {
 
 /** The inputs the tune card reads its drafts with. `applyTune` sends the same object, so the
  *  server computes again the drafts the person saw; the card has no control that changes
- *  them. */
+ *  them. Its entity type control changes only the ontology drafts, which apply never
+ *  computes: each is decided with its own write. */
 export const TUNE_INPUTS = { min_rows: 5, max_category_proposals: 5 } as const;
 
-export async function tuneNamespace(scope: Scope, opts: RequestOpts = {}): Promise<NamespaceTune> {
+/** `draftEntityTypes` also drafts entity types: one model call, for an admin of the
+ *  namespace, under its spend cap. */
+export async function tuneNamespace(
+  scope: Scope,
+  opts: RequestOpts & { draftEntityTypes?: boolean } = {},
+): Promise<NamespaceTune> {
   return post<NamespaceTune>(
     "/v1/namespace.tune",
-    { org: scope.org, namespace: scope.namespace, ...TUNE_INPUTS },
+    {
+      org: scope.org,
+      namespace: scope.namespace,
+      ...TUNE_INPUTS,
+      ...(opts.draftEntityTypes ? { draft_entity_types: true } : {}),
+    },
     opts.signal,
   );
 }

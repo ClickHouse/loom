@@ -303,3 +303,50 @@ describe("Inspector failed reads", () => {
     expect(screen.queryByText("Loading facts")).toBeNull();
   });
 });
+
+// An entity's accepted type (facts.list's subject_type and object_type) is named after the
+// entity in each fact and in the node's details; an untyped end, or a server a release
+// behind that sends no type, shows none.
+describe("Inspector entity types", () => {
+  const typed = (subject_type?: string, object_type?: string) => ({
+    subject: "mergetree",
+    relation: "uses",
+    object: "keeper",
+    co_occur: 1,
+    provenance: "",
+    last_seen: "",
+    stale: false,
+    source_keys: [],
+    sources: [],
+    ...(subject_type === undefined ? {} : { subject_type }),
+    ...(object_type === undefined ? {} : { object_type }),
+  });
+  const serve = (rows: unknown[]) =>
+    vi.mocked(listFacts).mockImplementation(async () => ({ rows, truncated: false }) as never);
+
+  it("names the other end's type in the fact and the selected entity's in its details", async () => {
+    serve([typed("table_engine", "service")]);
+    const { container } = mount();
+    const keeper = await screen.findByRole("button", { name: "keeper" });
+    expect(keeper.nextElementSibling).toHaveTextContent(/^\(service\)$/);
+    const details = screen.getByLabelText("Node detail");
+    expect(details).toHaveTextContent("type");
+    expect(details).toHaveTextContent("table_engine");
+    expect(await axeViolations(container)).toEqual([]);
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+
+  it("names no type for an untyped end or a server that sends none", async () => {
+    serve([typed("", "")]);
+    const view = mount();
+    const keeper = await screen.findByRole("button", { name: "keeper" });
+    expect(keeper.closest("li")).not.toHaveTextContent("(");
+    expect(screen.getByLabelText("Node detail")).not.toHaveTextContent("type");
+    serve([typed()]);
+    view.rerender(inspector({ selection: { kind: "node", entity: "keeper" } }));
+    const mergetree = await screen.findByRole("button", { name: "mergetree" });
+    expect(mergetree.closest("li")).not.toHaveTextContent("(");
+    expect(screen.getByLabelText("Node detail")).not.toHaveTextContent("type");
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+});
