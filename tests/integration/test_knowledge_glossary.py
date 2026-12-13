@@ -97,7 +97,7 @@ async def test_an_alias_brings_in_the_passages_that_spell_the_term_out(
         added = on["results"][len(ordinary) :]
         assert len(added) == 2  # max(1, floor(0.25 * 8))
         assert set(_uris(added)) <= SPELLED
-        assert all(h["glossary_name"] == "annual recurring revenue" for h in added)
+        assert all(h.get("glossary_name", "") == "annual recurring revenue" for h in added)
 
         receipt = on["glossary"]["definitions"]
         assert [(d["namespace"], d["memory_key"]) for d in receipt] == [
@@ -108,12 +108,12 @@ async def test_an_alias_brings_in_the_passages_that_spell_the_term_out(
 
         # A quarter of a page of one is still one passage, after the ordinary hit.
         one = await _expanded(a, query, search_mode="lexical", top_k=1)
-        assert [bool(h["glossary_name"]) for h in one["results"]] == [False, True]
+        assert [bool(h.get("glossary_name", "")) for h in one["results"]] == [False, True]
 
         # Room for four, and three passages hold a whole name: the one that holds a word
         # of the term only stays out.
         wide = await _expanded(a, query, search_mode="lexical", top_k=16)
-        assert set(_uris(h for h in wide["results"] if h["glossary_name"])) == SPELLED
+        assert set(_uris(h for h in wide["results"] if h.get("glossary_name", ""))) == SPELLED
 
 
 @pytest.mark.asyncio
@@ -130,7 +130,7 @@ async def test_a_query_that_names_no_definition_answers_the_baseline(
         assert on["glossary"] == {"status": "no_match", "definitions": []}
         key = [(h["source_uri"], h["chunk_idx"], h["score"]) for h in off["results"]]
         assert [(h["source_uri"], h["chunk_idx"], h["score"]) for h in on["results"]] == key
-        assert not any(h["glossary_name"] for h in on["results"])
+        assert not any(h.get("glossary_name", "") for h in on["results"])
 
 
 @pytest.mark.asyncio
@@ -186,7 +186,7 @@ async def test_a_re_promotion_is_read_at_the_next_search_and_a_demotion_marks_no
         assert on["glossary"]["status"] == "expanded"
         assert receipt["content_sha256"] == got["content_sha256"] != first["content_sha256"]
         assert receipt["version"] > first["version"]
-        assert {h["source_uri"] for h in on["results"] if h["glossary_name"]} <= SPELLED
+        assert {h["source_uri"] for h in on["results"] if h.get("glossary_name", "")} <= SPELLED
         dropped = await _search(a, "what is our ARR", glossary=True, **mode)
         assert dropped["glossary"] == {"status": "no_match", "definitions": []}
 
@@ -198,7 +198,7 @@ async def test_a_re_promotion_is_read_at_the_next_search_and_a_demotion_marks_no
 
         demoted = await eventually(withdrawn, description="the demotion read")
         assert demoted["glossary"]["definitions"] == []
-        assert not any(h["glossary_name"] for h in demoted["results"])
+        assert not any(h.get("glossary_name", "") for h in demoted["results"])
 
 
 async def _promote(control_plane_url: str, token: str, org: str, ns: str, value: Any) -> None:
@@ -248,7 +248,7 @@ async def test_an_alias_two_namespaces_define_differently_adds_nothing(
         ambiguous = await eventually(lambda: compared(home, sales), description="both read")
         assert ambiguous["glossary"]["status"] == "ambiguous"
         assert _uris(ambiguous["results"]) == _uris(off["results"])
-        assert not any(h["glossary_name"] for h in ambiguous["results"])
+        assert not any(h.get("glossary_name", "") for h in ambiguous["results"])
         hashes = {d["content_sha256"] for d in ambiguous["glossary"]["definitions"]}
         assert len(hashes) == 2
 

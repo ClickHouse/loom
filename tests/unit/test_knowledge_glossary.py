@@ -77,9 +77,8 @@ def _named_arr(kept: list[str]) -> NamedDefinitions:
     return NamedDefinitions("complete", [d], {d.memory_key: kept})
 
 
-def _ordinary(delay: float = 0) -> Any:
+def _ordinary() -> Any:
     async def search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
-        await asyncio.sleep(delay)
         return KnowledgeSearchOutput(results=[], embedding_model="fake")
 
     return search
@@ -132,16 +131,22 @@ async def test_a_namespace_matched_in_part_leaves_the_ordinary_answer(
 async def test_matching_runs_while_the_ordinary_search_does(
     searched: list[list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the definitions are read only after the ordinary search, so a match
-    slower than the wait but quicker than the search is withheld."""
+    """Fails when the definitions are read only after the ordinary search."""
+
+    matched = asyncio.Event()
 
     async def named(org: str, namespace: str, query: str) -> NamedDefinitions:
-        await asyncio.sleep(0.1)
+        matched.set()
         return _named_arr(["annual recurring revenue", "ARR"])
+
+    async def ordinary(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
+        # Returns only once the match has run: it times out if matching waits for it.
+        await asyncio.wait_for(matched.wait(), 1)
+        return KnowledgeSearchOutput(results=[], embedding_model="fake")
 
     monkeypatch.setattr(glossary_search, "named_definitions", named)
     input = _input(query="what is our ARR", glossary=True)
-    got: Any = await glossary_search.search(input, _ordinary(delay=0.3))
+    got: Any = await glossary_search.search(input, ordinary)
     assert got.glossary.status == "expanded"
     assert searched == [["annual recurring revenue"]]
 
@@ -260,3 +265,12 @@ async def test_a_name_one_namespace_lost_is_not_searched(
     got: Any = await glossary_search.search(input, _ordinary())
     assert got.glossary.status == "expanded"
     assert searched == [["annual recurring revenue"]]
+
+
+def test_an_ordinary_hit_carries_no_glossary_name() -> None:
+    from server.knowledge.api.models_knowledge import _SearchHit
+
+    fields = {"source_uri": "u", "chunk_idx": 0, "content": "c", "tags": [], "distance": 0.5}
+    assert "glossary_name" not in _SearchHit(**fields, similarity=0.5).model_dump()
+    added = _SearchHit(**fields, similarity=0.5, glossary_name="ARR").model_dump()
+    assert added["glossary_name"] == "ARR"

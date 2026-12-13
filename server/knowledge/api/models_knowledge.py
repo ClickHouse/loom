@@ -296,6 +296,8 @@ class _SearchHit(BaseModel):
         if self.since is None:
             for name in _PAST_TIME_HIT_FIELDS:
                 data.pop(name, None)
+        if not self.glossary_name:
+            data.pop("glossary_name", None)  # only a hit the glossary added carries it
         return data
 
     use_guidance: UseGuidance | None = None
@@ -364,7 +366,7 @@ class _SearchHit(BaseModel):
     # key path), from the exact-key leg of a hybrid search; empty otherwise.
     keys_matched: list[str] = Field(default_factory=list)
     # With `glossary`: the name of the query's definition this passage holds, which
-    # brought it in after the ordinary hits; empty for an ordinary hit.
+    # brought it in after the ordinary hits; absent on an ordinary hit.
     glossary_name: str = ""
     # True when the section is unanswered questions alone, or dated notes with no decision.
     noise: bool = False
@@ -632,14 +634,14 @@ GlossaryStatus = Literal["expanded", "no_match", "ambiguous", "capped", "timed_o
 
 
 class GlossaryResult(BaseModel):
-    # What `glossary` did: `expanded` (the compared namespaces name one definition; its
-    # other names were searched), `no_match` (the query names no governed definition),
-    # `ambiguous` (the first definition the query names has different values in the
-    # compared namespaces), `capped` (a
-    # compared namespace holds more than `memory_shared_definitions_max` definitions),
-    # `timed_out` (matching ran out of its work bound or past `memory_term_leg_wait_ms`)
-    # or `failed` (reading a compared namespace's definitions failed). Nothing is added
-    # but under `expanded`.
+    # What `glossary` did: `expanded` (the compared namespaces name one definition; the
+    # passages that hold its other names were added, which may be none), `no_match` (the
+    # query names no governed definition), `ambiguous` (the first definition the query
+    # names has different values in the compared namespaces), `capped` (a compared
+    # namespace holds more than `memory_shared_definitions_max` definitions), `timed_out`
+    # (matching ran out of its work bound or past `memory_term_leg_wait_ms`) or `failed`
+    # (reading a compared namespace's definitions, or the pass over the other names,
+    # failed). Nothing is added but under `expanded`.
     status: GlossaryStatus
     # `expanded`: the definition applied, one entry per compared namespace that holds it
     # with the same value. `ambiguous`: each alternative. Empty otherwise.

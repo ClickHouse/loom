@@ -183,6 +183,8 @@ FIXED_FIELDS = (
     "block_types",
     "known_as_of",
     "live_sources",
+    # `glossary` adds hits past `top_k`, which this harness scores as the top `top_k`.
+    "glossary",
     "glossary_namespaces",
     "order",
     "cursor",
@@ -198,7 +200,6 @@ SEARCH_FIELDS = frozenset(
         "collapse_sections",
         "rerank",
         "brute_force",
-        "glossary",
     )
 )
 
