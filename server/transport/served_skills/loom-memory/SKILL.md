@@ -67,10 +67,12 @@ one of those conventions, update it: "Namespace guide" in `reference.md`.
   `missing` means it is gone.
 - To change a document, send the `revision` your `knowledge.get` returned as
   `expected_revision` (`0` creates only; a document read at `revision` 0 has no
-  number yet: write it once without the field). `outcome: conflict` stored
+  number yet: write it once without the field), and the `title`, `tags` and
+  `metadata` it answered: an upsert replaces them. `outcome: conflict` stored
   nothing: read it again and redo your edit on what it holds now. `unchanged`
   means it already held your text. An answer without `outcome` came from an
-  older replica that skipped the check: read the document back.
+  older replica that skipped the check: read the document back. The whole loop:
+  "Changing a document someone else may change" in `reference.md`.
 - A line marked `(undecided)` is an idea nobody decided: ask the user before
   acting on it, and never rewrite it as decided yourself. The user decides it
   by pinning it.

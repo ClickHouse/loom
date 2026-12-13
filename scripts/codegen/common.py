@@ -130,9 +130,10 @@ def _entry_model(op: Operation) -> type[BaseModel]:
     from pydantic import BaseModel
 
     entries = op.input_model.model_fields.get("entries")
-    for arg in get_args(entries.annotation) if entries is not None else ():
-        if isinstance(arg, type) and issubclass(arg, BaseModel):
-            return arg
+    if entries is not None:
+        for arg in get_args(entries.annotation):
+            if isinstance(arg, type) and issubclass(arg, BaseModel):
+                return arg
     raise ValueError(f"APPLIED_FIELDS: {op.name} has no `entries` list of models")
 
 

@@ -50,8 +50,12 @@ _FIELD = re.compile(r"([a-z_]+)(?:: (\w+))?")
 # when and how: the same in every copy of the skill and on the agent instructions page.
 REPORT_OP = "knowledge.reports.submit"
 REPORT_TITLE = "Reporting a problem with knowledge that is not yours to change"
-# The heading of the reference passage on writing a document over the revision read.
+# The heading of the reference passage on writing a document over the revision read,
+# and the pointer to it that ends the `SKILL.md` bullet on that write.
 GUARD_TITLE = "Changing a document someone else may change"
+GUARD_POINTER = f'"{GUARD_TITLE}" in `reference.md`'
+# What that write sends from its read: an upsert replaces the title, tags and metadata.
+GUARD_FIELDS = {"expected_revision", "title", "tags", "metadata"}
 INSTRUCTIONS_PAGE = ROOT / "docs" / "features" / "integrations" / "agent-instructions.md"
 # The copies of the memory skill's reference: the Codex plugin's, the one a client
 # installs without a plugin, and the one the MCP transport serves.
@@ -359,24 +363,28 @@ def test_the_report_section_has_one_title_in_every_copy() -> None:
 
 def _guard_passages() -> dict[str, str]:
     """Each copy's passages on writing a document over the revision read: the
-    `SKILL.md` bullet and the reference section."""
+    `SKILL.md` bullet, on one line and without its pointer to the reference section,
+    and that section. Fails when a bullet does not point to the section."""
     copies = {"the plugin": SKILL, **{w: p.parent for w, p in REFERENCE_COPIES.items()}}
     found: dict[str, str] = {}
     for where, folder in copies.items():
         skill = (folder / "SKILL.md").read_text(encoding="utf-8")
         bullet = re.search(r"^- To change a document,.*?(?=^- )", skill, re.DOTALL | re.MULTILINE)
         assert bullet, f"{where}: SKILL.md has no bullet on changing a document"
-        found[f"{where}, SKILL.md"] = bullet.group(0)
+        text = " ".join(bullet.group(0).split())
+        assert GUARD_POINTER in text, f"{where}: SKILL.md does not point to {GUARD_TITLE!r}"
+        found[f"{where}, SKILL.md"] = text.replace(GUARD_POINTER, "")
         found[f"{where}, reference.md"] = _section(folder / "reference.md", GUARD_TITLE)
     return found
 
 
 def test_memory_skill_names_the_document_guard() -> None:
     """Fails when a copy of the memory skill does not tell an agent to send
-    `expected_revision`, or names a field the document write and read ops do not have,
-    an op the registry lacks, or an `outcome` value no write answers: an agent that
-    follows it sends a guard the server ignores, or waits for an answer that never
-    comes, and overwrites what someone wrote since its read."""
+    `expected_revision` with the title, tags and metadata it read, or names a field
+    the document write and read ops do not have, an op the registry lacks, or an
+    `outcome` value no write answers: an agent that follows it sends a guard the
+    server ignores or waits for an answer that never comes, and overwrites what
+    someone wrote since its read, or clears the title, tags and metadata."""
     fields = (
         set(KnowledgeUpsertInput.model_fields)
         | set(KnowledgeUpsertOutput.model_fields)
@@ -385,7 +393,8 @@ def test_memory_skill_names_the_document_guard() -> None:
     outcomes = set(get_args(Outcome))
     for where, text in _guard_passages().items():
         tokens = re.findall(r"`([^`]+)`", text)
-        assert "expected_revision" in tokens, f"{where} does not name expected_revision"
+        missing = GUARD_FIELDS.difference(tokens)
+        assert not missing, f"{where} does not name {sorted(missing)}"
         for token in tokens:
             if value := re.fullmatch(r"outcome: (\w+)", token):
                 assert value.group(1) in outcomes, f"{where}: `{token}`"
@@ -393,7 +402,6 @@ def test_memory_skill_names_the_document_guard() -> None:
                 assert token in OPERATIONS_BY_NAME, f"{where}: `{token}`"
             elif _WORD.fullmatch(token):
                 assert token in fields | outcomes, f"{where}: `{token}`"
-    assert "expected_revision" in KnowledgeUpsertInput.model_fields
 
 
 def test_the_team_rule_sentence_agrees_with_the_member_rule() -> None:
