@@ -570,6 +570,171 @@ export function agentUseFixture(now = Date.now()): Record<string, unknown> {
   };
 }
 
+/** `code.agent_sessions` for `codeReposFixture`'s repository: the caller's own Claude Code
+ *  session, which answered and was followed, and another person's Cursor session on two
+ *  branches. */
+export function agentSessionsFixture(now = Date.now()): Record<string, unknown> {
+  const at = (hoursAgo: number) => new Date(now - hoursAgo * 3_600_000).toISOString().slice(0, 19).replace("T", " ");
+  return {
+    sessions: [
+      {
+        session_id: "sess-e2e",
+        client: "claude-code",
+        actor: "dev-user",
+        own: true,
+        first_ts: at(3),
+        last_ts: at(2),
+        namespaces: ["code-clickhouse"],
+        checked: 6,
+        answered: 3,
+        re_ran: 0,
+        worked_around: 1,
+        mcp_calls: 2,
+      },
+      {
+        session_id: "sess-e2e-other",
+        client: "cursor",
+        actor: "teammate",
+        own: false,
+        first_ts: at(30),
+        last_ts: at(26),
+        namespaces: ["code-clickhouse", "code-clickhouse-25-8"],
+        checked: 2,
+        answered: 1,
+        re_ran: 1,
+        worked_around: 0,
+        mcp_calls: 0,
+      },
+    ],
+    next_cursor: "",
+    visible: "all",
+    empty_reason: "",
+  };
+}
+
+/** `code.session_timeline` for `agentSessionsFixture`'s own session: two code calls, a local
+ *  search the index answered and the agent followed, a read that ran locally, a shell search,
+ *  a call whose query only its author reads, and one call of the same person that named no
+ *  session. */
+export function sessionTimelineFixture(now = Date.now()): Record<string, unknown> {
+  const start = now - 3 * 3_600_000;
+  const at = (minutes: number, ms = false) => {
+    const iso = new Date(start + minutes * 60_000).toISOString().replace("T", " ");
+    return ms ? iso.slice(0, 23) : iso.slice(0, 19);
+  };
+  const step = (fields: Record<string, unknown>) => ({
+    kind: "code_call",
+    ts: at(0),
+    namespace: "code-clickhouse",
+    repo: CODE_REPO,
+    op: "",
+    query: "",
+    query_hidden: false,
+    route: "",
+    returned_paths: [],
+    returned_ids: [],
+    result_count: 0,
+    abstain: false,
+    origin: "",
+    trace_run_id: "",
+    tool: "",
+    path: "",
+    start_line: 0,
+    end_line: 0,
+    decision: "",
+    reason: "",
+    follow: "",
+    event_id: "",
+    follows: "",
+    outcome: "",
+    only_here: false,
+    redacted: false,
+    ...fields,
+  });
+  return {
+    session_id: "sess-e2e",
+    client: "claude-code",
+    actor: "dev-user",
+    own: true,
+    first_ts: at(0),
+    last_ts: at(58),
+    steps: [
+      step({
+        op: "code.search",
+        query: "MergeTreeSettings max_parts_in_total",
+        route: "lexical",
+        returned_paths: ["src/Storages/MergeTree/MergeTreeSettings.cpp"],
+        returned_ids: ["MergeTreeSettings::loadFromQuery"],
+        result_count: 4,
+        trace_run_id: "trace-e2e-1",
+      }),
+      step({
+        kind: "local",
+        ts: at(2, true),
+        op: "code.search",
+        tool: "Grep",
+        query: "max_parts_in_total",
+        decision: "answered",
+        follow: "followed",
+        outcome: "followed",
+        event_id: "evt-e2e-1",
+      }),
+      step({
+        kind: "local",
+        ts: at(4, true),
+        tool: "Read",
+        path: "src/Core/Settings.cpp",
+        start_line: 120,
+        end_line: 180,
+        decision: "ran_locally",
+        reason: "targeted_span",
+        follows: "evt-e2e-1",
+        event_id: "evt-e2e-2",
+      }),
+      step({
+        kind: "local",
+        ts: at(9, true),
+        tool: "Bash:rg",
+        query: "parts_to_throw_insert",
+        decision: "ran_locally",
+        reason: "modified",
+        event_id: "evt-e2e-3",
+      }),
+      step({
+        ts: at(31),
+        op: "code.read",
+        query_hidden: true,
+        route: "symbol",
+        result_count: 1,
+        trace_run_id: "trace-e2e-2",
+      }),
+      step({
+        ts: at(58),
+        op: "code.callers",
+        query: "MergeTreeData::checkPartitionCanBeDropped",
+        route: "graph",
+        result_count: 0,
+        abstain: true,
+        trace_run_id: "trace-e2e-3",
+      }),
+    ],
+    next_cursor: "",
+    total_steps: 6,
+    truncated: false,
+    unattributed: [
+      step({
+        ts: at(40),
+        op: "code.outline",
+        query: "src/Interpreters/Context.h",
+        result_count: 1,
+        trace_run_id: "trace-e2e-4",
+      }),
+    ],
+    compare: null,
+    empty_reason: "",
+  };
+}
+
 /** `code.repo_group.list` for `codeReposFixture`'s branches: one group the caller reads only
  *  part of, with the restricted 25.7 branch request-only and one member the caller cannot
  *  see, counted. */
@@ -1325,6 +1490,10 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json({ groups: options.repoGroups ?? [] });
       case "/v1/code.agent_use":
         return json(agentUseFixture());
+      case "/v1/code.agent_sessions":
+        return json(agentSessionsFixture());
+      case "/v1/code.session_timeline":
+        return json(sessionTimelineFixture());
       case "/v1/skill.list":
         // The built-in skills hold no draft: the Review queue's count of the drafts that
         // wait is zero here.
@@ -2395,6 +2564,7 @@ export const ROUTES = [
   "/settings",
   "/settings/connected-accounts",
   "/repositories",
+  "/repositories?session=sess-e2e",
   "/flow",
   "/library",
   "/skills",

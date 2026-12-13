@@ -1,10 +1,10 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodeRepoSummary } from "../../api";
-import { codeAgentUse, type CodeAgentUse } from "../../api/agentUse";
+import { codeAgentSessions, codeAgentUse, type CodeAgentUse } from "../../api/agentUse";
 import { ApiError } from "../../lib/errors";
 import { axeViolations } from "../../test/axe";
-import { report, reportNote, reportRow } from "../../test/agentUse";
+import { report, reportNote, reportRow, sessionsPage } from "../../test/agentUse";
 import { codeRepoFixture } from "../../test/codeRepos";
 import { must } from "../../test/must";
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
@@ -17,6 +17,7 @@ import { AgentUseTab } from "./AgentUseTab";
 vi.mock("../../api/agentUse", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/agentUse")>()),
   codeAgentUse: vi.fn(),
+  codeAgentSessions: vi.fn(),
 }));
 
 const MAIN: CodeRepoSummary = { ...codeRepoFixture, namespace: "code-app", repo: "acme/app", branch: "main" };
@@ -142,6 +143,7 @@ beforeEach(() => {
   // The fixture's days are this year's, so a day prints without its year.
   vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-10T12:00:00Z") });
   vi.mocked(codeAgentUse).mockReset().mockResolvedValue(ANSWER);
+  vi.mocked(codeAgentSessions).mockReset().mockResolvedValue(sessionsPage([]));
 });
 afterEach(() => {
   cleanup();

@@ -1,5 +1,5 @@
-// Plain words for what the code hook decided, why, and what the agent did next, and for the
-// clients that report them. The keys are the server's sets (server/code/domain/clients.py,
+// Plain words for what the code hook decided, why, and what the agent did next, for the
+// clients that report them, and for the tools and operations a session's steps name. The keys are the server's sets (server/code/domain/clients.py,
 // server/code/domain/hook_events.py, server/code/domain/agent_use.py), held equal by
 // tests/unit/test_agent_use_words.py: a code the server adds without words here fails there.
 // Each key starts its own line at two spaces ("key: …"), which that test reads; its value may wrap below it.
@@ -115,6 +115,14 @@ export const FOLLOW_WORDS = {
   fell_back: "searched after a miss",
 } as const;
 
+export const FOLLOW_TIPS: Record<keyof typeof FOLLOW_WORDS, string> = {
+  none: "Nothing related followed within 10 minutes.",
+  followed: "The agent read inside a span the answer named, or called the tool it named.",
+  worked_around: "The agent read the same unchanged file another way, or ran the same one-file search again.",
+  re_ran: "The agent repeated the refused call, and the hook let it run.",
+  fell_back: "The index had no answer, and the agent searched with grep instead.",
+};
+
 /** ran_locally reasons a person can fix: "Why calls ran locally" draws them first, in the warning state, under
  *  "Can be fixed:", with this fix in the tip. Keys are a subset of the ran_locally reasons (words test). */
 export const SETUP_REASONS: Record<string, string> = {
@@ -173,3 +181,54 @@ export const NEW_OP_WORDS = {
   "code.diagram": "Diagrams",
   "code.read:prefix": "Scope reads",
 } as const;
+
+/** What a local step's tool did, for its words and icon. */
+export type ToolKind = "read" | "search" | "shell-read" | "shell-search" | "tool" | "other";
+/** The clients' own read and search tools and the shell's search programs, equal to READ_TOOLS, SEARCH_TOOLS
+ *  and SEARCH_PROGRAMS in server/code/domain/agent_use.py (words test): any other program of a shell call
+ *  reads, as the server counts it. */
+export const READ_TOOL_NAMES = new Set(["Read", "read_file", "view", "read"]);
+export const SEARCH_TOOL_NAMES = new Set(["Grep", "grep_search", "search_file_content", "grep", "rg"]);
+export const SHELL_SEARCH_PROGRAMS = new Set(["grep", "rg", "git-grep", "ag", "ack", "egrep", "fgrep"]);
+
+/** Code operations a timeline step names in words; the op itself shows in the step's details. */
+export const OP_WORDS: Record<string, string> = {
+  "code.search": "Code search",
+  "code.symbol": "Symbol lookup",
+  "code.callers": "Callers",
+  "code.callees": "Callees",
+  "code.impact": "Impact of a change",
+  "code.read": "Read from the index",
+  "code.outline": "File outline",
+  "code.grep": "Search in the index",
+  "code.files": "File list",
+  "code.map": "Repository map",
+  "code.diagram": "Diagram",
+  "code.rename_plan": "Rename plan",
+  "code.edit_context": "Edit context",
+  "code.tests_for": "Tests for a symbol",
+  "code.history": "History",
+  "code.blame_range": "Who changed these lines",
+  "code.enclosing": "Enclosing definition",
+  "code.ask": "Question about the code",
+};
+
+/** A code operation in words; one this build has no words for is a code lookup. */
+export const opWords = (op: string): string => OP_WORDS[op] ?? "Code lookup";
+
+/** A hook event's tool (`Read`, `Bash:cat`, `Shell:rg`, `loom_code_symbol`) in words: "Read", "Search",
+ *  "Shell read (cat)", "Shell search (rg)", or the operation a Loom tool call names. */
+export function toolWords(tool: string): { words: string; kind: ToolKind } {
+  if (READ_TOOL_NAMES.has(tool)) return { words: "Read", kind: "read" };
+  if (SEARCH_TOOL_NAMES.has(tool)) return { words: "Search", kind: "search" };
+  const shell = /^(?:Bash|Shell):([a-z][a-z0-9-]{0,23})$/.exec(tool);
+  if (shell) {
+    const program = shell[1];
+    return SHELL_SEARCH_PROGRAMS.has(program)
+      ? { words: `Shell search (${program})`, kind: "shell-search" }
+      : { words: `Shell read (${program})`, kind: "shell-read" };
+  }
+  const op = /loom_code_([a-z_]+)$/.exec(tool);
+  if (op) return { words: opWords(`code.${op[1]}`), kind: "tool" };
+  return { words: tool, kind: "other" };
+}

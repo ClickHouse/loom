@@ -6,6 +6,7 @@ import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import type { IconName } from "@clickhouse/click-ui/Icon";
+import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Table, type TableColumnConfigProps, type TableRowType } from "@clickhouse/click-ui/Table";
 import {
@@ -44,7 +45,7 @@ import { MenuTrigger } from "../components/ui/Menu";
 import { RowSkeleton, TableSkeleton } from "../components/Skeleton";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { StoreWritesSection, WroteCell } from "../components/StoreWrites";
-import { displayAgent, listTime, relativeTime, truncate } from "../lib/format";
+import { displayAgent, hoursSince, listTime, relativeTime, truncate } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { fmtDuration } from "../lib/duration";
 import { usd } from "../lib/usd";
@@ -653,6 +654,14 @@ export function Runs() {
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = usePageSize("runs");
   const openRecallForRun = useStore((s) => s.openRecallForRun);
+  const navigate = useStore((s) => s.navigate);
+  // The session's code lookups, on the Repositories page from the run's start; Back reopens
+  // this run from the address.
+  const openCodeSession = (r: RunRow) =>
+    navigate("code", {
+      query: { session: r.session_id, hours: String(hoursSince(r.started_at)) },
+      back: `run ${truncate(goalText(r) || r.run_id, 40)}`,
+    });
   const [opened, setOpened] = useState<Opened | null>(() => linkedRun());
   const [detail, setDetail] = useState<RunGetResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -1280,6 +1289,10 @@ export function Runs() {
                 <span>·</span>
                 <span className="font-mono">session {truncate(open.session_id, 24)}</span>
                 <CopyButton text={open.session_id} label="Copy session id" className="shrink-0" />
+                {/* No read before the click: the timeline says when nothing was recorded. */}
+                <Link component="button" type="button" size="sm" onClick={() => openCodeSession(open)}>
+                  Code lookups in this session
+                </Link>
               </>
             )}
             <span>·</span>

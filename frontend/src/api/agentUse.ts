@@ -228,6 +228,12 @@ export interface CodeSessionTimeline {
   empty_reason: string;
 }
 
+/** A session id as code.session_timeline takes one (ID_RE in server/code/domain/clients.py); "-",
+ *  the mark of a call that named no session, is none. */
+const SESSION_ID_PATTERN = /^[a-zA-Z0-9_.:-]{1,128}$/;
+export const isSessionId = (id: string | null): id is string =>
+  id !== null && id !== "-" && SESSION_ID_PATTERN.test(id);
+
 /** Steps per page (`limit`: 1 to 500), and the window in hours (`since_hours`: 1 to 4,320). */
 export const TIMELINE_PAGE = 200;
 export const TIMELINE_DEFAULT_HOURS = 720;

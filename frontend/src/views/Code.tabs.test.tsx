@@ -1,12 +1,13 @@
 /**
  * A repository's tabs: five, the open one in the address (`?tab=`), so a reload and Back
  * return to it. Another branch of the repository keeps the tab; going back to the list drops it.
+ * A session's timeline is the page's object at `?session=`, drawn in place of the list.
  */
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
-import { report, reportRow } from "../test/agentUse";
+import { report, reportRow, sessionRow, sessionsPage, timeline, timelineStep } from "../test/agentUse";
 import { codeRepoFixture, stubCodeFetch } from "../test/codeRepos";
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import { CodeView } from "./Code";
@@ -25,6 +26,8 @@ describe("a repository's tabs", () => {
     stubCodeFetch(() => [MAIN, DEV], {
       "/v1/code.index_status": null,
       "/v1/code.agent_use": report({ rows: [claude], totals: [claude] }),
+      "/v1/code.agent_sessions": sessionsPage([sessionRow({ session_id: "s1", own: true })]),
+      "/v1/code.session_timeline": timeline([timelineStep({ path: "src/cart.py" })]),
     });
   });
   afterEach(() => {
@@ -76,5 +79,34 @@ describe("a repository's tabs", () => {
     await waitFor(() => expect(window.location.search).toBe(""));
     await user.click((await screen.findAllByRole("button", { name: /^Open$/ }))[0]);
     await waitFor(() => expect(selected()).toBe("Health"));
+  });
+
+  it("opens a session's timeline from the Agent use tab, and Back lands on the tab", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, "", "/repositories?repo=code-app&tab=agent-use");
+    render(<CodeView />);
+    await user.click(await screen.findByRole("button", { name: /^Open the session of you, Claude Code/ }));
+    expect(await screen.findByRole("heading", { name: "Session timeline" })).toBeInTheDocument();
+    expect(window.location.search).toMatch(/^\?namespace=default&session=s1&hours=\d+$/);
+    expect(screen.queryByRole("tablist")).toBeNull();
+    window.history.back();
+    await waitFor(() => expect(selected()).toBe("Agent use"));
+    expect(window.location.search).toBe("?repo=code-app&tab=agent-use");
+  });
+
+  it("draws the timeline the address names, and no list", async () => {
+    window.history.replaceState(null, "", "/repositories?session=s1");
+    render(<CodeView />);
+    expect(await screen.findByRole("heading", { name: "Session timeline" })).toBeInTheDocument();
+    expect(await screen.findByText("src/cart.py")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Repositories" })).toBeNull();
+  });
+
+  it("drops a session the timeline would refuse and draws the list", async () => {
+    window.history.replaceState(null, "", "/repositories?session=not%20an%20id");
+    render(<CodeView />);
+    expect(await screen.findByRole("heading", { name: "Repositories" })).toBeInTheDocument();
+    expect(window.location.search).toBe("");
+    expect(screen.queryByRole("heading", { name: "Session timeline" })).toBeNull();
   });
 });

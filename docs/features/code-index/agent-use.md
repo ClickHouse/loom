@@ -1,6 +1,6 @@
-# Agent use of the code index
+# Agent use and session timelines
 
-A coding agent reaches the code index in two ways: it calls a code op itself, or its code hook checks a local file read or search before the agent runs it and answers it from the index when it can. Loom records each code op call with the client and the person behind it, and with the session when the call names one. A code hook that records its decisions posts them to `code.hook_events`, which stores each one with its session, client and person. This page covers what a hook event holds, which clients have a code hook, the adoption report built from those records, the sessions behind it and the timeline of one session, the dashboard tab that shows it, and how to turn recording off. How the server stamps, stores and erases these rows is in [agent-use telemetry](../../architecture/agent-use-telemetry.md).
+A coding agent reaches the code index in two ways: it calls a code op itself, or its code hook checks a local file read or search before the agent runs it and answers it from the index when it can. Loom records each code op call with the client and the person behind it, and with the session when the call names one. A code hook that records its decisions posts them to `code.hook_events`, which stores each one with its session, client and person. This page covers what a hook event holds, which clients have a code hook, the adoption report built from those records, the sessions behind it and the timeline of one session, the dashboard tab that shows them, the dashboard page for one session's timeline, and how to turn recording off. How the server stamps, stores and erases these rows is in [agent-use telemetry](../../architecture/agent-use-telemetry.md).
 
 ## What a code hook records
 
@@ -242,15 +242,30 @@ A client whose savings are not measured shows "not measured", and a week's total
 
 An empty report says why: no code hook event or code call in the window, with a link to [the clients with a code hook](#clients-with-a-code-hook); a deployment that records no code lookups; or no repository you can read. With a client or branch filter set, it says nothing from that client or on that branch was recorded, and offers to clear the filter.
 
+**Sessions**, at the bottom of the tab, lists the [sessions](#sessions) behind the report with the tab's window, branch and client, latest activity first: each row's session id, client, latest activity, who ran it, its branches, the reads and searches checked and answered, the answers re-ran or worked around, and its code tool calls. A maintainer of the repository sees everyone's sessions; anyone else sees their own, and a line above the list says so. Open a row for [its timeline](#a-sessions-timeline), or select two rows and choose **Compare** to open the first with the second compared. **Load more** reads the next page.
+
+## A session's timeline
+
+The dashboard draws [one session's timeline](#one-sessions-timeline) at `/repositories?session=<id>`. Open it from a row of the **Sessions** list on the Agent use tab, or from **Code lookups in this session** on a run's detail on the **Runs** page, for a run that names its session. **Back** returns to the list or the run it was opened from. The page reads the last 30 days of the session; a session that began earlier, opened from a run or the list, reads back to its start.
+
+Each row is one step, in order: its time after the session's first step, the operation or tool, and the query or the path with its line span. A local step whose tool is a shell command reads as a shell read or search with the program's name. The line under it holds the hook's decision and reason, what the agent did after an answer, how many results a code call returned, a mark when the index abstained, and the repository when the session touched several. Open a row for its details: its time, repository and operation; on a code call its route, returned files and symbols and its trace id; on a local step its decision, reason and the answer it follows, which opens that answer's row when it is on the page. A query only its author and the repository's maintainers read says so in place of the text, and a restricted repository's step shows neither its path nor its query.
+
+**Session unknown**, under the steps and folded unless the session has no step, lists the code tool calls the session's person made in its time window that named no session. They may belong to this session or to another one that ran at the same time, so they are never counted or compared with the steps.
+
+**Compare with…** picks a second session from the sessions of this repository or of every repository you read over the last 28 days, filtered by person or branch, or takes a pasted session id. The page then lists the files and symbols only one of the two sessions touched, and marks each step that touched one the other did not "only in this session". **Stop comparing** on the compared session's chip removes it, and **Open** opens the compared session's own timeline.
+
+When the page shows no step, it says why: the deployment records no code lookups, or nothing of the session is recorded in the repositories you read within the window, with **Look back 180 days** to read further back.
+
 ## What the numbers do not say
 
 The tab describes how agents used the index, not whether their tasks succeeded: a high answered share does not show that an agent finished its work sooner or better. The tokens saved are an estimate, from the server's character-rate token counts, net of what the agent read after each answer ([agent-use telemetry](../../architecture/agent-use-telemetry.md#outcomes)). To measure the index's effect on a task, run the paired code benchmarks ([running the benchmarks](../../benchmarks/running.md#code-index)).
 
 ## Who sees what
 
-- Every reader of a repository sees its tab: counts, never a session id or a person.
-- The paths list leaves out a restricted namespace's files.
-- Code lookups and the paths of local reads and searches are recorded per session, with the client and the person; the repository's maintainers (admin on its namespace) see every session.
+- Every reader of a repository sees its tab's counts, which include everyone's sessions.
+- The **Sessions** list and the timeline show your own sessions; a repository's maintainers (admin on its namespace) see every session on it.
+- A code call's query text is shown only to its author and the repository's maintainers.
+- The paths list leaves out a restricted namespace's files, and a timeline shows no path or query of a restricted repository's steps.
 
 ## Turning it off
 
