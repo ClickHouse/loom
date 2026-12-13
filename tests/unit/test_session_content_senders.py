@@ -70,7 +70,7 @@ def test_shipped_automatic_senders_have_an_admission_class_or_reviewed_exception
     assert not _unclassified(sites, classified, exceptions), (
         "Sends of ops not marked session_content with no entry in the JSON's sites"
     )
-    assert not set(exceptions) - {site.key for site in sites if site.op not in classified}, (
+    assert set(exceptions) <= {site.key for site in sites if site.op not in classified}, (
         "Entries in the JSON's sites that match no send of an op not marked session_content"
     )
     assert not _changed_sources(ROOT, reviewed["reviewed_source_sha256"]), (
