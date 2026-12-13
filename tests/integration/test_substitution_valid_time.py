@@ -24,7 +24,10 @@ from tests.integration._resources import unique_org  # noqa: E402
 pytestmark = pytest.mark.asyncio
 
 ORG = unique_org("subst-dates")
-PLAN_KEY, PLAN_VALUE = "payments_oncall_lead", "The on-call lead for the payments team is Priya Raman"
+PLAN_KEY, PLAN_VALUE = (
+    "payments_oncall_lead",
+    "The on-call lead for the payments team is Priya Raman",
+)
 NEW_KEY, NEW_VALUE = "payments_team_oncall", "The on-call lead for the payments team is Tomas Berg"
 PLAN_START = datetime(2099, 4, 1)
 SEMANTIC = {"memory_type": "semantic"}
@@ -47,17 +50,19 @@ def _agent(control_plane_url: str, mint_test_token: Any, namespace: str) -> Any:
     return Agent(org=ORG, namespace=namespace, agent="t", base_url=control_plane_url, api_key=tok)
 
 
-async def _status(namespace: str, memory_id: str) -> str:
+async def _stored(namespace: str, *ids: str) -> dict[str, dict[str, Any]]:
+    """Each id's head as loom.memory holds it: its status and the rows it names."""
     from server.core.ch import get_client
 
     rows = await get_client().query_all(
-        "SELECT status FROM loom.memory FINAL"
+        "SELECT toString(memory_id) AS memory_id, status, superseded_by,"
+        " arrayMap(x -> toString(x), conflict_with) AS conflict_with"
+        " FROM loom.memory FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND toString(memory_id) = {id:String}",
-        params={"org": ORG, "ns": namespace, "id": memory_id},
+        " AND toString(memory_id) IN {ids:Array(String)}",
+        params={"org": ORG, "ns": namespace, "ids": list(ids)},
     )
-    (row,) = rows
-    return str(row["status"])
+    return {str(r["memory_id"]): dict(r) for r in rows}
 
 
 @pytest.mark.parametrize(
@@ -88,4 +93,12 @@ async def test_a_write_with_an_end_and_no_start_keeps_a_value_planned_after_that
         await eventually(indexed, description="the plan's embedding is readable")
         out = await a.memory.set(NEW_KEY, NEW_VALUE, valid_to=end, **SEMANTIC)
         assert out["conflict_verdict"] == verdict
-        assert await _status(ns, plan_id) == plan_status
+        new_id = str(out["memory_id"])
+        rows = await _stored(ns, plan_id, new_id)
+        plan, new = rows[plan_id], rows[new_id]
+        assert plan["status"] == plan_status
+        if verdict == "conflict":
+            # Both rows stay, each naming the other for review.
+            assert new_id in plan["conflict_with"] and plan_id in new["conflict_with"]
+        else:
+            assert str(plan["superseded_by"]) == new_id and new["status"] == "active"
