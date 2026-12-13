@@ -637,7 +637,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   completion once the ledger, which keeps a session saga's rows for 6 days, no longer
   holds it, as long as the audit log keeps the row (`LOOM_RETENTION_AUDIT_LOG_DAYS`, for
   good at 0): a session saga writes that row before its completed row, and fails when the
-  write fails ([one session](../features/memory/retention-and-erasure.md#one-session)). Any other
+  write fails ([one session](../features/memory/retention-and-erasure.md#one-session)). The
+  export also refuses while the ledger no longer holds a session saga that wrote its
+  `erasure.started` row and no `erasure.completed` row of its session follows: one whose
+  receipt failed until the recovery worker abandoned it, one the ledger dropped
+  unfinished, or a request that failed after the row. It names each: start the deployment, send `erasure.request` for the session
+  until it completes, then stop the deployment and export again. Any other
   erasure requested before those 89 days is not in it: restore a backup younger than
   that less the longest an erasure runs. It holds no
   memory value, but it holds unsalted SHA-256 digests of the deleted and redacted values,

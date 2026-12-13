@@ -4797,18 +4797,21 @@ full stop covers it.
      `tests/unit/test_user_contradicted_mark.py` check N's side, and the mixed-version gate
      does not check this rule ([user corrections](../features/memory/user-corrections.md)).
 
-246. **A session erasure's receipt before its completed row** (no migration): N writes a
-     session saga's `erasure.completed` audit row before the completed ledger row, and
-     records the saga `failed` when the write fails, which the recovery worker runs
-     again. N-1 writes it after the completed row and passes a failed write, so a session
-     erasure N-1 completed may have no receipt, and `loom restore-carry export` no longer
-     holds one without it once the ledger's 6 days have passed. For a backup from before
-     N served alone, send `erasure.request` again for each session N-1 erased since the
-     backup that the apply does not name: the `erasure.started` audit row of a session
-     with no `erasure.completed` row of its `erasure_id` names it
+246. **A session erasure's audit rows around its ledger rows** (no migration): N writes a
+     session saga's `erasure.started` audit row before its first ledger row and fails the
+     request when the write fails, and its `erasure.completed` row before the completed
+     ledger row, recording the saga `failed` when that write fails, which the recovery
+     worker runs again. `loom restore-carry export` refuses while the ledger no longer
+     holds a session saga whose `erasure.started` row no `erasure.completed` row of its
+     session follows. N-1 writes both after the ledger rows and passes a failed write, so
+     a session erasure N-1 ran may have neither once the ledger's 6 days have passed, and
+     the export neither carries nor names it. For a backup from before N served alone,
+     send `erasure.request` again for each session N-1 erased since the backup that the
+     apply does not name
      ([restore-carry](../operations/backup-and-recovery.md#a-backup-from-before-a-delete)).
-     A rollback changes no data. `tests/unit/test_erasure_session_scope.py` checks N's
-     side, and the mixed-version gate does not check this rule.
+     A rollback changes no data. `tests/unit/test_erasure_session_scope.py` and
+     `tests/unit/test_restore_carry_cli.py` check N's side, and the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

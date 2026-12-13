@@ -473,9 +473,11 @@ stored instance-transfer bundles and fails a running transfer, whose refusal nam
 `erasure.status` answers a session erasure to its requester, while they may read the
 namespace, and to the namespace's admins. `erasure.list` shows it to its requester and to
 org admins, less the restricted namespaces they cannot see. It shows for 6 days, and its
-ledger rows expire after 7: its `erasure.completed` audit row is the lasting record. The
-saga writes that row before its completed row, and a write that fails fails the saga,
-which the recovery worker runs again, so a session erasure its saga completed has it.
+ledger rows expire after 7: its `erasure.started` and `erasure.completed` audit rows are
+the lasting record. The request writes the first before the saga's ledger row, and one not
+written fails the request before any delete. The saga writes the second before its
+completed row, and a write that fails fails the saga, which the recovery worker runs
+again, so a session erasure its saga completed has it.
 
 `erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
 live replica runs a build that knows it ([rolling upgrades](../../architecture/rolling-upgrades.md)).

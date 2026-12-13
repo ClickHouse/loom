@@ -233,7 +233,8 @@ async def begin_erasure(
     input: ErasureRequestInput,
 ) -> tuple[ErasureRequestInput, RequestRow, str, datetime]:
     """Register a saga: normalise a `namespace_list` scope, write the
-    `in_progress` checkpoint and the `erasure.started` audit row. Returns what
+    `in_progress` checkpoint and the `erasure.started` audit row (a session saga's
+    before the checkpoint, failing the request when it is not written). Returns what
     `run_saga` needs. Authorization is the caller's — `erasure.request`
     checks admin on the target first; `code.repo.remove` has
     already passed the transport's ADMIN gate on the namespace it retires."""
@@ -272,10 +273,17 @@ async def begin_erasure(
         attempts=1,
     )
 
+    session = input.scope_type == "session"
     if pg.enabled():
         # First, so a ClickHouse restore cannot lose an erasure ClickHouse never recorded.
         await erasure_pg_ledger.record(row)
     try:
+        if session:
+            # Before its ledger row, so no session delete runs without a lasting record:
+            # the ledger drops the saga's rows 7 days after its request, and
+            # `loom restore-carry export` refuses a session this row names that no
+            # `erasure.completed` row of the session follows.
+            await _audit_started(input, row, erasure_id, strict=True)
         await checkpoint(
             row=row,
             status="in_progress",
@@ -291,7 +299,17 @@ async def begin_erasure(
             await _forget_ledger_row(input.org, erasure_id)
         raise
 
-    await audit.emit(
+    if not session:
+        await _audit_started(input, row, erasure_id)
+    return input, row, erasure_id, now
+
+
+async def _audit_started(
+    input: ErasureRequestInput, row: RequestRow, erasure_id: str, *, strict: bool = False
+) -> None:
+    """The `erasure.started` audit row; `strict` raises when it is not written."""
+    emit = audit.emit_strict if strict else audit.emit
+    await emit(
         event_type="erasure.started",
         org=input.org,
         namespace=audit_namespace(input.scope_type, input.scope_value),
@@ -304,7 +322,6 @@ async def begin_erasure(
         },
         request_id=erasure_id,
     )
-    return input, row, erasure_id, now
 
 
 # Detached sagas stay referenced until they finish — an asyncio task nothing holds can

@@ -472,10 +472,11 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
         written.append(str(row["status"]))
 
     async def receipt(event_type: str, **kw: Any) -> str:
-        if down[0]:
+        if down[0] and event_type == "erasure.completed":
             raise BackendUnavailableError("audit log unavailable")
         written.append(event_type)
-        receipts.append(kw["subject"])
+        if event_type == "erasure.completed":
+            receipts.append(kw["subject"])
         return ""
 
     monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
@@ -486,6 +487,7 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
     )
     assert out.status == "failed" and str(out.failure_reason).startswith("audit.receipt: ")
     assert "completed" not in written and written[-1] == "failed"
+    assert written[:2] == ["erasure.started", "in_progress"]
     down[0] = False
     written.clear()
     result = recovery.RecoveryResult()
@@ -497,6 +499,50 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
     assert result.completed == 1 and written[-2:] == ["erasure.completed", "completed"]
     # It names the request's time, which the ledger's rows take with them.
     assert [r["requested_at"] for r in receipts] == [now.replace(tzinfo=UTC).isoformat()]
+
+
+@pytest.mark.parametrize("scope_type", ["session", "user_id"])
+async def test_a_session_saga_writes_its_started_row_before_its_ledger_row(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str
+) -> None:
+    """A session saga's `erasure.started` row outlives its ledger rows, and
+    `loom restore-carry export` refuses a session it names that no receipt follows: it is
+    written before the in_progress row, and a request whose row is not written fails
+    with no ledger row to run. Another scope's row stays fail-open, after the ledger's."""
+    saga_runner(monkeypatch)
+    written: list[str] = []
+    down = [True]
+
+    async def checkpoint_row(row: Any) -> None:
+        written.append(str(row["status"]))
+
+    async def started(event_type: str, **kw: Any) -> str:
+        if down[0]:
+            raise BackendUnavailableError("audit log unavailable")
+        written.append(f"{event_type} strict")
+        return ""
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        written.append(event_type)
+        return ""
+
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
+    monkeypatch.setattr(saga.audit, "emit_strict", started)
+    monkeypatch.setattr(saga.audit, "emit", emit)
+    scope = _scope() if scope_type == "session" else "u1"
+    request = ErasureRequestInput(
+        org=ORG, scope_type=scope_type, scope_value=scope, requester="r", purge=True
+    )
+    if scope_type == "session":
+        with pytest.raises(BackendUnavailableError):
+            await saga.begin_erasure(request)
+        assert written == []
+    down[0] = False
+    await saga.begin_erasure(request)
+    if scope_type == "session":
+        assert written == ["erasure.started strict", "in_progress"]
+    else:
+        assert written == ["in_progress", "erasure.started"]
 
 
 async def test_failed_step_resumes(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -54,12 +54,14 @@ def _store(
     patterns: bool = True,
     tombstone: dict[str, Any] | None = None,
     sessions: list[dict[str, Any]] | None = None,
+    started: list[dict[str, Any]] | None = None,
 ) -> RecordingCH:
     """A current store holding one removal of each kind and no running erasure; with
     `patterns` false, its blacklist read fails. `tombstone` overrides columns of the
     delete's; `sessions` are the audit rows of session erasures the ledger no longer
-    holds."""
+    holds, `started` those of sessions no receipt follows."""
     ch = _authority(RecordingCH())
+    ch.on("event_type = 'erasure.started'", started or [])
     ch.on("event_type = 'erasure.completed'", sessions or [])
     ch.on(
         "FROM loom.erasure_requests FINAL WHERE requested_at",
@@ -1656,10 +1658,40 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
     }
     # Whatever their age, streamed: the audit log keeps them for good at its default
     # retention, and a read of all of it has no time limit.
-    (read,) = ch.statements("event_type = 'erasure.completed'")
+    (read,) = ch.statements("argMin(JSONExtractString(subject, 'requester'), ts)")
     assert read.kind == "raw_stream"
     assert "JSONExtractString(subject, 'scope_type') = 'session'" in read.sql
     assert "ts >=" not in read.sql and header["sessions_from"] is None
+
+
+def test_the_export_refuses_a_session_erasure_no_receipt_follows(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A session saga whose receipt failed until it was abandoned, or that the ledger
+    dropped unfinished, may have deleted turns the record would not name: its started row
+    outlives the ledger's, and the export refuses until a request completes for it. One
+    the ledger still holds is the ledger's, and another org's is not this export's."""
+    scope = json.dumps({"namespace": "n", "session_id": "s1"})
+
+    def row(erasure_id: str, org: str) -> dict[str, Any]:
+        at = "2000-01-01 00:00:05.000"
+        return {"id": erasure_id, "org": org, "scope_value": scope, "started_at": at}
+
+    out = tmp_path / "carry.jsonl"
+    held = _store(started=[row("e-1", "o"), row("e-x", "x")])
+    assert asyncio.run(restore_carry.export(held, out, orgs={"o"})) == 0
+    capsys.readouterr()
+    out.unlink()
+    ch = _store(started=[row("e-1", "o"), row("e-s", "o"), row("e-x", "x")])
+    assert asyncio.run(restore_carry.export(ch, out, orgs={"o"})) == 2
+    err = capsys.readouterr().err
+    assert "session erasures have no erasure.completed audit row" in err
+    assert f"e-s (o {scope}, started 2000-01-01 00:00:05.000)" in err
+    assert "e-1" not in err and "e-x" not in err
+    assert "send `erasure.request` for each session again until it completes" in err
+    assert not out.exists()
+    (read,) = ch.statements("event_type = 'erasure.started'")
+    assert read.kind == "raw_stream"
 
 
 def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_asked(
@@ -2304,6 +2336,55 @@ def _version_row(ns: str, key: str, mid: str, version: int, sha: str, **cols: An
 def _insert(table: str, row: str) -> str:
     cols = ", ".join(json.loads(row))
     return f"INSERT INTO loom.{table} ({cols}) SELECT {cols} FROM format(JSONEachRow, $${row}$$)"
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows() -> None:
+    """On clickhouse-local, against audit_log as schema.sql has it. A session's receipt
+    written since its start closes it, its own or a later request's; an earlier one, or
+    another org's, does not, and another scope's start is no session's."""
+    from server.observability.audit import audit_row
+    from tests.unit import clickhouse_local
+
+    def scope(session: str) -> str:
+        return json.dumps({"namespace": "n", "session_id": session})
+
+    def audit(
+        event: str, erasure_id: str, at: str, session: str, org: str = "o", kind: str = "session"
+    ) -> str:
+        subject = {"erasure_id": erasure_id, "scope_type": kind, "scope_value": scope(session)}
+        when = datetime.fromisoformat(at).replace(tzinfo=UTC)
+        row = audit_row(event, org, "n", "human:a", subject, ts=when)
+        return _insert("audit_log", json.dumps(row | {"ts": at}, default=str))
+
+    setup = [
+        clickhouse_local.ddl("audit_log"),
+        # Completed, with its receipt.
+        audit("erasure.started", "e-1", "2026-01-01 00:00:00", "s1"),
+        audit("erasure.completed", "e-1", "2026-01-01 00:00:05", "s1"),
+        # No receipt.
+        audit("erasure.started", "e-2", "2026-01-01 00:01:00", "s2"),
+        # Only an earlier erasure of the session completed.
+        audit("erasure.completed", "e-0", "2026-01-01 00:01:30", "s3"),
+        audit("erasure.started", "e-3", "2026-01-01 00:02:00", "s3"),
+        # Closed by a later request of the same session.
+        audit("erasure.started", "e-4", "2026-01-01 00:03:00", "s4"),
+        audit("erasure.completed", "e-5", "2026-01-09 00:00:00", "s4"),
+        # Another org's receipt of the same scope.
+        audit("erasure.started", "e-6", "2026-01-01 00:04:00", "s5"),
+        audit("erasure.completed", "e-7", "2026-01-01 00:04:05", "s5", org="p"),
+        audit("erasure.started", "e-8", "2026-01-01 00:05:00", "s6", kind="user_id"),
+    ]
+    rows = clickhouse_local.run(setup, restore_carry._SESSIONS_OPEN)
+    got = [(r["id"], r["org"], r["scope_value"], r["started_at"][:19]) for r in rows]
+    assert got == [
+        ("e-2", "o", scope("s2"), "2026-01-01 00:01:00"),
+        ("e-3", "o", scope("s3"), "2026-01-01 00:02:00"),
+        ("e-6", "o", scope("s5"), "2026-01-01 00:04:00"),
+    ]
 
 
 @pytest.mark.skipif(

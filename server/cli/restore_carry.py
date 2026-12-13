@@ -259,6 +259,22 @@ _SESSION_ERASURES = (
     "AND JSONExtractString(subject, 'scope_type') = 'session' "
     "GROUP BY id, org, scope_value ORDER BY completed_at"
 )
+# The session erasures an `erasure.started` row names that no `erasure.completed` row of
+# the session follows: a saga that never completed, or a receipt that was lost. A session
+# with no completion row reads as completed at 1970 (`join_use_nulls = 0`).
+_SESSIONS_OPEN = (
+    "SELECT s.id AS id, s.org AS org, s.scope_value AS scope_value, s.started_at AS started_at "
+    "FROM (SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
+    "JSONExtractString(subject, 'scope_value') AS scope_value, min(ts) AS started_at "
+    "FROM loom.audit_log WHERE event_type = 'erasure.started' "
+    "AND JSONExtractString(subject, 'scope_type') = 'session' "
+    "GROUP BY id, org, scope_value) AS s "
+    "LEFT JOIN (SELECT org, JSONExtractString(subject, 'scope_value') AS scope_value, "
+    "max(ts) AS done_at FROM loom.audit_log WHERE event_type = 'erasure.completed' "
+    "AND JSONExtractString(subject, 'scope_type') = 'session' "
+    "GROUP BY org, scope_value) AS c ON s.org = c.org AND s.scope_value = c.scope_value "
+    "WHERE c.done_at < s.started_at ORDER BY started_at SETTINGS join_use_nulls = 0"
+)
 # A later grant replaces the revoked head: FINAL reads only the head.
 _REVOKED = (
     "SELECT org, namespace, subject, revoked_at FROM loom.namespace_grants FINAL "
@@ -595,6 +611,23 @@ async def _session_erasures(
     ]
 
 
+async def _open_sessions(
+    ch: Any, held: list[dict[str, Any]], kept: Callable[[str], bool]
+) -> list[dict[str, Any]]:
+    """The session erasures the ledger read leaves out that may have deleted turns with no
+    receipt to carry: a session saga writes its `erasure.started` row before any step
+    (`begin_erasure`), and one whose receipt failed until the recovery worker abandoned
+    it, or that the ledger dropped unfinished, has no `erasure.completed` row."""
+    from server.cli.instance_export import stream_rows
+
+    read = {str(r["id"]) for r in held}
+    return [
+        r
+        async for r in stream_rows(ch, _SESSIONS_OPEN, {})
+        if str(r["id"]) not in read and kept(str(r["org"]))
+    ]
+
+
 def _created(out: Path) -> TextIO:
     """`out`, created for writing by its owner alone; an existing path is refused."""
     return os.fdopen(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w")
@@ -632,6 +665,19 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
                 "the deployment until the recovery worker completes a queued or running one, "
                 "run a failed one with `loom erasure-re-verify --resume` until it completes, "
                 "then stop it and export again",
+                file=sys.stderr,
+            )
+            return 2
+        if open_ := await _open_sessions(ch, erasures, kept):
+            listed = ", ".join(
+                f"{r['id']} ({r['org']} {r['scope_value']}, started {r['started_at']})"
+                for r in open_
+            )
+            print(
+                "loom restore-carry: refused: session erasures have no erasure.completed "
+                f"audit row, and the ledger no longer holds them: {listed}. Start the "
+                "deployment, send `erasure.request` for each session again until it "
+                "completes, then stop the deployment and export again",
                 file=sys.stderr,
             )
             return 2
