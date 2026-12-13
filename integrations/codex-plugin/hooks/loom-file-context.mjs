@@ -95,13 +95,15 @@ import {
   relativeForLookup,
   releaseLookup,
   repoLookupUnanswered,
+  runLabelHeaders,
   seenKey,
   targetPath,
   teamRulesNamespace,
   withHeld,
   withoutHeld,
 } from "../lib/file-context.mjs";
-import { readCache, resolveIndexedRepo } from "../lib/repo-scope.mjs";
+import { readCache } from "../lib/repo-due.mjs";
+import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { noRecallNow, offView } from "../lib/session-switches.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 
@@ -208,10 +210,10 @@ function diskPath(abs) {
 }
 
 /** Renew the checkout's repository entry when it has lapsed, where the mode
- *  runs the code index it comes from. Under Claude Code nothing looks the
- *  checkout up before a shell command, so a session that reads through the
- *  shell lets the shared entry lapse, and with it the team namespace of this
- *  request. The lookup has READ_LOOKUP_TIMEOUT_MS for its first request and
+ *  runs the code index it comes from. Under Claude Code only a shell read,
+ *  search or issue search the code hook judges looks the checkout up before a
+ *  shell command, so a session that works through other shell commands lets
+ *  the shared entry lapse, and with it the team namespace of this request. The lookup has READ_LOOKUP_TIMEOUT_MS for its first request and
  *  what is left of it, half a second at least, for its second, ahead of the
  *  request's own bound: a read whose lookup and request together pass
  *  READ_EXIT_MS leaves its file unseen, and the next read asks with the
@@ -270,7 +272,12 @@ async function afterRead(payload, token, wait) {
     const emptyCounts = !repoLookupUnanswered(root);
     const entry = readCache(root);
     const repoIds = checkoutRepoIds(scope, cwd);
-    const bound = { token, serverUrl: resolveServerUrl(), timeoutMs: READ_LOOKUP_TIMEOUT_MS };
+    const bound = {
+      token,
+      serverUrl: resolveServerUrl(),
+      timeoutMs: READ_LOOKUP_TIMEOUT_MS,
+      headers: runLabelHeaders(sessionId),
+    };
     const answers = await Promise.all(
       unseen.map(({ rel }) =>
         lookupFileContext({ scope, rel, tokenBudget: TOKENS, entry, repoIds, post: postBounded, bound }),
@@ -341,7 +348,7 @@ async function beforeEdit(payload, token) {
       entry,
       repoIds: checkoutRepoIds(scope, cwd),
       post: postBounded,
-      bound: { token, serverUrl: resolveServerUrl() },
+      bound: { token, serverUrl: resolveServerUrl(), headers: runLabelHeaders(sessionId) },
     });
     if (answer === null) {
       remember(sessionId, [unanswered]);

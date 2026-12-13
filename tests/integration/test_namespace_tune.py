@@ -34,6 +34,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from tests.integration._eventually import eventually  # noqa: E402
 from tests.integration._resources import (  # noqa: E402
     memory_rows,
     past_rate_limit,
@@ -365,14 +366,21 @@ async def test_selected_drafts_apply_and_a_repeat_changes_nothing(
         assert ns.stored_categories(ch_client) == ["billing"]
 
         admin = mint_test_token(org=ORG, namespaces=[ns.ns], roles=["admin"], subject="auditor")
-        r = await past_rate_limit(
-            lambda: c.post(
-                "/v1/audit.list",
-                json={**ns.base, "limit": 100},
-                headers={"Authorization": f"Bearer {admin}"},
+
+        async def listed() -> httpx.Response | None:
+            r = await past_rate_limit(
+                lambda: c.post(
+                    "/v1/audit.list",
+                    json={**ns.base, "limit": 100},
+                    headers={"Authorization": f"Bearer {admin}"},
+                )
             )
-        )
-        assert r.status_code == 200, r.text[:300]
+            assert r.status_code == 200, r.text[:300]
+            applied = [x for x in r.json()["rows"] if x["event_type"] == "namespace.tune_apply"]
+            return r if len(applied) >= 2 else None
+
+        # The transport's row lands after the call answers.
+        r = await eventually(listed, description="the two applies' audit rows")
         rows = [x for x in r.json()["rows"] if x["event_type"] == "namespace.tune_apply"]
         assert len(rows) == 2, r.text[:600]
         assert guide["proposed"] not in r.text and "Memories tagged" not in r.text

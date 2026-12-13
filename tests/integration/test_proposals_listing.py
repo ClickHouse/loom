@@ -1053,16 +1053,30 @@ async def test_paging_while_proposals_are_filed_and_decided(desk: _Desk, ch_clie
 
     ch_client.command("SYSTEM FLUSH LOGS query_log")
 
-    def statements(request: str) -> int:
+    def statements(page: int) -> int:
+        """How many statements page `page` and the page after it both sent, counted for
+        each set of tables and columns a statement reads. A statement only one of the
+        two sent is not the listing's: a process reads a registry again (the org's
+        restricted namespaces, the caller's grants, a namespace's settings) under the
+        request that comes first once its copy is older than a period, and two pages
+        sent one after the other are closer than any such period. Each web process
+        keeps its own copies, so with several this holds while one process answers
+        both pages; the reader's pages keep one connection and so one process. The
+        first page locates its rows with another text than a page read from a
+        cursor, over the same tables and columns."""
         [(n,)] = ch_client.query(
-            "SELECT count() FROM system.query_log WHERE type = 'QueryFinish'"
-            " AND position(log_comment, {rid:String}) > 0",
-            parameters={"rid": request},
+            "SELECT sum(least(one, next)) FROM (SELECT"
+            " countIf(position(log_comment, {one:String}) > 0) AS one,"
+            " countIf(position(log_comment, {next:String}) > 0) AS next"
+            " FROM system.query_log WHERE type = 'QueryFinish'"
+            " AND (position(log_comment, {one:String}) > 0"
+            " OR position(log_comment, {next:String}) > 0) GROUP BY tables, columns)",
+            parameters={"one": requests[page], "next": requests[page + 1]},
         ).result_rows
         return int(n)
 
-    # The last full page stands 2,400 proposals into the queue.
-    first, late = statements(requests[0]), statements(requests[_QUEUE // _PAGE - 2])
+    # The late pages stand 2,400 and 2,450 proposals into the queue; both are full.
+    first, late = statements(0), statements(_QUEUE // _PAGE - 2)
     assert 0 < late <= first, f"a late page sent {late} statements, the first {first}"
     p95 = sorted(took)[math.ceil(len(took) * 0.95) - 1]
     budget = OP_BUDGETS_P99_MS["memory.proposals"] * settings.latency_budget_multiplier / 1000

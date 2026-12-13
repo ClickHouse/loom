@@ -233,15 +233,17 @@ test("shunt: a 401 from the repository lookup passes the call and records it unr
 test("shunt: a server that never answers holds the call no longer than the lookup bound", async () => {
   const dir = checkout();
   await withServer(null, async (url) => {
-    const tmp = freshTmp();
-    const r = await run(
-      "loom-code-shunt.mjs",
-      { tool_name: "Read", tool_input: { file_path: path.join(dir, "src/a.cpp") }, cwd: dir, session_id: "s" },
-      { tmp, url, env: { LOOM_SHUNT_RESOLVE_TIMEOUT_MS: "1000" } },
-    );
-    assert.equal(r.code, 0);
-    assert.equal(r.out, "");
-    assert.ok(r.ms < 4000, `took ${r.ms} ms`);
+    // The shipped bounds: the judged call's lookup has 2 s, under the 8 s resolve bound.
+    for (const env of [{}, { LOOM_SHUNT_RESOLVE_TIMEOUT_MS: "1000" }]) {
+      const r = await run(
+        "loom-code-shunt.mjs",
+        { tool_name: "Read", tool_input: { file_path: path.join(dir, "src/a.cpp") }, cwd: dir, session_id: "s" },
+        { tmp: freshTmp(), url, env },
+      );
+      assert.equal(r.code, 0);
+      assert.equal(r.out, "");
+      assert.ok(r.ms < (env.LOOM_SHUNT_RESOLVE_TIMEOUT_MS ? 2500 : 3500), `took ${r.ms} ms`);
+    }
   });
 });
 
@@ -443,12 +445,13 @@ test("shunt: the whole hook ends by its deadline even when one answer is slower 
     const r = await run(
       "loom-code-shunt.mjs",
       { tool_name: "Bash", tool_input: { command: 'gh issue list --search "merge hangs"' }, cwd: dir, session_id: "s" },
-      { tmp, url, env: { LOOM_SHUNT_RESOLVE_TIMEOUT_MS: "1000", LOOM_TRACKER_SHUNT_TIMEOUT_MS: "20000" } },
+      { tmp, url, env: { LOOM_TRACKER_SHUNT_TIMEOUT_MS: "20000" } },
     );
     assert.equal(r.code, 0);
     assert.equal(r.out, "", "the search runs");
     assert.deepEqual(seen, ["/v1/tracker.duplicate_check"]);
-    assert.ok(r.ms < 8000, `took ${r.ms} ms`);
+    // The 4 s deadline, before the 5 s timeout hooks.json gives the handler.
+    assert.ok(r.ms < 5000, `took ${r.ms} ms`);
   });
 });
 

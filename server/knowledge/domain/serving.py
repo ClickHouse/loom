@@ -1,4 +1,4 @@
-"""Which chunks a knowledge head serves, under the Postgres authority.
+"""Which chunks and document rows a knowledge head serves, under the Postgres authority.
 
 ClickHouse reads a chunk as live until something retires it, so it also reads as live
 the older version's chunks while their retirement is still owed, a deleted document's
@@ -39,3 +39,14 @@ def serves(head: Serving | None, revision: int, doc_version: int) -> bool:
     if head.chunks_revision == head.revision:
         return doc_version == head.chunks_version
     return True
+
+
+def serves_document(head: Serving | None, revision: int) -> bool:
+    """Whether a source's head serves a loom.documents row written as `revision` (0: a row
+    no write numbered): every row of a source with no head, none of a deleted head, else the
+    head's revision only (a row of an older revision is behind the head)."""
+    if head is None:
+        return True
+    if head.deleted:
+        return False
+    return not revision or revision == head.revision

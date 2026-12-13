@@ -432,8 +432,8 @@ async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The retired-version purge's statements: the keyset walk over the retired versions,
-    the documents of a namespace whose versions may go, the two deletes and the read of
-    unfinished mutations."""
+    the documents of a namespace whose versions may go, whether it holds a posting, the
+    deletes of chunks, postings and retirement rows, and the read of unfinished mutations."""
     from datetime import datetime
 
     from server.knowledge.store import retired_purge as store
@@ -445,7 +445,9 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.purgeable_documents(
         ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=1_900_000_000 * 10**9
     )
+    await store.holds_postings(ch, ORG, NS)
     await store.delete_chunks(ch, ORG, NS, versions)
+    await store.delete_postings(ch, ORG, NS, versions)
     await store.delete_supersessions(ch, ORG, NS, versions)
     await store.unfinished_mutations(ch)
 

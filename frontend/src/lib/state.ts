@@ -125,7 +125,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // Patterns mode links a cell or an issue with
   // `?mode=patterns&component=…&severity=…&issue=N`; path mode links `?path=a->b`.
   graph: ["seed", "mode", "component", "severity", "issue", "path"],
-  code: ["repo"],
+  // Repositories carries the open repository and its tab (`?tab=`), and a session's timeline
+  // (`?session=`, the session it is compared with and the hours it reads).
+  code: ["repo", "tab", "session", "compare", "hours"],
   // The Tasks view links an inbox with `?inbox=` and an open task with `?task=` (the bell
   // deep-links a triage queue).
   tasks: ["inbox", "task"],

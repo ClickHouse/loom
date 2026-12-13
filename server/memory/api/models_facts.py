@@ -131,7 +131,8 @@ class FactsRelatedInput(BaseModel):
 class _RelatedEntity(BaseModel):
     entity: str
     co_occur: int
-    # The seed's role relative to this neighbor; "both" when edges run both ways.
+    # The neighbour's side of the entity's relations: `object` where the entity is the
+    # subject, `subject` where it is the object, `both` for a neighbour on both sides.
     role: Literal["subject", "object", "both"]
 
 

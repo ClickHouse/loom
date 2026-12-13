@@ -1046,6 +1046,12 @@ later extraction by the same identity found its exact text again, which is folde
 it ([held for the writer's review](./extraction.md#held-for-the-writers-review)); 0
 when the usage counts could not be read.
 
+Each listed proposal also carries `said_by` and `stage`, read as `memory.get` reads them
+([stage and speaker](./extraction.md#stage-and-speaker)), and `label`, the one
+parenthetical a printed line puts before its text: `(undecided)`, `(undecided, said=assistant)`
+or `""`. The answer's `legend` is one line explaining the labels its page carries, `""`
+when none carries one.
+
 On every page in a namespace that is the caller's own, `mine` or not, a session memory
 names the rows its keep replaces: its writer's live rows at the key it was captured over
 and its sibling keys ([held for the writer's review](./extraction.md#held-for-the-writers-review)).
@@ -1288,9 +1294,10 @@ nothing; a decided key that still holds a pending proposal of other text answers
 `changed`, because the hash names none of what is left. When a row of the batch changes
 between the call's read and its write, the call answers 503 `ADMISSION_CONTENDED` and
 writes no row of the batch; the retry answers each key. A decision sent while another
-call decides the same row can also answer `changed` for its key and writes nothing for
-it; the row then reads as decided, and the same decision sent again answers
-`not_proposed`. One call's decisions are one insert into the audit log.
+call decides the same row writes nothing for its key and answers as the same decision
+sent after that call does: `not_proposed` with the status the row now holds
+(`not_rejected` for a reopen), or that 503. One call's decisions are one insert into
+the audit log.
 
 ### The labelled proposal set
 

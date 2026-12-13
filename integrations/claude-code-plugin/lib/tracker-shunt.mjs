@@ -7,13 +7,13 @@
 // It asks tracker.duplicate_check, which is no code op, and names `loom_op`,
 // which the listing of code tools alone leaves out: it runs in a session with
 // both planes only, and LOOM_TRACKER_SHUNT=off turns it off. Its refusals are
-// not code reads or searches: it writes no decision log line and posts no
-// code.outcome row.
+// not code reads or searches: it records no hook event.
 
 import crypto from "node:crypto";
 import { capBudgetSpent, spendCapBudget } from "./code-shunt.mjs";
 import {
   ALLOW,
+  SHUNT_CONSUMER,
   indexedCheckout,
   readCapCounts,
   sessionKey,
@@ -24,7 +24,6 @@ import {
 import { envSwitch, planeEnabled, postBounded, redactSecrets } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { repoLookupOutcome } from "./repo-scope.mjs";
-import { SHUNT_CONSUMER } from "./shunt-ledger.mjs";
 
 /** How many times one search query is denied per session before it passes:
  *  the model saw the QA answer once; a repeat is a deliberate GitHub search. */

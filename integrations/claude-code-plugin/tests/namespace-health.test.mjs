@@ -149,7 +149,7 @@ test("a Stop with the namespace audit off sends the session's one capture-review
   const path = await import("node:path");
   const { fileURLToPath } = await import("node:url");
   const { hostEnv } = await import("./host-env.mjs");
-  const { entryKey, offerLine, tokenHash } = await import("../lib/capture-review.mjs");
+  const { entryKey, offerLine } = await import("../lib/capture-review.mjs");
   const { sessionStatePath, writeJsonFile } = await import("../lib/tmp-state.mjs");
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-nshealth-review-")));
   const env = hostEnv({
@@ -157,7 +157,7 @@ test("a Stop with the namespace audit off sends the session's one capture-review
     HOME: tmp,
     TMPDIR: tmp,
     LOOM_BASE_URL: "http://127.0.0.1:9",
-    LOOM_API_KEY: "tok",
+    LOOM_API_KEY: `e30.${Buffer.from('{"jti":"tok"}').toString("base64url")}.sig`,
     LOOM_ORG: "acme",
     LOOM_NAMESPACE: "personal-dev",
     LOOM_CAPTURE_REVIEW: "on",
@@ -185,7 +185,7 @@ test("a Stop with the namespace audit off sends the session's one capture-review
     });
     fs.mkdirSync(path.join(tmp, ".loom"), { mode: 0o700 });
     const key = entryKey("http://127.0.0.1:9", "acme", "personal-dev");
-    const entry = { own: true, own_at: Date.now(), own_token: tokenHash("tok") };
+    const entry = { own: true, own_at: Date.now(), own_token: "tok" };
     fs.writeFileSync(path.join(tmp, ".loom", "capture-review.json"), JSON.stringify({ [key]: entry }), { mode: 0o600 });
 
     assert.equal(await stop({ stop_hook_active: true }), "", "a Stop this hook caused never blocks again");

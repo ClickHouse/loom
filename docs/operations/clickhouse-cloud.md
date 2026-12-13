@@ -149,6 +149,11 @@ them: each namespace that holds a row is a partition, so 500 orgs with three nam
 that share memory give `shared` 1,500. Watch their partition counts in `system.parts`:
 they pass the advice first where orgs keep many namespaces.
 
+Before the cell takes its first org, load it with document indexes of the size it will hold,
+search them, and run the document half of the [vector index
+check](deployment.md#check-the-vector-indexes-at-cell-scale): every replica's cache must
+hold the cell's document graphs.
+
 Originals go to the bucket, so no ClickHouse backup carries their bytes: the pod role needs
 S3 rights on `document_s3_prefix`, and the bucket versioning with a
 `NoncurrentVersionExpiration` rule ([backup and

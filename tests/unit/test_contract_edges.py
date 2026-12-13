@@ -5,6 +5,7 @@ counting the consumer's sites once."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ from server.code.app import cross_repo
 from server.code.domain import contracts
 from server.code.domain.contracts import ContractEdge
 from server.code.store.index import CodeRepo
+from server.core import ch_params
 from server.observability import degradations
 
 ORG = "acme"
@@ -184,18 +186,37 @@ def test_an_import_goes_to_the_package_its_module_is_in(
     assert edges == ([ContractEdge("web", edge[0], "package_export", edge[1], 2)] if edge else [])
 
 
+class _Recording:
+    """A client that keeps each statement it is sent and answers no rows."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any], **kw: Any) -> list[Any]:
+        self.sent.append((sql, params))
+        return []
+
+
 async def test_the_import_read_takes_each_package_as_a_bare_prefix() -> None:
-    sent: list[tuple[str, dict[str, Any]]] = []
-
-    class _Client:
-        async def query_all(self, sql: str, params: dict[str, Any], **kw: Any) -> list[Any]:
-            sent.append((sql, params))
-            return []
-
-    await CodeRepo(_Client()).consumer_counts(ORG, ["web"], [], ["pypi:acme_sdk", _GO_APIS])
-    ((sql, params),) = sent
+    client = _Recording()
+    await CodeRepo(client).consumer_counts(ORG, ["web"], [], ["pypi:acme_sdk", _GO_APIS])
+    ((sql, params),) = client.sent
     assert "startsWith(name, {p0:String}) OR startsWith(name, {p1:String})" in sql
     assert (params["p0"], params["p1"]) == ("pypi:acme_sdk", _GO_APIS)
+
+
+async def test_the_key_read_binds_the_keys_a_form_field_at_a_time_in_one_statement() -> None:
+    """Keys up to the cap are more than one form field carries: each part fits one, and
+    every part is in the one statement, so a site counts once across parts."""
+    keys = [f"GET /v1/s{i % 16}/r{i}/{{}}" for i in range(contracts.MAX_EDGE_KEYS)]
+    client = _Recording()
+    await CodeRepo(client).consumer_counts(ORG, ["web"], keys, [])
+    ((sql, params),) = client.sent
+    parts = [value for name, value in params.items() if re.fullmatch(r"k\d+", name)]
+    assert len(parts) > 1 and all(ch_params.fits(part) for part in parts)
+    assert [key for part in parts for key in part] == keys
+    terms = " OR ".join(f"name IN {{k{i}:Array(String)}}" for i in range(len(parts)))
+    assert f"({terms})" in sql
 
 
 class _Repo:

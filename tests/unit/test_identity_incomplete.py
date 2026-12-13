@@ -82,7 +82,17 @@ def test_only_the_org_level_listings_are_deployment_scoped() -> None:
     # names; a scoped token reaches them no further than its claim.
     # The deployment's incidents name no namespace; the handler reads the org's
     # request counts only for a token over every namespace of its org.
+    # A repository group names namespaces only its handlers can authorize: the list
+    # gates each member for its caller, and set and delete need admin on every member.
+    # The code index's agent-use report and its session list may name no namespace (a
+    # group, or every repository): their handlers read only the repositories the caller
+    # reads, and on a group only when the caller reads every member.
     assert scoped == [
+        "code.agent_sessions",
+        "code.agent_use",
+        "code.repo_group.delete",
+        "code.repo_group.list",
+        "code.repo_group.set",
         "code.repos",
         "collection.create",
         "collection.list",

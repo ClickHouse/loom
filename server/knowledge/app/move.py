@@ -10,7 +10,7 @@ import asyncio
 import logging
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC
 from typing import Any, Literal, TypeGuard
 
@@ -36,7 +36,15 @@ from server.knowledge.api.models_knowledge import (
     MoveReason,
     _KnowledgeMoveResult,
 )
-from server.knowledge.app import chunk_writes, document_gate, ingest_jobs, ingest_run, writes
+from server.knowledge.app import (
+    chunk_writes,
+    document_effects,
+    document_gate,
+    ingest_jobs,
+    source_claims,
+    writes,
+)
+from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import blobs
@@ -44,7 +52,7 @@ from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import restore as restore_repo
-from server.knowledge.store.documents import DocumentRow
+from server.knowledge.store.documents import DocumentInsertRow, DocumentRow
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 from server.memory.app.provenance import writer_actor
 
@@ -68,6 +76,7 @@ _BUSY = (LeaseUnavailable, HeadMoved, ObjectStoreError, _TakenBack)
 _CLAIM_WAIT_S = 0.0  # not a setting: a held source answers busy at once, never waited for
 
 _AT_ONCE = 4  # not a setting: one request's fan-out; the ClickHouse pool bounds the total
+_ROUTE = "knowledge.move"
 
 
 @dataclass(frozen=True)
@@ -80,6 +89,11 @@ class _Copy:
     tables: list[dict[str, Any]]
     # The embedding models of the chunks it copied: its take-back retires each.
     models: list[str]
+    row: DocumentInsertRow
+    # The destination's row it was written over; None for none.
+    there: DocumentRow | None
+    # False while its row is committed and still owed to ClickHouse (Postgres authority).
+    published: bool = True
 
 
 async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutput:
@@ -223,9 +237,9 @@ async def _move(
             return "erased"
         originals = await _store_originals(doc, dst) if copying else {}
         first, second = sorted((src, dst))
-        async with ingest_run.claim_source(org, first, uri, wait_s=_CLAIM_WAIT_S) as held_first:
+        async with source_claims.claim_source(org, first, uri, wait_s=_CLAIM_WAIT_S) as held_first:
             if held_first:
-                async with ingest_run.claim_source(
+                async with source_claims.claim_source(
                     org, second, uri, wait_s=_CLAIM_WAIT_S
                 ) as held_second:
                     if held_second:
@@ -243,7 +257,7 @@ async def _move(
     finally:
         if uri in moved:
             # Its tombstone is in: the move is made, whatever ends this call. Outside the
-            # claims, as a delete's, and run to its end; a failure is only logged.
+            # claims, and run to its end; a failure is only logged.
             await to_its_end(_forget_tables(doc), name=f"knowledge.move tables {uri}")
     return reason
 
@@ -306,7 +320,10 @@ async def _claimed(
     # Run to its end, with what it settles, however the request or the claims end
     # meanwhile: a tombstone that lands is a move made, and a refused one takes the copy
     # back.
-    await to_its_end(_delete_and_record(doc, moved, copy), name=f"knowledge.move delete {uri}")
+    await to_its_end(
+        _delete_and_record(doc, moved, copy, _arrival(copy, now_there)),
+        name=f"knowledge.move delete {uri}",
+    )
     # Any other failure of the delete may follow its tombstone: the document is left in
     # both places, and a retry finds the copy and only deletes the source.
     return ""
@@ -376,7 +393,6 @@ async def _copy(
     revision = writes.next_revision(there)
     catalogs = await datasets_repo.at_version(doc.org, doc.namespace, doc.source_uri, doc.version)
     models = await chunks_repo.embedding_models(doc.org, doc.namespace, doc.source_uri)
-    copy = _Copy(doc, dst, version, _tables_of(catalogs, dst, version), models)
     # The mover is the actor of every row the move writes; the author, the content's
     # class and the ingest time stay, as the move rewrites no content.
     row = documents_repo.build_document_row(
@@ -388,6 +404,7 @@ async def _copy(
         actor=writer_actor(),
         **originals,
     )
+    copy = _Copy(doc, dst, version, _tables_of(catalogs, dst, version), models, row, there)
     try:
         landed = await chunk_writes.copy_revision(
             doc.org,
@@ -422,10 +439,11 @@ async def _copy(
                     retire_older=True,
                     chunked=True,
                 )
-        except PublicationPending:
-            pass  # committed: the delivery worker publishes it
+        except PublicationPending:  # committed: the delivery worker publishes it
+            copy = replace(copy, published=False)
         # Under the ClickHouse authority `over` is not checked: a write there since
-        # `there` was read (a text write takes no claim) with a later version wins.
+        # `there` was read (an older build's text write takes no claim) with a later
+        # version wins.
         head = await documents_repo.get_one(doc.org, dst, doc.source_uri, include_superseded=True)
         if documents_repo.version_of(head) != version:
             raise _TakenBack
@@ -434,6 +452,22 @@ async def _copy(
             await _take_back_held(copy)
         raise
     return copy
+
+
+def _arrival(copy: _Copy | None, there: DocumentRow | None) -> WriteContext | None:
+    """The document where the move takes it, for its effects: the copy this move
+    published, or an earlier move's whole copy (`there`); None for a copy still owed to
+    ClickHouse."""
+    if copy is not None:
+        if not copy.published:
+            return None
+        actor = str(copy.row["actor"])
+        return WriteContext.stored(copy.row, route=_ROUTE, actor=actor, prior=copy.there)
+    if there is None:
+        return None
+    return WriteContext(
+        there.org, there.namespace, there.source_uri, _ROUTE, writer_actor(), None, there
+    )
 
 
 def _tables_of(catalogs: list[dict[str, Any]], dst: str, version: int) -> list[dict[str, Any]]:
@@ -449,18 +483,19 @@ def _tables_of(catalogs: list[dict[str, Any]], dst: str, version: int) -> list[d
 
 
 async def _head_is(doc: DocumentRow) -> bool:
-    """Whether the source's head is still `doc`: a text write takes no claim, and `over`
-    is not checked under the ClickHouse authority."""
+    """Whether the source's head is still `doc`: an older build's text write takes no
+    claim, and `over` is not checked under the ClickHouse authority."""
     head = await documents_repo.get_one(
         doc.org, doc.namespace, doc.source_uri, include_superseded=True
     )
     return documents_repo.version_of(head) == doc.version
 
 
-async def _delete_source(doc: DocumentRow) -> None:
+async def _delete_source(doc: DocumentRow) -> bool:
     """Delete `doc` where it was, as `knowledge.delete` does, over its own version (under
     the Postgres authority, HeadMoved when a write took the source since); its tables go
-    after the claims (`_forget_tables`)."""
+    after the claims (`_forget_tables`). False when the tombstone is committed and still
+    owed to ClickHouse."""
     try:
         await documents_repo.insert_one(
             documents_repo.build_document_row(
@@ -470,18 +505,27 @@ async def _delete_source(doc: DocumentRow) -> None:
             over=doc.version,
             retire_older=True,
         )
-    except PublicationPending:
-        pass  # committed: the delivery worker publishes it
+    except PublicationPending:  # committed: the delivery worker publishes it
+        return False
+    return True
 
 
-async def _delete_and_record(doc: DocumentRow, moved: set[str], copy: _Copy | None) -> None:
+async def _delete_and_record(
+    doc: DocumentRow, moved: set[str], copy: _Copy | None, arrival: WriteContext | None
+) -> None:
+    """Delete the source and record it moved; then the effects of the document where it
+    went (`arrival`) and of its tombstone, once the move stands."""
     try:
-        await _delete_source(doc)
+        deleted = await _delete_source(doc)
     except (HeadMoved, DocumentErased):  # refused under the Postgres authority: not deleted
         if copy is not None:
             await _remove_copy(copy)
         raise
     moved.add(doc.source_uri)
+    ctxs = [arrival] if arrival is not None else []
+    if deleted:
+        ctxs.append(WriteContext.deleted(doc, route=_ROUTE, actor=writer_actor()))
+    await document_effects.after_publish_many(ctxs)
 
 
 async def _forget_tables(doc: DocumentRow) -> None:

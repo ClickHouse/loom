@@ -776,7 +776,9 @@ predicate evaluated in ClickHouse. Loom tracks it with generations:
 - every commit in a namespace advances the namespace's generation, in the same
   transaction, and numbers its revisions with it;
 - a blacklist change advances the policy generation of its scope; an admission
-  compares both at commit.
+  compares both at commit. Its blacklist check reads the patterns again when a policy
+  generation it captured is newer than the process's copy covers, or the copy is past
+  its TTL, and reads no `loom.blacklist_version` watermark.
 
 When the namespace generation moved, the gap (the revisions committed after the
 captured one) is examined inside the commit, which holds the generation lock, so no
@@ -1676,7 +1678,12 @@ takes the version its writer read (`over`, 0 for none):
    commit (`HeadMoved`, 409 `PRECONDITION_FAILED`): the writer retires its own chunk
    version and the caller starts over from a fresh read. Two writes of one source
    therefore never both publish, and each revision number is taken once; a bulk add
-   that names a source twice is refused (422) before anything is written.
+   that names a source twice is refused (422) before anything is written. Every writer
+   holds the source's claim from its read of the head to its commit
+   ([living documents](living-documents.md#concurrent-writes)), so a head moves under a
+   commit only when a writer that takes no claim, one of a build a release behind
+   during a rolling upgrade, wrote the source. A write with `expected_revision` answers
+   that refusal as `outcome: conflict`, naming the head it reads again, instead of 409.
 3. Under its lease the writer inserts the `loom.documents` row and retires the source's
    older chunk versions (every writer that inserts chunks, and a delete; search serves
    the head's alone, and under the ClickHouse authority an add and a bulk add without
@@ -1735,6 +1742,14 @@ before the namespace had heads, a key Postgres cannot store) can only have moved
 deleted, absent or an earlier row. So when a read finds such a source live, it reads
 that source again with sequential consistency; the text read does so in the statement
 that already confirms a head ClickHouse does not show.
+
+Every document read that must see the caller's own write reads the same way (`own_write`
+in `server/knowledge/store/documents.py`), inside the op's own sequential scope too: a
+get, a delete or a restore of a document, a write's read of the heads under its source's
+claim, the heads a proposal cites. A delete or a restore still reads the document's
+chunks and parse record, and a delete its datasets, with sequential consistency, since
+Postgres holds no copy of them. Under the ClickHouse authority each of these reads is
+sequentially consistent.
 
 A namespace costs at most four ClickHouse statements and two Postgres reads, plus one
 head delete for each head that confirmation does not find. A request costs at most 16
@@ -1970,6 +1985,46 @@ upgrades](rolling-upgrades.md#the-rules), rule 42).
 | A write built from an erased memory                  | 404 `RESOURCE_NOT_FOUND`, nothing committed: the erasure's deletion evidence refuses it at the commit                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | A string holding a NUL character or a lone surrogate | 422 `VALIDATION_FAILED` before the commit: Postgres text and jsonb cannot store it (a knowledge document keeps such text in base64, and refuses it only in a source URI or a writer's id)                                                                                                                                                                                                                                                                                                                                  |
 | An erasure's idempotency fence                       | a request with an `Idempotency-Key` in that org answers 503 `IDEMPOTENT_IN_PROGRESS` while the fence's two statements run, and retries                                                                                                                                                                                                                                                                                                                                                                                     |
+
+## No impact between modes
+
+A Postgres-authority request sends ClickHouse no KeeperMap statement, no FINAL read
+and no sequential read that only the ClickHouse authority needs, beyond what a named
+item still has to move, and it never answers from ClickHouse's copy when Postgres fails.
+A ClickHouse-authority server opens no Postgres connection. Two tests hold this:
+
+- `tests/integration/test_write_statement_shapes.py` runs against each authority's CI
+  server and compares each op's statements with its file under
+  `tests/snapshots/mode_shapes/<authority>/`. Under the Postgres authority it then
+  flags, over every request it sent, the setup's included, each KeeperMap statement (by
+  table, or by a lease's name prefix), each FINAL read (by table) and each sequential
+  read (by the code that entered its sequential scope, which
+  `LOOM_CH_LOG_COMMENT_SEQ_SITE` writes into `log_comment`). A registry's refresh read
+  is not flagged, except the blacklist's version watermark: the test waits out its check
+  interval, so a write that read it would send it. Nor is a scan a process caches, named
+  by its statement, so another FINAL read of its table is flagged. Each flag must match
+  an entry of `tests/mode_shapes.py` for the op of its request: `P_ALLOWED` names the
+  change that takes the statement off the path and the release it lands in, `P_KEPT` a
+  statement kept for good, with its reason. A flag no entry names fails, an entry no
+  request of its op matches fails, so the change that takes a statement off the path
+  deletes its entry, and an entry whose release the build has reached fails. An entry
+  for a read a process caches, or for a step only some writes reach, is not held to
+  every request: whichever request finds the cache cold sends it, whatever its op. It
+  fails when no request of the whole run matches it, unless it is for a step a race
+  between two writes decides. Under the ClickHouse authority `memory.set` must show its
+  insert fences, which shows the flags see a KeeperMap statement; CI's ClickHouse server
+  has no `LOOM_PG_DSN`, so a Postgres statement on one of these paths fails its request.
+- `tests/unit/test_pg_down_no_fallback.py` refuses every Postgres connection: each op it
+  sends answers 503 `POSTGRES_UNAVAILABLE` and writes ClickHouse nothing but a lease.
+  Every other memory and knowledge op is exempt with its reason.
+
+Code reads the mode one way: a decision calls `pg.enabled()` on the module, never a by-name
+import of it, and code that shows or compares the mode's name calls `pg.authority()`, which
+`enabled()` decides. A unit test that patches `pg.enabled` then reaches every mode branch.
+`tests/unit/test_mode_reads.py` fails on a read of `storage_authority` (an attribute or a
+`getattr`) outside `server/core/pg.py` and `server/settings/`, on a by-name import of
+`enabled` from `server.core.pg`, on `pg.authority()` compared or matched with a literal, and
+on either call in an `api/` or `domain/` package.
 
 ## Recorded authority
 

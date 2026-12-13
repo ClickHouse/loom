@@ -306,6 +306,17 @@ def test_a_referenced_string_enum_is_an_enum_not_a_model() -> None:
     assert "pub modes: Vec<Mode>" in em.declarations["Request"]
 
 
+def test_a_string_enum_value_of_symbols_is_named_by_its_characters() -> None:
+    em = gen.Emitter()
+    em.wire_type({"anyOf": [{"const": "/", "type": "string"}, {"type": "null"}]}, "Delimiter")
+    assert '#[serde(rename = "/")]\nSolidus,' in em.declarations["Delimiter"]
+    assert [gen.variant(v) for v in ("", "selected_refresh", "/")] == [
+        "Empty",
+        "SelectedRefresh",
+        "Solidus",
+    ]
+
+
 def test_string_literals_use_rust_escapes() -> None:
     assert gen.rust_string('é\n"\x08') == '"é\\n\\"\\u{8}"'
 

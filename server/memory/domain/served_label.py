@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import datetime
 from typing import Any, Final, NamedTuple
 
 from server.memory.domain import decision_statement, memory_stage
@@ -30,6 +31,13 @@ OUT_OF_DATE_PART: Final = (
     "out of date: names as unfinished a PR or issue that has since merged or closed, "
     "so don't rely on it and, once per session, ask the user about all such memories "
     "together whether to update, delete or keep each"
+)
+# Every viewer reads it, and only the authors of the corrections or an admin may dismiss.
+CONTRADICTED_PART: Final = (
+    "(contradicted by the user on <date>) means the user said in a session that saw this "
+    "memory that it is wrong, so confirm it with them first, and if it still holds, the "
+    "authors of the corrections or an admin of the namespace dismiss them with "
+    "memory.user_corrections.dismiss {memory_key}"
 )
 # Only a server with sign-in tells one writer from another: without it every row is the
 # one user's, though a line still prints `by=unknown` or a pipeline actor.
@@ -53,16 +61,22 @@ LEGEND_PARTS: Final[tuple[LegendPart, ...]] = (
     LegendPart("said=assistant", SAID_PART, WRITER_CLAUSE),
     LegendPart("(undecided", RULE_PART),
     LegendPart("(out of date:", OUT_OF_DATE_PART, OTHERS_CLAUSE, sign_in_only=True),
+    LegendPart("(contradicted", CONTRADICTED_PART),
 )
 
 
-def label(stage: str, said_by: str, *, out_of_date: str = "", scope: str = "") -> str:
-    """The one parenthetical a line carries, or "". An out-of-date phrase wins. Else an
-    undecided row's label carries the row's scope label (`scope_label`) after its own
-    words, `(undecided, this session only)`, so the legend still tells the reader to ask
-    before acting on it; a decided row's is its scope label alone."""
+def label(
+    stage: str, said_by: str, *, out_of_date: str = "", contradicted_on: str = "", scope: str = ""
+) -> str:
+    """The one parenthetical a line carries, or "". An out-of-date phrase wins, then the
+    day a user contradicted the row (`contradicted_on`). Else an undecided row's label
+    carries the row's scope label (`scope_label`) after its own words, `(undecided, this
+    session only)`, so the legend still tells the reader to ask before acting on it; a
+    decided row's is its scope label alone."""
     if out_of_date:
         return f"(out of date: {out_of_date})"
+    if contradicted_on:
+        return f"(contradicted by the user on {contradicted_on}; confirm first)"
     if stage != "undecided":
         return scope
     undecided = "(undecided, said=assistant" if said_by == "assistant" else "(undecided"
@@ -70,12 +84,23 @@ def label(stage: str, said_by: str, *, out_of_date: str = "", scope: str = "") -
 
 
 def line_label(
-    stage: str, said_by: str, event: EventFlag | Mapping[str, Any] | None, *, scope: str = ""
+    stage: str,
+    said_by: str,
+    event: EventFlag | Mapping[str, Any] | None,
+    *,
+    contradicted_on: str = "",
+    scope: str = "",
 ) -> str:
     """The one parenthetical a line serving a memory prints: the out-of-date label when an
-    event makes the memory out of date (`event`, a flag or its dump), else the label of its
-    stage and its scope label (`scope`, `label`)."""
-    return label(stage, said_by, out_of_date=phrase(event) if event else "", scope=scope)
+    event makes the memory out of date (`event`, a flag or its dump), else the label of the
+    day a user contradicted it, of its stage and of its scope (`label`)."""
+    return label(
+        stage,
+        said_by,
+        out_of_date=phrase(event) if event else "",
+        contradicted_on=contradicted_on,
+        scope=scope,
+    )
 
 
 # What `label_text` removes besides control characters: a label is one parenthetical,
@@ -94,6 +119,11 @@ def label_text(raw: str, limit: int) -> str:
     return " ".join(kept.split())[:limit].rstrip()
 
 
+def written_day(at: datetime | None) -> str:
+    """`12 Dec` for a time, "" for none."""
+    return f"{at.day} {at:%b}" if at else ""
+
+
 def scope_label(
     scope: str,
     *,
@@ -101,19 +131,29 @@ def scope_label(
     branch: str = "",
     owner_is_caller: bool = False,
     owner: str = "",
+    ended: bool = False,
     written: str = "",
+    goal: str = "",
 ) -> str:
     """The parenthetical of a scoped row, "" for one that applies everywhere. `here`: the
     request's line is the row's (`fact_scope.in_line`); `branch` the row's branch;
     `owner_is_caller`: a person row is the caller's own, else `owner` names its writer;
-    `written` the day a session row of another session was written (`12 Dec`)."""
+    `ended`: the row's session idled or its branch merged (`scope_ended`); `written` the
+    day a session row of another session was written (`12 Dec`), `goal` that session's."""
     if scope == "session":
         if here:
             return "(this session only)"
-        return f"(applies to: session of {written})" if written else "(applies to: another session)"
+        if ended:
+            return "(session ended)"
+        shown_goal = label_text(goal, 40)
+        parts = [f"session of {written}" if written else "another session"]
+        parts += [f'"{shown_goal}"'] if shown_goal else []
+        return f"(applies to: {', '.join(parts)})"
     if scope == "branch":
         shown = label_text(branch, 200)
-        return f"(branch {shown} only)" if shown else "(applies to one branch)"
+        if not shown:
+            return "(applies to one branch)"
+        return f"(branch {shown} merged)" if ended else f"(branch {shown} only)"
     if scope == "person":
         if owner_is_caller:
             return "(applies to you)"

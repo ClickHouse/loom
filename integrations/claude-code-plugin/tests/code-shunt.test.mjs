@@ -1,9 +1,7 @@
 import "./temp-home.mjs";
 import { noIds } from "./recalled-block.mjs";
 import { test } from "node:test";
-import os from "node:os";
-import { pathUnder, resolveServerUrl } from "../lib/loom-client.mjs";
-import { withEnv } from "./host-env.mjs";
+import { pathUnder } from "../lib/loom-client.mjs";
 import assert from "node:assert/strict";
 import {
   classifyGrep,
@@ -230,146 +228,11 @@ test("splitOutsideQuotes: longest separator first, quotes kept", () => {
   assert.deepEqual(splitOutsideQuotes("a 'x;y'; b", [";"]), ["a 'x;y'", " b"]);
 });
 
-// ---- decision accounting (shunt_hit / shunt_pass reporting) ----------------
+// ---- pass reasons and what a read lets in -----------------------------------
 
 import { DEFAULT_READ_LIMIT, readSpan } from "../lib/code-shunt.mjs";
 import { RAN_LOCALLY_REASONS } from "../lib/code-contract.mjs";
-import {
-  SHUNT_CLIENT_SOURCE,
-  SHUNT_FLUSH_EVERY,
-  aggregateShuntLog,
-  estimateTokensRead,
-  estimateTokensSaved,
-  formatShuntLine,
-  recordDecisions,
-  shouldFlushShunt,
-  spanString,
-} from "../lib/shunt-ledger.mjs";
-
-test("estimateTokensSaved is bytes/4, 0 when unknown", () => {
-  assert.equal(estimateTokensSaved(4000), 1000);
-  assert.equal(estimateTokensSaved(0), 0);
-  assert.equal(estimateTokensSaved(undefined), 0);
-  assert.equal(estimateTokensSaved(-8), 0);
-});
-
-test("formatShuntLine is one TSV line: reason head, pass reason, path, span", () => {
-  const line = formatShuntLine({
-    decision: "hit",
-    tool: "Read",
-    tokensSaved: 1234.7,
-    reason: "loom-code-shunt: src/a.cpp is 9000 lines — ask the index\tinstead",
-    ts: "T",
-    path: "src/a.cpp",
-    startLine: 1,
-    endLine: 9000,
-  });
-  assert.equal(line, "T\thit\tRead\t1234\tloom-code-shunt: src/a.cpp is 9000 lines\t\tsrc/a.cpp\t1\t9000\n");
-  assert.equal(
-    formatShuntLine({ decision: "allow", tool: "Grep", ts: "T", passReason: "single_file_grep", path: "src/b.h" }),
-    "T\tpass\tGrep\t0\t\tsingle_file_grep\tsrc/b.h\t0\t0\n",
-  );
-  // A reason outside the vocabulary never reaches the log; a hit never carries one.
-  assert.match(formatShuntLine({ decision: "pass", tool: "Read", ts: "T", passReason: "because" }), /\t\t\t0\t0\n$/);
-  assert.match(formatShuntLine({ decision: "hit", tool: "Read", ts: "T", passReason: "modified" }), /\t\t\t0\t0\n$/);
-  // Tabs in a path cannot break the line.
-  assert.equal(
-    formatShuntLine({ decision: "pass", tool: "Read", ts: "T", passReason: "modified", path: "a\tb" }).split("\t")
-      .length,
-    9,
-  );
-});
-
-test("aggregateShuntLog folds lines into one hit body and one pass body per reason", () => {
-  const text =
-    formatShuntLine({
-      decision: "hit",
-      tool: "Read",
-      tokensSaved: 100,
-      ts: "T",
-      path: "src/a.cpp",
-      startLine: 1,
-      endLine: 400,
-    }) +
-    formatShuntLine({
-      decision: "hit",
-      tool: "Bash:cat",
-      tokensSaved: 50,
-      ts: "T",
-      path: "src/b.cpp",
-      startLine: 1,
-      endLine: 500,
-    }) +
-    formatShuntLine({ decision: "pass", tool: "Grep", ts: "T", passReason: "single_file_grep", path: "src/c.h" }) +
-    formatShuntLine({
-      decision: "pass",
-      tool: "Read",
-      tokensSaved: 700,
-      ts: "T",
-      passReason: "modified",
-      path: "src/d.cpp",
-      startLine: 1,
-      endLine: 800,
-    }) +
-    formatShuntLine({
-      decision: "pass",
-      tool: "Read",
-      tokensSaved: 30,
-      ts: "T",
-      passReason: "modified",
-      path: "src/e.cpp",
-      startLine: 1,
-      endLine: 90,
-    }) +
-    formatShuntLine({
-      decision: "pass",
-      tool: "Read",
-      tokensSaved: 12,
-      ts: "T",
-      passReason: "targeted_span",
-      path: "src/f.cpp",
-      startLine: 100,
-      endLine: 140,
-    }) +
-    formatShuntLine({ decision: "pass", tool: "Read", tokensSaved: 9, ts: "T" }) + // no reason → the client source
-    "T\tpass\tRead\t9\t\n" + // not nine cells: skipped
-    "garbage line without tabs\n";
-  const agg = aggregateShuntLog(text);
-  assert.equal(agg.lines, 7);
-  assert.deepEqual(agg.hit, {
-    action: "shunt_hit",
-    trace_run_id: "",
-    targets: ["Read", "Bash:cat"],
-    spans: ["src/a.cpp:1-400", "src/b.cpp:1-500"],
-    tokens_saved: 150,
-    source: SHUNT_CLIENT_SOURCE,
-  });
-  assert.deepEqual(
-    agg.passes.map((b) => [b.source, b.targets.length, b.tokens_saved]),
-    [
-      [SHUNT_CLIENT_SOURCE, 1, 9],
-      ["modified", 2, 730],
-      ["single_file_grep", 1, 0],
-      ["targeted_span", 1, 12],
-    ],
-  );
-  const modified = agg.passes.find((b) => b.source === "modified");
-  assert.deepEqual(modified, {
-    action: "shunt_pass",
-    trace_run_id: "",
-    targets: ["Read", "Read"],
-    spans: ["src/d.cpp:1-800", "src/e.cpp:1-90"],
-    tokens_saved: 730,
-    source: "modified",
-  });
-  assert.deepEqual(agg.passes.find((b) => b.source === "single_file_grep").spans, ["src/c.h"]);
-  assert.equal(aggregateShuntLog("").hit, null);
-  assert.deepEqual(aggregateShuntLog("").passes, []);
-  // Every pass body's source is in the vocabulary the server groups by (or the client source).
-  for (const b of agg.passes) assert.ok(RAN_LOCALLY_REASONS.includes(b.source) || b.source === SHUNT_CLIENT_SOURCE);
-});
-
-// ---- pass reasons, spans, pass tokens -----------------------
+import { estimateTokensRead } from "../lib/code-events.mjs";
 
 test("classifyRead names the pass reason in the table's order", () => {
   const base = {
@@ -425,89 +288,13 @@ test("readSpan and estimateTokensRead price what a pass lets into the context", 
   );
   assert.deepEqual(readSpan({ lineCount: 50, offset: 100 }), { start: 0, end: 0 }, "past the end");
   assert.deepEqual(readSpan({ lineCount: 0 }), { start: 0, end: 0 });
-  // Whole file: bytes/4, the same figure a hit would have saved.
-  assert.equal(estimateTokensRead({ bytes: 4000, lineCount: 100 }), estimateTokensSaved(4000));
+  // Whole file: bytes/4.
+  assert.equal(estimateTokensRead({ bytes: 4000, lineCount: 100 }), 1000);
   // Targeted: scaled by the share of lines the span covers.
   assert.equal(estimateTokensRead({ bytes: 4000, lineCount: 100, offset: 1, limit: 25 }), 250);
   assert.equal(estimateTokensRead({ bytes: 4000, lineCount: 100, offset: 91, limit: 50 }), 100, "clipped");
   assert.equal(estimateTokensRead({ bytes: 0, lineCount: 100 }), 0);
   assert.equal(estimateTokensRead({ bytes: 4000, lineCount: 10, offset: 50 }), 0);
-});
-
-test("spanString is the shape CodeOutcomeInput.spans takes", () => {
-  assert.equal(spanString("src/a.cpp", 1, 400), "src/a.cpp:1-400");
-  assert.equal(spanString("", 100, 139), "100-139");
-  assert.equal(spanString("src/a.cpp", 0, 0), "src/a.cpp");
-  assert.equal(spanString("src/a.cpp", 5, 2), "src/a.cpp");
-  assert.equal(spanString("", 0, 0), "");
-});
-
-test("the accounting adds under 50 ms to a hook run (1,000 decisions + a flush fold)", () => {
-  const base = {
-    rel: "src/Storages/MergeTree/MergeTreeData.cpp",
-    prefixes: PREFIXES,
-    lineCount: 9000,
-  };
-  const variants = [
-    base,
-    { ...base, offset: 10, limit: 40 },
-    { ...base, rel: "src/x.png" },
-    { ...base, lineCount: 50 },
-  ];
-  // One run, as a hook pays it. The main thread's time is at most both
-  // clocks: wall-clock time also counts the runner preempting the suite, and
-  // process CPU time also counts V8's compiler and GC threads, which a cold
-  // run keeps busy (a run can show more CPU than wall time).
-  const wallStart = performance.now();
-  const started = process.cpuUsage();
-  const agg = foldThousand(variants);
-  const { user, system } = process.cpuUsage(started);
-  const ms = Math.min(performance.now() - wallStart, (user + system) / 1000);
-  assert.equal(agg.lines, 1000);
-  assert.ok(ms < 50, `accounting took ${ms.toFixed(1)} ms for 1,000 decisions`);
-  console.log(`# shunt accounting: 1,000 decisions classified, logged and folded in ${ms.toFixed(2)} ms`);
-});
-
-/** 1,000 decisions classified and logged, then the log folded. */
-function foldThousand(variants) {
-  let text = "";
-  for (let i = 0; i < 1000; i++) {
-    const ctx = variants[i % variants.length];
-    const v = classifyRead(ctx);
-    const span = readSpan(ctx);
-    text += formatShuntLine({
-      decision: v.reason === "hit" ? "hit" : "pass",
-      tool: "Read",
-      ts: "T",
-      tokensSaved: v.reason === "hit" ? estimateTokensSaved(400000) : estimateTokensRead({ bytes: 400000, ...ctx }),
-      reason: v.reason === "hit" ? "Answered from the Loom code index" : "",
-      passReason: v.reason,
-      path: ctx.rel,
-      startLine: span.start,
-      endLine: span.end,
-    });
-  }
-  return aggregateShuntLog(text);
-}
-
-test("shouldFlushShunt: on a deny, or once the backlog is worth a request", () => {
-  assert.equal(shouldFlushShunt({ denied: true, pending: 1 }), true);
-  assert.equal(shouldFlushShunt({ denied: false, pending: SHUNT_FLUSH_EVERY - 1 }), false);
-  assert.equal(shouldFlushShunt({ denied: false, pending: SHUNT_FLUSH_EVERY }), true);
-});
-
-test("recordDecisions resolves when the server it reports to cannot be resolved", async () => {
-  // Claude Code's entry with an endpoint parseEndpoint refuses: resolveServerUrl throws.
-  const env = {
-    CLAUDE_PLUGIN_ROOT: os.tmpdir(),
-    CLAUDE_PLUGIN_OPTION_SERVER_URL: "ftp://x/mcp",
-    LOOM_CLIENT: undefined,
-  };
-  await withEnv(env, async () => {
-    assert.throws(resolveServerUrl);
-    const answered = { decision: "answered", tool: "Read", tokens: 1, path: "a.cpp" };
-    assert.equal(await recordDecisions({ org: "o", namespace: "n" }, "s", [answered], "refused"), undefined);
-  });
 });
 
 // ---- capture hook: every traced code tool stashes its paths ----------------
@@ -678,56 +465,11 @@ test("refusal texts never name the off switch", () => {
   }
 });
 
-test("read cap accounting: a cap hit is priced by its span; cap_spent folds like any pass", () => {
+test("read cap accounting: a cap hit is priced by its span", () => {
   const ctx = { ...CAP_BASE, offset: 1, limit: 1000 };
-  const span = readSpan(ctx);
-  assert.deepEqual(span, { start: 1, end: 1000 });
+  assert.deepEqual(readSpan(ctx), { start: 1, end: 1000 });
   // The hook prices a cap hit with estimateTokensRead of the span (what the read would have let in).
-  const tokens = estimateTokensRead({ bytes: 360000, lineCount: 9000, offset: 1, limit: 1000 });
-  assert.equal(tokens, 10000);
-  const text =
-    formatShuntLine({
-      decision: "hit",
-      tool: "Read",
-      tokensSaved: tokens,
-      ts: "T",
-      reason: "Answered from the Loom code index at abc123d instead of running Read on it",
-      path: ctx.rel,
-      startLine: span.start,
-      endLine: span.end,
-    }) +
-    formatShuntLine({
-      decision: "pass",
-      tool: "Read",
-      tokensSaved: tokens,
-      ts: "T",
-      passReason: "cap_spent",
-      path: ctx.rel,
-      startLine: span.start,
-      endLine: span.end,
-    }) +
-    formatShuntLine({
-      decision: "pass",
-      tool: "Read",
-      tokensSaved: 12,
-      ts: "T",
-      passReason: "targeted_span",
-      path: ctx.rel,
-      startLine: 1,
-      endLine: 40,
-    });
-  assert.match(text.split("\n")[1], /\tpass\tRead\t10000\t\tcap_spent\t/);
-  const agg = aggregateShuntLog(text);
-  assert.equal(agg.lines, 3);
-  assert.deepEqual(agg.hit.spans, ["src/Storages/MergeTree/MergeTreeData.cpp:1-1000"]);
-  assert.equal(agg.hit.tokens_saved, 10000);
-  assert.deepEqual(
-    agg.passes.map((b) => [b.source, b.tokens_saved, b.spans[0]]),
-    [
-      ["cap_spent", 10000, "src/Storages/MergeTree/MergeTreeData.cpp:1-1000"],
-      ["targeted_span", 12, "src/Storages/MergeTree/MergeTreeData.cpp:1-40"],
-    ],
-  );
+  assert.equal(estimateTokensRead({ bytes: 360000, lineCount: 9000, offset: 1, limit: 1000 }), 10000);
 });
 
 // ---- the answer names this checkout's namespace ----
@@ -748,7 +490,8 @@ test("refusal hints carry the repository's namespace, quoted, and no org argumen
 
 // ---- the repository lookup's cache and outcome -------------
 
-import { UNRESOLVED_TTL_MS, cacheIsFresh, repoLookupOutcome } from "../lib/repo-scope.mjs";
+import { UNRESOLVED_TTL_MS, cacheIsFresh } from "../lib/repo-due.mjs";
+import { repoLookupOutcome } from "../lib/repo-scope.mjs";
 
 test("a lookup that did not answer is unresolved, not 'not indexed'", () => {
   assert.deepEqual(repoLookupOutcome(null, "clickhouse/example-private"), { unresolved: true });

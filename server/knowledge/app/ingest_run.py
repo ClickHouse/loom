@@ -13,10 +13,8 @@ it is:
    embed the rest in one batch;
 3. **publish**: decide the revision (and check the expected one), record the
    new chunk version (`doc_version`) on the job and insert its chunks, each
-   naming that revision; then, under the source's claim (which other ingests
-   of the source, a dataset approval, a metadata edit of an ingested document,
-   a restore, a move and a delete's retirement of a deleted source's leftovers take;
-   every other write does not), check a cancel and refuse the
+   naming that revision; then, under the source's claim (which every write of the
+   source takes, `source_claims`), check a cancel and refuse the
    publish when the source changed since the revision was decided, write the
    document row (the switch: revision, format, artifact, parser, coverage) and
    retire the chunks and the dataset snapshots of earlier versions. A table of
@@ -45,7 +43,6 @@ import contextvars
 import hashlib
 import json
 import logging
-from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -65,7 +62,15 @@ from server.core.hashing import sha256_document_text
 from server.core.leases import LeaseLost
 from server.core.pg import PostgresUnavailableError
 from server.core.pg_lease import PublicationPending
-from server.knowledge.app import chunk_writes, datasets, document_gate, ingest_jobs
+from server.knowledge.app import (
+    chunk_writes,
+    datasets,
+    document_effects,
+    document_gate,
+    ingest_jobs,
+    source_claims,
+)
+from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.extractors import (
     ExtractionFailed,
     ExtractorUnavailable,
@@ -102,7 +107,6 @@ _RUN_TOKEN: contextvars.ContextVar[int | None] = contextvars.ContextVar(
 # server up to `rmt_carry._TRANSIT_S` later, run for a claimed statement's server-side limit, and
 # commit within `rmt_carry._RELEASE_MARGIN_S`. The rerun reads its outcome from the stored rows.
 JOB_LEASE_S = 120.0  # not a setting: renewed while the job runs; it bounds a dead holder
-_SOURCE_CLAIM_S = 60.0  # not a setting: bounds one publish's few statements
 # The first retry waits this long, doubling per attempt.
 _RETRY_BASE_S = 5  # not a setting: knowledge_ingest_max_attempts bounds the retries
 # The longest wait between attempts, far inside the job row's 30-day TTL.
@@ -161,21 +165,6 @@ class Parsed:
     original_size: int  # the stored original's bytes, for the document row
     # What the required regression suites said of the extracted text (`_admitted`).
     admission: DocumentAdmission
-
-
-def claim_source(
-    org: str, namespace: str, source_uri: str, *, wait_s: float = 10
-) -> AbstractAsyncContextManager[bool]:
-    """The source's claim, which an ingest's publish, a dataset approval, a metadata
-    edit of an ingested document, a restore, a move and a delete's retirement of a deleted
-    source's leftovers take (text writes do not, and a live document's delete only to
-    retire chunks a write stored after its first retirement):
-    `async with` it yields whether it is held, waiting up to `wait_s` for another holder."""
-    from server.core import leases
-
-    return leases.holding(
-        f"knowledge-source:{org}:{namespace}:{source_uri}", ttl_s=_SOURCE_CLAIM_S, wait_s=wait_s
-    )
 
 
 def _author(job: dict[str, Any]) -> dict[str, str]:
@@ -417,21 +406,34 @@ def _revision_for(job: dict[str, Any], prior: DocumentRow | None) -> int:
     return next_revision(prior)
 
 
+async def _still_to_publish(
+    job: dict[str, Any], prior: DocumentRow | None, datasets_read: datasets.Published, lease: Any
+) -> None:
+    """What a publish checks again under the source's claim: the job is not cancelled,
+    the source is as it was read (`_check_unchanged`) and this run still holds the job."""
+    if await _cancelled(job):
+        raise JobFailed("cancelled", "cancelled before it was published")
+    await _check_unchanged(job, prior, datasets_read)
+    if not lease.held:
+        raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
+
+
 async def _check_unchanged(
     job: dict[str, Any], prior: DocumentRow | None, datasets_read: datasets.Published
 ) -> None:
     """Under the source's claim: JobFailed("revision_conflict") when the source is no
     longer as it was when this publish decided its revision; a retry when one of its
     datasets was approved since the publish read them (`datasets.check_unchanged`)."""
-    latest = await documents_repo.get_one(
-        job["org"], job["namespace"], job["source_uri"], include_superseded=True
-    )
-    # Any row written since the revision was decided (a text write or a live delete, which
-    # take no claim, or a metadata edit or restore that took it first) changes the latest
-    # version, so this publish's revision, which its chunks record, is stale. Its version
+    uri = job["source_uri"]
+    # Read with sequential consistency: a write that released the claim just before this
+    # publish took it may have landed on another replica.
+    heads = await source_claims.heads_under_claim(job["org"], job["namespace"], {uri: prior})
+    # Any row written since the revision was decided (any write that took the claim
+    # first, or one of an older build, which takes none) changes the latest version, so
+    # this publish's revision, which its chunks record, is stale. Its version
     # is past the one it read (`_publish`): with the source unchanged its row outranks
     # every earlier one in FINAL.
-    if documents_repo.version_of(latest) != documents_repo.version_of(prior):
+    if uri in heads.moved:
         raise JobFailed("revision_conflict", "the source changed while it was published")
     await datasets.check_unchanged(job, datasets_read)
 
@@ -542,26 +544,28 @@ async def _publish(
     # deadline cutting it off) may leave the row to land later.
     in_flight = published = False
     try:
-        async with claim_source(org, ns, uri) as held:
+        async with source_claims.claim_source(org, ns, uri) as held:
             if not held:
                 raise BackendUnavailableError(
                     "another write of this source holds it", operation="knowledge.ingest"
                 )
-            if await _cancelled(job):
-                raise JobFailed("cancelled", "cancelled before it was published")
-            await _check_unchanged(job, prior, datasets_read)
-            if not lease.held:
-                raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
+            await _still_to_publish(job, prior, datasets_read, lease)
             row = _document_row(job, parsed, version=version, revision=revision, now=now)
+            effects = WriteContext.stored(
+                row, route="knowledge.ingest", actor=row["actor"], prior=prior
+            )
             await _current(job)  # an erased job writes no document row
             in_flight = True
             try:
-                await _insert_document(row, prior, parsed.admission)
-            except OlderNotRetired:  # the row is in: the publish stands
+                landed = await _insert_document(row, prior, parsed.admission)
+            except OlderNotRetired:  # the row is in: the publish stands, and its effects
                 in_flight, published = False, True
+                await document_effects.after_publish(effects)
                 raise
             in_flight, published = False, True
             await datasets_repo.forget(org, ns, [uri], before=version)
+            if landed:
+                await document_effects.after_publish(effects)
     except asyncio.CancelledError:
         if in_flight:  # stopped (a pass deadline, a shutdown) with the insert in flight
             lease.let_expire()
@@ -617,8 +621,9 @@ def _may_have_landed(e: Exception) -> bool:
 
 async def _insert_document(
     row: DocumentInsertRow, prior: DocumentRow | None, admission: DocumentAdmission
-) -> None:
-    """The document row, then the older versions' chunks retired (`retire_older`).
+) -> bool:
+    """The document row, then the older versions' chunks retired (`retire_older`); False
+    when the row is committed and still owed to ClickHouse (Postgres authority).
     OlderNotRetired when only the retirement failed, the row in; JobFailed when a write
     of the source committed since `prior` was read, or the source is new and its org at
     its documents limit."""
@@ -634,8 +639,9 @@ async def _insert_document(
         raise JobFailed("revision_conflict", "another write of the source committed first") from e
     except QuotaExceededError as e:  # not transient: no retry embeds it again
         raise JobFailed("quota_exceeded", e.message) from e
-    except PublicationPending:
-        pass  # committed: the delivery worker publishes the row and the retirement
+    except PublicationPending:  # committed: the delivery worker publishes it and the retirement
+        return False
+    return True
 
 
 async def _refuse_past_quota(job: dict[str, Any]) -> None:

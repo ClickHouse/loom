@@ -11,6 +11,9 @@ from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _batched, _gather_batched, _hex
 
+# not a setting: the prefixes one glob_hits statement reads; its text grows with each
+GLOB_PREFIXES_MAX = 32
+
 
 class FilesMixin(CodeRepoBase):
     """Files and chunks: live rows, path sets, spans, texts."""
@@ -934,6 +937,43 @@ class FilesMixin(CodeRepoBase):
             {"org": org, "ns": ns, "paths": wanted},
         )
         return {str(r["path"]) for r in rows}
+
+    async def glob_hits(self, org: str, ns: str, globs: list[tuple[str, str]]) -> set[int]:
+        """The indexes of `globs` ((literal prefix, RE2) pairs, at most GLOB_PREFIXES_MAX
+        distinct prefixes) that match at least one live file. The prefixes bound the read
+        to their ranges of the sort key; a '' prefix reads the namespace's paths. The
+        statement text depends only on the number of prefixes."""
+        if not globs:
+            return set()
+        prefixes = sorted({prefix for prefix, _ in globs})
+        if len(prefixes) > GLOB_PREFIXES_MAX:
+            raise ValueError(f"at most {GLOB_PREFIXES_MAX} distinct prefixes a statement")
+        params: dict[str, Any] = {
+            "org": org,
+            "ns": ns,
+            "prefixes": [prefix for prefix, _ in globs],
+            "patterns": [pattern for _, pattern in globs],
+            "n": len(globs),
+        }
+        if "" in prefixes:
+            ranges = "1"
+        else:
+            ranges = " OR ".join(f"startsWith(path, {{p{i}:String}})" for i in range(len(prefixes)))
+            params.update({f"p{i}": prefix for i, prefix in enumerate(prefixes)})
+        rows = await self._ch.query_all(
+            f"""
+            SELECT DISTINCT arrayJoin(arrayFilter(
+                     i -> startsWith(path, {{prefixes:Array(String)}}[i])
+                          AND match(path, {{patterns:Array(String)}}[i]),
+                     range(1, {{n:UInt32}} + 1))) AS hit
+            FROM loom.code_files FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+              AND ({ranges})
+            LIMIT {{n:UInt32}}
+            """,
+            params,
+        )
+        return {int(r["hit"]) - 1 for r in rows}
 
     async def live_path_set(self, org: str, ns: str) -> set[str]:
         """Every live path of the namespace: the oracle the

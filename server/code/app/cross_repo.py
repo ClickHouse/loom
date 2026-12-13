@@ -657,11 +657,12 @@ async def contract_edges(
     """The contract edges between `members`, which the caller has authorized: per
     (consumer, provider, contract), the consumer's sites, most first, at most `limit`.
     Pairs within one member or one repository are dropped. The reads are cut with the
-    caller's request."""
+    caller's request. The provider fold, the longest step at the reads' bounds, runs in a
+    thread."""
     repo = CodeRepo()
     with stops_when_cut():
         provider = await repo.provider_facets(org, members)
-        owners, packages, capped = contracts.edge_owners(provider)
+        owners, packages, capped = await asyncio.to_thread(contracts.edge_owners, provider)
         asked, cut = contracts.edge_packages(packages)
         consumer = await repo.consumer_counts(org, members, sorted(owners), asked)
     if capped or cut:

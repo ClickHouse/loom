@@ -705,7 +705,7 @@ NEEDS_POSTGRES = "LOOM_CELL needs LOOM_STORAGE_AUTHORITY=postgres"
 def settings_problem() -> str:
     """Why this process must not start with its cell settings ('' when it may). Run in
     the lifespan."""
-    if settings.cell_probe_port and settings.storage_authority != "postgres":
+    if settings.cell_probe_port and not pg.enabled():
         return "LOOM_CELL_PROBE_PORT needs LOOM_STORAGE_AUTHORITY=postgres"
     if settings.cell_probe_port and not settings.auth_actually_required():
         # With auth off the main port answers only its own hosts (DNS rebinding), so the
@@ -717,7 +717,7 @@ def settings_problem() -> str:
             "LOOM_ORG_REGISTRY_REQUIRED needs the router's org directory: LOOM_CELL set, "
             "with LOOM_STORAGE_AUTHORITY=postgres (a single-cell router is enough)"
         )
-    if settings.self_signup_new_org and not name and settings.storage_authority == "postgres":
+    if settings.self_signup_new_org and not name and pg.enabled():
         return (
             "LOOM_SELF_SIGNUP_NEW_ORG under LOOM_STORAGE_AUTHORITY=postgres needs the router's "
             "org directory: LOOM_CELL set (a single-cell router is enough)"
@@ -726,7 +726,7 @@ def settings_problem() -> str:
         return ""
     if not NAME.fullmatch(name):
         return f"LOOM_CELL={name!r} is not 1 to 32 of a-z, 0-9 and '-'"
-    if settings.storage_authority != "postgres":
+    if not pg.enabled():
         return NEEDS_POSTGRES
     if not settings.auth_actually_required() or settings.mcp_auth_mode == "open":
         return "LOOM_CELL needs authentication on every transport (LOOM_MCP_AUTH_MODE not open)"

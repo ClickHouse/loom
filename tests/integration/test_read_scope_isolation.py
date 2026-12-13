@@ -62,7 +62,7 @@ _OK = {200, 404}
 # text hash and type, a report's evidence references, a change list's earlier bound,
 # a schema check's declared columns, an amended period's two ends, a consolidation's
 # previewed clusters, a tune's selected drafts, a comparison's two versions, a plan's
-# repository).
+# repository, an import's batch id, a hook's events).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # A schema's fields, or a record's values by field name (memory.record.write).
     "fields": {list: [{"name": "canary"}], dict: {"canary": {"value": "canary"}}},
@@ -165,6 +165,11 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # memory.instructions_plan: a repository's tag, so the plan reads a repository and the
     # answer is the scope's.
     "repo": {str: "repo:0123456789"},
+    # conversation.undo_import: a batch id of the shape an import prints, so its model
+    # accepts the body and the answer is the gate's.
+    "batch_id": {str: "imp_" + "0" * 16},
+    # code.hook_events: one event; the gate refuses the call before any event is checked.
+    "events": {list: [{}]},
 }
 
 
@@ -443,6 +448,10 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         "failure_ids": [str(uuid.uuid4())],
         "queue_ids": [uuid.uuid4().hex],
         "conversation_id": seed.conversation_id,
+        # conversation.get and conversation.delete name a session by thread_id or ref.
+        # The delete's confirm_thread_id stays the fallback, so a delete the gate let
+        # through would fail its confirmation and delete nothing.
+        "thread_id": seed.conversation_id,
         "message_ids": [_saved_message_id(seed.nonce_v)],
         # The source worker setup ops: the gate refuses them before any lookup, so the
         # worker, profile and account need not exist.

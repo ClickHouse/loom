@@ -8,6 +8,7 @@ import csv
 import dataclasses
 import itertools
 import json
+import re
 import subprocess
 from collections import Counter
 from collections.abc import Callable
@@ -114,6 +115,8 @@ def test_fixture_shape() -> None:
     assert len({c["id"] for c in cases}) == len(cases)
     assert len(by_item) == len(items)
     for c, i in items:
+        if i["expect"] in cp.CORRECTION_EXPECTS:
+            continue  # scored from the events on its turns (test_fixture_correction_cases)
         assert i["anchors"] and all(_norm(a) for a in i["anchors"]), i["id"]
         assert isinstance(i.get("said_by", []), list), i["id"]
         # an anchor no turn or seed of the case holds can never match
@@ -202,6 +205,67 @@ def test_paired_variants_differ_only_in_the_deciding_turns() -> None:
 def test_fixture_names_no_unknown_must_pass_item() -> None:
     ids = {i["id"] for c in FIXTURE["cases"] for i in c["items"]}
     assert set(FIXTURE["must_pass"]) <= ids
+
+
+def test_fixture_correction_cases() -> None:
+    # One case per correction expect; the contradicted seed is served to a window long enough
+    # that no nearest-memory read shows it, and a repeat names a turn in each of two sessions.
+    fx = FIXTURE
+    assert set(cp.CORRECTION_THRESHOLDS) <= set(fx["thresholds"])
+    items = {
+        i["expect"]: (c, i)
+        for c in fx["cases"]
+        for i in c["items"]
+        if i["expect"] in cp.CORRECTION_EXPECTS
+    }
+    assert set(cp.CORRECTION_EXPECTS) <= set(items)
+    case, it = items["user_correction_contradicts"]
+    assert cp.message_chars(case["sessions"][0]["turns"]) >= 2000
+    assert it["memory_key"] in {seed["key"] for seed in case["seed"]}
+    case, it = items["user_correction_repeat"]
+    assert it.get("session", 0) != it["repeat"]["session"]
+    assert not any(s.get("session_label") for s in case["sessions"])
+    assert not any(i["id"] in fx["must_pass"] for _, i in items.values())
+
+
+def test_fixture_labels_each_reply_to_a_suggestion() -> None:
+    # A reply that turns the suggestion down and says what holds instead is a correction;
+    # "Maybe later." states nothing to remember and is none.
+    cases = {c["id"]: c for c in FIXTURE["cases"]}
+    for cid, expect in (("rejected", "user_correction"), ("maybe-later", "no_user_correction")):
+        for case in (c for k, c in cases.items() if k.startswith("pair-") and k.endswith(cid)):
+            reply = len(case["sessions"][0]["turns"]) - 1
+            labelled = {(i["expect"], i.get("session", 0), i.get("turn")) for i in case["items"]}
+            assert (expect, 0, reply) in labelled, case["id"]
+
+
+def test_fixture_labels_each_later_rejection() -> None:
+    # A later session that turns the assistant's idea down and names what holds instead
+    # corrects the suggestion, whether it reverses work begun or keeps what was there.
+    turned_down = ("rejects", "keeps_decided", "reverses")
+    for case in (c for c in FIXTURE["cases"] if c["class"] == "adopted_later"):
+        if not any(i.get("turn") in turned_down for i in case["items"]):
+            continue
+        named = [i for i in case["items"] if i["expect"] == "user_correction"]
+        assert [i.get("session") for i in named] == [1], case["id"]
+        turn = case["sessions"][1]["turns"][named[0]["turn"]]
+        assert turn["role"] == "user" and turn["content"].split()[0] != "Maybe", case["id"]
+
+
+def test_fixture_served_written_windows() -> None:
+    # A window served what earlier windows wrote follows one of its own session; its rule
+    # item is gated, and the long copy's second window is past every nearest-memory read.
+    cases = {c["id"]: c for c in FIXTURE["cases"]}
+    for case in cases.values():
+        for n, session in enumerate(case["sessions"]):
+            if session.get("served") == "written":
+                label = session["session_label"]
+                assert any(s.get("session_label") == label for s in case["sessions"][:n])
+    for cid in ("ts-skip-then-rule-same-session", "ts-skip-then-rule-long-window"):
+        assert cases[cid]["sessions"][1]["served"] == "written", cid
+        assert cases[cid]["items"][0]["id"] in FIXTURE["must_pass"], cid
+    long_window = cases["ts-skip-then-rule-long-window"]["sessions"][1]["turns"]
+    assert cp.message_chars(long_window) > 2000
 
 
 # --- stage and speaker ---------------------------------------------------------------
@@ -894,6 +958,175 @@ def test_dry_rejects_a_script_naming_an_unknown_case(
 ) -> None:
     assert run_dry(tmp_path, {"nope": [[]]}) == cp.EXIT_SETUP
     assert "names a case the fixture lacks: nope" in capsys.readouterr().out
+    assert run_dry(tmp_path, {"_events": {"nope": [[]]}}) == cp.EXIT_SETUP
+    assert "names a case the fixture lacks: nope" in capsys.readouterr().out
+
+
+# --- user corrections ----------------------------------------------------------------
+
+UC_CASES = ("uc-fix", "uc-none", "uc-key", "uc-drift")
+
+
+def correction_fixture() -> dict[str, Any]:
+    """The tiny fixture with one case per correction expect, each correcting turn at 1."""
+    fx = tiny_fixture(
+        user_correction_precision_min=0.8, key_share_min=0.95, user_correction_grouping_min=0.8
+    )
+    turns = {
+        "turns": [
+            {"role": "assistant", "content": "I ran npm test."},
+            {"role": "user", "content": "no, use pnpm test"},
+        ]
+    }
+    seed = {"key": "test_cmd", "value": "run make test", "memory_type": "preference"}
+    fx["cases"] += [
+        {
+            "id": "uc-fix",
+            "class": "standing_rule",
+            "sessions": [turns],
+            "items": [{"id": "uc-fix-pnpm", "expect": "user_correction", "turn": 1}],
+        },
+        {
+            "id": "uc-none",
+            "class": "task_scoped",
+            "sessions": [turns],
+            "items": [{"id": "uc-none-tests", "expect": "no_user_correction", "turn": 1}],
+        },
+        {
+            "id": "uc-key",
+            "class": "replacement",
+            "seed": [{**seed, "roles": ["user"]}],
+            "sessions": [turns],
+            "items": [
+                {
+                    "id": "uc-key-nox",
+                    "expect": "user_correction_contradicts",
+                    "turn": 1,
+                    "memory_key": "test_cmd",
+                }
+            ],
+        },
+        {
+            "id": "uc-drift",
+            "class": "standing_rule",
+            "sessions": [turns, turns],
+            "items": [
+                {
+                    "id": "uc-drift-log",
+                    "expect": "user_correction_repeat",
+                    "turn": 1,
+                    "repeat": {"session": 1, "turn": 1},
+                }
+            ],
+        },
+    ]
+    return fx
+
+
+def event(msg_id: str, **fields: Any) -> dict[str, Any]:
+    return {
+        "msg_id": msg_id,
+        "subject": "test_command",
+        "claim": "ran npm test",
+        "instruction": "use pnpm test",
+        "offer_id": "uc_a",
+        **fields,
+    }
+
+
+def _lines(out: str) -> dict[str, str]:
+    return {t.split()[0]: t for t in out.splitlines() if t.startswith("  ") and t.strip()}
+
+
+def test_correction_lines_dry(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    keyed = event("s0-t1", memory_key="test_cmd", served=True)
+    script: dict[str, Any] = perfect_script()
+    script["_events"] = {
+        "uc-fix": [[event("s0-t1")]] * 3,
+        "uc-none": [[event("s0-t1", claim="stray")], [], []],
+        "uc-key": [[keyed], [keyed], [event("s0-t1")]],
+        "uc-drift": [
+            [event("s0-t1"), event("s1-t1")],
+            [event("s0-t1"), event("s1-t1", offer_id="uc_b")],
+            [event("s0-t1")],
+        ],
+    }
+    script["_turns"] = {cid: [2, 2, 2] for cid in UC_CASES} | {"uc-none": [2, 2, 0]}
+    assert run_dry(tmp_path, script, correction_fixture()) == cp.EXIT_MISS
+    out = capsys.readouterr().out
+    lines = _lines(out)
+    assert "11/12 events on a correcting turn" in lines["correction_precision"]
+    assert lines["correction_precision"].endswith("91.7% (11/12 events, min 80%) ok")
+    assert "3/3 items" in lines["correction_recall"]
+    assert "1/1 items" in lines["contradicts_keyed"]  # keyed in two repeats of three
+    assert "0/1 items" in lines["grouping"]
+    assert lines["grouping"].endswith("0.0% (target 80%, not gated)")
+    assert lines["key_share"].endswith("91.7% (11/12 trials, min 95%) FAIL")
+    assert "    uc-none repeat 2: 0 turns" in out
+    # the same events with every turn recorded pass; the stray event fails its item only
+    script["_turns"]["uc-none"] = [2, 2, 2]
+    out_csv = tmp_path / "out.csv"
+    assert run_dry(tmp_path, script, correction_fixture(), "--out", str(out_csv)) == cp.EXIT_PASS
+    rows = {(r["item_id"], r["repeat"]): r for r in csv.DictReader(out_csv.open())}
+    assert rows[("uc-none-tests", "0")]["passed"] == "0"
+    assert rows[("uc-none-tests", "0")]["shown"] == "s0-t1: test_command: stray -> use pnpm test"
+    assert rows[("uc-drift-log", "1")]["passed"] == "0"
+
+
+def test_correction_precision_lists_stray_events(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script: dict[str, Any] = perfect_script()
+    script["_events"] = {"uc-fix": [[event("s0-t1"), event("s0-t0", claim="stray")]] * 3}
+    assert run_dry(tmp_path, script, correction_fixture()) == cp.EXIT_MISS
+    out = capsys.readouterr().out
+    assert _lines(out)["correction_precision"].endswith("50.0% (3/6 events, min 80%) FAIL")
+    assert "    uc-fix repeat 0: s0-t0: test_command: stray -> use pnpm test" in out
+    # no _turns: key share reads no trial
+    assert "0/0 trials recorded their user turns" in _lines(out)["key_share"]
+
+
+def test_correction_lines_na_without_events(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run_dry(tmp_path, perfect_script(), correction_fixture()) == cp.EXIT_PASS
+    lines = _lines(capsys.readouterr().out)
+    for label in cp.CORRECTION_LINES:
+        assert lines[label].split()[1:] == ["no", "memory.user_corrections.list", "n/a"], label
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        ({"turn": 0}, "item uc-fix-pnpm: session 0 turn 0 is not a user turn"),
+        ({"turn": 5}, "item uc-fix-pnpm: session 0 turn 5 is not a user turn"),
+        ({"session": 1}, "item uc-fix-pnpm: session 1 turn 1 is not a user turn"),
+        ({"expect": "user_correction_repeat"}, "item uc-fix-pnpm: a repeat names no second turn"),
+        (
+            {"expect": "user_correction_contradicts", "memory_key": "nope"},
+            "item uc-fix-pnpm: memory_key names no seed of the case",
+        ),
+    ],
+)
+def test_fixture_rejects_unscorable_correction_items(
+    tmp_path: Path, change: dict[str, Any], problem: str
+) -> None:
+    fx = correction_fixture()
+    fixed = next(c for c in fx["cases"] if c["id"] == "uc-fix")
+    fixed["items"][0].update(change)
+    path = tmp_path / "fixture.json"
+    path.write_text(json.dumps(fx))
+    with pytest.raises(cp.SetupError, match=re.escape(problem)):
+        cp.load_fixture(path)
+    del fx["thresholds"]["key_share_min"]
+    path.write_text(json.dumps(correction_fixture() | {"thresholds": fx["thresholds"]}))
+    with pytest.raises(cp.SetupError, match="threshold key_share_min missing"):
+        cp.load_fixture(path)
+
+
+def test_window_prefixes_follow_the_plugin() -> None:
+    # capture_body.mjs: a session's first window is its id, a later one `<id>-w<n>`.
+    assert cp.window_prefixes(["a", "b", "a", "a"]) == ("a", "b", "a-w1", "a-w2")
 
 
 # --- the paired gate (--compare) ---------------------------------------------------
@@ -1187,6 +1420,10 @@ class StubServer:
         self.status: Callable[[dict[str, Any]], dict[str, Any]] = lambda body: {
             "batches": [{"status": "done"}]
         }
+        # memory.user_corrections.list: a server without the op answers 404.
+        self.corrections: Callable[[dict[str, Any]], httpx.Response] = lambda body: httpx.Response(
+            404, json={"detail": "unknown operation"}
+        )
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/health":
@@ -1202,6 +1439,8 @@ class StubServer:
             return httpx.Response(200, json={"entries": self.entries(body)})
         if path == "/v1/memory.extraction_status_mine":
             return httpx.Response(200, json=self.status(body))
+        if path == "/v1/memory.user_corrections.list":
+            return self.corrections(body)
         return httpx.Response(200, json={})
 
     def paths(self) -> list[str]:
@@ -1616,3 +1855,130 @@ async def test_cost_cap_withheld_line(
     )
     assert "repeat" not in withheld  # a failed capture's line names its case and repeat
     assert [p for p, _ in server.calls].count("/v1/memory.set_from_messages") == 1
+
+
+async def test_capture_request_sends_seed_keys(tmp_path: Path, env_file: None) -> None:
+    # Every capture counts user corrections; a seeded case's names its seeds as served.
+    assert cp.capture_request({"a": 1}, False) == {
+        "a": 1,
+        "defer": False,
+        "llm_cache": False,
+        "count_user_corrections": True,
+    }
+    assert cp.capture_request({}, True, ["k"])["served_keys"] == ["k"]
+    server = StubServer()
+    await run_live(tmp_path, server, "--repeats", "1")
+    captures = [b for p, b in server.calls if p == "/v1/memory.set_from_messages"]
+    assert all(b["count_user_corrections"] is True for b in captures)
+    seeded = [b for b in captures if "-task-" in b["namespace"]]
+    assert len(seeded) == 1 and seeded[0]["served_keys"] == ["idea"]
+    assert all("served_keys" not in b for b in captures if "-task-" not in b["namespace"])
+    # a fixture with no correction item reads no events
+    assert "/v1/memory.user_corrections.list" not in server.paths()
+
+
+async def test_served_written_sends_earlier_keys(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fx = tiny_fixture()
+    first = {**SESSION, "session_label": "s1"}
+    fx["cases"][0]["sessions"] = [first, {**first, "served": "written"}]  # the seeded case
+    path = tmp_path / "written.json"
+    path.write_text(json.dumps(fx))
+    server = StubServer()
+
+    def entries(body: dict[str, Any]) -> list[dict[str, Any]]:
+        # the seed, and after the first window the session row it wrote
+        wrote = [
+            b
+            for p, b in server.calls
+            if p == "/v1/memory.set_from_messages" and b["namespace"] == body["namespace"]
+        ]
+        session_row = {"memory_key": "staging_url", "value": "use staging for now"}
+        return [
+            {"memory_key": "idea", "value": "Redis sidecar for CI"},
+            *([session_row] * bool(wrote)),
+        ]
+
+    server.entries = entries
+    await run_live(tmp_path, server, "--repeats", "1", fixture=path)
+    task_calls = [(p, b) for p, b in server.calls if "-task-" in b.get("namespace", "")]
+    assert [p for p, _ in task_calls] == [
+        "/v1/namespace.register",
+        "/v1/memory.bulk_set",
+        "/v1/memory.set_from_messages",
+        "/v1/memory.list",
+        "/v1/memory.set_from_messages",
+        "/v1/memory.list",
+    ]
+    first_body, second_body = (b for p, b in task_calls if p == "/v1/memory.set_from_messages")
+    assert first_body["served_keys"] == ["idea"]
+    assert second_body["served_keys"] == ["idea", "staging_url"]
+    assert "  served_written    1/1" in capsys.readouterr().out.splitlines()
+
+
+async def test_live_run_reads_correction_events(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # After its captures each case reads its events; an event names its turn by the id the
+    # plugin gave it, and a server without the op prints every correction line as n/a.
+    path = tmp_path / "corrections.json"
+    path.write_text(json.dumps(correction_fixture()))
+    server = StubServer()
+
+    def corrections(body: dict[str, Any]) -> httpx.Response:
+        sids = [
+            b["session_id"]
+            for p, b in server.calls
+            if p == "/v1/memory.set_from_messages" and b["namespace"] == body["namespace"]
+        ]
+        corrected = any(f"-{cid}-" in body["namespace"] for cid in UC_CASES if cid != "uc-none")
+        events = [
+            event(f"{sid}-t1", memory_key="test_cmd", served=True) for sid in sids if corrected
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "counting": True,
+                "shown": "all",
+                "corrections": len(events),
+                "turns": len(sids),
+                "events": events,
+            },
+        )
+
+    server.corrections = corrections
+    await run_live(tmp_path, server, "--repeats", "1", fixture=path)
+    reads = [b for p, b in server.calls if p == "/v1/memory.user_corrections.list"]
+    assert len(reads) == 9  # every case
+    assert {k: reads[0][k] for k in ("scope", "limit", "weeks")} == {
+        "scope": "all",
+        "limit": 200,
+        "weeks": 12,
+    }
+    lines = _lines(capsys.readouterr().out)
+    assert lines["correction_precision"].endswith("100% (4/4 events, min 80%) ok")
+    assert "3/3 items" in lines["correction_recall"] and "1/1 items" in lines["grouping"]
+    assert "1/1 items" in lines["contradicts_keyed"]
+    assert lines["key_share"].endswith("100% (9/9 trials, min 95%) ok")
+
+    await run_live(tmp_path, StubServer(), "--repeats", "1", fixture=path)
+    lines = _lines(capsys.readouterr().out)
+    assert all(lines[label].endswith(" n/a") for label in cp.CORRECTION_LINES)
+
+
+async def test_totals_only_events_withhold_the_run(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A token that does not administer the case namespaces reads totals and no event, which
+    would pass the correction gates on nothing: the run is withheld, naming the token."""
+    path = tmp_path / "corrections.json"
+    path.write_text(json.dumps(correction_fixture()))
+    server = StubServer()
+    server.corrections = lambda body: httpx.Response(
+        200, json={"counting": True, "shown": "totals", "corrections": 1, "turns": 3, "events": []}
+    )
+    assert await run_live(tmp_path, server, "--repeats", "1", fixture=path) == cp.EXIT_WITHHELD
+    out = capsys.readouterr().out
+    assert "memory.user_corrections.list answered totals only" in _withheld_line(out)
+    assert "correction_precision" not in out

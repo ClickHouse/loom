@@ -5,7 +5,8 @@ The Helm chart ships alert rules for the Prometheus Operator, one `PrometheusRul
 exports Loom's metrics over OTLP into Prometheus ([kubernetes](kubernetes.md#alert-rules)).
 Each section below is one rule's runbook: what it means, the first step, and where to look
 next. The [telemetry](../features/observability/telemetry.md) page lists the metrics they
-read, and [monitoring](monitoring.md#what-to-alert-on) the signals no rule covers.
+read. [What to alert on](monitoring.md#what-to-alert-on) gives each rule's signal, and its
+[Watch](monitoring.md#watch) table the signals no rule reads, each with the reason.
 
 ## How the rules read Loom's metrics
 
@@ -37,14 +38,15 @@ read, and [monitoring](monitoring.md#what-to-alert-on) the signals no rule cover
   (`probes.startup.periodSeconds` times `failureThreshold`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
-  `retention` and `meter` always render; `postgres` and `delivery` render with
-  `postgres.host`, under the Postgres memory authority. The thresholds are starting values:
-  the ones the chart takes from `alerts.prometheusRule` state their formula in
-  `values.yaml`.
+  `vector-index`, `auth`, `retention` and `meter` always render; `postgres` and `delivery`
+  render with `postgres.host`, under the Postgres memory authority. The thresholds are
+  starting values: the ones the chart takes from `alerts.prometheusRule` state their formula
+  in `values.yaml`.
 - The usage meter's rules (the `meter` group) cover server and worker processes. A `loom`
   command exports no metrics: its lost meter increments are in its own ERROR line
   ([billing](billing.md#what-can-be-lost)).
-- The HyperDX and ClickStack alerts in `deploy/dashboards` are separate from these.
+- The HyperDX and ClickStack alerts in `deploy/dashboards` are separate from these: each
+  names the rule it mirrors or is a [Watch](monitoring.md#watch) row.
 
 ## LoomInstanceBackendUnavailable
 
@@ -58,6 +60,25 @@ and LoomServerFaultFastBurn fires instead; with one replica it never fires.
 First step: the alert's `pod`, its log for the ClickHouse error, and `GET /v1/health` on
 that pod. Restarting it moves it off the broken path; if the next one fails the same way,
 look at the node.
+
+## LoomSliRollupMissedRows
+
+`loom.sli.rollup_missed_rows` reads above its low of the last 30 minutes: more request rows
+reached the ledger after the SLI rollup's mark had passed them. Their insert committed more
+than 70 seconds after ClickHouse took the rows, so `loom_telemetry.sli_minute` never counts
+them, and `ops.incidents` and the SLO dashboards undercount those minutes; the objective
+rules read Prometheus's request counters, not the rollup. The storage probe counts the rows
+of the last day every five minutes on the workers-lease holder, so a count holds for a day
+after its rows and falls as they leave the day. Against the 30-minute low, new missed rows
+fire while older ones leave, and rows leaving alone do not.
+
+First step: the slow ledger inserts in `system.query_log` around those minutes, the
+`INSERT`s into `loom.agent_events` that ran over 70 seconds, and the ClickHouse server that
+ran them. A small count can be left alone. A refold of the rollup counts the rows, but it
+truncates `sli_minute`, which keeps 400 days, and reads back only the last 31 days of the
+ledger: back up `loom_telemetry` first or lose the older minutes, and expect the newest
+minutes to read empty for the 12 hours it runs
+([the SLI rollup's database](../architecture/clickhouse.md)).
 
 ## LoomLatencyBudgetFastBurn
 
@@ -181,6 +202,19 @@ Postgres at a busy hour.
 Audit rows older than four hours are not verified yet, for 30 minutes. The runbook is in
 [monitoring](monitoring.md#audit-verifier-behind).
 
+## LoomIntegrityInvariantBroken
+
+One of the `loom.integrity.*` gauges that read 0 on sound data is above 0: the integrity
+census, which walks every org on the workers-lease holder, found stored data that breaks an
+invariant. The defect already happened and will not drain; the gauge holds until a repair
+clears it, and drops within two walks of the repair. `graph_facts_unlinked`,
+`divergent_entities`, `tombstone_status_drift`, `active_past_valid_to` and
+`orphan_graph_namespaces` are left out: they read above 0 on ordinary data ([integrity
+invariants](monitoring.md#integrity-invariants)).
+
+First step: the gauge that reads above 0, then its repair in the
+[integrity table](monitoring.md#integrity-invariants).
+
 ## LoomCodeTiersFailing
 
 Many entries of one code-index tier fail for a cause the operator owns or may own, across
@@ -230,6 +264,74 @@ pass fails, is cut or is skipped, so memories keep the link states of older comm
 
 First step: `/v1/health` (`memory_links_behind`) names the cause, and the
 `memory_code_links` worker's partial failures name the repositories.
+
+## LoomCodeContentDrift
+
+More entries than the chart's floor and share of the ingest tier's entries have more
+stale paths than one reconcile pass heals (`LOOM_CODE_RECONCILE_HEAL_PER_PASS`), for 3
+hours: content drifts faster than the hourly reconcile repairs it, or the heal fails, so
+positional answers (`code.symbol` lines, `code.enclosing`) are wrong for those files.
+Every tier lag can read 0 meanwhile, since a watermark counts commits walked, not rows
+refreshed.
+
+First step: the `code_ingest` worker's log for a failing heal.
+`loom code reconcile --namespace NS` lists an entry's stale paths and `--heal`
+re-ingests them ([repairs](code-index-operations.md#repairs)). Heals that succeed and
+still fall behind need a larger `LOOM_CODE_RECONCILE_HEAL_PER_PASS`.
+
+## LoomVectorIndexCacheTooSmall
+
+A vector index build failed with `cache_too_small`: the graphs of the ready indexes and
+this one would fill more than 80% of ClickHouse's `vector_similarity_index_cache_size`,
+and a graph the cache cannot hold is loaded again by every read. `index` names the index
+table: for `chunk_vectors` the document namespace's searches rank by the exact scan
+meanwhile, correct and slower; no memory search reads `memory_vectors`. The worker takes
+the check again on each pass and builds the index once it fits, so the alert holds while
+the cache stays too small.
+
+First step: the build row in the index's state table (`loom.chunk_vector_state`,
+`loom.memory_vector_state`) carries both figures, `graph_bytes` and `cache_bytes`. Raise
+`vector_similarity_index_cache_size` on every replica
+([document vector index](deployment.md#document-vector-index)); a document namespace set
+back to `brute_force` gives its graph's room to the others.
+
+## LoomDocumentIndexCacheMisses
+
+On one ClickHouse replica, the document searches of the last 10 minutes (the statements
+that read `loom.chunk_vectors`, outside the workers) missed the vector index cache more
+often than `documentIndexCacheMissesPerRead` (0.5) per search, with at least 20 searches,
+for 30 minutes: the document graphs do not stay in that replica's
+`vector_similarity_index_cache_size`, so a search loads its graphs from disk again and
+takes seconds instead of milliseconds. The census probe reads every replica's
+`system.query_log` through `clusterAllReplicas` over `LOOM_CH_CLUSTER`, once a minute on
+the workers-lease holder.
+
+First step: the cache size and the graphs' bytes on that replica. The other replicas'
+figures tell a replica whose cache was restarted or set smaller from one that is too
+small for every graph ([document vector index](deployment.md#document-vector-index)).
+
+## LoomAgentTrustSurging
+
+`loom.auth.trusts_surging` reads above 0: a workload trust made
+`LOOM_OTEL_TRUST_SURGE_AGENTS` (50) agents or more in the last
+`LOOM_OTEL_TRUST_SURGE_WINDOW_S` (600 s), faster than a fleet grows: a leaked issuer key or
+a runaway control plane.
+
+First step: name the trust with the [drill-down query](monitoring.md#agent-trusts-surging)
+and compare its `auth.agent_provisioned` audit rows (`audit.list` in its org) with the
+agents its control plane started. If they differ, `loom bot disable --name <trust>` and
+rotate the issuer's key.
+
+## LoomSignupFlood
+
+Self-service sign-ups created more orgs in the last hour than `signupOrgsPerHour` (500),
+faster than any real onboarding: a scripted sign-up across many mailboxes and domains. The
+limits per address, mailbox and mail domain hold each sender, and nothing limits the
+deployment as a whole.
+
+First step: set `LOOM_SELF_SIGNUP_NEW_ORG=false` (a runtime override), which stops new
+sign-ups at once and leaves every existing org serving, then list the new orgs with
+`org.list(origin="self_service")`.
 
 ## LoomRetentionRestampBehind
 

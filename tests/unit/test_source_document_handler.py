@@ -64,7 +64,11 @@ async def test_get_prepares_before_any_content_and_projects_only_checked_copy(wo
     assert "access_json" not in result.model_dump()
     assert phases == [
         ("prepare", ("acme", ["team"])),
-        ("ordinary", ("acme", "team", input.source_uri), {"include_superseded": False}),
+        (
+            "ordinary",
+            ("acme", "team", input.source_uri),
+            {"include_superseded": False, "own_write": True},
+        ),
         ("mirrored", (plan, "team", input.source_uri)),
     ]
 

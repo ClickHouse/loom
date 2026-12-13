@@ -78,6 +78,11 @@ _BODIES: dict[str, dict[str, Any]] = {
             }
         ]
     },
+    # An offer's id is `uc_` and 16 lower-case hex characters.
+    "memory.user_corrections.accept": {"offer_id": "uc_" + _HEX},
+    "memory.user_corrections.decline": {"offer_id": "uc_" + _HEX},
+    # A dismiss names an event or a memory key: one of the two.
+    "memory.user_corrections.dismiss": {"event_id": "e"},
     "run.grade": {"run_id": "r", "grade": "pass"},
     "run.reliance": {"run_id": "r"},
     # The item is named by its key, or a report by its id: one of the two.
@@ -94,6 +99,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A commit is 40 lower-case hex characters.
     "code.changed_paths": {"base_commit": "a" * 40},
     "code.scip_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
+    # A timeline names a session or a run: one of the two.
+    "code.session_timeline": {"session_id": "s"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
     # A content hash is 64 lower-case hex characters, and a result names one target.
     "knowledge.suites.submit_results": {"memory_key": "k", "content_sha256": "a" * 64},

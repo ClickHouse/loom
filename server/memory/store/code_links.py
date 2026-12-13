@@ -13,6 +13,7 @@ from typing import Any, cast, get_origin, get_type_hints
 from server.code.domain.anchor_rows import FollowRow
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import naive_utc_now
+from server.core.final_reads import keyed_by_index
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY, QueuePosition
 from server.memory.domain.temporal_sql import served_status_sql
@@ -275,13 +276,8 @@ def tombstones(rows: Sequence[LinkRow]) -> list[LinkRow]:
 
 def _by_index(filters: str) -> str:
     """The filter clause of a read of the live links by columns the sort key's prefix
-    does not reach: `filters`, and the keys that match them.
-
-    Under FINAL, ClickHouse widens a skip index's granules to every granule of
-    every part whose sort-key range overlaps them, most of the table here. The
-    keys of every version that matches come from the index alone, then FINAL
-    reads only those keys and judges each by its newest version."""
-    return f" AND {filters} AND ({_KEY}) IN (SELECT {_KEY} FROM {TABLE} WHERE {filters})"
+    does not reach (`final_reads.keyed_by_index`)."""
+    return keyed_by_index(TABLE, _KEY, filters)
 
 
 async def for_memories(

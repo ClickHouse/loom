@@ -1,8 +1,8 @@
 """`CodeRepo.branch_states` runs its real statement on clickhouse-local over the PR-history
-mirror as schema.sql has it (with `head_ref`): each branch's newest merged PR, no
-tombstoned row, nothing of another namespace, and no row written before the column. The
-rows read as `event_refs.branch_state` expects them. clickhouse-local answers a DateTime
-as its text."""
+mirror as schema.sql has it (with `head_ref`): each branch's newest merged PR, matched in
+any case and keyed lowercased, no tombstoned row, nothing of another namespace, and no
+row written before the column. The rows read as `event_refs.branch_state` expects them.
+clickhouse-local answers a DateTime as its text."""
 
 from __future__ import annotations
 
@@ -32,13 +32,13 @@ def _merged(pr: int, head_ref: str, merged_at: str, **cols: str) -> str:
 
 
 def _repo() -> CodeRepo:
-    """Two PRs merged from `feat/x`, the newer one first in pk order; a newer, tombstoned
-    PR from `feat/x`; one PR from `fix/y`; another namespace's PR from `feat/x`; and a
-    row written before the column."""
+    """Two PRs merged from `feat/x`, the newer one first in pk order and opened from
+    `Feat/X`; a newer, tombstoned PR from `feat/x`; one PR from `fix/y`; another
+    namespace's PR from `feat/x`; and a row written before the column."""
     return CodeRepo(
         clickhouse_local.LocalCH(
             clickhouse_local.ddl("code_pr_history"),
-            _merged(3, "feat/x", "2026-12-05 09:00:00"),
+            _merged(3, "Feat/X", "2026-12-05 09:00:00"),
             _merged(9, "feat/x", "2026-12-01 09:00:00"),
             _merged(11, "feat/x", "2026-12-07 09:00:00", tombstoned_at="'2026-12-08 00:00:00'"),
             _merged(4, "fix/y", "2026-12-02 09:00:00"),

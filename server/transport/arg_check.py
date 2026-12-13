@@ -19,6 +19,8 @@ served and reported — a client a release behind the server keeps working.
 
 The names a call may carry (`known_fields`, `TRANSPORT_KEYS`, `IDENTITY_KEYS`) are
 defined in `server.operations.arguments`, which `skill.check` reads too.
+
+An identity field UTF-8 cannot encode is refused by name (`unencodable_identity`).
 """
 
 from __future__ import annotations
@@ -30,6 +32,8 @@ from urllib.parse import quote
 
 from pydantic import BaseModel
 
+from server.core.errors import ValidationError
+from server.core.hashing import valid_unicode
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
 
 
@@ -39,6 +43,25 @@ def asks_namespace(op_name: str) -> bool:
     connection's code scope or the code plane). The listed schema, `loom_op` help, the
     validation feedback and the defaults fill read it."""
     return op_name.startswith("tracker.")
+
+
+def unencodable_identity(args: Any) -> ValidationError | None:
+    """The 422 for a call whose identity field holds a lone surrogate (half of a UTF-16
+    pair, which JSON can carry and UTF-8 cannot encode), else None. It names the first
+    such field in alphabetical order and never the value: no stored row holds such a
+    name, and no ledger row can carry it. A value that is not a string is the model's to
+    refuse."""
+    if not isinstance(args, dict):
+        return None
+    for name in sorted(IDENTITY_KEYS):
+        value = args.get(name)
+        if isinstance(value, str) and not valid_unicode(value):
+            return ValidationError(
+                f"`{name}` holds a lone surrogate (half of a UTF-16 pair), which UTF-8 "
+                "cannot encode",
+                field=name,
+            )
+    return None
 
 
 # difflib ratio at or above which an unknown key is read as a misspelling of

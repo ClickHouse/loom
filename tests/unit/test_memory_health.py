@@ -383,3 +383,81 @@ async def test_store_writes_read_failure_is_null(monkeypatch) -> None:
     out, _ = await _health(monkeypatch, events_only=False, fails=RuntimeError("down"))
     assert out.store_writes is None
     assert any(n.startswith("memory.health: store_writes_unread") for n in degradations.current())
+
+
+@pytest.mark.asyncio
+async def test_weekly_rate_series(monkeypatch) -> None:
+    """The last `weeks` ISO weeks, oldest first, zero-filled: corrections per 100 user
+    turns and per session, None for a week whose captures examined no turn."""
+    from datetime import date
+
+    from server.memory.app import user_corrections_ops as ops
+    from server.memory.store import user_corrections as store
+
+    asked: list[datetime] = []
+
+    async def weekly_counts(org: str, namespace: str, since: datetime) -> list[dict]:
+        asked.append(since)
+        return [
+            {"week": date(2026, 11, 2), "turns": 30, "sessions": 3, "corrections": 2},
+            {"week": date(2026, 11, 16), "turns": 12, "sessions": 1, "corrections": 1},
+        ]
+
+    async def counts_now(org: str, namespace: str) -> bool:
+        return True
+
+    monkeypatch.setattr(ops, "every_live_replica_at", lambda migration: True)
+    monkeypatch.setattr(ops, "naive_utc_now", lambda: datetime(2026, 11, 19, 15))
+    monkeypatch.setattr(store, "weekly_counts", weekly_counts)
+    monkeypatch.setattr(ops, "counts_now", counts_now)
+    rate = await ops.user_corrections_rate("o", "n", 4)
+    assert asked == [datetime(2026, 10, 26)]
+    assert rate is not None and rate.counting is True
+    assert [(w.week, w.start, w.turns, w.corrections) for w in rate.weeks] == [
+        ("2026-W44", date(2026, 10, 26), 0, 0),
+        ("2026-W45", date(2026, 11, 2), 30, 2),
+        ("2026-W46", date(2026, 11, 9), 0, 0),
+        ("2026-W47", date(2026, 11, 16), 12, 1),
+    ]
+    assert [(w.per_100_turns, w.per_session) for w in rate.weeks] == [
+        (None, None),
+        (6.7, 0.67),
+        (None, None),
+        (8.3, 1.0),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_weekly_rate_no_data(monkeypatch) -> None:
+    """No rate before every replica keeps the events, and none on a failed read, which
+    the response names; with `events_only` the rate is not read."""
+    from server.memory.api.models_admin import MemoryHealthInput
+    from server.memory.app import health
+    from server.memory.app import user_corrections_ops as ops
+    from server.memory.store import user_corrections as store
+    from server.observability import degradations
+
+    reads: list[str] = []
+
+    async def weekly_counts(*a: object, **kw: object) -> list[dict]:
+        reads.append("weekly")
+        raise ConnectionError("ClickHouse is down")
+
+    monkeypatch.setattr(store, "weekly_counts", weekly_counts)
+    monkeypatch.setattr(ops, "every_live_replica_at", lambda migration: False)
+    assert await ops.user_corrections_rate("o", "n", 12) is None and reads == []
+    monkeypatch.setattr(ops, "every_live_replica_at", lambda migration: True)
+    degradations.begin()
+    assert await ops.user_corrections_rate("o", "n", 12) is None and reads == ["weekly"]
+    assert any(
+        n.startswith("memory.health: user_corrections_unread") for n in degradations.current()
+    )
+    with pytest.raises(ValueError):
+        MemoryHealthInput(org="o", namespace="n", correction_weeks=13)
+
+    async def unread(*a: object) -> object:
+        raise AssertionError("the rate is read with events_only")
+
+    monkeypatch.setattr(health, "user_corrections_rate", unread)
+    out, _ = await _health(monkeypatch)
+    assert out.user_corrections is None

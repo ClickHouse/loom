@@ -661,8 +661,9 @@ async def test_the_reference_extractor_declares_only_formats_with_floors() -> No
         served = (
             await c.get("/v1/capabilities", headers={"Authorization": "Bearer " + "t" * 24})
         ).json()
-    # Formats and their options are all it claims: no figure, chart or OCR capability.
-    assert set(served) == {"contract_version", "extractor", "max_bytes", "formats"}
+    # Formats, their options and hidden-text marks are all it claims: no figure, chart or
+    # OCR capability.
+    assert set(served) == {"contract_version", "extractor", "max_bytes", "hidden_text", "formats"}
     assert all(set(f) == {"format", "options"} for f in served["formats"])
     declared = {f["format"] for f in served["formats"]}
     qualified = {fmt for fmt, _, _ in _floors()}

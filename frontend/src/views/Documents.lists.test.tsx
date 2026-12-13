@@ -50,6 +50,9 @@ const ROWS = [
 ];
 
 const toolbar = () => screen.getByLabelText("Search and filters");
+// The record time and the date range wait behind the Dates button (the toolbar's, and a
+// phone's under it: jsdom draws both).
+const openDates = () => userEvent.click(screen.getAllByRole("button", { name: "Dates" })[0]);
 
 describe("Library list", () => {
   beforeEach(() => {
@@ -272,6 +275,44 @@ describe("Library list", () => {
     expect(shownTitles()).toEqual(["Changed last week", "Changed last year", "Older still"]);
   });
 
+  // Fails when the date fields take the first document's place before they are asked for,
+  // or stay folded under a range or a time that comes into force, on the page (Back,
+  // Forward) or with it, the other one in force or not.
+  it("keeps the date fields behind Dates until asked for or a range is in force", async () => {
+    render(<Documents />);
+    await screen.findByText("Refund escalation");
+    expect(screen.queryByRole("group", { name: "Document dates" })).toBeNull();
+    expect(screen.queryByLabelText("As recorded at")).toBeNull();
+    await openDates();
+    expect(screen.getByRole("group", { name: "Document dates" })).toBeVisible();
+    expect(screen.getByLabelText("As recorded at")).toBeVisible();
+    await openDates();
+    expect(screen.queryByRole("group", { name: "Document dates" })).toBeNull();
+
+    act(() => {
+      history.pushState(null, "", "/?from=2026-03-01");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(screen.getByRole("group", { name: "Document dates" })).toBeVisible();
+    expect(screen.getAllByRole("button", { name: "Dates, some in force" })[0]).toHaveAttribute("aria-expanded", "true");
+
+    // Folded under the range, a time coming into force opens them again.
+    await userEvent.click(screen.getAllByRole("button", { name: "Dates, some in force" })[0]);
+    expect(screen.queryByRole("group", { name: "Document dates" })).toBeNull();
+    act(() => {
+      history.pushState(null, "", "/?from=2026-03-01&known_as_of=2030-01-01T09:00:00Z");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(screen.getByRole("group", { name: "Document dates" })).toBeVisible();
+    history.replaceState(null, "", "/?from=2026-03-01");
+
+    cleanup();
+    render(<Documents />);
+    await screen.findByText("Refund escalation");
+    expect(screen.getByRole("group", { name: "Document dates" })).toBeVisible();
+    expect(screen.getAllByRole("button", { name: "Dates, some in force" })[0]).toHaveAttribute("aria-expanded", "true");
+  });
+
   // Fails when the range filters only the rows loaded, when a day is sent as typed instead
   // of as the instant it starts or ends, when Load more reads past the range, or when a
   // reload loses it.
@@ -288,6 +329,7 @@ describe("Library list", () => {
     expect(api.listKnowledge.mock.calls.at(-1)?.[1]).not.toHaveProperty("since");
     expect(api.listKnowledge.mock.calls.at(-1)?.[1]).not.toHaveProperty("until");
 
+    await openDates();
     const range = () => within(screen.getByRole("group", { name: "Document dates" }));
     fireEvent.change(range().getByLabelText("From"), { target: { value: "2026-03-01" } });
     await screen.findByText("Written in March");
@@ -353,6 +395,7 @@ describe("Library list", () => {
       </>,
     );
     await screen.findByText("Refund escalation");
+    await openDates();
     const from = within(screen.getByRole("group", { name: "Document dates" })).getByLabelText("From");
     fireEvent.change(from, { target: { value: "2026-03-01" } });
     expect(await screen.findByText("The date range is not available on this deployment yet.")).toBeVisible();
@@ -405,6 +448,7 @@ describe("Library list", () => {
     render(<Documents />);
     await screen.findByText("Refund escalation");
     api.listKnowledge.mockClear();
+    await openDates();
     const range = within(screen.getByRole("group", { name: "Document dates" }));
     fireEvent.change(range.getByLabelText("From"), { target: { value: "2026-03-01" } });
     for (const day of ["0002-03-31", "0020-03-31", "0202-03-31", "2026-03-31"])
@@ -422,10 +466,11 @@ describe("Library list", () => {
   });
 
   // Fails when a refused range is said a second time as a failed list, with a Retry that
-  // sends the same range.
+  // sends the same range, or folding Dates hides it and leaves the list blank, or takes
+  // the fields, and the focus in them, away once the range is mended.
   it("says a refused date range once, under its fields", async () => {
-    api.listKnowledge.mockImplementation(async (_id: unknown, opts: { since?: string }) => {
-      if (opts.since)
+    api.listKnowledge.mockImplementation(async (_id: unknown, opts: { since?: string; until?: string }) => {
+      if (opts.since && opts.until && opts.since > opts.until)
         throw new ApiError({ status: 422, code: "DATE_RANGE_EMPTY", message: "until is earlier than since" });
       return { rows: ROWS, next_cursor: null };
     });
@@ -439,6 +484,22 @@ describe("Library list", () => {
     expect(within(dates).getByLabelText("To")).toHaveAccessibleDescription(/until is earlier than since/);
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.queryByText(/Couldn't load documents/)).toBeNull();
+
+    // Folded, Dates keeps the refused range's fields and why.
+    await userEvent.click(screen.getAllByRole("button", { name: "Dates, some in force" })[0]);
+    expect(screen.queryByLabelText("As recorded at")).toBeNull();
+    expect(screen.getByRole("group", { name: "Document dates" })).toContainElement(screen.getByRole("alert"));
+
+    // Mended there, the range is read and its fields stay, with the focus in them.
+    const to = within(screen.getByRole("group", { name: "Document dates" })).getByLabelText("To");
+    to.focus();
+    fireEvent.change(to, { target: { value: "2026-04-01" } });
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(api.listKnowledge.mock.calls.at(-1)?.[1]).toMatchObject({
+      until: new Date(2026, 3, 1, 23, 59, 59, 999).toISOString(),
+    });
+    expect(screen.getByRole("group", { name: "Document dates" })).toContainElement(to);
+    expect(to).toHaveFocus();
   });
 
   // A server a release behind names `order` among the inputs it ignored and lists by upload:

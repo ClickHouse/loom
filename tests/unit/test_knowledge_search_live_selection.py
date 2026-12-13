@@ -306,13 +306,16 @@ async def test_no_live_section_without_a_selection(search, monkeypatch):
         "stale_dropped": 0,
         "vector_methods": [],
         "vector_index_skipped": [],
+        "lexical_methods": [],
+        "tie_shortlisted_legs": [],
     }
     assert output.model_dump() == output.model_dump(mode="json") == expected
     assert list(output.model_dump()) == list(expected)
     assert output.model_dump_json() == (
         '{"results":[],"reranked_by":"","embedding_model":"model",'
         '"namespaces_skipped":[],"stale_dropped":0,'
-        '"vector_methods":[],"vector_index_skipped":[]}'
+        '"vector_methods":[],"vector_index_skipped":[],'
+        '"lexical_methods":[],"tie_shortlisted_legs":[]}'
     )
     assert search.leg == [] and search.published == []
 

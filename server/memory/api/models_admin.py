@@ -3,7 +3,7 @@ consolidate_apply, consolidations.list."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, Field
 
@@ -256,6 +256,8 @@ class MemoryHealthInput(_Identity):
     # True skips the scan of the live rows: only `staleness.event_*` and `conflicted` are
     # filled, and every other count is 0.
     events_only: bool = False
+    # How many ISO weeks, this one included, `user_corrections` reports (1-12).
+    correction_weeks: int = Field(default=12, ge=1, le=12)
 
 
 class MemoryHealthTypeRow(BaseModel):
@@ -284,7 +286,7 @@ class EventStaleSample(BaseModel):
     state: str  # merged | closed
     state_reason: str = ""  # "not_planned" for an issue closed as not planned
     event_at: datetime  # when the item merged or closed
-    cue: str  # the in-flight wording's class, such as `waiting`
+    cue: str  # the in-flight wording's class, such as `until`
     by: str  # the memory's writer, as its actor names it
     phrase: str  # "PR #4127 merged 2026-12-09"
 
@@ -345,6 +347,32 @@ class MemoryHealthStoreWrites(BaseModel):
     native_share: float | None = None
 
 
+class UserCorrectionWeek(BaseModel):
+    """One ISO week of the namespace's user corrections."""
+
+    # The ISO week, as `2026-W07`.
+    week: str
+    # Its Monday.
+    start: date
+    # The user turns session captures examined, the sessions they came from, and the
+    # corrections found in them that nobody dismissed.
+    turns: int
+    sessions: int
+    corrections: int
+    # Corrections per 100 user turns and per session; null when no turn was examined.
+    per_100_turns: float | None = None
+    per_session: float | None = None
+
+
+class UserCorrectionRate(BaseModel):
+    """How often users corrected their coding agents in the namespace, by ISO week."""
+
+    # Whether captures here count user corrections now (`memory.user_corrections.list`).
+    counting: bool
+    # The requested weeks, oldest first, a week with no examined turn included.
+    weeks: list[UserCorrectionWeek] = Field(default_factory=list)
+
+
 class MemoryHealthOutput(BaseModel):
     # Active, untombstoned rows in the namespace, across every agent and user.
     live: int
@@ -378,6 +406,10 @@ class MemoryHealthOutput(BaseModel):
     # `silent_after_days` days (from 00:00 UTC): null with no counted session, with
     # `events_only`, or when the totals could not be read.
     store_writes: MemoryHealthStoreWrites | None = None
+    # The weekly user-correction rate over `correction_weeks`. Null when it could not be
+    # read, before every replica keeps the events, with `events_only`, or from a server
+    # that does not report it.
+    user_corrections: UserCorrectionRate | None = None
 
 
 # ============================================================
@@ -394,8 +426,8 @@ class MemoryReindexInput(BaseModel):
     limit: int = Field(default=200, ge=1, le=2000)
     # Also re-embed rows already matching the current model (force a clean rebuild).
     force: bool = False
-    # The previous call's next_cursor, to go on below the memories it read; omit to
-    # start at the newest memory.
+    # The previous call's next_cursor, to go on below the last memory it embedded or left
+    # out; omit to start at the newest memory.
     cursor: str | None = None
 
 

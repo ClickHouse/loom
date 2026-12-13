@@ -56,8 +56,6 @@ REQUIRED_SCHEMA_COLUMNS: dict[str, tuple[str, ...]] = {
         "content_excerpt_lc",
         "content_excerpt_stem",
         "content_excerpt_lemma",
-        "content_excerpt_cased",
-        "content_excerpt_plain",
         "tags",
         "status",
         "confidence",
@@ -413,47 +411,6 @@ async def _clickhouse_parts_check(ch: Any) -> OpsHealthCheck:
         )
 
 
-# The spelling lookup's word columns and indexes (migration 185). Parts written
-# before it lack them until scripts/ops/materialize_partitions.py builds them.
-SPELLING_COLUMNS = ["content_excerpt_cased", "content_excerpt_plain"]
-SPELLING_INDEXES = {f"{c}_text": c for c in SPELLING_COLUMNS}
-SPELLING_BUILD_COMMAND = (
-    "python -P -m scripts.ops.materialize_partitions --table memory_embeddings"
-    " --column content_excerpt_cased --column content_excerpt_plain"
-    " --index content_excerpt_cased_text --index content_excerpt_plain_text --yes"
-)
-
-
-async def _spelling_build_check(ch: Any) -> OpsHealthCheck:
-    """`warn` while any active part of loom.memory_embeddings lacks a spelling
-    word column or its text index: memory.search reads such a part without the
-    index, under its row bound, and may keep a rare word as typed."""
-    try:
-        lacking = await ops_store.parts_lacking(
-            "memory_embeddings", SPELLING_COLUMNS, SPELLING_INDEXES, ch=ch
-        )
-    except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
-        return OpsHealthCheck(
-            name="memory_spelling_build",
-            status="fail",
-            detail=_probe_error("memory_spelling_build", e),
-            repair="check system.parts_columns permissions and migration 185",
-        )
-    gaps = {name: n for name, n in lacking.items() if n}
-    return OpsHealthCheck(
-        name="memory_spelling_build",
-        status="warn" if gaps else "ok",
-        detail=(
-            "parts of loom.memory_embeddings lack "
-            + ", ".join(f"{name} ({n})" for name, n in gaps.items())
-            if gaps
-            else "every part of loom.memory_embeddings carries the spelling word indexes"
-        ),
-        data={"parts_lacking": lacking},
-        repair=f"build them out of band: {SPELLING_BUILD_COMMAND}" if gaps else "",
-    )
-
-
 # Session search's text indexes (migration 199), per table. Parts written before it lack
 # them until scripts/ops/materialize_partitions.py builds them.
 SESSION_TEXT_INDEXES = {
@@ -489,7 +446,7 @@ async def _session_search_checks(ch: Any) -> list[OpsHealthCheck]:
         checks.append(gap(GAP_NO_EMBEDDER, "set LOOM_EMBEDDING_MODEL to an embedding model"))
     try:
         lacking = {
-            table: await ops_store.parts_lacking(table, [], indexes, ch=ch)
+            table: await ops_store.parts_lacking(table, indexes, ch=ch)
             for table, indexes in SESSION_TEXT_INDEXES.items()
         }
     except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
@@ -498,7 +455,9 @@ async def _session_search_checks(ch: Any) -> list[OpsHealthCheck]:
                 name="session_search",
                 status="fail",
                 detail=_probe_error("session_search", e),
-                repair="check system.parts permissions and migration 199",
+                repair="check SELECT on "
+                + ", ".join(f"loom.{table}" for table in SESSION_TEXT_INDEXES)
+                + " and migration 199",
             )
         )
         return checks
@@ -603,7 +562,6 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
         )
 
     checks.append(await _clickhouse_parts_check(ch))
-    checks.append(await _spelling_build_check(ch))
     checks.extend(await _session_search_checks(ch))
 
     try:

@@ -21,7 +21,10 @@ import math
 import re
 import shlex
 import sys
+import time
+from collections import Counter
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -39,6 +42,8 @@ from bench.raw_sessions import (
     ItemState,
     Progress,
     Question,
+    Thread,
+    Turn,
     agent_flag_refusals,
     dry_run,
     run_stage,
@@ -46,6 +51,7 @@ from bench.raw_sessions import (
     token_claims_refusals,
 )
 from server.llm import traits
+from server.observability.cost_accumulator import turn_cost_usd
 from tests.unit import raw_sessions_fakes
 from tests.unit.raw_sessions_fakes import (
     CLAIMS,
@@ -177,11 +183,9 @@ def _positions(world: FakeWorld, op: str, ns: str) -> list[int]:
     for n, (name, body) in enumerate(world.log):
         if name != op:
             continue
-        names = (
-            json.loads(body["scope_value"])["namespaces"]
-            if op == "erasure.request"
-            else [body.get("namespace")]
-        )
+        names = [body.get("namespace")]
+        if op == "erasure.request":
+            names = [body["scope_value"]]  # one namespace per erasure
         if ns in names:
             out.append(n)
     return out
@@ -228,6 +232,145 @@ def test_charge_then_erase_per_item(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert len(fc_calls) == 2 and min(fc_calls) > last_erase
     assert (out / "report.txt").read_text() in printed
     assert printed.index("item 2/2") < printed.index("LongMemEval-S (n=2")
+    # The preflight erases the probe, once, before the judge calibration spends anything.
+    probe = next(b["namespace"] for b in world.ops("namespace.register"))
+    calibrate = next(n for n, (op, _) in enumerate(world.log) if op == "calibrate")
+    assert len(_positions(world, "erasure.request", probe)) == 1
+    assert _positions(world, "erasure.request", probe)[0] < calibrate
+    assert world.erased == [probe, first, second]
+    # A one-namespace erasure tombstones, so the last line names every namespace to purge.
+    purge = printed.rstrip().splitlines()[-1]
+    org = record["plan"]["org"]
+    assert purge == raw_sessions.purge_line(org, [probe, first, second])
+    assert f"--org {org} --include-registered --idle-hours 0 --erase" in purge
+    assert all(f"--namespace {ns}" in purge for ns in (probe, first, second))
+
+
+class SlowServer(FakeWorld):
+    """Answers an extraction after `extraction_s` seconds: a client whose read timeout is
+    shorter gives up, while the server goes on and records the call."""
+
+    def __init__(self, extraction_s: float) -> None:
+        super().__init__()
+        self.extraction_s = extraction_s
+        self.read_timeouts: list[float] = []
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        reply = super().handle(request)
+        if request.url.path.endswith("/memory.set_from_messages"):
+            read_timeout = request.extensions["timeout"]["read"]
+            self.read_timeouts.append(read_timeout)
+            if read_timeout < self.extraction_s:
+                raise httpx.ReadTimeout("no answer in time", request=request)
+        return reply
+
+
+def test_slow_extraction_completes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    world = SlowServer(extraction_s=90.0)
+    code, printed, _, out = _stage(tmp_path, capsys, world)
+    assert code == 0, printed
+    done = raw_sessions.read_jsonl(out / "items.jsonl")
+    assert [(i["broken"], i["ingest"]["extraction_calls"]) for i in done] == [("", 2), ("", 2)]
+    assert world.read_timeouts and min(world.read_timeouts) >= 300
+
+
+def test_extraction_past_the_timeout_waits_for_its_charge(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The harness gives up on the call, but the server ran it: the item's charge waits
+    # for its cost row instead of settling without it.
+    world = SlowServer(extraction_s=raw_sessions.LOOM_CALL_TIMEOUT_S + 1)
+    _, _, _, out = _stage(tmp_path, capsys, world)
+    done = raw_sessions.read_jsonl(out / "items.jsonl")
+    assert {i["broken"] for i in done} == {"extraction_failed"}
+    assert [i["construction"]["sent"]["memory.set_from_messages"] for i in done] == [2, 2]
+    assert all(i["construction"]["complete"] for i in done)
+
+
+def test_failed_extraction_is_not_sent_again(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The server paid for the model before it answered 503: a second send pays again.
+    world = FakeWorld()
+    unavailable = {"detail": {"code": "BACKEND_UNAVAILABLE", "retryable": True}}
+    world.overrides["memory.set_from_messages"] = _on_items(
+        lambda body: httpx.Response(503, json=unavailable)
+    )
+    _, _, world, out = _stage(tmp_path, capsys, world)
+    sent = Counter(b["session_id"] for b in world.ops("memory.set_from_messages"))
+    assert len(sent) == 4 and set(sent.values()) == {1}
+    done = raw_sessions.read_jsonl(out / "items.jsonl")
+    assert {i["broken"] for i in done} == {"extraction_failed"}
+
+
+def test_ingest_calls_in_flight_stay_under_the_bound(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(raw_sessions, "server_pool_size", lambda: 4)
+    world = FakeWorld(yields=True)  # each call takes time, so the items' calls overlap
+    adapter = FakeAdapter(world)
+    items = [make_item(f"q{i}") for i in range(4)]
+    plan_path = _plan(tmp_path, adapter, items, latency_tail=0, full_context=False)
+    bound = (
+        "ingest bound: at most 2 extraction and import calls in flight across items; "
+        "the server's ClickHouse pool holds 4 (LOOM_CH_POOL_MAXSIZE)"
+    )
+    assert bound in capsys.readouterr().out.splitlines()
+    # Four items at once, each sending two extractions, then two threads: 8 unbounded.
+    args = _args(tmp_path, plan=str(plan_path), concurrency=4)
+    assert _paid(world, adapter, items, args) == 0
+    assert bound in capsys.readouterr().out.splitlines()
+    assert world.most_ingest_in_flight == 2
+
+
+def test_extraction_seconds_leave_out_the_wait_for_an_ingest_slot(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One slot for the whole run: timed from the slot, the extractions' clocks never
+    # overlap and sum to less than the run's wall time; timed from before the slot, each
+    # also counts the calls queued ahead of it.
+    monkeypatch.setattr(raw_sessions, "server_pool_size", lambda: 2)
+    world = FakeWorld(yields=True)
+    adapter = FakeAdapter(world)
+    items = [make_item(f"q{i}") for i in range(4)]
+    plan_path = _plan(tmp_path, adapter, items, latency_tail=0, full_context=False)
+    args = _args(tmp_path, plan=str(plan_path), concurrency=4)
+    start = time.perf_counter()
+    assert _paid(world, adapter, items, args) == 0
+    wall = time.perf_counter() - start
+    done = raw_sessions.read_jsonl(tmp_path / "out" / "items.jsonl")
+    assert sum(i["ingest"]["extraction_calls"] for i in done) == 8
+    assert sum(i["ingest"]["extraction_s"] for i in done) < wall
+    capsys.readouterr()
+
+
+def test_store_fingerprint_counts_every_session(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, _, world, out = _stage(tmp_path, capsys)
+    done = raw_sessions.read_jsonl(out / "items.jsonl")
+    # Each item's two extracted memories carry their sessions' ids.
+    assert [i["settle"]["fingerprint_before"]["total"] for i in done] == [2, 2]
+    asked = {(b["agent"], b["user_id"], b["session_id"]) for b in world.ops("memory.list")}
+    assert asked == {("*", "*", "*")}
+
+
+def test_preflight_refuses_a_token_that_cannot_erase(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = FakeWorld()
+    refused = {"detail": {"code": "AUTH_INSUFFICIENT", "category": "auth"}}
+    world.overrides["erasure.request"] = lambda body: httpx.Response(403, json=refused)
+    code, printed, world, out = _stage(tmp_path, capsys, world)
+    assert code == 2
+    probe = next(b["namespace"] for b in world.ops("namespace.register"))
+    assert (
+        f"erasure: erasure.request refused (403) for {probe}: the bench token needs admin on "
+        f"the namespaces the run writes, to erase each one; {MINT_HINT.format(org='dev')}"
+    ) in printed.splitlines()
+    paid = {"calibrate", "anthropic.messages", "judge", "memory.set_from_messages"}
+    assert [op for op, _ in world.log if op in paid] == []
+    assert _item_namespaces(world) == [] and not (out / "run.json").exists()
 
 
 def test_paid_run_takes_org_and_model_from_plan(
@@ -639,6 +782,31 @@ def test_plan_lists_arms_model_estimate_and_internal_line(
         r"items 2, repeats 1; estimate \$.+ \(items .+, calibration up to \$2, ", lines[4]
     )
     assert raw_sessions.INTERNAL_LINE in lines
+
+
+def test_extraction_estimate_prices_prompt_text_and_output() -> None:
+    # An item the size of a LongMemEval-S one: 45 sessions, 490,000 characters.
+    turn = Turn("user", "x" * 490_000, datetime(2023, 5, 1, tzinfo=UTC), "s:0")
+    bodies = tuple({"session_id": f"s{k}"} for k in range(45))
+    item = DatasetItem("i", "i", bodies, (Thread("s", "Session", (turn,)),), ())
+    # Input 45 × 26,600 + 490,000 × 2.0 = 2,177,000 tokens. Low: 88% of it read from the
+    # cache, the rest written to it, and 0.44 output tokens a character; high: 70% and 0.72.
+    low = turn_cost_usd(
+        MODEL,
+        input_tokens=0,
+        output_tokens=215_600,
+        cache_read_tokens=1_915_760,
+        cache_creation_5m_tokens=261_240,
+    )
+    high = turn_cost_usd(
+        MODEL,
+        input_tokens=0,
+        output_tokens=352_800,
+        cache_read_tokens=1_523_900,
+        cache_creation_5m_tokens=653_100,
+    )
+    assert raw_sessions.extraction_estimate(item, MODEL) == pytest.approx((low, high))
+    assert low == pytest.approx(3.0007, abs=1e-4) and high == pytest.approx(5.3131, abs=1e-4)
 
 
 def test_plan_flag_mismatch_refuses(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -2259,7 +2427,7 @@ def test_resume_reruns_an_item_whose_done_line_was_cut(
     )
 
 
-def test_resume_erases_a_killed_runs_probe(
+def test_resume_erases_a_killed_runs_items(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     @contextlib.asynccontextmanager
@@ -2271,10 +2439,13 @@ def test_resume_erases_a_killed_runs_probe(
     _kill_on(world, "conversation.set_logging", 1)
     adapter, items, _ = _killed_stage(tmp_path, capsys, world)
     probe = next(b["namespace"] for b in world.ops("namespace.register"))
-    assert "-probe-" in probe and probe not in world.erased
+    killed = _item_namespaces(world)
+    assert world.erased == [probe]  # the probe is erased in preflight, the item is not
     monkeypatch.setattr(raw_sessions, "erase_on_exit", bench_namespaces.erase_on_exit)
     assert _paid(world, adapter, items, _resume_args(tmp_path)) == 0
-    assert probe in world.erased
+    assert set(killed) <= set(world.erased)
+    journal = raw_sessions.read_jsonl(tmp_path / "out" / "spend.jsonl")
+    assert {line["op"] for line in journal} == {"reserve", "settle"}
 
 
 def test_resume_with_no_journal_records_the_resume(

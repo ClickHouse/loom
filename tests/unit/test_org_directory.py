@@ -28,7 +28,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.identity.api import ops_org
-from server.identity.api.models_org import OrgCreateInput
+from server.identity.api.models_org import OrgCreateInput, OrgDeleteInput
 from server.identity.app import orgs as handlers
 from server.identity.store import org_replica
 from server.identity.workers import org_backfill, org_directory_sync
@@ -107,7 +107,7 @@ def test_boot_refuses_a_required_registry_with_no_router(monkeypatch: pytest.Mon
 
 def test_the_org_ops_are_a_platform_admins_and_name_their_target() -> None:
     declared = {op.name: op for op in ops_org.OPERATIONS}
-    assert set(declared) == {"org.create", "org.get", "org.list", "org.update"}
+    assert set(declared) == {"org.create", "org.delete", "org.get", "org.list", "org.update"}
     for op in declared.values():
         assert op.required_role == Role.PLATFORM_ADMIN
         assert "org" not in op.input_model.model_fields
@@ -136,6 +136,8 @@ async def test_the_org_ops_refuse_a_postgres_deployment_with_no_router_or_a_non_
         with pytest.raises(OrgRegistryUnavailableError, match="LOOM_CELL") as refused:
             await handlers.handle_create(OrgCreateInput(name="acme"))
         assert (refused.value.code, refused.value.status_code) == ("ORG_REGISTRY_UNAVAILABLE", 503)
+        with pytest.raises(OrgRegistryUnavailableError, match="LOOM_CELL"):
+            await handlers.handle_delete(OrgDeleteInput(name="acme"))
         monkeypatch.setattr(settings, "cell", "eu-2")
         monkeypatch.setattr(cell, "is_first", lambda: False)
         with pytest.raises(OrgRegistryUnavailableError, match="first cell"):

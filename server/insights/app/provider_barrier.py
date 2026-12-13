@@ -247,7 +247,7 @@ async def _authority_settled(
     try:
         async with asyncio.timeout_at(end):
             recorded = await pg_profile.recorded_authority(ch)
-            if own and recorded is None and settings.storage_authority == "clickhouse":
+            if own and recorded is None and not pg.enabled():
                 raise retirement.Uncertifiable(
                     "this ClickHouse has not recorded its storage authority yet "
                     "(a boot with LOOM_BOOT_MIGRATE on records it)"
@@ -255,7 +255,7 @@ async def _authority_settled(
             if (
                 recorded is None
                 or recorded.get("authority") not in ("clickhouse", "postgres")
-                or recorded["authority"] != settings.storage_authority
+                or recorded["authority"] != pg.authority()
                 or type(recorded.get("epoch")) is not int
                 or recorded["epoch"] <= 0
                 or UUID(str(recorded.get("deployment_id"))).int == 0
@@ -305,7 +305,7 @@ async def retire_process(ch: Any, *, end: float) -> bool:
                 return False
             gate.pg_sealed = True
         # A CH authority must not silently discard contradictory local PG ownership.
-        if settings.storage_authority == "clickhouse" and pg.authority_state_present():
+        if not pg.enabled() and pg.authority_state_present():
             return False
         if not await pg.close_pool_until(end=end) or not gate.quiescent:
             return False

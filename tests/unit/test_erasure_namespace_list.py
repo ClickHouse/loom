@@ -9,8 +9,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
-from server.erasure.api.erasure import ErasureRequestInput
+from server.core.errors import ValidationError as LoomValidationError
+from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
+from server.erasure.app import handlers
 from server.erasure.domain.scopes import parse_namespace_list, parse_purge_flag
 from server.erasure.store import census as erasure_census
 from server.erasure.store import mutations as erasure_mutations
@@ -128,6 +131,68 @@ def test_request_validator_rejects_empty_or_oversized_lists() -> None:
         )
     # a plain namespace scope is untouched by the validator
     ErasureRequestInput(org="o", scope_type="namespace", scope_value="ns", requester="r")
+
+
+_NAME = "acl-0123456789abcdef01234567"
+
+
+def test_a_namespace_list_holding_a_lone_surrogate_is_refused() -> None:
+    """Fails when a scope value UTF-8 cannot encode validates: no ledger row can hold it."""
+    with pytest.raises(ValidationError, match="lone surrogate"):
+        ErasureRequestInput(
+            org="o", scope_type="namespace_list", scope_value=f'["{_NAME}\udfff"]', requester="r"
+        )
+
+
+@pytest.mark.parametrize(
+    "scope_value",
+    [
+        json.dumps([f"{_NAME}\ud800"]),
+        json.dumps({"namespaces": ["plain", f"{_NAME}\ud800"], "purge": True}),
+    ],
+    ids=["a list", "an object"],
+)
+async def test_a_request_for_a_namespace_list_spelling_a_lone_surrogate_is_refused(
+    monkeypatch: pytest.MonkeyPatch, scope_value: str
+) -> None:
+    """Fails when `erasure.request` registers a saga for a name that the scope's own JSON
+    spells as an escape and UTF-8 cannot encode: it is no stored namespace, and no
+    statement can bind it. The refusal names the field, never the value."""
+    begun: list[Any] = []
+
+    async def _begin(input: Any) -> None:
+        begun.append(input)
+
+    monkeypatch.setattr(handlers, "begin_erasure", _begin)
+    assert scope_value.isascii()
+    request = ErasureRequestInput(
+        org="o", scope_type="namespace_list", scope_value=scope_value, requester="r"
+    )
+    with pytest.raises(LoomValidationError) as refused:
+        await handlers.handle_erasure_request(request)
+    detail = refused.value.to_detail()
+    assert detail["code"] == "VALIDATION_FAILED" and detail["field"] == "scope_value"
+    assert "lone surrogate" in detail["message"] and detail["message"].isascii()
+    assert begun == []
+    # The parser reads the scope as written, which a stored row needs.
+    assert parse_namespace_list(scope_value)[-1] == f"{_NAME}\ud800"
+
+
+@pytest.mark.parametrize("model", [ErasureRequestInput, ErasureExportInput])
+@pytest.mark.parametrize(
+    ("scope_type", "scope_value"),
+    [("user_id", "-\ud800"), ("namespace", "n\ud800")],
+    ids=["user", "namespace"],
+)
+def test_a_user_or_namespace_scope_holding_a_lone_surrogate_is_refused(
+    model: Any, scope_type: str, scope_value: str
+) -> None:
+    """Fails when an erasure or an export validates a scope no user id or namespace can
+    be, or when its refusal carries the value."""
+    with pytest.raises(ValidationError) as refused:
+        model(org="o", scope_type=scope_type, scope_value=scope_value, requester="r")
+    (error,) = refused.value.errors()
+    assert "lone surrogate" in error["msg"] and "ud800" not in ascii(error["msg"])
 
 
 async def test_saga_dispatch_passes_the_list_and_purge_to_the_namespace_saga(monkeypatch) -> None:

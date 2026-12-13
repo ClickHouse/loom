@@ -12,14 +12,17 @@ import pytest
 
 from server.core.hashing import hash_text
 from server.memory.domain.event_refs import (
+    _CUES,
     CUE_CLASSES,
     MAX_REFS,
+    NEAR_CUES,
     EventFlag,
     Found,
     ItemState,
     branch_state,
     closed_after_write,
     extract,
+    instruction,
     item_state,
     marks,
     phrase,
@@ -30,42 +33,37 @@ URL = "https://github.com/acme/widgets"
 
 # (text, the (ref, cue) pairs extract finds in it)
 POSITIVES = [
-    ("Auth refactor in progress, waiting on PR #4127.", [("4127", "waiting")]),
     ("Keep the old reader until #12 lands.", [("12", "until")]),
     ("Keep the gate off until #12 is merged.", [("12", "until")]),
     ("Re-enable the check once #12 is fixed.", [("12", "until")]),
     ("Turn the flag on after #12 is merged.", [("12", "until")]),
     ("Turn the flag on after #12 lands.", [("12", "until")]),
-    ("Waiting for #12 to be merged.", [("12", "waiting")]),
     ("Blocked until #12 lands.", [("12", "until")]),
-    ("Blocked by #12 and #13.", [("12", "blocked"), ("13", "blocked")]),
-    ("Blocked by #12, #13 or PR #14.", [("12", "blocked"), ("13", "blocked"), ("14", "blocked")]),
+    (
+        "Keep the gate off until #12, #13 or PR #14 land.",
+        [("12", "until"), ("13", "until"), ("14", "until")],
+    ),
     ("In progress on PR #77.", [("77", "in_progress")]),
     ("WIP in PR#77.", [("77", "in_progress")]),
     ("PR 77 is not merged yet.", [("77", "not_merged")]),
     ("PR 77 hasn't landed.", [("77", "not_merged")]),
     ("Draft PR #77 adds the loader.", [("77", "draft")]),
-    ("issue#9 is still open.", [("9", "open")]),
-    ("pull request #9 remains open.", [("9", "open")]),
-    ("TODO: drop the shim after issue #9.", [("9", "todo")]),
-    ("Follow-up in #55 moves the cleanup.", [("55", "todo")]),
-    ("The fix is pending review in PR #31.", [("31", "waiting")]),
-    ("The loader depends on #20.", [("20", "waiting")]),
     ("Gate is off; once #12 has merged, re-enable it.", [("12", "")]),
     ("A work in progress: once #12 has merged, re-enable it.", [("12", "in_progress")]),
-    ("Waiting on #0012.", [("12", "waiting")]),
+    ("Keep it until #0012 lands.", [("12", "until")]),
     (  # a near cue counts from each of its matches, not only the first
-        "The deploy waits for approval from the infra team today and the migration waits on #12.",
-        [("12", "waiting")],
+        "The deploy waits until the infra team approves it today and the migration until #12 "
+        "lands.",
+        [("12", "until")],
     ),
 ]
 NEGATIVES = [
     ("Fixed in #12.", [("12", "")]),
     ("#12 was merged last week.", [("12", "")]),
     ("#12 has been merged.", [("12", "")]),
-    ("Blocked work resolved by #12.", [("12", "")]),
+    ("Draft work resolved by #12.", [("12", "")]),
     ("See PR #12 for why.", [("12", "")]),
-    ("Waiting on #4127, a follow-up to #4090.", [("4127", "waiting"), ("4090", "")]),
+    ("Keep it until #4127 lands, see #4090.", [("4127", "until"), ("4090", "")]),
     ("This is the #1 priority.", [("1", "")]),
     ("The entity &#123; renders a brace.", []),
     ("Open page#12 in the guide.", []),
@@ -73,23 +71,42 @@ NEGATIVES = [
     ("Colours #ff0000 and #00ff00 stay.", []),
     ("Waiting on #000.", []),
     ("Nothing here names an item.", []),
+    # "waiting", "blocked", "open" and "TODO" wording cues nothing
+    ("Auth refactor waiting on PR #4127.", [("4127", "")]),
+    ("Waiting for #12 to be merged.", [("12", "")]),
+    ("The fix is pending review in PR #31.", [("31", "")]),
+    ("The loader depends on #20.", [("20", "")]),
+    ("Blocked by #12 and #13.", [("12", ""), ("13", "")]),
+    ("Blocked by #12, #13 or PR #14.", [("12", ""), ("13", ""), ("14", "")]),
+    ("issue#9 is still open.", [("9", "")]),
+    ("pull request #9 remains open.", [("9", "")]),
+    ("TODO: drop the shim after issue #9.", [("9", "")]),
+    ("Follow-up in #55 moves the cleanup.", [("55", "")]),
+]
+# (text, the (ref, cue) pairs extract finds in it): "waiting", "blocked", "open" or "TODO"
+# wording beside a cue's wording takes that cue
+KEPT_BESIDE_DROPPED = [
+    ("Auth refactor in progress, waiting on PR #4127.", [("4127", "in_progress")]),
+    ("Blocked by #12, still a draft.", [("12", "draft")]),
+    ("The fix is pending review, PR #31 is not merged yet.", [("31", "not_merged")]),
+    ("Blocked by #12 until the vendor ships.", [("12", "until")]),
 ]
 URLS = [
     (
-        f"Waiting on {URL}/pull/4127 to land.",
-        [Found("4127", "waiting", URL)],
+        f"Keep it until {URL}/pull/4127 lands.",
+        [Found("4127", "until", URL)],
     ),
     (
-        f"Still blocked by {URL}/issues/12, see #13 too.",
-        [Found("12", "blocked", URL), Found("13", "", "")],
+        f"Hold it until {URL}/issues/12 is fixed, see #13 too.",
+        [Found("12", "until", URL), Found("13", "", "")],
     ),
     (
         f"Read {URL}/pull/4127#discussion_r1 first.",
         [Found("4127", "", URL)],
     ),
     (
-        "Waiting on https://git.example.com:8443/acme/widgets/pull/5.",
-        [Found("5", "waiting", "https://git.example.com:8443/acme/widgets")],
+        "Until https://git.example.com:8443/acme/widgets/pull/5 lands, keep it.",
+        [Found("5", "until", "https://git.example.com:8443/acme/widgets")],
     ),
     (  # a URL cited as done takes no sentence-wide cue
         f"Fixed in {URL}/pull/12, the draft docs follow.",
@@ -104,10 +121,10 @@ URLS = [
 BRANCHES = [
     ("Auth work in progress on branch feat/x, no PR yet.", [("feat/x", "in_progress")]),
     ("The `fix/login-race` branch is a draft.", [("fix/login-race", "draft")]),
-    ("Waiting on feat/auth-tokens to land.", [("feat/auth-tokens", "waiting")]),
-    ("Blocked on branch 'spike_parser'.", [("spike_parser", "blocked")]),
+    ("Keep the shim until the work on feat/auth-tokens lands.", [("feat/auth-tokens", "until")]),
+    ("Not merged yet, branch 'spike_parser'.", [("spike_parser", "not_merged")]),
     ("WIP on origin/feat-z.", [("feat-z", "in_progress")]),  # the remote is dropped
-    ("Waiting on #12 and branch feat/y.", [("12", "waiting"), ("feat/y", "waiting")]),
+    ("Keep it until #12 and branch feat/y land.", [("12", "until"), ("feat/y", "until")]),
     ("See branch feat/x for the old reader.", [("feat/x", "")]),
     ("Branch: feat/x, in progress.", [("feat/x", "in_progress")]),
     ("Work in progress on the feat/x branch.", [("feat/x", "in_progress")]),
@@ -125,22 +142,22 @@ BRANCHES = [
     ("Builds on x86_64 only.", []),
     ("Keep the long-lived branch as it is, WIP.", []),
 ]
-# (text, its ref's cue): each class near its number, then far from it
+# (text, its ref's cue): a near class near its number, then far from it or past a clause
+# break, then the other classes far from it
 NEAR_AND_FAR = [
-    ("Waiting on #12.", "waiting"),
-    ("We are waiting for a reply from the platform team about #12.", ""),
-    ("Still waiting: #12 next.", ""),
-    ("Blocked by #12.", "blocked"),
-    ("The release is blocked for reasons unrelated to the small change in #12.", ""),
     ("Until #12 lands keep it.", "until"),
     ("Keep the old path until the nightly migration has finished everywhere, see #12.", ""),
+    ("Keep it until the release, unlike #12.", ""),
     (
         "We are waiting for a reply from the platform team about #12, work in progress.",
         "in_progress",
     ),
     ("Work in progress across many teams and many repositories and also in #12.", "in_progress"),
     ("A draft that touches many modules across the whole repository is #12.", "draft"),
-    ("Todo for the next release cycle once everyone is back is #12.", "todo"),
+    (
+        "Several reviews across many teams are still needed, so it is not merged yet: #12.",
+        "not_merged",
+    ),
 ]
 
 
@@ -150,6 +167,11 @@ def _pairs(found: list[Found]) -> list[tuple[str, str]]:
 
 @pytest.mark.parametrize(("text", "want"), POSITIVES + NEGATIVES)
 def test_extraction_fixture(text: str, want: list[tuple[str, str]]) -> None:
+    assert _pairs(extract(text)) == want
+
+
+@pytest.mark.parametrize(("text", "want"), KEPT_BESIDE_DROPPED)
+def test_a_kept_class_wins_over_dropped_wording(text: str, want: list[tuple[str, str]]) -> None:
     assert _pairs(extract(text)) == want
 
 
@@ -175,8 +197,8 @@ def test_near_cues_count_only_near_the_number(text: str, cue: str) -> None:
 
 
 def test_a_cued_mention_wins_over_an_uncued_one() -> None:
-    assert _pairs(extract("See #12 for why. Waiting on #12 still.")) == [("12", "waiting")]
-    assert _pairs(extract("Waiting on #12 still. See #12 for why.")) == [("12", "waiting")]
+    assert _pairs(extract("See #12 for why. Keep it until #12 lands.")) == [("12", "until")]
+    assert _pairs(extract("Keep it until #12 lands. See #12 for why.")) == [("12", "until")]
 
 
 def test_extraction_keeps_at_most_max_refs() -> None:
@@ -188,11 +210,11 @@ def test_extraction_keeps_at_most_max_refs() -> None:
     "text",
     [
         "",
-        "waiting on #12 " * 1_400_000,  # 20 MB
-        json.dumps({"status": "waiting on #12", "items": [{"pr": "#13"}]}),
+        "until #12 lands " * 1_250_000,  # 20 MB
+        json.dumps({"status": "until #12 lands", "items": [{"pr": "#13"}]}),
         bytes(range(256)).decode("latin-1") * 4,
         "#" * 50_000,
-        "waiting a b c d e f g h #1 a b c d e f g h " * 2_000,  # every cue far from its ref
+        "until a b c d e f g h #1 a b c d e f g h " * 2_000,  # every cue far from its ref
     ],
 )
 def test_extraction_is_total(text: str) -> None:
@@ -301,7 +323,7 @@ MERGED = ItemState("pr", "merged", "", T0, DAY2, "Rewrite the reader")
 def _ref(**fields: Any) -> dict[str, Any]:
     row = {
         "ref": "4127",
-        "cue": "waiting",
+        "cue": "in_progress",
         "code_namespace": "code-widgets",
         "inputs_hash": "inputs-1",
         "written_at": WRITTEN,
@@ -377,7 +399,31 @@ def test_every_cue_class_marks(cue: str) -> None:
     assert marks(_ref(cue=cue), MERGED, _head(), "inputs-1")
 
 
-def test_dropped_class_never_marks() -> None:
+def test_extraction_and_reads_know_the_same_classes() -> None:
+    """A class dropped from extraction is dropped from the honoured set too, and the
+    reverse, in the same `CUE_VERSION` bump."""
+    assert {cue for cue, _ in _CUES} == CUE_CLASSES
+    assert NEAR_CUES <= CUE_CLASSES
+
+
+@pytest.mark.parametrize(
+    ("cue", "text"),
+    [
+        ("waiting", "Waiting on PR #4127."),
+        ("blocked", "Blocked by #12."),
+        ("open", "issue#9 is still open."),
+        ("todo", "TODO: drop the shim after issue #9."),
+    ],
+)
+def test_dropped_class_never_marks(cue: str, text: str) -> None:
+    """A class extraction does not know: its wording cues nothing, and a row an older
+    build wrote under it, which stays until the event backfill extracts the memory
+    again, never marks."""
+    assert [f.cue for f in extract(text)] == [""]
+    assert not marks(_ref(cue=cue), MERGED, _head(), "inputs-1")
+
+
+def test_an_unknown_class_never_marks() -> None:
     """A row a newer build wrote under a class this build does not know never marks."""
     assert not marks(_ref(cue="stalled"), MERGED, _head(), "inputs-1")
 
@@ -421,7 +467,7 @@ AT = datetime(2026, 12, 9, 23, 30, tzinfo=UTC)
     ],
 )
 def test_phrase(fields: dict[str, Any], want: str) -> None:
-    flag = EventFlag(at=AT, cue="waiting", **fields)
+    flag = EventFlag(at=AT, cue="in_progress", **fields)
     assert phrase(flag) == want
     assert phrase(flag.model_dump()) == want
     assert phrase(flag.model_dump(mode="json")) == want
@@ -429,11 +475,11 @@ def test_phrase(fields: dict[str, Any], want: str) -> None:
 
 def test_phrase_dates_in_utc() -> None:
     at = datetime(2026, 12, 10, 1, 0, tzinfo=UTC).astimezone(datetime.now().astimezone().tzinfo)
-    flag = EventFlag(ref="#1", kind="pr", state="merged", at=at, cue="waiting")
+    flag = EventFlag(ref="#1", kind="pr", state="merged", at=at, cue="in_progress")
     assert phrase(flag) == "PR #1 merged 2026-12-10"
 
 
-FLAG = EventFlag(ref="#4127", kind="pr", state="merged", at=AT, cue="waiting")
+FLAG = EventFlag(ref="#4127", kind="pr", state="merged", at=AT, cue="in_progress")
 
 
 def test_slot_line_fits_and_reads() -> None:
@@ -456,3 +502,24 @@ def test_slot_line_cuts_long_keys() -> None:
     key, excerpt = line.removeprefix("Out of date: ").split(' "', 1)
     assert key.endswith("…")
     assert len(excerpt.split('"')[0]) == 24
+
+
+def test_instruction_names_process_actor_without_sign_in() -> None:
+    """Slot 1's line under its items says when to ask, keeps by memory_id and
+    content_sha256, and names `actor "process:you"` only on a server without sign-in,
+    where an MCP call carries no token. It fits the section's budget (64 tokens)."""
+    for single_user in (False, True):
+        for n in (1, 2):
+            text = instruction(single_user, n)
+            assert text.startswith("Before relying on ")
+            assert "memory_id and content_sha256" in text
+            assert text.endswith("change nothing without an answer.")
+            assert ('actor "process:you"' in text) is single_user
+            assert len(text) <= (256 if single_user else 232)
+    assert "relying on it," in instruction(False, 1) and "or keep it (" in instruction(False, 1)
+    assert "relying on these," in instruction(True, 2) and "or keep each (" in instruction(True, 2)
+    assert instruction(False, 1) == (
+        "Before relying on it, or at the end of the task, ask the user once whether to update, "
+        "delete or keep it (keep: loom_op memory.verify with the memory_id and content_sha256 "
+        "from loom_memory_get); change nothing without an answer."
+    )

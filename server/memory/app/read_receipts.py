@@ -241,8 +241,8 @@ def _replicas_can_erase() -> bool:
             _unrecorded,
         )
     else:
-        # The process's own heartbeat reads the list, and waits for a pool slot as a
-        # read does: a read load can close the gate while the store answers.
+        # The process's own heartbeat reads the list, on a connection slot of its own:
+        # the gate closes here when no beat read it inside the live window.
         log.warning(
             "read receipts not written: no recent read of the replica list "
             "(answers not recorded since the process started: %d)",
@@ -330,8 +330,9 @@ def _request_reader(input: Any) -> store.Reader:
     named_to_transport = request_identity()
     subject = _caller_subject()
     user_id, session_id = _read_as(input, subject, named_to_transport)
-    # The caller names the run, agent, user and session, and JSON can carry a lone
-    # surrogate: an insert cannot encode one, and fails with every row it carries.
+    # A token's claim can hold a lone surrogate (a request that names its run, agent,
+    # user or session with one is refused by the transports): an insert cannot encode
+    # one, and fails with every row it carries.
     return store.Reader(
         org=str(input.org),
         operation=current_operation(),

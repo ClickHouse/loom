@@ -51,6 +51,16 @@ export function noteToolRan(event, toolName, client, opts) {
   if (event === "PostToolUse" && isLoomTool(toolName)) noteHookRan(LOOM_CALL, event, client, opts);
 }
 
+/** Whether a PreToolUse `matcher` (a regular expression, as Codex reads it)
+ *  matches every Loom tool: tested on one no group names on its own. */
+function everyLoomTool(matcher) {
+  try {
+    return Boolean(matcher) && new RegExp(`^(?:${matcher})$`).test("mcp__loom__loom_memory_get");
+  } catch {
+    return false;
+  }
+}
+
 const ranAt = (script, event, env) => {
   try {
     return fs.statSync(markerPath(script, event, env)).mtimeMs;
@@ -98,8 +108,9 @@ export function untrustedHooks({
     const scripts = scriptsOf(groups.filter((g) => !g.matcher || g.matcher === "*"));
     check(scripts, event, Math.max(...scripts.map((s) => ranAt(s, event, env) ?? -Infinity)));
   }
-  // A group whose matcher names the Loom tools runs only before a Loom tool call.
-  const holds = scriptsOf((wiring.hooks.PreToolUse || []).filter((g) => /loom/.test(g.matcher || "")));
+  // A group whose matcher names every Loom tool runs before each Loom tool
+  // call; one that names some of them (the code hook's) is not checked.
+  const holds = scriptsOf((wiring.hooks.PreToolUse || []).filter((g) => everyLoomTool(g.matcher)));
   check(holds, "PreToolUse", ranAt(LOOM_CALL, "PostToolUse", env));
   if (!any) {
     return codexRoot

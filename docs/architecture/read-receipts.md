@@ -336,8 +336,10 @@ sends there, lets `run.complete` overwrite it, and drops the server's value on a
 sent again ([rolling upgrades](#rolling-upgrades)). The value may therefore choose which
 receipts a run is read by and never whose ([invariants](#invariants)).
 
-A reader string that UTF-8 cannot hold (a `run_id`, `agent`, `user_id` or `session_id`
-the caller named with a lone surrogate) is stored with `?` in place of the surrogate.
+A request that names its `run_id`, `agent`, `user_id` or `session_id` with a lone
+surrogate is refused with 422 `VALIDATION_FAILED`
+([security invariants](security.md#invariants)). A reader string from a token's claim
+that UTF-8 cannot hold is stored with `?` in place of the surrogate.
 
 ### A read scope that does not resolve
 
@@ -419,6 +421,17 @@ ORDER BY ts
 
 For a document, filter `kind = 'document'` with the source URI as `item_key`, and select
 `version AS revision, doc_version, chunk_idx`.
+
+A session capture that counts [user corrections](../features/memory/user-corrections.md)
+reads the memory keys its run was served, newest first (`keys_served_to_run`): the start
+pack, prompt recall and file context the session's reads were labelled with. The plugin's
+file-context lookups (`memory.for_file`) send the session's run in `X-Loom-Run-Id`, so
+the rows they print are filed under that run. The statement
+filters on `run_id` alone, which `run_id_bloom_idx` serves; an `OR session_id` would read
+the namespace's receipts of the whole month. For a correction of a memory the corrections
+call was shown but the session was not served, one more statement asks whether the session
+or its run read that key (`keys_read_in_session`). Both return key names only, which never leave the
+server.
 
 A [copy rule](copy-rules.md#candidates) whose conditions hold `served_to` reads the table
 when it is evaluated: the receipts of kind `memory` in the rule's source namespace, by
@@ -1127,7 +1140,12 @@ groups by the set of the two revisions each label was served.
   ledger's key, so ClickHouse applies a bound on it after `FINAL`
   (`defer_partition_pruning_after_final`, on by default) and skips no part for it.
   Past the caller-shaped ceilings it answers 422, which says to send a shorter window
-  or a narrower task set.
+  or a narrower task set. This statement and the one that counts the sides each return
+  `groupBitXor` of `sipHash64` of the labels of a side's runs, a value of fixed size
+  that is the same in any order. `_cost` (`server/tasks/domain/revision_comparison.py`)
+  takes the cost row only when the two values are equal, so a side whose runs differ
+  between the two statements has an unknown cost on that call, and no turn of a run that
+  entered the side between them reaches its figures.
 - **Suite result sets are another plane's read.** For a memory, `sets_for_contents`
   (`server/knowledge/app/suite_results.py`) answers the result-set groups of the key
   under the two stored content hashes to an administrator of the namespace, the role
@@ -1200,11 +1218,13 @@ carries its total since the process started, so two lines of one kind subtract t
 loss between them. The `note failed` line alone is written each time. No line says that
 receipts are written again: rows from the statement above are the sign.
 
-A heartbeat that read load refuses a connection-pool slot stops receipts while reads
-still answer: the heartbeat reads the list of live replicas and waits for a slot as a
-read does. When the `no recent read` line repeats and the store answers, the process is
-short of pool slots for its read load (`LOOM_CH_POOL_MAXSIZE`,
-[statement deadlines](clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
+The heartbeat's statements take a connection slot of their own beside the request pool
+([the client's gates](clickhouse.md#statement-classes-deadlines-and-traffic-classes)), so
+read load that fills the pool does not stop receipts. The `no recent read` line means
+that no beat of the process has read the list of live replicas for three heartbeat
+intervals (30 s by default). A beat writes the process's row before it reads the list,
+so a failed write leaves the list unread. When the line repeats while reads answer, the
+`instance heartbeat failed` log line names the error.
 
 No line in the last few minutes and no rows: `read_receipts_enabled` is off, or the
 requests run a mirror leg.
@@ -1325,11 +1345,15 @@ only when every live replica's schema is at the table's migration or later
 (`every_live_replica_at` in `server/core/instances.py`). A receipt already in the
 process's receipt queue stays there until the process's sender writes it. The gate also
 closes while the process has no recent read of the list of live replicas: with none, it
-cannot tell that no older replica serves. The process's heartbeat reads the list and
-waits for a connection-pool slot as a read does, so read load that fills the pool closes
-the gate while reads still answer. Answers in that time get no receipt. The process logs
-which of the two causes closed the gate, at most once a minute, with the answers not
-recorded since it started. That line and its total are the sign
+cannot tell that no older replica serves. The process's heartbeat reads the list on a
+connection slot of its own beside the request pool
+([the client's gates](clickhouse.md#statement-classes-deadlines-and-traffic-classes)), so
+read load that fills the pool does not close the gate. It closes when no beat has read
+the list for three heartbeat intervals (30 s by default): a beat writes the process's
+row before it reads the list, so a failed write leaves the list unread. Answers given
+while the gate is closed get no receipt. The process logs which of the two causes closed
+the gate, at most once a minute, with the answers not recorded since it started. That
+line and its total are the sign
 ([checking that receipts are written](#checking-that-receipts-are-written)).
 
 Before a rollback to an older build, the operator turns `read_receipts_enabled` off for

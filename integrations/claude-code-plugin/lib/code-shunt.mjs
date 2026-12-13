@@ -20,10 +20,10 @@
 // policy's: the file must be unchanged since the indexed commit, the call not
 // a repeat, its budget not spent, and the index must answer in full.
 //
-// Shell parsing lives in shell-command.mjs, accounting in shunt-ledger.mjs,
-// which repository the checkout is in repo-scope.mjs, the closed sets the
-// verdicts name in code-contract.mjs, the GitHub issue search in
-// tracker-shunt.mjs.
+// Shell parsing lives in shell-command.mjs, the event spool in
+// code-events.mjs, which repository the checkout is in repo-scope.mjs, the
+// closed sets the verdicts name in code-contract.mjs, the GitHub issue search
+// in tracker-shunt.mjs.
 
 export const DEFAULT_MAX_LINES = 800;
 

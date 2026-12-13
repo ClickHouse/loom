@@ -6,9 +6,10 @@ The documents are copies of one document the server wrote, made in ClickHouse, s
 chunk carries that document's vector and a search for its text finds each of them at
 distance 0. A search scoped to one address therefore returns every chunk of it a
 reader counts as live: a retired version that became live and a live chunk that went
-both change its answer. Eight searches run between the two deletes of every statement
-pair, where the other order of the deletes shows retired versions as live, and eight
-more after the pass.
+both change its answer. Eight searches run after the chunk delete of every list of
+versions and eight before the delete of its retirement rows, where the other order of
+the deletes shows retired versions as live, and eight more after the pass. The view
+wrote the copies' postings: the pass removes those of the versions it deletes.
 
 The pass is driven by calling it, on the test's own organization: its walk reads every
 organization's retired versions, and the client it is given drops the others' rows.
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 import uuid
 from datetime import timedelta
 from pathlib import Path
@@ -110,17 +112,21 @@ def _counts(ch_client: Any, ns: str) -> dict[str, int]:
             f"SELECT count() FROM loom.chunks WHERE {scope} AND {live_chunk_sql(namespace='ns')}"
         ),
         "retired": one(f"SELECT count() FROM loom.chunk_supersessions FINAL WHERE {scope}"),
+        # The chunk rows of the copies' postings, one a chunk.
+        "postings": one(f"SELECT count() FROM loom.chunk_terms FINAL WHERE {scope} AND term = ''"),
     }
 
 
 class _OwnOrg:
-    """The server's client for a pass over this test's organization: the walk's rows of
-    other organizations are dropped, and `between` runs between the two deletes of each
-    pair, whichever table the first one names."""
+    """The server's client for a pass over one organization, this file's unless `org`
+    names another: the walk's rows of other organizations are dropped, and `between`
+    runs after the chunk delete of each list of versions and again after the last
+    delete of its postings, before the delete of its retirement rows."""
 
-    def __init__(self, ch: Any, between: Any) -> None:
-        self._ch, self._between = ch, between
+    def __init__(self, ch: Any, between: Any, org: str = ORG) -> None:
+        self._ch, self._between, self._org = ch, between, org
         self.deletes: list[str] = []
+        self._uris: list[str] = []
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._ch, name)
@@ -128,29 +134,41 @@ class _OwnOrg:
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
         rows = await self._ch.query_all(sql, params=params, **kw)
         if "FROM loom.chunk_supersessions FINAL" in sql:
-            return [r for r in rows if r["org"] == ORG]
+            return [r for r in rows if r["org"] == self._org]
         return rows
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
-        assert params is not None and params["org"] == ORG
+        assert params is not None and params["org"] == self._org
         await self._ch.execute(sql, params=params, **kw)
-        self.deletes.append(sql.split()[2])
-        if len(self.deletes) % 2:
-            await self._between([uri for _, uri, _ in params["rows"]])
+        table = sql.split()[2]
+        self.deletes.append(table)
+        if table == "loom.chunks":
+            self._uris = [uri for _, uri, _ in params["rows"]]
+        # The postings' second delete is the one that is not waited for.
+        if table == "loom.chunks" or "lightweight_deletes_sync = 0" in sql:
+            await self._between(self._uris)
+
+
+async def _settled(ch: Any, deadline_s: float = 120.0) -> None:
+    """Wait until no mutation of the chunks, their postings or the retirement rows is
+    unfinished: another test's, or the pass's own last delete of postings, which it does
+    not wait for."""
+    end = time.monotonic() + deadline_s
+    while await store.unfinished_mutations(ch):
+        assert time.monotonic() < end, "a mutation of the purged tables stays unfinished"
+        await asyncio.sleep(0.5)
 
 
 async def _purge(ch: Any) -> worker.Purged:
     """One pass from the organization's first key; a pass that another test's mutation
-    of the two tables ended is run again once that mutation is done."""
+    of the purged tables ended is run again once that mutation is done."""
     result = worker.Purged(after=(ORG, "", "", "", 0))
     for _ in range(20):
         result = await worker.purge(ch, now=naive_utc_now(), window_s=WINDOW_S, after=result.after)
         if result.stopped != "mutation":
             break
-        for _ in range(240):
-            if not await store.unfinished_mutations(ch):
-                break
-            await asyncio.sleep(0.5)
+        await _settled(ch)
+    await _settled(ch)
     return result
 
 
@@ -170,7 +188,12 @@ async def test_a_search_during_a_purge_serves_only_live_versions(
         )
         assert r.status_code == 200, r.text[:400]
         live = _load(ch_client, ns)
-        assert _counts(ch_client, ns) == {"chunks": 3 * DOCS, "live": DOCS, "retired": 2 * DOCS}
+        assert _counts(ch_client, ns) == {
+            "chunks": 3 * DOCS,
+            "live": DOCS,
+            "retired": 2 * DOCS,
+            "postings": 3 * DOCS,
+        }
 
         async def served(uri: str) -> list[str]:
             """What a search for the shared text returns of one address."""
@@ -207,11 +230,14 @@ async def test_a_search_during_a_purge_serves_only_live_versions(
         await search(every)
 
     assert (result.stopped, result.swept, result.purged) == ("", True, 2 * DOCS)
-    # The deletes came in pairs, chunks first, and the searches ran between each pair.
-    assert own.deletes == ["loom.chunks", "loom.chunk_supersessions"] * result.deletes
+    assert result.postings_kept == 0
+    # Each list of versions: its chunks, its postings (term rows, then every row), its
+    # retirement rows. The searches ran after the first and before the last.
+    part = ["loom.chunks", "loom.chunk_terms", "loom.chunk_terms", "loom.chunk_supersessions"]
+    assert own.deletes == part * result.deletes
     assert 1 <= result.deletes <= worker.MAX_DELETES
-    assert len(searched) == SEARCHES * (result.deletes + 1)
-    assert _counts(ch_client, ns) == {"chunks": DOCS, "live": DOCS, "retired": 0}
+    assert len(searched) == SEARCHES * (2 * result.deletes + 1)
+    assert _counts(ch_client, ns) == {"chunks": DOCS, "live": DOCS, "retired": 0, "postings": DOCS}
     # The caller's own document, written through the API, keeps its chunk.
     seed = ch_client.query(
         "SELECT count() FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String}"

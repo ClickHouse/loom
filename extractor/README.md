@@ -7,7 +7,11 @@ Linux a non-dumpable one, on macOS one under a Seatbelt profile), and holds no
 Loom or database credential. It runs on Linux and macOS.
 
 It parses Markdown, HTML, plain text, SQL, TOML, CSV, PDF, DOCX, PPTX, XLSX
-and, when pyarrow is installed, Parquet.
+and, when pyarrow is installed, Parquet. Its capabilities declare `hidden_text`:
+each DOCX, HTML and PDF artifact marks the text the file hides from its reader
+(a vanished Word run, a `display:none` element, invisible PDF text) and says
+whether it checked the whole file
+([hidden text](../docs/architecture/document-extraction.md#hidden-text)).
 Another extractor (for a format this one does not parse, or a utility an
 operator prefers) serves the same wire contract:
 [extractor contract](../docs/reference/extractor-contract.md).

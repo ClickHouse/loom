@@ -49,6 +49,27 @@ def test_a_key_with_only_deleted_rows_is_not_held(monkeypatch: pytest.MonkeyPatc
     assert len(asked) == 1
 
 
+@pytest.mark.parametrize("postgres", [False, True])
+def test_the_store_reads_sequentially_only_under_clickhouse(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Under the Postgres authority every caller reads inside the barrier, which decides
+    whether the read is sequential; under ClickHouse the statement asks for it itself."""
+    from server.core import pg
+
+    sent: list[str] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            sent.append(sql)
+            return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    asyncio.run(memory_repo.rows_at_keys(ORG, NS, ["k"], ch=_CH()))
+    (sql,) = sent
+    assert ("select_sequential_consistency" in sql) is not postgres
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_a_live_row_of_any_identity_holds_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """Run against the table: the store's two rows a key are enough to tell a key some

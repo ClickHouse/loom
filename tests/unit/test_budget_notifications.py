@@ -121,6 +121,28 @@ async def test_an_existing_event_deduplicates_repeated_checks(
     delivery["insert"].assert_not_awaited()
 
 
+async def test_a_stored_warning_starts_no_further_delivery(
+    warning: BudgetWarning, delivery: dict[str, Any]
+) -> None:
+    """Once its event is stored, written here or found stored, a check that crosses the
+    share again schedules nothing. A warning not stored is tried again."""
+    assert await alerts.deliver(warning)
+    found = replace(warning, user_id="bob")
+    delivery["exists"].return_value = {1}
+    assert not await alerts.deliver(found)
+    before = set(alerts._tasks)
+    alerts.schedule(warning)
+    alerts.schedule(found)
+    assert set(alerts._tasks) == before
+    fenced = replace(warning, user_id="carol")
+    delivery["take"].return_value = None  # the writer lease is busy
+    delivery["exists"].return_value = set()
+    assert not await alerts.deliver(fenced)
+    alerts.schedule(fenced)
+    assert len(set(alerts._tasks) - before) == 1
+    await asyncio.gather(*alerts._tasks)
+
+
 @pytest.mark.parametrize(
     "erasures",
     [

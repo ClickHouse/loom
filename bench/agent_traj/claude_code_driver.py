@@ -128,7 +128,7 @@ class DriverConfig:
     shunt_repo: str = ""  # owner/name the shunt resolves the checkout to
     mcp_server_name: str = "loom"
     read_cap: int = 0  # arm D: Read limit ceiling (lines); 0 = no cap
-    shunt_report: bool = False  # ship shunt_hit/pass rows to the server
+    shunt_report: bool = False  # record the hook's events on the server (code.hook_events)
     # per-arm loom URL override (arm E: a second isolated server with a
     # different deployment default); arms not listed use `loom_url`
     arm_urls: dict[str, str] = field(default_factory=dict)
@@ -155,8 +155,8 @@ def transcript_path(cell_dir: Path) -> Path:
 
 
 def build_shunt_only_plugin(src: Path, dest: Path, *, read_cap: int = 0) -> Path:
-    """Copy the repository plugin's lib/ and the shunt hook into `dest` with a
-    hooks.json that wires ONLY PreToolUse loom-code-shunt. With `read_cap`
+    """Copy the repository plugin's lib/, the shunt hook and its events flusher
+    into `dest` with a hooks.json that wires ONLY PreToolUse loom-code-shunt. With `read_cap`
     > 0 a second PreToolUse hook clamps Read.limit to the cap (arm D)."""
     dest.mkdir(parents=True, exist_ok=True)
     (dest / ".claude-plugin").mkdir(exist_ok=True)
@@ -164,7 +164,8 @@ def build_shunt_only_plugin(src: Path, dest: Path, *, read_cap: int = 0) -> Path
     if (dest / "lib").exists():
         shutil.rmtree(dest / "lib")
     shutil.copytree(src / "lib", dest / "lib")
-    shutil.copy2(src / "hooks" / "loom-code-shunt.mjs", dest / "hooks" / "loom-code-shunt.mjs")
+    for hook in ("loom-code-shunt.mjs", "loom-code-events-flush.mjs"):
+        shutil.copy2(src / "hooks" / hook, dest / "hooks" / hook)
     manifest = {
         "name": "loom-shunt-only",
         "version": "0.0.0-bench",
@@ -304,8 +305,8 @@ class ClaudeCliDriver:
     def env_for(self, arm: str, cell: Cell) -> dict[str, str]:
         env = dict(os.environ)
         env.update(self.cfg.extra_env)
-        # per-cell tmp: the shunt hook keeps its repo cache and decision log
-        # in $TMPDIR, so each cell owns its proof that the hook fired
+        # per-cell tmp: the shunt hook keeps its repo cache in $TMPDIR, so
+        # each cell owns its proof that the hook found the checkout indexed
         tmp = cell.cell_dir / "tmp"
         tmp.mkdir(parents=True, exist_ok=True)
         env["TMPDIR"] = str(tmp)
@@ -315,7 +316,6 @@ class ClaudeCliDriver:
             env["LOOM_BASE_URL"] = self.loom_url_for(arm)
             env["LOOM_API_KEY"] = self.cfg.loom_token
             env["LOOM_CODE_SHUNT"] = "on"
-            env["LOOM_SHUNT_LOG"] = "on"
             env["LOOM_SHUNT_REPORT"] = "on" if self.cfg.shunt_report else "off"
             if self.cfg.shunt_repo:
                 env["LOOM_CODE_REPO"] = self.cfg.shunt_repo
@@ -373,10 +373,6 @@ class ClaudeCliDriver:
                 argv, cwd=cell.workdir, env=env, stdout=fo, stderr=fe, timeout_s=self.cfg.timeout_s
             )
         dur = time.monotonic() - t0
-        # The shunt's per-user decision log, loom-shunt-log-<hash>.log (lib/tmp-state.mjs).
-        shunt_log = next(Path(env["TMPDIR"]).glob("loom-shunt-log-*.log"), None)
-        if shunt_log is not None:
-            shutil.copy2(shunt_log, cell.cell_dir / "shunt.log")
         cap_log = Path(env["TMPDIR"]) / "bench-read-cap.log"
         if cap_log.exists():
             shutil.copy2(cap_log, cell.cell_dir / "read_cap.log")
@@ -390,7 +386,6 @@ class ClaudeCliDriver:
             "returncode": rc,
             "timed_out": timed_out,
             "duration_s": round(dur, 2),
-            "shunt_log": shunt_log.exists(),
             "read_cap_log": cap_log.exists(),
             # What the hook's repo resolve wrote for this
             # checkout — a plugin arm whose cache says `indexed: false` never
