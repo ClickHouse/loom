@@ -551,8 +551,6 @@ async def search_sections(
         )
         if fatal is not None:
             raise fatal
-        if not isinstance(mem_result, BaseException):
-            await drop_off_line_search_hits(org, namespace, mem_result.results, include_scoped)
 
         # The QA verdict leads when the question is a defect report.
         payload: dict[str, Any] = {
@@ -569,6 +567,7 @@ async def search_sections(
         if isinstance(mem_result, Exception):
             payload["memory"] = {"error": _leg_error("memory", mem_result), "results": []}
         else:
+            await drop_off_line_search_hits(org, namespace, mem_result.results, include_scoped)
             memory = mem_result.model_dump()
             models = {
                 id(d): (d, m) for d, m in zip(memory["results"], mem_result.results, strict=True)
