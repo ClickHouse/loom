@@ -208,8 +208,8 @@ One of the `loom.integrity.*` gauges that read 0 on sound data is above 0: the i
 census, which walks every org on the workers-lease holder, found stored data that breaks an
 invariant. The defect already happened and will not drain; the gauge holds until a repair
 clears it, and drops within two walks of the repair. `graph_facts_unlinked`,
-`tombstone_status_drift`, `active_past_valid_to` and `orphan_graph_namespaces` are left out:
-they read above 0 on ordinary data ([integrity
+`divergent_entities`, `tombstone_status_drift`, `active_past_valid_to` and
+`orphan_graph_namespaces` are left out: they read above 0 on ordinary data ([integrity
 invariants](monitoring.md#integrity-invariants)).
 
 First step: the gauge that reads above 0, then its repair in the

@@ -653,14 +653,16 @@ def _register_integrity_gauges(meter: Any, _reading: Callable[[str], Callable[[A
     # --- invariants ------------------------------------------------------
     #
     # These answer "is the data self-consistent", not "how much work is
-    # queued". Both should read 0 forever; a non-zero value is a bug that has
-    # already happened, not a backlog that will drain.
+    # queued". Each description says whether ordinary data reads 0; where it
+    # does, a non-zero value is a bug that has already happened.
     meter.create_observable_gauge(
         name="loom.integrity.divergent_entities",
         callbacks=[_reading("divergent_entities")],
         description="Memories whose entities differ between loom.memory and "
         "loom.memory_embeddings — one copy is wrong and which reader you are "
-        "decides what you see. Should be 0.",
+        "decides what you see. Reads above 0 on ordinary data until the entity "
+        "extractor's heal copies the entities onto the search documents a write "
+        "could not see yet.",
         unit="1",
     )
     meter.create_observable_gauge(
@@ -675,9 +677,9 @@ def _register_integrity_gauges(meter: Any, _reading: Callable[[str], Callable[[A
         name="loom.integrity.orphan_graph_namespaces",
         callbacks=[_reading("orphan_graph_namespaces")],
         description="Namespaces holding entity edges with no live memory and "
-        "no live knowledge chunk — an erasure that stopped before its graph "
-        "step, or a namespace whose memories and documents were all deleted "
-        "(deletes keep edges). Should be 0 where no namespace lost all of them.",
+        "no live knowledge chunk. Reads above 0 on ordinary data once a "
+        "namespace's memories and documents are all deleted: only erasure "
+        "removes edges, so an erasure that stopped before its graph step counts too.",
         unit="1",
     )
     # Registry census: live memory with no owner row.
@@ -711,14 +713,16 @@ def _register_integrity_gauges(meter: Any, _reading: Callable[[str], Callable[[A
         name="loom.integrity.tombstone_status_drift",
         callbacks=[_reading("tombstone_status_drift")],
         description="Memory rows with tombstoned_at set and status != tombstoned "
-        "— dead to readers, alive to anything grouping by status. Should be 0.",
+        "— dead to readers, alive to anything grouping by status. "
+        "Reads above 0 on ordinary data: the expiry sweep's and memory.clear's "
+        "tombstones keep the row's status.",
         unit="1",
     )
     meter.create_observable_gauge(
         name="loom.integrity.active_past_valid_to",
         callbacks=[_reading("active_past_valid_to")],
-        description="Active memory rows whose own valid_to has passed and nothing "
-        "retired them. Should be 0.",
+        description="Active memory rows whose own valid_to has passed. "
+        "Reads above 0 on ordinary data: nothing retires a row when its valid_to passes.",
         unit="1",
     )
     meter.create_observable_gauge(

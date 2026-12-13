@@ -163,7 +163,7 @@ tests:
     input_series:
       - series: loom_integrity_orphan_vectors_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
         values: 0x10 4x20
-      - series: loom_integrity_divergent_entities_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+      - series: loom_integrity_live_ns_unregistered_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
         values: 0x30
     alert_rule_test:
       - eval_time: 5m
@@ -208,6 +208,17 @@ tests:
     input_series:
       - series: loom_integrity_orphan_graph_namespaces_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
         values: 3x30
+      - series: loom_integrity_orphan_vectors_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomIntegrityInvariantBroken
+        exp_alerts: []
+  - name: memories whose search documents the entity extractor's heal has not reached are no defect
+    interval: 1m
+    input_series:
+      - series: loom_integrity_divergent_entities_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 4x30
       - series: loom_integrity_orphan_vectors_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
         values: 0x30
     alert_rule_test:

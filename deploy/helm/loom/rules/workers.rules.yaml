@@ -44,15 +44,17 @@ groups:
           description: "The audit verifier has not verified the audit windows of the last {{ $value | humanizeDuration }}."
           runbook_url: __RUNBOOK_URL__#loomauditverifybehind
       # The census walks every org on the workers-lease holder, and each gauge here holds
-      # what it found until a repair clears it. graph_facts_unlinked counts what the last
-      # relink pass fixed, not a defect. The others read above 0 on ordinary data with no
-      # repair: an expired memory's tombstone keeps its status, nothing retires a row past
-      # its valid_to, and deleted memories and documents keep their entity edges, so a
-      # namespace whose memories are all gone counts as an orphan graph. All four stay out.
+      # what it found until a repair clears it. Five gauges stay out. graph_facts_unlinked
+      # counts what the last relink pass fixed. divergent_entities counts search documents
+      # an entity write could not see yet, which the entity extractor's heal copies every
+      # entity_heal_interval_seconds. tombstone_status_drift, active_past_valid_to and
+      # orphan_graph_namespaces read above 0 on ordinary data with no repair: an expired
+      # memory's tombstone keeps its status, nothing retires a row past its valid_to, and
+      # deletes keep entity edges, so a namespace whose memories and documents are all gone
+      # counts as an orphan graph.
       - alert: LoomIntegrityInvariantBroken
         expr: |
-          max(loom_integrity_divergent_entities_ratio{job="__JOB__"}) > 0
-          or max(loom_integrity_orphan_vectors_ratio{job="__JOB__"}) > 0
+          max(loom_integrity_orphan_vectors_ratio{job="__JOB__"}) > 0
           or max(loom_integrity_live_ns_unregistered_ratio{job="__JOB__"}) > 0
           or max(loom_integrity_live_rows_unregistered_ratio{job="__JOB__"}) > 0
           or max(loom_integrity_dim0_with_vector_ratio{job="__JOB__"}) > 0

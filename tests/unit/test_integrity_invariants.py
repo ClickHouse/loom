@@ -15,7 +15,8 @@ next instance of the class rather than one known bug.
 
 The distinction matters for how they are read. A level gauge (`embed_pending`) is
 expected to be non-zero and to drain. An invariant gauge is expected to be zero
-forever, and a non-zero reading is a bug that has already happened.
+forever, and a non-zero reading is a bug that has already happened, except the
+ones ordinary data reads above zero (`ABOVE_ZERO_ON_ORDINARY_DATA`).
 """
 
 from __future__ import annotations
@@ -131,14 +132,26 @@ def test_joins_use_the_full_tenancy_identity() -> None:
     assert "GROUP BY org, namespace, agent, user_id, session_id, memory_key" in sql
 
 
-def test_descriptions_say_the_expected_value_is_zero() -> None:
+# The gauges ordinary data reads above 0: the alert rule leaves them out.
+ABOVE_ZERO_ON_ORDINARY_DATA = {
+    "loom.integrity.divergent_entities",
+    "loom.integrity.orphan_graph_namespaces",
+    "loom.integrity.tombstone_status_drift",
+    "loom.integrity.active_past_valid_to",
+}
+
+
+def test_descriptions_say_what_ordinary_data_reads() -> None:
     """These read differently from level gauges and the description is the only
-    place a 3am reader learns that."""
+    place a 3am reader learns that: either a non-zero value is a defect, or ordinary
+    data reads above 0."""
     src = METRICS.read_text()
     for gauge in INVARIANT_GAUGES:
         idx = src.index(f'name="{gauge}"')
         block = src[idx : idx + 600]
-        assert "Should be 0" in block, (
-            f"{gauge}'s description must say it should be 0, so a non-zero "
-            "reading is not mistaken for a backlog that will drain"
+        expected = (
+            "Reads above 0 on ordinary data"
+            if gauge in ABOVE_ZERO_ON_ORDINARY_DATA
+            else "Should be 0"
         )
+        assert expected in block, f"{gauge}'s description must say {expected!r}"
