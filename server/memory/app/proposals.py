@@ -48,7 +48,7 @@ from server.knowledge.app import suite_checks
 from server.knowledge.domain import citation_pointer
 from server.memory.app import graph_write_marks, webhooks
 from server.memory.domain import proposal_triage as triage
-from server.memory.domain.capture_review import is_capture, split_peers
+from server.memory.domain.capture_review import is_capture, live_peers, split_peers
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
 from server.memory.domain.temporal_sql import VALUE_STATUSES
 from server.memory.domain.trust import hash_is_set
@@ -385,7 +385,11 @@ async def decide(
     # Every keep of a capture where the namespace is the decider's own is a person's
     # adoption of it, an attesting keep included, and replaces its writer's older rows.
     replacing = decision == "accept" and bool(decider.own_actor)
-    peers = await _capture_peers(org, namespace, picked) if replacing else {}
+    peers = (
+        await _accept_peers(org, namespace, picked, follow=replacing, ch=ch)
+        if decision == "accept"
+        else {}
+    )
     to_write: list[dict[str, Any]] = []
     decided: list[Any] = []
     self_reviewed: set[str] = set()
@@ -453,13 +457,17 @@ async def decide(
     return out
 
 
-async def _capture_peers(org: str, namespace: str, picked: dict[str, Any]) -> dict[str, Any]:
-    """The current versions of the peers the picked captures name, for `split_peers`:
-    read strongly, since a keep decides on them. No capture with a peer reads nothing."""
+async def _accept_peers(
+    org: str, namespace: str, picked: dict[str, Any], *, follow: bool, ch: Any
+) -> dict[str, Any]:
+    """The current versions of the peers the picked rows name, for `_keep_effects`: read
+    strongly, since an accept decides on them, and with the rows a retired peer's chain
+    leads to where a keep may replace (`follow`). No picked row with a peer reads
+    nothing."""
     from server.memory.app import capture_review
 
-    captures = [r for r in picked.values() if not isinstance(r, DecideResult) and is_capture(r)]
-    return await capture_review.peer_heads(org, namespace, captures, strong=True)
+    rows = [r for r in picked.values() if not isinstance(r, DecideResult)]
+    return await capture_review.peer_heads(org, namespace, rows, strong=True, follow=follow, ch=ch)
 
 
 def _keep_effects(
@@ -469,9 +477,10 @@ def _keep_effects(
     supersedes and the ids it flags as conflicting beside it. A keep that `replaces` (a
     capture, where the namespace is the decider's own) supersedes its writer's live rows
     under the same base key and flags the rest (`split_peers`); any other accept flags
-    every peer, as it always has."""
+    every peer still live or waiting (`live_peers`), so a row whose peers all retired
+    lands `active`."""
     if not replaces:
-        return [], [str(p) for p in (row.conflict_with or []) if p]
+        return [], live_peers(row, peers)
     gone, _edit_only, flagged = split_peers(row, peers)
     return gone, flagged
 

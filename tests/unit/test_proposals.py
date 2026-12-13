@@ -165,7 +165,12 @@ def repo(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["flagged"].append((ids, update(_proposal_row("fact", "active"))))
         return len(ids)
 
+    async def _by_ids(org: str, namespace: str, ids: list[str], **_: Any) -> dict[str, Any]:
+        by_id = {row.memory_id: row for row in rows.values()}
+        return {i: by_id[i] for i in ids if i in by_id}
+
     monkeypatch.setattr(memory_repo, "get_many_by_keys", _many)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", _by_ids)
     monkeypatch.setattr(memory_repo, "pending_heads_by_keys", _pending)
     monkeypatch.setattr(memory_repo, "whole_rows", _whole)
     monkeypatch.setattr(memory_repo, "mirror_status_to_embeddings", _mirror)

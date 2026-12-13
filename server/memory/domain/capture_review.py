@@ -6,10 +6,10 @@ memories it wrote, in a namespace that is its own) and the `mine` listing reach 
 only, never the namespace-wide proposals another rule holds for a person. `source_class`
 is server-stamped and both terms are columns, so the SQL twin scans no array.
 
-A capture over a key that already holds a fact waits beside it under a sibling key
-(`sibling_key`), and its `conflict_with` names the rows it would replace. A keep of it
-replaces (supersedes) its writer's own live rows under the same base key and flags the
-rest (`split_peers`)."""
+A capture over a key that already holds a fact, at the key or at a sibling key of its
+base key, waits beside it under its own sibling key (`sibling_key`), and its
+`conflict_with` names the rows it would replace. A keep of it replaces (supersedes) its
+writer's own live rows under the same base key and flags the rest (`split_peers`)."""
 
 from __future__ import annotations
 
@@ -39,8 +39,10 @@ def is_capture(row: Any) -> bool:
     return row_field(row, "source_class") == "extracted" and session != "-"
 
 
-# The suffix a sibling key ends with: `_r` and 6 hex digits of the value's hash.
-_SIBLING_SUFFIX = re.compile(r"_r[0-9a-f]{6}$")
+# The suffix a sibling key ends with: `_r` and 6 hex digits of the value's hash. A
+# statement that matches it binds it as a parameter (`fact_ids_by_keys`).
+SIBLING_SUFFIX = r"_r[0-9a-f]{6}$"
+_SIBLING = re.compile(SIBLING_SUFFIX)
 _SUFFIX_LEN = len("_r") + 6
 # How many `superseded_by` links a retired peer is followed to the row that replaced it:
 # one per sibling of the same held row kept in a later round.
@@ -50,8 +52,19 @@ HOPS = 3
 def base_key(key: str) -> str:
     """The key a sibling key was made from, as far as it fits beside the suffix: `key`
     without its sibling suffix, cut so a suffix fits within the extractor's key length.
-    A key and each of its siblings share one base key."""
-    return _SIBLING_SUFFIX.sub("", key)[: KEY_MAX_LEN - _SUFFIX_LEN].rstrip("_")
+    A key and each of its siblings share one base key.
+
+    So keys that share their first 56 characters (`KEY_MAX_LEN` less the suffix) share
+    one base key too: `_disambiguate_key`'s `<key[:62]>_2` beside a 64-character key is
+    one, and a keep of a capture over either replaces its writer's row at the other when
+    its `conflict_with` names that row."""
+    return _SIBLING.sub("", key)[: KEY_MAX_LEN - _SUFFIX_LEN].rstrip("_")
+
+
+def is_sibling(key: str, base: str) -> bool:
+    """Whether `key` is a sibling key of the base key `base`: `base`, `_r` and 6 hex
+    digits, as `fact_ids_by_keys` matches it."""
+    return _SIBLING.search(key) is not None and _SIBLING.sub("", key) == base
 
 
 def sibling_key(key: str, value_sha: str) -> str:
@@ -95,8 +108,16 @@ def split_peers(row: Any, heads: Mapping[str, Any]) -> tuple[list[Any], list[Any
                 gone.setdefault(memory_id, head)
         elif hops == 0:
             flagged.append(memory_id)
-    flagged = [i for i in dict.fromkeys(flagged) if i not in gone]
+    flagged = list(dict.fromkeys(flagged))
     return list(gone.values()), list(edit_only.values()), flagged
+
+
+def live_peers(row: Any, heads: Mapping[str, Any]) -> list[str]:
+    """The ids of `row`'s `conflict_with` whose current version in `heads` is live or
+    waiting: what an accept that replaces nothing flags beside it. A retired peer, or one
+    `heads` does not hold, is left as it is."""
+    ids = dict.fromkeys(str(p) for p in row_field(row, "conflict_with") or [] if p)
+    return [i for i in ids if i in heads and _status(heads[i]) in VALUE_STATUSES]
 
 
 def _chain_end(peer_id: str, heads: Mapping[str, Any]) -> tuple[Any, int]:

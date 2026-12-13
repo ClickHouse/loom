@@ -519,18 +519,16 @@ def _apply_verdicts(
 
 
 def _mark_replacements(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
-    """A capture moved to a sibling key names the held rows it replaces: they join its
-    proposal's conflict mark (after the peers its verdict marked), which records them on
-    the proposal alone until a keep. A row the verdict found a `duplicate` gets no mark:
-    the held row already holds its fact."""
-    marks = dict(plan.conflict_marks)
+    """A capture moved to a sibling key names the held rows it replaces in its own
+    `conflict_with`, before the insert: a proposal flags no peer until a keep, so no
+    write follows. The peers its verdict marked stay in `plan.conflict_marks`, which
+    merge with the stored ones. A row the verdict found a `duplicate` gets no mark: the
+    held row already holds its fact."""
     for row in plan.memory_rows:
         held = state.replaced.get(str(row["memory_key"]))
-        if not held or row.get("status") != "proposed":
-            continue
-        new_id = str(row["memory_id"])
-        marks[new_id] = list(dict.fromkeys([*marks.get(new_id, []), *held]))
-    plan.conflict_marks = list(marks.items())
+        if held and row.get("status") == "proposed":
+            stored = [str(p) for p in row.get("conflict_with") or []]
+            row["conflict_with"] = list(dict.fromkeys([*stored, *held]))
 
 
 def _version_of(row: Mapping[str, Any]) -> tuple[str, int]:

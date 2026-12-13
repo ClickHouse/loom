@@ -943,13 +943,16 @@ calling token when the request arrives, also for a deferred one, whose replay wr
 was settled then. Elsewhere `proposed` is named in `ignored_args` and the facts are served
 as before.
 
-- **A fact over a key that holds an accepted fact** waits beside it under a sibling
-  key, `<key>_r` and six hex characters of its value hash (the key is cut so the sibling
-  stays within 64 characters), with its evidence links. It names the rows that hold the
-  key, and the listing shows them as the rows a keep replaces: a keep supersedes the
+- **A fact over a key that holds an accepted fact**, at the key or at a sibling key of
+  it, waits beside it under its own sibling key, `<key>_r` and six hex characters of its
+  value hash (the key is cut so the sibling stays within 64 characters), with its
+  evidence links. A kept sibling counts, so a rule changed again in a later session
+  replaces the version kept last. It names the rows that hold the key and its
+  siblings, and the listing shows them as the rows a keep replaces: a keep supersedes the
   writer's own rows there (`kept_in_review`, never deleted, so `memory.restore` brings
-  one back) and flags another writer's. A fact whose sibling key holds an accepted fact
-  too is not written and is listed in `refused[]` with the verdict `review_required`.
+  one back) and flags another writer's. A fact whose own sibling key holds an accepted
+  fact is not written: the same text of the same identity folds into it, and any other
+  is listed in `refused[]` with the verdict `review_required`.
 - **A decision on a stored undecided memory** adopts nothing: it is written as a waiting
   fact, so the stored memory is not revised before its writer keeps the decision.
 - **A text its writer dropped in review before** is not proposed again: it is listed in

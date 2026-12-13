@@ -245,7 +245,7 @@ class _BulkWriteState:
     capture: bool = False
     rejected_shas: set[str] = field(default_factory=set)
     # A capture's sibling key -> the held rows its proposal replaces
-    # (`MemoryBulkSetInput._replaces`), recorded on the proposal as a conflict mark.
+    # (`MemoryBulkSetInput._replaces`), stored in the proposal's `conflict_with`.
     replaced: dict[str, list[str]] = field(default_factory=dict)
 
 

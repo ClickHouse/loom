@@ -154,6 +154,10 @@ class ProposalSource(BaseModel):
     state: SourceState = ""
 
 
+# The replaced memories a proposal names (`MemoryProposal.replaces`).
+REPLACES_SHOWN = 5
+
+
 class ReplacedMemory(BaseModel):
     memory_id: str
     # The stored content hash; "" for a high row.
@@ -254,15 +258,16 @@ class MemoryProposal(BaseModel):
     # without decision:proposed, its roles joined with the user's).
     kept_tags: list[str] = Field(default_factory=list)
     # On a session memory, in a namespace that is the caller's own: the live memories its
-    # writer wrote under the same key that keeping it replaces (superseded, restorable);
-    # one retired since stands for the memory that replaced it. At most 5;
-    # `replaces_total` counts them all.
-    replaces: list[ReplacedMemory] = Field(default_factory=list, max_length=5)
+    # writer wrote under the key it was captured over (or a sibling of it) that keeping
+    # it replaces: each superseded and restorable, except a `by_edit` one, which the keep
+    # flags and only an edit replaces. One retired since stands for the memory that
+    # replaced it. At most `REPLACES_SHOWN`; `replaces_total` counts them all.
+    replaces: list[ReplacedMemory] = Field(default_factory=list, max_length=REPLACES_SHOWN)
     replaces_total: int = 0
     # How many memories accepting it flags as conflicting beside it. On a session memory
     # in a namespace that is the caller's own: the live or waiting memories it does not
     # replace (another writer's, another key's, or a `by_edit` one). On any other
-    # proposal: its `conflict_with` count, as an accept flags them.
+    # proposal: those of its `conflict_with` still live or waiting.
     flagged_total: int = 0
 
 

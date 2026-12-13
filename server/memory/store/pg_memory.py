@@ -2853,6 +2853,28 @@ async def live_key_heads(
     return [_counted(r) for r in rows]
 
 
+async def live_sibling_heads(
+    org: str, namespace: str, bases: Sequence[str], suffix: str
+) -> list[dict[str, Any]]:
+    """The heads in `namespace`, of every identity, whose key is a base key of `bases`
+    followed by a match of `suffix` (a regular expression anchored at the end): each
+    one's key, id and status, without its row, for `fact_ids_by_keys`."""
+    wanted = sorted({b for b in bases if not pg.unstorable(b)})
+    if not wanted or pg.unstorable((org, namespace)):
+        return []  # no head holds what Postgres cannot store
+    rows = await pg.fetch(
+        "SELECT memory_key, memory_id::text AS memory_id,"
+        " coalesce(row->>'status', 'active') AS status FROM loom.memory_current"
+        " WHERE org = $1 AND namespace = $2 AND row->>'tombstoned_at' IS NULL"
+        " AND memory_key ~ $3 AND regexp_replace(memory_key, $3, '') = ANY($4::text[])",
+        org,
+        namespace,
+        suffix,
+        wanted,
+    )
+    return [dict(r) for r in rows]
+
+
 async def newest_live_ids(
     org: str, pairs: Iterable[tuple[str, str]], *, scope: Any
 ) -> list[dict[str, Any]]:

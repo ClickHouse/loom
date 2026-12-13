@@ -22,6 +22,7 @@ from server.identity.domain.read_scope import (
     scope_where,
 )
 from server.memory.domain import memory_stage
+from server.memory.domain.capture_review import SIBLING_SUFFIX
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.identity_columns import IdentityColumn
@@ -869,35 +870,62 @@ async def keys_holding_facts(
     return set(await fact_ids_by_keys(org, namespace, keys, ch=ch))
 
 
+# The sibling keys of one base key `fact_ids_by_keys` returns at most: a keep replaces
+# its writer's siblings, so a base key holds few live ones.
+_SIBLINGS_READ = 32
+# `fact_ids_by_keys`' leg for the sibling keys of the base keys it is given.
+_SIBLING_LEG = (
+    " OR (match(memory_key, {sibling:String})"
+    " AND replaceRegexpOne(memory_key, {sibling:String}, '') IN {bases:Array(String)})"
+)
+
+
 async def fact_ids_by_keys(
-    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    bases: Sequence[str] = (),
+    ch: _CHClient | None = None,
 ) -> dict[str, list[str]]:
-    """Each key of `keys` that any identity of the namespace holds as a live, accepted
-    fact (active, conflicted or duplicate), with the ids of the rows that hold it. Read
-    with sequential consistency: it gates a write; under Postgres, from the authority's
-    heads. No key issues no statement."""
-    wanted = sorted(set(keys))
-    if not wanted:
+    """Each key of `keys`, and each sibling key of a base key of `bases` (the base, `_r`
+    and 6 hex digits, `capture_review.is_sibling`), that any identity of the namespace
+    holds as a live, accepted fact (active, conflicted or duplicate), with the ids of the
+    rows that hold it. Read with sequential consistency: it gates a write; under
+    Postgres, from the authority's heads. No key and no base issues no statement."""
+    wanted, families = sorted(set(keys)), sorted(set(bases))
+    if not wanted and not families:
         return {}
     if pg.enabled():
-        heads = await pg_memory.live_key_heads(org, namespace, wanted, scope=WHOLE_NAMESPACE)
+        heads = [
+            *await pg_memory.live_key_heads(org, namespace, wanted, scope=WHOLE_NAMESPACE),
+            *await pg_memory.live_sibling_heads(org, namespace, families, SIBLING_SUFFIX),
+        ]
         held: dict[str, list[str]] = {}
         for h in heads:
             if h.get("status") in LIVE_STATUSES:
-                held.setdefault(str(h["memory_key"]), []).append(str(h["memory_id"]))
+                ids = held.setdefault(str(h["memory_key"]), [])
+                if str(h["memory_id"]) not in ids:
+                    ids.append(str(h["memory_id"]))
         return held
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT memory_key, groupArray(toString(memory_id)) AS ids
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
-          AND status IN ('active', 'conflicted', 'duplicate')
+          AND (memory_key IN {{keys:Array(String)}}{_SIBLING_LEG if families else ""})
+          AND tombstoned_at IS NULL AND status IN ('active', 'conflicted', 'duplicate')
         GROUP BY memory_key
         LIMIT {{n:UInt32}}
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
         """,
-        params={"org": org, "ns": namespace, "keys": wanted, "n": len(wanted)},
+        params={
+            "org": org,
+            "ns": namespace,
+            "keys": wanted,
+            "n": len(wanted) + _SIBLINGS_READ * len(families),
+            **({"sibling": SIBLING_SUFFIX, "bases": families} if families else {}),
+        },
     )
     return {str(r["memory_key"]): [str(i) for i in r["ids"]] for r in rows}
 

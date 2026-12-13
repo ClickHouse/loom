@@ -274,11 +274,13 @@ full stop covers it.
     memories N holds for their writer's review to every caller that may list the
     namespace's proposals, and serves none of them. N-1 refuses a `memory.proposal_decide`
     with `decision: "reopen"` with a 422, and a writer's decide below admin with a 403.
-    N stores a held capture over a key that holds a fact under a sibling key with
-    `conflict_with` naming the rows that hold it; N-1 refuses that capture as
-    `review_required`. N-1's listing serves no `replaces` or `flagged_total`, and its keep
-    of such a capture flags every peer, as it does for any accepted proposal, where N
-    supersedes the writer's replaced rows (`kept_in_review`). An N-1 replica that reads
+    N stores a held capture over a key that holds a fact, at the key or at a sibling key
+    of it, under its own sibling key with `conflict_with` naming the rows that hold
+    them; N-1 refuses that capture as `review_required` where the key itself holds the
+    fact, and stores it waiting at the key where only a sibling does. N-1's listing
+    serves no `replaces` or `flagged_total`, and its keep of such a capture flags every
+    peer, as it does for any accepted proposal, where N supersedes the writer's
+    replaced rows (`kept_in_review`). An N-1 replica that reads
     the audit reason `kept_in_review` shows it as stored.
     A row N stores in these paths is an ordinary proposal, or an `active` row with no
     attestation, so a rollback leaves nothing N-1 cannot read.

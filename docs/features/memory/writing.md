@@ -815,7 +815,8 @@ and a rejection can carry a reason. The tab does not undo a rejection:
 the proposal back in the queue, waiting again from that moment.
 A call decides one pending row of a key, and the tab offers no decision for a key
 that more than one listed proposal holds. Accepting a proposal that recorded a
-contradiction while on trial stores it `conflicted`, and it waits on the **Conflicts** tab.
+contradiction while on trial stores it `conflicted`, and it waits on the **Conflicts** tab,
+unless every row it contradicted has been retired since.
 An administrator can also tick rows and decide them in one call. **Reject…** takes any
 number of the listed rows: its plan shows each row's key, proposer and preview, takes one
 optional reason for all of them, and sends the hashes the list served. **Accept…** takes
@@ -1030,8 +1031,9 @@ and its sibling keys ([held for the writer's review](./extraction.md#held-for-th
 (neither for a `high` row), its `kept_tags`, and `by_edit` for a pinned, locked or
 definition row, which the keep flags and only an edit replaces; `replaces_total` counts
 them all. `flagged_total` counts the other peers a keep flags as conflicting beside it.
-Every other row's `flagged_total` is the length of its `conflict_with`, and its
-`replaces` is empty. A row outside the caller's read scope is left out of both.
+Every other row's `flagged_total` counts the rows of its `conflict_with` still live or
+waiting, which an accept flags, and its `replaces` is empty. A row outside the caller's
+read scope is left out of both.
 
 ```console
 $ loom call memory.proposals memory_keys:='["deploy_window"]'

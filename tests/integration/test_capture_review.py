@@ -269,6 +269,36 @@ async def test_two_siblings_kept_in_one_round_leave_one_served(
 
 
 @needs_own
+async def test_a_rule_changed_again_replaces_the_sibling_kept_last(
+    notes: None, space: _Space, connected: None
+) -> None:
+    """Fails when a rule changed in a second session and kept, then changed again in a
+    third under the same key, leaves the third capture at that key (it holds nothing
+    since the first keep), does not list the kept sibling as what it replaces, or leaves
+    more than one version served once kept."""
+    old = _hold(space, "deploys run on Mondays")
+    await _capture(space, "s1", said="Note deploy_day reads deploys run on Tuesdays.")
+    [(first_key, first)] = _siblings(_waiting(space, 1)).items()
+    kept = space.decide("accept", {first_key: first["content_sha256"]}, space.agent)
+    assert kept.status_code == 200 and kept.json()["results"][0]["code"] == "", kept.text[:400]
+
+    out = await _capture(space, "s2", said="Note deploy_day reads deploys run on Fridays.")
+    assert out.refused == [], out
+    [(last_key, last)] = _siblings(_waiting(space, 1)).items()
+    assert last_key != first_key, last
+    assert [r["memory_id"] for r in last["replaces"]] == [first["memory_id"]], last
+    kept = space.decide("accept", {last_key: last["content_sha256"]}, space.agent)
+    assert kept.status_code == 200 and kept.json()["results"][0]["code"] == "", kept.text[:400]
+    heads = await _rows(space, old, first["memory_id"], last["memory_id"])
+    statuses = {i: h["status"] for i, h in heads.items()}
+    assert statuses == {
+        old: "superseded",
+        first["memory_id"]: "superseded",
+        last["memory_id"]: "active",
+    }, statuses
+
+
+@needs_own
 async def test_a_keep_over_a_pinned_row_flags_it_and_lists_it_as_replaced_by_edit(
     notes: None, space: _Space, connected: None
 ) -> None:

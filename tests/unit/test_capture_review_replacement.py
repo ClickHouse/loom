@@ -23,8 +23,15 @@ from server.memory.app.bulk_rows import _BulkWriteState
 from server.memory.app.bulk_verdicts import BulkVerdictPlan
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain import memory_stage
-from server.memory.domain.capture_review import HOPS, base_key, sibling_key, split_peers
-from server.memory.domain.extracted_facts import KEY_MAX_LEN
+from server.memory.domain.capture_review import (
+    HOPS,
+    base_key,
+    is_sibling,
+    sibling_key,
+    split_peers,
+)
+from server.memory.domain.extracted_facts import KEY_MAX_LEN, _disambiguate_key
+from server.memory.store import fact_ids_by_keys
 from server.observability import degradations
 from tests.unit.principals import acting_as, principal
 from tests.unit.proposal_caller import decide_as_caller, own_namespace
@@ -43,8 +50,8 @@ SIBLING = sibling_key("deploy_day", sha256_value(NEW))
 
 def test_a_sibling_key_is_stable_and_keeps_within_the_key_length() -> None:
     """Fails when one text gets two siblings, when a sibling's suffix is kept on its own
-    sibling, or when a long key's sibling passes the extractor's key length or loses
-    its base key."""
+    sibling, when a long key's sibling passes the extractor's key length or loses its
+    base key, or when a key of another base key or suffix reads as a sibling."""
     sha = sha256_value(NEW)
     assert SIBLING == f"deploy_day_r{sha[:6]}" == sibling_key("deploy_day", sha)
     assert base_key(SIBLING) == base_key("deploy_day") == "deploy_day"
@@ -54,6 +61,9 @@ def test_a_sibling_key_is_stable_and_keeps_within_the_key_length() -> None:
     long_sibling = sibling_key(long_key, sha)
     assert len(long_sibling) <= KEY_MAX_LEN
     assert base_key(long_sibling) == base_key(long_key)
+    assert is_sibling(long_sibling, base_key(long_key)) and is_sibling(SIBLING, "deploy_day")
+    assert not is_sibling("deploy_days_r123456", "deploy_day")
+    assert not is_sibling("deploy_day_r12345", "deploy_day")
 
 
 # --- what a keep does to each peer -------------------------------------------------------
@@ -150,6 +160,19 @@ def test_a_row_no_retirement_may_take_is_revised_and_flagged_never_superseded(
     assert gone == [] and [h.memory_id for h in edit_only] == ["held"] and flagged == ["held"]
 
 
+def test_long_keys_that_share_their_first_56_characters_count_as_one_base_key() -> None:
+    """Pins the limit `base_key` documents: `_disambiguate_key`'s `<key[:62]>_2` beside a
+    64-character key shares its base key, so a keep of a capture over one supersedes its
+    writer's row at the other when its `conflict_with` names that row. Fails when the
+    limit moves without its docstring."""
+    long_key = "k" * KEY_MAX_LEN
+    twin = _disambiguate_key(long_key, {long_key})
+    assert twin != long_key and base_key(twin) == base_key(long_key)
+    capture = _capture("twin", key=sibling_key(long_key, sha256_value(NEW)))
+    gone, edit_only, flagged = split_peers(capture, {"twin": _head("twin", twin)})
+    assert ([h.memory_id for h in gone], edit_only, flagged) == (["twin"], [], [])
+
+
 # --- the move, once per extraction -------------------------------------------------------
 
 
@@ -157,26 +180,37 @@ def _entry(memory_key: str, value: str) -> _BulkSetEntry:
     return _BulkSetEntry(memory_key=memory_key, value=value, memory_type="semantic")
 
 
-@pytest.fixture
-def held(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, list[str]], list[list[str]]]:
-    """`fact_ids_by_keys` answers from the returned map, and records each read's keys."""
-    holding: dict[str, list[str]] = {}
-    reads: list[list[str]] = []
+Reads = list[tuple[list[str], list[str]]]
 
-    async def fact_ids(org: str, namespace: str, keys: list[str], **_: Any) -> dict[str, Any]:
-        reads.append(list(keys))
-        return {k: holding[k] for k in keys if k in holding}
+
+@pytest.fixture
+def held(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, list[str]], Reads]:
+    """`fact_ids_by_keys` answers from the returned map, as the statement matches keys
+    and base keys, and records each read's keys and base keys."""
+    holding: dict[str, list[str]] = {}
+    reads: Reads = []
+
+    async def fact_ids(
+        org: str, namespace: str, keys: list[str], *, bases: list[str], **_: Any
+    ) -> dict[str, Any]:
+        reads.append((list(keys), list(bases)))
+        return {
+            k: ids
+            for k, ids in holding.items()
+            if k in keys or any(is_sibling(k, b) for b in bases)
+        }
 
     monkeypatch.setattr("server.memory.store.fact_ids_by_keys", fact_ids)
     return holding, reads
 
 
 async def test_rekey_moves_held_keys_in_the_entries_and_the_facts_together(
-    held: tuple[dict[str, list[str]], list[list[str]]],
+    held: tuple[dict[str, list[str]], Reads],
 ) -> None:
     """Fails when an entry over a held key keeps its key, when its fact keeps the old key
-    (its evidence links would miss the sibling row), when a key whose sibling holds a
-    fact is moved (bulk_set's guard refuses it there), or when it takes two reads."""
+    (its evidence links would miss the sibling row), when a key whose own sibling holds a
+    fact is not moved there with what it replaces (bulk_set's guard refuses it there),
+    or when it takes two reads."""
     holding, reads = held
     standup_sibling = sibling_key("standup_time", sha256_value("At ten."))
     holding.update({"deploy_day": ["h1", "h2"], "standup_time": ["s1"], standup_sibling: ["x"]})
@@ -191,16 +225,34 @@ async def test_rekey_moves_held_keys_in_the_entries_and_the_facts_together(
 
     moved, replaces = await capture_review.rekey_held(state, entries)
 
-    assert [e.memory_key for e in moved] == [SIBLING, "standup_time", "lunch"]
-    assert [f["key"] for f in facts] == [SIBLING, "standup_time", "lunch"]
-    assert replaces == {SIBLING: ["h1", "h2"]}
-    keys = ["deploy_day", "standup_time", "lunch"]
-    siblings = [sibling_key(k, sha256_value(f["value"])) for k, f in zip(keys, facts, strict=True)]
-    assert reads == [sorted({*keys, *siblings})]
+    assert [e.memory_key for e in moved] == [SIBLING, standup_sibling, "lunch"]
+    assert [f["key"] for f in facts] == [SIBLING, standup_sibling, "lunch"]
+    assert replaces == {SIBLING: ["h1", "h2"], standup_sibling: ["s1", "x"]}
+    keys = sorted(["deploy_day", "standup_time", "lunch"])
+    assert reads == [(keys, keys)]
+
+
+async def test_rekey_moves_a_key_whose_kept_sibling_holds_the_fact(
+    held: tuple[dict[str, list[str]], Reads],
+) -> None:
+    """Fails when a capture over a key that holds nothing since a sibling of it was kept
+    is not moved beside that sibling naming it, or when a sibling of another base key
+    counts: the extractor names the original key again for the same rule."""
+    holding, _reads = held
+    kept = sibling_key("deploy_day", sha256_value("Deploys run on Thursdays."))
+    other = sibling_key("deploy_days", sha256_value("Deploys take an hour."))
+    holding.update({kept: ["s1"], other: ["d1"]})
+    state = WorkflowState(org="o", namespace="n", agent="a", session_id="s3", propose=True)
+    entries = [_entry("deploy_day", NEW), _entry("lunch", "At noon.")]
+
+    moved, replaces = await capture_review.rekey_held(state, entries)
+
+    assert [e.memory_key for e in moved] == [SIBLING, "lunch"]
+    assert replaces == {SIBLING: ["s1"]}
 
 
 async def test_the_extraction_writes_the_moved_entries_with_what_they_replace(
-    monkeypatch: pytest.MonkeyPatch, held: tuple[dict[str, list[str]], list[list[str]]]
+    monkeypatch: pytest.MonkeyPatch, held: tuple[dict[str, list[str]], Reads]
 ) -> None:
     """Fails when a held capture's bulk write does not carry the moved keys and the map of
     what each replaces, or when a capture that is not held reads the held keys."""
@@ -236,8 +288,9 @@ async def test_every_admission_pass_marks_what_a_sibling_replaces(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a pass of the bulk write does not read the map from the input (a retry
-    pass starts from a new state), when the held rows do not join the proposal's mark
-    after its verdict's peers, or when a duplicate gets a mark."""
+    pass starts from a new state), when the held rows are not stored in the proposal's
+    own `conflict_with` before the insert (after what it holds), when they are left to a
+    conflict mark written after it, or when a duplicate gets them."""
 
     async def nothing(*_a: Any, **_k: Any) -> set[str]:
         return set()
@@ -254,15 +307,17 @@ async def test_every_admission_pass_marks_what_a_sibling_replaces(
         await bulk_set._bulk_review(None, batch, state)
         plan = BulkVerdictPlan()
         plan.memory_rows = [
-            {"memory_key": SIBLING, "memory_id": "n1", "status": "proposed"},
+            {"memory_key": SIBLING, "memory_id": "n1", "status": "proposed", "conflict_with": []},
             {"memory_key": "dup_key", "memory_id": "n2", "status": "duplicate"},
         ]
-        plan.conflict_marks = [("n1", ["v1", "h1"])]
+        plan.conflict_marks = [("n1", ["v1"])]
         bulk_set._mark_replacements(state, plan)
-        assert plan.conflict_marks == [("n1", ["v1", "h1"])]
-        plan.conflict_marks = []
+        assert plan.memory_rows[0]["conflict_with"] == ["h1"]
+        assert "conflict_with" not in plan.memory_rows[1]
+        assert plan.conflict_marks == [("n1", ["v1"])]
+        plan.memory_rows[0]["conflict_with"] = ["v2", "h1"]
         bulk_set._mark_replacements(state, plan)
-        assert plan.conflict_marks == [("n1", ["h1"])]
+        assert plan.memory_rows[0]["conflict_with"] == ["v2", "h1"]
 
 
 # --- the keep, on clickhouse-local -------------------------------------------------------
@@ -415,7 +470,8 @@ async def test_an_accept_elsewhere_never_flags_a_retired_peer(
     desk: _Bench, keep: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an attesting accept outside an own namespace writes `conflicted` over a
-    peer that retired while the proposal waited, serving it again."""
+    peer that retired while the proposal waited, serving it again, or lands the accepted
+    row `conflicted` with nothing live beside it."""
     own_namespace(monkeypatch, False)
     await _seed(
         desk,
@@ -423,8 +479,10 @@ async def test_an_accept_elsewhere_never_flags_a_retired_peer(
         _row(2, "deploy_day_v2", "Deploys run on Thursdays."),
         _row(4, SIBLING, NEW, status="proposed", peers=(1,)),
     )
-    await _keep(desk, ALICE, {SIBLING: NEW})
-    assert (await _heads(desk))[_id(1)] == ("superseded", [])
+    [out] = await _keep(desk, ALICE, {SIBLING: NEW})
+    heads = await _heads(desk)
+    assert heads[_id(1)] == ("superseded", [])
+    assert out.status == heads[_id(4)][0] == "active"
 
 
 @needs_clickhouse
@@ -492,6 +550,58 @@ async def test_a_keep_stands_when_its_replaced_rows_are_not_retired(
     assert ("memory", "replaced_not_retired") in noted
 
 
+@needs_clickhouse
+async def test_the_held_key_read_finds_the_live_siblings_of_each_base_key(
+    desk: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read misses a live sibling of a base key it is given, or answers a
+    retired one, one of another base key, one with another suffix, or any sibling when it
+    is given no base key."""
+    monkeypatch.setattr("server.core.ch.get_client", lambda: desk.ch)
+    await _seed(
+        desk,
+        _row(1, "deploy_day", OLD),
+        _row(2, "deploy_day_r1a2b3c", NEW),
+        _row(3, "deploy_day_rabcdef", NEW, status="superseded"),
+        _row(4, "deploy_days_r123456", NEW),
+        _row(5, "deploy_day_r12345", NEW),
+        _row(6, "xdeploy_day_r1a2b3c", NEW),
+    )
+    found = await fact_ids_by_keys("o", "n", ["deploy_day"], bases=["deploy_day"], ch=desk.ch)
+    assert found == {"deploy_day": [_id(1)], "deploy_day_r1a2b3c": [_id(2)]}
+    assert await fact_ids_by_keys("o", "n", ["deploy_day"], ch=desk.ch) == {"deploy_day": [_id(1)]}
+
+
+@needs_clickhouse
+async def test_a_rule_changed_again_replaces_the_sibling_kept_last(
+    desk: _Bench, keep: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a third session's capture of a rule whose first change was kept, sent
+    under the original key again (which holds nothing now), is not moved beside the
+    kept sibling, is not listed as replacing it, or its keep leaves both served."""
+    own_namespace(monkeypatch, True)
+    kept = sibling_key("deploy_day", sha256_value("Deploys run on Thursdays."))
+    await _seed(
+        desk,
+        _row(1, "deploy_day", OLD, status="superseded", superseded_by=2),
+        _row(2, kept, "Deploys run on Thursdays."),
+    )
+    state = WorkflowState(org="o", namespace="n", agent="a", session_id="s3", propose=True)
+    [moved], replaces = await capture_review.rekey_held(state, [_entry("deploy_day", NEW)])
+    assert (moved.memory_key, replaces) == (SIBLING, {SIBLING: [_id(2)]})
+
+    # The bulk write stores what it replaces in the waiting row's `conflict_with`.
+    await _seed(desk, _row(4, SIBLING, NEW, status="proposed", peers=(2,)))
+    rows = [_listed(SIBLING, [_id(2)])]
+    page = _page(rows)
+    await proposals_ops._name_replaced("o", "n", page, rows, WHOLE_NAMESPACE, own=True)
+    assert [r.memory_id for r in page[0].replaces] == [_id(2)]
+
+    [out] = await _keep(desk, AGENT, {SIBLING: NEW})
+    assert out.status == "active"
+    assert _retired(keep) == [(_id(4), [_id(2)])]
+
+
 async def _seed(desk: _Bench, *rows: str) -> None:
     await desk.ch.execute(f"INSERT INTO loom.memory ({_COLUMNS}) VALUES " + ", ".join(rows))
 
@@ -530,7 +640,7 @@ def _stored(mid: str, *, user_id: str = "-", **more: Any) -> SimpleNamespace:
         "sensitivity": "",
         "value": f"text of {mid}",
         "content_sha256": sha256_value(f"text of {mid}"),
-        "tags": ["topic:deploys", "decision:proposed"],
+        "tags": ["source:claude-code", "topic:deploys", "decision:proposed"],
         "session_id": "s1",
         **more,
     }
@@ -578,10 +688,12 @@ async def test_a_listed_capture_names_every_row_its_keep_replaces(peers: dict[st
         sha256_value("text of old0"),
         False,
     )
-    assert first.kept_tags == memory_stage.adopted_tags(
-        ["topic:deploys", "decision:proposed", "source_role:assistant"], roles=("user",)
-    )
-    assert "decision:proposed" not in first.kept_tags
+    # A revision sending `kept_tags` reads as said by the user, and decided.
+    assert "topic:deploys" in first.kept_tags
+    assert memory_stage.said_by_of(first.kept_tags) in ("user", "mixed")
+    rule = {"memory_type": "preference"}
+    assert memory_stage.row_stage(rule | {"tags": peers["old0"].tags}) == "undecided"
+    assert memory_stage.row_stage(rule | {"tags": first.kept_tags}) == "decided"
     assert (plain.replaces, plain.flagged_total) == ([], 2)
 
 
@@ -607,16 +719,20 @@ async def test_by_edit_and_high_rows_are_named_after_the_superseded_ones(
     assert page[0].flagged_total == 1
 
 
-async def test_a_page_elsewhere_flags_every_peer_and_reads_none(peers: dict[str, Any]) -> None:
+async def test_a_page_elsewhere_names_nothing_replaced_and_counts_its_live_peers(
+    peers: dict[str, Any],
+) -> None:
     """Fails when a page in a namespace that is not the caller's own names a replaced
-    row, reads the peers, or counts other than the `conflict_with` an accept flags."""
+    row, or counts other than the live or waiting peers an accept flags (a retired or
+    deleted one is not flagged)."""
     peers["old"] = _stored("old")
-    rows = [_listed(SIBLING, ["old", "gone"])]
+    peers["retired"] = _stored("retired", status="superseded")
+    rows = [_listed(SIBLING, ["old", "retired", "gone"])]
     page = _page(rows)
     await proposals_ops._name_replaced("o", "n", page, rows, WHOLE_NAMESPACE, own=False)
 
-    assert (page[0].replaces, page[0].replaces_total, page[0].flagged_total) == ([], 0, 2)
-    assert peers["reads"] == 0
+    assert (page[0].replaces, page[0].replaces_total, page[0].flagged_total) == ([], 0, 1)
+    assert peers["reads"] == 1
 
 
 async def test_a_replaced_row_outside_the_callers_scope_is_not_named(
