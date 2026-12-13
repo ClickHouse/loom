@@ -5,7 +5,6 @@ and the two stores are in-memory fakes."""
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import time
 from collections.abc import Sequence
@@ -19,6 +18,7 @@ from server.code.app.repo_scope import AnchorTarget, Repository
 from server.code.domain.anchor import Definition
 from server.code.domain.anchor_globs import matches_re2
 from server.code.domain.index import repo_documents
+from server.core.hashing import sha256_document_text
 from server.knowledge.app import anchor_views, anchoring
 from server.knowledge.domain.anchor_grammar import WARNINGS_MAX, AnchorWarning
 from server.knowledge.domain.anchor_rows import AnchorRow
@@ -146,15 +146,20 @@ def _doc(
         namespace=namespace,
         source_uri="doc://guide.md",
         doc_id="d1",
-        title="Guide",
         content=text,
+        **_titled("Guide", text),
         tags=list(tags),
         version=version,
         ingested_at=T0,
-        content_sha256=hashlib.sha256(text.encode()).hexdigest(),
         actor=actor,
         revision=version,
     )
+
+
+def _titled(title: str, text: str) -> dict[str, str]:
+    """A row's title and its `content_sha256`, which loom.documents hashes from the title
+    and the text."""
+    return {"title": title, "content_sha256": sha256_document_text(f"{title}\n{text}")}
 
 
 def _reads(*namespaces: str) -> anchoring.WriterReads:
@@ -392,7 +397,7 @@ async def test_a_writer_who_cannot_read_the_repository_is_answered_as_for_an_unk
     same = await _plan(first.model_copy(update={"version": 2}), reads=_reads(), prior=first, at=at)
     assert same.parse is None and same.anchors == []
     assert same.outcome.warnings == alike
-    retitled = first.model_copy(update={"version": 2, "title": "Billing guide"})
+    retitled = first.model_copy(update={"version": 2, **_titled("Billing guide", text)})
     kept = await _plan(retitled, reads=_reads(), prior=first, at=at)
     assert kept.outcome.warnings == alike
     assert kept.parse is not None
@@ -462,7 +467,7 @@ async def test_an_anchor_found_in_several_repositories_warns_for_every_kind(
         *[(w.code, w.declared, w.detail) for w in unknown],
     ]
     world.store(plan)
-    retitled = first.model_copy(update={"version": 2, "title": "Billing guide"})
+    retitled = first.model_copy(update={"version": 2, **_titled("Billing guide", text)})
     at = T0 + timedelta(minutes=1)
     one = await _plan(retitled, reads=_reads(BILLING.code_namespace), prior=first, at=at)
     assert one.outcome.warnings == [*unknown, _unknown_tag(PRIVATE.repo_id)]  # by repo id
@@ -604,6 +609,19 @@ async def test_a_metadata_write_in_an_unchanged_scope_plans_nothing(world: _Worl
     assert not again.read_index
 
 
+async def test_the_record_of_the_title_and_text_written_is_current_whatever_came_before(
+    world: _World,
+) -> None:
+    """The record's `content_sha256` covers the title: writing back the title and text it
+    was parsed from plans nothing, also over a retitled version whose parse never ran."""
+    first = _doc(GUIDE)
+    world.store(await _plan(first))
+    retitled = first.model_copy(update={"version": 2, **_titled("Billing guide", GUIDE)})
+    back = first.model_copy(update={"version": 3})
+    again = await _plan(back, prior=retitled, at=T0 + timedelta(minutes=1))
+    assert again.parse is None and again.anchors == []
+
+
 @pytest.mark.parametrize(
     "change",
     ["title", "repo_tag", "indexed_now", "parse_version"],
@@ -618,7 +636,7 @@ async def test_the_fast_path_parses_again_when_an_input_changed(
     world.store(await _plan(first))
     update: dict[str, Any] = {"version": 2}
     if change == "title":
-        update["title"] = "Billing guide"
+        update |= _titled("Billing guide", text)
     if change == "repo_tag":
         update["tags"] = [f"repo:{PRIVATE.repo_id}"]
     if change == "indexed_now":

@@ -179,21 +179,19 @@ def _current(
     row: DocumentRow,
     rec: ParseRow | None,
     *,
-    prior: DocumentRow | None,
     scope: RepoScope,
     rules: AnchorRules,
     readable: Collection[str],
 ) -> ParseRow | None:
     """The stored record when it already says everything this revision would: the same
-    text and title, parse version, inputs, rules and scope, and no refused repository
-    the writer now reads; else None."""
+    title and text (`content_sha256` hashes both), parse version, inputs, rules and
+    scope, and no refused repository the writer now reads; else None."""
     if rec is None or not document_parses.is_current(
         rec, content_sha256=row.content_sha256, version=row.version
     ):
         return None
     same = (
-        (prior is None or prior.title == row.title)
-        and rec["parse_version"] >= grammar.PARSE_VERSION
+        rec["parse_version"] >= grammar.PARSE_VERSION
         and rec["inputs_sha256"] == grammar.row_inputs(row.tags)
         and rec["rules_digest"] == rules.digest()
         and list(scope.repo_ids) == list(rec["repo_ids"])
@@ -272,14 +270,14 @@ async def plan_revision(
     rules = _rules(targets)
     readable = await _readable(targets, writer_reads or worker_reads(org, ns, row, scope))
     reads_scope = not _unread(scope, readable)
-    current = _current(org, row, rec, prior=prior, scope=scope, rules=rules, readable=readable)
+    current = _current(org, row, rec, scope=scope, rules=rules, readable=readable)
     if current is not None and reads_scope:
         return _unchanged(row, current, decode_warnings(current["anchor_warnings"]))
     parsed, stored = await _parsed_and_stored(row, fm, inputs, rec, prior, scope)
     if current is not None:  # the record's warnings may name what this writer cannot read
         return _unchanged(row, current, _answered(parsed, stored, readable))
     return await _plan_parsed(
-        row, parsed, stored, rec, targets, readable, rules, writer=writer, at=at, prior=prior
+        row, parsed, stored, rec, targets, readable, rules, writer=writer, at=at
     )
 
 
@@ -386,7 +384,6 @@ async def _plan_parsed(
     *,
     writer: str,
     at: datetime,
-    prior: DocumentRow | None,
 ) -> RevisionPlan:
     heads = {
         rid: _Head(t.repository.code_namespace, t.tip or t.head)
@@ -417,7 +414,7 @@ async def _plan_parsed(
         row.namespace,
         row.source_uri,
         anchors=list(merged.rows),
-        parse=record_of(row, parsed, rules, warnings, writer=writer, at=at, rec=rec, prior=prior),
+        parse=record_of(row, parsed, rules, warnings, writer=writer, at=at, rec=rec),
         outcome=AnchorOutcome(answered, list(parsed.frontmatter.skipped)),
         anchor_commit=inp.anchor_commit,
         read_index=bool(explicit and heads),
@@ -816,14 +813,14 @@ def record_of(
     writer: str,
     at: datetime,
     rec: ParseRow | None,
-    prior: DocumentRow | None,
 ) -> ParseRow:
-    """The parse record of `row`. A re-parse of the live record's text and title keeps
-    the revision it was first parsed at; after a delete the text is parsed anew."""
+    """The parse record of `row`. A re-parse of the live record's title and text (its
+    `content_sha256`) keeps the revision it was first parsed at; after a delete the text
+    is parsed anew."""
     fm = parsed.frontmatter
     same_text = document_parses.is_current(
         rec, content_sha256=row.content_sha256, version=row.version
-    ) and (prior is None or prior.title == row.title)
+    )
     return ParseRow(
         org=row.org,
         namespace=row.namespace,

@@ -130,9 +130,9 @@ past the one read, tombstones included, and carries the actor of the write or de
 that wrote it.
 
 A metadata-only write in an unchanged scope plans nothing: when the record is current
-for the text and holds the same title, parse version, `repo:` tags, scope and indexed
-repositories, and no refused repository is now readable by the writer, the write inserts
-no row and answers the record's warnings.
+for the title and text (`content_sha256` hashes both) and holds the same parse version,
+`repo:` tags, scope and indexed repositories, and no refused repository is now readable
+by the writer, the write inserts no row and answers the record's warnings.
 
 The record stores the warnings its live rows draw, whoever resolved them. A writer who
 does not read every repository of the scope is answered the warnings an unknown

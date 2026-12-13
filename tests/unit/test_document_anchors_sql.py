@@ -125,7 +125,6 @@ def _record(source_uri: str = "doc://guide.md", user_id: str = "ada") -> ParseRo
         writer=doc.actor,
         at=AT,
         rec=None,
-        prior=None,
     )
 
 

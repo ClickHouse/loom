@@ -64,7 +64,7 @@ def _recorded(text: str = TEXT) -> DocumentAnchors:
         previous_sections=[],
     )
     rec = anchoring.record_of(
-        doc, parsed, AnchorRules(), [UNRESOLVED], writer="ada", at=T0, rec=None, prior=None
+        doc, parsed, AnchorRules(), [UNRESOLVED], writer="ada", at=T0, rec=None
     )
     rows = [_row(d.anchor_key, d.section_key, d.kind, d.declared) for d in parsed.explicit]
     return DocumentAnchors(rec, rows)
