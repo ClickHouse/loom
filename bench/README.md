@@ -409,6 +409,16 @@ Latency, throughput and storage at scale.
   providers; `load`, `run` and `slow-send` refuse a ClickHouse holding memory of an org
   the harness does not write to
   ([results](../docs/benchmarks/results.md#namespace-write-contention)).
+- **`fence_admission.py`** — refusal fence admission under concurrent extractions: one or
+  more servers whose fake model sleeps a set time per completion and writes one fact per
+  transcript sentence, closed-loop writers of `memory.set_from_messages` in 8 namespaces of
+  one org, a forget every 2 s, one user erasure at 120 s and deferred captures. Probes time
+  each admission (wait, kind, last busy fence, restarts) and the model completions; the
+  report gives completions per extraction, the model-bound rate, throughput and 503s
+  outside the erasure window, the admission waits cross-checked from `system.query_log`,
+  forget and drain waits against their bounds, refusals on deletion stripes by scope, and
+  whether every refusal left its log line. Free with the fake providers; `run` refuses a
+  ClickHouse holding memory of an org that does not start with `fa`.
 - **`scale_load.py`** — memory at scale: loads synthetic memories straight into
   ClickHouse (`loom.memory`, `loom.memory_versions`, `loom.memory_embeddings`) and
   copies them into the Postgres authority's heads and revisions, in one namespace or
