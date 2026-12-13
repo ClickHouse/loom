@@ -1692,6 +1692,7 @@ async def _grant_revoke(run: _Apply, e: dict[str, Any], head: Any) -> str:
     """`grants.revoke` of a grant the copy holds live from before the revocation. A
     namespace whose only admin it is refuses it: a grant made after the backup is not in
     the copy."""
+    from server.core.errors import PreconditionFailedError
     from server.identity.api.models_grants import GrantsRevokeInput
     from server.identity.app.grants import revoke_grant
 
@@ -1704,8 +1705,15 @@ async def _grant_revoke(run: _Apply, e: dict[str, Any], head: Any) -> str:
     if not run.apply:
         return WOULD
     input_obj = GrantsRevokeInput(**who)
-    if not (await revoke_grant(input_obj)).revoked:
-        return "skipped: no live grant in the copy"
+    try:
+        revoked = (await revoke_grant(input_obj)).revoked
+    except PreconditionFailedError:  # its only refusal: the namespace's last admin
+        return (
+            "failed: the copy holds no other admin of the namespace; grant one there "
+            "(grants.create role=admin), then run again"
+        )
+    if not revoked:
+        return "failed: grants.revoke took no row of the grant the copy holds live"
     await _audit("grants.revoke", who["org"], who["namespace"], input_obj)
     return ISSUED
 

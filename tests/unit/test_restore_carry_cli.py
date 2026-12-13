@@ -2278,6 +2278,38 @@ def test_a_grant_revoked_in_the_second_it_was_granted_is_revoked(
     assert copy.names() == ["grants.revoke"]
 
 
+@pytest.mark.parametrize("answer", ["no row", "last admin"])
+def test_a_revoke_that_leaves_the_copys_live_grant_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    answer: str,
+) -> None:
+    """The copy holds the grant live from before the revocation: a revoke that takes no
+    row of it, or one refused for the namespace's last admin, leaves it admitting, and the
+    apply fails it rather than calling it absent."""
+    from server.core.errors import PreconditionFailedError
+    from server.identity.app import grants
+
+    granted = _grants(BEFORE.replace(tzinfo=None))
+    copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.namespace_grants FINAL", granted)))
+
+    async def revoke(input_obj: Any) -> Any:
+        if answer == "last admin":
+            raise PreconditionFailedError("'carol' is the only admin of 'n'")
+        return SimpleNamespace(revoked=False)
+
+    monkeypatch.setattr(grants, "revoke_grant", revoke)
+    assert _run(_record(tmp_path, _revoke(AFTER)), apply=True, ch=copy.ch) == 1
+    out = capsys.readouterr().out
+    assert "skipped" not in out
+    if answer == "last admin":
+        assert "failed: the copy holds no other admin of the namespace; grant one" in out
+    else:
+        assert "failed: grants.revoke took no row of the grant the copy holds live" in out
+    assert copy.audits == []
+
+
 def test_a_second_apply_leaves_the_redactions_an_apply_ended_in_every_org(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
