@@ -57,7 +57,7 @@ def test_guarded_upsert_on_n1_raises_older_replica(op: str) -> None:
         "expected_revision",
         True,
     )
-    assert (err.code, err.request_id) == ("GUARD_NOT_APPLIED", "rid-1")
+    assert (err.code, err.request_id, err.status) == ("GUARD_NOT_APPLIED", "rid-1", 200)
     assert (err.category, err.retryable) == ("dependency", False)
     assert str(err) == (
         f"{op}: stored without the expected_revision check by an older replica; read it back"

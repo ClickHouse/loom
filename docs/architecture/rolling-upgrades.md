@@ -4663,8 +4663,9 @@ full stop covers it.
      a guarded write (`server/operations/applied_fields.py`). During a rollout an N-1
      write takes no claim (rule 237), so it can land between a guarded N write's check
      and its insert; under the Postgres authority the commit refuses that N write
-     (`HeadMoved`), which answers `conflict` when guarded and 409 when not. After a rollback the guards are ignored again; nothing is stored that
-     N-1 cannot read. `scripts/gates/mixed_version.py` checks both builds' answers.
+     (`HeadMoved`), which answers `conflict` when guarded and 409 when not. After a
+     rollback the guards are ignored again; nothing is stored that N-1 cannot read.
+     `scripts/gates/mixed_version.py` checks both builds' answers.
 
 ## What checks them
 

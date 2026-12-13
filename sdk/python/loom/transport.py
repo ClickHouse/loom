@@ -911,7 +911,13 @@ class Transport:
                 continue
             result = self._result(op_path, resp, echoed, call.sent, elapsed_ms)
             _require_coverage(op_path, payload, result.data, echoed)
-            check_applied(op_path.rsplit("/", 1)[-1], payload, result.data, request_id=echoed)
+            check_applied(
+                op_path.rsplit("/", 1)[-1],
+                payload,
+                result.data,
+                request_id=echoed,
+                status=result.status,
+            )
             return result
 
     def _result(

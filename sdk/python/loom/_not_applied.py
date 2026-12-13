@@ -41,12 +41,18 @@ def sent_fields(checked: Collection[str], payload: Mapping[str, Any]) -> list[st
 
 
 def check_applied(
-    op: str, payload: Mapping[str, Any], answer: Mapping[str, Any], *, request_id: str = ""
+    op: str,
+    payload: Mapping[str, Any],
+    answer: Mapping[str, Any],
+    *,
+    request_id: str = "",
+    status: int = 0,
 ) -> None:
     """Raise when the answer shows a field of `loom.ops.APPLIED_FIELDS[op]` the payload
     sent was not applied: its proof field is absent or null, or `ignored_args` names it.
     `OlderReplicaError` when `expected_revision` is among them, else `NotAppliedError`;
-    `stored` is True for an op that is not read-only."""
+    `stored` is True for an op that is not read-only. The error carries the answer's
+    `request_id` and HTTP `status`."""
     from loom.ops import APPLIED_FIELDS, OPS  # generated; imported lazily to keep import time low
 
     checked = APPLIED_FIELDS.get(op)
@@ -75,4 +81,5 @@ def check_applied(
             stored,
         )
     err.request_id = request_id
+    err.status = status
     raise err

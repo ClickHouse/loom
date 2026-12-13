@@ -3456,9 +3456,10 @@ write, rather than send it again. A write that sent no `expected_revision` raise
 ([Python](../reference/python-sdk.md#errors),
 [TypeScript](../reference/typescript-sdk.md#errors)).
 
-A read-modify-write loop redoes its edit on whatever landed first. An upsert replaces the
-title, tags and metadata whole, so it sends the ones it read. A document at revision 0 has
-no number yet, so the loop writes it once without `expected_revision`:
+A read-modify-write loop redoes its edit on whatever landed first, and stops when that was
+a delete. An upsert replaces the title, tags and metadata whole, so it sends the ones it
+read. A document at revision 0 has no number yet, so the loop writes it once without
+`expected_revision`:
 
 ```python
 from loom import Agent
@@ -3468,6 +3469,8 @@ async def append_line(bot: Agent, source_uri: str, line: str) -> int:
     """Append a line to a live document; return the revision that holds it."""
     while True:
         doc = await bot.knowledge.get(source_uri)
+        if doc is None:
+            raise LookupError(source_uri)
         answer = await bot.knowledge.upsert(
             f"{doc['content']}{line}\n",
             source_uri=source_uri,
@@ -3491,6 +3494,7 @@ async function appendLine(
 ) {
   for (;;) {
     const doc = await loom.knowledge.get({ ...scope, source_uri });
+    if (!doc.found) throw new Error(`no document at ${source_uri}`);
     const answer = await loom.knowledge.upsert({
       ...scope,
       source_uri,

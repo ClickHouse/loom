@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 import typing
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,15 @@ def _entry_models(model: type[BaseModel]) -> dict[str, type[BaseModel]]:
         for arg in typing.get_args(field.annotation)
         if isinstance(arg, type) and issubclass(arg, BaseModel)
     }
+
+
+def _guards(model: type[BaseModel]) -> Iterator[tuple[str, str]]:
+    """Each guard field of `model`, with the proof field an answer that applied it carries."""
+    if GUARD in model.model_fields:
+        yield GUARD, "outcome"
+    for name, item in _entry_models(model).items():
+        if GUARD in item.model_fields:
+            yield f"{name}[].{GUARD}", "outcomes"
 
 
 def test_every_entry_names_real_fields() -> None:
@@ -84,17 +94,21 @@ def test_every_guarded_op_is_listed() -> None:
     """Fails when an op that takes `expected_revision`, at the top level or on each entry,
     is missing from the table with the proof its answer carries (`outcome`, `outcomes`
     for the entries), unless every serving build reads its guard: a write an older
-    replica stored unguarded would then reach the caller as if it were checked."""
-    guarded: dict[str, dict[str, str]] = {}
-    for op in ALL_OPERATIONS:
-        if op.name in GUARDED_BY_EVERY_BUILD:
-            continue
-        if GUARD in op.input_model.model_fields:
-            guarded[op.name] = {GUARD: "outcome"}
-        for name, item in _entry_models(op.input_model).items():
-            if GUARD in item.model_fields:
-                guarded[op.name] = {f"{name}[].{GUARD}": "outcomes"}
-    assert guarded == table.APPLIED_FIELDS
+    replica stored unguarded would then reach the caller as if it were checked. Rows for
+    other fields are checked by `test_every_entry_names_real_fields`."""
+    guarded = [
+        (op.name, field, proof)
+        for op in ALL_OPERATIONS
+        if op.name not in GUARDED_BY_EVERY_BUILD
+        for field, proof in _guards(op.input_model)
+    ]
+    assert guarded, f"no op takes {GUARD}"
+    unlisted = [
+        (name, field, proof)
+        for name, field, proof in guarded
+        if table.APPLIED_FIELDS.get(name, {}).get(field) != proof
+    ]
+    assert not unlisted, f"list with their proofs in APPLIED_FIELDS: {unlisted}"
     unguarded = [
         op.name
         for op in ALL_OPERATIONS
