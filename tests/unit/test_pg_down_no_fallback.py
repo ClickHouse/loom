@@ -2,12 +2,12 @@
 rows Postgres holds answers 503 POSTGRES_UNAVAILABLE and writes nothing to ClickHouse:
 it never falls back to a ClickHouse-only path.
 
-Every memory.* and knowledge.* op of the registry is sent here (`BODIES`) or exempt
-with its reason (`EXEMPT`), so a new op fails the census until it is classified.
-ClickHouse answers a live shared copy, a matching chunk and its clock, so a demotion, a
-document search and a move reach the step that asks Postgres, and no other row. The only
-ClickHouse write allowed is a lease in `loom._migration_lock`, such as the per-key lease
-a write takes in ClickHouse, which the Postgres head replaces.
+Every memory.* and knowledge.* op of the registry is sent here (`BODIES`) or exempt with
+its reason (`EXEMPT`), so a new op fails the census until it is classified. ClickHouse
+answers a live shared copy, a matching chunk, a matching document and its clock, so a
+demotion, a document search, a grep and a move reach the step that asks Postgres, and no
+other row. The only ClickHouse write allowed is a lease in `loom._migration_lock`, such
+as the per-key lease a write takes in ClickHouse, which the Postgres head replaces.
 """
 
 from __future__ import annotations
@@ -134,6 +134,7 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     ),
     "knowledge.restore": ("knowledge.restore", _DOC),
     "knowledge.search": ("knowledge.search", {"org": "o", "namespace": "n", "query": "document"}),
+    "knowledge.grep": ("knowledge.grep", {"org": "o", "namespace": "n", "pattern": "document"}),
     "knowledge.dataset_get": ("knowledge.dataset_get", _DOC),
     "knowledge.dataset_approve": (
         "knowledge.dataset_approve",
@@ -326,6 +327,14 @@ _SHARED = {
     "tombstoned_at": None,
     "version": 1,
 }
+_DOCUMENT = {
+    "namespace": "n",
+    "source_uri": _URI,
+    "revision": 1,
+    "text_bytes": 10,
+    "hit": 1,
+    "content": "a document",
+}
 _CHUNK = {
     "namespace": "n",
     "source_uri": _URI,
@@ -346,8 +355,8 @@ _CHUNK = {
 @pytest.fixture
 def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     """A Postgres-authority server whose Postgres refuses every connection, over a
-    ClickHouse that answers a live shared copy, a chunk, its clock and no other row, and
-    records each call."""
+    ClickHouse that answers a live shared copy, a chunk, a document, its clock and no other
+    row, and records each call."""
     import asyncpg
 
     from server.transport import http as http_mod
@@ -365,6 +374,10 @@ def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
         RecordingCH(strict=False)
         .on("FROM loom.shared FINAL", [_SHARED])
         .on(re.compile(r"AS distance\s+FROM loom\.chunks\b"), [_CHUNK])
+        # knowledge.grep's key, size and text reads of the document.
+        .on(re.compile(r"SELECT namespace, source_uri\s+FROM loom\.documents FINAL"), [_DOCUMENT])
+        .on("length(content) AS text_bytes", [_DOCUMENT])
+        .on(re.compile(r"revision, content\s+FROM loom\.documents FINAL"), [_DOCUMENT])
         .on("toUnixTimestamp64Milli(now64(3))", [{"cutoff_ms": 1_767_225_600_000}])
     )
     monkeypatch.setattr(ch, "_ch", recording)
