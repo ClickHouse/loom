@@ -432,6 +432,24 @@ class Capture:
         return build
 
 
+def expected_mint_summary(org, namespace, token_path):
+    """The `mint-token --json` summary but its `jti`; a unit test holds the CLI to it."""
+    return dict(
+        subject="benchmark",
+        org=org,
+        namespaces=[namespace],
+        roles=["writer"],
+        ttl_days=1,
+        is_service_account=True,
+        read_scope="namespace",
+        read_user_id="",
+        traffic_class="",
+        consumer="",
+        saves_to="",
+        token_path=str(token_path),
+    )
+
+
 def mint_metadata(context, minted):
     w = Path(context["workdir"])
     with private_stream(w / "mint-summary.stdout") as stream:
@@ -442,20 +460,7 @@ def mint_metadata(context, minted):
     need(type(summary["jti"]) is str and re.fullmatch(r"[a-f0-9]{32}", summary["jti"]), "mint jti")
     equal(
         {k: v for k, v in summary.items() if k != "jti"},
-        dict(
-            subject="benchmark",
-            org=context["org"],
-            namespaces=[context["namespace"]],
-            roles=["writer"],
-            ttl_days=1,
-            is_service_account=True,
-            read_scope="namespace",
-            read_user_id="",
-            traffic_class="",
-            consumer="",
-            saves_to="",
-            token_path=str(w / "writer.jwt"),
-        ),
+        expected_mint_summary(context["org"], context["namespace"], w / "writer.jwt"),
     )
     with private_stream(w / "writer.jwt") as stream:
         token = stream.read(16385)
