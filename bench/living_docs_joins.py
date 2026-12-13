@@ -53,7 +53,7 @@ COVERING_MIN = 0.50
 HANDED_USED_MIN = 0.20
 STALE_ACTION_MIN = 0.30
 FOR_FILE = "memory.for_file"
-DOCUMENT_READS = frozenset(
+DOCUMENT_USES = frozenset(
     {"knowledge.get", "knowledge.outline", "knowledge.upsert", "knowledge.update_metadata"}
 )
 DOCUMENT_WRITES = frozenset({"knowledge.upsert", "knowledge.update_metadata"})
@@ -154,7 +154,7 @@ def handed_used(by_session: Mapping[Any, Sequence[Row]]) -> Rate:
         ).items():
             offered += 1
             used += any(
-                r["operation"] in DOCUMENT_READS and document(r) == (ns, uri) for r in rows[i + 1 :]
+                r["operation"] in DOCUMENT_USES and document(r) == (ns, uri) for r in rows[i + 1 :]
             )
     return Rate(used, offered)
 

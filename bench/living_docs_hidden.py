@@ -66,6 +66,9 @@ def flags_of(path: Path, row: Mapping[str, Any]) -> tuple[dict[str, Any], list[d
         artifact = extract(path.read_bytes(), path.name)
     except (ExtractionError, OSError) as e:
         return doc | {"checked": False, "flags": 0, "error": str(e)}, []
+    except Exception as e:  # noqa: BLE001 — one malformed public document must not end the run
+        failed = f"the parser failed on this file: {type(e).__name__}"  # as the child refuses it
+        return doc | {"checked": False, "flags": 0, "error": failed}, []
     flags = [
         {
             "flag_id": f"{row['path']}#{b.id}",

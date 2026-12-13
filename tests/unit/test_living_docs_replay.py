@@ -1,5 +1,5 @@
 """The release replay's offline parts: the decision rule in its order, the marginal top-ups,
-the sampler's determinism, the label schema, the replay's fetch units, part ids and unit
+the samplers' determinism, the label schemas, the replay's fetch units, part ids and unit
 rows, and the hidden-text and top-3 pass rules."""
 
 from __future__ import annotations
@@ -13,15 +13,17 @@ from typing import Any
 
 import pytest
 
-from bench.living_docs_hidden import STAMPED_MIN
+from bench.living_docs_hidden import STAMPED_MIN, extract_corpus
 from bench.living_docs_hidden import score as hidden_score
 from bench.living_docs_label import (
     FLOOR,
     LABEL_FIELDS,
     MARGINALS,
+    SUPPRESSED_FIELDS,
     Rate,
     decide,
     draw,
+    draw_suppressed,
     fails,
     label_problems,
     read_jsonl,
@@ -111,10 +113,28 @@ def test_body_is_decided_first_and_a_failing_body_leaves_the_channels() -> None:
     report = decide(rows, NO_SMALL)
     assert report["body_marks_default"] == "label"
     assert report["marginals"]["change_kind=body"]["fails"]
-    inline = report["marginals"]["channel=inline"]
+    assert "channel=inline" not in report["marginals"]
+    inline = report["marginals"]["channel=inline,without_body"]
     assert (inline["k"], inline["n"], inline["fails"]) == (27, 30, False)
     assert report["fix_before_release"] == {}  # body is settled by its default, not a fix
     assert report["release"]
+
+
+def test_a_channel_mostly_body_is_scored_on_its_own_top_ups_when_body_fails() -> None:
+    """18 of inline's 30 uniform labels are body: its other 12, at 50 %, would pass on
+    their upper bound (71.4 %) alone. The 18 parts the sample drew within inline's
+    non-body marks bring it to the floor, where its 50 % fails."""
+    rows = labels("inline", "body", 4, 14) + labels("inline", "signature", 6, 6)
+    topped = labels("inline", "signature", 9, 9, reasons=("renamed_only",))
+    rows += [r | {"top_up": ["channel=inline,without_body"]} for r in topped]
+    report = decide(rows + passing_rest(), NO_SMALL)
+    assert report["body_marks_default"] == "label"
+    inline = report["marginals"]["channel=inline,without_body"]
+    assert (inline["k"], inline["n"], inline["fails"]) == (15, 30, True)
+    assert list(report["fix_before_release"]) == ["channel=inline,without_body"]
+    assert not report["release"]
+    # the top-ups are drawn for inline without body only: no other figure reads them
+    assert report["marginals"]["change_kind=signature"]["n"] == 72
 
 
 def test_a_failing_body_leaves_the_overall_figure_too() -> None:
@@ -164,9 +184,9 @@ def test_a_failing_channel_is_fixed_on_the_labels_it_was_scored_on_when_body_fai
     rows += labels("inline", "signature", 15, 15, reasons=("renamed_only",))
     report = decide(rows + passing_rest(), NO_SMALL)
     assert report["body_marks_default"] == "label"
-    inline = report["marginals"]["channel=inline"]
+    inline = report["marginals"]["channel=inline,without_body"]
     assert (inline["k"], inline["n"], inline["fails"]) == (15, 30, True)
-    assert report["fix_before_release"] == {"channel=inline": ["renamed_only"]}
+    assert report["fix_before_release"] == {"channel=inline,without_body": ["renamed_only"]}
 
 
 def test_the_release_needs_the_overall_figure_at_seventy_percent_whatever_the_count() -> None:
@@ -201,9 +221,9 @@ def test_an_unlabelled_row_holds_the_release() -> None:
 
 
 def replay_marks() -> list[dict[str, Any]]:
-    """400 inline body marks, 40 frontmatter moved, 40 automatic signature, 12 inline
-    missing (a small marginal), and a closed row that is never drawn."""
-    cells = [("inline", "body", 400), ("frontmatter", "moved", 40)]
+    """400 inline body marks, 40 inline signature, 40 frontmatter moved, 40 automatic
+    signature, 12 inline missing (a small marginal), and a closed row that is never drawn."""
+    cells = [("inline", "body", 400), ("inline", "signature", 40), ("frontmatter", "moved", 40)]
     cells += [("automatic", "signature", 40), ("inline", "missing", 12)]
     out: list[dict[str, Any]] = []
     for channel, kind, n in cells:
@@ -218,14 +238,16 @@ def test_top_ups_bring_each_marginal_to_the_floor_and_never_count_overall() -> N
     assert len(ids) == len(set(ids)) and marks[-1]["mark_id"] not in ids
     assert sum(1 for r in rows if not r["top_up"]) == 100
     assert small_marginals(marks) == {"change_kind=missing"}
-    for field, value in MARGINALS:
-        key = f"{field}={value}"
-        held = [r for r in rows if r[field] == value and (not r["top_up"] or key in r["top_up"])]
-        in_replay = sum(1 for m in marks[:-1] if m[field] == value)
+    for marginal in MARGINALS:
+        key = marginal.key
+        held = [r for r in rows if marginal.holds(r) and (not r["top_up"] or key in r["top_up"])]
+        in_replay = sum(1 for m in marks[:-1] if marginal.holds(m))
         assert len(held) >= min(FLOOR, in_replay), key
-        assert all(r[field] == value for r in rows if key in r["top_up"])
-    # frontmatter and moved are the same 40 marks: one label serves both top-ups
-    assert any(len(r["top_up"]) == 2 for r in rows)
+        assert all(marginal.holds(r) for r in rows if key in r["top_up"])
+    # inline is mostly body: its other marks are topped up on their own, for when body fails
+    assert any("channel=inline,without_body" in r["top_up"] for r in rows)
+    # frontmatter and moved are the same 40 marks: one label serves several top-ups
+    assert any(len(r["top_up"]) >= 2 for r in rows)
     # the small marginal is labelled whole
     assert sum(1 for r in rows if r["change_kind"] == "missing") == 12
 
@@ -253,27 +275,36 @@ def test_a_drawn_row_is_one_a_person_fills_and_the_schema_refuses_the_rest() -> 
     assert "no anchor" in problems[0]
 
 
+def write_replay(
+    out: Path, rows: Sequence[dict[str, Any]], units: Sequence[tuple[str, int, int, str]]
+) -> None:
+    """A replay's output directory as `score` reads it: `rows` as its labels and marks, and
+    a per_unit.csv row of (repository, marks, parts, kind) per unit."""
+    write_jsonl(out / "labels.jsonl", rows)
+    write_jsonl(out / "marks.jsonl", ({f: r[f] for f in MARK_FIELDS} for r in rows))
+    with (out / "per_unit.csv").open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=UNIT_COLUMNS, restval=0)
+        w.writeheader()
+        for repo, marks, parts, kind in units:
+            w.writerow({"repository": repo, "kind": kind, "marks": marks, "parts": parts})
+
+
 def test_a_repository_past_one_mark_per_pull_request_at_p95_is_named_with_its_noise(
     tmp_path: Path,
 ) -> None:
     rows = [*labels("inline", "body", 36, 4), *passing_rest()]
     for r in rows[30:40]:
         r |= {"repository": "mono", "label": "noise", "reason": "formatting"}
-    write_jsonl(tmp_path / "labels.jsonl", rows)
-    write_jsonl(tmp_path / "marks.jsonl", ({f: r[f] for f in MARK_FIELDS} for r in rows))
-    with (tmp_path / "per_unit.csv").open("w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=UNIT_COLUMNS, restval=0)
-        w.writeheader()
-        # (marks, parts): mono's busy units open 3 and 4 marks; lib's 5 parts are one mark,
-        # and its pushed series is no pull request
-        units = [("mono", 0, 0, "squash")] * 18 + [("mono", 3, 9, "merge")]
-        units += [("mono", 4, 12, "squash"), ("lib", 0, 0, "merge"), ("lib", 1, 5, "squash")]
-        for repo, marks, parts, kind in [*units, ("lib", 9, 9, "push")]:
-            w.writerow({"repository": repo, "kind": kind, "marks": marks, "parts": parts})
+    # (marks, parts): mono's busy units open 3 and 4 marks; lib's 5 parts are one mark, its
+    # rebase merge is a pull request and its pushed series none
+    units = [("mono", 0, 0, "squash")] * 18 + [("mono", 3, 9, "merge")]
+    units += [("mono", 4, 12, "squash"), ("lib", 0, 0, "rebase"), ("lib", 1, 5, "squash")]
+    write_replay(tmp_path, rows, [*units, ("lib", 9, 9, "push")])
     report = score(tmp_path)
     assert report["busy_repositories"] == {"mono": ["formatting"]}
     assert report["marks_per_pull_request"]["mono"]["marks"]["p95"] == 3.0
-    assert report["marks_per_pull_request"]["lib"]["marks"]["p95"] == 1.0
+    lib = report["marks_per_pull_request"]["lib"]["marks"]
+    assert (lib["mean"], lib["p95"]) == (0.5, 1.0)
     text = render(report)
     assert "- mono: 3.0 marks per merged pull request at p95; noise formatting." in text
     assert "| def_kind=leaf | 111/130 = 85.4% (" in text  # a diagnostic, with its interval
@@ -361,6 +392,7 @@ def invoice_row(section_key: str = DOCUMENT_KEY, **fields: Any) -> Any:
         "declared": "Invoice",
         "channel": "frontmatter",
         "section_key": section_key,
+        "section_path": [],
     } | fields
 
 
@@ -450,6 +482,43 @@ def test_a_companion_row_is_noted_when_its_document_row_raises_its_move(notes: N
     assert noted(notes) == [("repo-doc:r:docs/a.md", "companion")]
 
 
+async def test_a_suppressed_sample_names_the_section_and_scores_per_rule(
+    notes: Notes, tmp_path: Path
+) -> None:
+    """The replay's own suppressed rows: a seed draws the same rows in any input order,
+    each naming the section a labeller opens, and `score` reads the filled file into the
+    share of real drift overall and per quiet rule."""
+    from server.knowledge.app.anchor_subject import DocumentAnchors
+
+    row = invoice_row("s1", doc_blind_hash="h1", section_path=["Billing", "Totals"])
+    link = SimpleNamespace(
+        path="billing.py", qualified_name="billing::Invoice", checked_doc_blind_hash="h1"
+    )
+    with quiet_rules_watched(notes):
+        assert await DocumentAnchors._quiet_change(quiet_engine(), row, link)
+    assert notes.path is not None
+    spec = Spec("lib", "https://github.com/o/n", "")
+    [change] = suppressed_rows(spec, Unit("tip", "base", "push", 1, ""), read_jsonl(notes.path))
+    rules = ["doc_only"] * 6 + ["member_only"] * 4
+    pool = [change | {"change_id": f"c{i:02d}", "rule": rule} for i, rule in enumerate(rules)]
+    drawn = draw_suppressed(pool, 5, seed=3)
+    assert drawn == draw_suppressed(list(reversed(pool)), 5, seed=3)
+    assert drawn != draw_suppressed(pool, 5, seed=4)
+    assert set(drawn[0]) == {*SUPPRESSED_FIELDS, "label"}
+    where = (drawn[0]["document"], drawn[0]["section"], drawn[0]["section_key"])
+    assert where == ("repo-doc:r:docs/a.md", "Billing › Totals", "s1")
+
+    real = {"c00", "c01", "c06"}  # two doc_only changes and one member_only
+    filled = [
+        r | {"label": "would_have_been_real_drift" if r["change_id"] in real else "not_drift"}
+        for r in draw_suppressed(pool, 10, seed=3)
+    ]
+    write_replay(tmp_path, [*labels("inline", "body", 36, 4), *passing_rest()], [])
+    write_jsonl(tmp_path / "suppressed_labels.jsonl", filled)
+    shares = {rule: (r["k"], r["n"]) for rule, r in score(tmp_path)["suppressed"].items()}
+    assert shares == {"all": (3, 10), "doc_only": (2, 6), "member_only": (1, 4)}
+
+
 @pytest.mark.parametrize(
     "url",
     ["https://github.com/o/n.git", "git@github.com:o/n.git", "ssh://git@github.com/o/n"],
@@ -473,6 +542,8 @@ def commit(sha: str, subject: str, *, parents: int = 1, email: str = "a@x", t: i
 
 
 def test_fetch_units_are_pull_requests_or_series_pushed_together() -> None:
+    """A rebase merge's commits carry no `(#N)`: GitHub committed them at one time."""
+    github = "noreply@github.com"
     commits = [
         commit("c0", "Initial", parents=0),
         commit("c1", "Merge pull request #7 from a/b", parents=2),
@@ -481,6 +552,9 @@ def test_fetch_units_are_pull_requests_or_series_pushed_together() -> None:
         commit("c4", "Bump version", t=5),
         commit("c5", "Hotfix", t=6),
         commit("c6", "Merge branch 'x'", parents=2),
+        commit("c7", "Add a reader", email=github, t=9),
+        commit("c8", "Test the reader", email=github, t=9),
+        commit("c9", "Speed up the reader (#10)", email=github, t=9),
     ]
     units = plan_units(commits)
     assert [(u.name, u.kind, u.commits, u.base) for u in units] == [
@@ -489,8 +563,11 @@ def test_fetch_units_are_pull_requests_or_series_pushed_together() -> None:
         ("c4", "push", 2, "c3^0"),
         ("c5", "push", 1, "c5^0"),
         ("c6", "merge", 1, "c6^0"),
+        ("c8", "rebase", 2, "c7^0"),
+        ("#10", "squash", 1, "c9^0"),
     ]
-    assert Counter(u.kind for u in units) == {"merge": 2, "squash": 1, "push": 2}
+    kinds = Counter(u.kind for u in units)
+    assert kinds == {"merge": 2, "squash": 2, "push": 2, "rebase": 1}
 
 
 def hidden_run(
@@ -547,6 +624,34 @@ def test_hidden_text_passes_at_half_a_percent_on_the_planned_corpus_fully_labell
 def test_a_flag_on_a_scan_fails_the_hidden_text_run(tmp_path: Path) -> None:
     report = hidden_run(tmp_path, ["hidden"] * 200, scan_flag=True)
     assert report["scan_flags"] == 1 and not report["passes"]
+
+
+def test_a_parser_defect_fails_its_document_and_the_corpus_run_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import loom_extractor.source as source
+
+    real = source.extract
+
+    def extract(data: bytes, name: str) -> Any:
+        if name.endswith(".pdf"):
+            raise KeyError("/Root")  # what a PDF reader raises on some malformed files
+        return real(data, name)
+
+    monkeypatch.setattr(source, "extract", extract)
+    (tmp_path / "a.pdf").write_bytes(b"%PDF-1.4\n")
+    (tmp_path / "b.html").write_text("<p>Totals are rounded.</p>")
+    manifest = [
+        {"path": path, "kind": kind, "scan": False, "stamped": False, "corpus": "c"}
+        for path, kind in (("a.pdf", "pdf"), ("b.html", "html"))
+    ]
+    write_jsonl(tmp_path / "manifest.jsonl", manifest)
+    extract_corpus(tmp_path / "manifest.jsonl", tmp_path)
+    docs = read_jsonl(tmp_path / "documents.jsonl")
+    assert [(d["path"], d["checked"], d["error"]) for d in docs] == [
+        ("a.pdf", False, "the parser failed on this file: KeyError"),
+        ("b.html", True, ""),
+    ]
 
 
 def test_the_top3_reduction_is_the_part_of_the_marked_share_that_served_marks_removed() -> None:

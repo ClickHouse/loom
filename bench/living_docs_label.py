@@ -6,7 +6,8 @@ output directory. This script draws from those files, writes the files a person 
 in, and scores them against the release gate:
 
     sample             --n opened marks drawn uniformly (the overall figure), then each
-                       marginal (channel, change kind) topped up to FLOOR labels drawn
+                       marginal (channel, change kind, and each channel's marks other than
+                       body, its figure when body fails) topped up to FLOOR labels drawn
                        within it (`top_up` names the marginals that drew a row: it counts
                        for those only); a marginal with fewer than FLOOR marks in the
                        replay is labelled whole and scored as `small`. Writes labels.jsonl.
@@ -22,8 +23,9 @@ suppressed_labels.jsonl row's `label` to `would_have_been_real_drift` or `not_dr
 
 The decision rule (`decide`), in order:
   1. Body first. When the `body` marginal fails, BODY_MARKS_DEFAULT becomes `label` and the
-     release notes say so; the channels and the overall figure are then scored without
-     labelled body marks, which no longer demote, so one noisy kind is not counted twice.
+     release notes say so; the channels (as `channel=<c>,without_body`, topped up to FLOOR
+     on their own) and the overall figure are then scored without labelled body marks,
+     which no longer demote, so one noisy kind is not counted twice.
   2. The overall figure and every other marginal. The release needs the overall point
      estimate at 70 % or more, at any count. The overall figure, a channel or a change
      kind that fails is listed with its top noise reasons, which name the rule to fix,
@@ -65,12 +67,10 @@ BAR = 0.70  # the release gate: at least 70 % of marks are real drift
 FLOOR = 30  # labels a marginal needs before its point estimate decides
 Z90 = NormalDist().inv_cdf(0.95)  # a two-sided 90 % interval
 P95_UNIT_MARKS_MAX = 1.0  # marks per merged pull request at p95 past which a repository is named
-MERGED = frozenset({"merge", "squash"})  # the per_unit.csv kinds of a merged pull request
+MERGED = frozenset({"merge", "squash", "rebase"})  # the per_unit.csv kinds of a merged pull request
 
 CHANNELS = ("frontmatter", "inline", "automatic")
 CHANGE_KINDS = ("signature", "body", "moved", "missing")
-MARGINALS = (*(("channel", c) for c in CHANNELS), *(("change_kind", k) for k in CHANGE_KINDS))
-BODY = "change_kind=body"
 
 LABELS = ("real_drift", "noise")
 REAL_REASONS = frozenset({"real_api_change", "real_behaviour_change", "other"})
@@ -93,10 +93,15 @@ LABEL_FIELDS = (
     "diff_url",
     "revs",
 )
+# What a suppressed_labels.jsonl row copies from its suppressed.jsonl row.
 SUPPRESSED_FIELDS = (
     "change_id",
     "repository",
     "unit",
+    "namespace",
+    "document",
+    "section",
+    "section_key",
     "commit",
     "anchor",
     "path",
@@ -124,6 +129,32 @@ def percentile(values: Sequence[float], q: float) -> float:
     if not ordered:
         return 0.0
     return ordered[max(0, math.ceil(q * len(ordered)) - 1)]
+
+
+@dataclass(frozen=True)
+class Marginal:
+    """The opened marks of one channel or one change kind; `without_body`, a channel's
+    marks other than body, which its figure reads once `body` fails."""
+
+    field: str
+    value: str
+    without_body: bool = False
+
+    @property
+    def key(self) -> str:
+        """Its name in `top_up`, `small` and the score."""
+        return f"{self.field}={self.value}" + (",without_body" if self.without_body else "")
+
+    def holds(self, mark: Mapping[str, Any]) -> bool:
+        value: str = mark[self.field]
+        return value == self.value and not (self.without_body and mark["change_kind"] == "body")
+
+
+BY_CHANNEL = tuple(Marginal("channel", c) for c in CHANNELS)
+BY_KIND = tuple(Marginal("change_kind", k) for k in CHANGE_KINDS)
+WITHOUT_BODY = tuple(Marginal("channel", c, without_body=True) for c in CHANNELS)
+MARGINALS = (*BY_CHANNEL, *BY_KIND, *WITHOUT_BODY)  # what `sample` tops up
+BODY = Marginal("change_kind", "body")
 
 
 @dataclass(frozen=True)
@@ -172,11 +203,11 @@ def draw(marks: Iterable[Mapping[str, Any]], n: int, seed: int) -> list[dict[str
     uniform = rng.sample(pool, min(n, len(pool)))
     taken = {m["mark_id"] for m in uniform}
     tops: dict[str, list[str]] = defaultdict(list)
-    for field, value in MARGINALS:
-        have = sum(1 for m in uniform if m[field] == value)
-        rest = [m for m in pool if m[field] == value and m["mark_id"] not in taken]
+    for marginal in MARGINALS:
+        have = sum(1 for m in uniform if marginal.holds(m))
+        rest = [m for m in pool if marginal.holds(m) and m["mark_id"] not in taken]
         for m in rng.sample(rest, min(max(0, FLOOR - have), len(rest))):
-            tops[m["mark_id"]].append(f"{field}={value}")
+            tops[m["mark_id"]].append(marginal.key)
     extra = [label_row(m, tops[m["mark_id"]]) for m in pool if m["mark_id"] in tops]
     return [label_row(m, []) for m in uniform] + extra
 
@@ -219,13 +250,13 @@ def rate_of(rows: Iterable[Mapping[str, Any]], real: str = "real_drift") -> Rate
 
 
 def marginal_rows(
-    rows: Iterable[Mapping[str, Any]], field: str, value: str, *, small: bool
+    rows: Iterable[Mapping[str, Any]], marginal: Marginal, *, small: bool
 ) -> list[Mapping[str, Any]]:
     """The rows a marginal's estimate reads: its uniform rows and its own top-ups, or every
     row in it when the marginal is small (labelled whole, so no draw biases it)."""
-    key = f"{field}={value}"
+    key = marginal.key
     return [
-        r for r in rows if r[field] == value and (small or not r["top_up"] or key in r["top_up"])
+        r for r in rows if marginal.holds(r) and (small or not r["top_up"] or key in r["top_up"])
     ]
 
 
@@ -235,27 +266,24 @@ def top_reasons(rows: Iterable[Mapping[str, Any]], k: int = 3) -> list[str]:
 
 
 def small_marginals(marks: Iterable[Mapping[str, Any]]) -> frozenset[str]:
-    """The marginals with fewer than FLOOR opened marks in the whole replay."""
-    sizes = Counter(f"{f}={m[f]}" for m in opened(marks) for f in ("channel", "change_kind"))
-    return frozenset(f"{f}={v}" for f, v in MARGINALS if sizes[f"{f}={v}"] < FLOOR)
+    """The keys of the marginals with fewer than FLOOR opened marks in the whole replay."""
+    pool = opened(marks)
+    return frozenset(mg.key for mg in MARGINALS if sum(1 for m in pool if mg.holds(m)) < FLOOR)
 
 
 def decide(labels: Sequence[Mapping[str, Any]], small: frozenset[str]) -> dict[str, Any]:
     """The release decision on labelled marks, body first (module docstring)."""
 
-    def read(rows: Sequence[Mapping[str, Any]], field: str, value: str) -> list[Mapping[str, Any]]:
-        return marginal_rows(rows, field, value, small=f"{field}={value}" in small)
+    def read(marginal: Marginal) -> list[Mapping[str, Any]]:
+        return marginal_rows(labels, marginal, small=marginal.key in small)
 
-    body_fails = fails(rate_of(read(labels, "change_kind", "body")))
+    body_fails = fails(rate_of(read(BODY)))
     # labelled body marks no longer demote, so they no longer count against a channel or
     # the overall figure
-    alarms = [r for r in labels if r["change_kind"] != "body"] if body_fails else labels
-    scored = {
-        **{f"channel={c}": read(alarms, "channel", c) for c in CHANNELS},
-        **{f"change_kind={k}": read(labels, "change_kind", k) for k in CHANGE_KINDS},
-    }
+    channels = WITHOUT_BODY if body_fails else BY_CHANNEL
+    scored = {mg.key: read(mg) for mg in (*channels, *BY_KIND)}
     marginals = {key: rate_of(rows) for key, rows in scored.items()}
-    uniform = [r for r in alarms if not r["top_up"]]
+    uniform = [r for r in labels if not r["top_up"] and not (body_fails and BODY.holds(r))]
     overall = rate_of(uniform)
     # the release needs the overall point estimate at BAR, whatever the count
     overall_fails = overall.point is None or overall.point < BAR
@@ -264,7 +292,7 @@ def decide(labels: Sequence[Mapping[str, Any]], small: frozenset[str]) -> dict[s
     fix |= {
         key: top_reasons(scored[key])
         for key, rate in marginals.items()
-        if key != BODY and fails(rate)
+        if key != BODY.key and fails(rate)
     }
     complete = all(r["label"] for r in labels)
     return {
@@ -299,7 +327,7 @@ def spread(values: Sequence[float]) -> dict[str, float]:
 
 def unit_summary(units: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, dict[str, float]]]:
     """repository -> marks per merged pull request (all, and each channel) -> mean, p50,
-    p95, over its merge and squash units: a pushed series is no pull request."""
+    p95, over its merge, squash and rebase units: a pushed series is no pull request."""
     by_repo: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for u in units:
         if u["kind"] in MERGED:

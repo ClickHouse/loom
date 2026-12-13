@@ -41,11 +41,12 @@ configures it with that path as its remote, so the repository keeps the id of it
 indexes the trunk at the start of the window (`loom code init`, `loom code backfill`),
 turns repository documents on, and then walks the last 90 days (`--days`) of first-parent
 trunk history one fetch unit at a time. A unit is a merge commit, a squash commit (a
-subject ending `(#N)`) or a series of direct commits with one committer and one commit
-time. For each unit it moves the clone's trunk to the unit's tip, calls `code.refresh`
-with `wait` until the index and the documents leg are there, and runs the anchor worker's
-reconcile and follow passes until the trunk is checked at the tip and neither pass finds
-work. The open parts of the repository's marks are then compared with the unit before.
+subject ending `(#N)`), a rebase-merged pull request (commits GitHub committed at one
+time) or a series of direct commits with one committer and one commit time. For each
+unit it moves the clone's trunk to the unit's tip, calls `code.refresh` with `wait` until
+the index and the documents leg are there, and runs the anchor worker's reconcile and
+follow passes until the trunk is checked at the tip and neither pass finds work. The open
+parts of the repository's marks are then compared with the unit before.
 
 It writes to `out/`: `marks.jsonl` (each part opened or closed), `suppressed.jsonl` (each
 change the `doc_only`, `member_only` or `companion` rule advanced without a part),
@@ -55,8 +56,9 @@ the unit it was in, with the quiet-rule changes that unit had already made.
 A mark part is one anchor's reason on a section's mark: it is what a person labels. A
 section has one open mark however many of its anchors changed, so `per_unit.csv` counts
 the marks each unit opened, and the parts apart. Marks per merged pull request are read
-over the merge and squash units; a pushed series is no pull request. A part opened and
-closed within one unit is not seen.
+over the merge, squash and rebase units; a pushed series is no pull request, and the
+replay names a repository that has no merged pull request in the window. A part opened
+and closed within one unit is not seen.
 
 ## 2. Labels and the decision
 
@@ -66,10 +68,11 @@ closed within one unit is not seen.
 ```
 
 `labels.jsonl` holds 100 parts drawn uniformly, then the parts that bring each channel
-(`frontmatter`, `inline`, `automatic`) and each change kind (`signature`, `body`, `moved`,
-`missing`) to 30 labels, drawn within it. A row's `top_up` names the marginals that drew it;
-an empty `top_up` is part of the overall figure. A marginal with fewer than 30 parts in the
-whole replay is labelled entirely and reported as small. The same seed draws the same rows.
+(`frontmatter`, `inline`, `automatic`), each change kind (`signature`, `body`, `moved`,
+`missing`) and each channel's parts other than body (`channel=inline,without_body`) to 30
+labels, drawn within it. A row's `top_up` names the marginals that drew it; an empty
+`top_up` is part of the overall figure. A marginal with fewer than 30 parts in the whole
+replay is labelled entirely and reported as small. The same seed draws the same rows.
 
 For each row, open the section and the code change: `diff_url` on GitHub, else
 `git --git-dir work/<host>/<owner>/<name>.git diff <revs>`. Then set:
@@ -90,8 +93,9 @@ real drift over labelled rows, each with a Wilson 90 % interval. A figure fails 
 point estimate is under 70 % with at least 30 labels, or its upper bound is under 70 % at
 any count. The decision is applied in this order:
 
-1. When `body` fails, body marks default to `label`, and the channels and the overall
-   figure are scored without their body labels.
+1. When `body` fails, body marks default to `label`, and the channels (as
+   `channel=<channel>,without_body`) and the overall figure are scored without their body
+   labels.
 2. The overall figure must be at least 70 %. A failing overall figure, channel or change
    kind other than `body` is listed with its top noise reasons, which name the rule to
    fix, and the replay runs again.

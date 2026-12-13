@@ -8,7 +8,8 @@ file names (`loom-dev-setup`):
 
     prepare   a bare clone of URL at `<work>/<host>/<owner>/<name>.git`, and the units of
               the last --days of first-parent trunk history up to --until: a merge commit,
-              a squash commit (a subject ending `(#N)`) or a pushed series (direct commits
+              a squash commit (a subject ending `(#N)`), a rebase-merged pull request
+              (commits GitHub committed at one time) or a pushed series (direct commits
               with one committer and one commit time) is one unit.
     baseline  the repository configured in LOOM_CODE_REPOS_JSON with that clone as its
               remote; the clone's trunk set to the first unit's parent; `loom code init` and
@@ -113,6 +114,8 @@ _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _PR_SUFFIX = re.compile(r"\(#(\d+)\)\s*$")
 _PR_MERGE = re.compile(r"Merge pull request #(\d+)")
 _GITHUB = re.compile(r"github\.com[:/]([^/]+)/([^/]+)")
+GITHUB_COMMITTER = "noreply@github.com"  # the committer of each commit GitHub's merge makes
+SERIES = frozenset({"rebase", "push"})  # the kinds whose commits of one time are one unit
 
 
 @dataclass(frozen=True)
@@ -134,7 +137,10 @@ class Commit:
     def kind(self) -> str:
         if len(self.parents) > 1:
             return "merge"
-        return "squash" if self.pull_request else "push"
+        if self.pull_request:
+            return "squash"
+        # a rebase merge's commits carry no `(#N)`: GitHub's committer marks them
+        return "rebase" if self.email == GITHUB_COMMITTER else "push"
 
 
 @dataclass(frozen=True)
@@ -143,7 +149,7 @@ class Unit:
 
     tip: str
     base: str
-    kind: str  # merge | squash | push
+    kind: str  # merge | squash | rebase | push
     commits: int
     pull_request: str
 
@@ -153,9 +159,10 @@ class Unit:
 
 
 def _series(c: Commit) -> tuple[Any, ...]:
-    """What consecutive commits of one unit share: a pull request's commit is a unit of its
-    own; direct commits with one committer and one commit time were pushed together."""
-    return ("push", c.email, c.time) if c.kind == "push" else (c.sha,)
+    """What consecutive commits of one unit share: a merge or squash commit is a unit of its
+    own; commits with one committer and one commit time were rebase-merged or pushed
+    together."""
+    return (c.kind, c.email, c.time) if c.kind in SERIES else (c.sha,)
 
 
 def plan_units(commits: Sequence[Commit]) -> list[Unit]:
@@ -283,6 +290,11 @@ def episode_of(pid: str) -> str:
     return pid.partition("/")[0]
 
 
+def section_text(path: Sequence[str]) -> str:
+    """A section as a labeller finds it: its heading path, or `(document)` at the top."""
+    return " › ".join(path) or "(document)"
+
+
 def part_row(
     event: str, repository: str, unit: Unit, url: str, mark: Any, part: Any
 ) -> dict[str, Any]:
@@ -297,7 +309,7 @@ def part_row(
         "unit": unit.name,
         "namespace": mark.namespace,
         "document": mark.source_uri,
-        "section": " › ".join(mark.section_path) or "(document)",
+        "section": section_text(mark.section_path),
         "section_key": mark.section_key,
         "anchor": part["declared"],
         "kind": part["kind"],
@@ -326,8 +338,7 @@ def part_row(
 
 async def open_parts(org: str, repo_id: str) -> dict[str, tuple[Any, Any]]:
     """part id -> (mark, part) for each open part of the repository's open marks, read in
-    chunks of documents one bound parameter carries: no mark is confirmed in a replay, so
-    the documents with an open mark only grow."""
+    chunks of documents one bound parameter carries."""
     from server.core import ch_params
     from server.knowledge.domain import marks
     from server.knowledge.store import document_marks
@@ -396,6 +407,7 @@ def quiet_rules_watched(notes: Notes) -> Iterator[None]:
                 "anchor": r["declared"],
                 "namespace": r["namespace"],
                 "document": r["source_uri"],
+                "section": section_text(r["section_path"]),
                 "section_key": r["section_key"],
                 "path": path,
                 "name": name,
@@ -645,7 +657,7 @@ async def corpus_rows(org: str, spec: Spec) -> list[dict[str, Any]]:
 
 
 async def replay(specs: Sequence[Spec], state: dict[str, Any], args: argparse.Namespace) -> None:
-    from server.core.ch import get_client
+    from server.core.ch import get_client, set_query_tag
     from server.wiring import wire
 
     wire()  # the insert stampers and observers the handlers' writes need
@@ -655,6 +667,7 @@ async def replay(specs: Sequence[Spec], state: dict[str, Any], args: argparse.Na
         with quiet_rules_watched(notes):
             for spec in specs:
                 await replay_repository(spec, state, args.org, args.work, args.out, notes)
+        set_query_tag("living-docs-replay corpus")
         corpus = [row for spec in specs for row in await corpus_rows(args.org, spec)]
         write_jsonl(args.out / "corpus.jsonl", corpus)
     finally:
@@ -690,7 +703,11 @@ def main(argv: list[str] | None = None) -> int:
     os.chdir(args.work)
     asyncio.run(replay(specs, state, args))
     with (args.out / "per_unit.csv").open(encoding="utf-8", newline="") as f:
-        print(json.dumps(unit_summary(csv.DictReader(f)), indent=2))
+        summary = unit_summary(csv.DictReader(f))
+    print(json.dumps(summary, indent=2))
+    for spec in specs:
+        if spec.name not in summary:
+            print(f"{spec.name}: no merged pull request in the replay", file=sys.stderr)
     return 0
 
 
