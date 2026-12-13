@@ -46,9 +46,9 @@ Code; in Codex, the newest `~/.codex/plugins/cache/loom/loom/*/` directory.
    prints JSON `checks` in this order, each where it applies: `server`,
    `server version`, `session search`, `token`, `source`, `auth`,
    `namespace`, `out-of-date checks`, `capture review`, `flush`,
-   `instructions`, `hooks`, `pointers`, `prompt recall`, `repository rules`,
-   `native memory` (`ok` is false when `server`, `token`, `auth` or
-   `namespace` fails).
+   `instructions`, `hooks`, `pointers`, `code hook: …`, `prompt recall`,
+   `repository rules`, `native memory` (`ok` is false when `server`,
+   `token`, `auth` or `namespace` fails).
    `source` names where the token was found (in Codex, only the lookup).
    It checks the MCP entry's server in Claude Code, the hooks' in Codex
    (reference.md, `server`).
@@ -60,9 +60,9 @@ Code; in Codex, the newest `~/.codex/plugins/cache/loom/loom/*/` directory.
    shows `clickhouse-loom` enabled (Codex: `loom`); `/mcp` in a session (or `codex mcp list`)
    shows the `loom` server connected. A missing entry is the cause even when
    every check above passed.
-4. **Stranded captures.** The client check's `flush` line (WARN only).
-5. **Instruction block.** The `instructions` line (WARN only): the block is
-   missing, outdated or not needed here. It names the command.
+4. **WARN only.** `flush`: stranded captures. `instructions`: the block
+   is missing, outdated or not needed here. `code hook: …`: `unknown` or
+   `capped` needs a push or pull; an off switch it names is no fault.
 
 ## Report
 

@@ -40,6 +40,10 @@ on the machine unless the user agrees to the one fix it names.
    this file states a version older than the server's, say so.
 4. **The memory.** `memory.get` on its key, or one `loom_search`. `abstain`
    means nothing was saved under those words in the namespaces searched.
+5. **Code answers.** Where the user has the `loom` CLI, running
+   `loom doctor --client` in the checkout says whether the client's reads
+   and searches there are answered from Loom's code index or run locally,
+   and the fix: for `unknown` or `capped`, push or pull.
 
 ## Report
 

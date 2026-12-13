@@ -250,7 +250,9 @@ line about memories waiting for review, which costs the run one more model reque
   `loom agent-use --client codex`
   ([agent use and session timelines](../code-index/agent-use.md)).
 - Nothing arrives: run the `loom-status` skill. It checks the Node runtime and runs
-  `bin/loom-client-status.mjs` from the plugin, with no Loom checkout or Python needed.
+  `bin/loom-client-status.mjs` from the plugin, with no Loom checkout or Python needed;
+  its `code hook: …` lines say whether the code shunt can answer in the checkout
+  ([a wrong answer from the index](../../guides/code-hook-wrong-answer.md)).
   `loom doctor --client` (operator CLI) adds the wiring checks.
 
 ## Troubleshooting

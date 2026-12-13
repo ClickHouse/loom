@@ -10,9 +10,12 @@ client's point of view, with the client's own resolution order for the
 server URL and the token, and each line says what to do.
 
 Pure functions take their I/O as arguments (`get_json`, `post_json`, `home`,
-`tmp`, `now`) so the unit tests run them offline. `node_checks` is the
-exception: it runs the `node` on Claude Code's PATH, and the installed Codex
-plugin's own launcher, the Node each client's hooks get.
+`tmp`, `now`) so the unit tests run them offline. `node_checks` and
+`code_hook_checks` are the exceptions: the first runs the `node` on Claude
+Code's PATH, and the installed Codex plugin's own launcher, the Node each
+client's hooks get; the second runs the code hook's own check of the current
+checkout (`bin/loom-code-check.mjs`) with the Node and the copy of the hook
+this machine has.
 """
 
 from __future__ import annotations
@@ -43,6 +46,19 @@ from server.cli._client import (
     resolve_server_url,
     resolve_token,
 )
+from server.cli.install_hooks import (
+    HookInstallError,
+    HookState,
+    bundle_version,
+    checked_clause,
+    hook_state,
+    node_version,
+    supported_node,
+    wrote_mcp_entry,
+)
+from server.code.domain.clients import ALLOW_UNVERIFIED, HOOK_CLIENTS, HOOK_INSTALL_CLIENTS
+from server.code.domain.units import LARGE_REPLY_TOOLS
+from server.identity.app.token_clients import CODEX_OUTPUT_TOKEN_LIMIT
 
 PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
 Check = tuple[str, str, str]
@@ -51,7 +67,7 @@ PostJson = Callable[[str, str, dict[str, Any], str, float], tuple[int, dict[str,
 
 STALE_FLUSH_S = 600
 EXPIRING_SOON_S = 7 * 86400
-_FLUSH_RE = re.compile(r"^loom-(?:flush|record-[A-Za-z]+)-(\d{13})-\d+\.json$")
+_FLUSH_RE = re.compile(r"^loom-(?:flush|record-[A-Za-z]+|code-events-job)-(\d{13})-\d+\.json$")
 
 
 # ---- what the hooks would resolve ------------------------------------------------
@@ -869,6 +885,7 @@ def codex_checks(
                         "(`loom mint-token --save` prints one)",
                     )
                 )
+        out.extend(codex_limits_check(config, base_url))
     elif plugin_url and _same_server(plugin_url, base_url):
         out.append(
             (
@@ -923,6 +940,36 @@ def codex_checks(
     return out
 
 
+def codex_limits_check(config: dict[str, Any], base_url: str) -> list[Check]:
+    """Codex cuts an MCP tool's reply to the model's default budget unless the tool's
+    table under its server sets `output_token_limit`: one WARN for each entry Codex starts
+    for this Loom that lacks the table of a tool whose replies run long, as `loom install
+    --client codex` adds them (a table already there is the user's)."""
+    out: list[Check] = []
+    for name, server in _object(config, "mcp_servers").items():
+        if (
+            not isinstance(server, dict)
+            or server.get("enabled") is False
+            or not _same_server(str(server.get("url") or ""), base_url)
+        ):
+            continue
+        tools = _object(server, "tools")
+        missing = [t for t in LARGE_REPLY_TOOLS if t not in tools]
+        if missing:
+            out.append(
+                (
+                    "client:codex:mcp-limits",
+                    WARN,
+                    f"[mcp_servers.{name}] in ~/.codex/config.toml sets no output_token_limit "
+                    f"for {', '.join(missing)}, so Codex cuts their long replies. Fix: "
+                    "`loom install --client codex` again, or add a "
+                    f"[mcp_servers.{name}.tools.<tool>] table with output_token_limit = "
+                    f"{CODEX_OUTPUT_TOKEN_LIMIT} for each.",
+                )
+            )
+    return out
+
+
 def _codex_has_loom(config: dict[str, Any], table: str) -> bool:
     """Whether `table` (`marketplaces`, `mcp_servers`) has a `loom` entry."""
     return "loom" in _object(config, table)
@@ -940,6 +987,15 @@ def _codex_marketplace_is_ours(config: dict[str, Any]) -> bool:
 
 def codex_plugin_enabled(config: dict[str, Any]) -> bool:
     return _object(_object(config, "plugins"), "loom@loom").get("enabled") is True
+
+
+def _codex_plugin_on(home: Path) -> bool:
+    """Whether ~/.codex/config.toml enables the loom plugin; False for a file tomllib
+    cannot parse (codex_checks reports it)."""
+    try:
+        return codex_plugin_enabled(tomllib.loads(_read(home / ".codex" / "config.toml")))
+    except tomllib.TOMLDecodeError:
+        return False
 
 
 def codex_plugin_mcp_url(home: Path, config: dict[str, Any]) -> str:
@@ -1455,12 +1511,8 @@ def node_checks(home: Path, env: dict[str, str], project: Path | None = None) ->
     cached = [p for p in _codex_plugin_cache(home).glob("*") if p.is_dir()]
     launched = [p for p in cached if (p / "bin" / "loom-node").is_file()]
     codex = max(launched or cached, key=lambda p: _plugin_version(p.name), default=None)
-    try:
-        enabled = codex_plugin_enabled(tomllib.loads(_read(home / ".codex" / "config.toml")))
-    except tomllib.TOMLDecodeError:  # codex_checks reports it
-        enabled = False
     # On Windows, Codex runs hooks and the helper through cmd.exe, not the launcher.
-    if codex is not None and enabled and not WINDOWS:
+    if codex is not None and _codex_plugin_on(home) and not WINDOWS:
         out.append(_codex_node_check(env, codex))
     return out
 
@@ -1592,8 +1644,9 @@ def _codex_node_check(env: dict[str, str], install: Path) -> Check:
 
 def flush_check(tmp: Path, now: float) -> Check:
     """Captures the hooks handed to a detached process that never finished:
-    `loom-flush-<ms>-<pid>.json` (the flusher's) and `loom-record-<Event>-<ms>-<pid>.json`
-    (the recording launcher's) files older than STALE_FLUSH_S."""
+    `loom-flush-<ms>-<pid>.json` (the flusher's), `loom-record-<Event>-<ms>-<pid>.json`
+    (the recording launcher's) and `loom-code-events-job-<ms>-<pid>.json` (the code hook
+    events flusher's) files older than STALE_FLUSH_S."""
     name = "client:flush"
     stale = 0
     total = 0
@@ -1614,13 +1667,142 @@ def flush_check(tmp: Path, now: float) -> Check:
             WARN,
             f"{stale} capture job(s) in {tmp} older than {STALE_FLUSH_S // 60} min never reached "
             "the server (the hooks fail open). Fix: the auth and namespace checks above; "
-            "then delete loom-flush-*.json and loom-record-*.json.",
+            "then delete loom-flush-*.json, loom-record-*.json and loom-code-events-job-*.json "
+            "(the code hook's next idle sweep posts the events such a job named).",
         )
     return (
         name,
         PASS,
         f"no stranded capture jobs in {tmp}" + (f" ({total} in flight)" if total else ""),
     )
+
+
+# ---- the code hook ---------------------------------------------------------------------
+
+# not a setting: above bin/loom-code-check.mjs's own 6 s bound, so its lines arrive
+CODE_CHECK_TIMEOUT_S = 8
+_CODE_CHECK = Path("bin") / "loom-code-check.mjs"
+_CODE_HOOK = "client:code-hook"
+
+
+def code_hook_checks(
+    home: Path, env: dict[str, str], cwd: Path, project: Path | None = None
+) -> list[Check]:
+    """One `client:code-hook:<client>` line for each client whose code hook `loom install`
+    installed, or whose MCP entry it wrote without one; then what the code hook does in
+    the checkout at `cwd`: `bin/loom-code-check.mjs --json` run with the Node and the copy
+    of the hook this machine has (an installed hook's, else the Claude Code or the Codex
+    plugin's), its lines named `client:code-hook:<line>`. A client's files are found as
+    `loom install` finds them, through HOME and the client's own variables."""
+    try:
+        shipped = bundle_version()
+    except HookInstallError:
+        shipped = ""
+    out: list[Check] = []
+    runners: list[tuple[str, Path]] = []
+    for client in HOOK_INSTALL_CLIENTS:
+        state = hook_state(client)
+        line = _hook_client_line(state, shipped)
+        if line is None:
+            continue
+        out.append(line)
+        script = state.bundle / _CODE_CHECK if state.bundle else None
+        if line[1] != FAIL and state.node and script and script.is_file():
+            runners.append((state.node, script))
+    runner = runners[0] if runners else _plugin_code_check(home, env, project)
+    if runner is None:
+        out.append(
+            (
+                f"{_CODE_HOOK}:checkout",
+                WARN,
+                "skipped: needs Node 18+ and the code hook (`loom install --client <client>`) "
+                "or the Loom plugin",
+            )
+        )
+        return out
+    return out + _code_check_lines(*runner, cwd, env)
+
+
+def _hook_client_line(state: HookState, shipped: str) -> Check | None:
+    """The line of one client's code hook; None for a client with neither the hook nor an
+    MCP entry `loom install` wrote."""
+    client = state.client
+    name = f"{_CODE_HOOK}:{client}"
+    label = HOOK_CLIENTS[client].label
+    fix = f"Fix: `loom install --client {client}`"
+    if not state.present:
+        if not wrote_mcp_entry(client):
+            return None
+        if not HOOK_CLIENTS[client].allow_verified:
+            return (
+                name,
+                WARN,
+                f"not installed: {ALLOW_UNVERIFIED}, so `loom install` adds none yet; "
+                f"{label} agents are not steered to the index.",
+            )
+        return (name, WARN, f"not installed; {label} agents are not steered to the index. {fix}.")
+    if state.problems:
+        return (name, FAIL, f"{'; '.join(state.problems)}, so {label} runs no code hook. {fix}.")
+    runs = f"in {label}'s process"
+    if state.node:
+        version = node_version(state.node)
+        if not supported_node(version):
+            return (
+                name,
+                FAIL,
+                f"the Node it runs, {state.node}, is {version or 'not runnable'}, and the hook "
+                f"needs Node 18+. {fix} with Node 18+ on PATH.",
+            )
+        runs = f"node {version} at {state.node}"
+    detail = f"{state.config} → {state.bundle} ({runs}; {checked_clause(client)})"
+    if shipped and _plugin_version(state.version) < _plugin_version(shipped):
+        return (
+            name,
+            WARN,
+            f"{detail}; its bundle {state.version} is older than this loom's {shipped}. "
+            f"{fix} again.",
+        )
+    return (name, PASS, detail)
+
+
+def _plugin_code_check(
+    home: Path, env: dict[str, str], project: Path | None
+) -> tuple[str, Path] | None:
+    """(the `node` on PATH, the check script) of the enabled Claude Code plugin, else of
+    the newest copy of the enabled Codex plugin; None without either or without Node."""
+    node = shutil.which("node", path=env.get("PATH", ""))
+    if node is None:
+        return None
+    claude = _claude_plugin_record(home, project, env)
+    copies = [p for p in _codex_plugin_cache(home).glob("*") if p.is_dir()]
+    codex = (
+        max(copies, key=lambda p: _plugin_version(p.name), default=None)
+        if _codex_plugin_on(home)
+        else None
+    )
+    for root in (claude[1] if claude else None, codex):
+        if root is not None and (root / _CODE_CHECK).is_file():
+            return node, root / _CODE_CHECK
+    return None
+
+
+def _code_check_lines(node: str, script: Path, cwd: Path, env: dict[str, str]) -> list[Check]:
+    """The check script's lines for the checkout at `cwd`, or one WARN saying why there
+    are none."""
+    try:
+        run = subprocess.run(
+            [node, str(script), "--json", "--cwd", str(cwd)],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=CODE_CHECK_TIMEOUT_S,
+            check=False,
+        )
+        lines = json.loads(run.stdout)["checks"]
+        return [(f"{_CODE_HOOK}:{c['name']}", str(c["grade"]), str(c["detail"])) for c in lines]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as e:
+        return [(f"{_CODE_HOOK}:checkout", WARN, f"could not run {script}: {e}")]
 
 
 # ---- the driver ----------------------------------------------------------------------
@@ -1638,7 +1820,8 @@ def client_checks(
 ) -> list[Check]:
     """Every client-side line, in reading order: server and the warnings it
     reports, token, auth, namespace, the two clients' wiring, the hooks' Node,
-    stranded captures, the native memory beside Loom."""
+    each client's code hook and what it does in the current checkout, stranded
+    captures, the native memory beside Loom."""
     home = home or Path.home()
     env = dict(os.environ if env is None else env)
     tmp = tmp or Path(env.get("TMPDIR") or "/tmp")
@@ -1703,6 +1886,7 @@ def client_checks(
         )
     checks.extend(codex_checks(home, base_url, env=env, post_json=probe, now=now))
     checks.extend(node_checks(home, env, project))
+    checks.extend(code_hook_checks(home, env, Path(env.get("PWD") or os.getcwd()), project))
     checks.append(flush_check(tmp, now))
     from server.cli.native_memory import native_memory_checks  # it imports this module
 

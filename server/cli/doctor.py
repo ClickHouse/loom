@@ -1003,7 +1003,8 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
             "Also examine this machine as a coding-agent client: the "
             "server the hooks would call, the token they would present, whether it is "
             "accepted and can write the intended namespace, the Claude Code / Codex "
-            "wiring, and capture jobs that never reached the server."
+            "wiring, the code hook of each client and what it answers in the current "
+            "checkout, and capture jobs that never reached the server."
         ),
     )
     p_doc.add_argument("--server-url", default=None, help="Override the client's server URL.")

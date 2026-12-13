@@ -1,0 +1,316 @@
+"""`loom doctor --client` reports the code hook `loom install` installed in each client
+(`hook_state`) and what the hook does in the current checkout
+(`bin/loom-code-check.mjs`), in a temporary home with a fake `node` that answers
+`--version` and prints the check's JSON from the environment. The check's own grades are
+the plugin's `tests/code-check.test.mjs`."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import server.cli.doctor_client as dc
+import server.cli.install_hooks as hooks
+from server.cli._install_common import RecordSessions
+from server.code.domain.clients import ALLOW_UNVERIFIED
+
+pytestmark = pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX sh")
+
+REAL_NODE = shutil.which("node")
+ROOT = Path(__file__).resolve().parents[2]
+PLUGIN = ROOT / "integrations" / "claude-code-plugin"
+
+FAKE_NODE = """#!/bin/sh
+case "$1" in
+  --version) echo "${FAKE_NODE_VERSION:-v20.11.1}" ;;
+  *) printf '%s\\n' "${FAKE_CHECK-}" ;;
+esac
+"""
+CHECKOUT = {"name": "checkout", "grade": "PASS", "detail": "/w: x/y branch main in o/code-x"}
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("XDG_CONFIG_HOME", "OPENCODE_CONFIG_DIR", "COPILOT_HOME", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setitem(dc._CLAUDE_MANAGED_DIRS, sys.platform, tmp_path / "managed")
+    monkeypatch.setitem(dc._CLAUDE_MDM_DIRS, sys.platform, tmp_path / "mdm")
+    node = tmp_path / "bin" / "node"
+    node.parent.mkdir()
+    node.write_text(FAKE_NODE)
+    node.chmod(0o755)
+    which = shutil.which
+    monkeypatch.setattr(
+        hooks.shutil,
+        "which",
+        lambda name, path=None, **kw: str(node) if name == "node" else which(name, path=path),
+    )
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
+    return home
+
+
+def _node(home: Path) -> str:
+    return str(home.parent / "bin" / "node")
+
+
+def _install(*clients: str) -> None:
+    failed = hooks.install_hooks(
+        clients,
+        clients,
+        server_url="https://loom.test",
+        token="e30.e30.sig",
+        dry_run=False,
+        record_sessions=RecordSessions(None, clients),
+    )
+    assert failed == []
+
+
+def _checks(home: Path, **env: str) -> dict[str, tuple[str, str]]:
+    base = {"HOME": str(home), "PATH": str(home.parent / "bin")}
+    lines = dc.code_hook_checks(home, {**base, **env}, home)
+    return {name: (grade, detail) for name, grade, detail in lines}
+
+
+def _mcp(path: Path, headers: dict[str, str]) -> None:
+    """A `loom` entry under `mcpServers` with `headers`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entry = {"url": "https://loom.test/mcp", "headers": headers}
+    path.write_text(json.dumps({"mcpServers": {"loom": entry}}))
+
+
+# ---- one line per client -----------------------------------------------------------
+
+
+def test_an_installed_hook_passes_naming_its_files_node_and_checked_versions(home: Path) -> None:
+    _install("copilot", "gemini", "opencode")
+    version = hooks.bundle_version()
+    bundle = home / ".loom" / "code-hook" / version
+    for client in ("copilot", "gemini", "opencode"):
+        state = hooks.hook_state(client)
+        assert state.present and state.version == version and state.bundle == bundle
+        assert state.node == ("" if client == "opencode" else _node(home))
+        assert state.problems == ()
+    lines = _checks(home, FAKE_CHECK=json.dumps({"checks": [CHECKOUT]}))
+    assert lines["client:code-hook:gemini"] == (
+        "PASS",
+        f"{home}/.gemini/settings.json → {bundle} (node v20.11.1 at {_node(home)}; "
+        "experimental, checked with Gemini CLI 0.73.0)",
+    )
+    assert lines["client:code-hook:copilot"][1].endswith(
+        "checked with GitHub Copilot CLI 1.0.125; view, grep and rg are observed, never refused)"
+    )
+    assert lines["client:code-hook:opencode"][1] == (
+        f"{home}/.config/opencode/plugins/loom-code-hook/server.js → {bundle} (in OpenCode's "
+        "process; experimental, checked with OpenCode 2.5.1)"
+    )
+    assert "client:code-hook:cursor" not in lines
+
+
+def test_a_missing_node_or_bundle_fails_and_an_old_node_fails(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install("copilot", "gemini")
+    Path(_node(home)).rename(home.parent / "bin" / "gone")
+    lines = _checks(home)
+    assert lines["client:code-hook:copilot"][0] == "FAIL"
+    assert lines["client:code-hook:copilot"][1] == (
+        f"the Node it runs, {_node(home)}, is gone, so GitHub Copilot CLI runs no code hook. "
+        "Fix: `loom install --client copilot`."
+    )
+    (home.parent / "bin" / "gone").rename(_node(home))
+    shutil.rmtree(home / ".loom" / "code-hook")
+    grade, detail = _checks(home)["client:code-hook:gemini"]
+    assert grade == "FAIL" and "its bundle file ~/.loom/code-hook/" in detail
+    assert detail.endswith(
+        "is gone, so Gemini CLI runs no code hook. Fix: `loom install --client gemini`."
+    )
+    _install("gemini")
+    monkeypatch.setenv("FAKE_NODE_VERSION", "v16.20.0")
+    grade, detail = _checks(home)["client:code-hook:gemini"]
+    assert grade == "FAIL" and f"{_node(home)}, is v16.20.0, and the hook needs Node 18+" in detail
+
+
+def test_a_bundle_older_than_this_loom_warns(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install("gemini")
+    installed = hooks.bundle_version()
+    monkeypatch.setattr(dc, "bundle_version", lambda: "9.9.9")
+    grade, detail = _checks(home)["client:code-hook:gemini"]
+    assert grade == "WARN"
+    assert detail.endswith(
+        f"; its bundle {installed} is older than this loom's 9.9.9. "
+        "Fix: `loom install --client gemini` again."
+    )
+
+
+def test_an_mcp_entry_install_wrote_without_its_hook_warns_and_no_entry_says_nothing(
+    home: Path,
+) -> None:
+    assert not [n for n in _checks(home) if n != "client:code-hook:checkout"]
+    _mcp(home / ".copilot" / "mcp-config.json", {"X-Loom-Client": "copilot"})
+    _mcp(home / ".cursor" / "mcp.json", {"X-Loom-Client": "cursor"})
+    _mcp(home / ".gemini" / "settings.json", {"Authorization": "Bearer x"})
+    lines = _checks(home)
+    assert lines["client:code-hook:copilot"] == (
+        "WARN",
+        "not installed; GitHub Copilot CLI agents are not steered to the index. "
+        "Fix: `loom install --client copilot`.",
+    )
+    assert lines["client:code-hook:cursor"] == (
+        "WARN",
+        f"not installed: {ALLOW_UNVERIFIED}, so `loom install` adds none yet; Cursor (Grok "
+        "Build) agents are not steered to the index.",
+    )
+    assert "client:code-hook:gemini" not in lines, "an entry without the header is not ours"
+
+
+def test_an_opencode_entry_in_jsonc_is_read(home: Path) -> None:
+    config = home / ".config" / "opencode" / "opencode.jsonc"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        '{\n  // mine\n  "mcp": {"servers": {"loom": {"type": "remote", "url": "u",'
+        ' "headers": {"X-Loom-Client": "opencode"},},},},\n}\n'
+    )
+    assert hooks.wrote_mcp_entry("opencode")
+    assert _checks(home)["client:code-hook:opencode"][0] == "WARN"
+
+
+# ---- the current checkout ----------------------------------------------------------
+
+
+def test_the_checkout_lines_come_from_the_installed_bundle_check(home: Path) -> None:
+    _install("gemini")
+    checks = [
+        CHECKOUT,
+        {"name": "base", "grade": "WARN", "detail": "unknown: every read and search here runs"},
+        {"name": "local-files", "grade": "PASS", "detail": "2 file(s) differ"},
+        {"name": "principal", "grade": "PASS", "detail": "the hook asks and records as dev"},
+        {"name": "reporting", "grade": "PASS", "detail": "off by LOOM_SHUNT_REPORT"},
+    ]
+    lines = dc.code_hook_checks(
+        home,
+        {"HOME": str(home), "PATH": "", "FAKE_CHECK": json.dumps({"checks": checks})},
+        home,
+    )
+    assert lines[1:] == [(f"client:code-hook:{c['name']}", c["grade"], c["detail"]) for c in checks]
+
+
+def test_a_check_that_prints_no_json_is_one_warn(home: Path) -> None:
+    _install("gemini")
+    grade, detail = _checks(home, FAKE_CHECK="Error: cannot find module")[
+        "client:code-hook:checkout"
+    ]
+    assert grade == "WARN"
+    assert detail.startswith("could not run ") and "loom-code-check.mjs" in detail
+
+
+def test_a_check_that_hangs_is_one_warn(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install("gemini")
+
+    def hang(*a: Any, **k: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd="node", timeout=dc.CODE_CHECK_TIMEOUT_S)
+
+    monkeypatch.setattr(dc.subprocess, "run", hang)
+    assert _checks(home)["client:code-hook:checkout"][0] == "WARN"
+
+
+def test_without_a_hook_or_without_node_the_checkout_is_skipped_once(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    skipped = (
+        "WARN",
+        "skipped: needs Node 18+ and the code hook (`loom install --client <client>`) or the "
+        "Loom plugin",
+    )
+    assert _checks(home) == {"client:code-hook:checkout": skipped}
+    _install_claude_plugin(home, PLUGIN)
+    monkeypatch.setattr(hooks.shutil, "which", lambda name, path=None, **kw: None)
+    assert _checks(home) == {"client:code-hook:checkout": skipped}
+
+
+def _install_claude_plugin(home: Path, root: Path) -> None:
+    record = {
+        "version": 2,
+        "plugins": {"clickhouse-loom@loom": [{"scope": "user", "installPath": str(root)}]},
+    }
+    (home / ".claude" / "plugins").mkdir(parents=True)
+    (home / ".claude" / "plugins" / "installed_plugins.json").write_text(json.dumps(record))
+
+
+def test_the_claude_code_plugin_runs_the_check_with_the_node_on_path(home: Path) -> None:
+    root = home / "plugin"
+    (root / "bin").mkdir(parents=True)
+    (root / "bin" / "loom-code-check.mjs").write_text("")
+    _install_claude_plugin(home, root)
+    lines = _checks(home, FAKE_CHECK=json.dumps({"checks": [CHECKOUT]}))
+    assert lines == {"client:code-hook:checkout": ("PASS", CHECKOUT["detail"])}
+
+
+@pytest.mark.skipif(REAL_NODE is None, reason="needs node")
+def test_the_real_check_answers_the_doctor(
+    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The plugin's own script, run as the doctor runs it: outside a checkout, with no
+    token, its lines map onto the doctor's."""
+    monkeypatch.setattr(
+        hooks.shutil, "which", lambda name, path=None, **kw: REAL_NODE if name == "node" else None
+    )
+    _install_claude_plugin(home, PLUGIN)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    env = {"HOME": str(home), "TMPDIR": str(tmp_path), "PATH": os.environ.get("PATH", "")}
+    lines = dc.code_hook_checks(home, env, outside)
+    assert lines == [
+        (
+            "client:code-hook:checkout",
+            "PASS",
+            "not inside a git checkout: the hook judges nothing here",
+        ),
+        ("client:code-hook:reporting", "PASS", "on: nothing waits to be posted"),
+    ]
+
+
+# ---- stranded jobs and Codex output limits ----------------------------------------
+
+
+def test_a_stranded_code_events_job_counts_as_a_stranded_capture(tmp_path: Path) -> None:
+    for name in ("loom-code-events-job-1799999000000-1.json", "loom-flush-1799999000000-2.json"):
+        (tmp_path / name).write_text("{}")
+    name, grade, detail = dc.flush_check(tmp_path, now=1_800_000_000.0)
+    assert (name, grade) == ("client:flush", "WARN")
+    assert detail.startswith("2 capture job(s)") and "loom-code-events-job-*.json" in detail
+
+
+def test_a_codex_entry_without_output_limits_warns(tmp_path: Path) -> None:
+    entry = '[mcp_servers.loom]\nurl = "https://loom.test/mcp?toolset=coding"\n'
+    tables = "".join(
+        f"\n[mcp_servers.loom.tools.{t}]\noutput_token_limit = 25000\n"
+        for t in ("loom_code_read", "loom_code_rename_plan")
+    )
+    (detail,) = [
+        d for _, _, d in dc.codex_limits_check(tomllib.loads(entry + tables), "https://loom.test")
+    ]
+    assert detail.startswith(
+        "[mcp_servers.loom] in ~/.codex/config.toml sets no output_token_limit for loom_op,"
+    )
+    own = tomllib.loads(entry + tables + "\n[mcp_servers.loom.tools.loom_op]\nenabled = true\n")
+    assert dc.codex_limits_check(own, "https://loom.test") == [], "a table there is the user's"
+    assert dc.codex_limits_check(tomllib.loads(entry), "https://elsewhere.test") == []
+    off = tomllib.loads(entry + "enabled = false\n")
+    assert dc.codex_limits_check(off, "https://loom.test") == [], "Codex does not start it"
+    home = tmp_path
+    (home / ".codex").mkdir()
+    (home / ".codex" / "config.toml").write_text(entry)
+    names = [n for n, _, _ in dc.codex_checks(home, "https://loom.test", env={})]
+    assert "client:codex:mcp-limits" in names

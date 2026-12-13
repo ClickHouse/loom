@@ -20,13 +20,16 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from server.cli._client import jwt_claims
 from server.cli._install_common import (
@@ -37,7 +40,7 @@ from server.cli._install_common import (
     write_loom_config,
 )
 from server.cli._paths import write_private
-from server.cli.jsonc_edit import JsoncEditError, remove_nested_key
+from server.cli.jsonc_edit import JsoncEditError, load_object, remove_nested_key
 from server.code.domain.clients import (
     ALLOW_UNVERIFIED,
     HOOK_CLIENTS,
@@ -143,23 +146,33 @@ def _sq(value: str) -> str:
 # ---- Node and the bundle -----------------------------------------------------------
 
 
+def node_version(node: str) -> str:
+    """What `node --version` prints ("v20.11.1"), "" when it does not run."""
+    try:
+        return subprocess.run(
+            [node, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=NODE_TIMEOUT_S,
+            check=False,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def supported_node(version: str) -> bool:
+    """Whether `version` (`node --version`) is Node 18 or newer."""
+    parts = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", version)
+    return parts is not None and tuple(map(int, parts.groups())) >= MIN_NODE
+
+
 def resolve_node() -> tuple[str, str]:
     """(the absolute path of the `node` on PATH, its version), when it is Node 18 or newer."""
     node = shutil.which("node")
     found = "none"
     if node:
-        try:
-            version = subprocess.run(
-                [node, "--version"],
-                capture_output=True,
-                text=True,
-                timeout=NODE_TIMEOUT_S,
-                check=False,
-            ).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            version = ""
-        parts = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", version)
-        if parts and tuple(map(int, parts.groups())) >= MIN_NODE:
+        version = node_version(node)
+        if supported_node(version):
             return os.path.abspath(node), version
         found = f"{version or 'no version'} at {node}"
     raise HookInstallError(
@@ -899,8 +912,7 @@ def _remove(client: str, *, name: str, dry_run: bool) -> tuple[list[str], str]:
             raise HookInstallError(
                 f"{_tilde(mcp)} could not be read ({e.reason}); it was not changed"
             ) from e
-    headers = entry.get("headers") if isinstance(entry, dict) else None
-    ours = isinstance(headers, dict) and headers.get("X-Loom-Client") == client
+    ours = _written_by_install(entry, client)
     done: list[str] = []
     if after != before:
         if client == "opencode":
@@ -926,3 +938,107 @@ def _remove(client: str, *, name: str, dry_run: bool) -> tuple[list[str], str]:
             wrapper.unlink(missing_ok=True)
         done.append(f"✓ {client}: {verb} the capture wrapper {_tilde(wrapper)}")
     return done, left
+
+
+# ---- what is installed, for `loom doctor --client` -------------------------------------
+
+
+@dataclass(frozen=True)
+class HookState:
+    """One client's code hook as its configuration names it."""
+
+    client: str
+    config: Path
+    # The configuration names Loom's hook: an entry, or OpenCode's plugin file.
+    present: bool = False
+    # The bundle the hook runs and its version, and the Node that runs it ("" under
+    # OpenCode, which loads the bundle in its own process).
+    bundle: Path | None = None
+    version: str = ""
+    node: str = ""
+    # What keeps the hook from running: its Node or its bundle is gone.
+    problems: tuple[str, ...] = ()
+
+
+def _texts(value: object) -> Iterator[str]:
+    """Every string in a JSON value."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _texts(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _texts(item)
+
+
+def _hook_command(client: str, text: str) -> tuple[str, Path] | None:
+    """(the Node, the hook script) of the first entry of Loom's hook in the configuration
+    `text`; for OpenCode ("", the bundle's plugin module its plugin file loads)."""
+    if client == "opencode":
+        found = re.search(r'from ("[^"\n]*")', text)
+        try:
+            url = urlsplit(json.loads(found.group(1))) if found else None
+        except ValueError:
+            return None
+        return ("", Path(unquote(url.path))) if url and url.scheme == "file" else None
+    try:
+        doc = load_object(text)
+    except JsoncEditError:
+        return None
+    for command in _texts(doc):
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            continue
+        if len(words) > 1 and words[1].endswith(f"/{_SHUNT}") and _OURS.search(words[1]):
+            return words[0], Path(words[1])
+    return None
+
+
+def hook_state(client: str) -> HookState:
+    """The code hook `loom install` left in `client`'s configuration, read without running
+    it: the bundle and the Node it runs, and which of them is gone."""
+    config = hook_config(client)
+    try:
+        found = _hook_command(client, config.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        found = None
+    version = _OURS.search(str(found[1])) if found else None
+    if not found or not version:
+        return HookState(client, config)
+    node, script = found
+    problems = []
+    if node and not (os.path.isfile(node) and os.access(node, os.X_OK)):
+        problems.append(f"the Node it runs, {node}, is gone")
+    if not script.is_file():
+        problems.append(f"its bundle file {_tilde(script)} is gone")
+    return HookState(
+        client,
+        config,
+        present=True,
+        bundle=script.parents[1],
+        version=version.group(1),
+        node=node,
+        problems=tuple(problems),
+    )
+
+
+def _written_by_install(entry: object, client: str) -> bool:
+    """Whether an MCP entry carries the `X-Loom-Client: <client>` header that only
+    `loom install` writes."""
+    headers = entry.get("headers") if isinstance(entry, dict) else None
+    return isinstance(headers, dict) and headers.get("X-Loom-Client") == client
+
+
+def wrote_mcp_entry(client: str) -> bool:
+    """Whether `client`'s MCP configuration holds an entry `loom install` wrote."""
+    try:
+        servers: object = load_object(resolve_install_path(client).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, JsoncEditError):
+        return False
+    for key in config_path_keys(client):
+        servers = servers.get(key) if isinstance(servers, dict) else None
+    return isinstance(servers, dict) and any(
+        _written_by_install(entry, client) for entry in servers.values()
+    )

@@ -354,6 +354,30 @@ export function maybeFlush(spool, { srv, tmp = os.tmpdir(), now = Date.now(), sp
   return taken ? startFlusher([taken], { tmp, spawn }) : false;
 }
 
+/** What waits to be posted, for the status checks (lib/code-check.mjs): the
+ *  events in this user's spool, claim and retry files, `oldestMs` the ts_ms
+ *  of the oldest of them (0 for none), and whether the current server
+ *  answered code.hook_events with 404 in the last hour. Never throws. */
+export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
+  let events = 0;
+  let oldestMs = 0;
+  for (const { file } of ownFiles(tmp, SPOOL_RE, CLAIM_RE, RETRY_RE)) {
+    for (const raw of fileLines(file)) {
+      const ts = Number(parsed(raw)?.line.ev.ts_ms);
+      if (!ts) continue;
+      events += 1;
+      oldestMs = oldestMs ? Math.min(oldestMs, ts) : ts;
+    }
+  }
+  let old = false;
+  try {
+    old = oldServer(resolveServerUrl(), tmp, now);
+  } catch {
+    /* an unresolvable server answered nothing */
+  }
+  return { events, oldestMs, oldServer: old };
+}
+
 /** Flush every spool of session `sessionId` (Stop, SessionEnd). True when a
  *  flusher started. */
 export function flushSession(sessionId, { tmp = os.tmpdir(), now = Date.now(), spawn } = {}) {

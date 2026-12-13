@@ -1,0 +1,294 @@
+// What the code hook does in one checkout, for `loom doctor --client` and the
+// loom-status skill: bin/loom-code-check.mjs prints it, and
+// bin/loom-client-status.mjs adds its lines. It names the switch that turns the
+// hook off, the repository and indexed commit the hook answers from, the base
+// its unchanged check compares against (lib/code-policy.mjs localChanges), the
+// files that run locally, the principal the hook writes as and the events
+// still to post. It resolves the repository as the hook does, but leaves the
+// repository cache the hooks share as they wrote it: this process may lack an
+// option of theirs (`code_repo`) that changes which repository matches.
+
+import { CHANGED_PATHS_CAP, LOCAL_DIFF_CAP } from "./code-contract.mjs";
+import { spoolBacklog } from "./code-events.mjs";
+import { gitBefore, localChanges, repositoryOff } from "./code-policy.mjs";
+import { localFirstOn } from "./code-shunt.mjs";
+import {
+  decodeTokenClaims,
+  envSwitch,
+  gitToplevel,
+  planeEnabled,
+  tokenLookup,
+  tokenSourceName,
+} from "./loom-client.mjs";
+import { readCache } from "./repo-due.mjs";
+import { checkoutRemotes, lookupIndexedRepo } from "./repo-scope.mjs";
+
+const CONSUMER = "loom-code-check";
+const SHA_RE = /^[0-9a-f]{40}$/;
+// The repository lookup's share of the whole check: the rest goes to git and
+// code.changed_paths (1.5 s at most, lib/code-policy.mjs).
+const LOOKUP_SHARE = 0.5;
+// How many local files the result names; the lines name fewer.
+const SAMPLE_FILES = 10;
+const LINE_FILES = 5;
+// An event this old waited through every flush and idle sweep
+// (lib/code-events.mjs): something keeps it from the server.
+const STUCK_S = 60 * 60;
+
+/**
+ * What the code hook does in the checkout around `cwd`, within `timeoutMs`:
+ * {checkout, repository, lookup, indexedCommit, base, localFiles, principal,
+ * off, reporting}. `checkout` is {root} or null outside a git checkout;
+ * `repository` the index the hook answers from ({org, namespace, repo,
+ * branch, matchedVia, defaultBranch}), or null with `lookup.reason` saying
+ * why: no_token, no_remote, unanswered, not_indexed or unreadable (with the
+ * refused index's `repo` and `namespace`). `base` is the unchanged check's
+ * {mode, commit, ref, reason}: mode local (the checkout holds the indexed
+ * commit), server (the server listed what changed from `commit`, the merge
+ * base with `ref`), unknown or capped (nothing in the checkout is answered;
+ * `reason` is localChanges' cause). `localFiles` counts the files that run
+ * locally in modes local and server: changed in a commit since the base or
+ * in the working tree, ignored files left out; `sample` names the first
+ * SAMPLE_FILES. `principal` is read from the token, unverified, for display.
+ * `off` names each switch that stands the hook down; `reporting` whether it
+ * records (LOOM_SHUNT_REPORT) and what waits to be posted. Never throws.
+ */
+export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  const { token, kind } = tokenLookup();
+  const { sub, creator } = decodeTokenClaims(token);
+  const root = gitToplevel(cwd);
+  const backlog = spoolBacklog();
+  const out = {
+    checkout: root ? { root } : null,
+    repository: null,
+    lookup: { reason: "", repo: "", namespace: "" },
+    indexedCommit: "",
+    base: { mode: "unknown", commit: "", ref: "", reason: "" },
+    localFiles: { count: 0, sample: [] },
+    principal: {
+      subject: String(sub || ""),
+      delegatedBy: creator && creator !== sub ? String(creator) : "",
+      source: kind,
+    },
+    off: {
+      mode: !planeEnabled("code"),
+      env: !envSwitch("LOOM_CODE_SHUNT", true),
+      localFirst: localFirstOn(),
+      repository: Boolean(root) && repositoryOff(root, deadline),
+    },
+    reporting: {
+      on: envSwitch("LOOM_SHUNT_REPORT", true),
+      pendingEvents: backlog.events,
+      oldestPendingAge_s: backlog.oldestMs ? Math.max(0, Math.floor((Date.now() - backlog.oldestMs) / 1000)) : 0,
+      oldServer: backlog.oldServer,
+    },
+  };
+  if (!root) return out;
+  const missed = (reason, refused = {}) => ({
+    ...out,
+    lookup: { reason, repo: String(refused.repo || ""), namespace: String(refused.namespace || "") },
+  });
+  if (!token) return missed("no_token");
+  if (!checkoutRemotes(root).length) return missed("no_remote");
+  const entry = await checkoutEntry(root, token, deadline);
+  if (entry.unresolved) return missed("unanswered");
+  if (!entry.indexed || !entry.namespace)
+    return missed(entry.unreadable ? "unreadable" : "not_indexed", entry.unreadable);
+  const asOf = SHA_RE.test(entry.asOf || "") ? entry.asOf : "";
+  const state = await localChanges(root, entry, { deadline });
+  const counted = state.mode === "local" || state.mode === "server";
+  const local = counted ? [...new Set([...state.committed, ...worktreePaths(root, deadline)])].sort() : [];
+  return {
+    ...out,
+    repository: {
+      org: String(entry.org || ""),
+      namespace: entry.namespace,
+      repo: String(entry.repo || ""),
+      branch: String(entry.branch || ""),
+      matchedVia: String(entry.matchedVia || ""),
+      defaultBranch: String(entry.defaultBranch || ""),
+    },
+    indexedCommit: asOf,
+    base: { mode: state.mode, commit: state.mode === "local" ? asOf : state.base, ref: state.ref, reason: state.cause },
+    localFiles: { count: local.length, sample: local.slice(0, SAMPLE_FILES) },
+  };
+}
+
+/** The hooks' fresh, definite entry for `root`, else a lookup of this
+ *  process's own that writes no cache. */
+async function checkoutEntry(root, token, deadline) {
+  const cached = readCache(root);
+  if (cached && !cached.unresolved) return cached;
+  const timeoutMs = Math.max(500, Math.floor((deadline - Date.now()) * LOOKUP_SHARE));
+  return (await lookupIndexedRepo(root, { token, cache: false, consumer: CONSUMER, timeoutMs })).entry;
+}
+
+/** The paths `git status` lists as differing from HEAD, untracked ones
+ *  included (an untracked directory as one entry) and ignored ones not; both
+ *  names of a rename. [] when git did not answer by `deadline`. */
+function worktreePaths(root, deadline) {
+  const args = ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=normal"];
+  const parts = (gitBefore(deadline, args, root, true) || "").split("\0");
+  const paths = [];
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i];
+    if (entry.length < 4) continue;
+    paths.push(entry.slice(3));
+    // A rename or a copy is followed by the path it came from.
+    if (entry[0] === "R" || entry[0] === "C") paths.push(parts[++i]);
+  }
+  return paths.filter(Boolean);
+}
+
+const short = (sha) => String(sha || "").slice(0, 12);
+
+/** The switch that stands the hook down, in words; "" when none does. */
+function offWords(off) {
+  if (off.mode) return "off: this install runs in memory mode";
+  if (off.env) return "off by LOOM_CODE_SHUNT";
+  if (off.localFirst) return "off by local_first";
+  if (off.repository) return "off for this repository: git config loom.codeShunt";
+  return "";
+}
+
+/** The remote or setting the index was matched through. */
+function viaWords(via) {
+  if (via === "configured") return "the configured code_repo";
+  if (via === "fork_of") return "the repository origin is a fork of";
+  return `the ${via.startsWith("remote:") ? via.slice("remote:".length) : via || "origin"} remote`;
+}
+
+const PUSH_OR_PULL = "Fix: push or pull, then the index can answer.";
+/** Why nothing in the checkout is answered, by localChanges' cause, and the fix. */
+const BASE_CAUSES = {
+  base_unknown: (r) => `the server's mirror does not hold the base commit ${short(r.base.commit)}. ${PUSH_OR_PULL}`,
+  as_of_unknown: (r) =>
+    r.indexedCommit
+      ? "the server's mirror does not hold the indexed commit yet. Fix: run the check again once it fetched."
+      : "the index names no commit yet. Fix: wait for its first index to finish.",
+  no_mirror: () => "the server has no mirror of this repository to compare with. Fix: run the check again in a minute.",
+  old_server: () => "the Loom server is older than this plugin. Fix: upgrade the server.",
+  unreachable: () => "code.changed_paths got no answer. Fix: the server and auth lines.",
+  no_time: () => "git or the server did not answer in time. Fix: run the check again.",
+  no_head: () => "this checkout has no commit yet. Fix: commit, then push.",
+  git_failed: () => "git diff failed or timed out. Fix: run the check again.",
+  local_diff: () =>
+    `more than ${LOCAL_DIFF_CAP.toLocaleString("en-US")} files differ between this checkout and the indexed commit. ${PUSH_OR_PULL}`,
+  capped: () =>
+    `more than ${CHANGED_PATHS_CAP.toLocaleString("en-US")} files changed between the base and the indexed commit. ${PUSH_OR_PULL}`,
+};
+
+/** Why the hook found no repository to answer from: [grade, words]. */
+function lookupWords(lookup) {
+  switch (lookup.reason) {
+    case "no_token":
+      return ["WARN", "no Loom token, so the hook looks nothing up and every call runs. Fix: the token line."];
+    case "no_remote":
+      return ["PASS", "no git remote to match an index by: every call runs"];
+    case "unanswered":
+      return ["WARN", "the repository lookup got no answer, so every call runs until it does. Fix: the server line."];
+    case "unreadable":
+      return [
+        "WARN",
+        `${lookup.repo} is indexed here as ${lookup.namespace}, which this token cannot read, so every call runs. Fix: ask for a reader grant on ${lookup.namespace}.`,
+      ];
+    default:
+      return ["PASS", "not in this Loom's code index: every call runs"];
+  }
+}
+
+/** The base line: [grade, detail]. A switch that stands the hook down is the
+ *  person's choice and passes, named. */
+function baseLine(r) {
+  const { mode, commit, ref, reason } = r.base;
+  const off = offWords(r.off);
+  let grade = "PASS";
+  let detail;
+  if (mode === "local") {
+    detail = `local: this checkout holds the indexed commit ${short(commit)}; a file changed since it runs locally`;
+  } else if (mode === "server") {
+    const from = ref ? `the merge base with ${ref.replace(/^refs\/remotes\//, "")}` : "this checkout's HEAD";
+    detail = `server: base ${short(commit)}, ${from}; the server lists the files changed from it to ${short(r.indexedCommit)}`;
+  } else {
+    const code = mode === "capped" ? "base_diff_capped" : "index_base_unknown";
+    const why = (BASE_CAUSES[reason] || (() => `no base both sides hold (${reason || "unknown"}). ${PUSH_OR_PULL}`))(r);
+    detail = `${mode}: every read and search here runs locally (${code}): ${why}`;
+    grade = "WARN";
+  }
+  return off ? ["PASS", `${off}; ${detail}`] : [grade, detail];
+}
+
+/**
+ * The result of codeCheck as status lines, [{name, grade, detail}], named
+ * checkout, base, local-files, principal and reporting; base and local-files
+ * only where the hook has a repository to answer from, principal only where
+ * a token was found. WARN where the person
+ * can change something that keeps the hook from answering or recording, with
+ * the fix; PASS otherwise, an off switch included, named.
+ */
+export function codeCheckLines(r) {
+  const lines = [];
+  const add = (name, grade, detail) => lines.push({ name, grade, detail });
+  if (!r.checkout) {
+    add("checkout", "PASS", "not inside a git checkout: the hook judges nothing here");
+  } else if (!r.repository) {
+    const [grade, words] = lookupWords(r.lookup);
+    add("checkout", grade, `${r.checkout.root}: ${words}`);
+  } else {
+    const { org, namespace, repo, branch, matchedVia } = r.repository;
+    const at = r.indexedCommit ? `indexed at ${short(r.indexedCommit)}` : "no indexed commit yet";
+    add(
+      "checkout",
+      "PASS",
+      `${r.checkout.root}: ${repo} branch ${branch} in ${org}/${namespace}, matched through ${viaWords(matchedVia)}; ${at}`,
+    );
+    const [grade, detail] = baseLine(r);
+    add("base", grade, detail);
+    if (r.base.mode === "local" || r.base.mode === "server") {
+      const { count, sample } = r.localFiles;
+      const named = sample.slice(0, LINE_FILES).join(", ");
+      const more = count > LINE_FILES ? ` and ${count - LINE_FILES} more` : "";
+      add(
+        "local-files",
+        "PASS",
+        count
+          ? `${count} file(s) differ from the indexed commit and run locally: ${named}${more}`
+          : "no file differs from the indexed commit: the index may answer any of them",
+      );
+    }
+  }
+  // With no token at all the checkout line says so, and the token line has the fix.
+  const { subject, delegatedBy, source } = r.principal;
+  if (subject) {
+    const by = delegatedBy ? `, by the grants of ${delegatedBy}` : "";
+    add("principal", "PASS", `the hook asks and records as ${subject}${by} (token from ${tokenSourceName(source)})`);
+  } else if (source) {
+    add(
+      "principal",
+      "WARN",
+      `the token from ${tokenSourceName(source)} names no subject: the server refuses it. Fix: the token line.`,
+    );
+  }
+  const { on, pendingEvents, oldestPendingAge_s, oldServer } = r.reporting;
+  const waiting = pendingEvents ? `${pendingEvents} event(s) wait to be posted` : "nothing waits to be posted";
+  if (!on) {
+    add("reporting", "PASS", `off by LOOM_SHUNT_REPORT: the hook records nothing; ${waiting}`);
+  } else if (pendingEvents && oldServer) {
+    add(
+      "reporting",
+      "WARN",
+      `${waiting}: the server does not serve code.hook_events yet, so they wait (up to 7 days). Fix: upgrade the server.`,
+    );
+  } else if (pendingEvents && oldestPendingAge_s > STUCK_S) {
+    const hours = Math.floor(oldestPendingAge_s / 3600);
+    add(
+      "reporting",
+      "WARN",
+      `${waiting}, the oldest for ${hours} h: the server has not taken them. Fix: the server, auth and namespace lines.`,
+    );
+  } else {
+    add("reporting", "PASS", `on: ${waiting}`);
+  }
+  return lines;
+}
