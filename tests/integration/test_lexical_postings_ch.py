@@ -291,13 +291,15 @@ async def test_the_real_text_replay_gives_the_same_pages_with_pruning(
 async def test_the_ranking_reads_only_the_query_terms_ranges(
     ch: CHClient,  # noqa: F811
     ranked_by: list[tuple[str, int]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A namespace of `CHUNKS` chunks, about 35 postings each, searched for a word in
-    nearly every chunk and one in few. Fails when the ranking reads more postings than
-    1.2 times the two words' document frequencies and the granules at the ends of their
-    ranges in each part, which a scan of the namespace's postings exceeds 25 times
-    over; when it reads a column of loom.chunks; or when a filter makes it read a
-    chunk's text or vector."""
+    nearly every chunk and one in few: the first window is read through the candidates
+    of the rare word, and the same search is then ranked by the full statement alone.
+    Fails when either ranking reads more postings than 1.2 times the two words' document
+    frequencies and the granules at the ends of their ranges in each part, which a scan
+    of the namespace's postings exceeds 25 times over; when either reads a column of
+    loom.chunks; or when a filter makes a ranking read a chunk's text or vector."""
     org, model, run = unique_org("postings-ranges"), "ranges-fixture", secrets.token_hex(4)
     set_query_tag("test.lexical_postings.seed")
     await _seed_words(ch, org, model, n=CHUNKS)
@@ -306,7 +308,15 @@ async def test_the_ranking_reads_only_the_query_terms_ranges(
     q = await _query(ch, org, model, tokens, vector=_vector(1.7), top_k=5)
     page, sent = await _leg(ch, q, f"test.lexical_postings.{run}.plain")
     assert len(page.hits) == 5 and ranked_by == [("postings", 1)]
-    [ranking] = sent["ranking"]
+    [pruned] = sent["ranking"]
+    # The full statement ranks every query that is not split, every fallback and every
+    # later window: it is held to the bounds of the pruned one.
+    with monkeypatch.context() as every_token_essential:
+        every_token_essential.setattr(lexical_leg, "_SKIPPED_BELOW", -math.inf)
+        alone_page, alone = await _leg(ch, q, f"test.lexical_postings.{run}.full")
+    [full] = alone["ranking"]
+    assert alone_page.hits == page.hits
+    assert "AS outside" in pruned["query"] and "AS outside" not in full["query"]
 
     scope = {"org": org, "ns": NS}
     held = await ch.query_one(
@@ -327,19 +337,20 @@ async def test_the_ranking_reads_only_the_query_terms_ranges(
     # that starts at a granule's first row reads the granule before it: three a term
     # in each part that holds the namespace. The retired set is its own read.
     ends = 3 * TERMS_GRANULE * len(tokens) * parts
-    assert int(ranking["read_rows"]) <= 1.2 * df + ends + int(retired["rows"] or 0), ranking
-    assert "loom.chunks" not in ranking["tables"] and not _columns(ranking, "loom.chunks")
-    assert _columns(ranking, "loom.chunk_supersessions") == {
-        "org",
-        "namespace",
-        "embedding_model",
-        "version_id",
-    }
-    print(
-        f"\nranking of {tokens} over {CHUNKS} chunks, {postings} postings in {parts} "
-        f"part(s): df {df}, read {ranking['read_rows']} rows, {ranking['read_bytes']} B, "
-        f"{ranking['cpu_us']} us CPU, {ranking['memory_usage']} B memory"
-    )
+    print(f"\n{tokens} over {CHUNKS} chunks, {postings} postings in {parts} part(s): df {df}")
+    for name, ranking in (("pruned", pruned), ("full", full)):
+        assert int(ranking["read_rows"]) <= 1.2 * df + ends + int(retired["rows"] or 0), ranking
+        assert "loom.chunks" not in ranking["tables"] and not _columns(ranking, "loom.chunks")
+        assert _columns(ranking, "loom.chunk_supersessions") == {
+            "org",
+            "namespace",
+            "embedding_model",
+            "version_id",
+        }
+        print(
+            f"the {name} ranking read {ranking['read_rows']} rows, {ranking['read_bytes']} B, "
+            f"{ranking['cpu_us']} us CPU, {ranking['memory_usage']} B memory"
+        )
 
     # A filter is a key set of loom.chunks inside the ranking: the filter's columns and
     # the key's, never the text or the vector.
@@ -409,18 +420,23 @@ async def test_the_retired_set_costs_its_own_rows(
     ch: CHClient,  # noqa: F811
     exact_group_order: None,  # noqa: F811
     ranked_by: list[tuple[str, int]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A namespace of 4,000 documents with 5%, then 20%, then 50% of them retired.
-    Fails when a page holds a retired document or differs from the text statement's,
-    when the ranking reads the retired versions by their address in place of their
-    stored 8-byte id, or when what it reads grows by more than the retirements added."""
+    """A namespace of 4,000 documents with 5%, then 20%, then 50% of them retired, each
+    search ranked through the candidates of its rarer word and then by the full
+    statement alone. Fails when a page holds a retired document or differs from the
+    text statement's, when either ranking reads the retired versions by their address
+    in place of their stored 8-byte id, or when what either reads grows by more than
+    the retirements added."""
     org, model, run = unique_org("postings-retired"), "retired-fixture", secrets.token_hex(4)
     set_query_tag("test.lexical_postings.seed")
     documents = 4000
     await _seed_words(ch, org, model, n=documents)
     await _complete(ch, org, model)
     tokens = ["wd2", "wd40"]
-    before, before_bytes, was = 0, 0, 0
+    # What each ranking read at the share before: rows and bytes.
+    before: dict[str, tuple[int, int]] = {}
+    was = 0
     for share in (5, 20, 50):
         # Document `number` is retired at `share` when `number % 100 < share`.
         await ch.execute(
@@ -436,41 +452,48 @@ async def test_the_retired_set_costs_its_own_rows(
             | {"was": was, "share": share},
             settings={"async_insert": 0},
         )
-        was = share
         _forget()
         q = await _query(ch, org, model, tokens, vector=_vector(0.4), top_k=10)
         page, sent = await _leg(ch, q, f"test.lexical_postings.{run}.retired{share}")
         assert page.hits == await lexical_reference.page(q, ch=ch), share
         assert len(page.hits) == 10
         assert all(int(h.source_uri.rsplit("/", 1)[1]) % 100 >= share for h in page.hits)
-        [ranking] = sent["ranking"]
-        assert _columns(ranking, "loom.chunk_supersessions") == {
-            "org",
-            "namespace",
-            "embedding_model",
-            "version_id",
-        }
+        with monkeypatch.context() as every_token_essential:
+            every_token_essential.setattr(lexical_leg, "_SKIPPED_BELOW", -math.inf)
+            alone_page, alone = await _leg(ch, q, f"test.lexical_postings.{run}.full{share}")
+        assert alone_page.hits == page.hits
+        [pruned], [full] = sent["ranking"], alone["ranking"]
+        assert "AS outside" in pruned["query"] and "AS outside" not in full["query"]
+        parts = await ch.query_one(
+            "SELECT count() AS n FROM system.parts WHERE database = currentDatabase() "
+            "AND table = 'chunk_supersessions' AND active"
+        )
+        assert parts is not None
         retired = documents * share // 100
-        read, read_bytes = int(ranking["read_rows"]), int(ranking["read_bytes"])
-        # What the read grew by since the share before is the retirements added, at the
+        # What a read grew by since the share before is the retirements added, at the
         # 8 bytes of the id and the key columns the scope is tested on, and the granule
         # of the retired set's table each of its parts may add.
-        if before:
-            parts = await ch.query_one(
-                "SELECT count() AS n FROM system.parts WHERE database = currentDatabase() "
-                "AND table = 'chunk_supersessions' AND active"
+        added = retired - documents * was // 100
+        spare = RETIRED_GRANULE * int(parts["n"])
+        for name, ranking in (("pruned", pruned), ("full", full)):
+            assert _columns(ranking, "loom.chunk_supersessions") == {
+                "org",
+                "namespace",
+                "embedding_model",
+                "version_id",
+            }
+            read, read_bytes = int(ranking["read_rows"]), int(ranking["read_bytes"])
+            if name in before:
+                rows_before, bytes_before = before[name]
+                assert read - rows_before <= added + spare, (share, name, read)
+                assert read_bytes - bytes_before <= 16 * (added + spare), (share, name, read_bytes)
+            before[name] = (read, read_bytes)
+            print(
+                f"\n{share}% retired ({retired} versions): the {name} ranking read {read} "
+                f"rows, {read_bytes} B, {ranking['cpu_us']} us CPU"
             )
-            assert parts is not None
-            added = retired - documents * {20: 5, 50: 20}[share] // 100
-            spare = RETIRED_GRANULE * int(parts["n"])
-            assert read - before <= added + spare, (share, read)
-            assert read_bytes - before_bytes <= 16 * (added + spare), (share, read_bytes)
-        before, before_bytes = read, read_bytes
-        print(
-            f"\n{share}% retired ({retired} versions): the ranking read {read} rows, "
-            f"{ranking['read_bytes']} B, {ranking['cpu_us']} us CPU"
-        )
-    assert ranked_by == [("postings", 1)] * 3
+        was = share
+    assert ranked_by == [("postings", 1)] * 6
 
 
 async def _send(c: httpx.AsyncClient, op: str, **body: Any) -> dict[str, Any]:

@@ -555,10 +555,13 @@ async def ranked(
 # The chunks a pruned ranking scores in full: those that rank first by the essential
 # tokens alone.
 CANDIDATES = 1000  # not a setting: set with the leg's skip rule from one measurement
-# The most the tokens bound as `<idfs>` add to a chunk's score: `k1 + 1` times its
-# weight for each, the limit of a token's factor as its count grows. A token of negative
-# weight adds 0 at most: a chunk may lack it.
-_MOST = f"arraySum(arrayMap(idf -> greatest(toFloat64(idf), 0) * ({bm25.K1} + 1), <idfs>))"
+# The most the skipped tokens add to a chunk's score: `k1 + 1` times its weight for
+# each, the limit of a token's factor as its count grows. A token of negative weight
+# adds 0 at most: a chunk may lack it.
+_MOST_SKIPPED = (
+    f"arraySum(arrayMap(idf -> greatest(toFloat64(idf), 0) * ({bm25.K1} + 1), "
+    "{skipped_idfs:Array(Float32)}))"
+)
 # The bound of a pruned ranking is raised by this share: one chunk's terms summed in two
 # orders differ by rounding, a few parts in 10^16.
 _ROUNDING = "1e-9"
@@ -576,7 +579,8 @@ async def ranked_pruned(
 ) -> list[dict[str, Any]]:
     """The first `window` rows of `ranked` among the candidates, each with `outside`:
     the most a chunk that is not a candidate can score. The tokens at the positions
-    `skipped` are read only at the candidates' ids; the others are the essential ones.
+    `skipped` are aggregated only at the candidates' ids; the others are the essential
+    ones.
 
     The candidates are the `CANDIDATES` chunks that rank first by the essential tokens
     alone, under the scope and filters of `ranked`: their ids are the set the outer
@@ -590,8 +594,7 @@ async def ranked_pruned(
     every such chunk is a candidate) plus the most each skipped token can add. When the
     last row of a full window scores above `outside`, the rows are the first window of
     `ranked`."""
-    left = set(skipped)
-    essential = [i for i in range(tokens) if i not in left]
+    essential = [i for i in range(tokens) if i not in skipped]
     partial = _score_sql(essential, "{essential_idfs:Array(Float32)}")
     scope = [_IN_NAMESPACES, "term IN {toks:Array(String)}", *(["shared = 1"] * shared_only)]
     candidates = (
@@ -606,13 +609,13 @@ async def ranked_pruned(
         "candidates": CANDIDATES,
         "essential": [params[f"t{i}"] for i in essential],
         "essential_idfs": [idfs[i] for i in essential],
-        "skipped_idfs": [idfs[i] for i in sorted(left)],
+        "skipped_idfs": [idfs[i] for i in skipped],
     }
     return await ch.query_all(
         f"""
         SELECT version_id, chunk_idx, lexical, reinterpretAsUInt64(lexical) AS lexical_bits,
             (if(count() OVER () < {{candidates:UInt32}}, 0, min(partial) OVER ())
-                + {_MOST.replace("<idfs>", "{skipped_idfs:Array(Float32)}")})
+                + {_MOST_SKIPPED})
                 * (1 + {_ROUNDING}) AS outside
         FROM (
             SELECT version_id, chunk_idx, {score_sql(tokens)} AS lexical, {partial} AS partial

@@ -1791,13 +1791,13 @@ granules of a skipped token's range that hold a candidate, and a fallback costs 
 statements.
 
 **The windows.** The first window is `2 × top_k` ids. When every id the page needs has a
-row, the page is decided from that window: one ranking, one key read and one row read.
-Otherwise every id of the window is read and the ids without a row are skipped; while
-the rows found do not decide a full page and the last window was full, the next window
-is read after the last id of the one before, by keyset on
-`(score bits, version_id, chunk_idx)`, twice as large each time. A search reads five
-windows at most, `62 × top_k` ids. Past that the page is returned short,
-`loom.knowledge.lexical_page_short` counts it and the answer lists
+row, the page is decided from that window: one ranking (the pruned one and then the full
+one when its bound did not hold), one key read and one row read. Otherwise every id of
+the window is read and the ids without a row are skipped; while the rows found do not
+decide a full page and the last window was full, the next window is read after the last
+id of the one before, by keyset on `(score bits, version_id, chunk_idx)`, twice as large
+each time. A search reads five windows at most, `62 × top_k` ids. Past that the page is
+returned short, `loom.knowledge.lexical_page_short` counts it and the answer lists
 `knowledge: lexical_page_short` in `degraded`, outside provider health: it is a state of
 the namespace's postings. The retired-version purge removes the postings of the versions
 it deletes before their retirement rows ([deletes and mutations](#deletes-and-mutations)),

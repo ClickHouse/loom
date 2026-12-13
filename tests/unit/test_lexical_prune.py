@@ -1,6 +1,6 @@
-"""The postings ranking of knowledge.search reads a token in more than half the chunks
-only at the candidates its rarer tokens rank best, and keeps that window only when a
-bound proves it the full ranking's first window. The leg's statements run on
+"""The postings ranking of knowledge.search aggregates a token in more than half the
+chunks only at the candidates its rarer tokens rank best, and keeps that window only when
+a bound proves it the full ranking's first window. The leg's statements run on
 clickhouse-local over the production table definitions, with the postings the
 migration's view wrote, and each page is held to the one the full statement gives."""
 
@@ -90,7 +90,8 @@ async def _full_page(
 
 def _words(rng: random.Random) -> list[str]:
     """One chunk's words: each common word mostly, a middle word sometimes, a rare one
-    seldom, and filler that varies the length."""
+    seldom, filler that varies the length, and each of the two words the `every_token`
+    and `contains` filters name in half the chunks."""
     words: list[str] = []
     for word in COMMON:
         words += [word] * (rng.randint(1, 3) if rng.random() < 0.8 else 0)
@@ -99,13 +100,15 @@ def _words(rng: random.Random) -> list[str]:
     if rng.random() < 0.35:
         words += [rng.choice(RARE)] * rng.randint(1, 3)
     words += ["filler"] * rng.randint(0, 12)
+    words += ["alpha"] * (rng.random() < 0.5)
+    words += ["beta"] * (rng.random() < 0.5)
     rng.shuffle(words)
     return words
 
 
 def _corpus(rng: random.Random) -> tuple[list[str], list[list[str]]]:
     """Ninety chunks in thirty documents with what each filter of a search tells apart,
-    eight of them one text, so their scores tie; and each live chunk's words. A second
+    nine of them one text, so their scores tie; and each live chunk's words. A second
     namespace holds the rarest words more often than any chunk of the first."""
     stamp = datetime.now(UTC).replace(microsecond=0)
     chunks, held = [], []
@@ -150,10 +153,10 @@ async def test_pruned_pages_equal_the_full_ranking_s(
     common, middle and rare words under each filter of a search, with: statistics read
     before a third of the documents were retired, so a frequency is above the corpus
     size; a corpus size half and twice the true one; candidates fewer than the limit
-    and cut by it; and eight chunks of one score. Fails when a page ranked through the
+    and cut by it; and six live chunks of one score. Fails when a page ranked through the
     candidates differs from the full statement's in a hit, its order or a score's bits,
-    or holds a chunk of another namespace; when no case kept a pruned window; or when
-    none fell back."""
+    or holds a chunk of another namespace; when a filter keeps no chunk; when no case
+    kept a pruned window; or when none fell back."""
     rng = random.Random(seed)
     chunks, held = _corpus(rng)
     ch = _db(tmp_path, after=chunks)
@@ -163,7 +166,7 @@ async def test_pruned_pages_equal_the_full_ranking_s(
     filters = _filters()
     rng.shuffle(filters)
     compared = 0
-    for case, narrowed in enumerate([*filters[:7], {}, {}, {}, {}, {}, {}]):
+    for case, narrowed in enumerate([*filters, {}, {}, {}, {}, {}, {}]):
         tokens = rng.sample(COMMON, rng.randint(1, 2)) + rng.sample(MIDDLE, rng.randint(1, 2))
         tokens += rng.sample(RARE, rng.randint(0, 2))
         rng.shuffle(tokens)
@@ -182,7 +185,7 @@ async def test_pruned_pages_equal_the_full_ranking_s(
         q = _q(tokens, top_k=(2, 3)[case % 2], idfs=idfs, **narrowed)
         page = await lexical_leg._postings_page(q, ch)
         full = await _full_page(monkeypatch, q, ch)
-        assert page.hits == full.hits, (narrowed, tokens, idfs)
+        assert page.hits and page.hits == full.hits, (narrowed, tokens, idfs)
         assert [h.lexical_score.hex() for h in page.hits] == [
             h.lexical_score.hex() for h in full.hits
         ]

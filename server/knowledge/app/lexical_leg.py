@@ -50,8 +50,8 @@ _PAGES_RANKED = 2
 # the ids whose chunks are gone, at most 500 versions of a namespace every two minutes.
 _WINDOWS = 5  # not a setting: bounds the statements of one search
 # A token whose weight is below this is in more than half the chunks the statistics
-# count, `df > N / 2`: the weight is `ln((N + 1) / (df + 0.5))`. The first window reads
-# such a token only at the candidates' ids (`chunk_terms.ranked_pruned`).
+# count, `df > N / 2`: the weight is `ln((N + 1) / (df + 0.5))`. The first window
+# aggregates such a token only at the candidates' ids (`chunk_terms.ranked_pruned`).
 _SKIPPED_BELOW = math.log(2)  # not a setting: set with `CANDIDATES` from one measurement
 # What the row read returns beside a hit's columns.
 _FIELDS = (
