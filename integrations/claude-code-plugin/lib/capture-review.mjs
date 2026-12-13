@@ -19,12 +19,12 @@
 // own counts live in its tmp state ("capreview"). Every time below is epoch
 // milliseconds: never `| 0` one, which keeps 32 bits.
 
-import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { countLabel, gapLine } from "./attention.mjs";
 import {
   agentMode,
+  decodeTokenClaims,
   envSwitch,
   git,
   loomConfig,
@@ -109,14 +109,18 @@ export function updateEntry(key, patch, file = reviewFile()) {
 export const otherOwn = (key, file = reviewFile()) =>
   Object.entries(readConfigFile(file)).some(([k, e]) => k !== key && e && e.own === true);
 
-/** 12 hex of the token's SHA-256: the token is never stored. */
-export const tokenHash = (token) => createHash("sha256").update(String(token)).digest("hex").slice(0, 12);
+/** The token's `jti`, the id it is revoked by: nothing derived from its secret is
+ *  stored. "" without one, and then no answer is cached for it. */
+export const tokenId = (token) => {
+  const { jti } = decodeTokenClaims(token);
+  return typeof jti === "string" ? jti : "";
+};
 
 /** The cached `own`: true, false, or null (unknown). Only `namespace.get`'s
  *  answer to this token within a day counts: own is per credential, so after
  *  a token change the next capture holds and SessionStart asks again. */
 export const cachedOwn = (entry, digest, now = Date.now()) =>
-  typeof entry.own === "boolean" && entry.own_token === digest && now - (entry.own_at || 0) < OWN_TTL_MS
+  Boolean(digest) && typeof entry.own === "boolean" && entry.own_token === digest && now - (entry.own_at || 0) < OWN_TTL_MS
     ? entry.own
     : null;
 
@@ -259,7 +263,7 @@ function stopHolding(entry, now = Date.now()) {
 
 /** The provider's one AttentionItem, or null. A question never prints here:
  *  it waits in the session state for `stopLine`. */
-export function attentionItem({ state, entry, on, namespace, tokenHash: digest }) {
+export function attentionItem({ state, entry, on, namespace, tokenId: digest }) {
   if (on && state.own === false) {
     // Found and not own to this token: told once per token.
     if ((entry.gap_at || {})[digest]) return null;
@@ -334,7 +338,7 @@ export async function captureReviewItems({
   const unseen = offUnseen(on, entry, config) && envSwitch("LOOM_SESSION_MEMORY", true, env);
   const x2 = x2Due(on, entry, now, env, config);
   const held = reviewing(on, entry, env) || unseen;
-  const digest = tokenHash(token);
+  const digest = tokenId(token);
   let own = cachedOwn(entry, digest, now);
   let shaped = Boolean(entry.own_shaped);
   if (own === null && (on || held || x2)) {
@@ -386,7 +390,7 @@ export async function captureReviewItems({
     else if (x2 && state.corrected_7d >= 2) state.question = "x2";
   }
   writeJsonFile(sp, state);
-  const item = attentionItem({ state, entry, on, namespace: scope.namespace, tokenHash: digest });
+  const item = attentionItem({ state, entry, on, namespace: scope.namespace, tokenId: digest });
   return item ? [item] : [];
 }
 
