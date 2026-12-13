@@ -507,11 +507,11 @@ Raised in `server/main.py`.
 
 #### `CURSOR_FILTERS_CHANGED`
 
-HTTP 422, raised as `server.core.errors.CursorFiltersChangedError`. 422 — the `cursor` of a `knowledge.search` was issued for another query or other filters: send the ones it was made with, or start again without it. Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.CursorFiltersChangedError`. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`) was made for another query or filters: send those, or start again without it. Category `input`, retryable: no.
 
 #### `CURSOR_INVALID`
 
-HTTP 422, raised as `server.core.errors.CursorInvalidError`. 422 — the `cursor` of a `knowledge.search` cannot be read as one this op issued: start again without a cursor. Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.CursorInvalidError`. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`) cannot be read as one this op issued: start again without a cursor. Category `input`, retryable: no.
 
 #### `CURSOR_NEEDS_ORDER_RECENT`
 
@@ -523,7 +523,7 @@ HTTP 422, raised as `server.core.errors.CursorOrderChangedError`. 422 — the `c
 
 #### `CURSOR_VERSION_UNKNOWN`
 
-HTTP 422, raised as `server.core.errors.CursorVersionUnknownError`. 422 — the `cursor` of a `knowledge.search` was issued in a form this build does not read: start again without a cursor. Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.CursorVersionUnknownError`. 422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`, `code.session_timeline`) was issued in a form this build does not read: start again without a cursor. Category `input`, retryable: no.
 
 #### `DATE_RANGE_EMPTY`
 
@@ -1023,7 +1023,7 @@ Raised in `server/memory/app/extract/handler.py`.
 
 #### `SCOPE_TOO_LARGE`
 
-HTTP 422, raised as `server.core.errors.ScopeTooLargeError`. 422 — the scope is too large: a memory.search or memory.search_trace over a namespace with more vector rows than `search_scope_ceiling_rows`, or a `code.agent_use` report past its latency budget. Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.ScopeTooLargeError`. 422 — the scope is too large: a memory.search or memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows, or a `code.agent_use` or `code.agent_sessions` read past its budget. Category `input`, retryable: no.
 
 #### `SECTION_NOT_FOUND`
 

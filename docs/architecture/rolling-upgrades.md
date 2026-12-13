@@ -4315,7 +4315,8 @@ full stop covers it.
      0 each retry of an N-1 insert stores the chunk's postings again: rows of one key,
      which a merge makes one. `version_id` is a materialized column no writer names, so
      N-1's supersession rows carry it. N-1 deletes no posting. The chunks its
-     `delete_versions` removes and the scope of an erasure it runs keep their postings,
+     `delete_versions` and its retired-version purge remove and the scope of an erasure
+     it runs keep their postings,
      the words of the text and their counts; its saga and its census do not know the
      table, so the saga still records `completed` (rule 14), and
      `loom erasure-re-verify` does not reach the table. N-1's search reads no posting.
@@ -4331,7 +4332,9 @@ full stop covers it.
      once when a process below migration 204 has sent a heartbeat since the namespace's
      last check (`instances.read_below`, which counts stopped processes too): the
      check reads the versions whose postings are stored and whose chunks are gone or
-     stamped, and deletes their postings once a second read 120 s later agrees. An
+     stamped, and deletes their postings once a second read 120 s later agrees. N's
+     retired-version purge deletes the postings of its versions after their chunks and
+     before their supersession rows; N-1's purge leaves them to that check. An
      erasure N runs over their namespace or their writer removes them as well. N
      deletes a chunk row only once a count finds no term row of its chunk, in
      a delete that names every row of that chunk, and N-1 deletes neither kind, so that
@@ -4347,6 +4350,7 @@ full stop covers it.
      filling the table, N-1 deletes nothing from it, and the `terms` rows stay unread.
      `tests/integration/test_chunk_terms_ch.py` checks the view's writes and N's erasure,
      `tests/unit/test_chunk_terms_writes.py` the order of N's deletes,
+     `tests/unit/test_retired_purge_postings.py` N's purge,
      `tests/integration/test_chunk_terms_worker_ch.py` the check after a delete that
      removed no posting, and the mixed-version gate does not check this rule.
 
@@ -4772,7 +4776,28 @@ full stop covers it.
      `tests/unit/test_erasure_term_aggregates.py` checks N's steps, and the mixed-version
      gate does not check this rule.
 
-245. **A Go module the tier moved past without building** (no migration): N's
+245. **User-correction offers come from N only** (no migration): N-1 serves none of
+     `memory.user_corrections.dismiss`, `.accept`, `.decline` and `.undecline` (unknown op,
+     404), names `offers_only` on `memory.user_corrections.list` and `correction_weeks` on
+     `memory.health` in `ignored_args`, answers no `offers` and no `user_corrections` rate,
+     and marks no hit, line or file-context row as contradicted by the user. A plugin that
+     reaches N-1 therefore shows no offer and no trailer; it shows the counting notice and
+     declares captures only where `memory.user_corrections.list` answers with `counting`,
+     which a build without the op does not. N-1's worklist names `user_contradicted` in
+     `unknown_kinds`. The `accept` and `decline` rows N writes, and the `dismissed` flag a
+     dismissal or an undecline sets, use the columns and kinds of migration
+     `216_memory_user_corrections.sql`; N-1's reads filter on `kind` and `dismissed`, so it
+     counts neither, and a correction N dismissed stays out of N-1's totals. A memory an
+     accept wrote is an ordinary pinned row; a `me` row carries `scope:person` and
+     `person:` tags, which N-1 serves on every line (rule 224), so until the rollout ends
+     a teammate's session served by N-1 can be given another person's accepted
+     correction. N-1 reads the `X-Loom-Run-Id` header of the plugin's file-context
+     lookups as a ledger label, as it does for every request, never as a read filter.
+     `tests/unit/test_user_corrections_ops.py` and
+     `tests/unit/test_user_contradicted_mark.py` check N's side, and the mixed-version gate
+     does not check this rule ([user corrections](../features/memory/user-corrections.md)).
+
+246. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
@@ -4820,7 +4845,7 @@ full stop covers it.
      the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
      the mixed-version gate does not check this rule.
 
-246. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+247. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta marks each file it applied whose fast-tier row, no newer than the
      tier's watermark, was indexed at a commit the delta's commit does not contain, with
      a blob other than the file's there, by the entry's mirror (`scip_stale:<tier>:<path>`,

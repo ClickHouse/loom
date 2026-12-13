@@ -1,0 +1,105 @@
+"""Statements of the user-correction plane, run as real SQL on clickhouse-local.
+
+The worklist's `user_contradicted` kind lists a key when some identity's served row still
+holds the revision two people contradicted, however many other identities hold the key,
+and not when only a rejected or deleted row holds that revision. An offer an undecline
+reopened names when, and one declined since its last correction is closed."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+
+from server.memory.app import user_corrections_worklist
+from server.memory.domain.worklist import Caller
+from server.memory.store import user_corrections as store
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+SAID = "a" * 64
+
+
+def _id(n: int) -> str:
+    return f"00000000-0000-0000-0000-{n:012x}"
+
+
+# (memory_key, agent, content_sha256, status, deleted, memory_id)
+MEMORY: list[tuple[str, str, str, str, bool, str]] = [
+    # The namespace's own row and claude-code's hold other text; codex's is the revision
+    # both people contradicted, and a two-rows-a-key read would leave it out.
+    ("package_manager", "-", "c" * 64, "active", False, _id(1)),
+    ("package_manager", "claude-code", "d" * 64, "active", False, _id(2)),
+    ("package_manager", "codex", SAID, "active", False, _id(3)),
+    # A rejected proposal and a deleted row at the contradicted revision serve nothing.
+    ("lint_rule", "bot", SAID, "rejected", False, _id(4)),
+    ("gone_key", "bot", SAID, "active", True, _id(5)),
+]
+
+
+def _local() -> LocalCH:
+    memory = ", ".join(
+        f"('o', 'n', '{agent}', '-', '-', '{key}', 'semantic', 'v', 1, '{sha}', '{status}',"
+        f" {'now()' if deleted else 'NULL'}, '{memory_id}')"
+        for key, agent, sha, status, deleted, memory_id in MEMORY
+    )
+    corrections = ", ".join(
+        f"('o', 'n', 'correction', '{author}', '{key}-{author}', '2026-11-18 10:00:00',"
+        f" '{key}', '{SAID}', 1, 1)"
+        for key in ("package_manager", "lint_rule", "gone_key")
+        for author in ("human:ann", "human:bo")
+    )
+    return LocalCH(
+        ddl("memory"),
+        ddl("memory_user_corrections"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, version, content_sha256, status, tombstoned_at, memory_id)"
+        f" VALUES {memory}",
+        "INSERT INTO loom.memory_user_corrections (org, namespace, kind, author, event_id,"
+        f" observed_at, memory_key, memory_sha256, served, version) VALUES {corrections}",
+    )
+
+
+def test_the_contradicted_revision_is_found_among_every_identity_at_the_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    local = _local()
+    for module in ("reads", "user_corrections"):
+        monkeypatch.setattr(f"server.memory.store.{module}._default_client", lambda: local)
+    total, capped, entries = asyncio.run(
+        user_corrections_worklist.contradicted_by_users("o", "n", 5, Caller("viewer", "ann"))
+    )
+    listed: list[dict[str, Any]] = [
+        {"key": e.target_key, "agent": e.agent, "ref": e.ref} for e in entries
+    ]
+    assert (total, capped) == (1, False)
+    assert listed == [{"key": "package_manager", "agent": "codex", "ref": _id(3)}]
+
+
+def test_an_undeclined_offer_is_open_and_names_its_reopening() -> None:
+    """Two sessions' corrections of each group, then a decline: the one an undecline
+    rewrote (dismissed, at the undecline's version) leaves its group open with that
+    version as `reopened`; the live one closes its group."""
+    rows = [
+        f"('o', 'n', 'correction', 'human:dana', '{group}', '{group}-{sid}', '{sid}',"
+        f" '2026-11-0{day} 10:00:00', 'package_manager', 'use pnpm', 0, 1)"
+        for group in ("reopened", "declined")
+        for sid, day in (("s1", 1), ("s2", 2))
+    ] + [
+        "('o', 'n', 'decline', 'human:dana', 'reopened', 'd1', '-', '2026-11-03 10:00:00',"
+        " 'package_manager', '', 1, 1795000000123456789)",
+        "('o', 'n', 'decline', 'human:dana', 'declined', 'd2', '-', '2026-11-03 10:00:00',"
+        " 'package_manager', '', 0, 1795000000000000000)",
+    ]
+    local = LocalCH(
+        ddl("memory_user_corrections"),
+        "INSERT INTO loom.memory_user_corrections (org, namespace, kind, author, group_key,"
+        " event_id, session_id, observed_at, subject, instruction, dismissed, version)"
+        f" VALUES {', '.join(rows)}",
+    )
+    offers = asyncio.run(store.open_offers("o", "n", "human:dana", ch=local))
+    assert [(r["group_key"], int(r["n"]), int(r["reopened"])) for r in offers] == [
+        ("reopened", 2, 1_795_000_000_123_456_789)
+    ]

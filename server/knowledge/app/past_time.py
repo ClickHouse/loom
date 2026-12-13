@@ -54,7 +54,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchOutput,
     _SearchHit,
 )
-from server.knowledge.app import copy_freshness, search, vector_index_read
+from server.knowledge.app import copy_freshness, lexical_leg, search, vector_index_read
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import past_time as store
@@ -519,7 +519,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             endpoint = live._rerank_endpoint(input)
             pool = live._rerank_pool(endpoint)
             query = _query_at(input, asked, embedder.model_name, query_vec, pool)
-            with vector_index_read.reporting() as vector:
+            with vector_index_read.reporting() as vector, lexical_leg.reporting() as lexical:
                 hits = await _ranked_at(input, query)
             restores = await _Restores.after(org, ns, asked)
             found = _Found(todays=list(_TODAYS_SEARCH), searched=True, cut=restores.cut)
@@ -546,6 +546,8 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
                 embedding_model=embedder.model_name,
                 reranked_by=reranked_by,
                 vector_methods=vector.vector_methods(),
+                lexical_methods=lexical.lexical_methods(),
+                tie_shortlisted_legs=lexical.tie_shortlisted_legs(),
                 coverage=await _coverage(org, ns, asked, found),
             )
 

@@ -4,10 +4,10 @@ code.callees walk them (`graph_walk`), on the call edges only."""
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.code.api.models_diagram import CodeDiagramInput
-from server.code.api.models_symbol import CodeCallersInput
+from server.code.api.models_symbol import CodeCallersInput, CodeEdgeWire
 from server.code.app.spans import code_span, span_attrs
 from server.code.app.symbol.graph import _not_found, ambiguous_seeds, graph_seeds, graph_walk
 from server.code.app.symbol.resolve import walk_ids
@@ -60,38 +60,12 @@ async def build_calls(
             )
         )
         span_attrs(sp, edges=sum(len(w.edges) for w in walks))
-    known = {sid: row for row in seeds for sid in walk_ids(row)}
-    ends = {e.from_symbol_id: e.from_symbol for w in walks for e in w.edges}
-    ends |= {e.to_symbol_id: e.to_symbol for w in walks for e in w.edges}
-    for row in await _spans(repo, org, ns, [i for i in ends if i not in known]):
-        known |= dict.fromkeys(walk_ids(row), row)
-    canon = {sid: str(row["symbol_id"]) for sid, row in known.items()}
-    symbols = {
-        canon.get(sid, sid): _symbol(known[sid]) if sid in known else Symbol(qualified_name)
-        for sid, qualified_name in ends.items()
-    }
-    symbols |= {str(row["symbol_id"]): _symbol(row) for row in seeds}
+    at = await located(repo, org, ns, seeds, [e for w in walks for e in w.edges])
     return calls_graph(
-        {
-            side: [
-                Site(
-                    canon.get(e.from_symbol_id, e.from_symbol_id),
-                    canon.get(e.to_symbol_id, e.to_symbol_id),
-                    e.path,
-                    e.line,
-                    e.confidence,
-                    e.tier,
-                )
-                for e in w.edges
-            ]
-            for side, w in zip(sides, walks, strict=True)
-        },
-        starts={
-            side: [canon.get(i, i) for i in w.seed_ids]
-            for side, w in zip(sides, walks, strict=True)
-        },
+        {side: [at.site(e) for e in w.edges] for side, w in zip(sides, walks, strict=True)},
+        starts={side: [at.id(i) for i in w.seed_ids] for side, w in zip(sides, walks, strict=True)},
         subjects=list(dict.fromkeys(str(row["symbol_id"]) for row in seeds)),
-        symbols=symbols,
+        symbols=at.symbols,
         direction=direction,
         depth=depth,
         max_nodes=input.max_nodes,
@@ -99,6 +73,45 @@ async def build_calls(
         causes=[c for w in walks for c in w.env.causes],
         walk_cap=walk_input.max_nodes if any(w.truncated for w in walks) else 0,
     )
+
+
+class Located(NamedTuple):
+    """Where walked edges' ends are defined (`located`)."""
+
+    canon: dict[str, str]  # a walked id -> the id of the definition it names
+    symbols: dict[str, Symbol]  # a definition's id (or an external end's) -> its symbol
+
+    def id(self, walked: str) -> str:
+        return self.canon.get(walked, walked)
+
+    def site(self, e: CodeEdgeWire) -> Site:
+        """Edge `e` with each end under its definition's id."""
+        return Site(
+            self.id(e.from_symbol_id), self.id(e.to_symbol_id), e.path, e.line, e.confidence, e.tier
+        )
+
+
+async def located(
+    repo: CodeRepo, org: str, ns: str, rows: list[dict[str, Any]], edges: list[CodeEdgeWire]
+) -> Located:
+    """Where `rows` (the definitions in hand, the first row of an id winning) and each end
+    of `edges` are defined: the rows first, then one read of the other ends
+    (`_spans`); an end defined nowhere the index reads is external, named alone."""
+    known: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        for sid in walk_ids(row):
+            known.setdefault(sid, row)
+    ends = {e.from_symbol_id: e.from_symbol for e in edges}
+    ends |= {e.to_symbol_id: e.to_symbol for e in edges}
+    for row in await _spans(repo, org, ns, [i for i in ends if i not in known]):
+        known |= dict.fromkeys(walk_ids(row), row)
+    canon = {sid: str(row["symbol_id"]) for sid, row in known.items()}
+    symbols = {
+        canon.get(sid, sid): _symbol(known[sid]) if sid in known else Symbol(qualified_name)
+        for sid, qualified_name in ends.items()
+    }
+    symbols |= {str(row["symbol_id"]): _symbol(row) for row in reversed(rows)}
+    return Located(canon, symbols)
 
 
 async def _spans(repo: CodeRepo, org: str, ns: str, ids: list[str]) -> list[dict[str, Any]]:

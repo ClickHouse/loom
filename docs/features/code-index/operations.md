@@ -81,13 +81,16 @@ async with Agent("acme", "support", "review-bot") as agent:
 code op is callable by name or through `loom_op`:
 `loom_op {"op": "code.index_status", "arguments": {"namespace": "code-myrepo"}}`. These
 are served over HTTP and the SDKs only: `code.outcome`, `code.changed_paths`,
-`code.hook_events`, `code.agent_use`, `code.refresh`, `code.reindex`, `code.calibrate`,
-`code.context_packs`, `code.coverage.watch`, `code.coverage.unwatch`, `code.scip_ingest`,
-`code.scip_status`; `LOOM_MCP_CODE_UPLOAD_TOOLS=true` serves the last two over MCP as
-well. An op's MCP tool name is `loom_` plus its name with dots as underscores. Toolsets:
+`code.hook_events`, `code.agent_use`, `code.agent_sessions`, `code.session_timeline`,
+`code.refresh`,
+`code.reindex`, `code.calibrate`, `code.context_packs`, `code.coverage.watch`,
+`code.coverage.unwatch`, `code.scip_ingest`, `code.scip_status`;
+`LOOM_MCP_CODE_UPLOAD_TOOLS=true` serves the last two over MCP as well. An op's MCP tool name is `loom_` plus its name with dots as underscores. Toolsets:
 [MCP reference](../../reference/mcp.md#toolsets).
 
-**CLI.** There is no client CLI for the read ops. `loom code …` (`init`, `backfill`,
+**CLI.** There is no client CLI for the search and read ops; `loom agent-use` prints the
+adoption report ([agent-use.md](agent-use.md#compare-repositories-from-the-terminal)).
+`loom code …` (`init`, `backfill`,
 `reconcile`, `compact`, `reembed`, `backfill-prs`, `scip-full`, `scip-delta`, `warm`,
 `describe`, `stats`, …) is the server's admin CLI
 ([CLI reference](../../reference/cli.md),
@@ -95,17 +98,18 @@ well. An op's MCP tool name is `loom_` plus its name with dots as underscores. T
 
 ## Find
 
-| Op               | Use it when                                                                                                                                                                                                         |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.grep`      | you hold an exact string. Literal by default, `regex=true` for RE2; `mode` = `matches`, `files`, `presence` (across `namespaces` or a `repo_group`) or `message` (a printed message → the statement that prints it) |
-| `code.symbol`    | you hold a name: definitions with signature and span; `uses=true` adds every line that mentions it, `near_paths` ranks several definitions by the files you are in                                                  |
-| `code.search`    | you have a question in words. Hybrid symbol + lexical + vector retrieval; put an identifier you hold in `pattern=`                                                                                                  |
-| `code.ask`       | you want a synthesized answer with citations (served from the shared answer cache while the entry is valid; see [`code.ask`](../../reference/operations/code.md#codeask))                                           |
-| `code.files`     | you want files by name, glob or basename stem                                                                                                                                                                       |
-| `code.enclosing` | you have `path:line` locations (up to 200) and want the enclosing function of each                                                                                                                                  |
-| `code.outline`   | you would otherwise read a whole file to see what is in it                                                                                                                                                          |
-| `code.map`       | you want an orientation map of the repository's modules                                                                                                                                                             |
-| `code.trace`     | you have a stack trace: each frame resolved to its unit                                                                                                                                                             |
+| Op                        | Use it when                                                                                                                                                                                                         |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.grep`               | you hold an exact string. Literal by default, `regex=true` for RE2; `mode` = `matches`, `files`, `presence` (across `namespaces` or a `repo_group`) or `message` (a printed message → the statement that prints it) |
+| `code.symbol`             | you hold a name: definitions with signature and span; `uses=true` adds every line that mentions it, `near_paths` ranks several definitions by the files you are in                                                  |
+| `code.search`             | you have a question in words. Hybrid symbol + lexical + vector retrieval; put an identifier you hold in `pattern=`                                                                                                  |
+| `code.ask`                | you want a synthesized answer with citations (served from the shared answer cache while the entry is valid; see [`code.ask`](../../reference/operations/code.md#codeask))                                           |
+| `code.files`              | you want files by name, glob or basename stem                                                                                                                                                                       |
+| `code.enclosing`          | you have `path:line` locations (up to 200) and want the enclosing function of each                                                                                                                                  |
+| `code.outline`            | you would otherwise read a whole file to see what is in it                                                                                                                                                          |
+| `code.read` with `prefix` | you want a directory read whole within a token budget, or sized first with `count_only=true`                                                                                                                        |
+| `code.map`                | you want an orientation map of the repository's modules                                                                                                                                                             |
+| `code.trace`              | you have a stack trace: each frame resolved to its unit                                                                                                                                                             |
 
 `code.symbol` and `code.grep` start their answer with a `lead` block: what a
 text search cannot answer about the definition they found. It covers one
@@ -473,6 +477,59 @@ and pins remain eligible. A retained decision, constraint or pin with an
 unverified link is marked `unresolved`. Set `include_lessons=false`
 when the session already has the relevant notes.
 
+With `prefix`, `code.read` returns `bundle`: every indexed file under that path prefix
+(`""` or `.` is the whole repository) as one reply within `token_budget` estimated tokens.
+It reads `prefix` as `code.diagram` does: a backslash as `/`, leading `./` and `/` dropped.
+When the scope fits, every file is `full`, its whole text. Otherwise each kept file is
+an `outline`, one `<start>-<end> <kind> <name><signature>` line per declaration,
+followed by the bodies of its most-called functions, each after a
+`--- body <start>-<end> <name> (fan-in <n>)` line. Fan-in is the number of live call
+sites the index records for the function. A file whose whole text costs no more than its
+outline and bodies is sent whole, and so is a file without an outline (Markdown,
+configuration, an empty `__init__.py`) while it fits the room left, smallest first.
+Files that do not fit are listed in `left_out` with their estimated tokens, and
+`left_out_count` counts all of them. Each block carries its
+indexed `blob`, and `local_note` says that files that differ locally from `as_of` must
+be read locally. The summary line says what was left out and names the next calls: a
+`code.read` of the first outlined or left-out file by path that a range read serves (one
+with indexed chunks, whose source the server holds), and the `prefix` of the child
+directory with the most tokens left out for the budget. A bundle reads only as many
+declaration rows as its budget could carry outline lines, those of hand-written files
+first and those of generated files from the rows left, each in path order; when a scope
+has more, the summary names the file the rows stop at, and the files read after it have
+no outline: every later file, or, when the rows stop in a generated file, the generated
+files after it.
+
+The default budget is 16,000 tokens; HTTP takes up to 64,000. Over MCP the budget is
+capped at 20,000 and filled to 85 %, never past 12,000, so the reply stays under the
+48,000 characters past which an MCP client may save a result to a file; the summary says
+when a request was clamped. Estimates use characters per token by file kind, measured
+against o200k_base, and `tokenizer` says that other tokenizers count differently.
+
+`count_only=true` returns `counts` instead: the scope's estimated tokens in total and
+per child directory, most first (up to 200), and `fits`, whether every file whole fits
+the effective budget (`token_budget` × 0.85 over MCP, at most 12,000) by its size
+estimate. A bundle reads every indexed file whole, an empty one included, except a
+notebook, a generated file the index declares without its text, a file larger than
+`code_ingest_max_file_bytes` or 8 MB (whichever is smaller), and a row without a blob
+id: each of those comes back as its outline when it has declarations, else is left out
+as `unreadable`; while the scope holds any of them, `fits` is false. A bundle then
+reads each file whole when the server holds its source, though a file whose JSON-escaped
+text runs longer than the estimate (tabs, quotes, non-ASCII) can still come back as an
+outline, the least-called file first, with its most-called bodies. A budget without room
+for a bundle's own fields (its summary at its longest for the scope's file count and
+longest path, `as_of`, room for left-out rows) is refused with a 422 that names the
+least and the largest `token_budget` with room for them, or, when no budget of the
+transport has room, says to read a narrower prefix; `fits` is false at any budget the
+bundle refuses. A scope of more than 2,000 files answers with
+its counts and an empty bundle (and `fits` false): read a child directory. Vendored and
+excluded paths are never indexed, so no bundle holds them; a generated file, whose
+declarations the index holds without its text, comes back as its outline, never with
+bodies or whole, and over budget only when the other files leave room for it.
+Expected-output fixtures are counted in the summary and left out. A bundle carries no
+lessons. On a server without a mirror of the repository, a bundle holds outlines only
+and says so.
+
 A caller with a clock of its own passes `deadline_ms` to `code.grep` or `code.search`
 (clamped to 200–60000; 0 means none, and unset takes `LOOM_CODE_SEARCH_DEADLINE_MS`):
 the request stops starting new work when the budget runs out and returns what it has,
@@ -721,21 +778,21 @@ exists. These call shapes are not captured output from a document/code qualifica
 
 ## Structure and change
 
-| Op                      | Use it when                                                                                                                                                                                                   |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.callers`          | who calls this, `depth` hops; an override also reports the base declaration's callers; with `repo_group`, callers in the group's other repositories through contracts                                         |
-| `code.callees`          | what this calls, `depth` hops                                                                                                                                                                                 |
-| `code.diagram`          | a Mermaid diagram from the index: `module` (directories and the calls between them), `calls` (a symbol's callers and callees) or `service` (a repository group's repositories and the contracts between them) |
-| `code.impact`           | blast radius of a symbol, or of `files` / a `diff`: callers, tests reaching the change, co-change partners; with `repo_group`, the group's repositories that consume the change                               |
-| `code.test_gate`        | which tests a change obliges, which touched definitions a coverage run measured unexecuted, and which the index links no test to                                                                              |
-| `code.tests_for`        | which tests cover something                                                                                                                                                                                   |
-| `code.test_home`        | where a new test belongs                                                                                                                                                                                      |
-| `code.coverage_claim`   | "is this already tested?"                                                                                                                                                                                     |
-| `code.verify`           | check one closed-form claim ("A calls B", "X overrides Y") against the index                                                                                                                                  |
-| `code.verify_citations` | resolve every `path:line` / symbol citation in a draft before sending it                                                                                                                                      |
-| `code.path_guards`      | the conditions that stand on the call path between two symbols                                                                                                                                                |
-| `code.examples`         | real call sites of a symbol                                                                                                                                                                                   |
-| `code.setting_facts`    | what the tree says about one ClickHouse setting (declaration, change history, CI randomization); meaningful only for a ClickHouse source tree                                                                 |
+| Op                      | Use it when                                                                                                                                                                                                                            |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.callers`          | who calls this, `depth` hops; an override also reports the base declaration's callers; with `repo_group`, callers in the group's other repositories through contracts                                                                  |
+| `code.callees`          | what this calls, `depth` hops                                                                                                                                                                                                          |
+| `code.diagram`          | a Mermaid diagram from the index: `module` (directories and the calls between them), `calls` (a symbol's callers and callees), `service` (a repository group's repositories and the contracts between them) or `change` (a PR, a diff) |
+| `code.impact`           | blast radius of a symbol, or of `files` / a `diff`: callers, tests reaching the change, co-change partners; with `repo_group`, the group's repositories that consume the change                                                        |
+| `code.test_gate`        | which tests a change obliges, which touched definitions a coverage run measured unexecuted, and which the index links no test to                                                                                                       |
+| `code.tests_for`        | which tests cover something                                                                                                                                                                                                            |
+| `code.test_home`        | where a new test belongs                                                                                                                                                                                                               |
+| `code.coverage_claim`   | "is this already tested?"                                                                                                                                                                                                              |
+| `code.verify`           | check one closed-form claim ("A calls B", "X overrides Y") against the index                                                                                                                                                           |
+| `code.verify_citations` | resolve every `path:line` / symbol citation in a draft before sending it                                                                                                                                                               |
+| `code.path_guards`      | the conditions that stand on the call path between two symbols                                                                                                                                                                         |
+| `code.examples`         | real call sites of a symbol                                                                                                                                                                                                            |
+| `code.setting_facts`    | what the tree says about one ClickHouse setting (declaration, change history, CI randomization); meaningful only for a ClickHouse source tree                                                                                          |
 
 `code.callers` / `code.callees` take `min_confidence` to drop parser-tier edges below a
 grade (compiler edges are always 1.0) and `include_ambiguous` to add the call sites the
@@ -827,6 +884,37 @@ before it answers, and escapes every label.
   `deployment_unknown`): a gateway, a rewrite, a dynamic URL or a client the index does
   not extract hides an edge. A group with a member you cannot read is refused as for the
   other group reads ([repository groups](repository-groups.md#a-groups-services)).
+- `kind: "change"` draws the symbols a change touches, highlighted, with their direct
+  callers and callees. Name the change with `pr_number` or pass a unified `diff` against
+  the indexed commit, not both. A pull request merged inside the indexed commit is drawn
+  on the indexed commit's lines; any other is an open one, drawn from its head on the
+  mirror. The touched symbols are the ones `code.impact` finds for the same diff, and the
+  first 40 are walked one hop on call edges. Past 40 `touched_symbols_capped` is in
+  `causes` and the summary names where the rest are listed. An edge whose call site the
+  change rewrote is drawn thick (`==>`).
+
+  `unplaced` lists each run of changed lines that no touched symbol holds, once, as
+  `path:line`: a run that replaces lines at its first old line, numbered on the indexed
+  commit as the node labels are, and a run that only adds lines at its first new line, on
+  the diff's new side. An open pull request's added lines are placed on its head. A merged
+  pull request's diff is read from its merge back to its parent, so a run of lines it
+  added or replaced is named on the indexed commit, and a run of lines it only removed is
+  named, and placed, at its line on the parent. A pull request's new side is read for up
+  to 50 changed source files. There, a function whose name the file holds a different
+  number of times on each side (an overload or a property setter added or removed) places
+  none of its added lines, so a run in it is listed. A `diff` has no new side to read, nor
+  has a pull request's file past those 50 or not parsed, so there a run is placed on the
+  indexed commit. A run that replaces lines belongs to the touched symbol holding its
+  first line. A run that only adds lines belongs to the touched symbol holding the line
+  above it, or ending just above it past blank lines, unless its first line of code starts
+  at column 0 and does not start with `}`, `)` or `]`: that new top-level statement is
+  listed.
+
+  At most 50 entries and 6,000 characters are listed, and the summary counts them all. A
+  file of a merged pull request that changed since the merge in a way its lines cannot be
+  placed is listed too (`drifted_since_merge`). A pull request's diff is read up to
+  200,000 characters, whole files first, and the summary counts the source files left out
+  (`diff_cut`). [How a change diagram is built](../../architecture/code-index-architecture.md#diagrams).
 
 `max_nodes` (default 60, at most 200) and `max_edges` (default 120, at most 400) cap the
 drawing. The nodes past the cap fold into one "N more not shown" node, and `omitted_nodes`
@@ -839,11 +927,15 @@ below confidence 0.8. `node_index` lists each node's Mermaid id, label, path, li
 symbol id.
 
 A reply is kept per indexed commit and graph state, so a second identical call answers
-from that store with `cached: true` and reads no graph rows. A compiler tier landing or a
-name-table repair at the same commit draws the diagram again, and a reply drawn while a
-read degraded is not kept. A service diagram is kept for 5 minutes by the server that drew
-it, keyed by every member's graph state, so a member that ingests draws it again; the
-group is authorized on every call before that store is read.
+from that store with `cached: true` and reads no graph rows. A change diagram of a pull
+request is kept under its merge commit, or for an open one under its head and merge base,
+so a push draws it again. A change diagram of a `diff` is the caller's own content: it is
+kept only in the web process that drew it, for five minutes and for that caller alone,
+never in the shared store, so with several web processes a repeat may be drawn again. A
+compiler tier landing or a name-table repair at the same commit draws the diagram again,
+and a reply drawn while a read degraded is not kept. A service diagram is kept for 5
+minutes by the server that drew it, keyed by every member's graph state, so a member that
+ingests draws it again; the group is authorized on every call before that store is read.
 
 ```bash
 curl -fsS -X POST "$LOOM_BASE_URL/v1/code.diagram" \
@@ -1131,6 +1223,8 @@ no GitHub call; a title alone never reads as a duplicate.
 | `code.changed_paths`    | viewer | the paths that differ between a commit your checkout holds and the indexed commit, from this host's mirror; `known: false` with a `reason` when the list is not complete                                                                                        |
 | `code.hook_events`      | viewer | records what a code hook decided about the local reads and searches of one session ([agent-use.md](agent-use.md#what-a-code-hook-records), [`code.hook_events`](../../reference/operations/code.md#codehook_events))                                            |
 | `code.agent_use`        | viewer | how coding agents used the index, per repository, client and week: counts only, for a repository, a group or every repository you read ([agent-use.md](agent-use.md#the-adoption-report), [`code.agent_use`](../../reference/operations/code.md#codeagent_use)) |
+| `code.agent_sessions`   | viewer | the coding-agent sessions you may see, latest first and paged: everyone's on repositories you maintain, your own elsewhere ([agent-use.md](agent-use.md#sessions), [`code.agent_sessions`](../../reference/operations/code.md#codeagent_sessions))              |
+| `code.session_timeline` | viewer | one coding-agent session's code calls and hook decisions in order, by session or run id, with an optional compare ([agent-use.md](agent-use.md#one-sessions-timeline), [`code.session_timeline`](../../reference/operations/code.md#codesession_timeline))      |
 | `code.coverage.watch`   | viewer | a `code.coverage.ready` task event on your inbox once a commit is covered; needs writer on the inbox's owner namespace                                                                                                                                          |
 | `code.coverage.unwatch` | viewer | drops a pending watch                                                                                                                                                                                                                                           |
 | `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                                                                                                    |
@@ -1178,6 +1272,9 @@ Code retrieval returns selected context without an implicit token cap. `code.sym
 `code.review_brief` default `token_budget` to `0` (unlimited). A positive value opts
 into a cap. Symbol lookups return complete retained bodies, including large containers;
 explicitly capped container lookups can return a skeleton and member outline.
+
+A `code.read` scope bundle (`prefix`) always has a budget: 16,000 tokens by default, at
+most 12,000 effective over MCP.
 
 `code.ask` uses `code_ask_token_budget` when the request omits a budget; the setting
 defaults to `0`. An explicit request value of `0` overrides a finite deployment cap.

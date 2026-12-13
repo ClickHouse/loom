@@ -1,0 +1,437 @@
+"""Under the Postgres authority, with Postgres refusing every connection, an op whose
+rows Postgres holds answers 503 POSTGRES_UNAVAILABLE and writes nothing to ClickHouse:
+it never falls back to a ClickHouse-only path.
+
+Every memory.* and knowledge.* op of the registry is sent here (`BODIES`) or exempt with
+its reason (`EXEMPT`), so a new op fails the census until it is classified. ClickHouse
+answers a live shared copy, a matching chunk, a matching document and its clock, so a
+demotion, a document search, a grep and a move reach the step that asks Postgres, and no
+other row. The only ClickHouse write allowed is a lease in `loom._migration_lock`, such
+as the per-key lease a write takes in ClickHouse, which the Postgres head replaces.
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from collections.abc import Iterator
+from datetime import datetime
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from server.core import ch, pg
+from server.core.leases import LOCK_TABLE
+from server.operations.registry import ALL_OPERATIONS
+from server.settings import settings
+from tests.unit.ch_fake import RecordingCH, Statement
+
+_IDENT = {"org": "o", "namespace": "n", "agent": "a"}
+_KEY = {**_IDENT, "memory_key": "k"}
+_TEXT = {**_KEY, "memory_type": "semantic", "value": "a stored text"}
+_URI = "doc://shapes/0"
+_DOC = {"org": "o", "namespace": "n", "source_uri": _URI}
+_ID = str(uuid.UUID(int=7))
+_SPAN = {"valid_from": "2020-01-05T00:00:00Z", "valid_to": "2020-01-15T00:00:00Z"}
+_QUERY = {**_IDENT, "query": "stored text"}
+_JOB = {"org": "o", "namespace": "n", "ingestion_id": _ID}
+
+# The case, then the op it sends and its body.
+BODIES: dict[str, tuple[str, dict[str, Any]]] = {
+    "memory.set": ("memory.set", _TEXT),
+    "memory.set.if_match": ("memory.set", {**_TEXT, "if_match_sha256": "0" * 64}),
+    "memory.set.proposed": (
+        "memory.set",
+        {**_TEXT, "proposed": True, "citations": [{"ref": {"key": _URI}, "quote": "a document"}]},
+    ),
+    "memory.set_from_messages": (
+        "memory.set_from_messages",
+        {**_KEY, "messages": [{"content": "I live in Paris."}]},
+    ),
+    "memory.append_batch": (
+        "memory.append_batch",
+        {**_IDENT, "entries": [{"memory_key": "k", "value": "v"}]},
+    ),
+    "memory.import": ("memory.import", {**_IDENT, "entries": [{"memory_key": "k", "value": "v"}]}),
+    "memory.import_curated": ("memory.import_curated", {**_DOC, "content": "a document"}),
+    "memory.pin": ("memory.pin", _TEXT),
+    "memory.unpin": ("memory.unpin", _KEY),
+    "memory.lock": ("memory.lock", {**_KEY, "reason": "held"}),
+    "memory.unlock": ("memory.unlock", _KEY),
+    "memory.touch": ("memory.touch", {**_KEY, "ttl_seconds": 60}),
+    "memory.update": ("memory.update", {**_KEY, "value": "another text"}),
+    "memory.update_by_id": ("memory.update_by_id", {**_IDENT, "memory_id": _ID, "value": "v"}),
+    "memory.amend": ("memory.amend", {**_KEY, "value": "v", **_SPAN}),
+    "memory.apply_everywhere": (
+        "memory.apply_everywhere",
+        {"org": "o", "namespace": "n", "memory_key": "k"},
+    ),
+    "memory.apply": (
+        "memory.apply",
+        {**_IDENT, "target": {"keys": ["k"]}, "action": "delete", "reason": "gone"},
+    ),
+    "memory.delete": ("memory.delete", _KEY),
+    "memory.delete_version": ("memory.delete_version", {**_KEY, "version": "1"}),
+    "memory.clear": ("memory.clear", {**_IDENT, "confirm_subject": "a"}),
+    "memory.restore": ("memory.restore", _KEY),
+    "memory.move": ("memory.move", {**_IDENT, "from_key": "k", "to_key": "k2"}),
+    "memory.copy_to": (
+        "memory.copy_to",
+        {**_KEY, "from_org": "o", "from_namespace": "n2", "to_namespace": "n2"},
+    ),
+    "memory.cross_promote": (
+        "memory.cross_promote",
+        {"from_org": "o", "from_namespace": "n", "from_memory_id": _ID, "to_namespace": "n2"},
+    ),
+    "memory.bulk_set": (
+        "memory.bulk_set",
+        {**_IDENT, "entries": [{"memory_key": "k", "memory_type": "semantic", "value": "v"}]},
+    ),
+    "memory.promote": ("memory.promote", _KEY),
+    "memory.demote": ("memory.demote", _KEY),
+    "memory.redact": ("memory.redact", {"org": "o", "memory_id": _ID, "version": "1"}),
+    "memory.reject": ("memory.reject", _KEY),
+    "memory.verify": ("memory.verify", {**_IDENT, "memory_id": _ID}),
+    "memory.outcome": ("memory.outcome", {**_KEY, "outcome": "positive"}),
+    "memory.get": ("memory.get", _KEY),
+    "memory.get_by_id": ("memory.get_by_id", {"org": "o", "memory_id": _ID}),
+    "memory.bulk_get": ("memory.bulk_get", {**_IDENT, "memory_keys": ["k"]}),
+    "memory.history": ("memory.history", _KEY),
+    "memory.provenance": ("memory.provenance", _KEY),
+    "memory.evidence": ("memory.evidence", _KEY),
+    "memory.related": ("memory.related", _KEY),
+    "memory.changes": ("memory.changes", {**_IDENT, "since": "2020-01-01T00:00:00Z"}),
+    "memory.list": ("memory.list", _IDENT),
+    "memory.definitions.disputes": ("memory.definitions.disputes", _IDENT),
+    "memory.search": ("memory.search", _QUERY),
+    "memory.search_trace": ("memory.search_trace", _QUERY),
+    "memory.ask": ("memory.ask", _QUERY),
+    "memory.brief": ("memory.brief", _QUERY),
+    "memory.demonstrate": ("memory.demonstrate", _QUERY),
+    "erasure.request.user_id": (
+        "erasure.request",
+        {"org": "o", "scope_type": "user_id", "scope_value": "u", "requester": "ops@example.com"},
+    ),
+    "knowledge.add": ("knowledge.add", {**_DOC, "content": "a document"}),
+    "knowledge.upsert": ("knowledge.upsert", {**_DOC, "content": "a document"}),
+    "knowledge.bulk_add": (
+        "knowledge.bulk_add",
+        {"org": "o", "namespace": "n", "entries": [{"source_uri": _URI, "content": "a document"}]},
+    ),
+    "knowledge.update_metadata": ("knowledge.update_metadata", _DOC),
+    "knowledge.get": ("knowledge.get", _DOC),
+    "knowledge.outline": ("knowledge.outline", _DOC),
+    "knowledge.delete": ("knowledge.delete", _DOC),
+    "knowledge.bulk_delete": (
+        "knowledge.bulk_delete",
+        {"org": "o", "namespace": "n", "source_uris": [_URI]},
+    ),
+    "knowledge.move": (
+        "knowledge.move",
+        {"org": "o", "namespace": "n", "to_namespace": "n2", "source_uris": [_URI]},
+    ),
+    "knowledge.restore": ("knowledge.restore", _DOC),
+    "knowledge.search": ("knowledge.search", {"org": "o", "namespace": "n", "query": "document"}),
+    "knowledge.grep": ("knowledge.grep", {"org": "o", "namespace": "n", "pattern": "document"}),
+    "knowledge.dataset_get": ("knowledge.dataset_get", _DOC),
+    "knowledge.dataset_approve": (
+        "knowledge.dataset_approve",
+        {**_DOC, "dataset_id": "d", "snapshot_id": "s"},
+    ),
+    "knowledge.ingest_status": ("knowledge.ingest_status", _JOB),
+    "knowledge.ingest_cancel": ("knowledge.ingest_cancel", _JOB),
+    "knowledge.source.remove": (
+        "knowledge.source.remove",
+        {"org": "o", "namespace": "n", "name": "src", "confirm": "src"},
+    ),
+    "knowledge.source.worker.commit": (
+        "knowledge.source.worker.commit",
+        {"org": "o", "namespace": "n", "name": "src", "claim": "c", "seq": 1},
+    ),
+}
+
+# Why an op is not sent here, as measured with Postgres refusing every connection.
+_CLICKHOUSE_ROWS = "its rows are ClickHouse's alone in both modes"
+_CLICKHOUSE_COPY = (
+    "reads ClickHouse's copy of live rows without the barrier or any other Postgres read, "
+    "so it answers with Postgres down"
+)
+_NO_ROW_FOUND = (
+    "starts from a ClickHouse row the test does not hold, so it answers before any Postgres step"
+)
+_DIAGNOSTIC = "a diagnostic: it reports Postgres as unanswered and answers"
+_ROLLOUT = "refused until every replica serves it, before any storage step"
+_SIGNED_IN = (
+    "refuses a caller with no signed-in identity, as the test's is, before it reads or "
+    "writes its rows"
+)
+_STATIC = "answers from the deployment's configuration"
+
+EXEMPT: dict[str, str] = {
+    **dict.fromkeys(
+        (
+            "knowledge.corrections.get",
+            "knowledge.corrections.list",
+            "knowledge.dedup_resolve",
+            "knowledge.gaps.draft",
+            "knowledge.gaps.list",
+            "knowledge.query_history.list",
+            "knowledge.query_history.remove",
+            "knowledge.reads",
+            "knowledge.reports.get",
+            "knowledge.reports.list",
+            "knowledge.schema_checks.get",
+            "knowledge.schema_checks.list",
+            "knowledge.source.add",
+            "knowledge.source.check",
+            "knowledge.source.exclude",
+            "knowledge.source.inspect",
+            "knowledge.source.list",
+            "knowledge.source.live",
+            "knowledge.source.parse_links",
+            "knowledge.source.push_configure",
+            "knowledge.source.push_confirm",
+            "knowledge.source.push_status",
+            "knowledge.source.rotate",
+            "knowledge.source.sync_now",
+            "knowledge.source.update",
+            "knowledge.source.worker.claim",
+            "knowledge.source.worker.put",
+            "knowledge.source.worker.stored",
+            "knowledge.suites.add_draft",
+            "knowledge.suites.dismiss_drafts",
+            "knowledge.suites.get",
+            "knowledge.suites.list",
+            "knowledge.suites.results",
+            "knowledge.suites.submit_results",
+            "knowledge.vector_search_set",
+            "knowledge.vector_search_status",
+            "memory.auto_retirements",
+            "memory.copy_rule.delete",
+            "memory.copy_rule.list",
+            "memory.copy_rule.run",
+            "memory.copy_rule.set",
+            "memory.definitions.list",
+            "memory.digests",
+            "memory.extraction_retry_mine",
+            "memory.extraction_status",
+            "memory.extraction_status_mine",
+            "memory.import_evidence",
+            "memory.lineage",
+            "memory.link",
+            "memory.recall",
+            "memory.record.conflicts",
+            "memory.record.history",
+            "memory.record.query",
+            "memory.record.write",
+            "memory.search_trace_log",
+            "memory.user_corrections.list",
+        ),
+        _CLICKHOUSE_ROWS,
+    ),
+    **dict.fromkeys(
+        (
+            "knowledge.dedup_list",
+            "knowledge.list",
+            "memory.agents_list",
+            "memory.aggregate",
+            "memory.backlinks",
+            "memory.dedup_list",
+            "memory.export_evidence",
+            "memory.exposure_summary",
+            "memory.for_file",
+            "memory.health",
+            "memory.keys",
+            "memory.outline",
+            "memory.owner_report",
+            "memory.proposals",
+            "memory.stack",
+            "memory.statuses",
+            "memory.timeline",
+        ),
+        _CLICKHOUSE_COPY,
+    ),
+    **dict.fromkeys(
+        (
+            "knowledge.citations.check",
+            "knowledge.ingest",
+            "knowledge.query",
+            "knowledge.synthesize",
+            "memory.assign_category",
+            "memory.consolidate",
+            "memory.consolidate_apply",
+            "memory.dedup_collapse",
+            "memory.dedup_resolve",
+            "memory.instructions_plan",
+            "memory.instructions_sync",
+            "memory.outcome_run",
+            "memory.reindex",
+            "memory.resolve_orphan_duplicates",
+            "memory.sweep_expired",
+        ),
+        _NO_ROW_FOUND,
+    ),
+    **dict.fromkeys(("knowledge.inspect", "memory.inspect"), _DIAGNOSTIC),
+    **dict.fromkeys(
+        (
+            "knowledge.corrections.apply",
+            "knowledge.corrections.cancel",
+            "knowledge.corrections.checkpoint",
+            "knowledge.corrections.close",
+            "knowledge.corrections.open",
+            "knowledge.query_history.add",
+            "knowledge.reports.evidence",
+            "knowledge.reports.submit",
+            "knowledge.reports.update",
+            "knowledge.schema_checks.run",
+            "knowledge.schema_checks.set",
+            "knowledge.suites.publish",
+        ),
+        _ROLLOUT,
+    ),
+    **dict.fromkeys(
+        (
+            "knowledge.source.worker_accounts",
+            "knowledge.source.worker_approve",
+            "knowledge.source.worker_assign",
+            "knowledge.source.worker_assign_preview",
+            "knowledge.source.worker_capabilities",
+            "knowledge.source.worker_disconnect",
+            "knowledge.source.worker_enroll",
+            "knowledge.source.worker_link",
+            "knowledge.source.worker_preview",
+            "knowledge.source.worker_profiles",
+            "knowledge.source.worker_register",
+            "knowledge.source.worker_resources",
+            "knowledge.source.worker_unlink",
+            "memory.proposal_decide",
+        ),
+        _SIGNED_IN,
+    ),
+    "knowledge.formats": _STATIC,
+}
+
+_SHARED = {
+    "memory_key": "k",
+    "value": '"a stored text"',
+    "memory_type": "semantic",
+    "confidence": 1.0,
+    "promoted_from": [],
+    "promotion_event": "manual",
+    "promoted_from_candidate_id": None,
+    "promoted_by": "a",
+    "rationale": "",
+    "promoted_at": datetime(2026, 1, 1),
+    "reversible_until": None,
+    "tombstoned_at": None,
+    "version": 1,
+}
+_DOCUMENT = {
+    "namespace": "n",
+    "source_uri": _URI,
+    "revision": 1,
+    "text_bytes": 10,
+    "hit": 1,
+    "content": "a document",
+}
+_CHUNK = {
+    "namespace": "n",
+    "source_uri": _URI,
+    "chunk_idx": 0,
+    "doc_version": 1,
+    "content": "a document",
+    "context": "",
+    "tags": [],
+    "chunk_metadata": "",
+    "ingested_at": None,
+    "agent": "-",
+    "session_id": "-",
+    "source_class": "",
+    "distance": 0.1,
+}
+
+
+@pytest.fixture
+def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    """A Postgres-authority server whose Postgres refuses every connection, over a
+    ClickHouse that answers a live shared copy, a chunk, a document, its clock and no other
+    row, and records each call."""
+    import asyncpg
+
+    from server.transport import http as http_mod
+
+    attempts: list[str] = []
+
+    async def refused(*_a: Any, **_k: Any) -> Any:
+        attempts.append("connect")
+        raise ConnectionRefusedError(111, "Connection refused")
+
+    async def admit(*_a: Any, **_k: Any) -> None:
+        return None
+
+    recording = (
+        RecordingCH(strict=False)
+        .on("FROM loom.shared FINAL", [_SHARED])
+        .on(re.compile(r"AS distance\s+FROM loom\.chunks\b"), [_CHUNK])
+        # knowledge.grep's key, size and text reads of the document.
+        .on(re.compile(r"SELECT namespace, source_uri\s+FROM loom\.documents FINAL"), [_DOCUMENT])
+        .on("length(content) AS text_bytes", [_DOCUMENT])
+        .on(re.compile(r"revision, content\s+FROM loom\.documents FINAL"), [_DOCUMENT])
+        .on("toUnixTimestamp64Milli(now64(3))", [{"cutoff_ms": 1_767_225_600_000}])
+    )
+    monkeypatch.setattr(ch, "_ch", recording)
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(settings, "pg_dsn", "postgres://loom@db.invalid:5432/loom")
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(asyncpg, "create_pool", refused)
+    monkeypatch.setattr(asyncpg, "connect", refused)
+    monkeypatch.setattr(pg, "_pools", {})
+    # The admission gates read their own registries; the op's storage path is the subject.
+    monkeypatch.setattr("server.transport.gates.admitted", admit)
+    monkeypatch.setattr("server.knowledge.app.session_admission.require", admit)
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    with TestClient(app, raise_server_exceptions=False) as client:
+        yield {"client": client, "ch": recording, "attempts": attempts}
+
+
+def _writes(calls: list[Statement]) -> list[str]:
+    """The ClickHouse writes among `calls`, a lease in the lease table aside."""
+    out = []
+    for s in calls:
+        if s.kind == "insert":
+            target = str(s.table)
+        elif s.kind == "execute" and not s.sql.lstrip().upper().startswith(("SELECT", "WITH")):
+            target = " ".join(s.sql.split())[:80]
+        else:
+            continue
+        if LOCK_TABLE not in target:
+            out.append(target)
+    return out
+
+
+def test_every_memory_and_knowledge_op_is_sent_or_exempt() -> None:
+    # Fails when an op is added to the memory or knowledge plane without a body here or
+    # an exemption that says why, or is listed in both.
+    ops = {o.name for o in ALL_OPERATIONS if o.name.startswith(("memory.", "knowledge."))}
+    sent = {op for op, _ in BODIES.values()}
+    assert sorted(ops - sent - set(EXEMPT)) == []
+    assert sorted(sent & set(EXEMPT)) == []
+    assert sorted(set(EXEMPT) - ops) == []
+
+
+@pytest.mark.parametrize("case", list(BODIES))
+def test_an_op_postgres_backs_answers_503_and_writes_no_clickhouse_row(
+    down: dict[str, Any], case: str
+) -> None:
+    # Fails when the op answers from ClickHouse alone, or writes a ClickHouse row, while
+    # Postgres is unreachable.
+    op, body = BODIES[case]
+    r = down["client"].post(f"/v1/{op}", json=body)
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["code"] == "POSTGRES_UNAVAILABLE", r.text
+    assert down["attempts"], f"{case} answered 503 without trying Postgres"
+    assert _writes(down["ch"].calls) == []

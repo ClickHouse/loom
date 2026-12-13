@@ -19,6 +19,7 @@ module ClickHouse
         "blacklist.remove" => OpSpec.new("blacklist.remove", "blacklist", "remove", true, false, "admin", "experimental", %w[org pattern_id removed_by reason].freeze, %w[org pattern_id].freeze),
         "blacklist.sweep" => OpSpec.new("blacklist.sweep", "blacklist", "sweep", true, false, "writer", "experimental", %w[org namespace pattern_id].freeze, %w[org namespace pattern_id].freeze),
         "calibration.get" => OpSpec.new("calibration.get", "calibration", "get", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
+        "code.agent_sessions" => OpSpec.new("code.agent_sessions", "code", "agent_sessions", true, true, "viewer", "stable", %w[org namespace branch repo_group since_days client limit cursor].freeze, [].freeze),
         "code.agent_use" => OpSpec.new("code.agent_use", "code", "agent_use", true, true, "viewer", "stable", %w[org namespace branch repo_group since_days client].freeze, [].freeze),
         "code.ask" => OpSpec.new("code.ask", "code", "ask", true, true, "viewer", "stable", %w[org namespace agent user_id consumer question synthesize rerank no_cache token_budget].freeze, %w[question].freeze),
         "code.backport_gap" => OpSpec.new("code.backport_gap", "code", "backport_gap", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer pr_number issue_number branches max_symbols exact history].freeze, [].freeze),
@@ -36,7 +37,7 @@ module ClickHouse
         "code.coverage.unwatch" => OpSpec.new("code.coverage.unwatch", "code", "coverage_unwatch", true, false, "viewer", "stable", %w[org namespace agent user_id consumer commit inbox].freeze, %w[commit inbox].freeze),
         "code.coverage.watch" => OpSpec.new("code.coverage.watch", "code", "coverage_watch", true, false, "viewer", "stable", %w[org namespace agent user_id consumer commit inbox].freeze, %w[commit inbox].freeze),
         "code.coverage_claim" => OpSpec.new("code.coverage_claim", "code", "coverage_claim", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer symbol path setting limit].freeze, [].freeze),
-        "code.diagram" => OpSpec.new("code.diagram", "code", "diagram", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer kind prefix depth name symbol_id direction repo_group max_nodes max_edges].freeze, %w[kind].freeze),
+        "code.diagram" => OpSpec.new("code.diagram", "code", "diagram", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer kind prefix depth name symbol_id direction repo_group pr_number diff max_nodes max_edges].freeze, %w[kind].freeze),
         "code.edit_context" => OpSpec.new("code.edit_context", "code", "edit_context", true, true, "viewer", "experimental", %w[include_lessons lesson_namespaces org namespace agent user_id consumer name clues names include_related_source at_commit diff token_budget].freeze, [].freeze),
         "code.enclosing" => OpSpec.new("code.enclosing", "code", "enclosing", true, true, "viewer", "stable", %w[include_lessons lesson_namespaces org namespace agent user_id consumer locations include_body token_budget neighbours neighbour_k].freeze, %w[locations].freeze),
         "code.examples" => OpSpec.new("code.examples", "code", "examples", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer name symbol_id top_k].freeze, [].freeze),
@@ -53,7 +54,7 @@ module ClickHouse
         "code.outline" => OpSpec.new("code.outline", "code", "outline", true, true, "viewer", "experimental", %w[include_lessons lesson_namespaces org namespace agent user_id consumer path kinds token_budget].freeze, %w[path].freeze),
         "code.path_guards" => OpSpec.new("code.path_guards", "code", "path_guards", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer from_symbol to_symbol mentions depth].freeze, %w[from_symbol to_symbol].freeze),
         "code.pr_check" => OpSpec.new("code.pr_check", "code", "pr_check", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer title body paths symbols issues pr_number top_k].freeze, [].freeze),
-        "code.read" => OpSpec.new("code.read", "code", "read", true, true, "viewer", "experimental", %w[include_lessons lesson_namespaces org namespace agent user_id consumer ranges path start_line end_line].freeze, [].freeze),
+        "code.read" => OpSpec.new("code.read", "code", "read", true, true, "viewer", "experimental", %w[include_lessons lesson_namespaces org namespace agent user_id consumer ranges path start_line end_line prefix token_budget count_only].freeze, [].freeze),
         "code.recent_commits" => OpSpec.new("code.recent_commits", "code", "recent_commits", true, true, "viewer", "stable", %w[org namespace agent user_id consumer limit].freeze, [].freeze),
         "code.refresh" => OpSpec.new("code.refresh", "code", "refresh", false, false, "writer", "stable", %w[org namespace agent user_id consumer expected_head wait wait_timeout_seconds].freeze, [].freeze),
         "code.reindex" => OpSpec.new("code.reindex", "code", "reindex", false, false, "admin", "experimental", %w[org namespace agent user_id consumer git_head].freeze, %w[git_head].freeze),
@@ -72,6 +73,7 @@ module ClickHouse
         "code.scip_ingest" => OpSpec.new("code.scip_ingest", "code", "scip_ingest", true, false, "writer", "stable", %w[org namespace agent user_id consumer batch_id seq total_parts commit_sha base_sha producer payload entry_lease_holder].freeze, %w[batch_id seq total_parts payload].freeze),
         "code.scip_status" => OpSpec.new("code.scip_status", "code", "scip_status", true, true, "viewer", "stable", %w[org namespace agent user_id consumer batch_id].freeze, %w[batch_id].freeze),
         "code.search" => OpSpec.new("code.search", "code", "search", true, true, "viewer", "stable", %w[include_lessons lesson_namespaces org namespace agent user_id consumer query report top_k token_budget path_prefix cursor exclude_unit_ids rerank expand annotate bodies kind_prior pr_leg_before embedding_model fresh min_fan_in sort_by pattern regex case_sensitive path_globs exclude_globs langs legs track_path vector_model vector_shortlist llm_legs deadline_ms namespaces repo_group].freeze, %w[query].freeze),
+        "code.session_timeline" => OpSpec.new("code.session_timeline", "code", "session_timeline", true, true, "viewer", "stable", %w[org session_id run_id client since_hours compare_with limit cursor].freeze, [].freeze),
         "code.setting_facts" => OpSpec.new("code.setting_facts", "code", "setting_facts", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer name history_limit].freeze, %w[name].freeze),
         "code.symbol" => OpSpec.new("code.symbol", "code", "symbol", true, true, "viewer", "stable", %w[org namespace agent user_id consumer name symbol_id include_body include_history include_examples test_examples_only example_context_lines include_lessons lesson_namespaces token_budget min_fan_in sort_by uses uses_limit uses_brief near_paths pr_number namespaces repo_group presence neighbours neighbour_k lead at_commit].freeze, [].freeze),
         "code.symbol_history" => OpSpec.new("code.symbol_history", "code", "symbol_history", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer name symbol_id limit before].freeze, [].freeze),
@@ -297,7 +299,7 @@ module ClickHouse
         "memory.for_file" => OpSpec.new("memory.for_file", "memory", "for_file", true, true, "viewer", "stable", %w[org namespace path tags top_k token_budget include_conflicted extra_namespaces include_taken_up].freeze, %w[org namespace path].freeze),
         "memory.get" => OpSpec.new("memory.get", "memory", "get", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id memory_key if_version include_recall_breakdown known_as_of as_of version stated_dates_only fields follow].freeze, %w[org namespace agent memory_key].freeze),
         "memory.get_by_id" => OpSpec.new("memory.get_by_id", "memory", "get_by_id", true, true, "viewer", "stable", %w[org memory_id known_as_of as_of stated_dates_only omit_high_value].freeze, %w[org memory_id].freeze),
-        "memory.health" => OpSpec.new("memory.health", "memory", "health", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id silent_after_days top_k events_only].freeze, %w[org namespace].freeze),
+        "memory.health" => OpSpec.new("memory.health", "memory", "health", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id silent_after_days top_k events_only correction_weeks].freeze, %w[org namespace].freeze),
         "memory.history" => OpSpec.new("memory.history", "memory", "history", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id memory_key limit since until cursor].freeze, %w[org namespace agent memory_key].freeze),
         "memory.import" => OpSpec.new("memory.import", "memory", "import", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id entries dry_run].freeze, %w[org namespace agent entries].freeze),
         "memory.import_curated" => OpSpec.new("memory.import_curated", "memory", "import_curated", false, false, "writer", "experimental", %w[org namespace content source_uri heading_level extra_tags].freeze, %w[org namespace content].freeze),
@@ -345,7 +347,11 @@ module ClickHouse
         "memory.unpin" => OpSpec.new("memory.unpin", "memory", "unpin", true, false, "admin", "experimental", %w[org namespace agent user_id session_id run_id memory_key].freeze, %w[org namespace agent memory_key].freeze),
         "memory.update" => OpSpec.new("memory.update", "memory", "update", false, false, "writer", "stable", %w[org namespace memory_key value agent user_id session_id run_id tags concepts confidence reason if_match_sha256 char_limit revive entities relations].freeze, %w[org namespace memory_key].freeze),
         "memory.update_by_id" => OpSpec.new("memory.update_by_id", "memory", "update_by_id", true, false, "writer", "stable", %w[org memory_id value tags concepts if_match_sha256 char_limit revive entities relations].freeze, %w[org memory_id].freeze),
-        "memory.user_corrections.list" => OpSpec.new("memory.user_corrections.list", "memory", "user_corrections_list", true, true, "viewer", "experimental", %w[org namespace scope weeks include_dismissed limit].freeze, %w[org namespace].freeze),
+        "memory.user_corrections.accept" => OpSpec.new("memory.user_corrections.accept", "memory", "user_corrections_accept", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id offer_id apply_to].freeze, %w[org namespace agent offer_id].freeze),
+        "memory.user_corrections.decline" => OpSpec.new("memory.user_corrections.decline", "memory", "user_corrections_decline", true, false, "writer", "experimental", %w[org namespace offer_id].freeze, %w[org namespace offer_id].freeze),
+        "memory.user_corrections.dismiss" => OpSpec.new("memory.user_corrections.dismiss", "memory", "user_corrections_dismiss", true, false, "writer", "experimental", %w[org namespace event_id memory_key].freeze, %w[org namespace].freeze),
+        "memory.user_corrections.list" => OpSpec.new("memory.user_corrections.list", "memory", "user_corrections_list", true, true, "viewer", "experimental", %w[org namespace scope weeks include_dismissed limit offers_only].freeze, %w[org namespace].freeze),
+        "memory.user_corrections.undecline" => OpSpec.new("memory.user_corrections.undecline", "memory", "user_corrections_undecline", true, false, "writer", "experimental", %w[org namespace subject].freeze, %w[org namespace subject].freeze),
         "memory.verify" => OpSpec.new("memory.verify", "memory", "verify", true, false, "writer", "stable", %w[org memory_id namespace agent user_id session_id memory_key revoke if_match_sha256 actor].freeze, %w[org].freeze),
         "memory_schema.approve" => OpSpec.new("memory_schema.approve", "memory_schema", "approve", false, false, "admin", "experimental", %w[org namespace name decision reviewed_by].freeze, %w[org namespace name decision].freeze),
         "memory_schema.list" => OpSpec.new("memory_schema.list", "memory_schema", "list", true, true, "viewer", "experimental", %w[org namespace include_proposed limit].freeze, %w[org namespace].freeze),
@@ -601,6 +607,12 @@ module ClickHouse
 
       # The `code.*` operations.
       class CodeOps < OpGroup
+        # `code.agent_sessions` (viewer, read-only).
+        # The coding-agent sessions of a scope the caller may see, latest activity first.
+        def agent_sessions(body = nil, request_options: nil, **fields)
+          call_op("code.agent_sessions", body, fields, request_options)
+        end
+
         # `code.agent_use` (viewer, read-only).
         # How coding agents used the code index, per repository, client and week.
         def agent_use(body = nil, request_options: nil, **fields)
@@ -920,6 +932,12 @@ module ClickHouse
         # Required: query.
         def search(body = nil, request_options: nil, **fields)
           call_op("code.search", body, fields, request_options)
+        end
+
+        # `code.session_timeline` (viewer, read-only).
+        # One coding-agent session's code calls and code hook decisions in order, across every
+        def session_timeline(body = nil, request_options: nil, **fields)
+          call_op("code.session_timeline", body, fields, request_options)
         end
 
         # `code.setting_facts` (viewer, read-only, experimental).
@@ -2823,11 +2841,39 @@ module ClickHouse
           call_op("memory.update_by_id", body, fields, request_options)
         end
 
+        # `memory.user_corrections.accept` (writer, writes, Idempotency-Key, experimental).
+        # Accept one of the caller's offers, on the user's yes: pin the correction as a memory
+        # Required: org, namespace, agent, offer_id.
+        def user_corrections_accept(body = nil, request_options: nil, **fields)
+          call_op("memory.user_corrections.accept", body, fields, request_options)
+        end
+
+        # `memory.user_corrections.decline` (writer, writes, Idempotency-Key, experimental).
+        # Decline one of the caller's offers, on the user's no: it is not offered again until
+        # Required: org, namespace, offer_id.
+        def user_corrections_decline(body = nil, request_options: nil, **fields)
+          call_op("memory.user_corrections.decline", body, fields, request_options)
+        end
+
+        # `memory.user_corrections.dismiss` (writer, writes, Idempotency-Key, experimental).
+        # Dismiss user corrections: one event, or the corrections of a served memory that
+        # Required: org, namespace.
+        def user_corrections_dismiss(body = nil, request_options: nil, **fields)
+          call_op("memory.user_corrections.dismiss", body, fields, request_options)
+        end
+
         # `memory.user_corrections.list` (viewer, read-only, experimental).
         # List the user corrections session captures recorded in a namespace, with the
         # Required: org, namespace.
         def user_corrections_list(body = nil, request_options: nil, **fields)
           call_op("memory.user_corrections.list", body, fields, request_options)
+        end
+
+        # `memory.user_corrections.undecline` (writer, writes, Idempotency-Key, experimental).
+        # Undo the caller's declines of an offer, so it is offered again while it is open.
+        # Required: org, namespace, subject.
+        def user_corrections_undecline(body = nil, request_options: nil, **fields)
+          call_op("memory.user_corrections.undecline", body, fields, request_options)
         end
 
         # `memory.verify` (writer, writes, Idempotency-Key).

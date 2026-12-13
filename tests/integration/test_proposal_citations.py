@@ -19,7 +19,7 @@ import pytest
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.citations import compared_text, text_sha256
 from tests.integration._eventually import eventually
-from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._resources import letters_id, past_rate_limit, unique_org
 
 NO_COUNTS = {"found": 0, "not_in_cited_revision": 0, "unchecked": 0}
 
@@ -42,8 +42,14 @@ def _cite(key: str, quote: str, *, version: int = 1, namespace: str = "") -> dic
 
 
 def _value() -> str:
-    """A fact unlike every other: no conflict check reads two of them as one."""
-    return f"Fact {uuid.uuid4().hex} holds for {uuid.uuid4().hex} and {uuid.uuid4().hex}"
+    """A fact unlike every other: no conflict check reads two of them as one.
+
+    The server grades it no sensitivity: it holds no digit, none of `-_:=@` and no
+    capital but its first letter, and every shape `detect_sensitivity` reads holds one
+    of those. Written from hexadecimal ids, about one value in 6,000 holds a run of 15
+    or 16 digits that reads as a card number and is graded `high`, and a listing
+    answers a null `citation_check` for a `high` proposal."""
+    return f"Fact {letters_id()} holds for {letters_id()} and {letters_id()}"
 
 
 class Space:

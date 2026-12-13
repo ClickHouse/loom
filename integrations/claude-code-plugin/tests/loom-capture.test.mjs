@@ -10,8 +10,11 @@ import { fileURLToPath } from "node:url";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
 import { codeStashPath, shouldObserve } from "../lib/after-tool.mjs";
-import { eventId, tokenId } from "../lib/code-events.mjs";
+import { eventId } from "../lib/code-events.mjs";
 import { tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+
+/** A JWT-shaped token whose one claim is `jti: "t"`, the id its spool lines carry. */
+const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
 
 // Imported, the hook must not run: its main would read stdin and end this process.
 process.env.LOOM_HOOK_NO_MAIN = "1";
@@ -400,7 +403,7 @@ test("answerScope: a code answer's repository is the one the call named, else th
   const url = "http://127.0.0.1:9";
   try {
     execFileSync("git", ["init", "-q"], { cwd: dir });
-    await withEnv({ TMPDIR: tmp, LOOM_BASE_URL: url, LOOM_API_KEY: "t" }, () => {
+    await withEnv({ TMPDIR: tmp, LOOM_BASE_URL: url, LOOM_API_KEY: TOKEN }, () => {
       // Outside an indexed checkout, only what the call named.
       assert.deepEqual(answerScope({ query: "x" }, dir), { org: "", namespace: "" });
       assert.deepEqual(answerScope({ namespace: "code-y" }, dir), { org: "", namespace: "code-y" });
@@ -445,7 +448,7 @@ async function capturing(fn) {
     HOME: tmp,
     TMPDIR: tmp,
     LOOM_BASE_URL: url,
-    LOOM_API_KEY: "t",
+    LOOM_API_KEY: TOKEN,
     LOOM_MODE: "code",
   });
   const capture = (event, payload) =>
@@ -475,7 +478,7 @@ test("Stop and SessionEnd post the session's code hook events, and no other sess
         const head = {
           v: 1,
           srv: url,
-          tid: tokenId("t"),
+          tid: "t",
           org: "o",
           namespace: "code-x",
           session_id,

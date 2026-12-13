@@ -260,7 +260,7 @@ def test_a_page_with_no_row_decided_before_the_deadline_is_refused(
     ch = _PagingCH(_slow(_memories(2), 0, 1))
     embedder = _SlowOnOneText()
     embedder.slow = slow
-    with pytest.raises(RequestDeadlineError, match="write deadline"):
+    with pytest.raises(RequestDeadlineError, match="neither embedded nor left out"):
         _run_with(monkeypatch, ch, embedder, force=True)
     assert _keys(ch) == [] and embedder.calls == calls
 

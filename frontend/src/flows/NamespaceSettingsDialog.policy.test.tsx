@@ -68,6 +68,7 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   if (refusal) return answer({ detail: refusal }, refusalStatus);
   if (body.proposal_policy !== undefined) stored = { ...stored, proposal_policy: body.proposal_policy };
   if ("coverage_sweep" in body) stored = { ...stored, coverage_sweep: body.coverage_sweep };
+  if ("user_corrections" in body) stored = { ...stored, user_corrections: body.user_corrections };
   if (body.review_policy !== undefined) stored = { ...stored, review_policy: body.review_policy };
   return answer({ registered: true, namespace: "team", updated_at: "" });
 });
@@ -268,6 +269,30 @@ describe("NamespaceSettingsDialog proposal policy", () => {
     input.focus();
     fireEvent.keyDown(input, { key: "Escape" });
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+});
+
+describe("NamespaceSettingsDialog user corrections", () => {
+  it.each([
+    [{ user_corrections: true }, "Counted (default)"],
+    [{ user_corrections: null }, "Counted (default)"],
+    [{}, "Counted (default)"],
+    [{ user_corrections: false }, "Off"],
+  ])("%j reads %s", async (info, label) => {
+    await open(info);
+    const corrections = screen.getByLabelText("User corrections");
+    expect(corrections).toHaveTextContent(label);
+    expect(corrections).toHaveAccessibleDescription(/Members see totals only/);
+  });
+
+  it("sends false for Off and true for Counted", async () => {
+    await open({});
+    await pick("User corrections", "Off");
+    expect(registered().at(-1)?.user_corrections).toBe(false);
+    expect(screen.getByLabelText("User corrections")).toHaveTextContent("Off");
+    await pick("User corrections", "Counted (default)");
+    expect(registered().at(-1)?.user_corrections).toBe(true);
+    expect(registered()).toHaveLength(2);
   });
 });
 

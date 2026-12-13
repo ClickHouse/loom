@@ -2798,6 +2798,25 @@ named by `uri_prefix`, the ranking still reads the namespace's counts of the que
 words and keeps the chunks the filter holds
 ([postings](../architecture/clickhouse.md#postings)).
 
+The answer says what ranked the leg:
+
+| Field                  | Holds                                                                                                                                                                                                                 |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lexical_methods`      | What ranked the lexical leg: `postings` (stored term counts), `text` (the chunks' text) or both, when the search read namespaces in both states. Empty when no lexical leg ranked (`semantic` mode, `order: recent`). |
+| `tie_shortlisted_legs` | The legs whose chunks of one score at the end of the page outnumbered the rows the ranking read, so the vector read's short list chose which of them the page holds: `lexical`. Empty when there is none.             |
+
+Both fields are on every answer. `postings` says the ranking read the stored counts of
+the query's words alone, and `text` that it read the chunks' text. A leg named in
+`tie_shortlisted_legs` returned the short list's nearest chunks of that score, which
+are the nearest of all of them only when the short list holds every one.
+
+A retention TTL that drops chunks leaves their postings until the postings worker
+removes them, and a search skips each one it ranks. A search that reads its
+last window of ranked postings before the page is full returns the page short and
+lists `knowledge: lexical_page_short` in `degraded`
+([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)). The note
+counts against no provider on `/v1/health`: it is a state of the namespace's postings.
+
 A lexical leg needs corpus statistics; a namespace with none yet (or a failed read)
 degrades to the vector leg (and, in hybrid mode, the exact-key leg). `loom
 lexical-stats-rebuild --org O --namespace N` rebuilds them. A chunk with an empty
@@ -2808,6 +2827,43 @@ changing the embedding model in Settings → Models & keys too: the provider reb
 embeds a chunk's stored context and text, and an older chunk's empty context would drop
 the context its vector was written with (and a titled document with no text, which has
 nothing else to embed, fails the rebuild until it is rechunked).
+
+**The lexical index of a namespace.** Beside its chunks Loom stores each chunk's
+postings, the count of each of its words
+([postings](../architecture/clickhouse.md#postings)). A worker writes the postings that
+are missing and records whether a namespace's are `complete` or still `filling`; a
+namespace it has not looked at yet is `none`. The lexical leg ranks a namespace from
+its postings once they are `complete` and from chunk text until then. The scores are
+the same either way, so the state changes no result; the cost is not, since a ranking
+from text reads the text of every rankable chunk of the namespace. A search at a past
+time ranks from chunk text. The state is shown in three places:
+
+- `knowledge.inspect` returns it as
+  [`postings`](#inspecting-a-namespaces-documents), with the finding
+  `lexical_ranks_from_text` on a namespace above 100,000 rankable chunks that a search
+  ranks from chunk text.
+- `loom lexical-postings-status --org O` prints one line a namespace, the largest
+  first; `--namespace N` prints one.
+- The dashboard's document inspection shows one line, such as
+  `Lexical index: complete, checked 12m ago` or
+  `Lexical index: filling, 41% of 1,200,000 chunks`.
+
+```bash
+loom lexical-postings-status --org acme
+loom lexical-postings-reset --org acme --namespace handbook
+```
+
+`loom lexical-postings-reset --org O --namespace N` asks the worker to delete the
+namespace's postings and write them again, for a namespace whose postings stay
+`filling` or short of its chunks across checks. The command writes the request and
+deletes nothing, and is refused without `--namespace`. The worker marks the namespace
+`filling`, deletes its postings a minute or more later and writes them again from the
+stored chunks, 20,000 chunks a statement. A reset changes no chunk, vector or document,
+and search answers throughout with the same results: searches of the namespace rank
+from chunk text until the worker has refilled it and found it complete. Beyond those
+searches it costs one read of the text of every chunk of the namespace and one write
+of its postings. `loom lexical-stats-rebuild` is another command: it recomputes the
+document frequencies the ranking uses and writes no postings.
 
 ## Reading a document
 
@@ -3305,6 +3361,28 @@ default 20) bounds the listed documents and every finding's samples.
 - **`chunks`**: the live chunks per embedding model, how many carry a vector, and
   `searchable`, the ones under the server's model (`embedder_model`) with a vector:
   `knowledge.search` reads no others.
+- **`postings`**: the state of the namespace's
+  [lexical index](#searching) (`none`, `filling` or `complete`), `chunk_rows` (the
+  chunk rows of its postings, one a chunk whose postings are stored, of the versions
+  not retired), `rankable_chunks` (the live chunks with text and a vector under the
+  server's model), `checked_at` with `filled_by_last_check` and
+  `orphans_found_by_last_check` (what the worker's last check wrote, and the versions
+  it found with postings and no chunk; null and zero before the first check, and while
+  a sweep under way or a reset has replaced the record of the last one), and
+  `reset_requested_at` while a requested reset waits for its delete. A namespace with
+  no chunk reads `none` with zero counts. A lexical search ranks the namespace from its
+  postings when the state is `complete` and `chunk_rows` is not below
+  `rankable_chunks`, and from chunk text otherwise; the two counts are the ones the
+  search compares. Above 100,000 rankable chunks, a namespace a search ranks from
+  chunk text gets the finding `lexical_ranks_from_text` (`system_state`, `info`) in
+  `findings`, its count the rankable chunks: each lexical search of the namespace
+  reads the text of every one. Its `detail` says which holds: the state is not
+  `complete`, or it is and the namespace holds fewer chunk rows than rankable chunks,
+  with both counts. It is listed only when it matches. The block is read at each call,
+  where a search keeps the state for 30 s and the two counts for as long as its corpus
+  statistics (`LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S`), so a search can follow the block by
+  that long. The block is null, and the check skipped, when its read failed or the
+  server has no embedding model.
 - **`listed`**: the newest live documents, each with its version, its `revision`, the
   `ingestion_id` of the `knowledge.ingest` job that published it (empty for a text
   write), its retired versions, its live chunks (searchable, unembedded, under another
@@ -3723,10 +3801,12 @@ searches near rewritten documents then fall back to the scan.
   no gap once ClickHouse has merged their rows.
 - The worker runs hourly and in bounded passes
   ([Deletes and mutations](../architecture/clickhouse.md#deletes-and-mutations)): a
-  pass sends at most 16 delete statements to each table, each for one namespace. After
+  pass sends at most 16 delete statements to the chunks and to the retirement rows,
+  and twice as many to the postings, each for one namespace. After
   a pass that stopped at that bound or at its time budget, the next one starts
   `LOOM_KNOWLEDGE_RETIRED_PURGE_BEHIND_INTERVAL_SECONDS` (300) later, so a backlog
-  leaves at up to 192 statements an hour. Its pass record on
+  leaves at up to 192 statements an hour to the chunks, 192 to the retirement rows and
+  384 to the postings. Its pass record on
   `/v1/admin/workers.status` counts the versions it read, purged and kept.
 
 ### Reloading a corpus

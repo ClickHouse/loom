@@ -58,10 +58,13 @@ partial copy and starts again.
   its statement killed (`KILL QUERY` by its `loom_query_id`, from a connection kept for
   kills), and a statement that has not started never runs. Its slot frees when the
   statement ends.
-- **Async inserts.** chDB starts no asynchronous insert queue. An `async_insert=1`
-  insert is written before it returns and makes a part of its own, and a
-  fire-and-forget write (`wait_for_async_insert=0`) waits for its insert. The rebuild
-  tools skip the queue flush (`server.core.schema.table_rebuild.flush_async_queue`).
+- **Async inserts.** chDB starts no asynchronous insert queue. An `async_insert=1` insert is
+  written before it returns and makes a part of its own, and a fire-and-forget write
+  (`wait_for_async_insert=0`) waits for its insert. So an op's audit row, which a server
+  queues without waiting for its flush, is written in a task after the answer
+  (`audit.emit_unawaited`); with 256 such tasks in flight the next call waits for its row,
+  and shutdown waits up to 5 s for the rest. The rebuild tools skip the queue flush
+  (`server.core.schema.table_rebuild.flush_async_queue`).
 - **Running statements.** The provider-switch drain counts a participant's running
   statements by the tag in their HTTP `User-Agent`, which chDB has none of. On Lite,
   every statement in `system.processes` but the engine's refreshes of refreshable

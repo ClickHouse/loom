@@ -307,6 +307,10 @@
         "code": {
           "class": "CodeOps",
           "methods": {
+            "agent_sessions": [
+              "body",
+              "options"
+            ],
             "agent_use": [
               "body",
               "options"
@@ -516,6 +520,10 @@
               "options"
             ],
             "search": [
+              "body",
+              "options"
+            ],
+            "session_timeline": [
               "body",
               "options"
             ],
@@ -1711,7 +1719,23 @@
               "body",
               "options"
             ],
+            "user_corrections_accept": [
+              "body",
+              "options"
+            ],
+            "user_corrections_decline": [
+              "body",
+              "options"
+            ],
+            "user_corrections_dismiss": [
+              "body",
+              "options"
+            ],
             "user_corrections_list": [
+              "body",
+              "options"
+            ],
+            "user_corrections_undecline": [
               "body",
               "options"
             ],

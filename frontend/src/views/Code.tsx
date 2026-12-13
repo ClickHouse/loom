@@ -107,6 +107,7 @@ import { RepositoryCard, BranchChip, FRESH_STATE, type CodeActions, type RecordA
 import { useTrackerSources, useRecordActions, TRACKER_SOURCES_ABSENT } from "./TrackerSources";
 import { TrackersPanel } from "./TrackersPanel";
 import { RepoGroupsPanel } from "./code/RepoGroupsPanel";
+import { CallsDiagram, ChangeDiagram } from "./code/MermaidSource";
 import {
   Alert,
   Chip,
@@ -2605,7 +2606,7 @@ function EdgeList({
   );
 }
 
-function ExploreTab({ id }: { id: CodeId }) {
+export function ExploreTab({ id }: { id: CodeId }) {
   const [q, setQ] = useState("");
   const [prefix, setPrefix] = useState("");
   const [busy, setBusy] = useState(false);
@@ -2713,7 +2714,10 @@ function ExploreTab({ id }: { id: CodeId }) {
           {sym.defs.length === 0 && <div className="text-xs text-text-muted">No definition resolved.</div>}
           <div className="space-y-2">
             {sym.defs.map((u) => (
-              <UnitCard key={u.unit_id || u.path + u.start_line} u={u} onOpen={openSymbol} />
+              <div key={u.unit_id || u.path + u.start_line}>
+                <UnitCard u={u} onOpen={openSymbol} />
+                <CallsDiagram id={id} unit={u} />
+              </div>
             ))}
           </div>
           <div className="grid md:grid-cols-2 gap-4">
@@ -2951,7 +2955,14 @@ export function PacksTab({ id, repo }: { id: CodeId; repo: string }) {
                   ? `No precomputed pack for PR #${prSettled}. Unmerged PRs get an orientation pack on demand.`
                   : "Packs appear as merges are ingested."
               }
-            />
+            >
+              {/* An open PR has no pack, and may still have a change diagram. */}
+              {Number(prSettled) > 0 && (
+                <div className="mt-4 flex w-full flex-col items-center">
+                  <ChangeDiagram key={`${id.namespace}:${prSettled}`} id={id} pr={Number(prSettled)} auto={false} />
+                </div>
+              )}
+            </EmptyState>
           )}
           {rows.length > 0 && (
             <div ref={packNav} className="space-y-2">
@@ -3002,6 +3013,8 @@ export function PacksTab({ id, repo }: { id: CodeId; repo: string }) {
                           </pre>
                         </>
                       )}
+                      {/* Outside the pack's loading state, so both reads start together. */}
+                      <ChangeDiagram key={`${id.namespace}:${r.pr_number}`} id={id} pr={r.pr_number} auto />
                     </div>
                   )}
                 </ListRow>

@@ -384,6 +384,21 @@ def test_a_limit_outside_the_ops_bounds_is_a_usage_error(
     assert "--limit" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("weeks", ["0", "13", "many"])
+def test_user_corrections_weeks_outside_1_to_12_is_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], weeks: str
+) -> None:
+    """`loom memory user-corrections list --weeks` is checked by argparse, before any
+    credential is read or call made."""
+    sent: list[httpx.Request] = []
+    _wired(monkeypatch, tmp_path, lambda request: sent.append(request) or httpx.Response(500))
+    argv = ["memory", "user-corrections", "list", "--namespace", "team", "--weeks", weeks]
+    with pytest.raises(SystemExit) as ei:
+        cli.main(argv)
+    assert ei.value.code == 2 and sent == []
+    assert "--weeks" in capsys.readouterr().err
+
+
 def test_the_help_says_the_two_forms_with_one_example_each(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

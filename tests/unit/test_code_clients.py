@@ -88,6 +88,8 @@ def test_the_client_table_has_one_aligned_row_per_hook_client():
         "—",
     ]
     assert by_label["Cursor (Grok Build)"][1:4] == ["experimental", "`Shell`, `Grep`", "`Read`"]
+    # Copilot CLI's view, grep and rg arguments are undocumented: those calls are only observed.
+    assert by_label["GitHub Copilot CLI"][2:4] == ["`bash`", "`view`, `grep`, `rg`"]
     assert by_label["Codex"][5] == "0.177.3"
     assert text == clients.render_client_table(clients.HOOK_CLIENTS), "the render is deterministic"
     only = clients.render_client_table({"codex"}).splitlines()

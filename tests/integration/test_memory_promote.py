@@ -254,20 +254,24 @@ async def test_demote_then_re_promote_works(detector) -> None:
 @pytest.mark.asyncio
 async def test_promote_and_demote_emit_audit_rows(detector, ch_client) -> None:
     """Both memory.promote and memory.demote are flagged audit=True."""
+    from tests.integration._eventually import eventually
+
     await detector.memory.set("audited", {"v": 1}, memory_type="semantic")
     await detector.memory.promote("audited", rationale="for the audit trail")
     await detector.memory.demote("audited", rationale="rolled back")
 
-    rows = ch_client.query(
-        """
-        SELECT event_type FROM loom.audit_log
-        WHERE namespace = {ns:String} AND event_type IN ('memory.promote', 'memory.demote')
-        """,
-        parameters={"ns": detector.namespace},
-    ).result_rows
-    event_types = {r[0] for r in rows}
-    assert "memory.promote" in event_types
-    assert "memory.demote" in event_types
+    async def both() -> bool:
+        rows = ch_client.query(
+            """
+            SELECT event_type FROM loom.audit_log
+            WHERE namespace = {ns:String} AND event_type IN ('memory.promote', 'memory.demote')
+            """,
+            parameters={"ns": detector.namespace},
+        ).result_rows
+        return {r[0] for r in rows} == {"memory.promote", "memory.demote"}
+
+    # The transport's row lands after the call answers.
+    await eventually(both, description="the promote and demote audit rows")
 
 
 @pytest.mark.asyncio

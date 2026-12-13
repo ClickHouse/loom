@@ -32,6 +32,9 @@ import { tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
 
+/** A JWT-shaped token whose one claim is `jti: "t"`, the id its spool lines carry. */
+const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
+
 const BIG = Array.from({ length: 900 }, (_, i) => `int f${i}() { return ${i}; }`).join("\n") + "\n";
 // The index's outline of src/a.cpp, read at the entry's indexed commit: it
 // also lists the definition SYMBOL names, so a symbol answer is confirmed.
@@ -90,7 +93,7 @@ function sessionVars(tmp, url, env = {}) {
     ...settings,
     TMPDIR: tmp,
     LOOM_BASE_URL: url,
-    LOOM_API_KEY: "t",
+    LOOM_API_KEY: TOKEN,
     ...env,
   });
 }
@@ -136,7 +139,7 @@ async function inSession(answers, env, fn, entry = {}) {
     ...entry,
     asOf,
   });
-  placeCache(tmp, url, "t");
+  placeCache(tmp, url, TOKEN);
   const vars = sessionVars(tmp, url, env);
   // A server that answered code.hook_events with 404: nothing is flushed for an hour.
   writeJsonFile(tmpStatePath("code-events-n1", url, { tmp }), { ts: Date.now() });
@@ -157,7 +160,14 @@ async function inSession(answers, env, fn, entry = {}) {
   }
 }
 
-const base = (dir) => ({ client: "claude-code", session_id: "s1", tool_use_id: "toolu_1", prompt_id: "", cwd: dir });
+const base = (dir) => ({
+  client: "claude-code",
+  session_id: "s1",
+  tool_use_id: "toolu_1",
+  prompt_id: "",
+  cwd: dir,
+  enforce: true,
+});
 const readCall = (dir, rel, range = {}) => ({
   ...base(dir),
   tool: "Read",
@@ -171,7 +181,7 @@ const grepCall = (dir, input) => ({
   grep: { pattern: input.pattern, path: input.path, output_mode: input.output_mode, input, wants_lines: !!input["-n"] },
 });
 const shellCall = (dir, command) => ({ ...base(dir), tool: "Bash", kind: "shell", shell: { command, cwd: dir } });
-const ample = () => ({ deadline: Date.now() + 10000, segments: [], mcpTool });
+const ample = () => ({ deadline: Date.now() + 10000, segments: [], mcpTool, shellPrefix: "Bash" });
 const judgeShell = (call) => judge(call, { ...ample(), segments: parseBashBulkSegments(call.shell.command) });
 
 const REASONS = {
@@ -354,6 +364,80 @@ test("a search's event names its own program, git grep as git-grep", async () =>
   });
 });
 
+test("a call the client may not show a refusal of is observed where it would be refused, asking the index nothing", async () => {
+  await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir, seen, log }) => {
+    const observed = (call) => ({ ...call, client: "cursor", enforce: false });
+    fs.appendFileSync(path.join(dir, "src/small.cpp"), "int y;\n");
+    const read = await judge(observed(readCall(dir, "src/a.cpp")), ample());
+    const symbol = grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" });
+    const grep = await judge(observed(symbol), ample());
+    // A call the rules let run keeps its own reason.
+    const small = await judge(observed(readCall(dir, "src/small.cpp")), ample());
+    const tree = await judge(observed(grepCall(dir, { pattern: "f1", path: "src" })), ample());
+    assert.deepEqual(
+      [read, grep, small, tree].map((v) => [v.action, ...v.events.map((e) => `${e.decision}/${e.reason}`)]),
+      [
+        ["allow", "observed/refusal_unverified"],
+        ["allow", "observed/refusal_unverified"],
+        ["allow", "ran_locally/under_max_lines"],
+        ["allow", "ran_locally/file_list_grep"],
+      ],
+    );
+    [read, grep, small, tree].forEach(assertContract);
+    // What the read would have let in; no answer, so no answer's tokens, op or trace.
+    const [e] = read.events;
+    assert.deepEqual(
+      [e.tool, e.tokens, e.answer_tokens, e.answer_op, e.answer_tool, e.trace_run_id, e.start_line, e.end_line],
+      ["Read", Math.floor(BIG.length / 4), 0, "", "", "", 1, 900],
+    );
+    assert.deepEqual(seen, [], "no lookup for a call that is never refused");
+    assert.equal(log().length, 4);
+    // Nothing was answered or spent: the same calls, enforced, are refused.
+    assert.equal((await judge(readCall(dir, "src/a.cpp"), ample())).action, "deny");
+    assert.equal((await judge(symbol, ample())).action, "deny");
+  });
+});
+
+test("a read of a directory or of a missing path is not judged: no event and no lookup", async () => {
+  await inSession(OUTLINE, {}, async ({ dir, seen, log }) => {
+    const reads = [
+      readCall(dir, "src"),
+      readCall(dir, "src/gone.cpp"),
+      readCall(dir, ""),
+      { ...readCall(dir, "src"), client: "copilot", tool: "view", enforce: false },
+    ];
+    for (const call of reads) {
+      const v = await judge(call, ample());
+      assert.deepEqual([v.action, v.events], ["allow", []], call.read.path);
+    }
+    for (const command of ["cat src", "cat src/gone.cpp", "tail -n 5 src/gone.cpp"]) {
+      const v = await judgeShell(shellCall(dir, command));
+      assert.deepEqual([v.action, v.events], ["allow", []], command);
+    }
+    assert.deepEqual([seen, log()], [[], []]);
+  });
+});
+
+test("a shell segment's tool takes the client's shell prefix", async () => {
+  await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir }) => {
+    const call = { ...shellCall(dir, "cat src/small.cpp; grep -n renameTempPartAndAdd src/a.h"), client: "cursor" };
+    call.tool = "Shell";
+    const v = await judge(call, {
+      ...ample(),
+      shellPrefix: "Shell",
+      segments: parseBashBulkSegments(call.shell.command),
+    });
+    assert.deepEqual(
+      v.events.map((e) => [e.tool, e.reason]),
+      [
+        ["Shell:cat", "under_max_lines"],
+        ["Shell:grep", "compound_command"],
+      ],
+    );
+    assertContract(v);
+  });
+});
+
 test("a lookup the deadline leaves no time for is not made: the read or symbol grep runs, and is answered later", async () => {
   await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir, seen }) => {
     const late = () => ({ deadline: Date.now() + 300, segments: [] });
@@ -441,7 +525,7 @@ test("a repository lookup the cache cannot answer waits at most 2 s, whatever th
       assert.deepEqual(v, { action: "allow", events: [] });
       assert.ok(ms >= 1900 && ms < 3000, `${ms} ms`);
       assert.deepEqual(seen, ["/v1/code.repos"]);
-      const entry = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp, { serverUrl: url, token: "t" }), "utf8"));
+      const entry = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp, { serverUrl: url, token: TOKEN }), "utf8"));
       assert.deepEqual([entry.indexed, entry.unresolved], [false, true]);
       const again = Date.now();
       assert.deepEqual(await judge(readCall(dir, "src/a.cpp"), ample()), { action: "allow", events: [] });
@@ -476,7 +560,7 @@ test("a lookup the 2 s bound cut short does not stand for a hook that would wait
   try {
     await withEnv(sessionVars(tmp, url), async () => {
       assert.deepEqual(await judge(readCall(dir, "src/a.cpp"), ample()), { action: "allow", events: [] });
-      const cut = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp, { serverUrl: url, token: "t" }), "utf8"));
+      const cut = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp, { serverUrl: url, token: TOKEN }), "utf8"));
       assert.deepEqual([cut.unresolved, cut.boundMs], [true, 2000]);
       const entry = await resolveIndexedRepo(dir);
       assert.deepEqual([entry.indexed, entry.namespace], [true, "code-x"]);

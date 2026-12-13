@@ -5,7 +5,7 @@
 //
 // Files, all owner-only through lib/tmp-state.mjs and named by hashes:
 //   loom-code-events-<h>.events.jsonl         the spool of one server, token
-//                                             (hashed), repository and session
+//                                             (its jti), repository and session
 //   loom-code-events-claim-<h>.events.jsonl   lines a flusher took to post
 //   loom-code-events-retry-<h16>.jsonl        one chunk the server may have
 //                                             stored: posted again unchanged
@@ -36,7 +36,7 @@ import { ID_RE, TOKENS_MAX } from "./code-contract.mjs";
 import { readSpan } from "./code-shunt.mjs";
 import { spawnDetached } from "./flush-job.mjs";
 import { hookClient } from "./hook-client.mjs";
-import { envSwitch, postBoundedResult, resolveServerUrl, resolveToken } from "./loom-client.mjs";
+import { envSwitch, postBoundedResult, resolveServerUrl, resolveToken, tokenId } from "./loom-client.mjs";
 import { pluginVersion } from "./server-version.mjs";
 import {
   readJsonFile,
@@ -81,11 +81,6 @@ const UID = typeof process.getuid === "function" ? process.getuid() : null;
 /** A hook event's id: 12 hex digits of milliseconds, then 8 random ones. */
 export function eventId(now = Date.now()) {
   return now.toString(16).padStart(12, "0") + randomBytes(4).toString("hex");
-}
-
-/** The token as a spool line names it: 16 hex digits of its SHA-256. */
-export function tokenId(token) {
-  return createHash("sha256").update(String(token)).digest("hex").slice(0, 16);
 }
 
 /**
@@ -205,18 +200,18 @@ function startFlusher(claims, { tmp, spawn = spawnDetached }) {
  * Keep the `events` lib/code-policy.mjs judged for one `call` in `scope`
  * ({org, namespace}), then flush the spool when it is due (maybeFlush).
  * Nothing is kept with LOOM_SHUNT_REPORT off (the developer's own opt-out),
- * without a token, or for a session id the server would not store. Never
- * throws.
+ * without a token that carries a jti (tokenId), or for a session id the
+ * server would not store. Never throws.
  */
 export function appendEvents(scope, call, events, { tmp = os.tmpdir(), now = Date.now(), spawn } = {}) {
   if (!events.length || !envSwitch("LOOM_SHUNT_REPORT", true) || !ID_RE.test(String(call.session_id))) return;
   try {
-    const token = resolveToken();
-    if (!token) return;
+    const tid = tokenId(resolveToken());
+    if (!tid) return;
     const head = {
       v: 1,
       srv: resolveServerUrl(),
-      tid: tokenId(token),
+      tid,
       org: scope.org,
       namespace: scope.namespace,
       session_id: call.session_id,
@@ -429,9 +424,9 @@ function claimGroups(file, now) {
  * each of its chunks is settled. `post` is for tests.
  */
 export async function postClaims(claims, { tmp = os.tmpdir(), now = Date.now(), post = postBoundedResult } = {}) {
-  const token = resolveToken();
-  if (!token) return;
-  const current = { srv: resolveServerUrl(), tid: tokenId(token) };
+  const tid = tokenId(resolveToken());
+  if (!tid) return;
+  const current = { srv: resolveServerUrl(), tid };
   const opts = { tmp, now, post };
   let answer = await postRetries(current, opts);
   for (const file of claims) {

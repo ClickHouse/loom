@@ -279,6 +279,9 @@ export interface NamespaceInfo {
   /** true and false force the extraction coverage sweep on and off; null/undefined leaves
    *  it to each ingest's density. */
   coverage_sweep?: boolean | null;
+  /** false: session captures here record no user correction; true or null/undefined: they
+   *  do while the server's setting is on. */
+  user_corrections?: boolean | null;
   /** The defaults (manual, 2 passed, 0 failed, never rejects) when none is stored. */
   proposal_policy?: ProposalPolicy;
   /** Whether the curator's scheduled pass reads the namespace: `off` when never set, else
@@ -357,6 +360,8 @@ export interface NamespaceRegisterFields {
   capture_generation_io?: boolean | null;
   /** Omit to keep the stored choice; null returns it to each ingest's density. */
   coverage_sweep?: boolean | null;
+  /** Omit to keep the stored switch. */
+  user_corrections?: boolean;
   /** Omit to keep the stored policy; it is written whole. */
   proposal_policy?: ProposalPolicy;
   /** Omit to keep the stored mode. */
@@ -411,6 +416,9 @@ export async function registerNamespace(
   // The same rule: omitted keeps the stored value, and a null sweep is sent as null.
   if (opts.coverage_sweep !== undefined) {
     body["coverage_sweep"] = opts.coverage_sweep;
+  }
+  if (opts.user_corrections !== undefined) {
+    body["user_corrections"] = opts.user_corrections;
   }
   if (opts.proposal_policy !== undefined) {
     body["proposal_policy"] = opts.proposal_policy;

@@ -15,11 +15,16 @@ from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple
 
 from server.code.domain.contracts import MATCH_IDL, MATCH_PACKAGE, MATCH_ROUTE, ContractEdge
+from server.code.domain.dir_scope import counted
 from server.code.domain.index.epistemic import (
     CAUSE_CONTRACT_MATCH,
     CAUSE_DEPLOYMENT_UNKNOWN,
+    CAUSE_NEW_SIDE_FAILED,
+    CAUSE_NEW_SIDE_UNREAD,
+    CAUSE_PLACEMENT_PENDING,
     CAUSE_TREESITTER,
     CAUSE_TRUNCATED,
+    CAUSE_UNMAPPED,
     CAUSES,
 )
 from server.code.domain.mermaid import (
@@ -32,20 +37,36 @@ from server.code.domain.mermaid import (
     MSubgraph,
     node_ids,
 )
-from server.core.relative_paths import without_dot_slashes
+from server.code.domain.units import reply_chars
 
 # Diagram-local causes; `epistemic.CAUSES` stays the graph envelope's closed set.
 CAUSE_CALLS_ONLY = "calls_only"  # module: only bound call edges are drawn
 CAUSE_MODULE_EDGES_SKIPPED = "module_edges_skipped"  # a scope over MODULE_EDGE_FILES_MAX files
 CAUSE_MODULE_EDGES_CAPPED = "module_edges_capped"  # an edge read or the fold stopped at a cap
+CAUSE_TOUCHED_CAPPED = "touched_symbols_capped"  # change: touched past CHANGE_TOUCHED_MAX
+CAUSE_DRIFTED = "drifted_since_merge"  # change: a merged PR's file not placed on the head
+# change: a source file past the diff's cap, the review brief's cause for the same cut
+CAUSE_DIFF_CUT = "diff_cut"
 DIAGRAM_CAUSES: tuple[str, ...] = (
     CAUSE_CALLS_ONLY,
     CAUSE_MODULE_EDGES_SKIPPED,
     CAUSE_MODULE_EDGES_CAPPED,
+    CAUSE_TOUCHED_CAPPED,
+    CAUSE_DRIFTED,
+    CAUSE_DIFF_CUT,
 )
-# Every cause a code.diagram reply may carry, and every `tier` besides "": the service
-# kind's are the cross-repository leg's (`contract_match` is an envelope cause already).
-REPLY_CAUSES: tuple[str, ...] = (*CAUSES, *DIAGRAM_CAUSES, CAUSE_DEPLOYMENT_UNKNOWN)
+# Every cause a code.diagram reply may carry, and every `tier` besides "": a change
+# diagram's include code.impact's for the lines it did not place, and the service kind's
+# the cross-repository leg's (`contract_match` is an envelope cause already).
+REPLY_CAUSES: tuple[str, ...] = (
+    *CAUSES,
+    CAUSE_UNMAPPED,
+    CAUSE_NEW_SIDE_UNREAD,
+    CAUSE_NEW_SIDE_FAILED,
+    CAUSE_PLACEMENT_PENDING,
+    *DIAGRAM_CAUSES,
+    CAUSE_DEPLOYMENT_UNKNOWN,
+)
 REPLY_TIERS: tuple[str, ...] = ("scip", "treesitter", "mixed", "contract")
 
 MODULE_DEPTH = 2  # directory levels a module diagram draws by default
@@ -53,6 +74,17 @@ CALLS_DEPTH = 1  # hops a calls diagram walks by default
 CALLS_DEPTH_TOP = 3  # the walk's own bound (code.callers' `depth`)
 MAX_NODES_TOP = 200  # not a setting: `max_nodes`' input bound, which the summary names
 MAX_EDGES_TOP = 400  # not a setting: `max_edges`' input bound, which the summary names
+# The touched symbols a change diagram walks from and draws first, ranked as code.impact
+# lists them; a later one is drawn where a walk reaches it.
+# not a setting: the change shape's latency budget is priced at this many walk seeds
+CHANGE_TOUCHED_MAX = 40
+# Entries of a change diagram's `unplaced`, and the characters they take in the reply.
+# not a setting: with both, the floor of the reply-size fit stays far under the cap
+UNPLACED_MAX = 50
+UNPLACED_MAX_CHARS = 6_000  # not a setting: as UNPLACED_MAX
+# The tier of an open PR's post-image edges (`pr_overlay.OVERLAY_TIER`): their call lines
+# are the PR head's, the new side of its diff.
+POST_IMAGE_TIER = "overlay"
 # not a setting: the module diagram's latency bound; a scope of more files draws no edges.
 MODULE_EDGE_FILES_MAX = 20_000
 # not a setting: rows of the module edge read (directory, callee), strongest first.
@@ -79,7 +111,8 @@ _MORE_KEY = "\0more"  # the `more` node's key: no path or symbol id holds a NUL
 class DiagramGraph:
     """One diagram before its text. `nodes` (the `more` node aside) and `edges` are in
     keep order; `notes` are the summary's clauses of what was cut, and `advice` the
-    sentence naming the levers still open."""
+    sentence naming the levers still open, or `levers` the levers a closing sentence names,
+    as many as fit."""
 
     nodes: list[MNode]
     edges: list[MEdge]
@@ -88,10 +121,14 @@ class DiagramGraph:
     title: str = ""  # the summary's head, before the counts
     noun: tuple[str, str] = ("node", "nodes")  # what the summary counts the nodes as
     edge_noun: tuple[str, str] = ("edge", "edges")  # and the edges
+    # when set, the summary counts the touched nodes as `noun` and the others as this
+    rest_noun: tuple[str, str] | None = None
     more_noun: str = ""  # what the `more` node says it stands for ("directories")
     edge_note: str = ""  # after the summary's edge count
     notes: list[str] = field(default_factory=list)
     advice: str = ""
+    # the levers the summary's closing sentence names, the first that fit in SUMMARY_MAX
+    levers: list[str] = field(default_factory=list)
     omitted_nodes: int = 0
     omitted_edges: int = 0
     truncated: bool = False
@@ -100,6 +137,8 @@ class DiagramGraph:
     # (src, dst) -> the tiers of an edge's evidence; `tier` reads the drawn edges'
     edge_tiers: dict[tuple[str, str], frozenset[str]] = field(default_factory=dict)
     symbol_ids: dict[str, str] = field(default_factory=dict)  # MNode.key -> symbol id
+    # "path:line" of each run of changed lines no symbol holds (`unplaced_sites`)
+    unplaced: list[str] = field(default_factory=list)
     fit_nodes: int = 0  # nodes and edges `trim` dropped to fit the reply size
     fit_edges: int = 0
 
@@ -154,44 +193,44 @@ def trim(graph: DiagramGraph, *, keep_nodes: int, keep_edges: int) -> DiagramGra
 
 def summary_for(graph: DiagramGraph) -> str:
     """The reply's first line: what was drawn, what was cut and, when something was,
-    the levers still open; at most SUMMARY_MAX characters. Past that the head is cut and
-    the levers stay whole, since a cut path would name a prefix that matches nothing."""
-    nodes = _count(len(graph.nodes), *graph.noun)
-    edges = _count(len(graph.edges), *graph.edge_noun)
-    text = f"{graph.title}: {nodes}, {edges}{graph.edge_note}"
+    the levers still open; at most SUMMARY_MAX characters. Past that `levers` yield first,
+    from the last, then the clauses, whole and from the last, so no count is shown in part,
+    and then the head is cut. `advice` stays whole, since a cut path would name a prefix
+    that matches nothing."""
+    nodes = counted(len(graph.nodes), *graph.noun)
+    if graph.rest_noun:
+        touched = sum(n.cls == "touched" for n in graph.nodes)
+        rest = counted(len(graph.nodes) - touched, *graph.rest_noun)
+        nodes = f"{counted(touched, *graph.noun)}, {rest}"
+    edges = counted(len(graph.edges), *graph.edge_noun)
+    head = f"{graph.title}: {nodes}, {edges}{graph.edge_note}"
+    if thick := sum(e.style == "thick" for e in graph.edges):
+        head += f" ({thick:,} at a changed call site, drawn thick)"
     clauses = list(graph.notes)
     if graph.fit_nodes or graph.fit_edges:
         clauses.append(
-            f"{_count(graph.fit_nodes, 'node', 'nodes')} and "
-            f"{_count(graph.fit_edges, 'edge', 'edges')} dropped to fit the reply size"
+            f"{counted(graph.fit_nodes, 'node', 'nodes')} and "
+            f"{counted(graph.fit_edges, 'edge', 'edges')} dropped to fit the reply size"
         )
-    text += "".join(f"; {c}" for c in clauses) + "."
+    text = head + "".join(f"; {c}" for c in clauses) + "."
     advice = f" {graph.advice}" if clauses and graph.advice else ""
+    levers = graph.levers[:]
+    while levers and len(text + advice + _levers_sentence(levers)) > SUMMARY_MAX:
+        levers.pop()
+    advice += _levers_sentence(levers) if levers else ""
     room = SUMMARY_MAX - len(advice)
+    while len(text) > room and clauses:
+        clauses.pop()
+        text = head + "".join(f"; {c}" for c in clauses) + "…"
     return (text if len(text) <= room else text[: room - 1] + "…") + advice
 
 
+def _levers_sentence(levers: Sequence[str]) -> str:
+    alternatives = ", ".join(levers[:-1]) + " or " if len(levers) > 1 else ""
+    return f" To see the rest: {alternatives}{levers[-1]}."
+
+
 # ---- paths ----------------------------------------------------------------------------
-
-
-def normalize_prefix(prefix: str) -> str | None:
-    """`prefix` as the index stores paths: whitespace, leading `./` and `/` stripped, and
-    `.` the root (""); None when it is no repository-relative path (a NUL, a `..` segment,
-    or an empty segment other than one trailing `/`). It matches raw, as `code.files
-    path_prefix` does: `server/code` covers `server/code/**` and `server/code_x/**`."""
-    p = without_dot_slashes(prefix.strip().replace("\\", "/")).lstrip("/")
-    if p == ".":
-        return ""
-    parts = p.removesuffix("/").split("/")
-    if p and ("\0" in p or ".." in parts or "" in parts):
-        return None
-    return p
-
-
-def base_dir(prefix: str) -> str:
-    """The directory a prefix's children are named under: the prefix itself when it ends
-    in `/`, else everything up to and including its last `/`, else the root ("")."""
-    return prefix if prefix.endswith("/") else prefix[: prefix.rfind("/") + 1]
 
 
 def _cut(key: str, depth: int) -> str:
@@ -307,7 +346,7 @@ def module_graph(
     nodes = [
         MNode(
             key=f"d:{k}",
-            label=f"{f'{k}/' if k else base or '(root)'} ({_count(files, 'file', 'files')})",
+            label=f"{f'{k}/' if k else base or '(root)'} ({counted(files, 'file', 'files')})",
             path=f"{base}{k}/" if k else base,
             group=k.split("/")[0] if k.split("/")[0] in groups else "",
         )
@@ -334,9 +373,9 @@ def module_graph(
     if d < requested_depth:
         notes.append(f"depth lowered from {requested_depth} to fit {max_nodes} nodes")
     if capped_edges:
-        notes.append(f"{_count(capped_edges, 'edge', 'edges')} past the cap")
+        notes.append(f"{counted(capped_edges, 'edge', 'edges')} past the cap")
     if undrawn_ends:
-        notes.append(f"{_count(undrawn_ends, 'edge', 'edges')} to or from directories not drawn")
+        notes.append(f"{counted(undrawn_ends, 'edge', 'edges')} to or from directories not drawn")
     if edges_skipped:
         notes.append(f"{scope_files:,} files in scope, so no call edges were read")
     if edges_capped:
@@ -357,7 +396,7 @@ def module_graph(
     return DiagramGraph(
         nodes=nodes,
         edges=[
-            MEdge(src, dst, _count(sites, "call", "calls"), _style(conf))
+            MEdge(src, dst, counted(sites, "call", "calls"), _style(conf))
             for (src, dst), (sites, conf, _) in drawn
         ],
         subgraphs=[MSubgraph(g, f"{base}{g}/") for g in groups],
@@ -544,7 +583,7 @@ def calls_graph(
     if folded:
         notes.append(f"{folded:,} more not shown{_calls_levers(direction, depth, max_nodes)}")
     if capped_edges:
-        notes.append(f"{_count(capped_edges, 'edge', 'edges')} past the cap")
+        notes.append(f"{counted(capped_edges, 'edge', 'edges')} past the cap")
     if walk_cap:
         notes.append(f"walk truncated at {walk_cap:,} edges")
     return DiagramGraph(
@@ -700,10 +739,10 @@ def service_graph(
         )
     if capped_edges:
         lever = f" — raise max_edges (up to {MAX_EDGES_TOP})" if max_edges < MAX_EDGES_TOP else ""
-        notes.append(f"{_count(capped_edges, 'edge', 'edges')} past the cap{lever}")
+        notes.append(f"{counted(capped_edges, 'edge', 'edges')} past the cap{lever}")
     if folded:
         notes.append(
-            f"{_count(folded, 'repository', 'repositories')} not drawn — raise max_nodes "
+            f"{counted(folded, 'repository', 'repositories')} not drawn — raise max_nodes "
             f"to {len(members)}"
         )
     return DiagramGraph(
@@ -731,6 +770,239 @@ def service_graph(
     )
 
 
+# ---- change ---------------------------------------------------------------------------
+
+
+def change_graph(
+    touched: Sequence[str],
+    sites: Sequence[Site],
+    *,
+    symbols: Mapping[str, Symbol],
+    old_lines: Mapping[str, Sequence[tuple[int, int]]],
+    new_lines: Mapping[str, Sequence[tuple[int, int]]],
+    title: str,
+    pr_number: int,
+    merged: bool,
+    max_nodes: int,
+    max_edges: int,
+    causes: Sequence[str] = (),
+    walk_cap: int = 0,
+    unplaced: Sequence[str] = (),
+    drifted: Sequence[str] = (),
+    unindexed: int = 0,
+    cut_files: int = 0,
+) -> DiagramGraph:
+    """The change diagram: the first CHANGE_TOUCHED_MAX of the `touched` symbols (distinct
+    ids, in the order given), then the callers and callees the one-hop walks from them
+    read (`sites`): those joined to a walked symbol at a call site the change touched
+    (`changed_call_site`, against the diff's `old_lines` and `new_lines`) first, so they
+    fold last, then those joined to more walked symbols, then by their strongest edge and
+    place; a later touched symbol a walk reaches is ranked so and drawn touched. Past
+    `max_nodes` the rest fold into the `more` node, with the touched symbols no walk
+    reached. An edge with a call site the change touched is drawn thick and kept first.
+    `causes` are the walk's envelope and why a changed line was not placed; `unplaced` the
+    runs of changed lines no touched symbol holds (`symbol.diff.unplaced_runs`), and
+    `drifted` a merged PR's files changed since the merge in a way their lines cannot be
+    placed, both listed in `unplaced` in that order; `unindexed` the changed files the
+    index does not hold; `cut_files` the source files the diff's cap left out
+    (`diff_cut`); `pr_number` and `merged` (a merged PR's) pick the call the summary names
+    for the touched symbols not drawn."""
+    pairs: dict[tuple[str, str], list[Site]] = defaultdict(list)
+    for s in sites:
+        pairs[(s.src, s.dst)].append(s)
+    marked = set(touched)
+    walked = touched[:CHANGE_TOUCHED_MAX]
+    seeds = set(walked)
+    changed = {
+        pair
+        for pair, group in pairs.items()
+        if any(changed_call_site(s, old_lines, new_lines) for s in group)
+    }
+    joined: defaultdict[str, set[str]] = defaultdict(set)
+    strongest: defaultdict[str, float] = defaultdict(float)
+    on_changed: set[str] = set()  # joined to a walked symbol at a changed call site
+    for (src, dst), group in pairs.items():
+        at_change = (src, dst) in changed
+        for near, far in ((src, dst), (dst, src)):
+            if near not in seeds:
+                joined[near] |= {far} & seeds
+                strongest[near] = max(strongest[near], *(s.confidence for s in group))
+                if at_change and far in seeds:
+                    on_changed.add(near)
+    first = [_symbol_node(k, symbols.get(k) or Symbol(k), marked) for k in walked]
+    neighbours = sorted(
+        (_symbol_node(k, symbols.get(k) or Symbol(k), marked) for k in joined),
+        key=lambda n: (
+            n.key not in on_changed,
+            -len(joined[n.key]),
+            -strongest[n.key],
+            n.path,
+            n.line,
+            n.label,
+        ),
+    )
+    ordered = [*first, *neighbours]
+    unreached = len(marked - {n.key for n in ordered})
+    nodes = ordered[: max_nodes - 1] if len(ordered) > max_nodes or unreached else ordered
+    cut = ordered[len(nodes) :]
+    folded_touched = sum(n.key in marked for n in cut)
+    folded = unreached + len(cut)
+    kept = {n.key for n in nodes}
+    groups = _file_subgraphs(nodes)
+    nodes = [replace(n, group=n.path) if n.path in groups else n for n in nodes]
+    ids = _positions(nodes)
+    inside = {pair: group for pair, group in pairs.items() if pair[0] in kept and pair[1] in kept}
+    thick = changed & inside.keys()
+    ranked = sorted(
+        inside.items(),
+        key=lambda pg: (pg[0] not in thick, -_site_count(pg[1]), ids[pg[0][0]], ids[pg[0][1]]),
+    )
+    drawn = ranked[:max_edges]
+    omitted_edges = len(pairs) - len(drawn)
+    capped = len(marked) > len(seeds)  # the touched symbols past the cap were not walked
+    truncated = bool(folded or omitted_edges or walk_cap or capped)
+    named = [c for c in CAUSES if c in causes or (c == CAUSE_TRUNCATED and truncated)]
+    named += [c for c in dict.fromkeys(causes) if c not in CAUSES]
+    named += [CAUSE_TOUCHED_CAPPED] if capped else []
+    named += [CAUSE_DIFF_CUT] if cut_files else []
+    listed = unplaced_sites([*unplaced, *drifted])
+    notes, levers = _change_summary(
+        drawn_touched=len(marked & kept),
+        touched_total=len(marked),
+        folded_touched=folded_touched,
+        folded_near=len(cut) - folded_touched,
+        capped_edges=len(ranked) - len(drawn),
+        walk_cap=walk_cap,
+        unplaced_runs=len(unplaced),
+        drifted=len(drifted),
+        listed=len(listed),
+        unindexed=unindexed,
+        cut_files=cut_files,
+        pr_number=pr_number,
+        merged=merged,
+        max_nodes=max_nodes,
+        max_edges=max_edges,
+    )
+    return DiagramGraph(
+        nodes=nodes,
+        edges=[
+            MEdge(
+                src,
+                dst,
+                _sites_label(_site_count(group)),
+                "thick" if (src, dst) in thick else _style(max(s.confidence for s in group)),
+            )
+            for (src, dst), group in drawn
+        ],
+        subgraphs=[MSubgraph(p, p) for p in groups],
+        title=title,
+        noun=("touched symbol", "touched symbols"),
+        rest_noun=("neighbour", "neighbours"),
+        notes=notes,
+        levers=levers,
+        omitted_nodes=folded,
+        omitted_edges=omitted_edges,
+        truncated=truncated,
+        epistemic="lower_bound" if named else "exact",
+        causes=named,
+        edge_tiers={pair: frozenset(s.tier for s in group) for pair, group in drawn},
+        symbol_ids={n.key: n.key for n in nodes},
+        unplaced=listed,
+    )
+
+
+_FEWER_FILES = "pass a diff of fewer files"
+
+
+def _change_summary(
+    *,
+    drawn_touched: int,
+    touched_total: int,
+    folded_touched: int,
+    folded_near: int,
+    capped_edges: int,
+    walk_cap: int,
+    unplaced_runs: int,
+    drifted: int,
+    listed: int,
+    unindexed: int,
+    cut_files: int,
+    pr_number: int,
+    merged: bool,
+    max_nodes: int,
+    max_edges: int,
+) -> tuple[list[str], list[str]]:
+    """(the change summary's clauses of what was cut, the levers still open), from the
+    touched symbols (drawn, in all, folded into the `more` node) and the `unplaced`
+    entries (runs, drifted files, listed). The counts no other field carries come first
+    and fit within SUMMARY_MAX together, so a summary too long for every clause drops only
+    counts `unplaced`, `omitted_nodes`, `omitted_edges` and `truncated` also carry."""
+    notes = []
+    if drawn_touched < touched_total:
+        notes.append(f"{drawn_touched:,} of {touched_total:,} touched symbols drawn")
+    if cut_files:
+        notes.append(f"{counted(cut_files, 'file', 'files')} cut from the diff")
+    if unplaced_runs:
+        notes.append(counted(unplaced_runs, "unplaced run", "unplaced runs"))
+    if drifted:
+        notes.append(f"{counted(drifted, 'file', 'files')} changed since the merge")
+    if unindexed:
+        notes.append(f"{counted(unindexed, 'changed file', 'changed files')} not indexed")
+    if listed < unplaced_runs + drifted:
+        notes.append(f"unplaced lists the first {listed:,}")
+    if folded_near:
+        notes.append(f"{counted(folded_near, 'neighbour', 'neighbours')} folded")
+    if capped_edges:
+        notes.append(f"{counted(capped_edges, 'edge', 'edges')} past the cap")
+    if walk_cap:
+        notes.append(f"walk truncated at {walk_cap:,} edges")
+    levers = []
+    if drawn_touched < touched_total:
+        levers.append(_touched_lever(pr_number, merged))
+    if (folded_touched or folded_near) and max_nodes < MAX_NODES_TOP:
+        levers.append(f"raise max_nodes (up to {MAX_NODES_TOP})")
+    if folded_near:
+        levers.append(_FEWER_FILES)
+    if capped_edges and max_edges < MAX_EDGES_TOP:
+        levers.append(f"raise max_edges (up to {MAX_EDGES_TOP})")
+    return notes, list(dict.fromkeys(levers))
+
+
+def _touched_lever(pr_number: int, merged: bool) -> str:
+    """Where the touched symbols a change diagram did not draw are listed: code.impact
+    reads an open PR's range, and a merged PR's review brief lists the definitions its
+    hunks touch."""
+    if not pr_number:
+        return _FEWER_FILES
+    if merged:
+        return f'call code.review_brief pr_number={pr_number} sections=["symbols"]'
+    return f"call code.impact pr_number={pr_number} for every touched symbol"
+
+
+def changed_call_site(
+    site: Site,
+    old_lines: Mapping[str, Sequence[tuple[int, int]]],
+    new_lines: Mapping[str, Sequence[tuple[int, int]]],
+) -> bool:
+    """Whether a change touched `site`'s call line: an index edge's line among the old-side
+    lines the diff removes or replaces (the revision the index holds; a merged PR's
+    reversed diff has the merge there), a post-image edge's among the new-side lines the
+    diff adds (the PR head's)."""
+    ranges = new_lines if site.tier == POST_IMAGE_TIER else old_lines
+    return any(first <= site.line <= last for first, last in ranges.get(site.path, ()))
+
+
+def unplaced_sites(sites: Iterable[str]) -> list[str]:
+    """The first of `sites` while they are fewer than UNPLACED_MAX and take at most
+    UNPLACED_MAX_CHARS characters in the reply as the transport writes it, in order."""
+    kept: list[str] = []
+    for site in sites:
+        if len(kept) == UNPLACED_MAX or reply_chars([*kept, site]) > UNPLACED_MAX_CHARS:
+            break
+        kept.append(site)
+    return kept
+
+
 # ---- labels ---------------------------------------------------------------------------
 
 
@@ -755,10 +1027,6 @@ def node_label(name: str, path: str, line: int) -> str:
     if over > 0:
         path = "…/" + path[over + 2 :]
     return f"{name} ({path}:{line})"
-
-
-def _count(n: int, one: str, many: str) -> str:
-    return f"{n:,} {one if n == 1 else many}"
 
 
 def _style(confidence: float) -> EdgeStyle:
