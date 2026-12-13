@@ -211,8 +211,10 @@ ancestor; then the edge names that file. A `require` or `include` of a literal p
 resolves beside the file when it starts with `./` or `../` or is joined to `__DIR__`, and
 under the same directories otherwise; `require 'helpers'` names a file called `helpers`,
 not `helpers.php`. A bare call (`b()`) binds a free function and a call on an object or a
-class (`$a->b()`, `A::b()`) a method, as PHP resolves them. PHP names bind as written,
-though PHP itself reads function and class names whatever their case.
+class (`$a->b()`, `A::b()`) a method of any class: the class `A::b()` names is not read, as
+a receiver's type is not, so a facade call such as `Auth::user()` binds the repository's
+only `user()` method. PHP names bind as written, though PHP itself reads function and
+class names whatever their case.
 
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run

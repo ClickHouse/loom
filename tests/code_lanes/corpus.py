@@ -191,11 +191,13 @@ LANES: tuple[Lane, ...] = (
         "calls, `use` and `require_once __DIR__` includes resolved to files, a script's "
         "top-level calls bound from the file, and a template's PHP blocks in HTML",
         limits="names bind as written, though PHP resolves function and class names "
-        "whatever their case; a `use` resolves by guessing PSR-4's path, without the "
-        "autoload map, so a class from a package the repository does not hold resolves to "
-        "nothing, unless a file named after the end of its name is in the importing file's "
-        "directory or an ancestor; the Laravel route registrations and Symfony route "
-        "attributes derive no facet",
+        "whatever their case; a call on a class (`A::b()`) binds a method of any class: the "
+        "class it names is not read, as a receiver's type is not, so a facade call such as "
+        "`Auth::user()` binds the repository's only `user()` method; a `use` resolves by "
+        "guessing PSR-4's path, without the autoload map, so a class from a package the "
+        "repository does not hold resolves to nothing, unless a file named after the end of "
+        "its name is in the importing file's directory or an ancestor; the Laravel route "
+        "registrations and Symfony route attributes derive no facet",
     ),
     Lane("prisma/", "prisma", "models, relations, an enum and attributes of the vendored schema"),
     Lane("proto/", "proto", "a package, an import, messages, an enum, a service and its RPCs"),

@@ -46,9 +46,9 @@ KIND_TRAIT = "trait"
 KIND_ENUM = "enum"
 
 SITE_RULES: dict[str, SiteRule] = {
-    # `$a->b()` and `A::b()` land on a method, never a free function. The receiver's class
-    # is unknown, so a method the caller's class defines under the same name is as likely a
-    # target as another class's
+    # `$a->b()` and `A::b()` land on a method, never a free function. Neither the receiver's
+    # class nor the class `A::b()` names is read, so a method the caller's class defines
+    # under the same name is as likely a target as another class's
     SITE_CALL: SiteRule("calls", frozenset({KIND_FUNCTION}), caller_counts=True, members=True),
     # `b()` lands on a free function, never a method: PHP has no implicit `$this`. A free
     # function calling its own name recurses

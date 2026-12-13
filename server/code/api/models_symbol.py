@@ -340,10 +340,11 @@ class CodeSymbolOutput(BaseModel):
     # True when the served definitions carry more than one distinct name/signature pair,
     # not counting, for a `path:line`, a definition around another one in the same file.
     ambiguous: bool = False
-    # For a class / struct / interface / enum / trait definition, its type hierarchy from
-    # the `inherits` edges of both tiers, folded by qualified name: {"supertypes": [...],
-    # "subtypes": [...]} of {symbol, kind, via (extends | implements), tier, confidence,
-    # path, line}. Absent for functions and when the seed has no hierarchy edge.
+    # For a class / struct / interface / enum / trait definition or a Swift extension, its
+    # type hierarchy from the `inherits` edges of both tiers, folded by qualified name:
+    # {"supertypes": [...], "subtypes": [...]} of {symbol, kind, via (extends | implements),
+    # tier, confidence, path, line}. Absent for functions and when the seed has no hierarchy
+    # edge.
     hierarchy: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     # Source pointers when nothing resolved, or other hits outside a file-clue target.
     candidates: list[dict[str, Any]] = Field(default_factory=list)
