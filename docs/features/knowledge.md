@@ -2810,8 +2810,8 @@ the query's words alone, and `text` that it read the chunks' text. A leg named i
 `tie_shortlisted_legs` returned the short list's nearest chunks of that score, which
 are the nearest of all of them only when the short list holds every one.
 
-A purge or a retention deletes chunks and leaves their postings until the postings
-worker removes them, and a search skips each one it ranks. A search that reads its
+A retention that drops chunks leaves their postings until the postings worker removes
+them, and a search skips each one it ranks. A search that reads its
 last window of ranked postings before the page is full returns the page short and
 lists `knowledge: lexical_page_short` in `degraded`
 ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)). The note
@@ -3742,10 +3742,12 @@ searches near rewritten documents then fall back to the scan.
   no gap once ClickHouse has merged their rows.
 - The worker runs hourly and in bounded passes
   ([Deletes and mutations](../architecture/clickhouse.md#deletes-and-mutations)): a
-  pass sends at most 16 delete statements to each table, each for one namespace. After
+  pass sends at most 16 delete statements to the chunks and to the retirement rows,
+  and twice as many to the postings, each for one namespace. After
   a pass that stopped at that bound or at its time budget, the next one starts
   `LOOM_KNOWLEDGE_RETIRED_PURGE_BEHIND_INTERVAL_SECONDS` (300) later, so a backlog
-  leaves at up to 192 statements an hour. Its pass record on
+  leaves at up to 192 statements an hour to each of the first two and 384 to the
+  postings. Its pass record on
   `/v1/admin/workers.status` counts the versions it read, purged and kept.
 
 ### Reloading a corpus
