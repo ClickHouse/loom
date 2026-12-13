@@ -50,6 +50,14 @@ def policy_change_adopted(changed_at: float) -> None:
     time.sleep(max(0.0, changed_at + refresh + 1.0 - time.monotonic()))
 
 
+def budget_read_bound_s() -> float:
+    """A namespace's caps and spend, as a process last read them, answer its budget
+    checks for LOOM_BUDGET_SPEND_CACHE_SECONDS; a cap change drops the entry only in the
+    process that took it, and spend written by another process waits for the next read.
+    The bound adds the time of a read."""
+    return float(os.environ.get("LOOM_BUDGET_SPEND_CACHE_SECONDS", "60")) + 5.0
+
+
 # The ops that change who may read what: a grant, a SCIM group or the collection tree.
 ACL_OPS = frozenset(
     {

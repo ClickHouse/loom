@@ -182,6 +182,8 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/workers/structured_profile.py::_scans": _PRUNED,
     "server/memory/workers/webhook_deliver.py::_warned_missing_secret": _CODE_KEYED,
     "server/observability/audit.py::_dropped": _CODE_KEYED,
+    "server/observability/budget.py::_reading": _IN_FLIGHT,
+    "server/observability/budget.py::_waiting": "in-flight: stale keys the background read takes within a second",
     "server/observability/events_stream.py::_dropped": _CODE_KEYED,
     "server/observability/instance.py::_cache": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_worker_failure_streaks": _CODE_KEYED,

@@ -8,20 +8,37 @@ budget. Reads the per-namespace `daily_cost_cap_usd` override, falling back to
 Spend is read from the hourly rollup `loom.agent_spend_hourly` plus the ledger rows
 its last refresh has not folded yet: the current hour and the 24 before it.
 
+Each process keeps one entry per namespace: its caps and alert inbox, its spend by
+operation and, where a user cap applies, by named user, read in one statement
+(`spend_sql`). A check is answered from an entry read within
+`budget_spend_cache_seconds`. A fail-open check (`namespace_over_cap`,
+`namespace_budget_ratio`) is also answered from an older one, up to
+`budget_spend_stale_seconds`, while the entry is read again in the background. A read
+that fails backs its namespace off: no read of it is sent for a while.
+
 Fail-open: any error in the budget read returns False (not over cap) so a
 transient ClickHouse blip never silently halts a worker; a caller that spends in the
-background (the conflict resolver) passes `fail_open=False`, and a failed read is over.
+background (the conflict resolver) passes `fail_open=False`, reads uncached, and a
+failed read is over.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import random
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from server.core.background import detached_task
 from server.core.event_source import ALL_EVENTS
+from server.core.grant_cache import shared_load
+from server.core.naming import ANONYMOUS_IDS
+from server.core.ttl_cache import TtlCache
+from server.observability import metrics
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -32,34 +49,103 @@ SPEND_MARK_SQL = (
     "WHERE org = '' AND namespace = '' AND scope = 'w'"
 )
 
+_PAIRS = "(org, namespace) IN {pairs:Array(Tuple(String, String))}"
+# Whose named users are read: every pair when `{users:Bool}` (a positive default user cap,
+# or a status call that asks for a user), else the pairs whose own user cap is positive.
+_USERS_READ = (
+    "({users:Bool} OR (org, namespace) IN (SELECT org, namespace FROM loom.namespaces FINAL "
+    f"WHERE {_PAIRS} AND daily_user_cost_cap_usd > 0))"
+)
+_NAMED = f"user_id NOT IN ({', '.join(repr(v) for v in ANONYMOUS_IDS)})"
 
-def spend_sql(where: str) -> str:
-    """Per (org, namespace) matched by `where`: its spend (`spent`), the spend of
-    operation `{op:String}` (`own`) and that of named user `{uid:String}`
-    (`user_spent`), from the rollup's hours since the start of the hour a day ago plus
-    the ledger rows with paid cost taken after the rollup's mark. A namespace with no
-    spend has no row."""
+
+def spend_sql(*, users: bool) -> str:
+    """Per (org, namespace) in `{pairs}`: its `loom.namespaces` row (scope 'p', with
+    `cap`, `user_cap` and `inbox`), and its spend from the rollup's hours since the start
+    of the hour a day ago, by operation (scope 'n') and by named user (scope 'u'), plus
+    the ledger's paid rows taken after the rollup's mark by both (scope 't'). With
+    `users`, the 'u' rows and the users of 't' rows are read where `_USERS_READ` holds;
+    without, never. A namespace with no row and no spend returns nothing."""
+    read_users = _USERS_READ if users else "0"
     return f"""
         WITH ({SPEND_MARK_SQL}) AS mark,
              toStartOfHour(now() - INTERVAL 1 DAY) AS since
-        SELECT org, namespace,
-               sumIf(cost, scope != 'u') AS spent,
-               sumIf(cost, scope != 'u' AND operation = {{op:String}}) AS own,
-               sumIf(cost, scope = 'u' OR (scope = 't' AND user_id = {{uid:String}}
-                                           AND {{uid:String}} != '')) AS user_spent
+        SELECT org, namespace, scope, operation, user_id, toFloat64(sum(cost)) AS spent,
+               any(cap) AS cap, any(user_cap) AS user_cap, any(inbox) AS inbox
         FROM (
-            SELECT org, namespace, scope, user_id, operation, cost_usd AS cost
-            FROM loom.agent_spend_hourly
-            WHERE {where} AND hour >= since
-              AND (scope = 'n' OR (scope = 'u' AND user_id = {{uid:String}}))
+            SELECT org, namespace, 'p' AS scope, '' AS operation, '' AS user_id,
+                   toDecimal128(0, 6) AS cost, toFloat64(daily_cost_cap_usd) AS cap,
+                   daily_user_cost_cap_usd AS user_cap, budget_alert_inbox AS inbox
+            FROM loom.namespaces FINAL
+            WHERE {_PAIRS}
             UNION ALL
-            SELECT org, namespace, 't' AS scope, user_id, operation,
-                   upstream_cost_usd AS cost
+            SELECT org, namespace, scope, operation, user_id, cost_usd, 0, 0, ''
+            FROM loom.agent_spend_hourly
+            WHERE {_PAIRS} AND hour >= since
+              AND (scope = 'n' OR (scope = 'u' AND {read_users}))
+            UNION ALL
+            SELECT org, namespace, 't', operation,
+                   if({read_users} AND {_NAMED}, user_id, ''), upstream_cost_usd, 0, 0, ''
             FROM {ALL_EVENTS}
-            WHERE {where} AND ingested_at > mark AND upstream_cost_usd > 0 AND ts >= since
+            WHERE {_PAIRS} AND ingested_at > mark AND upstream_cost_usd > 0 AND ts >= since
         )
-        GROUP BY org, namespace
+        GROUP BY org, namespace, scope, operation, user_id
     """
+
+
+type _Key = tuple[str, str]
+
+
+@dataclass(frozen=True)
+class _Entry:
+    """One namespace's policy and spend as one statement read them; never changed."""
+
+    read_at: float  # time.monotonic() before the read
+    policy: dict[str, Any]  # its loom.namespaces caps and inbox; {} without a row
+    ops: dict[str, float]  # spend by operation
+    users: dict[str, float] | None  # spend by named user; None when not read
+
+    def fresh(self) -> bool:
+        return time.monotonic() - self.read_at < float(settings.budget_spend_cache_seconds)
+
+
+# Which named users a read returns: none, those of a namespace a positive user cap
+# applies to, or every namespace's (a status call that asks for a user).
+type _Users = Literal["none", "capped", "all"]
+
+
+async def _read(pairs: list[_Key], *, users: _Users, ch: Any | None = None) -> dict[_Key, _Entry]:
+    """One entry per pair, read in one statement."""
+    from server.core.ch import get_client
+
+    started = time.monotonic()
+    every = users == "all" or float(settings.default_daily_user_cost_cap_usd) > 0
+    params: dict[str, Any] = {"pairs": pairs}
+    if users != "none":
+        params["users"] = every
+    rows = await (ch or get_client()).query_all(spend_sql(users=users != "none"), params=params)
+    found: dict[_Key, tuple[dict[str, Any], dict[str, float], dict[str, float]]] = {
+        pair: ({}, {}, {}) for pair in pairs
+    }
+    for r in rows:
+        policy, ops, figures = found[(str(r["org"]), str(r["namespace"]))]
+        if r["scope"] == "p":
+            policy.update(daily_cost_cap_usd=r["cap"], daily_user_cost_cap_usd=r["user_cap"])
+            policy["budget_alert_inbox"] = r["inbox"]
+            continue
+        spent = float(r["spent"])
+        if r["scope"] != "u":
+            ops[r["operation"]] = ops.get(r["operation"], 0.0) + spent
+        if r["scope"] != "n" and r["user_id"]:
+            figures[r["user_id"]] = figures.get(r["user_id"], 0.0) + spent
+    out: dict[_Key, _Entry] = {}
+    for pair, (policy, ops, figures) in found.items():
+        # The statement's `_USERS_READ`, on the row it read.
+        read_users = users != "none" and (
+            every or float(policy.get("daily_user_cost_cap_usd") or 0.0) > 0
+        )
+        out[pair] = _Entry(started, policy, ops, figures if read_users else None)
+    return out
 
 
 async def namespaces_over_cap(
@@ -70,11 +156,8 @@ async def namespaces_over_cap(
     fail_open: bool = True,
     ch: Any | None = None,
 ) -> dict[tuple[str, str], bool]:
-    """`namespace_over_cap` for a set of namespaces in ONE statement: the
-    day's spend per namespace grouped over the set (`spend_sql`), its cap joined on. A
-    namespace with no spend in the window is under any cap and is absent from
-    the statement's rows, so only the namespaces that spent are read at all; a
-    namespace without a `namespaces` row, or with cap 0, takes
+    """`namespace_over_cap` for a set of namespaces in ONE uncached statement
+    (`spend_sql`); a namespace without a `namespaces` row, or with cap 0, takes
     `settings.default_daily_cost_cap_usd`; cap 0 on both tiers is uncapped. The
     entity extractor asks once per pass for the namespaces of the rows it is
     about to extract, instead of two point reads per namespace. With `operation`, a
@@ -85,34 +168,11 @@ async def namespaces_over_cap(
     if not wanted:
         return {}
     try:
-        from server.core.ch import get_client
-
-        client = ch or get_client()
-        in_pairs = "(org, namespace) IN {pairs:Array(Tuple(String, String))}"
-        rows = await client.query_all(
-            f"""
-            WITH
-                spend AS ({spend_sql(in_pairs)}),
-                caps AS (
-                    SELECT org, namespace, daily_cost_cap_usd AS cap
-                    FROM loom.namespaces FINAL
-                    WHERE (org, namespace) IN {{pairs:Array(Tuple(String, String))}}
-                )
-            SELECT s.org AS org, s.namespace AS namespace, s.spent AS spent, s.own AS own,
-                   c.cap AS cap
-            FROM spend AS s
-            LEFT JOIN caps AS c ON s.org = c.org AND s.namespace = c.namespace
-            """,
-            params={"pairs": wanted, "op": operation, "uid": ""},
-        )
-        out = dict.fromkeys(wanted, False)
-        for r in rows:
-            cap, _ = effective_cap(r.get("cap"))
-            if cap <= 0:
-                continue
-            spent, own = float(r.get("spent") or 0.0), float(r.get("own") or 0.0)
-            out[(str(r["org"]), str(r["namespace"]))] = _over(cap, spent, own, operation, share)
-        return out
+        read = await _read(wanted, users="none", ch=ch)
+        return {
+            pair: _snapshot(entry, operation, "").over("", operation, share)
+            for pair, entry in read.items()
+        }
     except Exception:
         log.warning(
             "budget guard failed for %d namespaces (%s)",
@@ -126,8 +186,6 @@ async def namespaces_over_cap(
 def effective_cap(ns_cap: Any) -> tuple[float, Literal["namespace", "global", "uncapped"]]:
     """(cap, where it came from): the namespace's own cap when set above 0,
     else the server default; 0 on both tiers is uncapped."""
-    from server.settings import settings
-
     own = float(ns_cap or 0.0)
     if own > 0:
         return own, "namespace"
@@ -169,8 +227,6 @@ class BudgetSnapshot:
 def effective_user_cap(
     ns_cap: Any,
 ) -> tuple[float, Literal["namespace_user", "global_user", "uncapped"]]:
-    from server.settings import settings
-
     own = float(ns_cap or 0.0)
     if own > 0:
         return own, "namespace_user"
@@ -184,6 +240,142 @@ def named_user(user_id: str | None) -> str:
     return named(user_id) or ""
 
 
+def _snapshot(entry: _Entry, operation: str, uid: str) -> BudgetSnapshot:
+    """The figures a check of `operation` by named user `uid` reads off `entry`. An entry
+    read without users had no user cap when read, and reads no user spend."""
+    cap, source = effective_cap(entry.policy.get("daily_cost_cap_usd"))
+    user_cap, user_source = effective_user_cap(entry.policy.get("daily_user_cost_cap_usd"))
+    return BudgetSnapshot(
+        cap=cap,
+        cap_source=source,
+        user_cap=user_cap,
+        user_cap_source=user_source,
+        spent=sum(entry.ops.values()),
+        own=entry.ops.get(operation, 0.0),
+        user_spent=(entry.users or {}).get(uid, 0.0) if uid else 0.0,
+        inbox=str(entry.policy.get("budget_alert_inbox") or ""),
+    )
+
+
+def _stale_s() -> float:
+    return max(
+        float(settings.budget_spend_stale_seconds), float(settings.budget_spend_cache_seconds)
+    )
+
+
+# not a setting: a memory bound
+_ENTRIES_MAX = 50_000
+# not a setting: a memory bound, about 50 MB at about 100 bytes a user figure
+_USER_FIGURES_MAX = 500_000
+# not a setting: the refresh's load is one statement a second per process, whatever the TTL
+_GATHER_S = 1.0
+
+# One entry per namespace, kept for the stale window; `_Entry.fresh` says whether it
+# still answers every check.
+_entries: TtlCache[_Key, _Entry] = TtlCache(
+    _stale_s,
+    name="budget.namespace",
+    maxsize=_ENTRIES_MAX,
+    weigh=lambda entry: 1 + len(entry.users or ()),
+    maxweight=_USER_FIGURES_MAX,
+)
+# The namespaces whose last read failed: none is read again until its marker expires.
+# not a setting: a memory bound
+_retry: TtlCache[_Key, bool] = TtlCache(1.0, name="budget.retry", maxsize=50_000)
+_loading: dict[tuple[str, str, bool], tuple[asyncio.Task[Any], int | None]] = {}
+_waiting: set[_Key] = set()  # stale keys for the next background read
+_reading: set[_Key] = set()  # keys of the background read running
+_refresher: asyncio.Task[None] | None = None
+
+
+class BudgetUnread(Exception):
+    """The namespace's last budget read failed, and it is not read again yet."""
+
+
+def _back_off(key: _Key) -> None:
+    """No read of `key` for half to one `budget_spend_cache_seconds`, at least a second,
+    drawn so that processes that failed together do not retry together."""
+    ttl = float(settings.budget_spend_cache_seconds)
+    _retry.put(key, True, ttl_s=max(1.0, random.uniform(ttl / 2, ttl)))
+
+
+async def _load(keys: list[_Key], users: _Users) -> dict[_Key, _Entry]:
+    """Read `keys` in one statement and keep their entries; a failed read backs them off."""
+    try:
+        read = await _read(keys, users=users)
+    except Exception:
+        for key in keys:
+            _back_off(key)
+        raise
+    if float(settings.budget_spend_cache_seconds) > 0:
+        for key, entry in read.items():
+            _entries.put(key, entry, started=entry.read_at)
+    return read
+
+
+async def _load_one(key: _Key, users: _Users) -> _Entry:
+    """`key` read now, in line. Concurrent reads of one key share one; one that reads
+    users also answers a call that wants none, never the other way round."""
+    org, namespace = key
+    if users == "capped" and (org, namespace, True) in _loading:
+        users = "all"
+    read = await shared_load(
+        _loading, (org, namespace, users == "all"), None, lambda: _load([key], users)
+    )
+    entry: _Entry = read[key]
+    return entry
+
+
+def _refresh_later(key: _Key) -> None:
+    """Read `key` again in the background, with every key that goes stale within the
+    same second: one statement for them all."""
+    global _refresher
+    if key in _reading:
+        return
+    _waiting.add(key)
+    if _refresher is None or _refresher.done():
+        _refresher = detached_task(_refresh(), name="budget.refresh")
+
+
+async def _refresh() -> None:
+    from server.core.ch import set_query_tag
+
+    set_query_tag("budget.refresh")
+    while _waiting:
+        try:
+            await asyncio.sleep(_GATHER_S)
+        finally:
+            keys = sorted(_waiting)
+            _waiting.clear()
+        _reading.update(keys)
+        try:
+            await _load(keys, "capped")
+        except Exception as e:  # noqa: BLE001 — the keys back off; their old entries answer
+            log.warning("budget refresh of %d namespaces failed: %s", len(keys), e)
+        finally:
+            _reading.difference_update(keys)
+
+
+async def _entry(key: _Key, *, users: _Users, stale: bool) -> _Entry:
+    """`key`'s entry: a fresh one; with `stale`, one inside the stale window too, read
+    again in the background. Else read now, unless `key` backs off from a failed read:
+    then a stale entry still answers a `stale` check, and anything else raises."""
+    # A TTL of 0 reads on every call.
+    entry = _entries.get(key) if float(settings.budget_spend_cache_seconds) > 0 else None
+    if entry is not None and (entry.users is not None or users != "all"):
+        if entry.fresh():
+            return entry
+        if stale:
+            if key in _retry:
+                metrics.record_budget_stale_served()
+            else:
+                _refresh_later(key)
+            return entry
+    if key in _retry:
+        raise BudgetUnread(f"the budget of {key[1]!r} was unreadable moments ago")
+    return await _load_one(key, users)
+
+
 async def budget_snapshot(
     org: str,
     namespace: str,
@@ -191,54 +383,29 @@ async def budget_snapshot(
     operation: str = "",
     user_id: str = "",
     read_uncapped: bool = False,
-    ch: Any | None = None,
+    serve: Literal["fresh", "stale", "uncached"] = "fresh",
 ) -> BudgetSnapshot:
-    """One policy read and one spend read (`spend_sql`), shared by status and both
-    guards."""
-    from server.core.ch import get_client
-
-    observed_at = time.time()
-    ch = ch or get_client()
-    row = (
-        await ch.query_one(
-            "SELECT daily_cost_cap_usd, daily_user_cost_cap_usd, budget_alert_inbox "
-            "FROM loom.namespaces FINAL WHERE org = {org:String} "
-            "AND namespace = {ns:String} LIMIT 1",
-            params={"org": org, "ns": namespace},
-        )
-        or {}
-    )
-    cap, source = effective_cap(row.get("daily_cost_cap_usd"))
-    user_cap, user_source = effective_user_cap(row.get("daily_user_cost_cap_usd"))
+    """The namespace's caps and spend for `operation` and the named user, shared by
+    status and the guards: from this process's entry read within
+    `budget_spend_cache_seconds`, else read now. `stale`: an entry inside the stale window
+    answers too (a fail-open check). `uncached`: always read now (a background spender).
+    `read_uncapped` reads the named user's spend with no user cap (a status call). A read
+    that fails raises."""
     uid = named_user(user_id)
-    values: dict[str, Any] = {}
-    if read_uncapped or cap > 0 or (uid and user_cap > 0):
-        values = (
-            await ch.query_one(
-                spend_sql("org = {org:String} AND namespace = {ns:String}"),
-                params={"org": org, "ns": namespace, "op": operation, "uid": uid},
-            )
-            or {}
-        )
-    snapshot = BudgetSnapshot(
-        cap=cap,
-        cap_source=source,
-        user_cap=user_cap,
-        user_cap_source=user_source,
-        spent=float(values.get("spent") or 0.0),
-        own=float(values.get("own") or 0.0),
-        user_spent=float(values.get("user_spent") or 0.0),
-        inbox=str(row.get("budget_alert_inbox") or ""),
-    )
-
+    users: _Users = "all" if read_uncapped and uid else "capped"
+    if serve == "uncached":
+        entry = (await _read([(org, namespace)], users=users))[(org, namespace)]
+    else:
+        entry = await _entry((org, namespace), users=users, stale=serve == "stale")
+    snapshot = _snapshot(entry, operation, uid)
     if snapshot.inbox:
         from server.observability.budget_notifications import BudgetWarning, notify
-        from server.settings import settings
 
         share = float(settings.cost_budget_alert_share)
+        observed_at = time.time()
         for who, limit, spent in (
-            ("", cap, snapshot.spent),
-            (uid, user_cap if uid else 0.0, snapshot.user_spent),
+            ("", snapshot.cap, snapshot.spent),
+            (uid, snapshot.user_cap if uid else 0.0, snapshot.user_spent),
         ):
             if limit > 0 and spent >= share * limit:
                 notify(
@@ -247,6 +414,18 @@ async def budget_snapshot(
                     )
                 )
     return snapshot
+
+
+def forget(org: str, namespace: str) -> None:
+    """Drop this process's entry for the namespace, after a write of its caps or inbox.
+    Other processes read the change at their next read, within
+    `budget_spend_cache_seconds`; a read in flight here may keep the old row as long."""
+    _entries.pop((org, namespace))
+
+
+def forget_org(org: str) -> None:
+    """Drop this process's entries of the org: a user erasure scrubbed its spend rows."""
+    _entries.pop_where(lambda key, _: key[0] == org)
 
 
 async def namespace_over_cap(
@@ -261,19 +440,28 @@ async def namespace_over_cap(
     """True when the namespace or supplied named user has hit its daily ceiling; with
     `operation`, iff that operation's spend has reached `share` of it. A failed read is
     under the cap (a budget-read blip never halts a request), or over it with
-    `fail_open=False` (a background spender)."""
+    `fail_open=False` (a background spender, which reads uncached so it sees the spend
+    it has flushed)."""
     try:
-        return await operation_over_share(
-            org, namespace, operation=operation, share=share, user_id=user_id
-        )
-    except Exception:  # the caller chose which way a failed read goes
-        log.warning(
-            "budget guard failed for %s/%s (%s)",
+        snapshot = await budget_snapshot(
             org,
             namespace,
-            "proceeding without cap" if fail_open else "taken as over the cap",
-            exc_info=True,
+            operation=operation,
+            user_id=user_id,
+            serve="stale" if fail_open else "uncached",
         )
+        return snapshot.over(named_user(user_id), operation, share)
+    except Exception as e:  # the caller chose which way a failed read goes
+        if not isinstance(e, BudgetUnread):  # the read that failed was logged
+            log.warning(
+                "budget guard failed for %s/%s (%s)",
+                org,
+                namespace,
+                "proceeding without cap" if fail_open else "taken as over the cap",
+                exc_info=True,
+            )
+        if fail_open:
+            metrics.record_budget_unverified()
         return not fail_open
 
 
@@ -281,7 +469,8 @@ async def operation_over_share(
     org: str, namespace: str, *, operation: str = "", share: float = 1.0, user_id: str = ""
 ) -> bool:
     """`namespace_over_cap` with no choice made for a failed read: it raises, for a
-    caller that answers an unreadable spend apart from a spent one."""
+    caller that answers an unreadable spend apart from a spent one. Only a fresh entry
+    answers it."""
     snapshot = await budget_snapshot(org, namespace, operation=operation, user_id=user_id)
     return snapshot.over(named_user(user_id), operation, share)
 
@@ -291,18 +480,19 @@ async def namespace_budget_ratio(org: str, namespace: str, *, user_id: str = "")
 
     0.0 when no cap is configured (or on any read error — fail open, like
     `namespace_over_cap`), so a caller can treat >= 1.0 as capped and a
-    value in between as budget PRESSURE. Same two point-reads as
-    `namespace_over_cap`; callers that need both should call this once and
-    derive the boolean, not pay the reads twice.
+    value in between as budget PRESSURE. The same read as `namespace_over_cap`;
+    callers that need both should call this once and derive the boolean.
     """
     try:
-        snapshot = await budget_snapshot(org, namespace, user_id=user_id)
+        snapshot = await budget_snapshot(org, namespace, user_id=user_id, serve="stale")
         return snapshot.ratio(named_user(user_id))
-    except Exception:  # fail open: a budget-read blip never halts the caller
-        log.warning(
-            "budget: ratio check failed for %s/%s; treating as 0",
-            org,
-            namespace,
-            exc_info=True,
-        )
+    except Exception as e:  # fail open: a budget-read blip never halts the caller
+        if not isinstance(e, BudgetUnread):  # the read that failed was logged
+            log.warning(
+                "budget: ratio check failed for %s/%s; treating as 0",
+                org,
+                namespace,
+                exc_info=True,
+            )
+        metrics.record_budget_unverified()
         return 0.0

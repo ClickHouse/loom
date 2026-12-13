@@ -27,6 +27,7 @@ from server.settings import settings
 from server.workers import pass_context
 from server.workers import supervisor as sup
 from server.workers.registry import WorkerSpec, enabled_workers, worker_spec
+from tests.unit.budget_fake import spend_rows
 
 # ---------------------------------------------------------------- supervisor
 
@@ -1255,12 +1256,16 @@ def test_namespaces_over_cap_is_one_statement_with_the_default_cap_fallback_and_
     from server.observability import budget
 
     monkeypatch.setattr(settings, "default_daily_cost_cap_usd", 10.0)
+    params = {"pairs": []}
     ch = _CH(
         answers=[
             [
-                {"org": "o", "namespace": "a", "spent": 12.0, "cap": 0.0},  # default cap 10 → over
-                {"org": "o", "namespace": "b", "spent": 12.0, "cap": 50.0},  # own cap 50 → under
-                {"org": "o", "namespace": "c", "spent": 5.0, "cap": 0.0},  # default cap → under
+                # default cap 10 → over
+                *spend_rows(("o", "a"), params, policy={"daily_cost_cap_usd": 0.0}, ops={"": 12}),
+                # own cap 50 → under
+                *spend_rows(("o", "b"), params, policy={"daily_cost_cap_usd": 50}, ops={"": 12}),
+                # default cap → under
+                *spend_rows(("o", "c"), params, ops={"": 2.0, "code.ask": 3.0}),
             ]
         ]
     )
@@ -1269,8 +1274,7 @@ def test_namespaces_over_cap_is_one_statement_with_the_default_cap_fallback_and_
     )
     assert out == {("o", "a"): True, ("o", "b"): False, ("o", "c"): False, ("o", "d"): False}
     assert len(ch.queries) == 1
-    spend = budget.spend_sql("(org, namespace) IN {pairs:Array(Tuple(String, String))}")
-    assert " ".join(spend.split()) in ch.queries[0]
+    assert " ".join(budget.spend_sql(users=False).split()) in ch.queries[0]
     assert "FROM loom.namespaces FINAL" in ch.queries[0]
 
 
@@ -1280,7 +1284,7 @@ def test_namespaces_over_cap_is_uncapped_when_both_tiers_are_zero_and_fail_open(
     from server.observability import budget
 
     monkeypatch.setattr(settings, "default_daily_cost_cap_usd", 0.0)
-    ch = _CH(answers=[[{"org": "o", "namespace": "a", "spent": 1e9, "cap": 0.0}]])
+    ch = _CH(answers=[spend_rows(("o", "a"), {}, policy={}, ops={"": 1e9})])
     assert asyncio.run(budget.namespaces_over_cap([("o", "a")], ch=ch)) == {("o", "a"): False}
 
     class _Boom:

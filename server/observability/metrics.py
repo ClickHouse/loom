@@ -85,6 +85,8 @@ _worker_pass_duration: Any = None
 _auth_refusals: Any = None
 _agents_provisioned: Any = None
 _orgs_signed_up: Any = None
+_budget_stale_served: Any = None
+_budget_unverified: Any = None
 
 _initialized = False
 
@@ -362,7 +364,7 @@ def _init_build_cost_instruments(meter: Any) -> None:
 def _init_cost_instruments(meter: Any) -> None:
     """The spend, token, tracker and LLM instruments."""
     global _op_cost, _op_tokens, _tracker_sections, _tracker_section_ms, _llm_fallback
-    global _llm_response_cache
+    global _llm_response_cache, _budget_stale_served, _budget_unverified
     # --- Cost / tokens ------------------------------------------------
     # Authoritative spend stays in loom.agent_events; these put it in the
     # same store as latency and retrieval quality so a spend spike and a
@@ -392,6 +394,21 @@ def _init_cost_instruments(meter: Any) -> None:
         description="LLM calls checked against the exact-prompt response cache, by outcome",
         unit="1",
     )
+    # The cost caps' per-process entries (server/observability/budget.py).
+    _budget_stale_served = meter.create_counter(
+        name="loom.budget.stale_served_total",
+        description="Fail-open cost checks answered from a namespace's older spend read, "
+        "since its last read failed",
+        unit="1",
+    )
+    _budget_unverified = meter.create_counter(
+        name="loom.budget.unverified_total",
+        description="Fail-open cost checks that went ahead with no spend read",
+        unit="1",
+    )
+    # A zero each, so the first increase after a start moves increase().
+    _budget_stale_served.add(0)
+    _budget_unverified.add(0)
 
 
 def _init_worker_instruments(meter: Any) -> None:
@@ -1247,6 +1264,16 @@ def record_org_delete(*, waiting: int, stuck: int) -> None:
     if _org_delete_waiting is not None and _org_delete_stuck is not None:
         _org_delete_waiting.set(waiting)
         _org_delete_stuck.set(stuck)
+
+
+def record_budget_stale_served() -> None:
+    if _budget_stale_served is not None:
+        _budget_stale_served.add(1)
+
+
+def record_budget_unverified() -> None:
+    if _budget_unverified is not None:
+        _budget_unverified.add(1)
 
 
 def record_meter_lost(reason: str, increments: int) -> None:

@@ -70,7 +70,7 @@ from server.knowledge.app.sources import (
 )
 from server.memory.app import namespace_retrieval_defaults as _rd
 from server.memory.domain import code_change, curator, review_policy
-from server.observability import audit
+from server.observability import audit, budget
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role, grant_rank
 
@@ -685,6 +685,7 @@ def _forget_cached_settings(org: str, namespace: str) -> None:
 
     invalidate_policy(org, namespace)
     user_corrections_switch.forget(org, namespace)
+    budget.forget(org, namespace)
 
 
 async def handle_namespace_register(
