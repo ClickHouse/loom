@@ -2,6 +2,7 @@ import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listConversationMessages, listMemories, type ConversationThreadDetail } from "../api";
 import { listTime } from "../lib/format";
+import { must } from "../test/must";
 import { ThreadReplayDialog, threadTitle } from "./ThreadReplayDialog";
 import { toastError } from "./Toast";
 
@@ -117,6 +118,28 @@ describe("ThreadReplayDialog", () => {
     // The hit's turn alone is marked; styles.css strokes it.
     expect(turns.filter((t) => t.hasAttribute("data-highlighted")).map((t) => t.dataset.msgId)).toEqual(["3"]);
     expect(document.querySelector("[data-highlighted]")).toHaveTextContent("ship it");
+  });
+
+  // Fails when the opener's session writer overrides the writer the thread read names per
+  // turn, or when a previous build's read, which names none, drops the opener's.
+  it("labels a user turn by its own writer, else by the session's", async () => {
+    getConversationThread.mockResolvedValue({
+      ...detail,
+      messages: [
+        { msg_id: "1", agent: "planner", by: "", role: "user", content: "my turn", ts: now },
+        { msg_id: "2", agent: "planner", role: "user", content: "a previous build's turn", ts: now },
+      ],
+    } as ConversationThreadDetail);
+    render(
+      <ThreadReplayDialog
+        identity={identity}
+        thread={{ thread_id: "t-1", namespace: "ns", by: "ben@example.com" }}
+        onClose={() => {}}
+      />,
+    );
+    const turn = async (text: string) => must((await screen.findByText(text)).closest("[data-msg-id]"), text);
+    expect(await turn("my turn")).toHaveTextContent("You");
+    expect(await turn("a previous build's turn")).toHaveTextContent("ben@example.com");
   });
 
   it("strokes the turn a centred excerpt was cut from", async () => {

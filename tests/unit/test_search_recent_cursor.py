@@ -512,6 +512,26 @@ async def test_a_document_served_at_a_page_edge_is_left_out_at_its_other_version
     assert check.params["c_version"] == 2
 
 
+async def test_a_document_whose_newer_version_is_dated_earlier_answers_on_one_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`twice` holds two live versions and the one written last is dated earlier. One
+    read holds both, and the page ends between them: `twice` answers at its version
+    dated latest, on the first page. Fails when the read drops that version for the one
+    written last, whose place is past the page: the next page then reads the dropped
+    version as an answer already given, and `twice` is on no page."""
+    rows = [
+        _page_row("twice", 20, version=1),
+        _page_row("b", 15),
+        _page_row("c", 12),
+        _page_row("twice", 10, version=2),
+        _page_row("e", 5),
+    ]
+    _paged(monkeypatch, rows)
+    pages = await _pages(2)
+    assert pages == [[("n", "twice"), ("n", "b")], [("n", "c"), ("n", "e")]]
+
+
 async def test_more_refused_versions_of_one_date_than_a_page_reads_do_not_stop_the_paging(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

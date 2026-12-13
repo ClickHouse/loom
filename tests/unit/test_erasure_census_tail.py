@@ -1339,9 +1339,9 @@ async def test_completed_since_refuses_a_row_with_no_census_time(monkeypatch) ->
 async def test_completed_since_deletes_parse_records_and_anchors_up_to_the_census(
     monkeypatch, capsys, scope_type
 ) -> None:
-    """A saga a build with no step for them completed left the parse records and anchors
-    in its scope: a namespace's and a user's go up to the census under the saga's step
-    name, then a recount."""
+    """A saga a build with no step for them completed left the parse records, anchors and
+    marks in its scope: a namespace's and a user's go up to the census under the saga's
+    step name, then a recount."""
     from datetime import datetime
 
     from server.cli import hygiene
@@ -1364,9 +1364,17 @@ async def test_completed_since_deletes_parse_records_and_anchors_up_to_the_censu
         steps.append((org, list(folded), before, erasure_mutations.current_saga()))
         return 5, {("docs", "doc://a.md")}
 
+    focused: list[Any] = []
+
+    async def focus(org, *, documents, live_only=False):
+        focused.append((org, list(documents), live_only))
+
+    from server.knowledge.app import anchor_reconcile
+
     monkeypatch.setattr(living_steps, "count_before", counted)
     monkeypatch.setattr(living_steps, "delete_by_namespace", by_namespace)
     monkeypatch.setattr(living_steps, "delete_by_user", by_user)
+    monkeypatch.setattr(anchor_reconcile, "focus", focus)
     row = {"org": "o", "id": "c1"}
     left = await hygiene._living_documents_left(
         object(), row, scope_type, scope, spellings, since, resume=True
@@ -1374,7 +1382,10 @@ async def test_completed_since_deletes_parse_records_and_anchors_up_to_the_censu
     assert left == 0
     named = scope if scope_type == "namespace" else spellings
     assert steps == [("o", named, since, ("c1", "living_documents.delete"))]
-    assert "parse records and anchors before the census: deleted 5; left 0" in (
+    # a user's repair has the reconcile parse the touched documents still live again
+    want = [("o", [("docs", "doc://a.md")], True)] if scope_type == "user" else []
+    assert focused == want
+    assert "parse records, anchors and marks before the census: deleted 5; left 0" in (
         capsys.readouterr().out
     )
     assert erasure_mutations.current_saga() == ("", "")

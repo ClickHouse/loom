@@ -14,7 +14,9 @@ from server.code.domain.anchor_rows import FollowRow
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import naive_utc_now
 from server.core.final_reads import keyed_by_index
+from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.tombstone_purge import purge_tombstones
 from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY, QueuePosition
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store.sql import FILE_LISTING_VISIBLE
@@ -132,21 +134,6 @@ def _key_types(key: Sequence[str]) -> tuple[str, ...]:
 _KEY_TYPES = _key_types(LINK_KEY)
 
 
-def _past(columns: Sequence[str], types: Sequence[str]) -> str:
-    """SQL: `columns` sort after the cursor bound as {a0}, {a1}, …; written column by
-    column, so the primary index reads it as a range (a tuple `>` it cannot)."""
-    last = len(columns) - 1
-    sql = f"{columns[last]} > {{a{last}:{types[last]}}}"
-    for i in range(last - 1, -1, -1):
-        bound = f"{{a{i}:{types[i]}}}"
-        sql = f"{columns[i]} >= {bound} AND ({columns[i]} > {bound} OR ({sql}))"
-    return sql
-
-
-def _past_params(after: Sequence[Any]) -> dict[str, Any]:
-    return {f"a{i}": v for i, v in enumerate(after)}
-
-
 # rows a sweep page reads per memory write a pass links: a key-only read
 SWEEP_ROWS_PER_WRITE = 10
 # the sort key of each table the sweep pages through
@@ -168,63 +155,22 @@ async def sweep_page(
     rows_per_page = int(limit) * SWEEP_ROWS_PER_WRITE
     key = _SORT_KEY[table]
     columns = ", ".join(key)
-    since = f"WHERE {_past(key, _key_types(key))}" if after else ""
+    since = f"WHERE {after_key_sql(key, _key_types(key))}" if after else ""
     rows = await ch.query_all(
         # memory_id as stored: an alias of that name would be what WHERE and ORDER BY
         # read, a String against the cursor's UUID
         f"SELECT {columns} FROM {table} {since} ORDER BY {columns} LIMIT {{lim:UInt32}}",
-        params={"lim": rows_per_page, **_past_params(after or ())},
+        params={"lim": rows_per_page, **after_key_params(after or ())},
     )
     by_org: dict[str, set[str]] = defaultdict(set)
     for r in rows:
         by_org[str(r["org"])].add(str(r["memory_id"]))
     dropped = await _drop_unlinkable(ch, by_org, table=table)
     keys = [tuple(r[c] for c in key) for r in rows]
-    await _purge_tombstones(ch, keys, table=table)
+    await purge_tombstones(ch, table, tuple(zip(key, _key_types(key), strict=True)), keys)
     full = len(rows) == rows_per_page
     last = tuple(str(rows[-1][c]) for c in key) if full else None
     return last, dropped
-
-
-# days a tombstone is kept before every version of its key is deleted
-TOMBSTONE_DAYS = 7
-
-
-async def _purge_tombstones(ch: _CHClient, keys: list[tuple[Any, ...]], *, table: str) -> None:
-    """Delete every version of those of `keys` (rows of `table` by its sort key) whose
-    newest row is a tombstone older than `TOMBSTONE_DAYS`, up to that tombstone: the
-    tombstone alone would bring the versions under it back, and a row written since the
-    read stays."""
-    if not keys:
-        return
-    key = _SORT_KEY[table]
-    columns = ", ".join(key)
-    types = _key_types(key)
-    key_tuples = f"Array(Tuple({', '.join(types)}))"
-    row_tuples = f"Array(Tuple({', '.join(types)}, UInt64))"
-    old = await query_all_sliced(
-        ch,
-        f"SELECT {columns}, version FROM {table} FINAL WHERE ({columns}) IN "
-        f"{{keys:{key_tuples}}} AND tombstoned_at < now() - INTERVAL {{days:UInt32}} DAY",
-        {"keys": keys, "days": TOMBSTONE_DAYS},
-        "keys",
-    )
-    last = {tuple(r[c] for c in key): r["version"] for r in old}
-    rows = await query_all_sliced(
-        ch,
-        f"SELECT {columns}, version FROM {table} WHERE ({columns}) IN {{keys:{key_tuples}}}",
-        {"keys": list(last)},
-        "keys",
-    )
-    under = [
-        (*k, r["version"]) for r in rows if r["version"] <= last[k := tuple(r[c] for c in key)]
-    ]
-    for part in chunks(under):
-        await ch.execute(
-            f"DELETE FROM {table} WHERE ({columns}, version) IN {{rows:{row_tuples}}} "
-            "SETTINGS lightweight_deletes_sync = 2",
-            params={"rows": part},
-        )
 
 
 async def _drop_unlinkable(
@@ -462,7 +408,7 @@ async def uncovered(
 ) -> tuple[list[LinkRow], tuple[str, ...] | None]:
     """Up to `limit` live links no pass has covered and not checked at `head`, in key
     order after `after`, and the next page's start (None at the end)."""
-    past = f"AND {_past(_KEY_COLUMNS, _KEY_TYPES)} " if after else ""
+    past = f"AND {after_key_sql(_KEY_COLUMNS, _KEY_TYPES)} " if after else ""
     rows = _links(
         await (ch or _default_client()).query_all(
             "SELECT * "
@@ -473,7 +419,7 @@ async def uncovered(
                 "cns": code_namespace,
                 "head": head,
                 "lim": int(limit),
-                **_past_params(after or ()),
+                **after_key_params(after or ()),
             },
         )
     )
@@ -491,7 +437,7 @@ async def stale_fingerprints(
 ) -> tuple[list[LinkRow], tuple[str, ...] | None]:
     """Up to `limit` live links of the namespace fingerprinted under another `version`,
     in key order after `after`, and the next page's start (None at the end)."""
-    since = f"AND {_past(_KEY_COLUMNS, _KEY_TYPES)} " if after else ""
+    since = f"AND {after_key_sql(_KEY_COLUMNS, _KEY_TYPES)} " if after else ""
     rows = _links(
         await (ch or _default_client()).query_all(
             f"SELECT * {_LIVE} AND org = {{org:String}} AND code_namespace = {{cns:String}} "
@@ -502,7 +448,7 @@ async def stale_fingerprints(
                 "cns": code_namespace,
                 "v": version,
                 "lim": int(limit),
-                **_past_params(after or ()),
+                **after_key_params(after or ()),
             },
         )
     )
@@ -706,10 +652,10 @@ async def backfill_page(
     of what the queue did not deliver. Returns the page's identities and the head rows
     of those still stored."""
     ch = ch or _default_client()
-    params = {"cns": list(code_namespaces), "lim": int(limit), **_past_params(after or ())}
+    params = {"cns": list(code_namespaces), "lim": int(limit), **after_key_params(after or ())}
     # the bound is loom.memory's sort key, so a page starts at the cursor; each leg's own
     # order and limit stop it one page on
-    since = f" AND {_past(IDENTITY, ('String',) * 6)}" if after else ""
+    since = f" AND {after_key_sql(IDENTITY, ('String',) * 6)}" if after else ""
     keys = await ch.query_all(
         f"""
         SELECT org, namespace, agent, user_id, session_id, memory_key

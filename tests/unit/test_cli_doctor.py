@@ -9,7 +9,9 @@ report. Exit code 0 iff every check passed.
 from __future__ import annotations
 
 import argparse
+import json
 import re
+from typing import Any
 
 import pytest
 
@@ -180,6 +182,7 @@ def test_doctor_exit_code_0_when_all_pass(
     monkeypatch.setattr(settings, "ch_port", 8443)
     monkeypatch.setattr(settings, "jwt_secret", "test-secret")
     monkeypatch.setattr("httpx.Client", _passing_httpx_client)
+    _session_search_reads(monkeypatch, _SessionPartsCH())
 
     from server.cli.doctor import _cmd_doctor
 
@@ -207,6 +210,103 @@ def test_doctor_exit_code_1_when_any_fail(
     out = capsys.readouterr().out
     assert rc == 1
     assert "check(s) failed" in out
+
+
+class _SessionPartsCH:
+    """The doctor's ClickHouse client: each session-search probe keeps `lacking` parts
+    past its text index, or fails."""
+
+    def __init__(self, lacking: int = 0, *, fails: bool = False) -> None:
+        self.lacking, self.fails = lacking, fails
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        if self.fails:
+            raise RuntimeError("EXPLAIN is not allowed")
+        index = "content_lc_text" if "memory_evidence" in sql else "content_text"
+        skip = {"Type": "Skip", "Name": index, "Selected Parts": self.lacking}
+        plan = [{"Plan": {"Node Type": "ReadFromMergeTree", "Indexes": [skip]}}]
+        return [{"explain": json.dumps(plan)}]
+
+
+def _session_search_reads(
+    monkeypatch: pytest.MonkeyPatch, ch: _SessionPartsCH, *, refused: bool = False
+) -> None:
+    """The doctor's session-search read goes to `ch`, connected without a server, or is
+    refused at connect; the extraction worker is on and the embedder is real."""
+    from server.cli import doctor
+    from server.core import ch as ch_module
+    from server.embedding import embedder
+    from server.settings import settings
+
+    async def connect(*_a: Any, **_k: Any) -> None:
+        if refused:
+            raise ConnectionRefusedError("refused")
+
+    async def disconnect(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(doctor, "connect_declared", connect)
+    monkeypatch.setattr(doctor, "disconnect", disconnect)
+    monkeypatch.setattr(ch_module, "get_client", lambda: ch)
+    monkeypatch.setattr(settings, "extraction_queue_enabled", True)
+    monkeypatch.setattr(embedder, "embedder_is_fake", lambda: False)
+
+
+def test_the_doctor_prints_each_session_search_gap_with_its_fix(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `loom doctor` leaves out a gap in past-session search that `ops.health`
+    reports (the extraction worker off, old parts without the text indexes), prints one
+    without its fix, or grades one other than WARN."""
+    from server.cli.doctor import _cmd_doctor
+    from server.insights.app.ops import SESSION_BUILD_COMMANDS
+    from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_host", "ch.example.com")
+    monkeypatch.setattr(settings, "jwt_secret", "test-secret")
+    monkeypatch.setattr("httpx.Client", _passing_httpx_client)
+    _session_search_reads(monkeypatch, _SessionPartsCH(lacking=2))
+    monkeypatch.setattr(settings, "extraction_queue_enabled", False)
+
+    _cmd_doctor(argparse.Namespace(json=True))
+    checks = json.loads(capsys.readouterr().out)["checks"]
+    worker, parts = (c for c in checks if c["name"] == "session_search")
+    assert worker == {
+        "name": "session_search",
+        "grade": "WARN",
+        "detail": f"{GAP_EXTRACTION_OFF} Fix: set LOOM_EXTRACTION_QUEUE_ENABLED=true",
+    }
+    assert parts["grade"] == "WARN"
+    assert parts["detail"].startswith("partial: session word search — 4 old parts not indexed")
+    assert all(f"{command}" in parts["detail"] for command in SESSION_BUILD_COMMANDS)
+
+
+def test_session_search_with_no_gap_is_one_pass_line_and_an_unread_one_a_warn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a deployment with every part of session search prints anything but
+    one PASS line, or when parts the doctor cannot read, or a ClickHouse that refuses
+    the connection, fail the doctor's exit code or crash it."""
+    from server.cli import doctor
+
+    _session_search_reads(monkeypatch, _SessionPartsCH())
+    assert doctor._doctor_session_search_checks() == [
+        (
+            "session_search",
+            doctor.PASS,
+            "session search reads recorded and kept turns by words and by meaning",
+        )
+    ]
+    _session_search_reads(monkeypatch, _SessionPartsCH(fails=True))
+    [(name, grade, detail)] = doctor._doctor_session_search_checks()
+    assert (name, grade) == ("session_search", doctor.WARN)
+    assert "Fix: check SELECT on loom.conversations, loom.memory_evidence" in detail
+    _session_search_reads(monkeypatch, _SessionPartsCH(), refused=True)
+    assert doctor._doctor_session_search_checks() == [
+        ("session_search", doctor.WARN, "not checked: ConnectionRefusedError: refused")
+    ]
 
 
 # ----------------------------------------------------------------------

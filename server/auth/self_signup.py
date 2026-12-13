@@ -175,11 +175,21 @@ def _signup_gate() -> None:
         )
 
 
+async def _org_signup_gate(org: str) -> None:
+    """An org whose people sign in through its own identity provider takes no sign-up
+    (`login.sso_only_refusal`)."""
+    from server.auth.login import sso_only_refusal
+
+    if refusal := await sso_only_refusal(org):
+        raise HTTPException(status_code=404, detail={"code": "SELF_SIGNUP_SSO", "message": refusal})
+
+
 @router.post("/v1/auth/self-signup", response_model=SelfSignupOutput)
 async def self_signup(input: SelfSignupInput, request: Request) -> SelfSignupOutput:
     set_query_tag("auth.self_signup")  # these routes are not under the transports
     _signup_gate()
     org = signup_org(input.org)
+    await _org_signup_gate(org)
     namespace = claimable_namespace(input.namespace)
     if not await human_signups.allow(client_address(request)):
         raise _rate_limited(f"at most {HUMAN_SIGNUPS_PER_HOUR} sign-ups per address per hour")
@@ -621,6 +631,7 @@ async def agent_signup(input: AgentSignupInput, request: Request) -> AgentSignup
             },
         )
     org = signup_org(input.org)
+    await _org_signup_gate(org)
     # A cell signs up only into an org it holds (no principal yet: nothing places one).
     write_deadline.start()  # before the check that admits the org
     await tenancy.ensure_held(org, None)

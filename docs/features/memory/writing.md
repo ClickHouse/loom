@@ -237,6 +237,7 @@ is not a person where the rule is on:
 | Route                                                                                                                                                                                                                                                              | Answer                                                                                                                                 |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `memory.set`, `memory.pin` with a value, `memory.import_curated`, `decision.record`, `decision.outcome`, `procedure.add`, `procedure.evolve`, `procedure.revise`, `procedure.fork`, `profile.set`, `profile.append`, `profile.replace`, `run.complete`             | Stored as a proposal; 409 `KEY_HOLDS_FACT` over a key that holds an accepted fact.                                                     |
+| `memory.user_corrections.accept`                                                                                                                                                                                                                                   | Stored as a proposal and answered 200 `proposed`; a held team key or a refused write answers 200 with its code in `reason`.            |
 | `memory.bulk_set`, `memory.import`, `memory.set_from_messages`, `memory.extraction_retry_mine`                                                                                                                                                                     | Each entry on its own: a proposal, or skipped over a key that holds an accepted fact.                                                  |
 | `memory.update`, `memory.update_by_id`, `memory.amend`, `memory.append_batch`, `memory.move`, `memory.restore`, `memory.copy_to`, `memory.cross_promote`, `memory.consolidate_apply`, `memory.dedup_resolve`, `memory.resolve_orphan_duplicates`, `observe.record` | 403 `review_required` when the write would serve new shared text; nothing of its batch is stored.                                      |
 | `memory.promote`, `learnings.review` with `decision: "promote"`                                                                                                                                                                                                    | 403 `review_required`; the shared tier is unchanged and the candidate stays pending.                                                   |
@@ -718,7 +719,7 @@ does not know.
 | -------------------- | ----------------------------- | -------------------------------------------------------------- | ---------------- |
 | `policy_ready`       | Meets the evidence thresholds | `ready` is `accept`                                            | advises `accept` |
 | `policy_reject`      | At the failed-run limit       | `ready` is `reject`                                            | advises `reject` |
-| `contradicts_fact`   | A conflict is recorded        | `conflict_with` is not empty                                   | blocks `accept`  |
+| `contradicts_fact`   | A conflict is recorded        | `flagged_total` is above 0                                     | blocks `accept`  |
 | `harm_reported`      | A harm report is recorded     | `harm_count` is above 0                                        | blocks `accept`  |
 | `usage_unread`       | Usage counters unread         | the usage counters could not be read                           | blocks `accept`  |
 | `sensitive`          | Marked sensitive              | `sensitivity` is `high`                                        | blocks `accept`  |
@@ -738,7 +739,8 @@ carries `usage_unread`, and it is not called `stale`. `stale` counts from `creat
 date the row under the key was first written: a key proposed again under the same identity,
 also after a rejection, keeps that date, and a key deleted and proposed again starts a new
 one. The reasons come from the fields the answer serves its caller: a token narrowed below
-the namespace reads no `contradicts_fact` for a conflict outside its read scope.
+the namespace reads no `contradicts_fact` for a conflict outside its read scope, and a
+row of `conflict_with` retired since, or one a keep replaces, gives none.
 `count_only` computes no advice.
 
 Each listed proposal carries `source`: where its writer said the text came from, and
@@ -1155,12 +1157,15 @@ citations column leaves out a verdict at 0, is `-` for a proposal with no
 `citation_check` and `not checked` for one the page's check did not read. `show` prints
 each pending proposal under the key whole, with the `content_sha256` that
 `memory.get_by_id` answered for that read: the command computes no hash. Under the
-`proposed` line it prints the `source`: the `kind`, the `refs` when there are any, the
-`state` in brackets (`not checked` for an empty state) and the `source_class`; a
-proposal with no trace prints `not recorded` in place of the kind and the state. Under
-the source, for a proposal whose `same_text_total` is above 0, it prints the
-`same_text_keys` (`same text       also proposed under <key>, <key>`), then the total in
-brackets (`(7 keys)`) when the server counted more keys than it listed. The graded
+`proposed` line it prints the proposal's `label` when it carries one
+(`label           (undecided, said=assistant)`), and the answer's `legend` once above
+the proposals when any of them carries a label. Then it prints the `source`: the
+`kind`, the `refs` when there are any, the `state` in brackets (`not checked` for an
+empty state) and the `source_class`; a proposal with no trace prints `not recorded` in
+place of the kind and the state. Under the source, for a proposal whose
+`same_text_total` is above 0, it prints the `same_text_keys`
+(`same text       also proposed under <key>, <key>`), then the total in brackets
+(`(7 keys)`) when the server counted more keys than it listed. The graded
 line says which runs it counts: `(runs that started after this text was written)` for
 an answer that carries `graded_set_aside`, followed, when that is above 0, by the line
 `set aside       <n> graded runs that started before this text` (`1 graded run` for
@@ -1174,9 +1179,41 @@ each entry of `documents` and the `note`. A document's line holds its key, revis
 `verdict` and `reason`, then its `missed` when above 0, the quotes not found at the write
 (`found, 1 not_in_cited_revision`), and names the document's namespace when that is not
 the proposal's (`returns.md @3 in namespace handbook`). `show` lists the proposal by its
-key, so the counts are that proposal's own. For a proposal that
-recorded a contradiction while on trial it also prints how many rows `conflict_with`
-names, the first five ids and the command that reads one:
+key, so the counts are that proposal's own. For a session memory whose keep replaces
+rows, in a namespace that is the caller's own, it prints `replaces` under the line
+`keeping         <n> rows under its base key` (`replaces_total`): one line per named
+row, `replaces` or, for a `by_edit` row, `leaves`, then its id and quoted text, or
+`a sensitive memory` for a row whose text is not served, a `by_edit` row followed by
+`beside it, flagged: pinned, locked or a definition`, and `and <n> more` for the rows
+it does not name. For a proposal whose acceptance flags rows as contradicted it prints
+how many (`flagged_total`; for an answer without it, the ids it names). It names the
+first five and prints the command that reads one only when the ids it can name are as
+many as that count: the ids of `conflict_with` a keep does not replace, with the
+`by_edit` rows. `conflict_with` keeps every id recorded on trial, so a row retired
+since, or a replaced row `replaces` does not name, leaves the count alone
+(`contradicts     1 row`). A row a keep replaces is never printed as a contradiction:
+
+```console
+$ loom proposals show deploy_day_r4f1c2a --namespace alice-notes
+undecided: put forward, never decided; said=assistant: said by the assistant, adopted by no user turn; lines marked undecided are not rules: ask the user before acting on one.
+
+deploy_day_r4f1c2a
+  proposer        human:alice@example.com
+  proposed        2027-01-15 07:30:00.000 (4h ago)
+  label           (undecided, said=assistant)
+  source          conversation <conversation id> (readable); class extracted
+  graded runs     0 pass, 0 fail (runs that started after this text was written)
+  advice          -
+    No graded run relied on it
+  keeping         1 row under its base key
+    replaces <id> "Deploys run on Tuesdays."
+  checks          -
+  content_sha256  <hash of the read>
+
+Deploys run on Wednesdays.
+```
+
+For a proposal that recorded a contradiction while on trial:
 
 ```console
 $ loom proposals show standup_time --namespace platform-team
@@ -1340,7 +1377,7 @@ The same run checks the listings it decides from. Every advice reason of every
 `memory.proposals` answer the set reads is backed by a field of the same answer, by the
 rules in `tests/fixtures/proposal_triage_rules.py`: `policy_ready` by `ready` and the
 graded counts against the `policy` the answer carries, `contradicts_fact` by
-`conflict_with`, `usage_unread` by a `degraded` note, and so on for each code. A token
+`flagged_total`, `usage_unread` by a `degraded` note, and so on for each code. A token
 narrowed to one user lists its own proposal with no graded count, no contradiction and
 no suite state from outside its scope, and its answer names the contradicting fact
 nowhere: not by id, key or value. A change that adds a reason code adds its rule, or the
