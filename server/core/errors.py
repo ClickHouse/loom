@@ -836,8 +836,9 @@ class OverloadedError(LoomServerError):
     nothing was written); a `knowledge.grep` call while every grep slot of the process
     stayed busy past `ch_pool_wait_ms` (`reason: "grep_busy"`); a commit of a memory row
     with a recheck time under the Postgres authority while a live process lacks the
-    recheck columns, or when no live process was read because ClickHouse did not answer or
-    no server runs (`retry_after_s` 30). Safe to resend on an idempotent op, when it came
+    recheck columns or one that lacks them beat within the live window and the shutdown
+    drain budget, or when no live process was read because ClickHouse did not answer or no
+    server runs (`retry_after_s` 30). Safe to resend on an idempotent op, when it came
     before the handler ran, or when the error says `retryable`; `retry_after_s` is the
     wait."""
 

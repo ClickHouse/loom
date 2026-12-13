@@ -229,6 +229,27 @@ async def test_a_restatement_moves_a_cadence_forward_and_an_update_clears_it(ns:
 
 
 @pytest.mark.asyncio
+async def test_a_batch_restatement_moves_a_cadence_forward(ns: _Ns) -> None:
+    """Fails when a memory.bulk_set entry restating a due row's value writes no version,
+    so the row stays due where a memory.set restatement moves it on."""
+    week = 7 * 86_400
+    await ns.call(
+        "memory.set",
+        memory_key=AHEAD,
+        value=AHEAD_TEXT,
+        recheck_after_seconds=week,
+        recheck_at=_at(hours=-1),
+    )
+    assert (await ns.get(AHEAD))["recheck_due"] is True
+    out = await ns.call("memory.bulk_set", entries=[{"memory_key": AHEAD, "value": AHEAD_TEXT}])
+    assert out["written"][0]["version"] > 0, out  # a version, not a skip
+    after = await ns.get(AHEAD)
+    assert after["recheck_due"] is False and after["recheck_after_seconds"] == week
+    moved = _when(after["recheck_at"]) - datetime.now(UTC).replace(tzinfo=None)
+    assert timedelta(days=6, hours=23) < moved <= timedelta(days=7)
+
+
+@pytest.mark.asyncio
 async def test_the_worklist_and_an_ask_name_the_due_row(ns: _Ns) -> None:
     await ns.call("memory.set", memory_key=DUE, value=DUE_TEXT, recheck_at=_at(days=-1))
     await ns.call("memory.set", memory_key=AHEAD, value=AHEAD_TEXT, recheck_at=_at(days=1))

@@ -565,8 +565,8 @@ async def test_a_bulk_read_of_a_redacted_head_says_it_is_not_due(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the ClickHouse bulk read's fetch leaves out `redacted_at`, so a redacted
-    head past its recheck time reads as due on memory.bulk_get, where memory.get and
-    memory.list say it is not."""
+    head past its recheck time reads as due on memory.bulk_get, where memory.get says it
+    is not."""
     import re
 
     from server.core import pg

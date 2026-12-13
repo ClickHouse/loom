@@ -122,6 +122,8 @@ class _Held:
     pinned: bool = False
     level: str = ""
     expires_at: datetime | None = None
+    # `recheck_at` and `recheck_after_seconds`: a row that moves them is a confirmation.
+    recheck: tuple[datetime | None, int] = (None, 0)
     step: _Step | None = None
 
 
@@ -535,6 +537,7 @@ def _stored_held(state: _BulkWriteState, memory_key: str) -> _Held:
         pinned=bool(state.existing_pinned.get(memory_key)),
         level=str(getattr(live, "sensitivity", "") or ""),
         expires_at=getattr(live, "expires_at", None),
+        recheck=_recheck_of(live),
     )
 
 
@@ -546,8 +549,16 @@ def _held_by(step: _Step) -> _Held:
         pinned=bool(row["pinned"]),
         level=str(row.get("sensitivity") or ""),
         expires_at=row.get("expires_at"),
+        recheck=_recheck_of(row),
         step=step,
     )
+
+
+def _recheck_of(row: Any) -> tuple[datetime | None, int]:
+    """A row's (or a mapping's) `recheck_at` and `recheck_after_seconds`, (None, 0) for none."""
+    if isinstance(row, dict):
+        return row.get("recheck_at"), int(row.get("recheck_after_seconds") or 0)
+    return getattr(row, "recheck_at", None), int(getattr(row, "recheck_after_seconds", 0) or 0)
 
 
 def _labels(
@@ -688,7 +699,9 @@ def _settle_step(
         row["pinned"] = 1  # the same bytes keep the pin, as on memory.set
     level = str(row.get("sensitivity") or "")
     sets_ttl = getattr(step.entry, "ttl_seconds", None) is not None
-    if same_bytes and not sets_ttl and level == held.level and bool(row["pinned"]) == held.pinned:
+    unchanged = same_bytes and not sets_ttl and level == held.level
+    # A restatement that moves the recheck time confirms the row (`_restates_stored_row`).
+    if unchanged and bool(row["pinned"]) == held.pinned and _recheck_of(row) == held.recheck:
         return StepOutcome.UNCHANGED
     if held.pinned and not same_bytes and not row["pinned"]:
         return StepOutcome.PINNED

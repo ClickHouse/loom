@@ -426,7 +426,6 @@ Fact = tuple[_FactSubject, _FactRelation, _FactObject]
 # The quotes one proposal may rest on.
 MAX_PROPOSAL_CITATIONS = 10  # not a setting: the wire contract's bound
 
-# A cadence of at least a second and at most ten years.
 RecheckSeconds = Annotated[int, Field(ge=1, le=MAX_RECHECK_SECONDS)]
 
 

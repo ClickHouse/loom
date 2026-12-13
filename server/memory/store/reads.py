@@ -1861,8 +1861,7 @@ async def _locate_then_preview(
             created_at, updated_at, expires_at, valid_at, tombstoned_at, redacted_at,
             status, requires_review, run_id, source_trace, tags, entities,
             evidence_count, recall_count, last_recalled_at, sensitivity,
-            content_sha256, verified_by, verified_at, verified_sha256, actor, source_class,
-            recheck_at, recheck_after_seconds
+            content_sha256, verified_by, verified_at, verified_sha256, actor, source_class
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
         {order_clause}
