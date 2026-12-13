@@ -188,7 +188,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`code.agent_sessions`](operations/code.md#codeagent_sessions) | The coding-agent sessions of a scope the caller may see, latest activity first: everyone's on the namespaces it maintains, its own elsewhere. | viewer | read | hidden |  |
+| [`code.agent_sessions`](operations/code.md#codeagent_sessions) | The coding-agent sessions of a scope the caller may see, latest activity first. | viewer | read | hidden |  |
 | [`code.agent_use`](operations/code.md#codeagent_use) | How coding agents used the code index, per repository, client and week. | viewer | read | hidden |  |
 | [`code.ask`](operations/code.md#codeask) | Ask a QUESTION about this codebase and get a grounded answer with [file:line] citations — 'how does TTL drop old rows', 'where is the memory limit enforced'. | viewer | read | yes |  |
 | [`code.backport_gap`](operations/code.md#codebackport_gap) | Which release branches still carry the bug this fix removed, and the exact PR to cherry-pick there? | viewer | read | no |  |

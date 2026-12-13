@@ -7333,7 +7333,7 @@ class CalibrationGetOutput(TypedDict, total=False):
 
 
 class CodeAgentSessionsInput(TypedDict, total=False):
-    "The coding-agent sessions of a scope the caller may see, latest activity first:"
+    "The coding-agent sessions of a scope the caller may see, latest activity first."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -7346,7 +7346,7 @@ class CodeAgentSessionsInput(TypedDict, total=False):
 
 
 class CodeAgentSessionsBody(TypedDict, total=False):
-    "The coding-agent sessions of a scope the caller may see, latest activity first:"
+    "The coding-agent sessions of a scope the caller may see, latest activity first."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

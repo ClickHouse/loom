@@ -21,7 +21,6 @@ from server.code.domain.agent_use import (
     Ratio,
     TopPath,
 )
-from server.code.domain.agent_use_cursor import MAX_CURSOR_CHARS
 from server.code.domain.clients import CLIENT_IDS
 
 __all__ = [
@@ -112,8 +111,9 @@ class CodeAgentUseOutput(BaseModel):
 
 
 class CodeAgentSessionsInput(_KeepsNamedNamespace):
-    """The coding-agent sessions of a scope the caller may see, latest activity first:
-    everyone's on the namespaces it maintains, its own elsewhere.
+    """The coding-agent sessions of a scope the caller may see, latest activity first.
+
+    The caller sees everyone's sessions on the namespaces it maintains, its own elsewhere.
 
     The scope is one repository (namespace, and branch for one of its branches), a
     repository group (repo_group), or every repository the caller reads (neither)."""
@@ -139,31 +139,29 @@ class CodeAgentSessionsInput(_KeepsNamedNamespace):
     client: str = Field("", description="List one client id's sessions only.")
     limit: int = Field(50, ge=1, le=200, description="Sessions per page.")
     cursor: str = Field(
-        "",
-        max_length=MAX_CURSOR_CHARS,
-        description="next_cursor of the previous page, sent with the same filters.",
+        "", description="next_cursor of the previous page, sent with the same filters."
     )
 
     _client = field_validator("client")(client_filter)
 
 
 class SessionRow(BaseModel):
-    session_id: str
+    session_id: str = Field(description="The coding agent's session id.")
     client: str = Field(description="The client of the session's latest event or call.")
     actor: str = Field(description="Who ran the session: the principal of its latest row.")
     own: bool = Field(description="The session is the caller's own.")
-    first_ts: datetime
-    last_ts: datetime
+    first_ts: datetime = Field(description="The session's first activity in the window.")
+    last_ts: datetime = Field(description="The session's latest activity in the window.")
     namespaces: list[str] = Field(description="The session's namespaces, the first 16 by name.")
     checked: int = Field(description="Local reads and searches a code hook checked.")
-    answered: int
+    answered: int = Field(description="Local reads and searches the index answered.")
     re_ran: int = Field(description="Calls the agent ran again after an answer.")
     worked_around: int = Field(description="Answered paths the agent read another way.")
     mcp_calls: int = Field(description="Code ops the agent called itself.")
 
 
 class CodeAgentSessionsOutput(BaseModel):
-    sessions: list[SessionRow]
+    sessions: list[SessionRow] = Field(description="One page of sessions, latest activity first.")
     next_cursor: str = Field("", description="Pass as cursor for the next page; '' at the end.")
     visible: Literal["all", "own"] = Field(
         description=(

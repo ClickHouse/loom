@@ -242,6 +242,7 @@ export interface CodeAgentSessionsInput {
 }
 
 export interface SessionRow {
+  /** The coding agent's session id. */
   session_id: string;
   /** The client of the session's latest event or call. */
   client: string;
@@ -249,12 +250,15 @@ export interface SessionRow {
   actor: string;
   /** The session is the caller's own. */
   own: boolean;
+  /** The session's first activity in the window. */
   first_ts: string; // date-time
+  /** The session's latest activity in the window. */
   last_ts: string; // date-time
   /** The session's namespaces, the first 16 by name. */
   namespaces: string[];
   /** Local reads and searches a code hook checked. */
   checked: number;
+  /** Local reads and searches the index answered. */
   answered: number;
   /** Calls the agent ran again after an answer. */
   re_ran: number;
@@ -265,6 +269,7 @@ export interface SessionRow {
 }
 
 export interface CodeAgentSessionsOutput {
+  /** One page of sessions, latest activity first. */
   sessions: SessionRow[];
   /** Pass as cursor for the next page; '' at the end. */
   next_cursor?: string;

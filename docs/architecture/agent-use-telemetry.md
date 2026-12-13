@@ -198,7 +198,9 @@ cached for 60 seconds per caller, scope and minute, unless a read degraded.
   `actor` is one of the caller's folded spellings (`own_actor_spellings` in
   `server/code/app/call_identity.py`). When those spellings cannot be read, the report
   keeps its aggregates and notes the degradation `identity/own_actor_spellings_unread`;
-  it never widens to `all`.
+  it never widens to `all`. The report reads the caller's own rows, and notes
+  `no_own_sessions` when it finds none, only when the caller is not admin on every
+  namespace it shows: past the 50 repositories, `own` can go to a maintainer of all 50.
 - The org-wide form ranks the caller's repositories by events, then calls, and reports
   the 50 most active, within 10 million rows scanned and 1,000 namespaces; the
   `repositories_truncated` note counts the rest. The ceiling is what the report reads

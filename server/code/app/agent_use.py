@@ -317,9 +317,13 @@ async def _report(
         clients=clients,
         window=window,
     )
-    # Whose sessions code.agent_sessions shows for this scope.
+    # Whose sessions code.agent_sessions shows for this scope. The caller's own rows (and
+    # the note when there are none) matter only when it does not maintain every namespace
+    # the report shows: past the 50 shown, the list can say `own` to a maintainer of all.
     visible = visible_sessions(scope, reach)
-    own = await _own_spellings(org) if visible == "own" and namespaces else None
+    own = (
+        await _own_spellings(org) if namespaces and not reach.admin.issuperset(namespaces) else None
+    )
     read = await report_reads(OP, lambda: _read(q, own)) if namespaces else _EMPTY_READ
     if scope.capped or any(
         len(rows) >= ROW_CAP

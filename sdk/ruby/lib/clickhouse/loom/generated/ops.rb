@@ -603,7 +603,7 @@ module ClickHouse
       # The `code.*` operations.
       class CodeOps < OpGroup
         # `code.agent_sessions` (viewer, read-only).
-        # The coding-agent sessions of a scope the caller may see, latest activity first:
+        # The coding-agent sessions of a scope the caller may see, latest activity first.
         def agent_sessions(body = nil, request_options: nil, **fields)
           call_op("code.agent_sessions", body, fields, request_options)
         end

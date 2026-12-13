@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `code.agent_sessions`
 
-The coding-agent sessions of a scope the caller may see, latest activity first: everyone's on the namespaces it maintains, its own elsewhere.
+The coding-agent sessions of a scope the caller may see, latest activity first.
 
 `POST /v1/code.agent_sessions` · not served over MCP · role `viewer` · read
 
@@ -27,7 +27,7 @@ The coding-agent sessions of a scope the caller may see, latest activity first: 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `sessions` | `list[SessionRow]` |  |
+| `sessions` | `list[SessionRow]` | One page of sessions, latest activity first. |
 | `next_cursor` | `str` | Pass as cursor for the next page; '' at the end. |
 | `visible` | `Literal['all', 'own']` | Whose sessions the list holds: everyone's to a maintainer of every repository in the scope, else the caller's own and everyone's on the namespaces it maintains. |
 | `empty_reason` | `str` | Why page 1 is empty; '' when it is not. |

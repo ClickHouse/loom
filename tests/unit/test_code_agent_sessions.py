@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,13 +19,16 @@ from server.code.api.models_agent_use import (
     CodeAgentSessionsInput,
     CodeAgentSessionsOutput,
     CodeAgentUseInput,
+    CodeAgentUseOutput,
 )
 from server.code.app import agent_use as app
 from server.code.app.reach import CodeReach
 from server.code.domain import agent_use as au
+from server.code.domain.agent_use_cursor import MAX_CURSOR_CHARS
 from server.code.store.index import CodeRepo
 from server.core import request_work
 from server.core.ch import statement_timeout_var
+from server.core.datetimes import utc_now
 from server.core.errors import (
     BackendTimeoutError,
     CursorFiltersChangedError,
@@ -49,7 +52,9 @@ CONFIGS = [
     SimpleNamespace(org=ORG, namespace="ns-b", git_dir="/m/web", repo="acme/web"),
 ]
 READABLE = frozenset({"ns-a", "ns-a-rel", "ns-b"})
-NOW = datetime(2026, 12, 13, 8, 0, 30, tzinfo=UTC)
+# The handler's clock, taken from the wall clock: rows loaded at a fixed date would
+# pass the tables' 180-day TTL and could be dropped before they are read.
+NOW = utc_now().replace(second=30, microsecond=0)
 T0 = NOW - timedelta(days=2)
 
 
@@ -186,8 +191,12 @@ _V2 = base64.urlsafe_b64encode(
 
 @pytest.mark.parametrize(
     ("cursor", "error"),
-    [("@@@", CursorInvalidError), (_V2, CursorVersionUnknownError)],
-    ids=["undecodable", "version_2"],
+    [
+        ("@@@", CursorInvalidError),
+        ("e" * (MAX_CURSOR_CHARS + 1), CursorInvalidError),
+        (_V2, CursorVersionUnknownError),
+    ],
+    ids=["undecodable", "too_long", "version_2"],
 )
 def test_a_bad_cursor_is_refused_before_any_read(wired: Any, cursor: str, error: type) -> None:
     repo = wired(_Repo(), admin=set(READABLE), own=[])
@@ -280,12 +289,16 @@ def test_past_the_reports_50_both_ops_say_own_unless_every_listed_one_is_maintai
     monkeypatch.setattr(app, "code_reach", code_reach)
     app._REPORT_CACHE.clear()
 
-    async def report() -> str:
+    async def report() -> CodeAgentUseOutput:
         degradations.begin()
         request_work.begin()
-        return (await app.handle_code_agent_use(CodeAgentUseInput(org=ORG))).sessions_visible
+        return await app.handle_code_agent_use(CodeAgentUseInput(org=ORG))
 
-    assert asyncio.run(report()) == "own"
+    out = asyncio.run(report())
+    assert out.sessions_visible == "own"
+    # The caller maintains every repository the report shows: no own-rows read, no note.
+    assert repo.own_asked == []
+    assert "no_own_sessions" not in {n.code for n in out.notes}
     assert call().visible == "own"
     assert quietest in repo.listing.asked[0]["namespaces"]
 
