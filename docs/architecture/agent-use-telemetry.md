@@ -193,8 +193,9 @@ cached for 60 seconds per caller, scope and minute, unless a read degraded.
   namespaces. The answer holds no session id and no actor. `top_paths` lists answered
   paths, never a restricted namespace's: its rows hold digests and `redacted = 1`.
 - `sessions_visible` says whose sessions the scope shows the caller: `all` when the
-  caller holds admin on every namespace in it, else `own`, the rows whose `actor` is one
-  of the caller's folded spellings (`own_actor_spellings` in
+  caller holds admin on every namespace `code.agent_sessions` lists for it, past the
+  report's 50 repositories too, so the two ops never disagree; else `own`, the rows whose
+  `actor` is one of the caller's folded spellings (`own_actor_spellings` in
   `server/code/app/call_identity.py`). When those spellings cannot be read, the report
   keeps its aggregates and notes the degradation `identity/own_actor_spellings_unread`;
   it never widens to `all`.

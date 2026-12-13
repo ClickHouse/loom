@@ -99,6 +99,7 @@ class Scope:
 
     kind: ScopeKind
     candidates: tuple[str, ...]  # every readable namespace of the scope
+    listed: tuple[str, ...]  # the active namespaces code.agent_sessions lists
     repos: dict[str, list[str]]
     left_out: int  # active repositories not kept
     members_left_out: int | None  # group members among them; None outside a group scope
@@ -110,9 +111,10 @@ class Scope:
 
     @property
     def seen(self) -> Sequence[str]:
-        """The namespaces whose roles decide what the caller sees: the ones with activity,
+        """The namespaces whose roles decide what the caller sees, the same for both ops:
+        the active ones the session list covers, past the report's MAX_REPOSITORIES too,
         else every readable one of the scope."""
-        return self.namespaces or self.candidates
+        return self.listed or self.candidates
 
 
 def check_scope(inp: ScopeInput, op: str) -> None:
@@ -181,6 +183,11 @@ async def resolve_scope(
             op, lambda: CodeRepo().scope_activity(org, window, clients, namespaces=named)
         )
     kept, left_out, capped = report.keep_active(repos, activity, max_repositories=max_repositories)
+    listed = (
+        kept
+        if max_repositories is None
+        else report.keep_active(repos, activity, max_repositories=None)[0]
+    )
     members_left_out = None
     if kind == "repo_group":
         dropped = {ns for label in left_out for ns in repos[label]}
@@ -188,6 +195,7 @@ async def resolve_scope(
     return Scope(
         kind=kind,
         candidates=tuple(cands),
+        listed=tuple(ns for nss in listed.values() for ns in nss),
         repos=kept,
         left_out=len(left_out),
         members_left_out=members_left_out,
@@ -394,13 +402,13 @@ async def handle_code_agent_sessions(input: CodeAgentSessionsInput) -> CodeAgent
     own = await own_actor_spellings(org) if namespaces else []
     rows: list[report.SessionActivity] = []
     if admin_ns or own:
-        q = report.ReportQuery(
-            org=org, namespaces=tuple(namespaces), repos=(), clients=clients, window=window
-        )
         rows = await report_reads(
             SESSIONS_OP,
             lambda: CodeRepo().session_list(
-                q,
+                org,
+                window,
+                clients,
+                namespaces=namespaces,
                 admin_ns=admin_ns,
                 own=own,
                 after=(after.at, after.sid) if after else None,

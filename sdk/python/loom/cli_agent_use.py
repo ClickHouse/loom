@@ -122,7 +122,10 @@ def _repositories(rows: list[Any]) -> list[tuple[str, ...]]:
         )
         sums[repo] = [a + b for a, b in zip(sums.get(repo, [0] * 5), counts, strict=True)]
         net = r.get("tokens_saved_net")
-        saved[repo] = (saved.get(repo) or 0) + net if isinstance(net, int) else saved.get(repo)
+        if isinstance(net, int):
+            saved[repo] = (saved.get(repo) or 0) + net
+        else:
+            saved.setdefault(repo, None)
     return [
         (
             _line(repo),

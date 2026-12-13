@@ -627,20 +627,23 @@ class AgentUseMixin(CodeRepoBase):
 
     async def session_list(
         self,
-        q: ReportQuery,
+        org: str,
+        window: Window,
+        clients: tuple[str, ...],
         *,
+        namespaces: list[str],
         admin_ns: list[str],
         own: list[str],
         after: tuple[datetime, str] | None,
         limit: int,
     ) -> list[SessionActivity]:
-        """Up to `limit` sessions in scope, latest activity first, from after the
-        (last activity, session id) `after`: every session's on `admin_ns`, else only
-        rows whose actor is one of `own`."""
+        """Up to `limit` sessions on `namespaces` in the window, of the clients counted,
+        latest activity first, from after the (last activity, session id) `after`: every
+        session's on `admin_ns`, else only rows whose actor is one of `own`."""
         at, sid = after or (_EPOCH, "")
         params = {
-            **_window(q.org, q.window, q.clients),
-            "ns": list(q.namespaces),
+            **_window(org, window, clients),
+            "ns": namespaces,
             "admin_ns": admin_ns,
             "own": own,
             "has_cursor": int(after is not None),

@@ -15,7 +15,11 @@ from typing import Any
 
 import pytest
 
-from server.code.api.models_agent_use import CodeAgentSessionsInput, CodeAgentSessionsOutput
+from server.code.api.models_agent_use import (
+    CodeAgentSessionsInput,
+    CodeAgentSessionsOutput,
+    CodeAgentUseInput,
+)
 from server.code.app import agent_use as app
 from server.code.app.reach import CodeReach
 from server.code.domain import agent_use as au
@@ -32,6 +36,7 @@ from server.core.errors import (
 from server.observability import degradations
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE
+from tests.unit.test_code_agent_use_handler import _Repo as _ReportRepo
 from tests.unit.test_code_agent_use_sql import _Recorded, event, trace
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
@@ -66,8 +71,8 @@ class _Repo:
     async def scope_activity(self, *a: Any, **kw: Any) -> dict[str, tuple[int, int]]:
         return self.activity
 
-    async def session_list(self, q: au.ReportQuery, **kw: Any) -> list[au.SessionActivity]:
-        self.asked.append({"q": q, **kw})
+    async def session_list(self, *a: Any, **kw: Any) -> list[au.SessionActivity]:
+        self.asked.append(kw)
         self.timeouts.append(statement_timeout_var.get())
         if self.fail is not None:
             raise self.fail
@@ -122,7 +127,7 @@ def test_the_visibility_predicate_is_bound_with_admin_namespaces_and_own_spellin
     out = call()
     (asked,) = repo.asked
     assert (asked["admin_ns"], asked["own"]) == (["ns-b"], ["bob"])
-    assert sorted(asked["q"].namespaces) == sorted(READABLE)
+    assert sorted(asked["namespaces"]) == sorted(READABLE)
     assert asked["after"] is None and asked["limit"] == 51
     assert out.visible == "own" and out.empty_reason == "" and out.next_cursor == ""
     assert [(s.session_id, s.own) for s in out.sessions] == [("s1", True), ("s2", False)]
@@ -166,7 +171,7 @@ def test_the_branch_narrows_to_one_sibling_and_binds_the_cursor(wired: Any) -> N
     rows = [_row(f"s{i}", T0 - timedelta(minutes=i)) for i in range(3)]
     repo = wired(_Repo(rows), admin={"ns-a", "ns-a-rel"}, own=[])
     first = call(namespace="ns-a", branch="ns-a-rel", limit=1)
-    assert repo.asked[0]["q"].namespaces == ("ns-a-rel",)
+    assert repo.asked[0]["namespaces"] == ["ns-a-rel"]
     assert [s.session_id for s in first.sessions] == ["s0"] and first.next_cursor
     with pytest.raises(CursorFiltersChangedError):
         call(namespace="ns-a", limit=1, cursor=first.next_cursor)
@@ -239,7 +244,50 @@ def test_every_active_repository_is_listed_past_the_reports_50(
     monkeypatch.setattr(app, "code_reach", code_reach)
     repo.activity = {c.namespace: (1, 0) for c in many}
     call()
-    assert len(repo.asked[0]["q"].namespaces) == au.MAX_REPOSITORIES + 5
+    assert len(repo.asked[0]["namespaces"]) == au.MAX_REPOSITORIES + 5
+
+
+def test_past_the_reports_50_both_ops_say_own_unless_every_listed_one_is_maintained(
+    wired: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Admin on the 50 busiest repositories, the ones the report keeps, not on the 51st.
+    many = [
+        SimpleNamespace(org=ORG, namespace=f"n{i:02d}", git_dir=f"/m/{i}", repo=f"acme/r{i:02d}")
+        for i in range(au.MAX_REPOSITORIES + 1)
+    ]
+    monkeypatch.setattr(app, "configured_repos", lambda: many)
+    readable = frozenset(c.namespace for c in many)
+    quietest = many[-1].namespace
+
+    class _Both(_ReportRepo):
+        """The report's statements, and the session list of `listing`."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.listing = _Repo()
+
+        async def scope_activity(self, *a: Any, **kw: Any) -> dict[str, tuple[int, int]]:
+            return {c.namespace: (len(many) - i, 0) for i, c in enumerate(many)}
+
+        async def session_list(self, *a: Any, **kw: Any) -> list[au.SessionActivity]:
+            return await self.listing.session_list(*a, **kw)
+
+    repo = wired(_Both(), admin=set(), own=["bob"])
+
+    async def code_reach(org: str) -> CodeReach:
+        return CodeReach(readable=readable, admin=readable - {quietest})
+
+    monkeypatch.setattr(app, "code_reach", code_reach)
+    app._REPORT_CACHE.clear()
+
+    async def report() -> str:
+        degradations.begin()
+        request_work.begin()
+        return (await app.handle_code_agent_use(CodeAgentUseInput(org=ORG))).sessions_visible
+
+    assert asyncio.run(report()) == "own"
+    assert call().visible == "own"
+    assert quietest in repo.listing.asked[0]["namespaces"]
 
 
 @pytest.mark.parametrize(
@@ -273,7 +321,7 @@ def test_a_list_a_ceiling_cuts_reads_the_busiest_and_is_noted(
         return degradations.current()
 
     assert "code_index: agent_use_rows_capped" in asyncio.run(run())
-    assert sorted(repo.asked[0]["q"].namespaces) == listed
+    assert sorted(repo.asked[0]["namespaces"]) == listed
 
 
 # ---- the statement on clickhouse-local -----------------------------------------------------
@@ -291,9 +339,9 @@ def _on(wired: Any, ch: _Recorded, *, admin: set[str], own: list[str]) -> None:
         async def scope_activity(self, *a: Any, **kw: Any) -> dict[str, tuple[int, int]]:
             return await store.scope_activity(*a, **kw)
 
-        async def session_list(self, q: au.ReportQuery, **kw: Any) -> list[au.SessionActivity]:
-            self.asked.append({"q": q, **kw})
-            return await store.session_list(q, **kw)
+        async def session_list(self, *a: Any, **kw: Any) -> list[au.SessionActivity]:
+            self.asked.append(kw)
+            return await store.session_list(*a, **kw)
 
     wired(_Live(), admin=admin, own=own)
 
