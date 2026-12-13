@@ -48,6 +48,21 @@ async def keep_served[H: _Hit](org: str, hits: list[H]) -> tuple[list[H], int]:
     return [h for h, gone in zip(hits, flags, strict=True) if not gone], sum(flags)
 
 
+async def keep_served_apart[H: _Hit](
+    org: str, page: list[H], pools: list[H]
+) -> tuple[list[H], list[H]]:
+    """The served hits of a page and of the wider pools its legs ranked, each in order.
+    Under the Postgres authority one read of the heads judges both. Under the ClickHouse
+    authority a hit is stale only beside a newer one of its address, so each list is
+    judged on its own: a newer version that ranks in a pool and not on the page takes no
+    address off the page."""
+    if not pg.enabled():
+        return (await keep_served(org, page))[0], (await keep_served(org, pools))[0]
+    kept, _ = await keep_served(org, [*page, *pools])
+    alive = {id(h) for h in kept}
+    return [h for h in page if id(h) in alive], [h for h in pools if id(h) in alive]
+
+
 class _Ranked(_Hit, Protocol):
     @property
     def chunk_idx(self) -> int: ...

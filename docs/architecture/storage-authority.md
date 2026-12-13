@@ -1880,13 +1880,16 @@ new version at an address retires the older versions' chunks once its document r
 stored, so two live versions are the state of a write in flight, of a write of a build one
 release behind, or of an insert whose outcome was not confirmed. A candidate is left out
 only when a newer one of its address stays, so no address leaves a page by this rule. A
-full page that left one out is fetched once more, twice as deep, `stale_dropped` counts
-what was left out, and fusion keys a chunk by its version under this authority too. The
-rule reads nothing: a search with no write in flight leaves nothing out and sends the
-statements it sends without the rule. `knowledge.outline`, the chunks
-`knowledge.synthesize` reads and `memory.stack`'s knowledge section take the same check.
-A search serves the newest version among the passages it ranked, so a query that only
-the older version matches returns the older one until its retirement lands.
+search of a namespace with assigned sources also checks the wider pools its legs ranked,
+which rank the checked copies: the page and the pools are judged apart
+(`keep_served_apart`), so a newer version that ranks in a pool and not on the page takes
+no address off the page. A full page that left one out is fetched once more, twice as
+deep, `stale_dropped` counts what was left out, and fusion keys a chunk by its version
+under this authority too. The rule reads nothing: a search with no write in flight leaves
+nothing out and sends the statements it sends without the rule. `knowledge.outline`, the
+chunks `knowledge.synthesize` reads and `memory.stack`'s knowledge section take the same
+check. A search serves the newest version among the passages it ranked, so a query that
+only the older version matches returns the older one until its retirement lands.
 
 The statements do not decide it. A newest-version term in the ranking and row-read
 statements costs every search, covers the lexical leg alone, and returns no passage of

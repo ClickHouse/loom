@@ -42,8 +42,8 @@ class LegPools:
     ) -> tuple[dict[Leg, list[ChunkHit]], list[ChunkHit]]:
         """Filter ordinary heads before they can shadow a checked source copy."""
         ch.set_query_tag("knowledge.search.serving_legs")
-        candidates = [*fallback, *(hit for pool in self.pools.values() for hit in pool)]
-        kept, _dropped = await pg_serving.keep_served(self.query.org, candidates)
+        pooled = [hit for pool in self.pools.values() for hit in pool]
+        page, kept = await pg_serving.keep_served_apart(self.query.org, fallback, pooled)
         alive = {id(hit) for hit in kept}
         out: dict[Leg, list[ChunkHit]] = {}
         for leg, pool in self.pools.items():
@@ -54,7 +54,7 @@ class LegPools:
                 if id(hit) in alive and key not in seen:
                     seen.add(key)
                     out[leg].append(hit)
-        return out, [hit for hit in fallback if id(hit) in alive]
+        return out, page
 
 
 def fused_rows(top_k: int) -> int:

@@ -140,6 +140,61 @@ async def test_under_clickhouse_a_page_of_one_version_an_address_is_fetched_once
 
 
 @pytest.mark.asyncio
+async def test_under_clickhouse_a_newer_version_in_a_wider_pool_takes_no_address_off_the_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fused search's legs fetch wider than its page, and a search of a namespace with
+    assigned sources judges the page and the legs' pools together. The newer version of an
+    address ranks in a pool and not on the page: the page keeps its hit of the address,
+    and the pools, which rank the checked copies, keep the newer version alone. Fails
+    when the page loses the address, or a pool keeps both versions."""
+    from server.knowledge.app import search_legs
+    from server.knowledge.app.search import HybridSearchQuery
+
+    old, new, other = _hit("n", "a.md", 1, 10), _hit("n", "a.md", 2, 20), _hit("n", "b.md", 1, 1)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    legs = search_legs.LegPools(
+        HybridSearchQuery("o", ("n",), "fake", [1.0], 2),
+        {"semantic": [old, other, new], "lexical": [old]},
+        2,
+        1.0,
+    )
+    pools, page = await legs.serving([old, other])
+    assert page == [old, other]
+    assert pools == {"semantic": [other, new], "lexical": []}
+
+
+@pytest.mark.asyncio
+async def test_one_read_of_the_heads_judges_a_page_and_its_wider_pools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a hit is served or not whatever list holds it, so the
+    page and the pools take one read of the heads between them."""
+    from server.knowledge.app import search_legs
+    from server.knowledge.app.search import HybridSearchQuery
+
+    asked: list[list[tuple[str, str]]] = []
+
+    async def heads(org: str, sources: list[tuple[str, str]]) -> dict[Any, Serving]:
+        asked.append(list(sources))
+        return {("n", "a.md"): _HEAD}
+
+    old, new, other = _hit("n", "a.md", 2, 20), _hit("n", "a.md", 3, 30), _hit("n", "b.md", 1, 1)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_documents, "serving", heads)
+    legs = search_legs.LegPools(
+        HybridSearchQuery("o", ("n",), "fake", [1.0], 2),
+        {"semantic": [old, other, new], "lexical": [old]},
+        2,
+        1.0,
+    )
+    pools, page = await legs.serving([old, other])
+    assert len(asked) == 1
+    assert page == [other]
+    assert pools == {"semantic": [other, new], "lexical": []}
+
+
+@pytest.mark.asyncio
 async def test_one_read_judges_a_page_across_namespaces(monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[list[tuple[str, str]]] = []
 
