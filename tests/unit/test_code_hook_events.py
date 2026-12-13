@@ -370,7 +370,7 @@ def test_with_the_trace_log_off_every_event_is_dropped_as_log_off(ch: _CH, monke
 
 
 def test_an_insert_failure_reaches_the_caller(monkeypatch, ch: _CH) -> None:
-    """The hook keeps its spool on a non-2xx, so the failure is not swallowed."""
+    """A hook posts a batch again after a non-2xx, so the failure is not swallowed."""
     ch.fail = RuntimeError("ClickHouse is down")
     with pytest.raises(RuntimeError, match="ClickHouse is down"):
         _post({"events": [_event()]})

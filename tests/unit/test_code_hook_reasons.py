@@ -1,17 +1,20 @@
 """The closed sets a code hook writes to `code.hook_events`
 (`server/code/domain/hook_events.py`): the reasons a call ran locally are the code
-hook's pass reasons with the new ones, and the decision and follow-up tuples are the
-table's Enum8 values in order. CH-free."""
+hook's pass reasons with the new ones, the decision and follow-up tuples are the
+table's Enum8 values in order, and the agent-use page lists every event field and reason.
+CH-free."""
 
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from server.code.api.models_outcome import SHUNT_PASS_REASONS
 from server.code.domain import hook_events
 from tests.unit.schema_ddl import columns
 
 _ENUM_VALUE = re.compile(r"'(\w+)' = (\d+)")
+_PAGE = Path(__file__).resolve().parents[2] / "docs" / "features" / "code-index" / "agent-use.md"
 
 
 def _enum(column: str) -> list[tuple[str, int]]:
@@ -59,3 +62,12 @@ def test_the_event_model_takes_exactly_the_closed_values() -> None:
     fields = hook_events.CodeHookEvent.model_fields
     assert fields["decision"].annotation.__args__ == hook_events.DECISIONS  # type: ignore[union-attr]
     assert fields["follow"].annotation.__args__ == hook_events.FOLLOWS  # type: ignore[union-attr]
+
+
+def test_the_agent_use_page_lists_every_event_field_and_reason() -> None:
+    """The `events` description points at the page, so it names every field and, per
+    decision, exactly the reasons it takes."""
+    rows = dict(re.findall(r"^\| `(\w+)` +\| (.*?) +\|", _PAGE.read_text(), flags=re.M))
+    assert set(hook_events.CodeHookEvent.model_fields) <= set(rows)
+    for decision, reasons in hook_events.REASONS_BY_DECISION.items():
+        assert {r.strip("'") for r in re.findall(r"`([^`]*)`", rows[decision])} == reasons

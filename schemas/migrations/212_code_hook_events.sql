@@ -11,7 +11,8 @@
 -- The bloom indexes are for a read of one session's events and a read of a caller's own
 -- events by `actor`; the user erasure's `(user_id OR actor)` match reads the org's rows
 -- whole, as on the trace table.
--- No earlier build reads or writes the table.
+-- No earlier build inserts into the table or serves a read of it; its namespace purge
+-- finds the table by its org and namespace columns and deletes a namespace's rows.
 CREATE TABLE IF NOT EXISTS loom.code_hook_events
 (
     `ts` DateTime64(3),                                -- when the hook judged the call (client clock, bounded on ingest)

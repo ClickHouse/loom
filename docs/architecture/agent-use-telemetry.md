@@ -165,9 +165,10 @@ when to file such an erasure again.
 - A build that predates `code.hook_events` answers it with the unknown-op error and
   stores nothing; a batch it refused is stored only when its caller posts it again to
   a newer replica.
-- Its saga and census do not know `loom.code_hook_events`, so an erasure it runs leaves
-  the hook events in its scope and still records `completed`; rule 235 says when to file
-  it again.
+- Its `code_index.purge` step finds `loom.code_hook_events` in `system.columns` and
+  deletes a namespace's rows with `ALTER TABLE … DELETE`, so a namespace erasure or
+  retire it runs covers the table. Its `user_id` erasure leaves the user's hook events
+  and still records `completed`; rule 235 says when to file such an erasure again.
 - A replica that runs the new code before its boot migration answers `code.hook_events`
   with a 5xx, as for any failed insert.
 

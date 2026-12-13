@@ -104,7 +104,7 @@ class AgentUseMixin(CodeRepoBase):
         """One batch, answered once its part is written (a waited async insert), so the
         hook may delete what it posted on a 2xx. `token` names the batch's events: a re-post
         of the same events is dropped by insert dedup. Not caught: a failure reaches the
-        hook, which keeps its spool."""
+        hook, which may post the batch again."""
         await self._ch.insert(
             HOOK_EVENTS,
             rows,

@@ -950,7 +950,7 @@ Record what a code hook decided about the local reads and searches of one sessio
 | `session_id` | `str` | required | The client's session id; required. |
 | `client` | `str` | `'unknown'` | The hook client id; a value that names no hook client is stored as unknown. |
 | `hook_version` | `str` | `''` | The plugin or bundle version that wrote the events. |
-| `events` | `list[dict[str, Any]]` | required | Up to 200 events, each validated on its own: event_id, ts_ms, tool, path, start_line, end_line, pattern, decision, reason, tokens, answer_tokens, answer_op, answer_tool, as_of_commit, base_commit, follows_event, follows_trace, follow… |
+| `events` | `list[dict[str, Any]]` | required | Up to 200 events of this session, each checked on its own; the event fields are listed on the agent-use page. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

@@ -1295,7 +1295,7 @@ export interface CodeHookEventsInput {
   client?: string;
   /** The plugin or bundle version that wrote the events. */
   hook_version?: string;
-  /** Up to 200 events, each validated on its own: event_id, ts_ms, tool, path, start_line, end_line, pattern, decision, reason, tokens, answer_tokens, answer_op, ans */
+  /** Up to 200 events of this session, each checked on its own; the event fields are listed on the agent-use page. */
   events: Array<Record<string, unknown>>;
 }
 

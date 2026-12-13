@@ -4596,11 +4596,13 @@ full stop covers it.
      `tests/integration/test_curator.py` that N refuses such a reason from a caller;
      the mixed-version gate does not check this rule.
 235. **Code hook events** (`loom.code_hook_events`, migration `212_code_hook_events.sql`):
-     N-1 neither reads nor writes the table and answers `code.hook_events` with the
-     unknown-op error, so a batch it refused is stored only when its caller posts it
-     again to N. N-1's saga and census do not know the table, so an erasure N-1 runs
-     leaves the hook events in its scope and still records `completed`; file every
-     erasure completed since the rollout began again once N serves alone
+     N-1 never inserts into the table, serves no read of it and answers
+     `code.hook_events` with the unknown-op error, so a batch it refused is stored only
+     when its caller posts it again to N. N-1's `code_index.purge` step finds the table
+     in `system.columns` and deletes a namespace's rows with `ALTER TABLE … DELETE`, so
+     a namespace erasure or retire that N-1 runs covers the table. N-1's `user_id`
+     erasure leaves the user's hook events and still records `completed`; file the
+     `user_id` erasures completed since the rollout began again once N serves alone
      ([agent-use telemetry](agent-use-telemetry.md#rolling-upgrade)). A rollback leaves
      the table and its rows, which age out under its 180-day TTL.
      `tests/unit/test_code_agent_use_migration.py` checks the table, and the

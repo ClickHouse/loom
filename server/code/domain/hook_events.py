@@ -1,8 +1,6 @@
 """The events a coding agent's code hook posts to `code.hook_events`: the closed decision,
 reason and follow-up sets it writes, one event's shape, and the per-event checks that keep
-or drop each one. Pure: the handler stamps identity, digests and inserts.
-
-The plugin mirrors the sets in integrations/claude-code-plugin/lib/code-contract.mjs."""
+or drop each one. Pure: the handler stamps identity, digests and inserts."""
 
 from __future__ import annotations
 
@@ -73,8 +71,8 @@ DROPPED_REASONS: tuple[str, ...] = (
     "log_off",
 )
 MAX_EVENTS = 200  # not a setting: the op's schema, which every SDK is generated from
-# The `ts` an event may carry, around the server's clock: the hook's spool keeps a line
-# 7 days, so an older one or one from the future is a client clock to distrust.
+# The ts window around the server's clock: an event outside it carries a client clock to
+# distrust.
 STALE_AFTER = timedelta(days=30)
 FUTURE_SKEW = timedelta(minutes=10)
 

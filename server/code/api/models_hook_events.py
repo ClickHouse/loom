@@ -30,10 +30,8 @@ class CodeHookEventsInput(_CodeIdentity):
     events: list[dict[str, Any]] = Field(
         max_length=MAX_EVENTS,
         description=(
-            "Up to 200 events, each validated on its own: event_id, ts_ms, tool, path, "
-            "start_line, end_line, pattern, decision, reason, tokens, answer_tokens, "
-            "answer_op, answer_tool, as_of_commit, base_commit, follows_event, "
-            "follows_trace, follow, trace_run_id."
+            "Up to 200 events of this session, each checked on its own; the event fields "
+            "are listed on the agent-use page."
         ),
     )
 
