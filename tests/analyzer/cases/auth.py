@@ -47,6 +47,7 @@ async def _scim(ch: RecordingCH, c: dict[str, Any]) -> None:
     await scim._orgs_beyond("alice", {ORG})
     await scim._orgs_beyond("alice", set())  # a subject the email no longer reaches: NOT IN []
     await scim._held_by_another_inactive("id", "alice")
+    await scim.deleted_subjects(["alice"])  # a restore's read of who was deleted
     await revocation.refresh()
     await revocation.revoked_outright("alice")
     await revocation.stored("alice")

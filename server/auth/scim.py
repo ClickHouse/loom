@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any
 from server.auth import login, revocation, service_accounts
 from server.auth.scim_people import refuses_subject as refuses_subject
 from server.auth.scim_people import requires_provisioning as requires_provisioning
-from server.core import leases, scim_tokens, shielded
+from server.core import ch_params, leases, scim_tokens, shielded
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc
 from server.core.grant_sql import LIVE_GRANT
@@ -210,6 +210,21 @@ async def any_deactivated(emails: list[str]) -> bool:
         if row is not None:
             return True
     return False
+
+
+async def deleted_subjects(subjects: Sequence[str]) -> set[str]:
+    """Those of `subjects` a deleted SCIM user's row names."""
+    named: set[str] = set()
+    with own_write_reads():  # a delete may have landed a moment ago on another replica
+        for part in ch_params.chunks(sorted(set(subjects))):
+            rows = await get_client().query_all(
+                f"SELECT DISTINCT arrayJoin(arrayIntersect(subjects, {{subjects:Array(String)}})) "
+                f"AS subject FROM {TABLE} FINAL "
+                "WHERE deleted AND hasAny(subjects, {subjects:Array(String)})",
+                params={"subjects": part},
+            )
+            named.update(str(row["subject"]) for row in rows)
+    return named
 
 
 async def create(

@@ -321,10 +321,12 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/knowledge/store/restore.py": {("unretire", "DELETE FROM", "{SUPERSESSIONS_TABLE}"): 1},
     # The stopped owner and namespace lease scope deletion to knowledge sources; an
-    # erased owner's worker rows go the same way.
+    # erased owner's worker rows go the same way, and so do, in a restore, the worker
+    # rows bound to accounts that are gone.
     "server/knowledge/store/sources.py": {
         ("erase_connected_owner", "DELETE FROM", "{TABLE}"): 1,
         ("erase_worker_owner", "DELETE FROM", "{TABLE}"): 1,
+        ("erase_worker_accounts", "DELETE FROM", "{TABLE}"): 1,
     },
     "server/memory/app/reembed.py": {
         ("in_database_sql", "INSERT INTO", "loom.{table}"): 1,

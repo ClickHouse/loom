@@ -18,7 +18,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import authority_copy, object_store, pg
+from server.core import authority_copy, ch_params, object_store, pg
 from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import SESSION_TABLES, parse_session_scope
@@ -67,6 +67,7 @@ from server.knowledge.domain.chunk_terms import CHUNK_ROWS
 from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
+    WORKER_ACCOUNT_ROWS,
     WORKER_HISTORY,
     worker_owner_rows,
 )
@@ -1154,6 +1155,25 @@ async def worker_source_residue(
     return int(row["n"])
 
 
+async def worker_account_residue(
+    org: str, connections: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The org's raw worker rows bound to `connections` in every namespace
+    (`WORKER_ACCOUNT_ROWS`), counted with sequential consistency, so a row another
+    replica wrote still counts."""
+    total = 0
+    with sequential_reads():
+        for part in ch_params.chunks(list(connections)):
+            row = await (ch or _default_client()).query_one(
+                f"SELECT count() AS n FROM loom.knowledge_sources WHERE {WORKER_ACCOUNT_ROWS}",
+                params={"org": org, "connections": part},
+            )
+            if row is None or "n" not in row:
+                raise RuntimeError("worker_source_census_unavailable")
+            total += int(row["n"])
+    return total
+
+
 def _pg_census(scope_type: str) -> dict[str, str]:
     """The Postgres authority's substrates a scope counts, only under that authority; none
     for a session, whose raw turns Postgres never holds."""
@@ -1403,8 +1423,8 @@ async def _owned_on_first_page(bucket: str, org: str, namespace: str) -> int:
 
 
 async def connected_restore_residue(*, ch: _CHClient | None = None) -> int:
-    """Offline restore purges all account and connected-source history in this deployment;
-    worker rows are counted too, so the census cannot pass while worker history exists."""
+    """Offline restore purges all account and native connected-source history in this
+    deployment."""
     from server.core.ch import set_query_tag
 
     set_query_tag("erasure.connected_accounts.restore")
@@ -1413,7 +1433,7 @@ async def connected_restore_residue(*, ch: _CHClient | None = None) -> int:
     with sequential_reads():
         for table, predicate in (
             ("loom.connected_accounts", "1"),
-            ("loom.knowledge_sources", f"credential_mode = 'connected' OR {WORKER_HISTORY}"),
+            ("loom.knowledge_sources", f"credential_mode = 'connected' AND NOT {WORKER_HISTORY}"),
         ):
             row = await client.query_one(f"SELECT count() AS n FROM {table} WHERE {predicate}")
             if row is None or "n" not in row:

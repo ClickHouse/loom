@@ -30,8 +30,9 @@ At session end every org minted by `unique_org` is purged from ClickHouse and
 the residue is counted; LOOM_IT_KEEP_ROWS=1 keeps the rows for debugging.
 Without LOOM_CH_HOST there is no store to purge from, and the run warns.
 A source registry row written for a source worker is deleted when its test
-ends (`worker_source_org`): `loom reconcile` refuses a deployment that holds
-one, and the restore drills run before the purge.
+ends (`worker_source_org`): after a ClickHouse restore `loom reconcile` removes
+one whose account Postgres does not hold and refuses one no account can vouch
+for, and the restore drills run before the purge.
 
 Every async test and fixture runs on one event loop (pyproject.toml). A test that
 leaves this process's Postgres pool or ClickHouse client on another loop (one

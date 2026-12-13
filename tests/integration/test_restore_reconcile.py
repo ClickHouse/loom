@@ -234,9 +234,10 @@ async def test_a_clickhouse_restore_is_reconciled(
     rc = await cli_restore.reconcile(
         "clickhouse", point, apply=True, live=True, ch=stores, steps=[]
     )
-    # `loom reconcile` refuses while any org holds source worker history: the orgs
-    # name the test that left it.
-    assert rc == 0, f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
+    # After a ClickHouse restore `loom reconcile` refuses a worker row that names no
+    # owner or no worker account, and removes a registration whose account Postgres
+    # does not hold: the orgs name the test that left a worker row.
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
     assert _ch_text(ch_client, o.org, _SECRET) == 0
     # The replayed erasure reads completed in the restored ledger: nothing for the
     # recovery worker to resume.
@@ -298,7 +299,7 @@ async def test_a_postgres_restore_is_reconciled(
     assert heads == 1  # the erased memory is a live head again
 
     rc = await cli_restore.reconcile("postgres", point, apply=True, live=True, ch=stores, steps=[])
-    assert rc == 0, f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
     assert not await pg.fetchval(
         "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND user_id = 'u1'", o.org
     )
@@ -450,7 +451,7 @@ async def test_no_report_names_a_revision_the_authority_lost_before_or_after_the
     rc = await cli_restore.reconcile(
         "postgres", loss.point, apply=True, live=True, ch=stores, steps=[]
     )
-    assert rc == 0, f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
     after = await _reports(loss)
     for op in REPORTS:
         assert after[op] == before[op], (op, differing(after[op], before[op]))
@@ -545,7 +546,7 @@ async def test_a_point_read_a_search_a_listing_a_history_and_an_inspection_retur
     rc = await cli_restore.reconcile(
         "postgres", loss.point, apply=True, live=True, ch=stores, steps=[]
     )
-    assert rc == 0, f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
     await served()
 
 
@@ -612,7 +613,7 @@ async def test_a_later_page_of_a_search_serves_no_document_of_a_rewrite_the_auth
     rc = await cli_restore.reconcile(
         "postgres", loss.point, apply=True, live=True, ch=stores, steps=[]
     )
-    assert rc == 0, f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
+    assert rc == 0, f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}"
     await walked()
 
 

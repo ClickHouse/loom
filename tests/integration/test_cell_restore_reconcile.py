@@ -230,11 +230,11 @@ async def test_erased_permanent_org_reconciles_after_metadata_restore(
     result = await reconciliation.reconcile(
         restored, point, apply=True, live=False, ch=ch, steps=[]
     )
-    # `loom reconcile` refuses while any org holds source worker history, and its
+    # After a Postgres restore `loom reconcile` reads no worker row of the registry; its
     # connected-account cleanup stops on a connected row it cannot retire: the orgs name
-    # the test that left it.
+    # the test that left one.
     assert result == (0 if restored == "postgres" else 2), (
-        f"orgs that hold source worker history: {worker_history_orgs(ch_client)}; "
+        f"orgs that hold source worker rows: {worker_history_orgs(ch_client)}; "
         f"connected source rows by org: {connected_source_orgs(ch_client)}"
     )
     assert await pg.fetchval("SELECT count(*) FROM loom.memory_current WHERE org=$1", org) == 0
