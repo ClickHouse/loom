@@ -486,6 +486,47 @@ test("a confirming outline the deadline leaves no time for is not made, and the 
   });
 });
 
+test("an answer the call has only past its deadline is recorded as none in time and gives back the denial it spent", async (t) => {
+  // An outline reply moves the clock to the deadline, as a stall of the host's
+  // event loop between the reply and the verdict does.
+  const now = Date.now.bind(Date);
+  let skipped = 0;
+  t.mock.method(Date, "now", () => now() + skipped);
+  let stallTo = 0;
+  const outline = (asOf, body) => {
+    if (stallTo) skipped += stallTo - Date.now();
+    stallTo = 0;
+    return OUTLINE["/v1/code.outline"](asOf, body);
+  };
+  await inSession({ "/v1/code.outline": outline, ...SYMBOL }, { LOOM_SHUNT_READ_CAP: "200" }, async ({ dir }) => {
+    const late = (call) => {
+      const ctx = ample();
+      stallTo = ctx.deadline;
+      return judge(call, ctx);
+    };
+    const grep = grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" });
+    const ranged = (limit) => readCall(dir, "src/a.cpp", { offset: 1, limit });
+    const answeredLate = [await late(grep), await late(ranged(300))];
+    assert.deepEqual(
+      answeredLate.map((v) => [v.action, ...v.events.map((e) => [e.decision, e.reason, e.answer_tokens])]),
+      [
+        ["allow", ["no_full_answer", "index_timeout", 0]],
+        ["allow", ["no_full_answer", "index_timeout", 0]],
+      ],
+    );
+    // In time, the symbol's one refusal and the file's two over-cap refusals are all still there.
+    const inTime = [await judge(grep, ample()), await judge(ranged(301), ample()), await judge(ranged(302), ample())];
+    assert.deepEqual(
+      inTime.map((v) => [v.action, v.events[0].decision]),
+      [
+        ["deny", "answered"],
+        ["deny", "answered"],
+        ["deny", "answered"],
+      ],
+    );
+  });
+});
+
 test("a git call the deadline leaves under 50 ms for is skipped: the call runs as index_timeout and asks nothing", async () => {
   await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir, seen }) => {
     const starved = () => ({ deadline: Date.now() + 100, segments: [], mcpTool });

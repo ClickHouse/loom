@@ -26,8 +26,8 @@
 // Fail-open: no token, no repository or an unindexed one, a lookup the index
 // did not answer in full, a file that may differ from the indexed commit, a
 // targeted read, a shell command of several parts → the call runs. A call the
-// adapter marks observe-only (`enforce: false`, as a Code Mode program's
-// call under OpenCode) is never refused: where it would be, it is recorded as
+// adapter does not mark `enforce: true` (such as a Code Mode program's call
+// under OpenCode) is never refused: where it would be, it is recorded as
 // observed and runs.
 // Bounds: the repository lookup (cached 10 min, 1 min when unanswered) gives
 // code.repos 2 s (LOOKUP_BOUND_MS), or LOOM_SHUNT_RESOLVE_TIMEOUT_MS when
@@ -655,13 +655,14 @@ function judgeToolCall(call) {
 /**
  * The verdict on one call. `ctx.deadline` is the epoch ms by which the client
  * must have its reply: a verdict ready only past it is allow, its answer
- * recorded as LATE_ANSWER and not kept. `ctx.segments` the read and search
- * segments of a shell command (parseBashBulkSegments), which the caller has
- * already parsed; `ctx.mcpTool` the adapter's name of an op's tool as the
- * model sees it; `ctx.readCaps` the adapter's READ_CAPS, what the client
- * shows of one call of each tool; `ctx.shellPrefix` the adapter's
- * SHELL_PREFIX, which names a shell segment's tool (`Bash:cat`). A call
- * without `enforce: true` is never refused (REFUSAL_UNVERIFIED).
+ * recorded as LATE_ANSWER and not kept, and the denial budget the answer spent
+ * given back. `ctx.segments` the read and search segments of a shell command
+ * (parseBashBulkSegments), which the caller has already parsed; `ctx.mcpTool`
+ * the adapter's name of an op's tool as the model sees it; `ctx.readCaps` the
+ * adapter's READ_CAPS, what the client shows of one call of each tool;
+ * `ctx.shellPrefix` the adapter's SHELL_PREFIX, which names a shell segment's
+ * tool (`Bash:cat`). A call without `enforce: true` is never refused
+ * (REFUSAL_UNVERIFIED).
  */
 export async function judge(call, ctx) {
   if (!planeEnabled("code")) return ALLOW;
@@ -707,9 +708,13 @@ export async function judge(call, ctx) {
   else if (call.kind === "grep") items = [await grepItem(job, call)];
   else items = await shellItems(job, call, bulks);
   items = items.filter(Boolean);
-  // The call may have run by now: neither an answer nor a rewrite reaches it.
-  if (Date.now() >= ctx.deadline)
+  // The call may have run by now: neither an answer nor a rewrite reaches it,
+  // and the model saw no refusal to spend a denial on.
+  if (Date.now() >= ctx.deadline) {
+    const spent = items.find((item) => item.text)?.answer.spent;
+    if (spent) writeCapCounts(sessionId, spendCapBudget(readCapCounts(sessionId), spent, -1));
     items = items.map(({ event, text }) => ({ event: text ? { ...event, ...LATE_ANSWER } : event }));
+  }
   const events = items.map((item) => item.event);
   const scope = { org: repo.org || "", namespace: repo.namespace };
   // Only a call that is one read or one search is refused, so at most one item answers.
@@ -731,7 +736,8 @@ export async function judge(call, ctx) {
 /** One judged read or search: its event, and for an answer its refusal `text`
  *  and what the answer stash keeps of it (`answer`: kind, path, sym, spans,
  *  lineCount, the op that answered, the ops it names with the one to call
- *  first leading, and the answer's trace). A verdict carries its decision
+ *  first leading, and the answer's trace), with the denial budget key the
+ *  answer spent (`spent`, "" for none). A verdict carries its decision
  *  (ran_locally when it names none), its reason and its follow-up fields. */
 function decided(job, tool, verdict, { tokens = 0, path: rel = "", span = { start: 0, end: 0 }, pattern = "" }) {
   const { text = "", answer = null } = verdict;
@@ -999,7 +1005,17 @@ async function readShapedItem(job, opts) {
   return ran({
     text,
     ...follow,
-    answer: { kind: "read", path: rel, sym: "", spans, lineCount, op: "code.outline", tools: ["code.symbol"], trace },
+    answer: {
+      kind: "read",
+      path: rel,
+      sym: "",
+      spans,
+      lineCount,
+      op: "code.outline",
+      tools: ["code.symbol"],
+      trace,
+      spent: verdict.capped ? rel : "",
+    },
   });
 }
 
@@ -1014,9 +1030,10 @@ async function readShapedItem(job, opts) {
  * single definition or does not answer in time; where the client may not show
  * a refusal it is only observed, asking nothing; a lookup or confirming outline
  * the deadline leaves no time for spends nothing, and neither does an outline
- * read at another commit: the renewed entry gets the symbol's answer. A
- * verdict that a changed file decided names it as `path`. `word` names the
- * tool in the refusal.
+ * read at another commit: the renewed entry gets the symbol's answer. An answer
+ * records its spend (`answer.spent`) for judge to give back when it comes past
+ * the deadline. A verdict that a changed file decided names it as `path`.
+ * `word` names the tool in the refusal.
  */
 async function grepVerdict(job, ctx, { compound, word }) {
   const symbol = ctx.isFile ? symbolInPattern(ctx.pattern) : "";
@@ -1088,6 +1105,7 @@ async function grepVerdict(job, ctx, { compound, word }) {
       op: "code.symbol",
       tools: ["code.symbol", "code.callers"],
       trace: String(result.trace_run_id || "").slice(0, 64),
+      spent: key,
     },
   };
 }

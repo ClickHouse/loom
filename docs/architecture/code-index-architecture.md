@@ -1682,14 +1682,14 @@ The code hook bundle (below) also carries adapters for Cursor (Grok Build), GitH
 CLI, Gemini CLI and OpenCode. Each client starts the hook and reads its verdict its own
 way:
 
-| Client | Started as | Refusal in | Allow output | Shell segments | Events posted by |
-| --- | --- | --- | --- | --- | --- |
-| Claude Code | `PreToolUse`, from the plugin's `hooks.json` | `permissionDecisionReason` of a `deny` | none | `Bash:<program>` | a detached flusher |
-| Codex | `PreToolUse codex`, from the Codex plugin's `hooks.json` | `permissionDecisionReason` of a `deny` | none | `Bash:<program>` | a detached flusher |
-| Cursor (Grok Build) | `PreToolUse cursor` before the tools its hook entry matches, `SessionEnd cursor` at its end | `user_message` and `agent_message` | `{}` | `Shell:<program>` | a detached flusher |
-| GitHub Copilot CLI | `PreToolUse copilot` before the tools its hook entry matches, `SessionEnd copilot` at its end | `permissionDecisionReason` | `{}` | `Bash:<program>` | a detached flusher |
-| Gemini CLI | `PreToolUse gemini` at `BeforeTool`, `SessionEnd gemini` at its end | `{"decision":"deny","reason":...}`, the one JSON object on stdout | `{}` | `Shell:<program>` | a detached flusher |
-| OpenCode | `opencode/plugin.mjs` in OpenCode's process, at `execute.before` | the error the hook throws, the call's result | the hook returns | `Shell:<program>` | OpenCode's process |
+| Client              | Started as                                                                                    | Refusal in                                                        | Allow output     | Shell segments    | Events posted by   |
+| ------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ---------------- | ----------------- | ------------------ |
+| Claude Code         | `PreToolUse`, from the plugin's `hooks.json`                                                  | `permissionDecisionReason` of a `deny`                            | none             | `Bash:<program>`  | a detached flusher |
+| Codex               | `PreToolUse codex`, from the Codex plugin's `hooks.json`                                      | `permissionDecisionReason` of a `deny`                            | none             | `Bash:<program>`  | a detached flusher |
+| Cursor (Grok Build) | `PreToolUse cursor` before the tools its hook entry matches, `SessionEnd cursor` at its end   | `user_message` and `agent_message`                                | `{}`             | `Shell:<program>` | a detached flusher |
+| GitHub Copilot CLI  | `PreToolUse copilot` before the tools its hook entry matches, `SessionEnd copilot` at its end | `permissionDecisionReason`                                        | `{}`             | `Bash:<program>`  | a detached flusher |
+| Gemini CLI          | `PreToolUse gemini` at `BeforeTool`, `SessionEnd gemini` at its end                           | `{"decision":"deny","reason":...}`, the one JSON object on stdout | `{}`             | `Shell:<program>` | a detached flusher |
+| OpenCode            | `opencode/plugin.mjs` in OpenCode's process, at `execute.before`                              | the error the hook throws, the call's result                      | the hook returns | `Shell:<program>` | OpenCode's process |
 
 Which calls each client refuses or only observes:
 [Clients with a code hook](../features/code-index/agent-use.md#clients-with-a-code-hook).
@@ -1736,8 +1736,9 @@ once the judge before it has finished (`lib/loom-client.mjs` keeps the call a re
 belongs to in module state), and none waits past the entry's deadline: a call the policy
 has not judged by then runs. The policy's own deadline is 150 ms earlier: a call whose turn
 comes after it runs unjudged, and an answer the policy has only after it, which a stall of
-OpenCode's event loop can cause, lets the call run and is recorded as `index_timeout` and
-not kept, since the call may already have run. Git runs synchronously and holds OpenCode's
+OpenCode's event loop can cause, lets the call run and is recorded as `index_timeout`. It
+is not kept, since the call may already have run, and the denial budget it spent is given
+back, since the model saw no refusal. Git runs synchronously and holds OpenCode's
 event loop while it runs. OpenCode runs a subagent in a child session, and the
 subagent's calls reach the same hook under the child's session id, so each is judged, and
 its budgets counted, under that session. OpenCode serves an MCP server's tools through
@@ -1766,14 +1767,14 @@ its first 2,000 lines; OpenCode: a `read` to 2,000 lines and 50 KB).
 
 A call after an answer of the same session follows it, in this order:
 
-| Row | Call | Event |
-| --- | --- | --- |
-| 1 | the identical call again | `ran_locally`, `repeat_allowed`, follow `re_ran` |
-| 2 | a whole read of the answered file, or a grep for the answered symbol | `ran_locally`, `repeat_allowed`, `worked_around` |
-| 3 | a ranged read inside the answer's lines (20 lines of slack, gaps of up to 20 joined) | its own decision, follow `followed` |
-| 4 | a read of a path a Loom code tool's answer returned (the capture hook's stash) | its own decision, `followed` with that answer's trace |
-| 5 | a grep after a Loom code tool's answer that abstained or returned no path | its own decision, `fell_back` with that trace |
-| 6 | under Codex, Cursor, Copilot CLI, Gemini CLI or OpenCode, a call of the `loom_code_symbol` or `loom_code_callers` tool an answer named | `observed`, `tool_follow`, `followed` |
+| Row | Call                                                                                                                                   | Event                                                 |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| 1   | the identical call again                                                                                                               | `ran_locally`, `repeat_allowed`, follow `re_ran`      |
+| 2   | a whole read of the answered file, or a grep for the answered symbol                                                                   | `ran_locally`, `repeat_allowed`, `worked_around`      |
+| 3   | a ranged read inside the answer's lines (20 lines of slack, gaps of up to 20 joined)                                                   | its own decision, follow `followed`                   |
+| 4   | a read of a path a Loom code tool's answer returned (the capture hook's stash)                                                         | its own decision, `followed` with that answer's trace |
+| 5   | a grep after a Loom code tool's answer that abstained or returned no path                                                              | its own decision, `fell_back` with that trace         |
+| 6   | under Codex, Cursor, Copilot CLI, Gemini CLI or OpenCode, a call of the `loom_code_symbol` or `loom_code_callers` tool an answer named | `observed`, `tool_follow`, `followed`                 |
 
 A call of a file that may differ from the indexed commit follows nothing. The MCP calls of
 Codex, Cursor, Copilot CLI, Gemini CLI and OpenCode carry no session, so the server cannot

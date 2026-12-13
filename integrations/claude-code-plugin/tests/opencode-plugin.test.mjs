@@ -7,7 +7,8 @@
 // the answer named that a Code Mode program makes, judges a subagent's call
 // under its session, and posts its events in process when the host disposes
 // it or the host's process runs out of work; an answer it has only past the
-// policy's deadline lets the call run and is neither recorded nor kept.
+// policy's deadline lets the call run, is recorded as index_timeout and is
+// not kept.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
