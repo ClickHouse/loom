@@ -1,7 +1,8 @@
 """knowledge.grep's page (`server.knowledge.app.grep`) over a fake store: lines in path and
 line order, the cursor at `limit + 1` and between documents, every line exactly once
-across pages, the page's byte, text and time bounds, the batch that shrinks to one
-unbounded document, the slots, the cursor's scope, readability, and the Postgres heads."""
+across pages, the page's byte, text and time bounds, the hit text fetched by key lists
+that fit one bound parameter, the batch that shrinks to one unbounded document, the slots,
+the cursor's scope, readability, and the Postgres heads."""
 
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.core import pg
+from server.core import ch_params, pg
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, TOO_MANY_BYTES_CODE
 from server.core.errors import (
     AuthInsufficientError,
@@ -80,8 +81,7 @@ class FakeStore:
         ]
 
     async def grep_texts(self, org: str, keys: Any, **_: Any) -> dict[GrepKey, tuple[int, str]]:
-        if keys:
-            self.texts_calls.append([tuple(k) for k in keys])
+        self.texts_calls.append([tuple(k) for k in keys])
         return {GrepKey(*k): self.docs[tuple(k)] for k in keys if tuple(k) in self.docs}
 
 
@@ -350,6 +350,19 @@ async def test_scanned_documents_counts_rows_read_up_to_the_stop(store: FakeStor
     # The second match, in 3.md, is the limit's extra line: rows 0-3 were read.
     assert (page.scanned_documents, _found(page)) == (4, [("team", "1.md", 1)])
     assert store.texts_calls == [[("team", "1.md"), ("team", "3.md")]]
+
+
+async def test_the_hit_keys_of_one_text_fetch_fit_one_bound_parameter(
+    store: FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.docs = {("team", f"notes/2025/meeting-{i:04}.md"): (1, "title: x\n") for i in range(4000)}
+    monkeypatch.setattr(grep.time, "monotonic", ManualClock(t=50.0).monotonic)
+    page = await _grep("absent")
+    # Every document is a hit row; the second batch's 3,936 keys take three fetches.
+    assert (page.scanned_documents, page.truncated) == (len(store.docs), False)
+    assert all(ch_params.fits(keys) for keys in store.texts_calls)
+    assert len(store.texts_calls) == 4
+    assert sorted(k for keys in store.texts_calls for k in keys) == sorted(store.docs)
 
 
 @pytest.mark.parametrize(

@@ -145,11 +145,10 @@ async def grep_texts(
     ch: _CHClient | None = None,
 ) -> dict[GrepKey, tuple[int, str]]:
     """(revision, content) of the live row of each key (Q-G3), in one keyed read; a key
-    deleted since Q-G2 is absent. The caller keeps one call's text to a sub-batch. No
-    LIMIT: the keys bound the answer, and with one ClickHouse reads `content` in a second
-    pass over the same granules."""
-    if not keys:
-        return {}
+    deleted since Q-G2 is absent. The caller passes a sub-batch: at least one key, their
+    text within its fetch cap and the keys within one bound parameter (`ch_params`). No
+    LIMIT: the keys bound the answer, and a LIMIT would make ClickHouse read `content` in a
+    second pass over the same granules."""
     rows = await (ch or _default_client()).query_all(
         """
         SELECT namespace, source_uri, revision, content

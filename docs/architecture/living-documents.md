@@ -347,7 +347,8 @@ statements (`server/knowledge/store/document_grep.py`):
    the condition over `content`, and no text. The closed key range makes the primary key
    select the batch's granules alone.
 3. The text of the hits (`grep_texts`), read by key in sub-batches of at most 8 MiB, each
-   scanned before the next is read.
+   scanned before the next is read. A sub-batch's keys also fit one bound parameter
+   (`server/core/ch_params.py`): ClickHouse refuses a longer form field.
 
 The condition is written from the pattern by the code plane's planner
 (`server/code/domain/index/grep_plan.py`): a case-sensitive literal is

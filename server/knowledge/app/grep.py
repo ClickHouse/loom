@@ -21,7 +21,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
 
-from server.core import pg
+from server.core import ch_params, pg
 from server.core.ch import acquire_slot, own_write_reads
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, TOO_MANY_BYTES_CODE, error_code
 from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
@@ -322,16 +322,16 @@ async def _scan_batch(
     req = page.req
     deadline = None if first else page.started + GREP_DEADLINE_S
     result = Scanned([], 0, 0, "")
-    for sub in _sub_batches(rows, GREP_TEXT_FETCH_MAX):
+    for sub in _sub_batches(rows):
         hits = [GrepKey(r.namespace, r.source_uri) for r in sub if r.hit]
+        texts: dict[GrepKey, tuple[int, str]] = {}
         if hits:
             if deadline is not None and time.monotonic() >= deadline:
                 passed = next(i for i, r in enumerate(sub) if r.hit)
                 return result.merged(Scanned([], passed, passed, "deadline"))
             page.statements += 1
-        texts = await served(
-            req.org, await document_grep.grep_texts(req.org, hits, bytes_max=bytes_max)
-        )
+            fetched = await document_grep.grep_texts(req.org, hits, bytes_max=bytes_max)
+            texts = await served(req.org, fetched)
         scan = partial(
             grep_match.scan_rows,
             iter_doc_texts(sub, texts),
@@ -349,16 +349,22 @@ async def _scan_batch(
     return result
 
 
-def _sub_batches(rows: Sequence[GrepRow], cap: int) -> Iterator[Sequence[GrepRow]]:
-    """`rows` in order, cut so each part's hit text sums to at most `cap` bytes; a hit row
-    over `cap` is a part alone."""
-    start = size = 0
+def _sub_batches(rows: Sequence[GrepRow]) -> Iterator[Sequence[GrepRow]]:
+    """`rows` in order, cut so each part's hit rows make one Q-G3: their text sums to at most
+    GREP_TEXT_FETCH_MAX bytes and their keys fit one bound parameter (`ch_params`). A hit
+    row over either is the only hit row of its part."""
+    start = text = width = 0  # bytes of the part's hit text and of its rendered hit keys
     for i, row in enumerate(rows):
-        cost = row.text_bytes if row.hit else 0
-        if size and size + cost > cap:
+        if not row.hit:
+            continue
+        key = ch_params.rendered_width((row.namespace, row.source_uri))
+        if width and (
+            text + row.text_bytes > GREP_TEXT_FETCH_MAX or width + key > ch_params.FIELD_BYTES
+        ):
             yield rows[start:i]
-            start, size = i, 0
-        size += cost
+            start, text, width = i, 0, 0
+        text += row.text_bytes
+        width += key
     if start < len(rows):
         yield rows[start:]
 
