@@ -38,7 +38,7 @@ SORT_KEYS: dict[str, tuple[str, ...]] = {
 }
 # `uids`: the user's spellings, lower-cased (`folded_spellings`); `user_id` keeps the case
 # the token gave it
-_USER_IN = "lower(user_id) IN {uids:Array(String)}"
+_USER_IN = "lowerUTF8(user_id) IN {uids:Array(String)}"
 _BEFORE = "version < toUnixTimestamp64Nano({cut:DateTime64(3)})"
 
 

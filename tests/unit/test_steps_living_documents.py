@@ -44,7 +44,7 @@ async def test_a_users_rows_go_by_whole_key(deletes: list[Any]) -> None:
     assert n == 5
     assert touched == {("docs", "doc://a.md"), ("docs", "doc://b.md")}
     (parses_read,) = ch.statements("SELECT DISTINCT namespace, source_uri")
-    assert "lower(user_id) IN {uids:Array(String)}" in parses_read.sql
+    assert "lowerUTF8(user_id) IN {uids:Array(String)}" in parses_read.sql
     assert parses_read.params == {"org": "acme", "uids": ["ada", "ada@example.com"]}
     assert [(t, p["keys"]) for t, _, p in deletes] == [
         ("loom.document_parses", [("docs", "doc://a.md")]),

@@ -368,32 +368,33 @@ async def test_the_globs_a_write_stores_are_found_from_a_path_by_their_buckets(
 
 
 async def test_a_users_erasure_deletes_their_keys_whole(ch: KeptCH) -> None:
-    """bob versioned a key alice wrote: deleting only alice's version would let FINAL
-    serve hers again, so the key goes whole. bob's own key stays."""
+    """bob versioned a key Émile wrote: deleting only Émile's version would let FINAL
+    serve his again, so the key goes whole. bob's own key stays. Émile's rows keep the
+    user id as the token spelled it, `É` included; the step matches it lower-cased."""
     await document_anchors.insert(  # type: ignore[arg-type]
         [
-            _anchor("a1", user_id="alice", version=1),
+            _anchor("a1", user_id="Émile", version=1),
             _anchor("a1", user_id="bob", version=2),
             _anchor("b1", user_id="bob", version=1),
         ],
         ch=ch,
     )
     await document_parses.insert(  # type: ignore[arg-type]
-        [_record("doc://guide.md", "alice"), _record("doc://other.md", "bob")], ch=ch
+        [_record("doc://guide.md", "Émile"), _record("doc://other.md", "bob")], ch=ch
     )
     cut = datetime(2100, 1, 1)
     assert (
         await living_steps.count_before(
             "acme",
             "user",
-            "alice",
-            spellings=["alice"],
+            "Émile",
+            spellings=["émile"],
             verified_at=cut,
             ch=ch,  # type: ignore[arg-type]
         )
         == 2
     )
-    deleted, touched = await living_steps.delete_by_user("acme", ["alice"], ch=ch)  # type: ignore[arg-type]
+    deleted, touched = await living_steps.delete_by_user("acme", ["émile"], ch=ch)  # type: ignore[arg-type]
     assert deleted == 3
     assert touched == {("docs", "doc://guide.md")}
     left = await ch.query_all("SELECT anchor_key, user_id FROM loom.document_anchors ORDER BY ALL")
@@ -404,8 +405,8 @@ async def test_a_users_erasure_deletes_their_keys_whole(ch: KeptCH) -> None:
         await living_steps.count_before(
             "acme",
             "user",
-            "alice",
-            spellings=["alice"],
+            "Émile",
+            spellings=["émile"],
             verified_at=cut,
             ch=ch,  # type: ignore[arg-type]
         )
