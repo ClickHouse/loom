@@ -1637,6 +1637,7 @@ jobs:
           tests/integration/test_history_rejection_reason.py
           tests/integration/test_redact_clears_rejection_reason.py
           tests/integration/test_graph_walk_support.py
+          tests/integration/test_graph_marks_postgres.py
           tests/integration/test_erasure.py
           tests/integration/test_erasure_mirror_mark.py
           tests/integration/test_sql_surface_live_ch.py
