@@ -37,7 +37,9 @@ LOOM_OUTPUT_RE = re.compile(
     # The session-start attention section's header
     r"## Loom: needs attention|"
     # The native memory line and notice session start prints
-    r"sits? beside Loom;|although settings say off;|"
+    r"Claude Code auto memory notes? for this project sits? beside Loom;|"
+    r"Codex memory summar(?:y|ies) \(all projects\) sits? beside Loom;|"
+    r"(?:Claude Code auto memory was|Codex memories were) written although settings say off;|"
     r"Loom: Claude Code auto memory (?:keeps|was written)|"
     r"Loom: Codex memories (?:keep|were written)"
 )

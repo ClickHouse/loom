@@ -226,15 +226,35 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         "tracker record (",
         "has no likely duplicate in the tracker index",
         *SWITCH_MARKERS,
-        "sits beside Loom;",
-        "sit beside Loom;",
-        "although settings say off;",
+        "Claude Code auto memory note for this project sits beside Loom;",
+        "Claude Code auto memory notes for this project sit beside Loom;",
+        "Codex memory summary (all projects) sits beside Loom;",
+        "Codex memory summaries (all projects) sit beside Loom;",
+        "Claude Code auto memory was written although settings say off;",
+        "Codex memories were written although settings say off;",
         "Loom: Claude Code auto memory keeps",
         "Loom: Claude Code auto memory was written",
         "Loom: Codex memories keep",
         "Loom: Codex memories were written",
     ):
         assert marker in corpus, marker
+
+
+@pytest.mark.parametrize(
+    ("text", "junk"),
+    [
+        ("12 Claude Code auto memory notes for this project sit beside Loom; if asked", True),
+        ("1 Codex memory summary (all projects) sits beside Loom; if asked", True),
+        ("Codex memories were written although settings say off; if asked", True),
+        # A person's sentence that shares the line's short phrases stays evidence.
+        ("[user] the sidecar sits beside Loom; it proxies writes", False),
+        ("[user] the job ran although settings say off; check the loader", False),
+    ],
+)
+def test_the_native_memory_line_is_loom_output_and_a_like_sentence_is_not(
+    text: str, junk: bool
+) -> None:
+    assert (fact_quality.chunk_junk_class(text) == "loom_output") is junk
 
 
 @pytest.mark.parametrize("marker", SWITCH_MARKERS)

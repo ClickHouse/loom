@@ -77,6 +77,54 @@
       }
     },
     {
+      "name": "claude_shared_project_settings_on",
+      "doc": "The project's shared settings.json decides; the notice names its settings.local.json, where a person overrides it without changing the committed file.",
+      "files": {
+        ".claude/settings.json": {
+          "autoMemoryEnabled": false
+        },
+        "work/acme/.claude/settings.json": {
+          "autoMemoryEnabled": true
+        },
+        ".claude/projects/{slug}/memory/a.md": "x"
+      },
+      "expect": {
+        "known": true,
+        "enabled": true,
+        "decided_kind": "file",
+        "decided_label": "~/work/acme/.claude/settings.json",
+        "dir": "~/.claude/projects/{slug}/memory",
+        "count": 1,
+        "line": "Claude Code auto memory is on for this project: 1 note in ~/.claude/projects/{slug}/memory (decided by ~/work/acme/.claude/settings.json); Loom works beside it",
+        "notice": "Loom: Claude Code auto memory keeps 1 note for this project beside Loom. To switch it off, set \"autoMemoryEnabled\": false in ~/work/acme/.claude/settings.local.json. How-to: https://loom.clickhouse.com/docs/guides/use-loom-with-native-memory"
+      }
+    },
+    {
+      "name": "claude_shared_project_env_on",
+      "doc": "An env block in the project's shared settings.json decides; the notice names its settings.local.json, whose env block applies after it.",
+      "files": {
+        ".claude/settings.json": {
+          "autoMemoryEnabled": false
+        },
+        "work/acme/.claude/settings.json": {
+          "env": {
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0"
+          }
+        },
+        ".claude/projects/{slug}/memory/a.md": "x"
+      },
+      "expect": {
+        "known": true,
+        "enabled": true,
+        "decided_kind": "env",
+        "decided_label": "CLAUDE_CODE_DISABLE_AUTO_MEMORY=0 under env in ~/work/acme/.claude/settings.json",
+        "dir": "~/.claude/projects/{slug}/memory",
+        "count": 1,
+        "line": "Claude Code auto memory is on for this project: 1 note in ~/.claude/projects/{slug}/memory (decided by CLAUDE_CODE_DISABLE_AUTO_MEMORY=0 under env in ~/work/acme/.claude/settings.json); Loom works beside it",
+        "notice": "Loom: Claude Code auto memory keeps 1 note for this project beside Loom. To switch it off, set CLAUDE_CODE_DISABLE_AUTO_MEMORY to \"1\" under env in ~/work/acme/.claude/settings.local.json. How-to: https://loom.clickhouse.com/docs/guides/use-loom-with-native-memory"
+      }
+    },
+    {
       "name": "claude_managed_on",
       "files": {
         ".claude/settings.json": {

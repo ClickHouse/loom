@@ -423,17 +423,23 @@ project `settings.json` (when the start is the home directory, that file is the 
 whose folder applies), else `<config dir>/projects/<CLAUDE_CODE_PROJECT_DIR_NAME>/memory` when
 `CLAUDE_CONFIG_DIR` is set, else `<config dir>/projects/<slug of the main root>/memory`; a slug
 past 200 characters needs exactly one matching folder. The count is the top-level `*.md` notes
-other than `MEMORY.md`, at most 1000. The hook does not read the macOS managed preferences; the
-doctor does.
+other than `MEMORY.md`, at most 1000. Session start and `loom-status` read neither the macOS
+managed preferences nor the Windows registry policy (`SOFTWARE\Policies\ClaudeCode`); the doctor
+reads both.
+
+The start directory is the payload's `cwd` at session start. Under Claude Code, `loom-status` and
+the doctor run in the agent's shell, which a `cd` moves, so they take the directory this session's
+transcript folder is named for: the current directory or one above it, else a working directory
+the transcript records (`lib/claude-start-dir.mjs`, `_claude_start_dir`).
 
 ### Codex's state
 
 `$CODEX_HOME/config.toml`, and the main root's `.codex/config.toml` when that project is
 trusted. Memories are on when `features.memories` is true and `memories.use_memories` is not
 false. The count is the rollout summaries in `memories/` or `memories_v2/`, as
-`memories.version` or the folders present decide. A value the hook's small TOML reader cannot
-read (an inline table, an array, a multi-line value) leaves the state unknown, and nothing is
-said.
+`memories.version` or the folders present decide. A value the plugin's small TOML reader cannot
+read (an inline table, an array, a multi-line value) leaves the state unknown, and session start
+and `loom-status` say nothing; the doctor reads it.
 
 ### What session start says
 
@@ -444,6 +450,9 @@ the newest note written while off (`written_off_ms`) and when `native_memory=bot
 needs-attention block with the count; the person gets one notice per folder on the machine,
 whatever the Loom scope, again only after native memory is newly turned on. A note newer than
 both the off time and the last such note raises the notice once even while settings say off.
+The notice names the settings to change; where the project's shared `.claude/settings.json`
+decides, it names the start directory's `.claude/settings.local.json`, which overrides that file
+on this machine only.
 `native_memory=both` (the plugin option, `LOOM_NATIVE_MEMORY` or `~/.loom/config.json`) drops
 the agent's line, and the notice shows only for a turn-on or such a write after it was set;
 unsetting it clears `silenced_ms`. The status script reads the plugin option as the last

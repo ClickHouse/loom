@@ -83,7 +83,7 @@
     "native_memory": {
       "type": "string",
       "title": "Native memory",
-      "description": "both: keep Claude Code auto memory beside Loom and stop the session-start reminder until it is newly turned on.",
+      "description": "both: keep Claude Code auto memory beside Loom; session start then says nothing about it except once when it is newly turned on or written while settings say off.",
       "default": ""
     },
     "code_repo": {

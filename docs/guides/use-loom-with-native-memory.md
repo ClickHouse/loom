@@ -35,7 +35,8 @@ projects.
 
 `/clickhouse-loom:loom-status` (Codex: `$loom-status`) and `loom doctor --client` show
 the same state on a `native memory` row: on or off, what decided it, the folder and the
-count.
+count. Under Claude Code both read the settings of the directory the session started in,
+also after the agent changed directory. [Limits](#limits) names where the two rows differ.
 
 ## Keep both
 
@@ -58,7 +59,9 @@ The notice names the place that turned native memory on:
 
 - **A settings file.** Set `"autoMemoryEnabled": false` in the file the notice names: your
   `~/.claude/settings.json` (or the one under `CLAUDE_CONFIG_DIR`), or the project's
-  `.claude/settings.json` or `.claude/settings.local.json`.
+  `.claude/settings.local.json`. A project's `.claude/settings.json` is shared through the
+  repository, so when it turns auto memory on, the notice names that project's
+  `.claude/settings.local.json`, which overrides it on your machine only.
 - **Managed settings.** The notice says managed settings turn it on. Ask whoever manages
   the machine.
 - **A settings `env` block.** Set `CLAUDE_CODE_DISABLE_AUTO_MEMORY` to `"1"` under `env`
@@ -74,11 +77,14 @@ The client no longer reads them into its sessions.
 
 ## Limits
 
-- Session start does not read macOS managed preferences. `loom doctor --client` does.
+- Session start and `loom-status` read neither macOS managed preferences nor the Windows
+  registry policy (`SOFTWARE\Policies\ClaudeCode`); `loom doctor --client` reads both, so
+  on such a machine their rows can differ.
 - `CLAUDE_CODE_PROJECT_DIR_NAME` is not a settings key, so `loom doctor --client` sees it
   only when run from the shell that sets it.
 - With git older than 2.13, started in a subdirectory of a checkout, the plugin cannot
   tell which checkout is the main one. It looks the folder up from the directory the
   session started in, and may not find it.
 - Codex settings written as an inline table, an array or a multi-line value are not read
-  at session start, which then says nothing about Codex's memories.
+  at session start or by `loom-status`, which then say nothing about Codex's memories;
+  `loom doctor --client` reads them.

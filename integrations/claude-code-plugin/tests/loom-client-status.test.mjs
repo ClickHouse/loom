@@ -927,3 +927,39 @@ test("as a process the native memory row reads the folder of the checkout it run
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("after a cd below the start directory the native memory row reads the settings the doctor reads", async () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-native-")));
+  const config = path.join(root, "cfg");
+  try {
+    const project = path.join(root, "app");
+    const sub = path.join(project, "src");
+    fs.mkdirSync(path.join(project, ".claude"), { recursive: true });
+    fs.mkdirSync(sub);
+    execFileSync("git", ["init", "-q"], { cwd: project });
+    const local = path.join(project, ".claude", "settings.local.json");
+    fs.writeFileSync(local, JSON.stringify({ autoMemoryEnabled: false }));
+    // The session's transcript folder is named for the directory it started in.
+    const folder = path.join(config, "projects", project.replace(/[^A-Za-z0-9]/g, "-"));
+    fs.mkdirSync(path.join(folder, "memory"), { recursive: true });
+    fs.writeFileSync(path.join(folder, "memory", "a.md"), "x");
+    fs.writeFileSync(path.join(folder, "s-1.jsonl"), "");
+    const out = await statusProcess(
+      "claude-code-plugin",
+      { token: token(Math.floor(Date.now() / 1000) + 3600) },
+      { CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_SESSION_ID: "s-1" },
+      { CLAUDE_PLUGIN_ROOT: "/plugin" },
+      { root: sub },
+    );
+    assert.deepEqual(
+      JSON.parse(out).checks.find((c) => c.name === "native memory"),
+      {
+        name: "native memory",
+        grade: "PASS",
+        detail: `Claude Code auto memory is off for this project (decided by ${local})`,
+      },
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

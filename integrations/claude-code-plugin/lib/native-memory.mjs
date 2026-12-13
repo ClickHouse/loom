@@ -95,8 +95,8 @@ const sameFile = (a, b) => realPath(a) === realPath(b);
  *  managed-settings.json and the managed-settings.d/*.json after it) only the
  *  highest one that sets a policy key, or every one, a higher one winning,
  *  when the highest source that sets any key says managedSourcesBehavior
- *  "merge". No configuration profile: Node has no plist reader (the doctor
- *  reads it). */
+ *  "merge". Neither the macOS configuration profile (Node has no plist
+ *  reader) nor the Windows registry policy: the doctor reads both. */
 function managedDocs(configDir, env, platform) {
   const managed = env.LOOM_CLAUDE_MANAGED_DIR || MANAGED_DIRS[platform];
   let dropIns = [];
@@ -183,7 +183,8 @@ function counted(state) {
  * newestMs, global}. `known` is false only when its folder cannot be told
  * (a project path over 200 characters whose cut folder is not unique).
  * `decidedBy.file` is the settings file a person would change (the user's
- * by default), "" for a shell variable.
+ * by default, settings.local.json for the shared settings.json), "" for a
+ * shell variable.
  */
 export function claudeMemoryState({
   start,
@@ -196,13 +197,16 @@ export function claudeMemoryState({
   const docs = claudeSettings({ start: String(start), configDir, env, platform });
   let enabled = true;
   let decidedBy = { kind: "default", label: "default", file: tilde(path.join(configDir, "settings.json"), home) };
-  for (const { file, doc, managed } of docs) {
+  // The project's shared settings.json is committed: a person overrides it in
+  // the start directory's settings.local.json, which applies after it.
+  const own = (file, shared) => tilde(shared ? path.join(String(start), ".claude", "settings.local.json") : file, home);
+  for (const { file, doc, managed, shared } of docs) {
     if (typeof doc.autoMemoryEnabled !== "boolean") continue;
     enabled = doc.autoMemoryEnabled;
     const shown = tilde(file, home);
     decidedBy = managed
       ? { kind: "managed", label: "managed settings", file: shown }
-      : { kind: "file", label: shown, file: shown };
+      : { kind: "file", label: shown, file: own(file, shared) };
   }
   // Claude Code copies the settings `env` into its hooks' environment, so a
   // settings block wins over what this process's environment holds.
@@ -213,7 +217,12 @@ export function claudeMemoryState({
     const where = block ? tilde(block.file, home) : "";
     decidedBy = block?.managed
       ? { kind: "managed", label: "managed settings", file: where }
-      : { kind: "env", label: `${ENV_SWITCH}=${raw}${where ? ` under env in ${where}` : ""}`, file: where, value: raw };
+      : {
+          kind: "env",
+          label: `${ENV_SWITCH}=${raw}${where ? ` under env in ${where}` : ""}`,
+          file: block ? own(block.file, block.shared) : "",
+          value: raw,
+        };
   }
   const dir = claudeFolder({ docs, root, home, configDir, env });
   const state = { client: "claude-code", known: dir !== null, enabled, decidedBy, dir: dir ?? "", global: false };

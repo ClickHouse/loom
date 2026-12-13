@@ -746,8 +746,10 @@ in.
   A mark file per client and folder under `~/.loom/state/` holds the on and
   off times. `LOOM_NATIVE_MEMORY` `both` (else the `native_memory` option,
   else `native_memory` in `~/.loom/config.json`) drops the item and keeps the
-  notice for a new turn-on or such a write after it was set. Nothing here writes a client's settings or notes. The hook does not read
-  the macOS managed preferences, which `loom doctor --client` does.
+  notice for a new turn-on or such a write after it was set. Nothing here
+  writes a client's settings or notes. The hook reads neither the macOS
+  managed preferences nor the Windows registry policy, which
+  `loom doctor --client` reads.
 - **loom-session-start, record_sessions.** With `record_sessions` on
   (`LOOM_RECORD_SESSIONS`, else the plugin option, else `record_sessions` in
   `~/.loom/config.json`), a namespace the session's person owns whose

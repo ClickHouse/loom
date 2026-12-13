@@ -25,6 +25,7 @@ import {
   tokenLookup,
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
+import { claudeStartDir } from "../lib/claude-start-dir.mjs";
 import { untrustedHooks } from "../lib/hook-trust.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import {
@@ -238,11 +239,12 @@ export async function clientStatus({
   };
 }
 
-/** The status row of `client`'s native memory seen from this directory. The
- *  `native_memory` option reaches hooks alone: what the last SessionStart
- *  saved stands in. */
+/** The status row of `client`'s native memory seen from where the session
+ *  started, as the doctor reads it: Claude Code's Bash tool keeps a `cd`
+ *  between calls. The `native_memory` option reaches hooks alone: what the
+ *  last SessionStart saved stands in. */
 function nativeLine(client) {
-  const state = nativeState(client, { start: process.cwd() });
+  const state = nativeState(client, { start: client === "claude-code" ? claudeStartDir() : process.cwd() });
   const mode = nativeMemoryMode({
     ...process.env,
     CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY: process.env.CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY || installNative(),
