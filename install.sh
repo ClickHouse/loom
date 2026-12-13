@@ -768,7 +768,7 @@ main() {
         old_plugin_hint
         kept=1
       elif grep -q '"loom"[[:space:]]*:' "$claude_config" 2>/dev/null; then
-        printf 'Claude Code: a loom MCP server is set up already, for every project or for one (%s), and is left as it is; to use the plugin instead: `claude mcp remove loom; claude plugin marketplace add ClickHouse/loom; claude plugin marketplace update loom; claude plugin install clickhouse-loom@loom --config "server_url=%s"`\n' "$claude_config" "$claude_endpoint"
+        printf 'Claude Code: a loom MCP server is set up already, for every project or for one (%s), and is left as it is; to use the plugin instead, with Node.js 18 or later on PATH: `claude plugin marketplace add ClickHouse/loom; claude plugin marketplace update loom; claude plugin install clickhouse-loom@loom --config "server_url=%s" && claude mcp remove loom`\n' "$claude_config" "$claude_endpoint"
         kept=1
       elif ! node_ok; then
         # Its hooks and MCP header helper run the `node` on PATH, with no search.
