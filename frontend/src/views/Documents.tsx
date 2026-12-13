@@ -44,7 +44,7 @@ import {
   type CollectionEntry,
   type CheckStateOut,
 } from "../api";
-import { setViewParam, useStore, useIdentity } from "../lib/state";
+import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { invalidateSharedCollections } from "../lib/collectionPlaces";
 import { InYourSessions } from "../components/InYourSessions";
 import { docsText } from "../lib/docsText";
@@ -122,12 +122,12 @@ import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { useRowSelection } from "../lib/useRowSelection";
 import { useTreeFocusHandoff } from "../lib/useTreeFocusHandoff";
 import { focusViewHeading } from "../lib/place";
-import { JumpList, jumpToCallout, MarkedText } from "../components/docs/DocumentText";
+import { calloutId, JumpList, jumpToCallout, MarkedText } from "../components/docs/DocumentText";
 import { useLinkTemplates } from "../components/docs/MarkCallout";
 import { TrustLine } from "../components/docs/TrustLine";
 import { useWriterReason } from "../lib/namespaceRole";
 import { notApplied, refusedField } from "../lib/notApplied";
-import { type TrustPart, trustWord } from "../lib/trust";
+import { mergeChecks, type TrustPart, trustWord } from "../lib/trust";
 import {
   type LivingFilter,
   LivingEmpty,
@@ -862,6 +862,7 @@ export function Documents() {
         return;
       }
       setRows((prev) => [...(prev || []), ...r.rows]);
+      setChecked((prev) => mergeChecks(prev, r.checked));
       setNextCursor(r.next_cursor ?? null);
     } catch (e) {
       if (scopeRef.current !== scope || ac.signal.aborted) return;
@@ -904,6 +905,9 @@ export function Documents() {
   // themselves: its answer then opens nothing.
   const linkRead = useRef<AbortController | null>(null);
   useEffect(() => () => linkRead.current?.abort(), [place]);
+  // The open mark a link names (`?mark=`, the worklist's section): its callout takes the
+  // focus once the linked document shows it.
+  const linkedMark = useRef<string | null>(null);
   // Where a row's document is: the place it was read from, else the place shown.
   const placeOf = (r: KnowledgeEntry) => ({ org: identity.org, namespace: r.namespace || identity.namespace });
 
@@ -914,6 +918,7 @@ export function Documents() {
     if (!pendingDocSourceUri || !rows || rowsScope !== readKey) return;
     if (collection && !shown) return;
     const uri = pendingDocSourceUri;
+    linkedMark.current = urlParam("mark");
     clearPendingDoc();
     // A link to a document the namespace does not hold opens nothing, and the URL stops
     // naming it; a failed read says so and keeps the link.
@@ -1056,6 +1061,7 @@ export function Documents() {
     // another place has no address here: the link would open it in the place shown.
     const at = placeOf(r);
     setViewParam("doc", !all && at.namespace === identity.namespace ? r.source_uri : null);
+    setViewParam("mark", null);
     setPreviewEntry(r);
     setPreviewDoc(null);
     setShowText(false);
@@ -1473,6 +1479,15 @@ export function Documents() {
   const previewMarks = (!pastPanel && previewDoc?.found && previewDoc.stale_sections) || [];
   // A marked document with no stored file shows its text where the file would be.
   const textInPlace = previewMarks.length > 0 && !!previewEntry && !previewEntry.has_blob;
+  // A linked mark's callout, once the document's text shows it.
+  useEffect(() => {
+    const id = linkedMark.current;
+    if (!id || !previewDoc?.stale_sections?.some((m) => m.mark_id === id)) return;
+    linkedMark.current = null;
+    const callout = document.getElementById(calloutId({ mark_id: id }));
+    callout?.scrollIntoView?.({ block: "start" });
+    callout?.focus();
+  }, [previewDoc]);
   // After a confirm the document and the list are read again.
   const reopenPreview = () => {
     if (previewEntry) void onOpen(previewEntry);
@@ -2638,6 +2653,8 @@ export function Documents() {
                 key={`living:${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
                 place={placeOf(previewEntry)}
                 sourceUri={previewEntry.source_uri}
+                revision={previewDoc.revision ?? 0}
+                writeReason={writerReason(previewNs)}
               />
             </Suspense>
           )}

@@ -1,10 +1,10 @@
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import type { CodeRepoSummary, DocumentRulesOut, RegisterResult } from "../../api";
 import { docsText } from "../../lib/docsText";
 import { notApplied } from "../../lib/notApplied";
-import { sharedCodeRepos } from "../../lib/sharedReads";
+import { NO_REPO, repoValue, useReadableRepos } from "../../lib/readableRepos";
 import { Alert } from "../ui";
 
 /** One field of the namespace's document rules, as `namespace.register` takes it. */
@@ -19,20 +19,6 @@ export interface NamespaceAnchorSettingsProps {
   lockedReason: string | null;
   /** Saves the one changed field; null when the save failed and the caller said so. */
   save: (patch: DocumentRulesPatch) => Promise<RegisterResult | null>;
-}
-
-/** The Select's value for no repository: a Select takes no empty value, and a repository's
- *  key always holds a slash. */
-const NONE = "none";
-
-/** The value a repository is chosen by: its key with its host, else its name. */
-const repoValue = (r: CodeRepoSummary) => r.repo_key || r.repo;
-
-/** The repositories the caller reads, one per repository (a branch row each). */
-function readableRepos(rows: readonly CodeRepoSummary[]): CodeRepoSummary[] {
-  const seen = new Map<string, CodeRepoSummary>();
-  for (const r of rows) if (r.readable !== false && !seen.has(repoValue(r))) seen.set(repoValue(r), r);
-  return [...seen.values()].sort((a, b) => a.repo.localeCompare(b.repo));
 }
 
 /** The listed repository the rules name: by the reference written, else by its name. */
@@ -53,20 +39,9 @@ function chosenRepo(rules: DocumentRulesOut, repos: readonly CodeRepoSummary[]):
  */
 export function NamespaceAnchorSettings({ org, rules, locked, lockedReason, save }: NamespaceAnchorSettingsProps) {
   const id = useId();
-  const [repos, setRepos] = useState<CodeRepoSummary[]>([]);
   const [ignored, setIgnored] = useState("");
   // The repositories are read only from a server that serves the rules.
-  const served = !!rules;
-  useEffect(() => {
-    if (!served) return;
-    let live = true;
-    sharedCodeRepos(org)
-      .then((rows) => live && setRepos(readableRepos(rows)))
-      .catch(() => live && setRepos([]));
-    return () => {
-      live = false;
-    };
-  }, [org, served]);
+  const repos = useReadableRepos(org, !!rules);
   if (!rules) return null;
   const chosen = chosenRepo(rules, repos);
   const exclusions = chosen?.documents?.auto_anchor_exclude ?? [];
@@ -76,11 +51,11 @@ export function NamespaceAnchorSettings({ org, rules, locked, lockedReason, save
     setIgnored(field ?? "");
   };
   // A repository named but not listed (the caller cannot read it) keeps its reference.
-  const current = chosen ? repoValue(chosen) : rules.document_repo ? rules.document_repo_ref || NONE : NONE;
+  const current = chosen ? repoValue(chosen) : rules.document_repo ? rules.document_repo_ref || NO_REPO : NO_REPO;
   const options = [
-    { value: NONE, label: docsText("ui.settings.none") },
+    { value: NO_REPO, label: docsText("ui.settings.none") },
     ...repos.map((r) => ({ value: repoValue(r), label: r.repo })),
-    ...(current !== NONE && !chosen ? [{ value: current, label: rules.document_repo_name || current }] : []),
+    ...(current !== NO_REPO && !chosen ? [{ value: current, label: rules.document_repo_name || current }] : []),
   ];
   return (
     <section aria-labelledby={`${id}-title`} className="space-y-3 border-t border-border pt-4">
@@ -107,7 +82,7 @@ export function NamespaceAnchorSettings({ org, rules, locked, lockedReason, save
         value={current}
         disabled={locked}
         onSelect={(v) => {
-          if (v !== current) void send({ document_repo: v === NONE ? "" : v });
+          if (v !== current) void send({ document_repo: v === NO_REPO ? "" : v });
         }}
         options={options}
       />

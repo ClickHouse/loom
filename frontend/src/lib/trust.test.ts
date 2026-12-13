@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CheckStateOut, MarkOut, TrustClass } from "../api/knowledge";
-import { backCount, markTone, trustLabel, trustText, trustWord } from "./trust";
+import { backCount, markTone, mergeChecks, trustLabel, trustText, trustWord } from "./trust";
 
 // The trust word of a Library row (FR-17b, D-134): marks counted by class, worst first, a
 // `back` mark counted nowhere; then what was not checked; else the stewardship state.
@@ -71,5 +71,19 @@ describe("trustLabel", () => {
     expect(trustLabel(mark("back", "source"))).toBe("Source back to the revision it was built from");
     expect(markTone(mark("possibly_stale"))).toBe("warning");
     expect(markTone(mark("back"))).toBe("neutral");
+  });
+});
+
+describe("mergeChecks", () => {
+  it("keeps each repository once, a later page's check standing, and adds the ones it names", () => {
+    const merged = mergeChecks(
+      [check("r-1", "behind"), check("r-2", "checked")],
+      [check("r-1", "checked"), check("r-3", "not_checked", "no git mirror")],
+    );
+    expect(merged.map((c) => [c.repo, c.state])).toEqual([
+      ["r-1", "checked"],
+      ["r-2", "checked"],
+      ["r-3", "not_checked"],
+    ]);
   });
 });

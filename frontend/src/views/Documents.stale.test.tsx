@@ -18,6 +18,7 @@ const api = vi.hoisted(() => ({
   searchKnowledge: vi.fn(),
   documentRevisions: vi.fn(),
   getDatasets: vi.fn(),
+  addKnowledge: vi.fn(),
 }));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
 vi.mock("../api/stewardship", async (importOriginal) => ({
@@ -194,6 +195,37 @@ describe("The Library's stale sections", () => {
     await userEvent.click(disclosure);
     expect(disclosure).toHaveAttribute("aria-expanded", "false");
     expect(within(dialog).getByRole("region", { name: "Possibly stale (1) · Code moved (1)" })).toBeVisible();
+  });
+
+  it.each([
+    [4, { expected_revision: 4 }],
+    // A document stored before revisions were numbered reads as 0, which no guard names.
+    [0, {}],
+  ])("sends a callout's Replace… of text at revision %i over the revision read", async (revision, guard) => {
+    api.getKnowledge.mockResolvedValue({ ...DOC, revision });
+    api.addKnowledge.mockResolvedValue({ doc_id: "d", chunks_created: 1, embedding_model: "", embedding_dim: 0 });
+    const dialog = await openSetup();
+    const callout = within(dialog).getByRole("region", { name: "Setup > Config" });
+    await userEvent.click(within(callout).getByRole("button", { name: "Replace…" }));
+    await settle();
+    const form = screen.getByRole("dialog", { name: "Replace content" });
+    await userEvent.click(within(form).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(api.addKnowledge).toHaveBeenCalledTimes(1));
+    const sent = api.addKnowledge.mock.calls[0][1] as Record<string, unknown>;
+    expect(sent.content).toBe(TEXT);
+    expect(Object.hasOwn(sent, "expected_revision") ? { expected_revision: sent.expected_revision } : {}).toEqual(
+      guard,
+    );
+  });
+
+  it("opens a link to a marked section (the worklist's) at its callout, and drops the mark from the address", async () => {
+    history.replaceState(null, "", `/knowledge?doc=${encodeURIComponent(URI)}&mark=m-cfg`);
+    useStore.setState({ pendingDocSourceUri: URI });
+    await library();
+    const dialog = screen.getByRole("dialog");
+    await waitFor(() => expect(within(dialog).getByRole("region", { name: "Setup > Config" })).toHaveFocus());
+    expect(new URLSearchParams(window.location.search).get("mark")).toBeNull();
+    expect(new URLSearchParams(window.location.search).get("doc")).toBe(URI);
   });
 
   it("focuses an entry's callout, opening the disclosure when it is closed", async () => {

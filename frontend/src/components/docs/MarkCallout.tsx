@@ -15,9 +15,15 @@ import { TextOwnerLink } from "./TextOwnerLink";
 /** How many anchors a callout names before "+N more". */
 const PARTS_SHOWN = 2;
 
-/** The commit of a mark's change on the code host: the repository's document link template
- *  (`{commit}`, `{branch}`, `{path}`) filled with the part's latest commit and its file; null
- *  when the caller cannot read the change or no part's repository has a template. */
+/** A text percent-encoded as the server encodes what it fills a link template with: every
+ *  character but letters, digits and `-._~`. */
+const encoded = (text: string) =>
+  encodeURIComponent(text).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+
+/** View change: the changed file on the code host at the part's latest commit, from the
+ *  repository's document link template (`{commit}`, `{branch}`, `{path}`, each path segment
+ *  percent-encoded), which links a file at a commit; null when the caller cannot read the
+ *  change or no part's repository has a template. */
 export function changeLink(mark: MarkOut, templateOf: (repo: string) => string): string | null {
   if (mark.cause !== "code" || !mark.change_readable) return null;
   for (const p of openParts(mark)) {
@@ -25,8 +31,12 @@ export function changeLink(mark: MarkOut, templateOf: (repo: string) => string):
     const path = p.place?.path || p.was?.path;
     const template = p.repo ? templateOf(p.repo) : "";
     if (!commit || !path || !template) continue;
+    const at = encoded(commit);
     const link = displayLink(
-      template.replaceAll("{commit}", commit).replaceAll("{branch}", commit).replaceAll("{path}", path),
+      template
+        .replaceAll("{commit}", at)
+        .replaceAll("{branch}", at)
+        .replaceAll("{path}", path.split("/").map(encoded).join("/")),
     );
     if (link) return link;
   }

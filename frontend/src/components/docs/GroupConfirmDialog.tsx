@@ -3,6 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import type { MarkOut } from "../../api/knowledge";
 import { CONFIRM_MAX, CONFIRM_NOTE_MAX, confirmSections } from "../../api/livingDocs";
+import { inTurn } from "../../lib/batchIngest";
 import { docsText } from "../../lib/docsText";
 import { errorLine } from "../../lib/errorWords";
 import { notApplied } from "../../lib/notApplied";
@@ -21,27 +22,30 @@ export interface GroupItem {
   mark: MarkOut;
 }
 
-/** The items by document, at most `CONFIRM_MAX` to a call, each confirm entry with the
- *  commit of its own mark. */
+/** How many documents a group confirms at once: each call takes its document's claim. */
+const DOCUMENTS_AT_ONCE = 4;
+
+/** The items of the documents in namespaces the caller is not known to lack writer on: the
+ *  ones a group counts and sends. */
+export const writableItems = (items: readonly GroupItem[], writerReason: (namespace: string) => string | null) =>
+  items.filter((it) => writerReason(it.namespace) === null);
+
+/** The items by document. */
 function byDocument(items: readonly GroupItem[]): GroupItem[][] {
   const docs = new Map<string, GroupItem[]>();
   for (const it of items) {
     const key = `${it.namespace}\n${it.sourceUri}`;
     docs.set(key, [...(docs.get(key) ?? []), it]);
   }
-  return [...docs.values()].flatMap((doc) =>
-    Array.from({ length: Math.ceil(doc.length / CONFIRM_MAX) }, (_, i) =>
-      doc.slice(i * CONFIRM_MAX, (i + 1) * CONFIRM_MAX),
-    ),
-  );
+  return [...docs.values()];
 }
 
-/** Why one document's confirm did not close its marks, or "" when it did. */
-async function confirmDocument(doc: GroupItem[], note: string): Promise<string> {
-  const { org, namespace, sourceUri } = doc[0];
+/** Why one call did not close its sections' marks, or "" when it did. */
+async function confirmCall(calls: GroupItem[], note: string): Promise<string> {
+  const { org, namespace, sourceUri } = calls[0];
   try {
     const answer = await confirmSections({ org, namespace }, sourceUri, {
-      confirm: doc.map((it) => ({ section: it.mark.section, seen_commit: it.mark.latest_commit ?? "" })),
+      confirm: calls.map((it) => ({ section: it.mark.section, seen_commit: it.mark.latest_commit ?? "" })),
       note,
     });
     const ignored = notApplied(answer, ["confirm"]);
@@ -51,6 +55,17 @@ async function confirmDocument(doc: GroupItem[], note: string): Promise<string> 
   } catch (e) {
     return errorLine(e);
   }
+}
+
+/** Why one document's confirm did not close its marks, or "" when it did: its sections at
+ *  most `CONFIRM_MAX` to a call, one call after another, each entry with the commit of its
+ *  own mark. */
+async function confirmDocument(doc: GroupItem[], note: string): Promise<string> {
+  for (let i = 0; i < doc.length; i += CONFIRM_MAX) {
+    const failed = await confirmCall(doc.slice(i, i + CONFIRM_MAX), note);
+    if (failed) return failed;
+  }
+  return "";
 }
 
 export interface GroupConfirmDialogProps {
@@ -66,9 +81,10 @@ export interface GroupConfirmDialogProps {
 
 /**
  * A group confirm: the marked sections it closes, listed first, then one
- * `knowledge.update_metadata` per document with each section's own commit as its
- * `seen_commit`. Only documents the caller may write are sent; the others are named as
- * left out for want of the writer role. A required note goes with every document.
+ * `knowledge.update_metadata` per document (a few documents at a time) with each section's
+ * own commit as its `seen_commit`. Only documents the caller may write are sent; the others
+ * are named as left out for want of the writer role. A required note goes with every
+ * document.
  */
 export function GroupConfirmDialog({
   open,
@@ -81,7 +97,7 @@ export function GroupConfirmDialog({
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const writable = items.filter((it) => writerReason(it.namespace) === null);
+  const writable = writableItems(items, writerReason);
   const leftOut = [...new Set(items.filter((it) => writerReason(it.namespace) !== null).map((it) => it.title))];
 
   const submit = async () => {
@@ -92,7 +108,7 @@ export function GroupConfirmDialog({
     setBusy(true);
     setError("");
     const docs = byDocument(writable);
-    const failures = (await Promise.all(docs.map((d) => confirmDocument(d, note.trim())))).filter(Boolean);
+    const failures = (await inTurn(docs, DOCUMENTS_AT_ONCE, (d) => confirmDocument(d, note.trim()))).filter(Boolean);
     setBusy(false);
     const done = docs.length - failures.length;
     if (done) toast(docsText("ui.still_accurate.done_many", { n: String(done) }), "ok");

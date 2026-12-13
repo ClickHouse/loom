@@ -367,12 +367,10 @@ its attached documents, as **Markdown files as documents**:
   over it says the next pass does.
 - Where the server serves them, the maintainer also sets **Automatic anchors**, the
   **Excluded paths** (one glob to a line, at most 20) and how **Body-only code changes**
-  mark a section, saved with the rest; a server that ignores one says so. With the
-  option off, the section states what turning it on does, and **Turn on repository
-  documents** turns it on after a confirmation.
+  mark a section, saved with the rest; a server that ignores one says it was not saved.
 - A reader of the repository sees the same state with the switch disabled and the role
-  it needs, the excluded paths as a line, and who can turn the documents on. A server
-  that does not serve the option shows no section.
+  it needs, and the excluded paths as a line. A server that does not serve the option
+  shows no section.
 
 The repository's list of attached documents leaves the file documents out. The card's
 list and the `docs` section of `code.context_pack` call `knowledge.list` with

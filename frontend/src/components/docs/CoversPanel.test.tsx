@@ -1,14 +1,15 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnchorOut } from "../../api/knowledge";
-import { documentAnchors } from "../../api/livingDocs";
+import { documentAnchors, setAutoAnchors } from "../../api/livingDocs";
 import { axeViolations } from "../../test/axe";
-import { cleanup, render, screen } from "../../test/rtl";
-import { CoversPanel, resolvedPlace, trackingLine } from "./CoversPanel";
+import { cleanup, render, screen, waitFor } from "../../test/rtl";
+import { CoversPanel, documentSwitch, resolvedPlace, trackingLine } from "./CoversPanel";
 
 vi.mock("../../api/livingDocs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/livingDocs")>()),
   documentAnchors: vi.fn(),
+  setAutoAnchors: vi.fn(),
 }));
 
 const PLACE = { org: "acme", namespace: "team" };
@@ -30,8 +31,11 @@ const anchor = (over: Partial<AnchorOut> = {}): AnchorOut => ({
   ...over,
 });
 
-const openCovers = async () => {
-  render(<CoversPanel place={PLACE} sourceUri="loom://docs/setup.md" />);
+const URI = "loom://docs/setup.md";
+const SWITCH = "Automatic anchors for this document";
+
+const openCovers = async (writeReason: string | null = null, revision = 3) => {
+  render(<CoversPanel place={PLACE} sourceUri={URI} revision={revision} writeReason={writeReason} />);
   await userEvent.click(screen.getByRole("button", { name: /Covers/ }));
 };
 
@@ -73,6 +77,61 @@ describe("CoversPanel", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
+  it("turns the document's automatic anchors off over the revision read, and reads the anchors again", async () => {
+    vi.mocked(documentAnchors)
+      .mockResolvedValueOnce({ found: true, sections: [], document_anchors: [], automatic: { allowed: true } })
+      .mockResolvedValueOnce({
+        found: true,
+        sections: [],
+        document_anchors: [],
+        automatic: { allowed: false, off_by: "document" },
+      });
+    vi.mocked(setAutoAnchors).mockResolvedValue({ outcome: "updated" });
+    await openCovers();
+    const toggle = await screen.findByRole("switch", { name: SWITCH });
+    expect(toggle).toBeChecked();
+    await userEvent.click(toggle);
+    expect(setAutoAnchors).toHaveBeenCalledExactlyOnceWith(PLACE, URI, { auto_anchors: false, expected_revision: 3 });
+    await waitFor(() => expect(screen.getByRole("switch", { name: SWITCH })).not.toBeChecked());
+    expect(documentAnchors).toHaveBeenCalledTimes(2);
+  });
+
+  it("says why nothing was saved: another write came first, or the server ignored the field", async () => {
+    vi.mocked(documentAnchors).mockResolvedValue({
+      found: true,
+      sections: [],
+      document_anchors: [],
+      automatic: { allowed: false, off_by: "document" },
+    });
+    vi.mocked(setAutoAnchors).mockResolvedValueOnce({ outcome: "conflict", conflict: true });
+    await openCovers();
+    await userEvent.click(await screen.findByRole("switch", { name: SWITCH }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The document changed since you opened it. Close this and open it again.",
+    );
+    vi.mocked(setAutoAnchors).mockResolvedValueOnce({ outcome: "unchanged", ignored_args: ["auto_anchors"] });
+    await userEvent.click(screen.getByRole("switch", { name: SWITCH }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "This server does not support auto_anchors; nothing was changed.",
+      ),
+    );
+    expect(documentAnchors).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a known viewer the switch disabled with the role it needs", async () => {
+    vi.mocked(documentAnchors).mockResolvedValue({
+      found: true,
+      sections: [],
+      document_anchors: [],
+      automatic: { allowed: true },
+    });
+    await openCovers("Needs writer on team.");
+    const toggle = await screen.findByRole("switch", { name: SWITCH });
+    expect(toggle).toBeDisabled();
+    expect(toggle).toHaveAccessibleDescription(/Needs writer on team\.$/);
+  });
+
   it("says how to anchor a document with no anchor", async () => {
     vi.mocked(documentAnchors).mockResolvedValue({ found: true, sections: [], document_anchors: [] });
     await openCovers();
@@ -84,6 +143,17 @@ describe("CoversPanel", () => {
     await openCovers();
     await vi.waitFor(() => expect(documentAnchors).toHaveBeenCalled());
     expect(screen.queryByText(/no anchors/)).toBeNull();
+  });
+});
+
+describe("documentSwitch", () => {
+  it("reads the document's own switch only where no wider switch hides it", () => {
+    expect(documentSwitch({ allowed: true })).toBe(true);
+    expect(documentSwitch({ allowed: false, off_by: "frontmatter" })).toBe(true);
+    expect(documentSwitch({ allowed: false, off_by: "document" })).toBe(false);
+    for (const off_by of ["repository", "excluded_path", "namespace", ""])
+      expect(documentSwitch({ allowed: false, off_by })).toBeNull();
+    expect(documentSwitch(null)).toBeNull();
   });
 });
 

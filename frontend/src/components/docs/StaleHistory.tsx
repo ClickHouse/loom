@@ -42,7 +42,8 @@ function Episode({ mark }: { mark: MarkOut }) {
   return (
     <li className="space-y-1 border-b border-border py-2 last:border-b-0">
       <div className="flex flex-wrap items-center gap-2">
-        <Badge text={trustLabel(mark)} state={markTone(mark)} size="sm" />
+        {/* A closed episode has no class: the server serves it as `back`. */}
+        {!mark.closed && <Badge text={trustLabel(mark)} state={markTone(mark)} size="sm" />}
         <span className="font-semibold text-text">{sectionName(mark)}</span>
       </div>
       {anchors.length > 0 && (
@@ -112,7 +113,8 @@ export interface StaleHistoryProps {
 }
 
 /** Every stale episode of the document, newest first: its section, anchors and commits,
- *  when it opened and closed, how and by whom, with the person's note. Read on first open. */
+ *  an open one's class, when it opened and closed, how and by whom, with the person's note.
+ *  Read on first open. */
 export function StaleHistory(props: StaleHistoryProps) {
   return (
     <FoldedPanel name="stale_history" label={docsText("ui.history.title")}>

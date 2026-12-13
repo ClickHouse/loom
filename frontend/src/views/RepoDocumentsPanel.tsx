@@ -27,7 +27,7 @@ import { docsText } from "../lib/docsText";
 import { errorLine } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
 import { useWriterReason } from "../lib/namespaceRole";
-import { trustWord } from "../lib/trust";
+import { mergeChecks, trustWord } from "../lib/trust";
 import { RepoStaleByCommit } from "./RepoStaleByCommit";
 
 const DocumentPanels = lazy(() =>
@@ -106,7 +106,12 @@ function FileDialog({
             onReload={reload}
           />
           <Suspense fallback={null}>
-            <DocumentPanels place={place} sourceUri={entry.source_uri} />
+            <DocumentPanels
+              place={place}
+              sourceUri={entry.source_uri}
+              revision={doc.revision ?? 0}
+              writeReason={writeReason}
+            />
           </Suspense>
         </>
       )}
@@ -148,7 +153,11 @@ export function RepoDocumentsPanel({ org, namespace }: { org: string; namespace:
     setMore(true);
     try {
       const answer = await page(files.cursor);
-      setFiles({ ...files, rows: [...files.rows, ...answer.rows], cursor: answer.next_cursor });
+      setFiles({
+        rows: [...files.rows, ...answer.rows],
+        cursor: answer.next_cursor,
+        checked: mergeChecks(files.checked, answer.checked ?? []),
+      });
     } catch (error) {
       setFiles({ error });
     } finally {

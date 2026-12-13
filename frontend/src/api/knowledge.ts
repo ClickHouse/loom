@@ -180,14 +180,18 @@ export interface ConfirmIn {
   seen_commit: string;
 }
 
-export interface ConfirmAnswer {
+/** What `knowledge.update_metadata` answers the living-documents views. */
+export interface MetadataAnswer {
   outcome?: string;
   /** The document's live revision was not `expected_revision`: nothing was written. */
   conflict?: boolean;
-  confirm_results?: ConfirmResultOut[];
-  /** On a conflict: which section changed again, worded by the server. */
+  /** On a confirm's conflict: which section changed again, worded by the server. */
   note?: string;
   ignored_args?: string[];
+}
+
+export interface ConfirmAnswer extends MetadataAnswer {
+  confirm_results?: ConfirmResultOut[];
 }
 
 /** One anchor of a document (`knowledge.outline`). The code details are blank for a caller
@@ -694,6 +698,8 @@ export interface KnowledgeAddResponse extends DocumentWriteAnswer {
   conflict?: boolean;
   /** Why nothing was stored, or which anchors it could not track, worded by the server. */
   note?: string;
+  /** What is wrong with the anchors of the text stored; the document is stored either way. */
+  anchor_warnings?: AnchorWarningOut[];
 }
 
 export async function addKnowledge(

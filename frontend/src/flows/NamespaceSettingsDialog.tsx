@@ -33,6 +33,7 @@ import { NamespacePolicyControls, type PolicyControlsHandle, type ReviewPolicy }
 import { NamespaceVectorSearchControl } from "./NamespaceVectorSearchControl";
 import { SqlAccessLine } from "./SqlAccessLine";
 import { NamespaceAnchorSettings } from "../components/docs/NamespaceAnchorSettings";
+import { docsText } from "../lib/docsText";
 import { notApplied } from "../lib/notApplied";
 
 // What a turn-on of the review rule is told while a rollout is under way.
@@ -141,15 +142,16 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       ? unreadLine(grants.loading || !whoami, name)
       : needsAdmin;
 
-  // The answer, or null for a save that failed and was said: a control that saves a field
-  // a server a release behind may not know reads `ignored_args` from it.
+  // The answer, or null for a save that failed and was said. A control that saves a field
+  // a server a release behind may not know calls this and says itself that a field named in
+  // `ignored_args` was not saved; every other control saves through `save`.
   const register = async (patch: Partial<NamespaceRegisterFields>): Promise<RegisterResult | null> => {
     if (!ns) return null;
     const savedKey = key;
     setSaving(true);
     try {
       const answer = await reregisterNamespace({ org, namespace }, ns, patch);
-      // A field the server ignored was not saved: the control that sent it says so.
+      // A field the server ignored was not saved: the caller says so.
       if (!notApplied(answer, Object.keys(patch)).length) toast("Settings saved", "ok");
       const next = await getNamespace({ org, namespace });
       // The dialog moved to another namespace while this save was in flight.
@@ -171,7 +173,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
     }
   };
   const save = async (patch: Partial<NamespaceRegisterFields>) => {
-    await register(patch);
+    const answer = await register(patch);
+    const field = answer ? notApplied(answer, Object.keys(patch))[0] : undefined;
+    if (field) toast(docsText("ui.not_saved_write", { field }), "info");
   };
 
   // The review rule's own save: a refusal is answered in words for the control to show

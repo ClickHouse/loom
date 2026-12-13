@@ -1376,7 +1376,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
       body_marks: "demote",
     });
     expect(await within(section()).findByRole("alert")).toHaveTextContent(
-      "This server does not support auto_anchor_exclude; nothing was changed.",
+      "auto_anchor_exclude was not saved: this server does not support it.",
     );
   });
 

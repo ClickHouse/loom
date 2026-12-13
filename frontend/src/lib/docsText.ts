@@ -57,6 +57,8 @@ export const DOCS_TEXT = {
   "ui.still_accurate.sections": "These sections:",
   "ui.still_accurate.done_many": "Documents confirmed: {n}.",
   "ui.still_accurate.failed_some": "Documents not confirmed: {n}. {reason}",
+  // After a text write, the anchor warnings the server answered, each as served.
+  "ui.write.anchor_warnings": "Stored with anchor warnings: {warnings}.",
   // A Replace of Loom's text sent over the revision read, when another write came first.
   "ui.replace.changed": "The document changed since you opened it. Close this and open it again.",
   // An anchor's or a part's state, and a part's change kind.
@@ -81,6 +83,8 @@ export const DOCS_TEXT = {
   "ui.mine.stewardship": "Stewardship…",
   "ui.not_supported": "This server does not support {field}; nothing was listed.",
   "ui.not_supported_write": "This server does not support {field}; nothing was changed.",
+  // One field of a save that stored the others.
+  "ui.not_saved_write": "{field} was not saved: this server does not support it.",
   "ui.stale.none": "No section is marked in the places listed.",
   // Open outdated reports on the document view.
   "ui.reports.title": "Open outdated reports ({n})",
@@ -89,6 +93,8 @@ export const DOCS_TEXT = {
   // The Repositories card.
   "ui.repo.confirm_commit": "Still accurate for every moved section of this commit",
   "ui.repo.enable": "Turn on repository documents",
+  // The turn-on's confirmation from a server that does not word what it does.
+  "ui.repo.enable_confirm": "The next ingest pass of {repo} brings its Markdown files over as documents.",
   "ui.repo.ask_admin": "Ask an admin of {repo} to turn on repository documents.",
   "ui.repo.documents": "Documents",
   "ui.repo.anchor_warnings": "Anchor warnings: {n}",
@@ -98,6 +104,10 @@ export const DOCS_TEXT = {
   "ui.repo.none_stale": "No section that describes this repository is marked.",
   "ui.repo.others": "Left out, needs writer: {names}",
   "ui.repo.none_writable": "None of these documents is one you can write.",
+  // The worklist's kind of sections with an open mark, and Stewardship's count of them.
+  "ui.worklist.stale_section": "Possibly stale sections",
+  "ui.worklist.open_section": "Open {section} of {uri} in the Library",
+  "ui.stewardship.open_marks": "Open marks: {n}",
   "ui.trend.title": "Open marks, last 30 days",
   "ui.trend.table": "As a table",
   "ui.trend.day": "Day",
@@ -130,6 +140,9 @@ export const DOCS_TEXT = {
   "ui.history.interrupted": "Closed when its check stopped",
   // The Covers panel.
   "ui.covers.title": "Covers",
+  "ui.covers.auto_anchors": "Automatic anchors for this document",
+  "ui.covers.auto_anchors_hint":
+    "Names this document writes as code become anchors where its repository and namespace allow them.",
   "ui.covers.tracks": "tracks code changes since {c}",
   "ui.covers.glob": "coverage only: marks only when nothing matches",
   "ui.covers.file_no_names": "coverage only (no names cited)",
@@ -159,6 +172,10 @@ export const DOCS_TEXT = {
   "ui.settings.body_marks": "Body-only code changes",
   "ui.settings.body_demote": "Demote",
   "ui.settings.body_label": "Label: listed and labelled, not demoted",
+  // A shared source's repository, in the source dialog.
+  "ui.source.repo": "Repository its documents describe",
+  "ui.source.repo_hint":
+    "Each document the source writes is tagged with this repository, so names it writes as code become anchors there.",
   // Dialog words.
   "ui.dialog.cancel": "Cancel",
   "ui.dialog.load_more": "Load more",

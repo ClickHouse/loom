@@ -9,7 +9,7 @@ import { Link } from "@clickhouse/click-ui/Link";
 import type { CheckStateOut, KnowledgeEntry } from "../api";
 import { listStewardship } from "../api/stewardship";
 import { CheckStateLine } from "../components/docs/CheckStateLine";
-import { type GroupItem, GroupConfirmDialog } from "../components/docs/GroupConfirmDialog";
+import { type GroupItem, GroupConfirmDialog, writableItems } from "../components/docs/GroupConfirmDialog";
 import { useEnableDocuments } from "../components/docs/turnOnDocuments";
 import { Chip, Unavailable } from "../components/ui";
 import { docsText, shortCommit } from "../lib/docsText";
@@ -92,6 +92,9 @@ export function StaleHeader({
   const writerReason = useWriterReason();
   const [confirming, setConfirming] = useState<GroupItem[] | null>(null);
   const groups = [...backByCommit(org, rows)];
+  // A group counts the sections the caller may confirm: those it sends.
+  const title = (items: readonly GroupItem[]) =>
+    docsText("ui.callout.confirm_back", { n: String(writableItems(items, writerReason).length) });
   return (
     <div className="mb-3 space-y-2">
       <CheckStateLine checks={checks} enable={enable} />
@@ -102,7 +105,7 @@ export function StaleHeader({
             {commit && <span className="font-mono">{docsText("ui.callout.commit", { c: shortCommit(commit) })}</span>}
             <Unavailable reason={reasons.every(Boolean) ? reasons[0] : null}>
               <Button type="secondary" htmlType="button" onClick={() => setConfirming(items)}>
-                {docsText("ui.callout.confirm_back", { n: String(items.length) })}
+                {title(items)}
               </Button>
             </Unavailable>
           </p>
@@ -112,7 +115,7 @@ export function StaleHeader({
         <GroupConfirmDialog
           open
           onOpenChange={(open) => !open && setConfirming(null)}
-          title={docsText("ui.callout.confirm_back", { n: String(confirming.length) })}
+          title={title(confirming)}
           items={confirming}
           writerReason={writerReason}
           onDone={onChanged}

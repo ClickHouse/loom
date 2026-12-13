@@ -266,7 +266,8 @@ to a namespace admin the fields that name or change them. A review is recorded f
 Review queue. A document whose text was stored again after its review, with the same
 content hash, carries the mark **Text stored again since the review** beside its state,
 here and on the Review queue's Stewardship tab, with a link that opens the document; the
-state's own label stays. See [stewardship](memory/history-and-provenance.md#stewardship).
+state's own label stays. The Stewardship tab also shows **Open marks: n** on a document
+whose sections may be stale ([living documents](living-documents.md)). See [stewardship](memory/history-and-provenance.md#stewardship).
 
 In the Library, a document's preview has **Schema check**: whether the tables and
 columns the document names still exist in the registered source it is checked against.
@@ -1611,7 +1612,7 @@ The **Worklist** card lists what waits for a person's decision, read with
 the operation's defaults (served reads over 30 days, 10 rows of each kind) and with no
 window or limit control. Each kind that holds a waiting row is a section (Conflicts,
 Disputed definitions, Evidence changed, Reports, Stale verifications, Reviews, Proposals,
-Drafted answers, Skill drafts, Corrections) with why its
+Drafted answers, Skill drafts, Corrections, Possibly stale sections) with why its
 rows wait and its count, or "N of M
 listed" when more wait than the card lists; a count the server could only bound reads "at
 least M". A section shows five rows, and **Show the other N listed** shows the rest of
@@ -1662,7 +1663,10 @@ A row under Corrections is a correction that stopped or whose change plan waits:
 shows the correction's id, its state in the Corrections tab's words ("Interrupted",
 "Awaiting review" or "Partly published"), "N of M plan items applied" for a plan applied
 in part, and since when it waits, and opens the correction's record on the Review
-queue's Corrections tab. Where the answer lists the Corrections kind for the caller, the
+queue's Corrections tab. A row under Possibly stale sections is a document section whose
+code changed since it was written; it opens the document in the Library with focus on the
+section's callout ([living documents](living-documents.md#library)). Where the answer
+lists the Corrections kind for the caller, the
 card also reads the newest correction and shows one line under the sections, whether or
 not anything waits: "Last correction:" with where it stands ("Interrupted", a closed
 correction's result followed by its plan's state, or its state), "N of M published" when

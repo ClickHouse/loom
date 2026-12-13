@@ -1,16 +1,17 @@
 /**
  * A repository's possibly stale sections, grouped by the commit that changed their code: the
  * stale list of `knowledge.list` with `repo`, in every namespace the caller reads, oldest
- * mark first. A commit's group offers Still accurate for every moved section of it, and
- * Confirm all back to anchored text for the sections whose code came back; each confirms
- * the sections with that commit as the one read, in the documents the caller may write.
- * Built-from marks are listed under their own group, with no group action.
+ * mark first. A listed document's marks of other repositories are left out. A commit's group
+ * offers Still accurate for every moved section of it, and Confirm all back to anchored text
+ * for the sections whose code came back; each confirms the sections with that commit as the
+ * one read, in the documents the caller may write. Built-from marks are listed under their
+ * own group, with no group action.
  */
 import { useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { type KnowledgeEntry, listKnowledge, type MarkOut } from "../api";
-import { type GroupItem, GroupConfirmDialog } from "../components/docs/GroupConfirmDialog";
+import { type GroupItem, GroupConfirmDialog, writableItems } from "../components/docs/GroupConfirmDialog";
 import { sectionName } from "../components/docs/MarkCallout";
 import { Loading, Unavailable } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -35,13 +36,16 @@ export interface CommitGroup {
   items: GroupItem[];
 }
 
-/** The code marks of the rows by the commit that last changed them, in the order listed,
- *  and the built-from marks last. */
-export function groupByCommit(org: string, rows: readonly KnowledgeEntry[]): CommitGroup[] {
+/** The rows' code marks of repository `repoId` by the commit that last changed them, in the
+ *  order listed, and the built-from marks last. A row's marks are its document's, whatever
+ *  repository they name. */
+export function groupByCommit(org: string, repoId: string, rows: readonly KnowledgeEntry[]): CommitGroup[] {
   const groups = new Map<string, CommitGroup>();
   for (const row of rows)
     for (const mark of row.marks ?? []) {
-      const commit = mark.cause === "code" ? (mark.latest_commit ?? "") : "";
+      const code = mark.cause === "code";
+      if (code && !mark.repos?.includes(repoId)) continue;
+      const commit = code ? (mark.latest_commit ?? "") : "";
       const group = groups.get(commit) ?? {
         commit,
         author: mark.latest_commit_author ?? "",
@@ -68,14 +72,16 @@ interface Action {
   items: GroupItem[];
 }
 
-function groupActions(group: CommitGroup): Action[] {
+/** A commit's group actions; the back count counts the sections the caller may confirm. */
+function groupActions(group: CommitGroup, writerReason: (namespace: string) => string | null): Action[] {
   if (!group.commit) return [];
   const of = (trust: MarkOut["trust"]) => group.items.filter((it) => trustOf(it.mark) === trust);
   const moved = of("code_moved");
   const back = of("back");
+  const n = String(writableItems(back, writerReason).length);
   return [
     ...(moved.length ? [{ title: docsText("ui.repo.confirm_commit"), items: moved }] : []),
-    ...(back.length ? [{ title: docsText("ui.callout.confirm_back", { n: String(back.length) }), items: back }] : []),
+    ...(back.length ? [{ title: docsText("ui.callout.confirm_back", { n }), items: back }] : []),
   ];
 }
 
@@ -115,7 +121,7 @@ function Group({
           </li>
         ))}
       </ul>
-      {groupActions(group).map((action) => {
+      {groupActions(group, writerReason).map((action) => {
         // With no document the caller may write, the action stays in view with why.
         const reasons = action.items.map((it) => writerReason(it.namespace));
         const locked = reasons.every(Boolean) ? reasons[0] : null;
@@ -180,7 +186,7 @@ export function RepoStaleByCommit({ org, namespace, repoId }: { org: string; nam
     }
   };
 
-  const groups = read.kind === "ready" ? groupByCommit(org, read.rows) : [];
+  const groups = read.kind === "ready" ? groupByCommit(org, repoId, read.rows) : [];
   return (
     <section aria-label={docsText("ui.repo.stale_title")} className="space-y-1">
       <SectionHeading level={3} label={docsText("ui.repo.stale_title")} />

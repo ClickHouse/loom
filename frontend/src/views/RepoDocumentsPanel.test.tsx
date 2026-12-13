@@ -78,6 +78,8 @@ describe("RepoDocumentsPanel", () => {
     expect(within(files).getByRole("button", { name: "docs/setup.md" })).toBeInTheDocument();
     expect(files).toHaveTextContent("Possibly stale (1)");
     expect(files).toHaveTextContent("Anchor warnings: 2");
+    // The warning count and the living fields ride without being named: a replica a release
+    // behind refuses a field it does not know.
     expect(listKnowledge).toHaveBeenCalledWith(
       { org: "acme", namespace: NS },
       expect.objectContaining({ tags: ["source-kind:repo_file"], fields: ["source_uri", "title", "ingested_at"] }),
@@ -96,6 +98,21 @@ describe("RepoDocumentsPanel", () => {
     expect(within(callout).getByRole("link", { name: /Fix in acme\/api: docs\/setup\.md/ })).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: /Setup > Config/ }));
     expect(callout).toHaveFocus();
+  });
+
+  it("keeps the checks of every page loaded, so a later file's repository reads as checked or not", async () => {
+    const later = { ...FILE, source_uri: "repo://acme/api/docs/run.md", title: "docs/run.md", tracks_code_in: ["r-2"] };
+    vi.mocked(listKnowledge)
+      .mockResolvedValueOnce({ rows: [{ ...FILE, marks: [] }], next_cursor: "c-2", checked: [check()] })
+      .mockResolvedValueOnce({
+        rows: [{ ...later, marks: [] }],
+        next_cursor: null,
+        checked: [check({ repo: "r-2", state: "not_checked", reason_text: "no git mirror on this server" })],
+      });
+    render(<RepoDocumentsPanel org="acme" namespace={NS} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    const files = await screen.findByRole("list", { name: "Documents" });
+    expect(await within(files).findByText("Not checked: no git mirror on this server")).toBeInTheDocument();
   });
 
   it("says no file is a document yet, and shows no check from a server that serves none", async () => {

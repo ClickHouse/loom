@@ -158,6 +158,11 @@ describe("changeLink and commitLine", () => {
     expect(changeLink(mark(), (repo) => (repo === "r-1" ? template : ""))).toBe(
       `https://git.example.com/acme/api/blob/${mark().latest_commit}/src/config.py`,
     );
+    // Each path segment is percent-encoded, as the server fills the template.
+    const spaced = mark({ parts: [part({ place: { path: "src/my config (v2)/a#b.py" } })] });
+    expect(changeLink(spaced, () => template)).toBe(
+      `https://git.example.com/acme/api/blob/${mark().latest_commit}/src/my%20config%20%28v2%29/a%23b.py`,
+    );
     expect(changeLink(mark(), () => "")).toBeNull();
     expect(changeLink(mark({ change_readable: false }), () => template)).toBeNull();
   });

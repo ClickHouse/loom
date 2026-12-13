@@ -3,7 +3,7 @@
  *  A mark of class `back` (every open part returned to its anchored text) is counted in no
  *  word. Pure: the Library row, the document view's jump list and the Repositories card all
  *  compose it here. */
-import type { CheckStateOut, KnowledgeEntry, MarkOut, PartOut, TrustClass } from "../api/knowledge";
+import type { AnchorWarningOut, CheckStateOut, KnowledgeEntry, MarkOut, PartOut, TrustClass } from "../api/knowledge";
 import { docsText, type DocsTextKey } from "./docsText";
 import { STATE_LABEL, stateTone } from "./stewardship";
 
@@ -60,6 +60,13 @@ export function trustWord(
   return label ? [{ text: label, tone: stateTone(stewardshipState) }] : [];
 }
 
+/** The checks of a list's pages: each repository once, a later page's check standing. */
+export function mergeChecks(read: readonly CheckStateOut[], page: readonly CheckStateOut[]): CheckStateOut[] {
+  const byRepo = new Map(read.map((c) => [c.repo, c]));
+  for (const c of page) byRepo.set(c.repo, c);
+  return [...byRepo.values()];
+}
+
 /** The words as one line, as a title or an accessible name reads them. */
 export const trustText = (parts: readonly TrustPart[]) => parts.map((p) => p.text).join(" · ");
 
@@ -109,3 +116,6 @@ export function partLine(p: PartOut): string {
 /** An anchor as written, with the frontmatter key that declared it. */
 export const declaration = (p: Pick<PartOut, "declared" | "declared_in" | "key">) =>
   p.declared_in ? `${p.declared_in}: ${p.declared}` : p.declared || p.key;
+
+/** An anchor warning in words: the server's sentence, else its code and declaration. */
+export const anchorWarningLine = (w: AnchorWarningOut) => w.text || [w.code, w.declared].filter(Boolean).join(": ");

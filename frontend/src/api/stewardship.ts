@@ -38,6 +38,9 @@ export interface StewardshipItem {
   /** A document's text was stored again after its last review and its content hash is the
    *  reviewed one. Absent from a server that does not send it, which reads as false. */
   rewritten_since_review?: boolean;
+  /** Open marks on a document target's sections; absent or null for a memory and when the
+   *  count was not read. */
+  open_marks?: number | null;
 }
 
 /** What a review says of the content it read. */

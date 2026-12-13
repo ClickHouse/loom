@@ -746,6 +746,37 @@ describe("AddDocumentDialog", () => {
       expected_revision: 0,
     });
     expect(uploadKnowledgeFile).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("anchor warnings"), "info", expect.anything());
+  });
+
+  it("says the anchor warnings a text write answered, as served", async () => {
+    vi.mocked(addKnowledge).mockResolvedValue({
+      doc_id: "d",
+      chunks_created: 1,
+      embedding_model: "m",
+      embedding_dim: 1,
+      anchor_warnings: [
+        {
+          code: "symbol_not_found",
+          declared: "parse_config",
+          text: "`parse_config` names no definition at 0123456789ab",
+        },
+        { code: "bad_syntax", declared: "src/**[" },
+      ],
+    });
+    const { dialog, onAdded } = mount();
+    const user = userEvent.setup();
+    await user.click(within(dialog).getByRole("tab", { name: "Paste text" }));
+    await user.type(within(dialog).getByLabelText("Content"), "See `parse_config`.");
+    await user.type(within(dialog).getByLabelText(/^Source URI/), "kb://setup");
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(toast).toHaveBeenCalledWith("Added kb://setup", "ok");
+    expect(toast).toHaveBeenCalledWith(
+      "Stored with anchor warnings: `parse_config` names no definition at 0123456789ab; bad_syntax: src/**[.",
+      "info",
+      expect.objectContaining({ durationMs: expect.any(Number) }),
+    );
   });
 
   describe("guarded by the revision opened", () => {

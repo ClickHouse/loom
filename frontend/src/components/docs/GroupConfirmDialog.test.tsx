@@ -2,7 +2,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CONFIRM_MAX, confirmSections } from "../../api/livingDocs";
 import { axeViolations } from "../../test/axe";
-import { cleanup, render, screen, within } from "../../test/rtl";
+import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import { mark } from "./fixtures";
 import { type GroupItem, GroupConfirmDialog } from "./GroupConfirmDialog";
 
@@ -58,18 +58,35 @@ describe("GroupConfirmDialog", () => {
     expect(await axeViolations(dialog)).toEqual([]);
   });
 
-  it("sends one call per document, at most the op's bound of sections to a call", async () => {
+  it("sends one call per document, a document's calls one after another of at most the op's bound", async () => {
     vi.mocked(confirmSections).mockResolvedValue({ outcome: "updated", confirm_results: [] });
     const many = Array.from({ length: CONFIRM_MAX + 1 }, (_, n) => item("team", "Setup", `Step ${n}`, n));
     const { dialog, onDone } = open([...many, item("team", "Runbook", "Deploy")]);
     await send(dialog);
     const calls = vi.mocked(confirmSections).mock.calls;
+    // Setup's second call waits for its first; Runbook's goes beside it.
     expect(calls.map(([, uri, body]) => [uri, body.confirm.length])).toEqual([
       ["loom://Setup", CONFIRM_MAX],
-      ["loom://Setup", 1],
       ["loom://Runbook", 1],
+      ["loom://Setup", 1],
     ]);
     expect(onDone).toHaveBeenCalled();
+  });
+
+  it("sends at most four documents at once", async () => {
+    let inFlight = 0;
+    let most = 0;
+    vi.mocked(confirmSections).mockImplementation(async () => {
+      most = Math.max(most, ++inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      return { outcome: "updated", confirm_results: [] };
+    });
+    const docs = Array.from({ length: 9 }, (_, n) => item("team", `Doc ${n}`, "Intro"));
+    const { dialog } = open(docs);
+    await send(dialog);
+    await waitFor(() => expect(confirmSections).toHaveBeenCalledTimes(9));
+    expect(most).toBe(4);
   });
 
   it("says which documents were not confirmed, and reads the list again for the others", async () => {

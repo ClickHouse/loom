@@ -1,12 +1,14 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
-import type { AnchorOut, AnchorWarningOut, DocumentAnchors } from "../../api/knowledge";
-import { documentAnchors } from "../../api/livingDocs";
+import { Switch } from "@clickhouse/click-ui/Switch";
+import type { AnchorOut, DocumentAnchors } from "../../api/knowledge";
+import { documentAnchors, setAutoAnchors } from "../../api/livingDocs";
 import { docsText, type DocsTextKey, shortCommit } from "../../lib/docsText";
 import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
-import { stateWord } from "../../lib/trust";
-import { Loading } from "../ui";
+import { notApplied } from "../../lib/notApplied";
+import { anchorWarningLine, stateWord } from "../../lib/trust";
+import { Alert, Loading } from "../ui";
 import { FoldedPanel } from "./FoldedPanel";
 
 const OFF_BY: Record<string, DocsTextKey> = {
@@ -38,7 +40,70 @@ export function trackingLine(a: AnchorOut, automatic: DocumentAnchors["automatic
   return docsText("ui.covers.auto_off", { off_by: OFF_BY[offBy] ? docsText(OFF_BY[offBy]) : offBy });
 }
 
-const warningLine = (w: AnchorWarningOut) => w.text || [w.code, w.declared].filter(Boolean).join(": ");
+/** The document's own automatic-anchor switch as the outline shows it: off when the document
+ *  turned them off, on when they are allowed or only its frontmatter turns them off; null when
+ *  a wider switch (its repository, an excluded path, its namespace) or a missing repository
+ *  hides it. */
+export function documentSwitch(automatic: DocumentAnchors["automatic"]): boolean | null {
+  if (!automatic) return null;
+  if (automatic.allowed || automatic.off_by === "frontmatter") return true;
+  return automatic.off_by === "document" ? false : null;
+}
+
+/** "Automatic anchors for this document": `knowledge.update_metadata` with `auto_anchors`,
+ *  over the revision the view read. A known viewer sees it disabled with the role it needs. */
+function AutoAnchorsSwitch({
+  place,
+  sourceUri,
+  revision,
+  writeReason,
+  on,
+  onSaved,
+}: CoversPanelProps & {
+  on: boolean;
+  onSaved: () => void;
+}) {
+  const id = useId();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const flip = async (next: boolean) => {
+    setBusy(true);
+    setError("");
+    try {
+      const answer = await setAutoAnchors(place, sourceUri, { auto_anchors: next, expected_revision: revision });
+      const ignored = notApplied(answer, ["auto_anchors"]);
+      if (ignored.length) setError(docsText("ui.not_supported_write", { field: ignored[0] }));
+      else if (answer.conflict) setError(answer.note || docsText("ui.replace.changed"));
+      else onSaved();
+    } catch (e) {
+      setError(errorLine(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="space-y-1">
+      <Switch
+        checked={on}
+        onCheckedChange={(v) => void flip(v === true)}
+        disabled={busy || writeReason !== null}
+        aria-describedby={writeReason === null ? `${id}-hint` : `${id}-hint ${id}-why`}
+        label={docsText("ui.covers.auto_anchors")}
+        orientation="horizontal"
+        dir="start"
+      />
+      <p id={`${id}-hint`} className="m-0 text-text-muted">
+        {docsText("ui.covers.auto_anchors_hint")}
+      </p>
+      {writeReason !== null && (
+        <p id={`${id}-why`} className="m-0 text-text-muted">
+          {writeReason}
+        </p>
+      )}
+      {error && <Alert role="alert" state="danger" size="small" text={error} />}
+    </div>
+  );
+}
 
 function AnchorRow({ anchor, automatic }: { anchor: AnchorOut; automatic: DocumentAnchors["automatic"] }) {
   const place = resolvedPlace(anchor);
@@ -59,8 +124,11 @@ function AnchorRow({ anchor, automatic }: { anchor: AnchorOut; automatic: Docume
 
 type Read = DocumentAnchors | { error: unknown } | null;
 
-function Covers({ place, sourceUri }: CoversPanelProps) {
+function Covers(props: CoversPanelProps) {
+  const { place, sourceUri } = props;
   const [read, setRead] = useState<Read>(null);
+  // Bumped after the switch saves: the outline is read again.
+  const [reads, setReads] = useState(0);
   useAbortableEffect(
     async (signal, live) => {
       try {
@@ -70,7 +138,7 @@ function Covers({ place, sourceUri }: CoversPanelProps) {
         if (live()) setRead({ error });
       }
     },
-    [place.org, place.namespace, sourceUri],
+    [place.org, place.namespace, sourceUri, reads],
   );
   if (read === null) return <Loading label={docsText("ui.covers.title")} className="h-12" />;
   if ("error" in read) return <p className="m-0 text-xs text-danger">{errorLine(read.error)}</p>;
@@ -78,8 +146,10 @@ function Covers({ place, sourceUri }: CoversPanelProps) {
   if (!read.found || read.document_anchors === undefined) return null;
   const anchors = [...(read.sections ?? []).flatMap((s) => s.anchors ?? []), ...(read.document_anchors ?? [])];
   const warnings = read.anchor_warnings ?? [];
+  const own = documentSwitch(read.automatic);
   return (
     <div className="space-y-2 text-xs">
+      {own !== null && <AutoAnchorsSwitch {...props} on={own} onSaved={() => setReads((n) => n + 1)} />}
       {read.anchors_current === false && <p className="m-0 text-text-muted">{docsText("ui.covers.updating")}</p>}
       {anchors.length === 0 ? (
         <p className="m-0 text-text-muted">{docsText("ui.covers.empty")}</p>
@@ -95,7 +165,7 @@ function Covers({ place, sourceUri }: CoversPanelProps) {
           <h4 className="m-0 text-xs font-semibold text-text">{docsText("ui.covers.warnings")}</h4>
           <ul className="m-0 list-disc space-y-1 pl-5">
             {warnings.map((w) => (
-              <li key={`${w.code}:${w.section ?? ""}:${w.declared ?? ""}`}>{warningLine(w)}</li>
+              <li key={`${w.code}:${w.section ?? ""}:${w.declared ?? ""}`}>{anchorWarningLine(w)}</li>
             ))}
           </ul>
         </>
@@ -107,11 +177,16 @@ function Covers({ place, sourceUri }: CoversPanelProps) {
 export interface CoversPanelProps {
   place: { org: string; namespace: string };
   sourceUri: string;
+  /** The revision the view read; 0 for a document no `expected_revision` names. */
+  revision: number;
+  /** `needsRole("writer", namespace)` for a known viewer, else null. */
+  writeReason: string | null;
 }
 
-/** The code the document says it describes: each anchor with its channel, what it resolved
- *  to (for a reader of the repository), its state and whether it tracks code changes; the
- *  anchor warnings; and, with no anchor, how to give it one. Read on first open. */
+/** The code the document says it describes: the document's own automatic-anchor switch, each
+ *  anchor with its channel, what it resolved to (for a reader of the repository), its state
+ *  and whether it tracks code changes; the anchor warnings; and, with no anchor, how to give
+ *  it one. Read on first open. */
 export function CoversPanel(props: CoversPanelProps) {
   return (
     <FoldedPanel name="document_covers" label={docsText("ui.covers.title")}>

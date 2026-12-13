@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from "react";
+import { Fragment, type ReactNode, useId } from "react";
 import { flushSync } from "react-dom";
 import type { MarkOut } from "../../api/knowledge";
 import { docsText } from "../../lib/docsText";
@@ -75,10 +75,11 @@ export interface JumpListProps {
 /** Every callout of the document, above the text and outside its disclosure, so it shows
  *  whether the text is open or not. */
 export function JumpList({ marks, onJump }: JumpListProps) {
+  const titleId = useId();
   if (marks.length === 0) return null;
   return (
-    <section aria-labelledby="doc-jump-title" className="mt-4 rounded-lg bg-surface-2 p-3 text-xs">
-      <h3 id="doc-jump-title" className="m-0 text-sm font-semibold text-text">
+    <section aria-labelledby={titleId} className="mt-4 rounded-lg bg-surface-2 p-3 text-xs">
+      <h3 id={titleId} className="m-0 text-sm font-semibold text-text">
         {jumpTitle(marks)}
       </h3>
       <ul className="m-0 mt-2 list-none space-y-1 p-0">

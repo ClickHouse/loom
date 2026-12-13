@@ -25,6 +25,8 @@ vi.mock("../components/Toast", async (importOriginal) => ({
 }));
 
 const moved = (over: Partial<MarkOut>) => mark({ trust: "code_moved", ...over });
+const back = (over: Partial<MarkOut>) => mark({ trust: "back", demotes: false, ...over });
+const OTHER = "aaaaaaaaaaaabbbbbbbbbbbbccccccccccccdddd";
 
 const row = (namespace: string, title: string, marks: MarkOut[]): KnowledgeEntry =>
   ({ namespace, source_uri: `loom://${namespace}/${title}`, title, ingested_at: "", marks }) as KnowledgeEntry;
@@ -35,6 +37,8 @@ const ROWS = [
   row("ops", "Runbook", [moved({ mark_id: "m-3", section: "Deploy" })]),
   row("team", "Overview", [mark({ mark_id: "m-4", latest_commit: FIRST, latest_commit_author: "li" })]),
   row("team", "Glossary", [mark({ mark_id: "m-5", cause: "source", latest_commit: "" })]),
+  // A document that also describes another repository: that one's marks are not this card's.
+  row("team", "Platform", [moved({ mark_id: "m-6", section: "Gateway", repos: ["r-2"], latest_commit: OTHER })]),
 ];
 
 const roles = (rows: [string, MyNamespaceEntry["role"]][]) =>
@@ -77,6 +81,7 @@ describe("RepoStaleByCommit", () => {
     ]);
     // Only a commit with moved sections offers the group confirm.
     expect(screen.getAllByRole("button", { name: ACTION })).toHaveLength(1);
+    expect(screen.queryByText("Gateway")).toBeNull();
     expect(await axeViolations(container)).toEqual([]);
   });
 
@@ -97,6 +102,20 @@ describe("RepoStaleByCommit", () => {
       ],
       note: "Renames only",
     });
+  });
+
+  it("counts in Confirm all back to anchored text only the sections the caller may confirm", async () => {
+    vi.mocked(listKnowledge).mockResolvedValue({
+      rows: [
+        row("team", "Setup", [back({ mark_id: "b-1", section: "Install" }), back({ mark_id: "b-2", section: "Run" })]),
+        row("ops", "Runbook", [back({ mark_id: "b-3", section: "Deploy" })]),
+      ],
+      next_cursor: null,
+    });
+    render(<RepoStaleByCommit org="acme" namespace="code-acme-api" repoId="r-1" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Confirm all back to anchored text (2)" }));
+    const dialog = await screen.findByRole("dialog", { name: "Confirm all back to anchored text (2)" });
+    expect(within(dialog).getByText("Left out, needs writer: Runbook")).toBeInTheDocument();
   });
 
   it("keeps the group action in view with the role it needs when the caller writes none of its documents", async () => {
@@ -127,11 +146,19 @@ describe("RepoStaleByCommit", () => {
 });
 
 describe("groupByCommit", () => {
-  it("puts each code mark under its latest commit and every built-from mark in the last group", () => {
-    const groups = groupByCommit("acme", ROWS);
+  it("puts each code mark of the repository under its latest commit and every built-from mark in the last group", () => {
+    const groups = groupByCommit("acme", "r-1", ROWS);
     expect(groups.map((g) => [g.commit, g.items.map((it) => it.mark.mark_id)])).toEqual([
       [COMMIT, ["m-1", "m-2", "m-3"]],
       [FIRST, ["m-4"]],
+      ["", ["m-5"]],
+    ]);
+  });
+
+  it("groups another repository's code marks only on that repository's card", () => {
+    const groups = groupByCommit("acme", "r-2", ROWS);
+    expect(groups.map((g) => [g.commit, g.items.map((it) => it.mark.mark_id)])).toEqual([
+      [OTHER, ["m-6"]],
       ["", ["m-5"]],
     ]);
   });

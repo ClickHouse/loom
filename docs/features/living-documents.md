@@ -563,36 +563,58 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   **Mine to act on** with `mine: true`, alone or together. They show where they can
   apply: a listed document with a word or a tracked repository, or a filter already on.
   Above the stale list, each repository's check state is a line, with **Turn on repository
-  documents** for a maintainer of a repository whose documents are off, and **Confirm all
-  back to anchored text (n)** per commit for the sections whose code came back. An empty
-  **Mine to act on** says nothing listed is yours and opens the namespace's
-  **Stewardship…**. A server that ignores a filter or refuses the order lists nothing and
-  says `This server does not support <field>; nothing was listed.`
+  documents** for a maintainer of a repository whose documents are off (after a
+  confirmation that the next ingest pass brings its Markdown files over), and **Confirm
+  all back to anchored text (n)** per commit for the sections whose code came back, where
+  n counts the sections the caller may write. An empty **Mine to act on** says nothing
+  listed is yours and opens the namespace's **Stewardship…**. A server that ignores a
+  filter or refuses the order lists nothing and says
+  `This server does not support <field>; nothing was listed.`
 - **Callouts.** A document with an open mark opens on its extracted text, with one
   callout directly above the first line of each marked section (the document level above
   the text). A document with no stored file shows that text in place of the file. Above
   the text, outside its fold, a jump list titled by the trust word lists every callout;
   an entry opens the text and moves focus to its callout. A callout names its class, the
   section, the server's note, the first two anchors and their channel and, for a reader of
-  the change, the commits and their author. **View change** opens the commit through the
-  repository's link template. **Fix in …** opens where the text is owned: the repository
+  the change, the commits and their author. **View change** opens the changed file at the
+  commit through the repository's link template, each path segment percent-encoded as the
+  server fills the template. **Fix in …** opens where the text is owned: the repository
   file, the source page, **Upload a new revision**, or **Replace…** with the current text,
   sent with the revision it was read at. Each missing anchor offers **Update or remove
-  the anchor** with its declaration.
+  the anchor** with its declaration. A link with `?doc=<source_uri>&mark=<mark_id>`
+  opens the document with focus on that mark's callout.
 - **Still accurate.** The dialog lists every open part the confirm closes, with its
   state and kind of change, and requires a note. It sends `knowledge.update_metadata`
-  with `confirm` at the mark's `latest_commit`, the revision read and `client_channel:
-"dashboard"`. A conflict shows the server's note and **Reload the document**. When
-  every open part is missing or unresolved, **Ignore the missing anchors** takes its
-  place and lists the anchors it mutes. A caller who cannot read the change sees the
-  mark's `cannot_check_note` instead. A known viewer of the namespace sees these controls
+  with `confirm` at the mark's `latest_commit`, the revision read and
+  `client_channel: "dashboard"`. A conflict shows the server's note and **Reload the
+  document**. When every open part is missing or unresolved, **Ignore the missing
+  anchors** takes its place and lists the anchors it mutes. A caller who cannot read the
+  change sees the mark's `cannot_check_note` instead. A known viewer of the namespace sees these controls
   disabled with the writer role they need.
 - **Panels.** Under the text, **Open outdated reports (n)** lists the document's open
   `outdated` reports, each linking to the Review queue (**Your open outdated reports**
   for someone who does not administer the namespace, who sees only their own).
   **Covers** lists each anchor with its channel, what it resolved to, its state and
-  whether it tracks code changes, then the anchor warnings. **Stale history** lists every
-  episode: when it opened and closed, how, and who closed it ("Dana (person, via CLI)").
+  whether it tracks code changes, then the anchor warnings. Where no wider switch (the
+  repository, an excluded path, the namespace) turns automatic anchors off, it starts
+  with **Automatic anchors for this document**, which sends `auto_anchors` with
+  `knowledge.update_metadata` at the revision read and reads the outline again; a known
+  viewer sees it disabled with the writer role they need. **Stale history** lists every
+  episode: when it opened and closed, how, and who closed it ("Dana (person, via CLI)");
+  only an open episode carries a trust word.
+- **Writes.** After a text write through **Add document**, the anchor warnings the write
+  answered are shown as served.
+
+### Elsewhere in the dashboard
+
+- **Assistant worklist.** A `stale_section` entry is listed as **Possibly stale
+  sections** and opens its document in the Library at the section's callout.
+- **Stewardship.** On the Review queue's Stewardship tab, a document's row shows **Open
+  marks: n** when its `open_marks` is above 0.
+- **Knowledge sources.** A source registered with the shared credential takes **Repository
+  its documents describe**, chosen from the repositories the person reads and sent as
+  `repo`, so the names its documents write as code become anchors there. The source's
+  edit dialog leaves it as stored.
 
 ### Repositories
 
@@ -601,16 +623,16 @@ each file with its trust word and its anchor warnings. A file opens with its cal
 and **Fix in** opens the file. Above the files are the repository's check state as the
 server words it and its open marks over the last 30 days, drawn as a line with a table
 of the days. **Possibly stale, by commit** groups the repository's marked sections by the
-commit that changed their code, oldest mark first. A commit's group offers **Still
-accurate for every moved section of this commit**, which confirms each section at that
-commit, one call per document. A group confirm sends only documents the caller may
-write and names the others.
+commit that changed their code, oldest mark first, counting only the marks on this
+repository's code. A commit's group offers **Still accurate for every moved section of
+this commit**, which confirms each section at that commit. A group confirm sends only
+documents the caller may write and names the others; it sends up to four documents at
+once, and a document's sections in calls of at most 50, one after another.
 
 **Markdown files as documents** takes the repository's **Automatic anchors**, its
 **Excluded paths** and how **Body-only code changes** mark a section
 ([automatic anchors, exclusions and body-only changes](./code-index/repositories.md#automatic-anchors-exclusions-and-body-only-changes)).
-With the documents off, it states what turning them on does, and **Turn on repository
-documents** does it for a maintainer; anyone else is told to ask one. A namespace's
+With the documents off, a maintainer turns them on with its switch. A namespace's
 settings hold **Automatic anchors** and **Documents here describe repository** for its
 own documents, with the chosen repository's exclusions shown read-only.
 

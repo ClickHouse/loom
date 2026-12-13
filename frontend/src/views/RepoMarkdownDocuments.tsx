@@ -218,7 +218,7 @@ export function RepoMarkdownDocuments({
       setSaved(next);
       setDraft(next);
       const ignored = notApplied(out, ANCHOR_FIELDS);
-      if (ignored.length) setError(docsText("ui.not_supported_write", { field: ignored[0] }));
+      if (ignored.length) setError(docsText("ui.not_saved_write", { field: ignored[0] }));
       toast(
         next.enabled
           ? `The next ingest pass of ${repo} brings its Markdown files over as documents`
@@ -361,7 +361,7 @@ export function RepoMarkdownDocuments({
               htmlType="button"
               loading={saving}
               disabled={off}
-              onClick={() => void store(() => turnOnDocuments(org, namespace, entry))}
+              onClick={() => void store(() => turnOnDocuments(org, namespace, repo, entry))}
             >
               {docsText("ui.repo.enable")}
             </Button>

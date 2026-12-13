@@ -5,17 +5,20 @@ import { sharedCodeRepos } from "../../lib/sharedReads";
 import { confirmAction } from "../ConfirmDialog";
 import { toastError } from "../Toast";
 
-/** Turn on Markdown files as documents for a repository whose documents are off, once the
- *  person has read what that does (the server's `enable_effects`): the stored paths and link
- *  template are kept. Answers the stored option, or null when the person cancelled. */
+/** Turn on Markdown files as documents for repository `repo` (its display name), whose
+ *  documents are off, once the person has read what that does: the server's
+ *  `enable_effects`, or from a server that words none, what the next ingest pass does. The
+ *  stored paths and link template are kept. Answers the stored option, or null when the
+ *  person cancelled. */
 export async function turnOnDocuments(
   org: string,
   namespace: string,
+  repo: string,
   entry: Pick<CodeRepoDocuments, "paths" | "link_template" | "enable_effects">,
 ) {
   const ok = await confirmAction({
     title: docsText("ui.repo.enable"),
-    message: entry.enable_effects ?? "",
+    message: entry.enable_effects || docsText("ui.repo.enable_confirm", { repo }),
     confirmLabel: docsText("ui.repo.enable"),
   });
   if (!ok) return null;
@@ -51,7 +54,7 @@ export function useEnableDocuments(
     const entry = row?.documents;
     if (!row || !entry) return null;
     return () =>
-      void turnOnDocuments(org, row.namespace, entry).then(
+      void turnOnDocuments(org, row.namespace, row.repo, entry).then(
         (out) => out && onDone(),
         (e) => toastError(docsText("ui.repo.enable"), e),
       );

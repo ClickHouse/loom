@@ -25,6 +25,8 @@ describe("StaleHistory", () => {
       marks: [
         mark({
           mark_id: "m-2",
+          section: "Setup > Load",
+          trust: "back",
           parts: [part({ declared: "load" })],
           closed: {
             at: "2026-12-03T10:00:00Z",
@@ -48,6 +50,10 @@ describe("StaleHistory", () => {
       /^Confirmed dana \(person, via CLI\)$/,
     );
     expect(screen.getByText(/Still open/)).toBeInTheDocument();
+    // Only the open episode names a class; the closed one, served as `back`, names none.
+    expect(screen.getAllByText("Possibly stale")).toHaveLength(1);
+    expect(screen.queryByText("Code back to anchored text")).toBeNull();
+    expect(screen.getByText("Setup > Load").parentElement).toHaveTextContent(/^Setup > Load$/);
     expect(screen.getByText("Older episodes are not shown.")).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
   });

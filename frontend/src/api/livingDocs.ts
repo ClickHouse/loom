@@ -1,9 +1,9 @@
-/** The calls of the living-documents views: the confirm, a document's anchors, its stale
- *  history and the repositories its namespace describes. Not re-exported by `api.ts`, so they
+/** The calls of the living-documents views: the confirm, a document's automatic-anchor
+ *  switch, its anchors, its stale history and the repositories its namespace describes. Not re-exported by `api.ts`, so they
  *  load with the views that make them. */
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
-import type { ConfirmAnswer, ConfirmIn, DocumentAnchors, MarkOut, RepoAnchorTotals } from "./knowledge";
+import type { ConfirmAnswer, ConfirmIn, DocumentAnchors, MarkOut, MetadataAnswer, RepoAnchorTotals } from "./knowledge";
 
 /** The bounds of a confirm as `knowledge.update_metadata` takes it: its note's length, and
  *  how many sections one call confirms. */
@@ -24,6 +24,24 @@ export async function confirmSections(
     source_uri: sourceUri,
     confirm: body.confirm,
     note: body.note,
+    client_channel: "dashboard",
+    ...(body.expected_revision ? { expected_revision: body.expected_revision } : {}),
+  });
+}
+
+/** POST /v1/knowledge.update_metadata with `auto_anchors`: turn the names the document writes
+ *  as code into anchors, or stop, over the revision read (none sent for revision 0, which
+ *  no `expected_revision` names). */
+export async function setAutoAnchors(
+  id: Pick<Identity, "org" | "namespace">,
+  sourceUri: string,
+  body: { auto_anchors: boolean; expected_revision: number },
+): Promise<MetadataAnswer> {
+  return post("/v1/knowledge.update_metadata", {
+    org: id.org,
+    namespace: id.namespace,
+    source_uri: sourceUri,
+    auto_anchors: body.auto_anchors,
     client_channel: "dashboard",
     ...(body.expected_revision ? { expected_revision: body.expected_revision } : {}),
   });
