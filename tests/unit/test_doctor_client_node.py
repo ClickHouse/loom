@@ -194,6 +194,13 @@ def test_loom_node_reaches_codex_hooks_but_not_its_header_helper(home: Path) -> 
     assert "the MCP header helper, which Codex runs without LOOM_NODE" in line
 
 
+def test_a_codex_config_tomllib_cannot_read_names_no_codex_node(home: Path) -> None:
+    """codex_checks reports the file; the node check reads it as no plugin on."""
+    _install(home, ".codex", "1.3.0")
+    (home / ".codex" / "config.toml").write_text('[plugins."loom@loom"]\nenabled = true\n[x\n')
+    assert "client:codex:node" not in _checks(home)
+
+
 def test_an_old_node_on_the_path_fails(home: Path) -> None:
     _install(home, ".claude", "1.3.0")
     old = _node(home / "old", "v16.20.2")

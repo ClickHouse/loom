@@ -810,9 +810,9 @@ main() {
           printf 'Codex: the Loom plugin is installed already\n'
         fi
         # An [mcp_servers.loom] entry replaces the plugin's, so it is set up already.
-        [ "$server_url" = "$default_url" ] || grep -q '^\[mcp_servers\.loom\]' "$codex_config" 2>/dev/null || codex_fixed_url
+        [ "$server_url" = "$default_url" ] || grep -Eq '^[[:space:]]*\[mcp_servers\.("loom"|loom)\]' "$codex_config" 2>/dev/null || codex_fixed_url
         kept=1
-      elif grep -q '^\[mcp_servers\.loom\]' "$codex_config" 2>/dev/null; then
+      elif grep -Eq '^[[:space:]]*\[mcp_servers\.("loom"|loom)\]' "$codex_config" 2>/dev/null; then
         printf 'Codex: a loom MCP server is set up already (%s)\n' "$codex_config"
         kept=1
       elif [ "$server_url" != "$default_url" ]; then

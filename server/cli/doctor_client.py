@@ -845,15 +845,6 @@ def codex_checks(
                         "(`loom mint-token --save` prints one)",
                     )
                 )
-    elif off:
-        out.append(
-            (
-                "client:codex:mcp",
-                WARN,
-                f"[mcp_servers.{off}] in ~/.codex/config.toml points at {base_url} but is "
-                "marked `enabled = false`, so Codex does not start it. Fix: remove that line.",
-            )
-        )
     elif plugin_url and _same_server(plugin_url, base_url):
         out.append(
             (
@@ -861,6 +852,18 @@ def codex_checks(
                 PASS,
                 "mounted by the enabled loom plugin (its .mcp.json; the bearer is "
                 "resolved by its header helper from `client:token`).",
+            )
+        )
+    elif off:
+        # After the plugin: beside a plugin that serves this server, an entry turned
+        # off is how the docs avoid listing the tools twice.
+        out.append(
+            (
+                "client:codex:mcp",
+                WARN,
+                f"[mcp_servers.{off}] in ~/.codex/config.toml points at {base_url} but is "
+                "marked `enabled = false`, so Codex does not start it. Fix: set "
+                "`enabled = true` or delete the `enabled` key.",
             )
         )
     else:

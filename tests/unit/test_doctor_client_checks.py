@@ -959,6 +959,17 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
         '[mcp_servers.loom]\nurl = "https://other.test/mcp"\n'
     )
     assert _grades(dc.codex_checks(tmp_path, "https://loom.test"))["client:codex:mcp"] == "WARN"
+    # The plugin serves loom.test; a manual entry turned off beside it, as the docs
+    # advise against tools listed twice, is no problem.
+    config.write_text(
+        '[plugins."loom@loom"]\nenabled = true\n'
+        '[mcp_servers.loom-prod]\nurl = "https://loom.test/mcp"\nenabled = false\n'
+    )
+    assert _grades(dc.codex_checks(tmp_path, "https://loom.test"))["client:codex:mcp"] == "PASS"
+    config.write_text(
+        '[plugins."loom@loom"]\nenabled = true\n'
+        '[mcp_servers.loom]\nurl = "https://other.test/mcp"\n'
+    )
     # The entry points elsewhere, so the entry is the fix.
     assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").endswith(
         "Fix: configure [mcp_servers.loom] for https://loom.test."
@@ -1086,7 +1097,8 @@ def test_codex_registration_env_var_is_checked_and_probed(tmp_path: Path) -> Non
     assert _grades(off)["client:codex:mcp"] == "WARN"
     assert _detail(off, "client:codex:mcp").endswith(
         "[mcp_servers.loom] in ~/.codex/config.toml points at https://loom.test but is "
-        "marked `enabled = false`, so Codex does not start it. Fix: remove that line."
+        "marked `enabled = false`, so Codex does not start it. Fix: set `enabled = true` or "
+        "delete the `enabled` key."
     )
     assert "client:codex:mcp-token" not in _grades(off)
     # Another server's entry first: the one that reaches this server is read,

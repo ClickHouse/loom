@@ -2121,8 +2121,9 @@ def test_a_read_a_lagging_replica_misses_is_tried_again(
         ),
     ],
 )
+@pytest.mark.parametrize("header", ["[mcp_servers.loom]", '  [mcp_servers."loom"]'])
 def test_a_codex_mcp_entry_on_another_port_is_kept(
-    install, installer_env: dict[str, str], tmp_path: Path, plugins: str, line: str
+    install, installer_env: dict[str, str], tmp_path: Path, plugins: str, line: str, header: str
 ) -> None:
     """Set up by its docs' override (in CODEX_HOME here), beside the plugin or
     alone: not told to do it again."""
@@ -2131,7 +2132,7 @@ def test_a_codex_mcp_entry_on_another_port_is_kept(
     _agent_cli(installer_env, "codex", plugins)
     home = tmp_path / "codex-home"
     home.mkdir()
-    (home / "config.toml").write_text('[mcp_servers.loom]\nurl = "http://localhost:28977/mcp"\n')
+    (home / "config.toml").write_text(f'{header}\nurl = "http://localhost:28977/mcp"\n')
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT="codex", LOOM_PORT="28977", CODEX_HOME=str(home))
     assert result.returncode == 0, result.stderr
     assert line in result.stdout
