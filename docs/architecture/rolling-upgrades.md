@@ -4619,7 +4619,10 @@ full stop covers it.
      head branch too, so a fork's PR that an N-1 worker synced, or that was mirrored
      before the upgrade, ends the rows of a branch of the same name and marks a memory
      that names it (rule 220); nothing refetches that PR (`walk_window` skips PRs the
-     ledger holds). A session row ends once its lineage had no run open for
+     ledger holds). N matches a branch to a PR's head branch in any case, for the
+     out-of-date marks of rule 220 too; N-1 matches it exactly, so a memory that names
+     a branch in another case than its PR's head reads out of date on N alone. A
+     session row ends once its lineage had no run open for
      `memory_session_scope_idle_seconds`, read from `agent_runs`, which both builds
      write. N-1 serves the ended rows as before and labels nothing ended.
      `fact_scope_ended` comes with every list entry and no reader asks for it by name,

@@ -26,6 +26,7 @@ import {
   renderPrimer,
   repoTagLine,
   runsLimit,
+  scopedEndedAnswered,
   scopedEndedSince,
   sessionStartOutput,
   staleMirrorLine,
@@ -92,6 +93,24 @@ test("the start pack asks for the ended scoped memories since the weekly item la
   compose({ items, scopeKey: key, now, durable, tmp: durable });
   assert.equal(scopedEndedSince(key, { now: now + 3600 * 1000, durable }), 0);
   assert.equal(scopedEndedSince(key, { now: now + WEEK_MS, durable }), now);
+});
+
+test("an answered ended count is asked again in a week, whether its line printed or not", (t) => {
+  const durable = fs.mkdtempSync(path.join(os.tmpdir(), "loom-ended-answered-"));
+  t.after(() => fs.rmSync(durable, { recursive: true, force: true }));
+  const now = Date.UTC(2026, 11, 12, 9, 0);
+  const key = "https://loom.example|o|coding";
+  // An older server, or a count it could not read, answers no field: asked at the next start.
+  scopedEndedAnswered(key, undefined, { now, durable });
+  assert.equal(scopedEndedSince(key, { now: now + 3600 * 1000, durable }), now + 3600 * 1000 - WEEK_MS);
+  // None ended: no line, and no ask for a week; then since this answer.
+  scopedEndedAnswered(key, { count: 0, keys: [] }, { now, durable });
+  assert.equal(scopedEndedSince(key, { now: now + 3600 * 1000, durable }), 0);
+  assert.equal(scopedEndedSince(key, { now: now + WEEK_MS, durable }), now);
+  // A count that ended within the week still prints at the next ask.
+  const later = now + WEEK_MS;
+  const items = endedScopeAttention({ scopedEnded: { count: 2 }, since: now });
+  assert.deepEqual(compose({ items, scopeKey: key, now: later, durable, tmp: durable }).printed, ["scoped-ended"]);
 });
 
 test("LOOM_CONTEXT_RUNS=on asks for the runs manifest", () => {

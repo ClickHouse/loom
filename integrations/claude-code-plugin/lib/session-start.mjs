@@ -13,7 +13,7 @@
 // is the client that opts in, at session start, where the agent orients.
 // LOOM_CONTEXT_RUNS=false leaves it out; LOOM_CONTEXT_RUNS_LIMIT bounds the rows.
 
-import { WEEK_MS, durableStateDir, tokensOf, weeklyShownAt } from "./attention.mjs";
+import { WEEK_MS, durableStateDir, markWeekly, tokensOf, weeklyShownAt } from "./attention.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { envNumber, envSwitch, planeEnabled, promptRecallMode } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
@@ -61,12 +61,22 @@ export function recallFollows(env = process.env, client = hookClient(process.arg
 }
 
 /** Since when the start pack counts the memories kept for a session or branch that
- *  ended (`scoped_ended_since`), in ms: when the weekly item last showed that count in
- *  this scope, or a week ago if it never did; 0 while it showed less than a week ago. */
+ *  ended (`scoped_ended_since`), in ms: when it last answered that count in this scope
+ *  (`scopedEndedAnswered`), or a week ago if it never did; 0 while that was less than a
+ *  week ago, so the count is asked once a week. */
 export function scopedEndedSince(scopeKey, { now = Date.now(), durable = durableStateDir() } = {}) {
-  const shown = weeklyShownAt("scoped-ended", { scopeKey, durable });
-  if (!shown) return now - WEEK_MS;
-  return now - shown >= WEEK_MS ? shown : 0;
+  const asked = weeklyShownAt("scoped-ended", { scopeKey, durable });
+  if (!asked) return now - WEEK_MS;
+  return now - asked >= WEEK_MS ? asked : 0;
+}
+
+/** Record that the start pack answered the ended count (`scoped_ended`), whether its line
+ *  printed, folded into "Also waiting" or was not due for none ended. An older server,
+ *  or a count it could not read, answers no field: the next start asks again. */
+export function scopedEndedAnswered(scopeKey, scopedEnded, { now = Date.now(), durable = durableStateDir() } = {}) {
+  if (!scopedEnded) return;
+  const count = Number(scopedEnded.count);
+  markWeekly("scoped-ended", { scopeKey, count: Number.isSafeInteger(count) ? count : 0, now, durable });
 }
 
 /** The body of the session-start pack. `runId` is the run hook's id for the

@@ -98,6 +98,7 @@ import {
   opensConversation,
   ownsMcpEntry,
   recallFollows,
+  scopedEndedAnswered,
   scopedEndedSince,
   sessionStartOutput,
   staleMirrorLine,
@@ -347,6 +348,9 @@ async function main() {
     native: memory ? nativeAttention(payload, { client }) : NO_NATIVE,
     ended: endedScopeAttention({ scopedEnded: result?.scoped_ended, since: endedSince }),
   });
+  // After compose, which reads the last answer's marker: printed or not, the count
+  // is asked again in a week.
+  scopedEndedAnswered(scopeKey, result?.scoped_ended);
   // An offer of the repository's rules counts once printed as its own line:
   // it takes the session's question and starts a count-only refresh.
   if (memory && scope.repo) {

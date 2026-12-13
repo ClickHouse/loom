@@ -242,7 +242,7 @@ async def test_branch_rows_end_when_their_pull_request_merges(
     from server.memory import store as memory_repo
     from server.memory.api.models_crud import MemoryListInput, MemorySetInput
     from server.memory.app import serve_line
-    from server.memory.app.query import _handle_memory_list
+    from server.memory.app.query import handle_memory_list_op
     from server.memory.app.write import handle_memory_set
     from server.memory.domain.request_repo import set_request_branch, set_request_repo
 
@@ -297,15 +297,16 @@ async def test_branch_rows_end_when_their_pull_request_merges(
     served = await memory_repo.list_by_namespace(ident, scope=WHOLE_NAMESPACE, line=line)
     assert sorted(r.memory_key for r in served) == ["cache_back"]
 
-    # memory.list marks the row written before the merge, and lists it under "ended".
+    # The memory.list op marks the row written before the merge, and lists it under
+    # "ended".
     ttl_cache.clear_all()
     set_request_branch("main")
-    every = await _handle_memory_list(
+    every = await handle_memory_list_op(
         MemoryListInput(org=org, namespace=mem, agent="*", session_id="*")
     )
     flags = {e.memory_key: e.fact_scope_ended for e in every.entries}
     assert flags == {"cache_off": True, "fork_note": False, "cache_back": False}
-    ended = await _handle_memory_list(
+    ended = await handle_memory_list_op(
         MemoryListInput(org=org, namespace=mem, agent="*", session_id="*", applies="ended")
     )
     assert [(e.memory_key, e.fact_branch, e.fact_scope_ended) for e in ended.entries] == [

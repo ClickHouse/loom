@@ -1,8 +1,8 @@
 """When a memory kept for one session or one branch has ended (`scope_ended`): a session
 lineage idle past `memory_session_scope_idle_seconds`, a branch whose pull request merged
-after the row was written. The explicit reads label what ended; the automatic surfaces
-read no run and no pull request for it. Reads go through `RecordingCH`, the clock is
-`scope_ended.naive_utc_now`."""
+at or after the row was written, in a repository the caller may read. The explicit reads
+label what ended; the automatic surfaces read no run and no pull request for it. Reads
+go through `RecordingCH`, the clock is `scope_ended.naive_utc_now`."""
 
 from __future__ import annotations
 
@@ -62,28 +62,35 @@ class World(NS):
     runs: dict[str, dict[str, Any]]
     merges: dict[str, datetime]
     memory: list[dict[str, Any]]
+    readable: set[str]
 
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> World:
     """loom.agent_runs as `runs` (by lowercased session id), loom.code_pr_history as
-    `merges` (branch -> merged at) in the code namespace `code-ns` that indexes `REPO`, and
-    loom.memory's session and branch rows as `memory`; the time is `NOW`."""
-    w = World(runs={}, merges={}, memory=[])
+    `merges` (branch -> merged at) in the code namespace `code-ns` that indexes `REPO` and
+    the caller may read (`readable`), and loom.memory's session and branch rows as
+    `memory`; the time is `NOW`."""
+    w = World(runs={}, merges={}, memory=[], readable={"code-ns"})
 
     def runs(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"sid": s, **w.runs[s]} for s in params["sids"] if s in w.runs]
 
     def merges(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        assert params["cns"] == "code-ns"
+        assert params["ns"] == "code-ns"
         return [
-            {"branch": b, "merged_at": w.merges[b]} for b in params["branches"] if b in w.merges
+            {"branch": b, "pr": 12, "last_merged_at": w.merges[b]}
+            for b in params["names"]
+            if b in w.merges
         ]
+
+    async def readable_namespaces(_org: str, namespaces: set[str]) -> set[str]:
+        return namespaces & w.readable
 
     w.ch = (
         RecordingCH()
         .on(store._SESSION_RUNS_SQL, runs)
-        .on(store._MERGED_BRANCHES_SQL, merges)
+        .on("FROM loom.code_pr_history", merges)
         .on(store._SCOPED_LINES_SQL, lambda _sql, _params: w.memory)
         .on(store._OWN_SCOPED_SQL, lambda _sql, _params: w.memory)
     )
@@ -94,6 +101,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         "code_namespace_for",
         lambda _o, _ns, tags: "code-ns" if REPO_TAG in tags else "",
     )
+    monkeypatch.setattr(scope_ended, "readable_namespaces", readable_namespaces)
     monkeypatch.setattr(settings, "memory_session_scope_idle_seconds", 86400)
     return w
 
@@ -205,7 +213,7 @@ async def test_merged_branch_out_of_line_on_branch(
     # Once a minute per branch: the next request reads nothing.
     assert await serve_line.current_serve_line("o", "ns") == line
     (read,) = world.ch.statements("FROM loom.code_pr_history")
-    assert read.params["branches"] == ["feat/x"]
+    assert read.params["names"] == ["feat/x"]
     assert fact_scope.in_line_params(line)["fs_merged_at"] == merged_at
 
     # An automatic surface serves the branch's rows written after the merge only.
@@ -239,6 +247,79 @@ async def test_merged_branch_out_of_line_on_branch(
     set_request_repo("repo:9999999999")
     assert (await serve_line.current_serve_line("o", "ns")).branch_merged_at is None
     assert len(world.ch.statements("FROM loom.code_pr_history")) == 1
+
+
+async def test_branch_of_an_unreadable_repository_never_merges(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A caller that may not read the repository's code namespace learns nothing of its
+    pull requests: no merge is read, the branch's rows stay served on it, no label says
+    merged, `applies="ended"` lists none of them and the weekly count leaves them out."""
+    world.merges["feat/x"] = NOW - timedelta(days=2)
+    world.readable = set()
+    set_request_repo(REPO_TAG)
+    set_request_branch("feat/x")
+    monkeypatch.setattr(serve_line, "session_owner", lambda: "")
+    line = await serve_line.current_serve_line("o", "ns")
+    assert line.branch == "feat/x" and line.branch_merged_at is None
+    before = {"tags": BRANCH_TAGS, "session_id": "-", "created_at": "2026-12-09T09:00:00"}
+    assert serve_line.on_line(before, line)
+
+    off_line = ServeLine(lineage="s-here", repo=REPO, branch="feat/y")
+    hit = _hit("before", BRANCH_TAGS, created_at="2026-12-09T09:00:00")
+    serve_line.mark_hits("o", [hit], off_line)
+    await _mark([hit], off_line)
+    assert not hit.fact_scope_ended and hit.fact_scope_label == "(branch feat/x only)"
+
+    world.memory = [
+        {
+            "lineage": "s-x",
+            "sid": "s-x",
+            "repo_tag": REPO_TAG,
+            "branch_tag": "branch:feat/x",
+            "is_session": False,
+        }
+    ]
+    assert await scope_ended.ended_filter("o", "ns") == ([], [])
+    world.memory = [
+        {
+            "memory_key": "before",
+            "sid": "s-x",
+            "lineage": "s-x",
+            "tags": BRANCH_TAGS,
+            "created_at": NOW - timedelta(days=3),
+        }
+    ]
+    monkeypatch.setattr(scope_ended, "session_owner", lambda: "human:dana@example.com")
+    counted = await scope_ended.scoped_ended("o", "ns", NOW - timedelta(days=7))
+    assert counted is not None and counted.count == 0
+    assert not world.ch.statements("FROM loom.code_pr_history")
+
+
+async def test_concurrent_lines_share_one_merge_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sections of one context.pack ask for the request's line together: a cold merge
+    entry is read once."""
+    import asyncio
+
+    from server.code.app import memory_links
+
+    asked: list[list[str]] = []
+
+    async def branch_states(_org: str, _cns: str, names: list[str]) -> dict[str, Any]:
+        asked.append(names)
+        await asyncio.sleep(0)  # the read is in flight while the others ask
+        return {"feat/x": {"pr": 12, "last_merged_at": NOW - timedelta(days=1)}}
+
+    monkeypatch.setattr(memory_links, "branch_states", branch_states)
+    set_request_repo(REPO_TAG)
+    set_request_branch("feat/x")
+    monkeypatch.setattr(serve_line, "session_owner", lambda: "")
+    lines = await asyncio.gather(*(serve_line.current_serve_line("o", "ns") for _ in range(4)))
+    assert {ln.branch_merged_at for ln in lines} == {NOW - timedelta(days=1)}
+    assert asked == [["feat/x"]]
+    assert not scope_ended._reading
 
 
 def _pr(head_repo: int | None, base_repo: int = 7) -> dict[str, Any]:
@@ -280,12 +361,13 @@ async def test_fork_pr_ends_nothing(world: World, monkeypatch: pytest.MonkeyPatc
     fork = await forgejo._hydrate_pr("o/r", "t", _pr(8), NOW, None)
     (row,) = await pr_rows(None, "o", "code-ns", [fork])
     assert row["head_ref"] == ""
-    # The merge read leaves out rows with no head branch: the branch stays served.
+    # The merge read asks for the row's branch by name, which a row with no head branch
+    # never matches: the branch stays served.
     hit = _hit("note", BRANCH_TAGS)
     await _mark([hit])
     assert not hit.fact_scope_ended
     (read,) = world.ch.statements("FROM loom.code_pr_history")
-    assert "head_ref != ''" in read.sql
+    assert read.params["names"] == ["feat/x"]
 
 
 async def test_weekly_count_since(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -369,7 +451,7 @@ async def test_applies_ended_params(world: World) -> None:
     (runs,) = world.ch.statements("FROM loom.agent_runs")
     assert runs.params["sids"] == ["s-ended", "s-later", "s-open"]
     (prs,) = world.ch.statements("FROM loom.code_pr_history")
-    assert prs.params["branches"] == ["feat/x", "feat/y"]
+    assert prs.params["names"] == ["feat/x", "feat/y"]
 
     where: list[str] = []
     params: dict[str, Any] = {}
@@ -405,6 +487,83 @@ async def test_ended_filter_failure_is_partial(
     with degradations.unit():
         assert await scope_ended.ended_filter("o", "ns") == ([], [])
         assert degradations.current() == ["memory.list: fact_scope_unverified (ConnectionError)"]
+
+
+async def test_session_row_with_no_session_never_ends(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session row written with no session (`-`) and no `lineage:` tag names no lineage:
+    the runs with no session (an SDK's) never end it or lend it a goal. With a `lineage:`
+    tag it ends with that lineage alone."""
+    world.runs["-"] = _run(48, goal="an SDK run")
+    world.runs["s-old"] = _run(48)
+    api = _hit("api_note", ["scope:session"], "-")
+    await _mark([api])
+    assert not api.fact_scope_ended and api.fact_scope_label == ""
+    assert not world.ch.statements("FROM loom.agent_runs")
+
+    tagged = _hit("tagged", ["scope:session", "lineage:s-old"], "-")
+    await _mark([tagged])
+    assert tagged.fact_scope_ended
+    (read,) = world.ch.statements("FROM loom.agent_runs")
+    assert read.params["sids"] == ["s-old"]
+
+    world.memory = [
+        {"lineage": "-", "sid": "-", "repo_tag": "", "branch_tag": "", "is_session": True}
+    ]
+    assert await scope_ended.ended_filter("o", "ns") == ([], [])
+    world.memory = [
+        {
+            "memory_key": "api_note",
+            "sid": "-",
+            "lineage": "-",
+            "tags": ["scope:session"],
+            "created_at": NOW - timedelta(days=3),
+        }
+    ]
+    monkeypatch.setattr(scope_ended, "session_owner", lambda: "human:dana@example.com")
+    counted = await scope_ended.scoped_ended("o", "ns", NOW - timedelta(days=7))
+    assert counted is not None and counted.count == 0
+
+
+async def test_full_reads_are_noted_or_batched(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rows read that comes back full makes `applies="ended"` a partial answer; the runs
+    are read a bounded number of sessions a statement, so none is cut."""
+    monkeypatch.setattr(store, "SCOPED_LINES_LIMIT", 2)
+    world.memory = [
+        {"lineage": s, "sid": s, "repo_tag": "", "branch_tag": "", "is_session": True}
+        for s in ("s-a", "s-b")
+    ]
+    with degradations.unit():
+        await scope_ended.ended_filter("o", "ns")
+        assert degradations.current() == [
+            "memory.list: fact_scope_unverified (over 2 scoped lines)"
+        ]
+    monkeypatch.setattr(store, "_SESSIONS_PER_READ", 2)
+    world.runs.update({s: _run(48) for s in ("s-1", "s-2", "s-3")})
+    runs = await store.session_runs("o", "ns", ["s-1", "s-2", "s-3"])
+    assert sorted(runs) == ["s-1", "s-2", "s-3"]
+    assert [c.params["sids"] for c in world.ch.statements("FROM loom.agent_runs")][-2:] == [
+        ["s-1", "s-2"],
+        ["s-3"],
+    ]
+
+
+async def test_weekly_count_failure_is_partial(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A weekly count whose read fails answers no count, so the plugin asks again."""
+
+    async def down(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("clickhouse down")
+
+    monkeypatch.setattr(scope_ended.store, "own_scoped_rows", down)
+    monkeypatch.setattr(scope_ended, "session_owner", lambda: "human:dana@example.com")
+    with degradations.unit():
+        assert await scope_ended.scoped_ended("o", "ns", NOW - timedelta(days=7)) is None
+        assert degradations.current() == ["context.pack: fact_scope_unverified (ConnectionError)"]
 
 
 async def test_search_op_labels_ended(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -443,11 +602,20 @@ async def test_search_op_labels_ended(world: World, monkeypatch: pytest.MonkeyPa
         tags=["scope:session"],
         session_id="s-old",
     )
-    listed = await query._ended_marked(
-        MemoryListInput(org="o", namespace="ns", agent="a"),
-        MemoryListOutput(entries=[entry], truncated=False),
-    )
-    assert listed.entries[0].fact_scope_ended and listed.entries[0].fact_scope_label == ""
+    # Only the op marks: procedure.list lists through `handle_memory_list`, which reads no
+    # run. An entry of a list at another time keeps the state it had then.
+    from server.memory.api.ops_crud import memory_list
+
+    assert memory_list.handler is query.handle_memory_list_op
+    then = entry.model_copy(update={"verdict": "value"})
+
+    async def listed_by(_input: MemoryListInput) -> MemoryListOutput:
+        return MemoryListOutput(entries=[entry, then], truncated=False)
+
+    monkeypatch.setattr(query, "handle_memory_list", listed_by)
+    listed = await query.handle_memory_list_op(MemoryListInput(org="o", namespace="ns", agent="a"))
+    assert [e.fact_scope_ended for e in listed.entries] == [True, False]
+    assert listed.entries[0].fact_scope_label == ""
 
 
 async def test_goal_hidden_outside_read_scope(
@@ -565,11 +733,11 @@ async def test_hot_paths_read_no_runs(world: World, monkeypatch: pytest.MonkeyPa
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_store_reads_on_the_production_tables() -> None:
-    """Q4-Q7 run on the tables as schema.sql defines them."""
+    """The rows, runs and own-rows reads run on the tables as schema.sql defines them (the
+    merge read is the code plane's, tests/unit/test_code_branch_states.py)."""
     ch = LocalCH(
         ddl("memory"),
         ddl("agent_runs"),
-        ddl("code_pr_history"),
         "INSERT INTO loom.memory (org, namespace, memory_key, memory_id, session_id, actor, tags,"
         " created_at) VALUES"
         " ('o', 'ns', 'a', generateUUIDv4(), 'S-One', 'agent:x', ['scope:session'], '2026-12-01 09:00:00'),"
@@ -583,14 +751,13 @@ async def test_store_reads_on_the_production_tables() -> None:
         " '2026-12-01 10:00:00', '{}'),"
         " ('o', 'ns', 'r2', 's-one', 'u1', 'active', 'second goal', '2026-12-02 09:00:00', NULL,"
         " '{\"off_record\": true}')",
-        "INSERT INTO loom.code_pr_history (org, namespace, pr_number, merged_at, head_ref) VALUES"
-        " ('o', 'code-ns', 1, '2026-12-05 09:00:00', 'Feat/X'), ('o', 'code-ns', 2, '2026-12-06 09:00:00', '')",
     )
+    # One line per lineage, session, repository and branch, those of the newest rows first.
     lines = await store.scoped_lines("o", "ns", ch=ch)
-    assert sorted((ln.lineage, ln.sid, ln.is_session) for ln in lines) == [
-        ("s-one", "s-one", True),
-        ("s-one", "s-two", True),
+    assert [(ln.lineage, ln.sid, ln.is_session) for ln in lines] == [
         ("s-three", "s-three", False),
+        ("s-one", "s-two", True),
+        ("s-one", "s-one", True),
     ]
     runs = await store.session_runs("o", "ns", ["s-one", "s-none"], ch=ch)
     assert runs == {
@@ -601,9 +768,6 @@ async def test_store_reads_on_the_production_tables() -> None:
             run_user="u1",
             off_record=True,
         )
-    }
-    assert await store.merged_branches("o", "code-ns", ["feat/x"], ch=ch) == {
-        "feat/x": datetime(2026, 12, 5, 9, 0)
     }
     own = await store.own_scoped_rows("o", "ns", ["agent:x"], REPO, ch=ch)
     assert own == []

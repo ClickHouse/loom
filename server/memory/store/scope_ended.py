@@ -1,14 +1,16 @@
 """The reads that tell when a memory kept for one session or one branch has ended: the
-namespace's session and branch rows, the runs of their sessions, the merged pull requests
-of their branches, and the caller's own session and branch rows. Each reads one
-(org, namespace) prefix of its table and is bounded by its `LIMIT`."""
+namespace's session and branch rows, the runs of their sessions, and the caller's own
+session and branch rows. Each reads one (org, namespace) prefix of its table and is
+bounded by its `LIMIT`. Whether a branch merged is read through the code plane
+(`memory_links.branch_states`)."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from itertools import batched
+from typing import Any, Final
 
 from server.core.datetimes import parse_iso_dt
 from server.core.repo_base import _CHClient, _default_client
@@ -20,37 +22,37 @@ _LIVE_SCOPED = (
     " AND hasAny(tags, ['scope:session', 'scope:branch'])"
 )
 
+# The lines one read of a namespace's scoped rows takes, its newest rows' first.
+# not a setting: memory.list notes a full read as a partial answer (`ended_filter`)
+SCOPED_LINES_LIMIT: Final = 1000
+
 _SCOPED_LINES_SQL = f"""
-    SELECT DISTINCT {lineage_sql()} AS lineage, lower(session_id) AS sid,
+    SELECT {lineage_sql()} AS lineage, lower(session_id) AS sid,
            arrayFirst(t -> startsWith(t, 'repo:'), tags) AS repo_tag,
            arrayFirst(t -> startsWith(t, 'branch:'), tags) AS branch_tag,
            has(tags, 'scope:session') AS is_session
     FROM loom.memory FINAL
     WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {_LIVE_SCOPED}
-    LIMIT 1000
+    GROUP BY lineage, sid, repo_tag, branch_tag, is_session
+    ORDER BY max(created_at) DESC
+    LIMIT {SCOPED_LINES_LIMIT}
 """
 
+# The sessions one runs read asks for: one row each, so its `LIMIT` never cuts.
+_SESSIONS_PER_READ = 1000
 # `session_id_bloom_idx` skips the granules that hold none of the sessions. The goal is cut
 # here so a long one is not read whole; the caller cleans it for a label.
-_SESSION_RUNS_SQL = """
+_SESSION_RUNS_SQL = f"""
     SELECT lower(session_id) AS sid, countIf(status = 'active') AS active,
            max(coalesce(completed_at, started_at)) AS last_at,
            argMax(substringUTF8(goal, 1, 120), started_at) AS goal,
            argMax(user_id, started_at) AS run_user,
            argMax(JSONExtractBool(metadata, 'off_record'), started_at) AS off_record
     FROM loom.agent_runs FINAL
-    WHERE org = {org:String} AND namespace = {ns:String} AND session_id IN {sids:Array(String)}
+    WHERE org = {{org:String}} AND namespace = {{ns:String}}
+      AND session_id IN {{sids:Array(String)}}
     GROUP BY sid
-    LIMIT 1000
-"""
-
-_MERGED_BRANCHES_SQL = """
-    SELECT lower(head_ref) AS branch, max(merged_at) AS merged_at
-    FROM loom.code_pr_history FINAL
-    WHERE org = {org:String} AND namespace = {cns:String} AND tombstoned_at IS NULL
-      AND head_ref != '' AND lower(head_ref) IN {branches:Array(String)}
-    GROUP BY branch
-    LIMIT 1000
+    LIMIT {_SESSIONS_PER_READ}
 """
 
 # `{repo_tag}` is 'repo:' when the request named no repository: every repository's rows.
@@ -107,7 +109,8 @@ class OwnScopedRow:
 
 
 async def scoped_lines(org: str, ns: str, *, ch: _CHClient | None = None) -> list[ScopedLine]:
-    """The lineages and branches of the namespace's live session and branch rows."""
+    """The lineages and branches of the namespace's live session and branch rows, those of
+    its newest rows first, at most `SCOPED_LINES_LIMIT`."""
     rows = await (ch or _default_client()).query_all(
         _SCOPED_LINES_SQL, params={"org": org, "ns": ns}
     )
@@ -126,35 +129,23 @@ async def scoped_lines(org: str, ns: str, *, ch: _CHClient | None = None) -> lis
 async def session_runs(
     org: str, ns: str, sids: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, SessionRuns]:
-    """The runs of each session in `sids` that has any, by its lowercased id."""
-    if not sids:
-        return {}
-    rows = await (ch or _default_client()).query_all(
-        _SESSION_RUNS_SQL, params={"org": org, "ns": ns, "sids": sorted(set(sids))}
-    )
-    return {
-        str(r["sid"]): SessionRuns(
-            active=int(r["active"]),
-            last_at=_at(r["last_at"]),
-            goal=str(r["goal"] or ""),
-            run_user=str(r["run_user"] or ""),
-            off_record=bool(r["off_record"]),
+    """The runs of each session in `sids` that has any, by its lowercased id: a thousand
+    sessions a statement."""
+    client = ch or _default_client()
+    out: dict[str, SessionRuns] = {}
+    for part in batched(sorted(set(sids)), _SESSIONS_PER_READ):
+        rows = await client.query_all(
+            _SESSION_RUNS_SQL, params={"org": org, "ns": ns, "sids": list(part)}
         )
-        for r in rows
-    }
-
-
-async def merged_branches(
-    org: str, cns: str, branches: Sequence[str], *, ch: _CHClient | None = None
-) -> dict[str, datetime]:
-    """When the newest pull request from each of `branches` merged in the code namespace
-    `cns`, for the branches one did."""
-    if not branches:
-        return {}
-    rows = await (ch or _default_client()).query_all(
-        _MERGED_BRANCHES_SQL, params={"org": org, "cns": cns, "branches": sorted(set(branches))}
-    )
-    return {str(r["branch"]): _at(r["merged_at"]) for r in rows}
+        for r in rows:
+            out[str(r["sid"])] = SessionRuns(
+                active=int(r["active"]),
+                last_at=_at(r["last_at"]),
+                goal=str(r["goal"] or ""),
+                run_user=str(r["run_user"] or ""),
+                off_record=bool(r["off_record"]),
+            )
+    return out
 
 
 async def own_scoped_rows(

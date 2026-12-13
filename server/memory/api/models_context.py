@@ -148,7 +148,8 @@ class ContextPackInput(_Identity):
     deadline_ms: int = Field(default=0, ge=0, le=60000, json_schema_extra=MCP_HIDDEN)
     # A startup pack also counts the caller's memories kept for one session or branch of
     # this repository (`x-loom-repo`) that ended since this time (`scoped_ended`): the
-    # plugin sends when it last showed that count, at most once a week. None = no count.
+    # plugin sends when it last had that count answered, at most once a week. None = no
+    # count.
     scoped_ended_since: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
 
 
@@ -256,5 +257,6 @@ class ContextPackOutput(BaseModel):
     # finished`); empty when `partial` is false.
     partial_reason: str = ""
     # The caller's session and branch memories that ended since `scoped_ended_since`;
-    # None when the request sent no such time or is not a startup pack.
+    # None when the request sent no such time, is not a startup pack, or the count was
+    # not read in time.
     scoped_ended: ScopedEnded | None = None

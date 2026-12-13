@@ -3218,10 +3218,8 @@ class MemorySettings(BaseModel):
     memory_for_file_whole_tokens: Annotated[int, LIVE] = Field(default=1500, ge=50, le=4000)
 
     # ---- scoped memories ----
-    # Seconds a session lineage has had no run open after which its session-only memories
-    # have ended: explicit reads label them `(session ended)`, memory.list's
-    # `applies="ended"` lists them, and the weekly session-start item counts them. A run
-    # opened again in the lineage reopens them. At least an hour.
+    # Seconds with no run open in a session lineage after which its session-only memories
+    # have ended (labelled, listed by applies="ended", counted weekly); at least an hour.
     memory_session_scope_idle_seconds: int = Field(default=86400, ge=3600)
 
     # ---- instruction files ----

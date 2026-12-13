@@ -1823,13 +1823,18 @@ def _section_work(
         "knowledge": _pack_knowledge(st, request, plan),
         "conversations": _pack_conversations(st),
         "runs": _pack_runs(st),
-        "scoped_ended": _pack_scoped_ended(st),
     }
+
+
+# The weekly count of ended scoped memories runs beside the sections, under this name; it
+# is no section and renders nothing.
+_SCOPED_ENDED = "scoped_ended"
 
 
 async def _pack_scoped_ended(st: _PackState) -> None:
     """A startup pack that names `scoped_ended_since` counts the caller's session and
-    branch memories that ended since then; it renders no section."""
+    branch memories that ended since then. A read that fails is noted by `scoped_ended`
+    and leaves no count, as one the deadline cuts does: the plugin asks again."""
     input = st.input
     if input.mode == "startup" and input.scoped_ended_since is not None:
         since = to_naive_utc(input.scoped_ended_since)
@@ -1896,10 +1901,15 @@ async def _gather_sections(
     sections: dict[str, Awaitable[Any]] = {
         name: _optional_section(name, task) for name, task in work.items()
     }
+    if not input.reviewed_only:
+        sections[_SCOPED_ENDED] = _pack_scoped_ended(st)
     if until is None:
         answers = await gather_or_cancel(*sections.values())
     else:
-        answers = await _sections_by(until, sections, st.cut)
+        cut: list[str] = []
+        answers = await _sections_by(until, sections, cut)
+        # an unfinished count leaves no section out: the pack answers no count
+        st.cut.extend(name for name in cut if name != _SCOPED_ENDED)
         # the decisions section is written from the memories section's hits
         if "memories" in st.cut and input.include_decisions and st.wanted("decisions"):
             st.cut.append("decisions")

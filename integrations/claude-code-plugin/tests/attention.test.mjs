@@ -283,8 +283,8 @@ test("ended scoped memories: one weekly line, singular or plural, dated by its s
     {
       slot: 6,
       key: "scoped-ended",
-      line: "1 session-only note ended since 5 Dec; offer to apply one everywhere with loom_op memory.apply_everywhere.",
-      noun: ["ended session-only note", "ended session-only notes"],
+      line: '1 session or branch note ended since 5 Dec ("test_policy"); offer to apply one everywhere with loom_op memory.apply_everywhere.',
+      noun: ["ended session or branch note", "ended session or branch notes"],
       count: 1,
       weekly: true,
     },
@@ -292,12 +292,28 @@ test("ended scoped memories: one weekly line, singular or plural, dated by its s
   const many = endedScopeAttention({ scopedEnded: { count: 3, keys: [] }, since });
   assert.equal(
     many[0].line,
-    "3 session-only notes ended since 5 Dec; offer to apply one everywhere with loom_op memory.apply_everywhere.",
+    "3 session or branch notes ended since 5 Dec; offer to apply one everywhere with loom_op memory.apply_everywhere.",
   );
   // None ended, an older server's answer without the field, or a count that is no count.
   for (const scopedEnded of [{ count: 0, keys: [] }, null, undefined, { count: "many" }, { count: 1.5 }]) {
     assert.deepEqual(endedScopeAttention({ scopedEnded, since }), [], JSON.stringify(scopedEnded));
   }
+});
+
+test("the ended line names the keys that fit its cap, quoted, and keeps the offer", () => {
+  const since = Date.UTC(2026, 11, 5);
+  const keys = ["deploy_url_this_branch", "skip_e2e_tests", "a_third_key_that_does_not_fit"];
+  const [item] = endedScopeAttention({ scopedEnded: { count: 3, keys }, since });
+  assert.equal(
+    item.line,
+    '3 session or branch notes ended since 5 Dec ("deploy_url_this_branch", "skip_e2e_tests"); offer to apply one everywhere with loom_op memory.apply_everywhere.',
+  );
+  assert.ok(tokensOf(item.line) <= MAX_LINE_TOKENS);
+  // A key too long for the line names none; one with a quote or a comma reads whole.
+  const long = endedScopeAttention({ scopedEnded: { count: 1, keys: ["k".repeat(80)] }, since });
+  assert.ok(long[0].line.startsWith("1 session or branch note ended since 5 Dec; offer"));
+  const odd = endedScopeAttention({ scopedEnded: { count: 1, keys: ['a, "b"'] }, since });
+  assert.ok(odd[0].line.includes('("a, \\"b\\""); offer'), odd[0].line);
 });
 
 test("the ended item's weekly marker says when it was last shown", (t) => {

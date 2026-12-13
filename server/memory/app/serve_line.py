@@ -13,14 +13,13 @@ explicit reads serve every row, labelled.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime
 from typing import Any
 
 from server.core.datetimes import parse_iso_dt
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app import scope_ended
 from server.memory.app.provenance import session_owner
-from server.memory.app.search_tag_filter import tagged_row_hit
+from server.memory.app.search_tag_filter import stored_row
 from server.memory.domain import fact_scope, served_label
 from server.memory.domain.context_block import is_tier0
 from server.memory.domain.fact_scope import ServeLine
@@ -29,7 +28,6 @@ from server.memory.domain.request_repo import (
     current_request_lineage,
     current_request_repo,
 )
-from server.memory.domain.search_types import is_shared_row
 from server.observability import degradations
 from server.observability.metrics import record_memory_drop
 
@@ -61,36 +59,10 @@ def _get(hit: Any, name: str) -> Any:
     return hit.get(name) if isinstance(hit, Mapping) else getattr(hit, name, None)
 
 
-def _stored_row(hit: Any) -> tuple[Sequence[str] | None, str, datetime | None] | None:
-    """(tags, session id, written at) of the memory row a hit serves, tags None when no
-    read gave them and the time None when it is not known; None for a hit that serves no
-    memory row a scope can hold: a chunk, a digest or another derived hit, and a shared
-    copy (`loom.shared` holds no tags). A search hit is judged on the tags its scope label
-    came from (`_scope_tags`: the head read's, fresher than a leg's), else on the ones a
-    leg or the `include_tags` point read stamped (`_row_tags`). A memory.for_file row (a
-    dict) carries its own. A search hit's wire `tags` are never read: a failed point read
-    leaves them [], and a leg's copy can lag the head."""
-    if isinstance(hit, Mapping):
-        return (
-            hit.get("tags"),
-            str(hit.get("session_id") or ""),
-            parse_iso_dt(hit.get("created_at")),
-        )
-    if not tagged_row_hit(hit) or is_shared_row(hit) or getattr(hit, "governed", None):
-        return None
-    tags = getattr(hit, "_scope_tags", None)
-    identity = getattr(hit, "_row_identity", None)
-    return (
-        tags if tags is not None else getattr(hit, "_row_tags", None),
-        identity[2] if identity else str(getattr(hit, "session_id", "") or ""),
-        parse_iso_dt(getattr(hit, "created_at", None)),
-    )
-
-
 def on_line(hit: Any, line: ServeLine) -> bool | None:
     """Whether a request on `line` is served `hit`: None when the tags of its memory row
     were not read, True for a hit that serves no memory row a scope can hold."""
-    stored = _stored_row(hit)
+    stored = stored_row(hit)
     if stored is None:
         return True
     if stored[0] is None:
@@ -207,12 +179,12 @@ def line_scope_label(tags: Sequence[str]) -> str:
 def printed_scope_label(hit: Any) -> str:
     """The scope label a line of an automatic surface prints for a hit: the one
     `mark_hits` set, else that of the tags the line was served on (`line_scope_label`): a
-    listed row's, a memory.for_file row's, or a search hit's `_stored_row` tags, never its
+    listed row's, a memory.for_file row's, or a search hit's `stored_row` tags, never its
     wire `tags`, which can lag the head."""
     if label := _get(hit, "fact_scope_label"):
         return str(label)
     row = getattr(hit, "row", None)
     if row is not None:
         return line_scope_label(row.tags or ())
-    stored = _stored_row(hit)
+    stored = stored_row(hit)
     return line_scope_label(stored[0]) if stored and stored[0] is not None else ""

@@ -333,10 +333,13 @@ ones from this task to the person and asks whether any should apply everywhere, 
 branch merged after it was written ([scoped
 memories](memory-architecture.md#scoped-memories)). Once a week the session-start hook
 asks the startup `context.pack` for the caller's ended session and branch memories of
-the repository (`scoped_ended_since`: when the attention item `scoped-ended` last
-showed, else a week ago; `lib/session-start.mjs::scopedEndedSince`) and, when any ended,
-prints one attention line (`lib/attention.mjs::endedScopeAttention`): `2 session-only
-notes ended since 5 Dec; offer to apply one everywhere with loom_op
+the repository (`scoped_ended_since`: when the pack last answered that count, else a week
+ago; `lib/session-start.mjs::scopedEndedSince`). It records each answer, printed or not
+(`scopedEndedAnswered`), so it asks again a week later; an answer without the count (an
+older server, or a count the server could not read) is asked again at the next start.
+When any ended, it prints one attention line naming the keys that fit
+(`lib/attention.mjs::endedScopeAttention`): `2 session or branch notes ended since 5 Dec
+("deploy_url", "skip_e2e"); offer to apply one everywhere with loom_op
 memory.apply_everywhere.`
 
 ## Restatements of a replaced value

@@ -95,7 +95,7 @@ export function compose({
   const noticeLine = notice && !systemMessage ? `Tell the user once: ${notice.text}` : "";
   const { lines, printed } = layout(due, noticeLine);
   for (const item of printed) {
-    if (item.weekly) writeDurableJson(weeklyMarkerPath(item.key, where), { at: now, count: countOf(item) }, durable);
+    if (item.weekly) markWeekly(item.key, { scopeKey, count: countOf(item), now, durable });
   }
   return {
     section: lines.length ? [HEADER, ...lines].join("\n") : "",
@@ -124,11 +124,19 @@ export function markQuestionAsked(sessionId, opts = {}) {
   return writeCursor(sessionStatePath("attention-question", sessionId, opts), Date.now());
 }
 
-/** When the weekly item `key` was last printed in this scope, in ms; 0 for never. */
+/** When the weekly item `key` was last marked in this scope (`markWeekly`), in ms; 0
+ *  for never. */
 export function weeklyShownAt(key, { scopeKey = "", durable = durableStateDir() } = {}) {
   const marker = readJsonFile(weeklyMarkerPath(key, { scopeKey, durable }), null);
   const at = Number(marker?.at);
   return Number.isFinite(at) && at > 0 ? at : 0;
+}
+
+/** Mark the weekly item `key` as told in this scope at `now` with `count`: `compose`
+ *  does when it prints the item, and a hook whose own read is weekly does once the read
+ *  answered, printed or not. */
+export function markWeekly(key, { scopeKey = "", count = 1, now = Date.now(), durable = durableStateDir() } = {}) {
+  return writeDurableJson(weeklyMarkerPath(key, { scopeKey, durable }), { at: now, count }, durable);
 }
 
 /** Forget that `key` was shown in this scope (its weekly marker and its
@@ -178,26 +186,30 @@ export function conflictsAttention({ count, serverUrl, namespace }) {
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const OFFER_EVERYWHERE = "offer to apply one everywhere with loom_op memory.apply_everywhere.";
+const OFFER_EVERYWHERE = "; offer to apply one everywhere with loom_op memory.apply_everywhere.";
 
 /** Slot 6 from a startup pack's `scoped_ended` ({count, keys}): the memories kept for a
- *  session or branch of this repository that ended since `since` (ms), weekly. Nothing
- *  for none, or from an older server, which answers no such field. */
+ *  session or branch of this repository that ended since `since` (ms), weekly, naming
+ *  as many of the keys as the line holds. Nothing for none, or from an older server,
+ *  which answers no such field. */
 export function endedScopeAttention({ scopedEnded, since }) {
   const n = Number(scopedEnded?.count);
   if (!Number.isSafeInteger(n) || n <= 0) return [];
   const at = new Date(since);
   const day = `${at.getUTCDate()} ${MONTHS[at.getUTCMonth()]}`;
-  const line =
-    n === 1
-      ? `1 session-only note ended since ${day}; ${OFFER_EVERYWHERE}`
-      : `${n} session-only notes ended since ${day}; ${OFFER_EVERYWHERE}`;
+  const head =
+    n === 1 ? `1 session or branch note ended since ${day}` : `${n} session or branch notes ended since ${day}`;
+  const lineOf = (keys) => `${head}${keys.length ? ` (${keys.join(", ")})` : ""}${OFFER_EVERYWHERE}`;
+  // Quoted, so a key's own commas or brackets read as part of it.
+  const keys = Array.isArray(scopedEnded.keys) ? scopedEnded.keys.map((key) => JSON.stringify(String(key))) : [];
+  let named = 0;
+  while (named < keys.length && tokensOf(lineOf(keys.slice(0, named + 1))) <= MAX_LINE_TOKENS) named += 1;
   return [
     {
       slot: 6,
       key: "scoped-ended",
-      line,
-      noun: ["ended session-only note", "ended session-only notes"],
+      line: lineOf(keys.slice(0, named)),
+      noun: ["ended session or branch note", "ended session or branch notes"],
       count: n,
       weekly: true,
     },

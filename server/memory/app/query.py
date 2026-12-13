@@ -368,8 +368,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
         ids = await _memory_id_filter(input)
         if ids is None:
             return _project_entries(MemoryListOutput(entries=[], truncated=False), keep)
-        scored = await _list_by_score(input, tag_filter, _served, ids)
-        return _project_entries(await _ended_marked(input, scored), keep)
+        return _project_entries(await _list_by_score(input, tag_filter, _served, ids), keep)
 
     # The namespace's newest version is the change watermark. A poller that sends the one it
     # has learns "nothing moved" from this one small read instead of the page, the total and the
@@ -378,7 +377,13 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     nsv = await memory_repo.namespace_version(input.org, input.namespace)
     namespace_version = str(nsv) if nsv else ""
     known = input.known_version
-    if known is not None and namespace_version and str(known) == namespace_version:
+    # Not under `applies="ended"`: what has ended moves with time, not with the version.
+    if (
+        known is not None
+        and input.applies != "ended"
+        and namespace_version
+        and str(known) == namespace_version
+    ):
         return MemoryListOutput(
             entries=[],
             truncated=False,
@@ -489,14 +494,23 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
         truncated=truncated,
         rows_read=rows_read,
     )
-    return _project_entries(await _ended_marked(input, out), keep)
+    return _project_entries(out, keep)
+
+
+async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
+    """The memory.list op: `handle_memory_list`, with today's session and branch entries
+    off the request's line marked as ended when they are. Only the op marks them:
+    procedure.list lists through `handle_memory_list` and serves no such mark."""
+    return await _ended_marked(input, await handle_memory_list(input))
 
 
 async def _ended_marked(input: MemoryListInput, out: MemoryListOutput) -> MemoryListOutput:
     """`out` with its session and branch entries off the request's line marked as ended
-    when they are (`scope_ended.mark_ended`)."""
+    when they are (`scope_ended.mark_ended`). An entry of a list at another time keeps
+    the state it had then."""
+    today = [e for e in out.entries if e.verdict is None]
     line = await current_serve_line(input.org, input.namespace)
-    await scope_ended.mark_ended(input.org, input.namespace, out.entries, line, op="memory.list")
+    await scope_ended.mark_ended(input.org, input.namespace, today, line, op="memory.list")
     return out
 
 

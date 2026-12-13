@@ -307,7 +307,8 @@ ended)` or `(branch feat/x merged)`; another session's memory that has not ended
 `(applies to: session of 12 Dec, "fix flaky test")`, with the goal of that session's
 newest run when the run is on the record and the caller may read that user's rows.
 `memory.list` takes `applies: "ended"` to list the ended ones, and the coding plugins
-say once a week at session start how many of your session-only notes ended.
+say once a week at session start how many of your session and branch notes ended. A
+branch whose repository you cannot read reads as never merged.
 
 The automatic surfaces (the startup primer and `context.pack`, `memory.for_file`, the
 memory stack, the procedures a pack or the stack matches, and `loom_search`) serve a

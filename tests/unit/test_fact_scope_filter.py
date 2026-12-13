@@ -823,8 +823,9 @@ async def test_applies_in_count_key(list_reads: dict[str, list[dict[str, Any]]])
 async def test_applies_ended_counts_not_remembered(
     monkeypatch: pytest.MonkeyPatch, list_reads: dict[str, list[dict[str, Any]]]
 ) -> None:
-    """What has ended moves with time, not with the namespace version: an ended list counts
-    again on every read, and hands the resolved lineages and branches to both reads."""
+    """What has ended moves with time, not with the namespace version: an ended list reads
+    and counts again on every read, even one that knows the version, and hands the
+    resolved lineages and branches to both reads."""
     from datetime import datetime
 
     from server.memory.api.models_crud import MemoryListInput
@@ -836,15 +837,17 @@ async def test_applies_ended_counts_not_remembered(
     async def ended_filter(org: str, ns: str) -> tuple[list[str], list[Any]]:
         return ["s-old"], merged
 
-    async def mark_ended(*_a: Any, **_k: Any) -> None:
-        return None
-
     monkeypatch.setattr(scope_ended, "ended_filter", ended_filter)
-    monkeypatch.setattr(scope_ended, "mark_ended", mark_ended)
-    for _ in range(2):
-        await _handle_memory_list(
-            MemoryListInput(org="o", namespace="ns", agent="*", applies="ended")
-        )
+    first = await _handle_memory_list(
+        MemoryListInput(org="o", namespace="ns", agent="*", applies="ended")
+    )
+    known = first.namespace_version
+    assert known == "4200"
+    again = await _handle_memory_list(
+        MemoryListInput(org="o", namespace="ns", agent="*", applies="ended", known_version=known)
+    )
+    assert not again.unchanged
+    assert len(list_reads["list"]) == 2
     assert len(list_reads["count"]) == 4, "total and today, on both reads"
     for call in list_reads["list"] + list_reads["count"]:
         assert (call["applies"], call["ended_lineages"], call["merged"]) == (
@@ -852,6 +855,11 @@ async def test_applies_ended_counts_not_remembered(
             ["s-old"],
             merged,
         )
+    # Any other list that knows the version learns that nothing moved, and reads nothing.
+    other = await _handle_memory_list(
+        MemoryListInput(org="o", namespace="ns", agent="*", applies="branch", known_version=known)
+    )
+    assert other.unchanged and len(list_reads["list"]) == 2
 
 
 def test_applies_sql_by_precedence() -> None:

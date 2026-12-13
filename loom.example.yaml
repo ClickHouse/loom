@@ -3740,10 +3740,9 @@ settings:
 
   # --- scoped memories ---
 
-  # Seconds a session lineage has had no run open after which its session-only memories
-  # have ended: explicit reads label them `(session ended)`, memory.list's
-  # `applies="ended"` lists them, and the weekly session-start item counts them. A run
-  # opened again in the lineage reopens them. At least an hour. [restart]
+  # Seconds with no run open in a session lineage after which its session-only memories
+  # have ended (labelled, listed by applies="ended", counted weekly); at least an hour.
+  # [restart]
   # memory_session_scope_idle_seconds: 86400
 
   # --- instruction files ---
