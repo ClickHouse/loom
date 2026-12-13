@@ -410,10 +410,11 @@ _DEFINITION_SOURCE = _js(
     r"\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$",
     re.I,
 )
-# C#, PHP, Kotlin and Swift source is held to definitions only in a file the answer holds
-# a definition of, which shows the index read it with that language's lane. A file
-# indexed before its lane, or by a server without it, is line windows, all `other`, and
-# its windows count as places, as a text file's do.
+# C#, PHP, Kotlin and Swift source: the `file_header` (leading comments, imports and
+# usings, a package or namespace line) is no place, and every other unit is. These
+# languages' lanes write a `function` per bodied member and no `class_skeleton`, so the
+# lines between members (a class's head, its fields, constants and properties) are
+# `other`, as top-level code is. A file indexed as text is line windows, all `other`.
 _LANE_SOURCE = _js(r"\.(?:cs|php|kt|kts|swift)$", re.I)
 # A test path: a test, tests, __tests__, spec, specs or test data directory, or a
 # test-named file.
@@ -539,16 +540,14 @@ def _names_file(text: str, path: str) -> bool:
     return has(lone, r"\./" + re.escape(base)) or ("." in base and has(lone, re.escape(base)))
 
 
-def _is_place(
-    unit: Mapping[str, Any], *, tests: bool, docs: bool, text: str, defined: set[str]
-) -> bool:
+def _is_place(unit: Mapping[str, Any], *, tests: bool, docs: bool, text: str) -> bool:
     """Whether a unit of a search answer passes the place test. A test passes when the
     query asks for tests, whatever it is, or when `text` names its file; a document
     when the query asks for documentation or `text` names it; any other file a fix is
     not made in only when `text` names it. In source held to definitions a place is a
     definition: not a file's preamble and, unless the query asks for tests, not its
-    module-level code. `defined` holds the paths the answer holds a definition of, where
-    C#, PHP, Kotlin and Swift source is held (`_LANE_SOURCE`)."""
+    module-level code. In C#, PHP, Kotlin and Swift source a place is any unit but the
+    file's preamble (`_LANE_SOURCE`)."""
     path = str(unit.get("path") or "")
     if not path:
         return False
@@ -563,10 +562,14 @@ def _is_place(
         or any(p.search(path) for p in _NOT_SOURCE)
     ):
         return False
-    held = _DEFINITION_SOURCE.search(path) or (_LANE_SOURCE.search(path) and path in defined)
-    if unit.get("kind") in _DEFINITION_KINDS or not held:
+    kind = unit.get("kind")
+    if kind in _DEFINITION_KINDS:
         return True
-    return tests and unit.get("kind") == "other"
+    if _LANE_SOURCE.search(path):
+        return kind != "file_header"
+    if not _DEFINITION_SOURCE.search(path):
+        return True
+    return tests and kind == "other"
 
 
 def _first(unit: Mapping[str, Any]) -> int:
@@ -615,16 +618,11 @@ def _places(
     lexemes = _intent_lexemes(query)
     tests = any(word in TEST_WORDS for word in lexemes)
     docs = any(word in DOC_WORDS for word in lexemes)
-    defined = {
-        str(unit.get("path") or "") for unit in results if unit.get("kind") in _DEFINITION_KINDS
-    }
     seen: set[str] = set()
     ranked: list[Mapping[str, Any]] = []
     for unit in results:
         pointer = _pointer(unit)
-        if pointer in seen or not _is_place(
-            unit, tests=tests, docs=docs, text=text, defined=defined
-        ):
+        if pointer in seen or not _is_place(unit, tests=tests, docs=docs, text=text):
             continue
         seen.add(pointer)
         ranked.append(unit)

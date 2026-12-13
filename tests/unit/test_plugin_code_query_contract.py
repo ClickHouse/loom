@@ -83,8 +83,8 @@ defmodule S3Uploader do
   end
 end
 """
-# A file of each language the hook holds to definitions where its lane read it, by
-# language: the lane's grammar module and the source.
+# A file of each language whose preamble alone the hook leaves out, by language: the
+# lane's grammar module and the source, a class constant above the class's one method.
 _LANE_SOURCES = {
     "csharp": (
         "tree_sitter_c_sharp",
@@ -111,10 +111,10 @@ public class S3Uploader
 
 namespace Upload;
 
-const ATTEMPTS = 3;
-
 class S3Uploader
 {
+    private const ATTEMPTS = 3;
+
     public function put(string $key): void
     {
         echo $key;
@@ -129,9 +129,9 @@ package upload
 
 import java.io.File
 
-val ATTEMPTS = 3
-
 class S3Uploader {
+    private val attempts = 3
+
     fun put(key: String) {
         println(key)
     }
@@ -143,9 +143,9 @@ class S3Uploader {
         b"""\
 import Foundation
 
-let attempts = 3
-
 class S3Uploader {
+    let attempts = 3
+
     func put(key: String) {
         print(key)
     }
@@ -281,22 +281,23 @@ def test_prompt_pack_knows_every_chunk_kind_of_a_parsed_file():
     assert {chunk.kind for chunk in chunk_file(text)} == {"other"}
 
 
-def test_prompt_pack_holds_a_lane_file_to_the_definitions_its_lane_writes():
-    """The hook holds a C#, PHP, Kotlin or Swift file to definitions where the answer holds
-    a definition of it. The language's lane writes one beside the file's preamble and
-    module-level code, and no kind the hook does not know; a file no lane read is line
-    windows, all `other` (`test_prompt_pack_knows_every_chunk_kind_of_a_parsed_file`)."""
+def test_prompt_pack_leaves_out_only_the_preamble_of_a_lane_file():
+    """In a C#, PHP, Kotlin or Swift file the hook leaves out the `file_header` and counts
+    every other unit. The language's lane writes the leading imports as that header, a
+    `function` per method and no `class_skeleton`: a class's head and its constant are an
+    `other` unit, where the chunker of Python or Java source writes them into a
+    `class_skeleton`. A file no lane read is line windows, all `other`, with no header
+    (`test_prompt_pack_knows_every_chunk_kind_of_a_parsed_file`)."""
     wire = _intent()
     for path in wire["lane_source_paths"]:
         grammar, source = _LANE_SOURCES[_language(path)]
         pytest.importorskip(grammar)
         parsed = parse_file(path, source)
         assert parsed is not None, path
-        kinds = {chunk.kind for chunk in _chunks_for(parsed, path, source, 6000)[0]}
-        assert kinds & set(wire["definition_kinds"]), path
-        assert (
-            {"file_header", "other"} <= kinds <= {*wire["definition_kinds"], "file_header", "other"}
-        )
+        chunks = _chunks_for(parsed, path, source, 6000)[0]
+        assert {chunk.kind for chunk in chunks} == {"file_header", "function", "other"}, path
+        constant = [chunk.kind for chunk in chunks if "attempts = 3" in chunk.content.lower()]
+        assert constant == ["other"], path
 
 
 def test_prompt_pack_counts_the_kind_that_holds_fixtures_and_ci_definitions():

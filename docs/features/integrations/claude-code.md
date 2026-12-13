@@ -795,13 +795,14 @@ is, and an answer with no place sends nothing. In Python, C and C++, TypeScript 
 JavaScript, Go, Rust and Java source a unit is a place when it is a definition (a
 function or method, a class, a named symbol); the file's leading comments and imports
 and its module-level code are not, and neither is any unit of a source file the index
-could not parse. C#, PHP, Kotlin and Swift source is held to the same rule in a file the
-answer holds a definition of, which shows the index read the file with that language's
-parser. A file the index still holds as text (indexed by a server without those parsers,
-or before them and not re-read with `loom code backfill --languages`) is line windows
-with no definition, and each window is a place. A unit of any other file is a place: a
-notebook, a component file, SQL, shell, configuration, and source in a language neither
-rule names (Ruby, Lua, Scala).
+could not parse. In C#, PHP, Kotlin and Swift source every unit is a place but the
+file's leading comments and imports: their parsers cut a class into its methods, and the
+lines between them (the class's head, fields, constants and properties) are units of
+their own, as top-level code is. A file of theirs the index still holds as text (indexed
+by a server without those parsers, or before them and not re-read with
+`loom code backfill --languages`) is line windows, and each window is a place. A unit of
+any other file is a place: a notebook, a component file, SQL, shell, configuration, and
+source in a language neither rule names (Ruby, Lua, Scala).
 A document is a place when the request asks for documentation or the prompt names the
 file: `.md`, `.mdx`, `.markdown`, `.rst`, `.adoc`, a change log, release notes or a
 README by its name (`CHANGES`, `HISTORY` and `NEWS` as written, `changelog`,

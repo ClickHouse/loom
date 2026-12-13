@@ -121,35 +121,27 @@ test("a unit of any other file speaks with no definition in the answer", () => {
     }
 });
 
-test("C#, PHP, Kotlin and Swift source is held to definitions in a file the answer holds a definition of", () => {
+test("in C#, PHP, Kotlin and Swift source every unit speaks but the file's preamble", () => {
   const fixture = "which pytest fixture builds the temporary database";
+  const query = "uploaded files get the wrong permissions";
   for (const path of INTENT.lane_source_paths) {
     const at = (kind, start, end, symbol = "") => ({ path, start_line: start, end_line: end, symbol, kind });
     const header = at("file_header", 1, 4);
-    const code = at("other", 40, 44);
-    // No definition of the path in the answer (indexed as text, before its lane or by a server without it): every unit counts.
+    // A class's head and fields: the lane writes the lines between its methods as `other`.
+    const members = at("other", 5, 8);
+    // A file indexed as text is line windows, and each is a place.
     const windows = [at("other", 1, 30), at("other", 31, 60)];
     assert.deepEqual(sent(windows), windows, path);
-    for (const one of [header, code]) assert.deepEqual(sent([one]), [one], `${one.kind} ${path}`);
-    // Read by its lane: a definition of the path in the answer, and its preamble and module-level code are no place.
+    assert.equal(speaks([header]), false, path);
     for (const kind of INTENT.definition_kinds) {
-      const definition = at(kind, 10, 30, "Upload.S3Uploader");
-      assert.deepEqual(sent([header, code, definition]), [definition], `${kind} ${path}`);
-      assert.deepEqual(sent([definition, header, code]), [definition], `${kind} ${path}`);
+      const definition = at(kind, 9, 12, "Upload.S3Uploader.Put");
+      assert.deepEqual(sent([header, members, definition]), [members, definition], `${kind} ${path}`);
     }
-    const definition = at("function", 10, 30, "Upload.S3Uploader.Put");
-    // A definition of another file says nothing of this one.
-    const elsewhere = { ...definition, path: `lib/${path}` };
-    assert.deepEqual(sent([code, elsewhere]), [code, elsewhere], path);
-    // The rules of held source hold: module-level code counts for a tests request and as a picked answer's first result.
-    assert.deepEqual(sent([code, header, definition], fixture), [code, definition], path);
-    const query = "uploaded files get the wrong permissions";
-    assert.deepEqual(places({ results: [code, definition] }, { query, picked: true }), [code, definition], path);
-    assert.deepEqual(places({ results: [header, definition] }, { query, picked: true }), [], path);
-    // A definition below a picked answer's first `cap` still shows the lane read the file.
-    const other = { path: "src/uploads/retry.py", start_line: 1, end_line: 9, symbol: "retry", kind: "function" };
-    const ranked = [other, code, definition];
-    assert.deepEqual(places({ results: ranked }, { query, picked: true, cap: 2 }), [other], path);
+    // The same for a tests request and as a picked answer's first result, where a preamble is no place either.
+    const method = at("function", 9, 12, "Upload.S3Uploader.Put");
+    assert.deepEqual(sent([header, members, method], fixture), [members, method], path);
+    assert.deepEqual(places({ results: [members, method] }, { query, picked: true }), [members, method], path);
+    assert.deepEqual(places({ results: [header, method] }, { query, picked: true }), [], path);
   }
 });
 

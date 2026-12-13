@@ -20,13 +20,14 @@
 // a search answer is held to the place test on its own (`places` in
 // lib/prompt-pack.mjs). In Python, C and C++, TypeScript and JavaScript, Go,
 // Rust and Java source a definition passes, and leading comments, imports
-// and module-level code do not, nor in a C#, PHP, Kotlin or Swift file the
-// answer holds a definition of. A unit of any other file passes whatever its
-// kind. Module-level code passes as the first result of an answer the pick
-// model worded `high` or `medium` (below): the model read the prompt against
-// its candidates and put that unit first. A test or a file of a test data
-// directory passes when the prompt asks
-// for tests or names its file, a document when the prompt asks for
+// and module-level code do not. In C#, PHP, Kotlin and Swift source every unit
+// passes but the leading comments and imports: their parsers write a class's
+// fields and properties outside any definition. A unit of any other file
+// passes whatever its kind. Module-level code passes as the first result of
+// an answer the pick model worded `high` or `medium` (below): the model read
+// the prompt against its candidates and put that unit first. A test or a
+// file of a test data directory passes when the prompt asks for tests or
+// names its file, a document when the prompt asks for
 // documentation or names its file, and a numbered Python migration, a C or
 // C++ file in a directory below a directory named `external`, a top-level
 // `extern` or `release` directory, a packaging script and the top-level

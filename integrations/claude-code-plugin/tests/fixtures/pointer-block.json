@@ -1076,7 +1076,7 @@
       "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- deploy/values.yaml:12-40\n- docs/requirements.txt:1-4\n- web/Upload.vue:20-60\n- src/uploads/worker.ts:8-30 startWorker"
     },
     {
-      "name": "C#, PHP, Kotlin and Swift source is held to definitions in a file the answer holds a definition of, and a file of theirs read as text is a place whatever its kind",
+      "name": "in C#, PHP, Kotlin and Swift source every unit is a place but the file's leading comments and imports, a class's head and fields included",
       "prompt": "The upload client sends the wrong storage class",
       "top_k": 5,
       "query": "The upload client sends the wrong storage class",
@@ -1088,55 +1088,76 @@
           {
             "path": "src/Upload/S3Uploader.cs",
             "start_line": 1,
-            "end_line": 8,
+            "end_line": 4,
             "kind": "file_header",
             "symbol": ""
           },
           {
             "path": "src/Upload/S3Uploader.cs",
-            "start_line": 40,
-            "end_line": 52,
+            "start_line": 5,
+            "end_line": 7,
             "kind": "other",
             "symbol": ""
           },
           {
             "path": "src/Upload/S3Uploader.cs",
-            "start_line": 12,
-            "end_line": 30,
+            "start_line": 9,
+            "end_line": 12,
             "kind": "function",
             "symbol": "Upload.S3Uploader.Put"
           },
           {
-            "path": "app/src/main/kotlin/UploadClient.kt",
+            "path": "src/Upload/S3Uploader.php",
+            "start_line": 1,
+            "end_line": 4,
+            "kind": "file_header",
+            "symbol": ""
+          },
+          {
+            "path": "app/src/main/kotlin/S3Uploader.kt",
+            "start_line": 1,
+            "end_line": 4,
+            "kind": "file_header",
+            "symbol": ""
+          },
+          {
+            "path": "scripts/upload.main.kts",
+            "start_line": 1,
+            "end_line": 4,
+            "kind": "file_header",
+            "symbol": ""
+          },
+          {
+            "path": "Sources/Upload/S3Uploader.swift",
+            "start_line": 1,
+            "end_line": 2,
+            "kind": "file_header",
+            "symbol": ""
+          },
+          {
+            "path": "src/Upload/S3Uploader.php",
+            "start_line": 5,
+            "end_line": 7,
+            "kind": "other",
+            "symbol": ""
+          },
+          {
+            "path": "app/src/main/kotlin/S3Uploader.kt",
+            "start_line": 5,
+            "end_line": 6,
+            "kind": "other",
+            "symbol": ""
+          },
+          {
+            "path": "Sources/Upload/StorageClass.swift",
             "start_line": 1,
             "end_line": 40,
             "kind": "other",
             "symbol": ""
-          },
-          {
-            "path": "src/Upload/StorageClass.php",
-            "start_line": 1,
-            "end_line": 30,
-            "kind": "other",
-            "symbol": ""
-          },
-          {
-            "path": "Sources/Upload/Storage.swift",
-            "start_line": 41,
-            "end_line": 80,
-            "kind": "other",
-            "symbol": ""
-          },
-          {
-            "path": "Sources/Upload/Storage.swift",
-            "start_line": 10,
-            "end_line": 39,
-            "kind": "class_skeleton",
-            "symbol": "Storage"
           }
         ]
       },
-      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/Upload/S3Uploader.cs:12-30 Upload.S3Uploader.Put\n- app/src/main/kotlin/UploadClient.kt:1-40\n- src/Upload/StorageClass.php:1-30\n- Sources/Upload/Storage.swift:10-39 Storage"
+      "block": "Loom index pointers for this prompt, candidates: Read a line range to check one, search if none fits:\n- src/Upload/S3Uploader.cs:5-7\n- src/Upload/S3Uploader.cs:9-12 Upload.S3Uploader.Put\n- src/Upload/S3Uploader.php:5-7\n- app/src/main/kotlin/S3Uploader.kt:5-6\n- Sources/Upload/StorageClass.swift:1-40"
     },
     {
       "name": "an accepted answer with no place sends nothing",

@@ -455,12 +455,13 @@ export function accept(res, minConfidence = null, picked = false) {
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
-// C#, PHP, Kotlin and Swift source is held to definitions only in a file the
-// answer holds a definition of, which shows the index read it with that
-// language's lane. The lanes sit outside the extractor stamp: a file indexed
-// before its lane, or by a server without it, stays line windows, all
-// `other`, until a backfill re-reads it, and its windows count as places, as
-// a text file's do.
+// C#, PHP, Kotlin and Swift source: the `file_header` (leading comments,
+// imports and usings, a package or namespace line) is no place, and every
+// other unit is. These languages' lanes write a `function` per bodied member
+// and no `class_skeleton`, so the lines between members (a class's head, its
+// fields, constants and properties) are `other`, as top-level code is. A file
+// indexed as text (by a server without the lane, or before it and not re-read
+// since) is line windows, all `other`, with no header.
 const LANE_SOURCE_RE = /\.(?:cs|php|kt|kts|swift)$/i;
 // The hook's own reading of a test path: a test, tests, __tests__, spec, specs
 // or test data (`test-data`, `testdata`, `test_data`) directory, or a
@@ -609,8 +610,8 @@ function namesFile(text, path) {
  *  not made in (`NOT_SOURCE_RES`) only when `text` names it. In source the
  *  hook holds to definitions a place is a definition, whatever names the
  *  file: not a file's preamble and, unless the query asks for tests, not its
- *  module-level code. `defined` holds the paths the answer holds a definition
- *  of, where C#, PHP, Kotlin and Swift source is held (`LANE_SOURCE_RE`).
+ *  module-level code. In C#, PHP, Kotlin and Swift source a place is any unit
+ *  but the file's preamble (`LANE_SOURCE_RE`).
  *
  *  `firstPick` says the unit is the first result of a picked answer. There
  *  `other` is a place as a definition is: module-level code, the lines of a
@@ -620,7 +621,7 @@ function namesFile(text, path) {
  *  before it put this one first; a fix can be made outside any definition,
  *  in a setting or a class attribute. The rules on the path hold for that
  *  unit, and a file's preamble is no place there either. */
-function isPlace(unit, asks, text, defined, firstPick) {
+function isPlace(unit, asks, text, firstPick) {
   const path = String(unit.path || "");
   if (!path) return false;
   const named = namesFile(text, path);
@@ -629,8 +630,9 @@ function isPlace(unit, asks, text, defined, firstPick) {
     if (asks.tests) return true;
     if (!named) return false;
   } else if (!named && ((matches(DOCUMENT_RES) && !asks.docs) || matches(NOT_SOURCE_RES))) return false;
-  const held = DEFINITION_SOURCE_RE.test(path) || (LANE_SOURCE_RE.test(path) && defined.has(path));
-  if (DEFINITION_KINDS.has(unit.kind) || !held) return true;
+  if (DEFINITION_KINDS.has(unit.kind)) return true;
+  if (LANE_SOURCE_RE.test(path)) return unit.kind !== "file_header";
+  if (!DEFINITION_SOURCE_RE.test(path)) return true;
   return (asks.tests || firstPick) && unit.kind === "other";
 }
 
@@ -687,14 +689,9 @@ export const LONG_RANGE_LINES = 200;
 export function places(res, { query, text = query, cap = 3, picked = false } = {}) {
   const asks = { tests: asksForTests(query), docs: asksForDocs(query) };
   const prompt = String(text || "");
-  const reply = res?.results || [];
-  const results = reply.slice(0, picked ? cap : undefined);
-  // What the index read with a lane shows in the whole reply, also below a picked answer's first `cap`.
-  const defined = new Set(
-    reply.filter((unit) => DEFINITION_KINDS.has(unit.kind)).map((unit) => String(unit.path || "")),
-  );
+  const results = (res?.results || []).slice(0, picked ? cap : undefined);
   // Of a picked answer the reply proves one unit a pick, the first: it marks none below it.
-  const place = (unit) => isPlace(unit, asks, prompt, defined, picked && unit === results[0]);
+  const place = (unit) => isPlace(unit, asks, prompt, picked && unit === results[0]);
   if (picked && results.length && !place(results[0])) return [];
   const seen = new Set();
   const ranked = results.filter((unit) => {
