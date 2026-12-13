@@ -294,7 +294,7 @@ async def test_a_query_of_common_terms_only_runs_the_full_statement_once(
     assert outcomes == ["full"] * 3
 
 
-async def test_the_skipped_terms_are_read_only_at_the_candidates_keys(
+async def test_the_skipped_terms_are_aggregated_only_at_the_candidates_keys(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcomes: list[str]
 ) -> None:
     """Twelve chunks hold the common word alone and three hold the rare one. Fails when
