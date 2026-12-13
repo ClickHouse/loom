@@ -33,6 +33,7 @@ class _Repo:
         self.state = state if state is not None else {}
         self.pages: list[str] = []
         self.tombstoned: list[str] = []
+        self.refuses: set[str] = set()  # paths whose tombstone write fails
 
     async def live_paths_page(self, org: str, ns: str, after: str, limit: int) -> list[str]:
         assert (org, ns) == ("o", "code-a") and limit == PAGE
@@ -69,9 +70,10 @@ def _wired(monkeypatch: pytest.MonkeyPatch) -> None:
         return lambda path: "refused" not in path
 
     async def tombstone(repo: _Repo, cfg: Any, paths: list[str]) -> list[Any]:
-        repo.live -= set(paths)
-        repo.tombstoned += paths
-        return list(paths)
+        ok = [p for p in paths if p not in repo.refuses]  # a failure is logged, not returned
+        repo.live -= set(ok)
+        repo.tombstoned += ok
+        return ok
 
     async def nothing(*a: Any, **k: Any) -> None:
         return None
@@ -290,3 +292,44 @@ def test_a_failed_symbol_read_after_a_batch_is_recorded_and_stops_the_scan(
     assert settled == []
     assert repo.pages == [""]  # the first page only: the scan stopped at the failure
     assert repo.state.get(w._RETIRE_SCAN_KEY, "") == ""
+
+
+def test_a_failed_tombstone_on_a_full_page_keeps_the_page_for_the_next_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_reconcile_enabled", False)
+    repo = _Repo(["src/a_refused.py", *_live(7)])
+    repo.refuses = {"src/a_refused.py"}
+    # checks: before page one, before its batch, before page two (spent)
+    result = _pass(repo, pages=2)
+    assert repo.tombstoned == [] and result.partial
+    assert repo.state.get(w._RETIRE_SCAN_KEY, "") == ""  # not past the failed path
+    repo.refuses = set()
+    _pass(repo, pages=2)
+    assert repo.pages == ["", ""] and repo.tombstoned == ["src/a_refused.py"]
+
+
+def test_a_failure_on_a_later_page_holds_the_position_at_that_page_through_the_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_reconcile_enabled", False)
+    repo = _Repo([*_live(3), "src/g_refused.py", *[f"src/h{i}.py" for i in range(4)]])
+    repo.refuses = {"src/g_refused.py"}
+    _pass(repo, pages=None)  # no budget: the scan reads every page
+    assert repo.pages == ["", "src/f02.py", "src/h1.py"]
+    assert repo.state[w._RETIRE_SCAN_KEY] == "src/f02.py"  # not wrapped to the start
+    repo.refuses = set()
+    _pass(repo, pages=None)
+    assert repo.pages[3] == "src/f02.py" and repo.tombstoned == ["src/g_refused.py"]
+    assert repo.state[w._RETIRE_SCAN_KEY] == ""  # a clean scan wraps
+
+
+def test_a_failed_tombstone_is_not_held_once_the_scan_ends_on_a_short_first_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_reconcile_enabled", False)
+    repo = _Repo(["src/a_refused.py", "src/f00.py"])
+    repo.refuses = {"src/a_refused.py"}
+    _pass(repo, pages=5)
+    assert repo.state.get(w._RETIRE_SCAN_KEY, "") == ""  # the page starts at the start
+    assert "src/a_refused.py" in repo.live

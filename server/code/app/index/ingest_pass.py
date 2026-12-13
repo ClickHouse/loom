@@ -622,9 +622,12 @@ async def _retire_refused(
     budget is checked before each page and each batch; when it ends the scan, the last
     path of the pages read is saved in the namespace's state (`_RETIRE_SCAN_KEY`) and the
     next pass resumes after it, and a scan that reaches the last path starts again from
-    the first. A worker that never reads the key scans from the first path each pass
-    and leaves the saved position unused. Dependents are recorded before each batch is
-    written, as the reconcile records them. A pass that stopped after the last
+    the first. A tombstone that fails keeps its page eligible: the saved position stays at
+    the start of the first page holding a failure, however far the scan reads on, so the
+    next pass reads that page again and retries the path. A worker that never reads the
+    key scans from the first path each pass and leaves the saved position unused.
+    Dependents are recorded before each batch is written, as the reconcile records
+    them. A pass that stopped after the last
     tombstone and before the dependents step left that record with no refused path to
     find, so the record is settled first, ahead of the scan."""
     try:
@@ -636,6 +639,7 @@ async def _retire_refused(
         size = max(1, int(settings.code_reconcile_heal_per_pass))
         owed = await read_owed(repo, cfg.org, cfg.namespace)
         saved = after = await repo.get_state(cfg.org, cfg.namespace, _RETIRE_SCAN_KEY)
+        held: str | None = None  # the start of the first page with a failed tombstone
 
         async def keep(position: str) -> None:
             nonlocal saved
@@ -644,33 +648,37 @@ async def _retire_refused(
                 saved = position
 
         while True:
+            resume = after if held is None else held
             if budget is not None and budget.exhausted():
-                await keep(after)
+                await keep(resume)
                 where = f"retire@0/{len(owed)}" if owed else "retire@scan"
                 result.cut(f"{cfg.namespace}:{where}", cfg=cfg)
                 return
             if owed:
                 if not await _settle_retired_dependents(
-                    repo, cfg, head, owed, result, stop_after, keep, after
+                    repo, cfg, head, owed, result, stop_after, keep, resume
                 ):
                     return
                 owed = {}
                 if budget is not None and budget.exhausted():
-                    await keep(after)
+                    await keep(resume)
                     result.cut(f"{cfg.namespace}:retire@scan", cfg=cfg)
                     return
             page = await repo.live_paths_page(cfg.org, cfg.namespace, after, size)
             refused = [str(p) for p in page if not in_scope(str(p))]
             for start in range(0, len(refused), size):
                 if budget is not None and budget.exhausted():
-                    await keep(after)
+                    await keep(resume)
                     result.cut(f"{cfg.namespace}:retire@{start}/{len(refused)}", cfg=cfg)
                     return
                 batch = refused[start : start + size]
                 await owe_dependents(repo, cfg, owed, batch)
                 done = await _tombstone_gone(repo, cfg, batch)
+                if len(done) < len(batch) and held is None:
+                    held = after
+                    resume = held
                 if not await _settle_retired_dependents(
-                    repo, cfg, head, owed, result, stop_after, keep, after
+                    repo, cfg, head, owed, result, stop_after, keep, resume
                 ):
                     return
                 owed = {}
@@ -681,7 +689,7 @@ async def _retire_refused(
                     len(batch),
                 )
             if len(page) < size:
-                await keep("")
+                await keep("" if held is None else held)
                 return
             after = str(page[-1])
     except customer.HOLDS:
