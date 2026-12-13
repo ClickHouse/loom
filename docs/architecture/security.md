@@ -564,10 +564,7 @@ An op addressed by an org-wide id alone (a `memory_id`, `erasure_id` or blacklis
 `pattern_id`), such as `memory.get_by_id`, gets no namespace check from the transport.
 It declares `row_scoped=True` on its `Operation`, and the transport admits a flat token
 on its own role and a namespace-scoped token on its best namespace role in the org.
-`memory.verify`, which can also be addressed by namespace and key, declares
-`skip_namespace_authz=True` instead, which admits only a flat token (a scoped token gets
-400 `IDENTITY_INCOMPLETE`). The handler authorizes the caller on the scope that holds
-the row, on one of two paths:
+The handler authorizes the caller on the scope that holds the row, on one of two paths:
 
 - **Before the read.** `memory.get_by_id`, `memory.update_by_id` and `memory.verify`
   (by id) resolve the id to the namespaces that hold it (`id_namespace.namespace_for_id`),
@@ -582,13 +579,23 @@ the row, on one of two paths:
 Every refusal on these two paths answers as a missing row does, except those two
 blacklist cases, which refuse with 403 since neither pattern belongs to another tenant.
 
-One row-scoped op carries a `namespace` field: `extraction_policy.get`. Its `scope`
-field, not `namespace`, says whether the org's row or a namespace's is meant (a transport
-may fill `namespace` from the caller's session), so the transport cannot authorize the
-namespace and the op declares both `skip_namespace_authz=True` and `row_scoped=True`.
-Its handler authorizes the namespace the scope names
-([extraction policy](#extraction-policy)) and answers every refused caller with the same
-403, which is the answer a namespace that does not exist gets.
+`extraction_policy.get` and `memory.verify` carry a `namespace` field the transport
+cannot authorize, because a transport may fill it from the caller's session. Both declare
+`skip_namespace_authz=True` and `row_scoped=True`, and the handler authorizes the
+namespace:
+
+- `extraction_policy.get` reads its `scope` field, not `namespace`, to tell whether the
+  org's row or a namespace's is meant. Its handler authorizes the namespace the scope
+  names ([extraction policy](#extraction-policy)) and answers every refused caller with
+  the same 403, which is the answer a namespace that does not exist gets.
+- `memory.verify` is addressed by `memory_id`, or by `namespace` and `memory_key`, and
+  ignores a `namespace` beside a `memory_id`. By key, its handler refuses a caller
+  without writer on the named namespace with 403 `FORBIDDEN` before the lookup, the same
+  answer whether or not the key exists. By id, it takes the first path above.
+
+The first-write registration of a namespace follows the transport's namespace check: the
+transport registers the namespace it authorized, so an op that skips the check registers
+no namespace there.
 
 **Why not 403.** A 403 confirms the id exists in another tenant. "Not found" makes a
 foreign row and a missing row look the same.
@@ -641,6 +648,20 @@ session reach (`server/knowledge/app/session_reach.py`):
   read that fails makes no thread live instead of refusing the read: `memory.provenance`
   names `thread_unread` in `degraded`, and `memory.proposals` leaves the source with no
   state.
+- `memory.evidence` links an item to its session and turn only from turns in reach
+  (`knowledge.app.conversations.readable_turns`). A namespace directory or a turn read that
+  fails links nothing instead of refusing the read.
+
+`conversation.delete` (writer role) applies the same writer list to whole sessions
+(`delete_verdict`, `server/knowledge/domain/session_reach.py`). It reads every writer of
+the session, its recorded, embedded and kept turns, live or deleted, in one statement
+(`session_lexical.session_writers`): retention expires a turn's row but not its embedding,
+which keeps part of the turn's text. An admin of the namespace may delete any session. Any
+other caller may delete only a session whose writers are all in its list. A caller who
+wrote none of it is answered 404, as for a missing session, so the answer never confirms
+that someone else's session exists. One who wrote part of it gets 403, whose message names
+no other writer, since a row with no writer or another writer's row needs an admin. Search
+hits and `conversation.get` answer `deletable` by the same rule.
 
 The writer list is `session_owner()` alone for a token, so a token never reads its creator's
 or a sibling token's sessions. For a person it adds the unrevoked tokens the person made that
@@ -1653,23 +1674,23 @@ its trust domain's bucket per (org, trust, op class), sized as the org's limit d
 the trust domains of the org active in the last minute, so one trust's fleet cannot take
 the part of the org's worker budget that another's draws.
 
-| Op class (`op_class_for`)   | Covers                                                                                                                                                                                                                                                                                                                                                       |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `memory`                    | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                                                                                                                                                                                                                                                                |
-| `memory.read`               | Exact-key reads such as `memory.get`                                                                                                                                                                                                                                                                                                                         |
-| `memory.import`             | `memory.import`                                                                                                                                                                                                                                                                                                                                              |
-| `knowledge.search`          | `knowledge.search`                                                                                                                                                                                                                                                                                                                                           |
-| `knowledge.query`           | `knowledge.query`                                                                                                                                                                                                                                                                                                                                            |
-| `knowledge.read`            | The other `read_only` `knowledge.*` ops, `knowledge.inspect`, `knowledge.schema_checks.list` and `knowledge.citations.check` aside (`knowledge.get`, `knowledge.list`, …), the admin reads `knowledge.suites.get`, `knowledge.suites.list` and `knowledge.suites.results`, and the writer reads `knowledge.corrections.get` and `knowledge.corrections.list` |
-| `knowledge.citations.check` | `knowledge.citations.check`                                                                                                                                                                                                                                                                                                                                  |
-| `knowledge.add`             | Every other `knowledge.*` op, `knowledge.inspect`, `knowledge.schema_checks.list`, `knowledge.synthesize` and `knowledge.dedup_list` included                                                                                                                                                                                                                |
-| `code`                      | `code.*` (except `code.outcome`, which draws from `memory`)                                                                                                                                                                                                                                                                                                  |
-| `insights.query`            | `insights.query`                                                                                                                                                                                                                                                                                                                                             |
-| `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                                                               |
-| `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                                                               |
-| `source.worker.poll`        | `knowledge.source.worker.claim` and `knowledge.source.worker.stored`                                                                                                                                                                                                                                                                                         |
-| `source.worker.write`       | `knowledge.source.worker.commit` and `knowledge.source.worker.put`                                                                                                                                                                                                                                                                                           |
-| `default`                   | Everything else                                                                                                                                                                                                                                                                                                                                              |
+| Op class (`op_class_for`)   | Covers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `memory`                    | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `memory.read`               | Exact-key reads such as `memory.get`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `memory.import`             | `memory.import`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `knowledge.search`          | `knowledge.search`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `knowledge.query`           | `knowledge.query`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `knowledge.read`            | The other `read_only` `knowledge.*` ops, `knowledge.inspect`, `knowledge.schema_checks.list` and `knowledge.citations.check` aside (`knowledge.get`, `knowledge.list`, …), `knowledge.reports.list`, the writer reads `knowledge.corrections.get`, `knowledge.corrections.list` and `knowledge.source.worker_resources`, and the admin reads `knowledge.suites.get`, `knowledge.suites.list`, `knowledge.suites.results`, `knowledge.gaps.list`, `knowledge.query_history.list`, `knowledge.source.worker_profiles`, `knowledge.source.push_status` and `knowledge.source.worker_assign_preview` |
+| `knowledge.citations.check` | `knowledge.citations.check`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `knowledge.add`             | Every other `knowledge.*` op, `knowledge.inspect`, `knowledge.schema_checks.list`, `knowledge.synthesize` and `knowledge.dedup_list` included                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `code`                      | `code.*` (except `code.outcome`, which draws from `memory`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `insights.query`            | `insights.query`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `source.worker.poll`        | `knowledge.source.worker.claim` and `knowledge.source.worker.stored`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `source.worker.write`       | `knowledge.source.worker.commit` and `knowledge.source.worker.put`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `default`                   | Everything else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 The org bucket comes from the verified token, never the body. A refusal is 429
 `RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers. The limiter fails open: a
@@ -1718,10 +1739,16 @@ The curator's [draft step](curator.md#the-draft-step) sends a model a question p
 keep asking, or the first 600 characters of an open missing-knowledge report, and
 passages of a shared document, each inside such a fence. Each may hold text written to
 steer the model, so what the model answers reaches one place: the text
-of a review candidate that only the namespace's administrators read. That candidate is
-the curator's one content write. Its modules name no operation's handler but
-`memory.set`'s and call it only as a dry run, which
-`tests/unit/test_curator_modules.py` checks against the handler of every operation. A
+of a review candidate that only the namespace's administrators read. The curator's
+[correction step](curator.md#prepared-corrections) sends a model a reported fact, the
+words of its report and passages of a shared document, each inside such a fence, and
+what the model answers there also reaches one place: the proposed text of a correction
+plan, which changes nothing until a person who administers the namespace accepts it. The
+candidate and the plan are the curator's only content writes. Its modules name no
+operation's handler but `memory.set`'s and call it only as a dry run, which
+`tests/unit/test_curator_modules.py` checks against the handler of every operation, and
+they call no correction function but the open, the stage, the close, the cancel and two
+reads, which the same test checks. A
 candidate is written only when each quote the answer rests on stands in the cited
 revision of the document, and it becomes a fact only when a person who administers the
 namespace accepts the hash of the text they were served. The quote check does not prove
@@ -1989,6 +2016,11 @@ no search leg returns it. The other reads that could serve its value follow thre
   serve a `high` row past its retention window; `memory.history` and `memory.evidence` still
   do until the sweep. `memory.bulk_get`, like `memory.list`, serves any other row past
   `expires_at` until the expiry sweep.
+  A refusal writes no audit row, so the 409 `PRECONDITION_FAILED` of a write that carries
+  `if_match_sha256` (`memory.set`, `memory.update`, `memory.update_by_id`, `memory.amend`,
+  `memory.move`, `memory.apply_everywhere`), of `memory.verify` and of `stewardship.review`
+  carries no hash of a `high` row: `detail.current_sha256` is empty, and the hash comes
+  from a read by key.
 
 Raw evidence has no caller to label it, so the text decides (`reads_high`, whatever
 `LOOM_MEMORY_SENSITIVITY_AUTODETECT` says). A passage whose text reads as high (any

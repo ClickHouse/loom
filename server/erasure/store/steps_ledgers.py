@@ -29,6 +29,7 @@ from server.erasure.store.mutations import (
     tombstone_scoped,
 )
 from server.erasure.store.predicates import (
+    CODE_CALLER,
     COPY_RULE_NS_EQ,
     CORRECTION_DECIDED,
     CORRECTION_IDS,
@@ -189,11 +190,20 @@ async def delete_session_briefs_by_user(
 
 
 async def _delete_many(
-    tables: Sequence[str], org: str, scope_where: str, params: dict[str, Any], ch: _CHClient | None
+    tables: Sequence[str],
+    org: str,
+    scope_where: str,
+    params: dict[str, Any],
+    ch: _CHClient | None,
+    *,
+    lightweight: bool = False,
 ) -> int:
+    """`lightweight`: a table in `LIGHTWEIGHT_PURGE_TABLES` takes `DELETE FROM`."""
     total = 0
     for table in tables:
-        total += await delete_scoped(table, org=org, scope_where=scope_where, params=params, ch=ch)
+        total += await delete_scoped(
+            table, org=org, scope_where=scope_where, params=params, ch=ch, lightweight=lightweight
+        )
     return total
 
 
@@ -474,22 +484,30 @@ async def scrub_usage_labels_by_user(
     )
 
 
-_CODE_TRACE_TABLES_NS = ("loom.code_search_trace", "loom.code_search_outcome")
+# A code call's trace and outcome rows, and a code hook's events. The two MergeTree tables
+# take `ALTER TABLE … DELETE`; the events, a wide ReplacingMergeTree with no projection,
+# a lightweight `DELETE FROM` (`LIGHTWEIGHT_PURGE_TABLES`).
+_CODE_TRACE_TABLES = (
+    "loom.code_search_trace",
+    "loom.code_search_outcome",
+    "loom.code_hook_events",
+)
 
 
 async def delete_code_search_trace_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    return await _delete_many(_CODE_TRACE_TABLES_NS, org, NS_EQ, {"ns": namespace}, ch)
+    params = {"ns": namespace}
+    return await _delete_many(_CODE_TRACE_TABLES, org, NS_EQ, params, ch, lightweight=True)
 
 
 async def delete_code_search_trace_by_user(
-    org: str, user_id: str, *, ch: _CHClient | None = None
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    # code_search_outcome has no user axis; the trace row does.
-    return await delete_scoped(
-        "loom.code_search_trace", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
-    )
+    """The user's code traces, outcome rows and hook events: those filed under the user id
+    and those made with a token of any of the user's spellings (`CODE_CALLER`)."""
+    params = {"uid": user_id, "label_actors": label_actors(spellings)}
+    return await _delete_many(_CODE_TRACE_TABLES, org, CODE_CALLER, params, ch, lightweight=True)
 
 
 # Knowledge gaps: a miss keeps the asker and the normalised query; a gap keeps counts.

@@ -103,6 +103,18 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    leaves the row out. A writer decides no other row, and in a namespace that is not
    its own it decides nothing; an own read that fails is not own
    ([who decides a proposal](security.md#who-decides-a-proposal)).
+   A session memory over a key that already holds a live fact, at the key or at a
+   sibling key of it, waits beside it under its own sibling key
+   (`<key>_r<six hex of its value hash>`). The siblings count because a kept one
+   leaves the key it was captured over holding nothing, and the extractor names that
+   key again when a later session changes the same rule. The listing names every row of
+   the writer at that key (sibling keys included) that a keep would replace
+   (`replaces`, `replaces_total`), and counts the other peers it would flag
+   (`flagged_total`). A keep in the own namespace supersedes those rows behind the kept
+   one; a peer of another writer or another key is flagged, and the kept row lands
+   `conflicted`. A pinned, locked or definition row is listed with `by_edit`: the keep
+   flags it, and only an edit of it replaces it. Keys that share their first 56
+   characters count as one key here, so a writer's two such keys replace each other.
    Automatic grading can reject or mark a proposal ready, but never accepts one.
    The storage commit admits its rows through one function
    (`server/memory/domain/admission.py::admit`), in a fixed order: the pending-content
@@ -129,7 +141,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    memory remains written. Under Postgres, the commit already includes the revision audit
    row.
 9. **Embed** (`_set_embed`) the value and, when the key carries words, the key, in one
-   batched call where the embedder supports it.
+   batched call where the embedder supports it. A write that replaces a live,
+   searchable value adds that value's text to the same call
+   (`restates.set_retired_text`), for the restate probe in step 13.
 10. **Conflict verdict** (`_set_conflict_verdict`, `memory/app/conflicts.py`
     `check_on_commit`). Peers are active rows of the same type under other keys whose
     cosine reaches the conflict threshold: the type's `dedup_threshold`, else the
@@ -230,6 +244,14 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     revision's entity projection, whose dropped facts they close. A long value is also split
     into `memory_chunks`, fail-open, while those steps run, since neither reads what the
     other writes; a failure of those steps is raised once the chunk write has ended.
+    The restate probe's reads run beside them, since they read rows of other keys only;
+    the flags it finds are written after the response.
+
+**Restatements of a replaced value** (`server/memory/app/restates.py`). A write that
+replaces a live value also probes the replaced text against the rows of other keys and
+flags, one-sided, the rows that still state it
+([a replaced value's restatements](../features/memory/conflicts-and-refusal.md#a-replaced-values-restatements);
+modules, reads and writes in [coding-session control](coding-session-control.md#restatements-of-a-replaced-value)).
 
 **Embedding purpose.** Stored values, key axes, conversation excerpts, summaries and
 chunks use document embeddings, including single-item writes and serial recovery after
@@ -700,7 +722,12 @@ and the conflict resolver. Each but the last retires through a `RetirementTracke
 it leaves a locked or pinned one; the resolver asks before it retires, and the batch
 path before it stamps the earlier row. A write that names its row (`memory.update`,
 `memory.delete`, `conflicts.resolve`, `memory.dedup_resolve`, `memory.consolidate`,
-`memory.restore`) never asks.
+`memory.restore`) never asks, and neither does a keep in review of a session memory in
+the writer's own namespace (`apply_refines(by_decision=True)`, recorded as
+`kept_in_review`): the listing showed the caller every row the keep retires that its
+read scope covers, so its decision names them. A token narrowed below the namespace
+also retires the rows of the capture's writer outside that scope, which it was not
+shown. A pin, a lock or a definition still refuses it.
 
 - **The order** is the trust rank term's (`memory/domain/standing.py`, from
   `probation.TRUST_CLASS_SQL`): `asserted` and `observed`, then `extracted` and `derived`,
@@ -1405,7 +1432,7 @@ when the newer starts. Every triple row is placed by one key,
 microsecond per triple stated before it in that write (`last_seen`, `invalid_at`,
 `valid_from` and `valid_to` stay whole seconds, the arrival's for the first two). A new
 undated triple whose `valid_to` had passed when it arrived starts a second before that
-end instead (`conflict_date`), so a fact said to have ended never closes a value that
+end instead (`triple_start`), so a fact said to have ended never closes a value that
 began on a later day than that second.
 
 Values on different days order by day: Rome from July, imported after London was stated
@@ -1721,15 +1748,17 @@ merged row's key tombstones that row's verbatim chunks; a `high` summary never t
 merged row's key, so that row is tombstoned with its vectors. A failed fence on the
 summary's key is recorded (`fence_failed`) with the key. A merged row at the summary's key
 changed since the read fails the cluster (`held_since_read`). Any other merged row the merge
-cannot retire, changed, pinned, locked or redacted since the read, is left live beside the
-summary, recorded as a `merged_row_left_live` drop and a failure reason on the written run;
+cannot retire, changed, pinned, locked, redacted or scoped since the read, is left live
+beside the summary, recorded as a `merged_row_left_live` drop and a failure reason on the written run;
 under Postgres a merged row deleted, rewritten, redacted or erased before the commit leaves
 the cluster unmerged instead ([storage authority](storage-authority.md)). A redaction of a
 merged source after the merge does not reach the summary: redact it too. The summary's
 tags are the union of its sources'. A summary its writer tags `consolidated` and
 `src:<key>` for each source is downgraded or retired as its sources are deleted: a `src:`
 tag names a key of the row's own namespace, and a user erasure retires the row only
-through a key the user wrote there. A `definition` never joins a cluster.
+through a key the user wrote there. A `definition` never joins a cluster, and neither does
+a session, branch or person row (`fact_scope.scoped_sql` in the candidate statement): a
+summary applies everywhere.
 
 A `dry_run` answers each cluster with its members and a `cluster_hash`: an HMAC-SHA256,
 under a key derived from the deployment's root secret, over the organization, namespace,
@@ -1777,6 +1806,15 @@ again, whose tombstone carries a later time), a run whose row is missing, not ye
 flushed, older than the ledger's 180 days or written without ids, and a chain of more
 than three merges. A failed read raises and answers no id. The reader authorizes
 nothing: its caller asks only about namespaces it may read.
+
+`memory_code_links` follows each repository's links with the code plane's follow engine
+(`server/code/app/anchor_follow.py`), which decides how the linked code moved, changed or
+went between two commits. Memories' links are one subject of that engine
+(`code_link_recheck.MEMORY_LINKS`): the subject reads and writes `loom.memory_code_links`
+and keeps the engine's cursors under `memory_code_links` and the checked head under
+`memory_links_checked` in `loom.code_index_state`. The pass itself settles pending
+names, re-hashes links after a rules change and runs the policies
+([following code](living-documents.md#following-code)).
 
 `memory_code_links` calls the model only under a namespace's `revise` policy. It is the
 one worker that revises a memory's text unasked: when a link follows a definition
@@ -2333,7 +2371,11 @@ so a chunk row stays for as long as one is stored. The second delete names every
 those chunks, so the term rows of a chunk written after the count leave with its chunk
 row. A step that stopped part way, or
 whose delete of term rows did not apply, leaves chunk rows that the census counts and
-its next run finds ([postings](clickhouse.md#postings)).
+its next run finds ([postings](clickhouse.md#postings)). Before it deletes, the step
+waits what is left of 130 s since the newest fill statement the postings worker started
+in its scope, which the namespace's `terms` row records: a statement that read a chunk
+before `chunks.supersede` ended would otherwise write its postings after the delete.
+With no fill that recent, it does not wait.
 
 The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
 scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of
@@ -2745,8 +2787,52 @@ person. Tags match as stored, case-sensitively.
 - **Scope is relevance, not authorization.** Every read keeps the token's
   `(org, namespace)` and its read scope, so a forged header only brings back rows the
   caller could already list.
+- **Captures.** The coding plugins send the line on every hook request
+  (`lib/line-of-work.mjs`: the repository, the branch from `git symbolic-ref`, none on
+  the default branch or a detached HEAD, and the session lineage), and tag a capture with
+  `branch:<b>` and, for a continued session, `lineage:<id>`. The MCP helper sends the
+  repository and the client but no branch and no lineage: it runs once per connection,
+  so a branch read then would go stale, and a plugin's `loom_search` needs
+  `include_scoped` for this task's notes. The extractor labels each fact
+  (`ExtractedFact.scope`: `session`, `branch` or `everywhere`, parsed by
+  `extract/scope_parse.py`; an unclear label applies everywhere), and the write stamps
+  `scope:session`, or `scope:branch` when the capture carries a `branch:` and a `repo:`
+  tag (`fact_scope.scope_tags`). The extractor's context holds only the stored rows of
+  the capture's line, each session or branch row marked `[this session only]` or
+  `[this branch only]` outside its fence; a capture with no coding client tag gets no
+  session or branch row. The durability verifier sees the same mark on each scoped
+  fact, keeps one that changes how later work in that session or on that branch is
+  done and drops one that is the task itself, and never folds a fact into one of
+  another scope label.
+- **Reserved keys.** A scoped fact never takes the key of a row of another scope its
+  writer holds, since bulk_set would write it as a new version of that row
+  (`line_isolation.scoped_keys`): it takes `<key>_this_session` or `<key>_this_branch`,
+  then `_2` to `_4`, and is dropped (`extract.scope`, `no_free_key`) when all four are
+  held by other scopes. Two scoped facts of one batch share a key only when the batch
+  keeps the later alone (`newest_wins`, or both keyed from a single-valued relation);
+  otherwise the second takes the next free key, since bulk_set's own `_2` checks only
+  the batch. An everywhere fact loses a reserved part the model copied. A
+  failed key read refuses the capture (`BACKEND_UNAVAILABLE`) rather than write a fact
+  over a row of another scope.
+- **One scope.** Every step that lets one row absorb, fold, deduplicate or replace
+  another compares only rows of one scope key (`fact_scope.scope_key`: the session
+  lineage, the repository and branch, the person, or everywhere): the conflict check's
+  peers (`peers_for` on the stage-B rows before the peer limit counts them, so stage A
+  widens past rows of other scopes; `peer_sql` in the pinned and joined statements, its
+  twin `scope_id_sql` checked on the same rows by `tests/unit/test_fact_scope.py`),
+  the Postgres gap rows (`could_be_peer`, `trim_peers`), the resolver's cluster peers,
+  same-key supersession, value-update links (a scoped row neither retires nor is
+  retired behind one), intra-batch pairs, identity and hash dedup, the restatement
+  probe, the extraction's stored neighbours, and a keep of a capture held for review
+  (`capture_review.split_peers` and `live_peers`: a waiting capture at a sibling key
+  can name a row of another scope at its key, which the keep neither replaces nor
+  flags). So "skip the tests this time" never
+  retires "always run the tests", a close pinned rule refuses only a write of its own
+  scope key, and an `apply_everywhere` revision is checked against everywhere peers. A
+  peer row read without its scope tags is never a peer.
 - **Rolling upgrade.** N-1 ignores the headers and serves scoped rows on every line
-  ([rule 224](rolling-upgrades.md#the-rules)).
+  ([rule 224](rolling-upgrades.md#the-rules)), and N stamps no scope tag until every
+  replica has the one-scope rules ([rule 232](rolling-upgrades.md#the-rules)).
 
 ## Audit rows
 
@@ -2832,8 +2918,8 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
   is kept, so an unattested `external` row stays out of `memory.ask` synthesis. Its
   audit row names `process:code_rename`.
 - No automatic path retires a row behind one of lower standing: the pair is flagged for
-  review ([standing](#standing-of-a-retiring-row)). A write that names its row is not
-  held to it.
+  review ([standing](#standing-of-a-retiring-row)). A write that names its row, and a
+  writer's keep in review of the rows it was shown it replaces, are not held to it.
 - A `high`-sensitivity row and a non-searchable type have no embedding row.
 - Every vector leg filters `embedding_dim > 0`.
 - Merge, duplicate and pinned rejection are decided before the insert; only the LLM
@@ -2885,5 +2971,6 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
   [conflicts and refusal](../features/memory/conflicts-and-refusal.md),
   [retention and erasure](../features/memory/retention-and-erasure.md),
   [history and provenance](../features/memory/history-and-provenance.md).
-- [ClickHouse](clickhouse.md), [LLM architecture](llm-architecture.md).
+- [ClickHouse](clickhouse.md), [LLM architecture](llm-architecture.md),
+  [coding-session control](coding-session-control.md).
 - [Operations reference](../reference/operations.md#memory).

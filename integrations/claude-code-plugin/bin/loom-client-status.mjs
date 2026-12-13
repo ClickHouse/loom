@@ -25,15 +25,19 @@ import {
   tokenLookup,
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
+import { claudeStartDir } from "../lib/claude-start-dir.mjs";
+import { captureReviewCheck, entryKey, tokenHash } from "../lib/capture-review.mjs";
 import { untrustedHooks } from "../lib/hook-trust.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import {
+  captureReviewEnv,
   entryIsFixed,
   helperEnvHidden,
   helperToken,
   hooksServerUrl,
   installContext,
   installMode,
+  installNative,
   installPointers,
   installRecall,
   ranAsPlugin,
@@ -45,6 +49,8 @@ import {
 import { pointersStatus } from "../lib/pointers-status.mjs";
 import { lastSyncOutcome, syncGapLine } from "../lib/instructions.mjs";
 import { lastLookup } from "../lib/repo-scope.mjs";
+import { nativeMarkPath, nativeMemoryMode, nativeState, nativeStatusLine } from "../lib/native-memory.mjs";
+import { readJsonFile } from "../lib/tmp-state.mjs";
 import { serverVersionMessage } from "../lib/server-version.mjs";
 
 // A flusher job, or a hook payload handed to hooks/loom-record.mjs (lib/flush-job.mjs).
@@ -104,6 +110,13 @@ export async function clientStatus({
   // Under Codex, whether it runs every wired hook (`untrustedHooks`): an
   // untrusted prompt hook never applies a `loom:` switch. Unset elsewhere.
   trust = null,
+  // The native memory beside Loom (`nativeStatusLine`), in the doctor's
+  // words; "" where it cannot be read.
+  native = "",
+  // Capture review's switch and this namespace's entry, `{ key, env, config }`
+  // (lib/capture-review.mjs), where the memory plane runs; unset, the check
+  // is left out.
+  captureReview,
   fetchImpl,
   now = Date.now(),
   tempDirectory = tmpdir(),
@@ -172,6 +185,20 @@ export async function clientStatus({
       } else {
         add("namespace", "FAIL", `${scope.namespace} has no listed writer grant`);
       }
+      if (captureReview) {
+        // The hooks' server: it keys the entry these answers are cached in.
+        const ask = async (op, body) => {
+          const res = await requestJson(`${exchangeUrl}/v1/${op}`, {
+            body: { ...body, consumer: "loom-client-status" },
+            token,
+            timeoutMs: 10000,
+            fetchImpl,
+          });
+          return res.status >= 200 && res.status < 300 ? res.body : null;
+        };
+        const review = await captureReviewCheck({ ...captureReview, scope, digest: tokenHash(token), ask, now });
+        add("capture review", review.grade, review.detail);
+      }
     } else if (auth.status === 401 || auth.status === 403) {
       add("auth", "FAIL", `server rejected token (HTTP ${auth.status})`);
     } else {
@@ -223,12 +250,26 @@ export async function clientStatus({
   }
   const syncGap = syncGapLine(instructionsSync);
   if (syncGap) add("repository rules", "WARN", syncGap);
+  if (native) add("native memory", "PASS", native);
   const required = ["server", "token", "auth", "namespace"];
   return {
     ok: required.every((name) => checks.some((check) => check.name === name && check.grade === "PASS")),
     checks,
     ...(arriving ? { pointers: arriving.section } : {}),
   };
+}
+
+/** The status row of `client`'s native memory seen from where the session
+ *  started, as the doctor reads it: Claude Code's Bash tool keeps a `cd`
+ *  between calls. The `native_memory` option reaches hooks alone: what the
+ *  last SessionStart saved stands in. */
+function nativeLine(client) {
+  const state = nativeState(client, { start: client === "claude-code" ? claudeStartDir() : process.cwd() });
+  const mode = nativeMemoryMode({
+    ...process.env,
+    CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY: process.env.CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY || installNative(),
+  });
+  return nativeStatusLine(state, { mark: state.known ? readJsonFile(nativeMarkPath(state), null) : null, mode });
 }
 
 if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
@@ -302,6 +343,12 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
       // this process name the hooks' server, which keys it.
       instructionsSync:
         planeEnabled("memory", { LOOM_MODE: mode }) && scope.repo ? lastSyncOutcome(root, scope.repo.id) : undefined,
+      native: nativeLine(fixed ? "codex" : "claude-code"),
+      // The entry the hooks keyed by their server; the plugin option the last
+      // SessionStart saved stands in for the one that reaches hooks alone.
+      captureReview: planeEnabled("memory", { LOOM_MODE: mode })
+        ? { key: entryKey(exchangeUrl, scope.org, scope.namespace), env: captureReviewEnv(), config }
+        : undefined,
     });
   } catch (error) {
     if (!(error instanceof EndpointError)) throw error;

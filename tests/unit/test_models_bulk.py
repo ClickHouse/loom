@@ -1,5 +1,6 @@
-"""The capture review field of memory.set_from_messages: `proposed` holds one session's
-facts for their writer's review."""
+"""The capture review fields of memory.set_from_messages: `proposed` holds one session's
+facts for their writer's review, and `expire_offered_before` expires the writer's waiting
+ones that were offered."""
 
 from __future__ import annotations
 
@@ -35,13 +36,23 @@ def test_proposed_needs_session() -> None:
     assert _capture(proposed=True, session_id="s1").proposed
 
 
-def test_proposed_not_with_a_typed_record() -> None:
+@pytest.mark.parametrize(
+    "review",
+    [{"proposed": True}, {"expire_offered_before": "2026-01-02T03:04:05Z"}],
+    ids=["proposed", "expire_offered_before"],
+)
+def test_capture_review_not_with_a_typed_record(review: dict[str, Any]) -> None:
     """Fails when a typed record, which writes one row outside the extraction pipeline,
     takes a field it would silently ignore."""
-    with pytest.raises(ValidationError, match="does not apply to record_schema"):
-        _capture(
-            record_schema={"city": "string"}, memory_key="home", proposed=True, session_id="s1"
-        )
+    with pytest.raises(ValidationError, match="do not apply to record_schema"):
+        _capture(record_schema={"city": "string"}, memory_key="home", session_id="s1", **review)
+
+
+def test_expire_alone_accepted() -> None:
+    """Fails when a capture sent with an offer time and no `proposed` is refused: after
+    review is turned off, the memories still waiting expire from served batches."""
+    capture = _capture(expire_offered_before="2026-01-02T03:04:05Z")
+    assert capture.expire_offered_before is not None and not capture.proposed
 
 
 def test_a_text_dropped_before_is_a_refusal() -> None:

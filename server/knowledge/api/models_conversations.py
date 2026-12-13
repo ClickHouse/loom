@@ -12,8 +12,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from server.core.naming import named
+from server.erasure.api.erasure import ErasureStatus
 from server.knowledge.domain.conversations import ConversationRole
-from server.knowledge.domain.session_refs import NO_SESSION, parse_ref
+from server.knowledge.domain.session_refs import NO_SESSION, NoSession, parse_ref
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 
@@ -258,37 +260,112 @@ class ConversationUpdateOutput(BaseModel):
 
 
 class ConversationDeleteInput(BaseModel):
-    """Soft-delete one thread: its messages, thread row and embeddings no other agent holds.
+    """Delete one session for good: its recorded turns, thread row and embeddings, and the
+    turns kept for memory extraction, every agent's. Memories learned from it stay.
 
-    Sets `tombstoned_at`: read paths filter tombstoned rows, and the retention TTL
-    on `loom.conversations`, when set, hard-deletes the messages. A turn another
-    agent of the thread holds live with the same text, as a turn search indexes (user,
-    assistant or a summary), keeps its embedding, which the two copies share.
+    Name the session by `thread_id` or by a search hit's `ref`. An admin of the namespace
+    may delete any session; anyone else only a session every row of which they wrote (as
+    themselves, or through a token they made that acts as them). A caller who wrote none of
+    it gets 404; one who wrote part of it gets 403, and an admin can delete it.
 
-    `confirm_thread_id` must equal `thread_id` — guards against UI-dropdown
-    accidents. Single-thread scope; for user/namespace-wide erasure use
-    `erasure.request` with `scope_type` `user_id` or `namespace`.
+    The delete runs as an erasure saga: `erasure.status` follows one that has not finished,
+    and a second delete of the same session while it runs answers that saga.
+    `confirm_thread_id` must equal the session id, a guard against a wrong pick in a list.
     """
 
     org: str
     namespace: str
+    # Part of the identity tuple; the delete covers every agent's turns of the session.
     agent: str
-    # The thread to soft-delete.
-    thread_id: str
-    # Must equal `thread_id`, or the call fails with 400 and nothing is deleted.
+    # The session to delete; pass it or `ref`. Never "-", which means no session.
+    thread_id: str | None = Field(default=None, min_length=1, max_length=256)
+    # A turn of a search hit (`session:<id>#<n>`): deletes that turn's whole session.
+    ref: str | None = Field(default=None, min_length=10, max_length=600)
+    # Must equal the session id (`thread_id`, or the id inside `ref`), or the call fails
+    # with 400 and nothing is deleted.
     confirm_thread_id: str = Field(..., min_length=1, max_length=256)
+
+    @field_validator("thread_id")
+    @classmethod
+    def _thread_id_names_a_session(cls, v: str | None) -> str | None:
+        if v is not None and named(v) is None:
+            raise ValueError(NO_SESSION)
+        return v
+
+    @field_validator("ref")
+    @classmethod
+    def _ref_names_a_turn(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        try:
+            parse_ref(v)
+        except NoSession:
+            raise
+        except ValueError:
+            raise ValueError(
+                "ref must look like session:<id>#<turn>, as a search hit gives it"
+            ) from None
+        return v.strip()
+
+    @model_validator(mode="after")
+    def _ref_or_thread_id(self) -> ConversationDeleteInput:
+        if self.ref is not None and self.thread_id is not None:
+            raise ValueError(
+                "pass ref (a session:<id>#<n> from a search hit) or thread_id, not both"
+            )
+        if self.ref is None and self.thread_id is None:
+            raise ValueError("pass ref or thread_id")
+        return self
+
+    @property
+    def session_id(self) -> str:
+        """The session named by `thread_id` or `ref`."""
+        return parse_ref(self.ref).session_id if self.ref is not None else str(self.thread_id)
 
 
 class ConversationDeleteOutput(BaseModel):
-    # The tombstone time stamped on every affected row.
-    tombstoned_at: datetime
-    # Echo of the input `thread_id`.
+    # The session id deleted.
     thread_id: str
-    # {table_name: rows tombstoned}; for loom.conversation_embeddings, turns (one per
-    # turn however many embedding models hold it).
-    rows_affected: dict[str, int]
-    # Sum of `rows_affected` across tables.
-    total: int
+    # The erasure saga's id; `erasure.status` and `erasure.list` answer it.
+    erasure_id: str
+    # `completed`, `in_progress` (a delete of the same session already running, answered
+    # as it stands, or one handed to the recovery worker) or `failed` (the recovery worker
+    # retries it).
+    status: ErasureStatus
+    # When the delete finished (UTC); None while it has not.
+    deleted_at: datetime | None = None
+    # {saga step: rows it deleted}; {} for a delete already running.
+    rows_affected: dict[str, int] = Field(default_factory=dict)
+    # Sum of `rows_affected`.
+    total: int = 0
+
+
+class ConversationUndoImportInput(BaseModel):
+    """Tombstone the turns one `loom ingest-transcript` run wrote, by its batch id.
+
+    Only turns the caller wrote (its writer list) are touched; a turn someone saved stays.
+    A thread left with no live turn loses its title too. The dedup key keeps tombstones,
+    so importing the same turns again stores nothing."""
+
+    org: str
+    namespace: str
+    # The batch id the import printed: `imp_` and 16 lowercase hex characters.
+    batch_id: str = Field(..., pattern=r"^imp_[0-9a-f]{16}$")
+    # True counts the batch's live turns and removes nothing; default false.
+    dry_run: bool = False
+
+
+class ConversationUndoImportOutput(BaseModel):
+    # Echo of the input `batch_id`.
+    batch_id: str
+    # Distinct turns this call tombstoned; with `dry_run`, the distinct live turns the batch
+    # still holds.
+    turns_removed: int = 0
+    # Threads this call changed: those its turns belong to, and those whose title it
+    # blanked for an earlier call that stopped; with `dry_run`, the whole batch's.
+    threads: int = 0
+    # True when more of the batch remains: call again with the same input.
+    more: bool = False
 
 
 class ConversationGetInput(BaseModel):
@@ -336,9 +413,9 @@ class ConversationGetInput(BaseModel):
             return None
         try:
             parse_ref(v)
-        except ValueError as e:
-            if str(e) == NO_SESSION:
-                raise
+        except NoSession:
+            raise
+        except ValueError:
             raise ValueError(
                 "ref must look like session:<id>#<turn>, as a search hit gives it"
             ) from None
@@ -408,6 +485,9 @@ class ConversationGetOutput(BaseModel):
     # neighbour the caller may not read or whose text reads as high is left out, and the
     # others keep their numbers.
     turns: list[_SessionTurn] = Field(default_factory=list)
+    # Whether the caller may delete this session with `conversation.delete`: an admin of
+    # the namespace, or every row of the session is the caller's. The delete checks again.
+    deletable: bool = False
 
 
 class ConversationListInput(BaseModel):
@@ -553,6 +633,9 @@ class _ConversationHit(BaseModel):
     source: Literal["conversation", "evidence"] = "conversation"
     # Which ranking found the turn: the words, the meaning, or both.
     match: Literal["lexical", "semantic", "both"]
+    # Whether the caller may delete this hit's session with `conversation.delete`: an admin
+    # of its namespace, or every row of the session is the caller's. The delete checks again.
+    deletable: bool = False
 
 
 class ConversationSearchOutput(BaseModel):

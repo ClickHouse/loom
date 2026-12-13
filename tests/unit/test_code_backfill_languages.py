@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from server.cli import code, code_backfill
-from server.code.app.index import gitrepo, ingest
+from server.code.app.index import gitrepo, ingest, ingest_parse
 from tests.unit.code_fixtures import repo_config
 from tests.unit.test_cli_backfill_second_pass import _backfill, _harness
 
@@ -49,7 +49,7 @@ _NO_LANE = "not a lane that replaced a text reading (csharp, php, kotlin, swift)
 @pytest.mark.parametrize(
     ("value", "refused"),
     [
-        ("php", "php: this build has no parser for it; nothing to re-read"),
+        ("swift", "swift: this build has no parser for it; nothing to re-read"),
         ("csharp,dart", f"dart: {_NO_LANE}"),
         ("python", f"python: {_NO_LANE}"),
         (",", "name at least one language"),
@@ -57,8 +57,10 @@ _NO_LANE = "not a lane that replaced a text reading (csharp, php, kotlin, swift)
     ids=["lane-not-parsed", "no-lane", "parsed-but-never-text", "empty"],
 )
 def test_a_language_this_build_has_no_lane_for_exits_2(
-    value: str, refused: str, capsys: pytest.CaptureFixture[str]
+    value: str, refused: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # a build without the Swift lane, whichever lanes this one parses
+    monkeypatch.setattr(ingest_parse, "FAST_TIER_LANGS", ingest_parse.FAST_TIER_LANGS - {"swift"})
     with pytest.raises(SystemExit) as exit_:
         _parser().parse_args(["code", "backfill", "--languages", value])
     assert exit_.value.code == 2

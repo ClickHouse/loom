@@ -71,12 +71,26 @@ test("a fresh session gets an on record of its own lineage (rule 6)", (t) => {
   const view = start(b, { session_id: "S1", source: "startup" }, { client: "codex" });
   assert.equal(view.off, false);
   assert.equal(view.startWriteLost, false);
+  assert.equal(view.forked, false);
   assert.equal(view.lineage, "s1");
   const got = b.read("S1");
   assert.equal(got.state, "ok");
   assert.equal(got.value.client, "codex");
   assert.equal(got.value.started_ms, NOW);
   assert.equal(lineageOf("S1", { env: b.env }), "s1");
+});
+
+test("startSession stamps main_root only from a git answer", (t) => {
+  const b = box(t);
+  start(b, { session_id: "s1", source: "startup" }, { client: "claude-code", mainRoot: "/w/acme" });
+  assert.equal(b.read("s1").value.main_root, "/w/acme", "a record this start creates keeps the root");
+  start(b, { session_id: "s2", source: "startup" }, { client: "claude-code" });
+  assert.equal(b.read("s2").value.main_root, "", "no root given: empty, which counts for every folder");
+  start(b, { session_id: "s1", source: "resume" }, { client: "claude-code", mainRoot: "/elsewhere" });
+  assert.equal(b.read("s1").value.main_root, "/w/acme", "rule 1 keeps the value it read");
+  b.put("s3");
+  start(b, { session_id: "s3", source: "resume" }, { client: "claude-code", mainRoot: "/w/acme" });
+  assert.equal("main_root" in b.read("s3").value, false, "rule 1 adds none to an older record");
 });
 
 test("resume after reboot keeps off (rule 1)", (t) => {
@@ -127,7 +141,10 @@ test("fork inherits spans and off (rule 3)", (t) => {
     [NOW, null],
   ]);
   assert.equal(view.inheritedBeforeMs, 5);
+  assert.equal(view.forked, true);
   assert.equal(b.read("child").value.parent, "parent");
+  // The fork's own resume finds its record: a session that continues.
+  assert.equal(start(b, { session_id: "child", source: "resume", transcript_path: tp }).forked, false);
 });
 
 test("unknown fork parent never sends copied turns (rule 4)", (t) => {
@@ -141,6 +158,7 @@ test("unknown fork parent never sends copied turns (rule 4)", (t) => {
   // A fork the host reports without a transcript to read is unknown too.
   const bare = start(b, { session_id: "bare", source: "fork" });
   assert.equal(bare.inheritedBeforeMs, NOW);
+  assert.deepEqual([view.forked, bare.forked], [true, true]);
 });
 
 test("fork of an offhold-only parent starts off with its spans", (t) => {

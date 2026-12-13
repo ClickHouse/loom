@@ -445,7 +445,7 @@ async def _loom_search_capture_levels_seen(
             seen.append(genai.current_capture_level())
             return type("Out", (), {"text": "{}"})()
 
-    async def _search_leg(inp: Any) -> Any:
+    async def _search_leg(inp: Any, **_: Any) -> Any:
         # HyDE / rewrite / rerank inside the real handler go through this client.
         await llm_client.get_llm_client().complete(system="S", user=inp.query)
         raise RuntimeError("stub leg")  # the tool reports a failed leg and carries on

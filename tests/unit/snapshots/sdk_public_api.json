@@ -339,6 +339,10 @@
               "body",
               "options"
             ],
+            "changed_paths": [
+              "body",
+              "options"
+            ],
             "context_pack": [
               "body",
               "options"
@@ -367,6 +371,10 @@
               "body",
               "options"
             ],
+            "diagram": [
+              "body",
+              "options"
+            ],
             "edit_context": [
               "body",
               "options"
@@ -392,6 +400,10 @@
               "options"
             ],
             "history": [
+              "body",
+              "options"
+            ],
+            "hook_events": [
               "body",
               "options"
             ],
@@ -448,6 +460,18 @@
               "options"
             ],
             "repo_add_branch": [
+              "body",
+              "options"
+            ],
+            "repo_group_delete": [
+              "body",
+              "options"
+            ],
+            "repo_group_list": [
+              "body",
+              "options"
+            ],
+            "repo_group_set": [
               "body",
               "options"
             ],
@@ -678,6 +702,10 @@
               "options"
             ],
             "threads": [
+              "body",
+              "options"
+            ],
+            "undo_import": [
               "body",
               "options"
             ],

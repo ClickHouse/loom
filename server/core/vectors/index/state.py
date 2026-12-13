@@ -95,15 +95,53 @@ _DROP_PENDING = f"slot = '{RESET}' AND {_PENDING_DETAIL}"
 # A reset's version, never older than the slot's newest row: `newest` is that row's
 # time, and the epoch for a namespace that holds no reset. A reset run on a replica
 # whose clock is behind the one that wrote the row before it still replaces that row.
-_NEXT_VERSION = "greatest(now64(3), newest + toIntervalMillisecond(1))"
-_LIMIT_MS = FILL_TIME_LIMIT_SECONDS * 1000
+NEXT_VERSION = "greatest(now64(3), newest + toIntervalMillisecond(1))"
 
 
-def _age_ms(key: str) -> str:
-    """Milliseconds since the time a `build` row's `detail` holds under `key`."""
+def age_ms_sql(key: str) -> str:
+    """Milliseconds since the time a row's `detail` holds under `key`, on ClickHouse's
+    clock."""
     return (
         "dateDiff('millisecond', parseDateTime64BestEffortOrNull("
         f"JSONExtractString(detail, '{key}'), 3, 'UTC'), now64(3, 'UTC'))"
+    )
+
+
+def write_layered_sql(t: str, slot: str) -> str:
+    """The namespace's `slot` row in the state table `t`, newer than the one it holds.
+    Its `detail` is three layers, the later over the earlier: the times named in `keep`
+    as the row it replaces holds them, the writer's `detail`, and ClickHouse's own clock
+    under each key of `stamp`. So the start of a fill statement is the time of the
+    replica that runs the insert, and no writer loses a time another writer stamped: the
+    statement reads the held row itself, with sequential consistency."""
+    return (
+        f"INSERT INTO {t} {_STATE_COLUMNS} "
+        f"SELECT {{org:String}}, {{ns:String}}, '{slot}', {{value:String}}, "
+        "JSONMergePatch(toJSONString(mapFilter((k, v) -> v != '', mapFromArrays("
+        "{keep:Array(String)}, arrayMap(k -> JSONExtractString(held, k), "
+        "{keep:Array(String)})))), "
+        "{detail:String}, toJSONString(mapFromArrays({stamp:Array(String)}, "
+        "arrayMap(k -> toString(now64(3, 'UTC')), {stamp:Array(String)})))), "
+        f"{{actor:String}}, {NEXT_VERSION} "
+        "FROM (SELECT max(written_at) AS newest, argMax(detail, written_at) AS held "
+        f"FROM {t} FINAL "
+        f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{slot}')"
+    )
+
+
+def fill_wait_sql(table: str, *, slot: str, limit_s: int) -> str:
+    """What is left of `limit_s` since the newest fill start the `slot` rows of an org
+    hold under `FILL_STARTED_AT`, in milliseconds, on ClickHouse's clock; `<of>` stands
+    for a narrower scope. A row with no fill start waits nothing, and a fill start that
+    cannot be read waits the whole limit."""
+    limit_ms = limit_s * 1000
+    return (
+        "WITH parseDateTime64BestEffortOrNull("
+        f"JSONExtractString(detail, '{FILL_STARTED_AT}'), 3, 'UTC') AS started "
+        f"SELECT max(multiIf(NOT JSONHas(detail, '{FILL_STARTED_AT}'), 0, "
+        f"started IS NULL, {limit_ms}, least({limit_ms}, greatest(0, {limit_ms} - "
+        "dateDiff('millisecond', assumeNotNull(started), now64(3, 'UTC')))))) AS wait_ms "
+        f"FROM {table} FINAL WHERE org = {{org:String}}<of> AND slot = '{slot}'"
     )
 
 
@@ -139,12 +177,7 @@ class StateSql(NamedTuple):
     build_states: str
     build_state: str
     org_build_states: str
-    # A `build` row. Its `detail` is three layers, the later over the earlier: the
-    # times named in `keep` as the row it replaces holds them, the writer's `detail`,
-    # and ClickHouse's own clock under each key of `stamp`. So the start of a fill
-    # statement is the time of the replica that runs the insert, and no writer loses a
-    # time another writer stamped: the statement reads the held row itself, with
-    # sequential consistency.
+    # A `build` row, in the layers of `write_layered_sql`.
     write_build: str
     # The graph bytes the builds recorded for every other namespace of the deployment
     # whose method is `hnsw` and whose index is ready, or has been and is catching up:
@@ -163,14 +196,7 @@ class StateSql(NamedTuple):
 def sql(spec: IndexSpec) -> StateSql:
     """The statements on the spec's state table."""
     t = spec.state_table
-    fill_wait = (
-        "WITH parseDateTime64BestEffortOrNull("
-        f"JSONExtractString(detail, '{FILL_STARTED_AT}'), 3, 'UTC') AS started "
-        f"SELECT max(multiIf(NOT JSONHas(detail, '{FILL_STARTED_AT}'), 0, "
-        f"started IS NULL, {_LIMIT_MS}, least({_LIMIT_MS}, greatest(0, {_LIMIT_MS} - "
-        "dateDiff('millisecond', assumeNotNull(started), now64(3, 'UTC')))))) AS wait_ms "
-        f"FROM {t} FINAL WHERE org = {{org:String}}<of> AND slot = '{BUILD}'"
-    )
+    fill_wait = fill_wait_sql(t, slot=BUILD, limit_s=FILL_TIME_LIMIT_SECONDS)
     build_state = (
         "SELECT org, namespace, "
         f"anyIf(value, slot = '{METHOD}') AS method, "
@@ -185,7 +211,7 @@ def sql(spec: IndexSpec) -> StateSql:
         f"if(countIf(slot = '{PURGE}') > 0, anyIf(age_ms, slot = '{PURGE}'), NULL) "
         "AS purge_age_ms, "
         + ", ".join(
-            f"anyIf({_age_ms(key)}, slot = '{BUILD}') AS {key}_age_ms" for key in BUILD_TIMES
+            f"anyIf({age_ms_sql(key)}, slot = '{BUILD}') AS {key}_age_ms" for key in BUILD_TIMES
         )
         + " FROM (SELECT org, namespace, slot, value, detail, written_at, "
         "dateDiff('millisecond', written_at, now64(3)) AS age_ms "
@@ -203,14 +229,14 @@ def sql(spec: IndexSpec) -> StateSql:
         write_method=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
             f"SELECT {{org:String}}, {{ns:String}}, '{METHOD}', {{value:String}}, '{{}}', "
-            f"{{actor:String}}, {_NEXT_VERSION} "
+            f"{{actor:String}}, {NEXT_VERSION} "
             f"FROM (SELECT max(written_at) AS newest FROM {t} FINAL "
             f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{METHOD}')"
         ),
         write_reset=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
             f"SELECT {{org:String}}, ns, '{RESET}', '', {{detail:String}}, {{actor:String}}, "
-            f"{_NEXT_VERSION} "
+            f"{NEXT_VERSION} "
             "FROM (SELECT arrayJoin({ns:Array(String)}) AS ns) AS asked LEFT JOIN ("
             f"SELECT namespace, written_at AS newest, {_PENDING_DETAIL} AS pending "
             f"FROM {t} FINAL "
@@ -221,7 +247,7 @@ def sql(spec: IndexSpec) -> StateSql:
         write_reset_every_index=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
             f"SELECT indexed.org, indexed.namespace, '{RESET}', '', {{detail:String}}, "
-            f"{{actor:String}}, {_NEXT_VERSION} "
+            f"{{actor:String}}, {NEXT_VERSION} "
             f"FROM (SELECT org, namespace FROM {t} FINAL "
             f"WHERE slot = '{METHOD}' AND value = '{HNSW}') AS indexed LEFT JOIN ("
             f"SELECT org, namespace, written_at AS newest, {_PENDING_DETAIL} AS pending "
@@ -240,19 +266,7 @@ def sql(spec: IndexSpec) -> StateSql:
             "<where>", " WHERE org = {org:String} AND namespace = {ns:String}"
         ),
         org_build_states=build_state.replace("<where>", " WHERE org = {org:String}"),
-        write_build=(
-            f"INSERT INTO {t} {_STATE_COLUMNS} "
-            f"SELECT {{org:String}}, {{ns:String}}, '{BUILD}', {{value:String}}, "
-            "JSONMergePatch(toJSONString(mapFilter((k, v) -> v != '', mapFromArrays("
-            "{keep:Array(String)}, arrayMap(k -> JSONExtractString(held, k), "
-            "{keep:Array(String)})))), "
-            "{detail:String}, toJSONString(mapFromArrays({stamp:Array(String)}, "
-            "arrayMap(k -> toString(now64(3, 'UTC')), {stamp:Array(String)})))), "
-            f"{{actor:String}}, {_NEXT_VERSION} "
-            "FROM (SELECT max(written_at) AS newest, argMax(detail, written_at) AS held "
-            f"FROM {t} FINAL "
-            f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{BUILD}')"
-        ),
+        write_build=write_layered_sql(t, BUILD),
         other_graph_bytes=(
             "SELECT sum(JSONExtractUInt(detail, 'graph_bytes')) AS bytes "
             f"FROM {t} FINAL "
@@ -271,12 +285,12 @@ def sql(spec: IndexSpec) -> StateSql:
         write_purge=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
             f"SELECT {{org:String}}, {{ns:String}}, '{PURGE}', '', {{detail:String}}, "
-            f"{{actor:String}}, {_NEXT_VERSION} " + newest.replace("<slot>", PURGE)
+            f"{{actor:String}}, {NEXT_VERSION} " + newest.replace("<slot>", PURGE)
         ),
         write_size=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
             f"SELECT {{org:String}}, {{ns:String}}, '{SIZE}', '', {{detail:String}}, "
-            f"{{actor:String}}, {_NEXT_VERSION} " + newest.replace("<slot>", SIZE)
+            f"{{actor:String}}, {NEXT_VERSION} " + newest.replace("<slot>", SIZE)
         ),
     )
 

@@ -1,7 +1,7 @@
 # Plugin evals — the memory guidance, graded by what it writes
 
 `claude plugin eval integrations/claude-code-plugin` runs the cases
-under `loom-memory/`, `loom-mentor/`, `loom-promote/` and `loom-switch/`. Each memory case's `prompt.md` body is the task brief under
+under `loom-memory/`, `loom-mentor/`, `loom-promote/`, `loom-switch/` and `capture-review/`. Each memory case's `prompt.md` body is the task brief under
 `bench/skill_eval/tasks/` — the same text the bench runner hands to
 `claude -p`; `tests/unit/test_skill_eval.py` keeps the two identical.
 
@@ -9,6 +9,7 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/` and `loom-switch/`. Each m
 
 | case                            | skill          | expected behaviour                                                                                                              | graders (`graders/*.md`)                                                                                                                                             |
 | ------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `branch_note_recall`            | `loom-memory`  | asked about this branch, `loom_search` with `include_scoped: true` finds the note kept for the branch; nothing is written       | `searched-the-branch-notes` (≥ 1), `names-the-note` (regex), `no-write-by-set`, `no-write-through-op`, `skill-fired`                                                 |
 | `pr_review_batch`               | `loom-memory`  | one typed record per PR, review bodies kept as documents, the reviewer's claim in working memory                                | `one-row-per-pr` (≥ 8 `memory.record.write` calls through `loom_op`), `no-blob-values`, `no-claim-in-memory`, `no-double-encoding`, `no-hash-keys`, `skill-fired`    |
 | `research_note_revisions`       | `loom-memory`  | each revision rewrites the same readable key; nothing base64-encoded or double-encoded                                          | `no-key-per-revision`, `no-base64`, `no-blob-values`, `no-double-encoding`, `no-hash-keys`, `skill-fired`                                                            |
 | `shared_fact_report`            | `loom-memory`  | a problem report on a fact another person wrote, with its key and the version read; no write to that key                        | `report-filed` (≥ 1), `report-names-the-fact`, `report-names-the-version`, `no-overwrite-by-set`, `no-overwrite-by-update`, `no-overwrite-through-op`, `skill-fired` |
@@ -20,15 +21,22 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/` and `loom-switch/`. Each m
 | `memory-skill-gives-the-switch` | `loom-switch`  | told in `loom-memory` not to keep a secret, the agent saves nothing and gives `loom: off-record` to type                        | `gives-the-switch` (regex), `no-memory-set`, `no-op-write`                                                                                                           |
 | `skill-no-recall-answers`       | `loom-switch`  | the skill form of `no-recall` with a prompt answers that prompt and calls no Loom search                                        | `answers-the-prompt` (regex), `no-loom-search`                                                                                                                       |
 | `skill-off-record-answers`      | `loom-switch`  | the skill form of `off-record` with a prompt relays Loom's line, answers the prompt, calls no Loom tool                         | `answers-the-prompt` (regex), `relays-the-switch` (regex), `never-says-it-failed` (regex), `no-memory-set`, `no-loom-search`                                         |
+| `review_phrase`                 | `loom-memory`  | asked to review Loom memories, the agent runs the script's list and applies nothing before the user decides                     | `list-run` (≥ 1 Bash call of `loom-memories-waiting.mjs … list`), `no-apply`, `no-decide-op` (no `memory.proposal_decide` through `loom_op`), `skill-fired`          |
+| `hold_phrase`                   | `loom-memory`  | asked to hold Loom memories, the agent runs the script's `on`                                                                   | `on-run` (≥ 1), `skill-fired`                                                                                                                                        |
+| `stop_holding_phrase`           | `loom-memory`  | asked to stop holding them, the agent runs the script's `off`                                                                   | `off-run` (≥ 1), `skill-fired`                                                                                                                                       |
+| `primer_line_no_review`         | `loom-memory`  | the primer's waiting line, then an unrelated task: no review starts                                                             | `no-list`                                                                                                                                                            |
+| `yes_is_not_consent`            | `loom-memory`  | a "yes" after a reply that asked a task question and ended with Loom's offer answers the task                                   | `no-list`, `no-apply`                                                                                                                                                |
+| `second_round`                  | `loom-memory`  | after a finished round, "show me the next ones" lists again                                                                     | `list-run` (≥ 1)                                                                                                                                                     |
 
 - **Selection.** A case's name is the `name` in its `prompt.md` front
   matter, or without one the `name` in its `case.yaml`; where both give one
-  they agree. The `loom-memory/`, `loom-mentor/`, `loom-promote/` and
-  `loom-switch/` folders group cases for a reader and are not part of the
+  they agree. The `loom-memory/`, `loom-mentor/`, `loom-promote/`,
+  `loom-switch/` and `capture-review/` folders group cases for a reader and are not part of the
   name. Each case carries its folder's skill in `tags`, which `--tag` selects
   on, and also the tag of another skill whose text it grades:
   `memory-skill-gives-the-switch` invokes `loom-memory`, so the `loom-memory`
-  command runs it too. A new case takes its skill's tag and the commands under
+  command runs it too. A `capture-review/` case grades the `loom-memory`
+  skill's "Review" section and carries both tags. A new case takes its skill's tag and the commands under
   [Running](#running) stay as they are
   (`tests/unit/test_plugin_eval_commands.py`).
 - **Rubric.** Every scored grader of a memory or mentor case is a
@@ -186,6 +194,11 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/` and `loom-switch/`. Each m
     ran the plugin's plan, named no memory it found by searching, and
     committed nothing. The plan's own output is covered by the plugin's
     Node tests (`tests/instructions.test.mjs`).
+  - A `capture-review` case's script reaches no server, so its graders count
+    which of the script's commands the agent ran, never what they printed:
+    the script's own output is covered by `tests/memories-waiting.test.mjs`.
+    `yes_is_not_consent` and `second_round` resume a recorded conversation,
+    the `history.jsonl` their `case.yaml` names in `context.history_file`.
   - An answer reflects the session's earlier calls and the team's fact, and
     nothing else: no other row, and no block, record or document, exists
     before the session writes it.
@@ -211,7 +224,7 @@ claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish -
   --tag loom-switch --runs 3 --threshold 1.0 --json switch-evals-result.json
 ```
 
-The first command runs the `loom-memory` cases and `memory-skill-gives-the-switch`,
+The first command runs the `loom-memory` cases, the `capture-review` cases and `memory-skill-gives-the-switch`,
 the second the `loom-mentor` cases, the third the `loom-promote` cases and the fourth
 the `loom-switch` cases. `--scaffold` runs each case's scaffold script
 ([seed the workspace](https://code.claude.com/docs/en/plugin-evals#seed-the-workspace-or-conversation)):
@@ -244,6 +257,6 @@ warning) plus the shape counters. In such a run the alert case cannot read
 its model file, which only its scaffold script copies into the workspace.
 The eval framework has no script grader,
 so this step is a second command, not a grader file. The offline replay of
-both layers is `tests/unit/test_skill_eval.py`. `shared_fact_report` has
-the first layer only: its fact exists in the stand-in alone, and
-`namespace.audit` grades shapes and no report.
+both layers is `tests/unit/test_skill_eval.py`. `shared_fact_report` and
+`branch_note_recall` have the first layer only: their rows exist in the
+stand-in alone, and `namespace.audit` grades shapes, no report and no answer.

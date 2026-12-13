@@ -59,6 +59,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
+    "code.changed_paths": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.context_pack": (
         "sdk_method",
         "dashboard",
@@ -75,6 +79,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "code.coverage.unwatch": ("sdk_method",),
     "code.coverage.watch": ("sdk_method",),
     "code.coverage_claim": ("sdk_method",),
+    "code.diagram": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.edit_context": ("sdk_method",),
     "code.enclosing": (
         "sdk_method",
@@ -85,6 +93,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "code.first_build": ("sdk_method",),
     "code.grep": ("sdk_method",),
     "code.history": ("sdk_method",),
+    "code.hook_events": ("sdk_method",),
     "code.impact": (
         "sdk_method",
         "plugin_hook",
@@ -152,6 +161,18 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "code.repo.set_source": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "code.repo_group.delete": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "code.repo_group.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "code.repo_group.set": (
         "sdk_method",
         "dashboard",
     ),
@@ -301,6 +322,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "conversation.undo_import": ("sdk_method",),
     "conversation.unsave_message": ("sdk_method",),
     "conversation.update": (
         "sdk_method",
@@ -939,6 +961,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.get_by_id": (
         "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "memory.health": (
@@ -1009,10 +1032,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.proposal_decide": (
         "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "memory.proposals": (
         "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "memory.provenance": (
@@ -1105,6 +1130,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory.update_by_id": (
         "sdk_method",
         "sdk_example",
+        "plugin_hook",
         "dashboard",
     ),
     "memory.verify": (

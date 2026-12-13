@@ -65,6 +65,7 @@ _LOADERS = (
     "tree_sitter_java:language",
     "tree_sitter_javascript:language",
     "tree_sitter_kotlin:language",
+    "tree_sitter_php:language_php",
     "tree_sitter_python:language",
     "tree_sitter_ruby:language",
     "tree_sitter_rust:language",

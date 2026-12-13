@@ -70,6 +70,11 @@ settings:
   # [restart]
   # ch_secure: null
 
+  # Set to true for replicated MergeTree tables. Create both databases as `Replicated`
+  # first. When unset, follow the `_migrations` engine or use the original DDL on a
+  # fresh install. [restart]
+  # ch_replicated_mergetree: null
+
   # Append `sql:<shape12> <first 200 chars>` of each statement to its `log_comment`
   # ("<op> <request_id>"), so query_log rows group by shape. A statement that carries a
   # secret, or one run as the analyst, gets its shape alone. Off by default: readers
@@ -687,6 +692,15 @@ settings:
   # Seconds between recovery worker passes while there is work. [restart]
   # embedding_worker_interval_seconds: 5
 
+  # Stubs one recovery worker pass embeds, and the memories its orphan scans read.
+  # [live]
+  # embedding_worker_batch_size: 100
+
+  # Embedding calls one recovery worker pass has in flight (1: one at a time), each for
+  # one org's stubs; an org with more than a pass's stubs over this value is split up.
+  # [live]
+  # embedding_worker_concurrency: 1
+
   # Sleep after an idle embedding recovery pass (nothing to embed);
   # `embedding_worker_interval_seconds` resumes once a pass writes a row. [restart]
   # embedding_worker_idle_interval_seconds: 30
@@ -980,23 +994,15 @@ settings:
   # admin reissues an expired one (org.update reissue_owner_claim). [live]
   # org_owner_claim_ttl_hours: 72
 
-  # Live memories one org may hold; 0 = no limit. A per-org limit set through
-  # /v1/admin/tenant_quota.set replaces it. Org sign-up needs this and the next one set.
-  # [live]
+  # Live memories one org may hold under the Postgres memory authority; 0 = no limit. A
+  # per-org limit set through /v1/admin/tenant_quota.set replaces it. Org sign-up there
+  # needs this and the next one set. [live]
   # org_default_max_memories: 0
 
-  # Live knowledge sources one org may hold, each at most knowledge_ingest_max_chunks
-  # chunks; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set
-  # replaces it. [live]
+  # Live knowledge sources one org may hold under the Postgres memory authority, each at
+  # most knowledge_ingest_max_chunks chunks; 0 = no limit. A per-org limit set through
+  # /v1/admin/tenant_quota.set replaces it. [live]
   # org_default_max_documents: 0
-
-  # Seconds between counts of every org's live memories and sources, with no router
-  # under the ClickHouse authority; counted only while a limit is set. At least 60.
-  # [restart]
-  # org_usage_measure_interval_s: 300
-
-  # Seconds between each process's reads of those counts, at least 5. [restart]
-  # org_usage_refresh_s: 30
 
   # Seconds between recounts of an org's live memories and sources under the Postgres
   # authority, which correct its usage counters; at least 3600. An org is first counted
@@ -2320,11 +2326,15 @@ settings:
   # Units kept in a cursor's ranked pool; capped at 200. [restart]
   # code_search_cursor_pool: 100
 
-  # Wall deadline (ms) per namespace in a multi-namespace search; a late namespace is
-  # dropped and named in `fanout.dropped`. [restart]
+  # Wall deadline (ms) of a search or presence check over several namespaces, the wait
+  # for a turn included, or the request's `deadline_ms` when that is shorter; a late
+  # namespace is named in `fanout.dropped` (search) or answers `unknown` with reason
+  # `deadline` (presence). [restart]
   # code_search_fanout_timeout_ms: 3000
 
-  # Max namespaces one request fans out to; can only lower the wire cap of 8. [restart]
+  # Max namespaces a `namespaces` list may name, and how many namespaces one request
+  # reads at once (a repository group's up to 16 members take turns); can only lower the
+  # wire cap of 8. [restart]
   # code_search_fanout_max_namespaces: 8
 
   # A `pattern` admitting more files than this is refused with `pattern_too_broad` and
@@ -3145,6 +3155,10 @@ settings:
   # stopped at its 16 delete statements a table or at its time budget (1 to 3600).
   # [restart]
   # knowledge_retired_purge_behind_interval_seconds: 300
+
+  # Seconds knowledge_chunk_terms waits, instead of its 60, after a pass that stopped at
+  # its budget with postings left to write (1 to 60). [restart]
+  # knowledge_chunk_terms_behind_interval_seconds: 10
 
   # Namespaces of one org whose memory search vectors get an HNSW index in
   # loom.memory_vectors, the largest first. 0 turns the memory index off: no write
@@ -4547,6 +4561,16 @@ settings:
   # proposals than this is refused with a 422. [live]
   # memory_proposals_scan_cap: 2000
 
+  # Days a session memory waiting for its writer's review (capture review) is kept once
+  # it has been offered to them; older offered ones are rejected as `expired` at the
+  # writer's next capture. A deployment setting, not a namespace one. [live]
+  # memory_capture_proposal_ttl_days: 14
+
+  # Offered session memories one writer keeps waiting in a namespace: past it the oldest
+  # are rejected as `backlog` at the next capture, and past three times it the oldest of
+  # all waiting ones. A deployment setting, not a namespace one. [live]
+  # memory_capture_proposal_cap: 30
+
   # Seconds the entity vocabulary of a namespace's summaries is cached for the summary
   # read leg. [live]
   # memory_summary_entity_ttl_s: 60.0
@@ -5633,8 +5657,9 @@ settings:
   # otel_metrics_export_interval_s: 60
 
   # Most series per metric; past it, new attribute sets join one `otel.metric.overflow`
-  # series. loom.requests and loom.request.duration need operations x 3 transports x 3
-  # status classes; loom.request.errors error codes x 3 transports x 2. [restart]
+  # series. loom.request.duration needs operations x 3 transports x 3 status classes,
+  # loom.requests x 4 (ok within its budget or over it, client, server);
+  # loom.request.errors error codes x 3 transports x 2. [restart]
   # otel_metrics_cardinality_limit: 20000
 
   # Delta temporality for counters and histograms (an idle synchronous series writes no
@@ -6098,7 +6123,8 @@ settings:
   # server/storage/retention_overrides.py: a retention_*_days setting deletes a table's
   # rows older than that many days, at the first TTL merge of their partition after they
   # expire. A partition takes one at most every merge_with_ttl_timeout: a day on
-  # agent_events and agent_events_private, 4 hours by default elsewhere.
+  # agent_events, agent_events_private and memory_usage_events, 4 hours by default
+  # elsewhere.
 
   # Days `loom.audit_log` rows are kept; 0 = forever, independent of namespace
   # retention. A person's Undo of a retirement holds by its record there: one aged out
@@ -6126,6 +6152,16 @@ settings:
   # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.
   # [restart]
   # retention_documents_days: 0
+
+  # Days `loom.memory_usage_events` rows are kept, for every namespace (a namespace's
+  # retention_days does not reach it); 0 = forever, else at least 31. Its readers count
+  # only credits of the last N - 1 days, and only while the credit's label is kept; the
+  # usage totals keep their whole history. The table drops whole parts of its monthly
+  # partitions, so a row stays up to about N + 32 days. After N is set or lowered, the
+  # retention_recalc worker recalculates every partition's expiry, so rows written
+  # before also leave. A change of N can leave out or count again credits between the
+  # two windows' starts until the larger N has passed, never below zero. [restart]
+  # retention_memory_usage_events_days: 0
 
   # The supervisor re-applies table TTLs from settings + namespace rows on this timer as
   # metadata changes (materialize_ttl_after_modify = 0). A manual MATERIALIZE TTL

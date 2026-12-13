@@ -247,7 +247,8 @@ class PreconditionFailedError(LoomServerError):
     stores a new revision, or for a revision the rule is not at, and with `reason:
     "unverified"` on a deployment that does not require sign-in, which no retry
     changes. A mismatch returns the live hash so the caller can retry without a
-    separate read; for `approved_sha256`, show the current text again and approve
+    separate read, and an empty hash for a row graded `high`: a read by key serves
+    that one; for `approved_sha256`, show the current text again and approve
     that, never resend the returned hash unseen.
     An allow of two definitions and a confirm that two disagree (`conflicts.resolve`)
     return the second one's live hash as `peer_current_sha256`. A copy rule's refusal
@@ -265,8 +266,10 @@ class PreconditionFailedError(LoomServerError):
     `namespace.register` answers it, with no hash, for a `retention_days` or `warm_days`
     that would render a table's TTL past the server's `max_query_size`: clear another
     namespace's value, or have the operator raise the limit.
-    `knowledge.corrections.open` answers it with `reason:
-    "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
+    `/v1/admin/tenant_quota.set` answers it on a ClickHouse-only deployment to a request
+    that sets a `memories` or `documents` limit, which only the Postgres memory authority
+    holds; a clear is taken in both modes. `knowledge.corrections.open` answers it with
+    `reason: "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
     correction on another set of inputs. `knowledge.corrections.cancel` answers it with
     `reason: "state"` and the `state` of a correction that is closed: only an open
     correction is cancelled. `knowledge.corrections.checkpoint` and
@@ -286,7 +289,9 @@ class PreconditionFailedError(LoomServerError):
     not hold, with `gate`, `title` and `changed_by` as `curator.status` lists it under
     `setup`: the role named changes it; and while the namespace's newest request is
     open, with its `request_id` and `state` (`queued` or `running`): ask again once
-    `curator.status` reports it closed."""
+    `curator.status` reports it closed. `code.repo_group.set` answers it with
+    `current_version` when `if_version` is stale, 0 where no live group has the name: list
+    the group again and send that version, or 0 to create it."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -495,19 +500,17 @@ class WrongCellError(LoomServerError):
 
 
 class QuotaExceededError(LoomServerError):
-    """409 — the write would take its org past its limit on what it holds: `unit`
-    (`memories` or `documents`), `limit`, and the org's `usage`, which counts from the
-    count taken at `measured_at` (UTC; null before the first). `adding` is what the write
-    adds. Nothing was written. Revisions of live memories and sources, deletes and erasure
-    stay open: delete what the org no longer needs, or ask a platform admin to raise the
-    org's limit (`/v1/admin/tenant_quota.set`)."""
+    """409 — the write would take its org past its limit on what it holds, under the
+    Postgres memory authority: `unit` (`memories` or `documents`), `limit`, and the org's
+    `usage` as counted at `measured_at` (UTC). `adding` is what the write adds. Nothing
+    was written. Revisions of live memories and sources, deletes and erasure stay open:
+    delete what the org no longer needs, or ask a platform admin to raise the org's limit
+    (`/v1/admin/tenant_quota.set`)."""
 
     code = "QUOTA_EXCEEDED"
     status_code = 409
 
-    def __init__(
-        self, unit: str, limit: int, usage: int, adding: int, measured_at: str | None
-    ) -> None:
+    def __init__(self, unit: str, limit: int, usage: int, adding: int, measured_at: str) -> None:
         super().__init__(
             f"this org holds {usage} live {unit}, and adding {adding} would pass its limit "
             f"of {limit}: delete some, or ask a platform admin to raise the limit",
@@ -758,8 +761,8 @@ class OverloadedError(LoomServerError):
     memory: a statement found the server's or the ClickHouse user's memory, which every
     query shares, used up; the lock or lease: a sibling held it past its wait; the matchers:
     the org's share of them stayed busy, and the write is refused rather than stored
-    unchecked; a conversation delete or compaction: writes to the thread's embeddings kept
-    landing; insights.query while its replica's probe has no answer from ClickHouse; a
+    unchecked; a conversation compaction: writes to the thread's embeddings kept landing;
+    insights.query while its replica's probe has no answer from ClickHouse; a
     document source a build without items cannot read, while such a build may still serve; a
     source another write changed during an update's or a rotate's probe;
     `knowledge.corrections.open` while a live replica lacks the corrections table
@@ -771,9 +774,10 @@ class OverloadedError(LoomServerError):
     take, until its next hold restamp; `namespace.register` turning a namespace's review
     rule on while a live replica lacks the rule's column (`retry_after_s` 30); a write the
     review rule checks while the namespace's rule cannot be read (`retry_after_s` 1); a
-    session erasure while a live replica lacks the session scope (`retry_after_s` 30). Safe
-    to resend on an idempotent op, or when it came before the handler ran; `retry_after_s`
-    is the wait."""
+    session erasure or `conversation.delete` while a live replica lacks the session scope
+    (`retry_after_s` 30); a `conversation.delete` while the caller has three session deletes
+    unfinished (`retry_after_s` 60). Safe to resend on an idempotent op, or when it came
+    before the handler ran; `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
     status_code = 503

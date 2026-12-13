@@ -188,15 +188,16 @@ async def emit_budget_violation(
     transport: str = "",
     consumer: str | None = None,
 ) -> None:
-    """Best-effort `budget.violated` telemetry row (SLO alerts hang off these).
+    """Best-effort `budget.violated` telemetry row: a sampled per-namespace drill-down of
+    the calls over their budget (the latency objective's alerts read `loom.requests`).
 
     The row is an event of kind `budget_violation` on the `loom.events`
     stream, not an audit_log row: a budget violation is a latency reading,
     not a memory-changing write, and audit rows feed an hourly checkpoint
     digest that exists to make state changes tamper-evident (violations
-    would be about a third of them). `memory.budget_violations` and the
-    SLO alerts read the stream (`admin_repo.budget_violations`). The
-    identity columns are typed on the event; the reading rides the payload.
+    would be about a third of them). `/v1/admin/budget.violations` reads the
+    stream (`admin_repo.budget_violations`). The identity columns are typed on
+    the event; the reading rides the payload.
 
     `elapsed_ms` is the request's end-to-end time, `loom_ms` its Loom time (`budgets.loom_ms`)
     and `budget_ms` the budget its Loom time is judged by (`budgets.judged_budget_ms`);

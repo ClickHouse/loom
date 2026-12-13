@@ -220,7 +220,14 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("session_briefs.delete", ((D, "loom.session_briefs"), (D, "loom.session_brief_revisions"))),
     ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
-    ("code_search_trace.delete", ((D, "loom.code_search_trace"),)),
+    (
+        "code_search_trace.delete",
+        (
+            (D, "loom.code_search_trace"),
+            (D, "loom.code_search_outcome"),
+            (L, "loom.code_hook_events"),
+        ),
+    ),
     ("search_misses.delete", ((D, "loom.knowledge_gaps"), (D, "loom.search_misses"))),
     (
         "knowledge_reports.delete",
@@ -358,7 +365,14 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
-    ("code_search_trace.delete", ((D, "loom.code_search_trace"), (D, "loom.code_search_outcome"))),
+    (
+        "code_search_trace.delete",
+        (
+            (D, "loom.code_search_trace"),
+            (D, "loom.code_search_outcome"),
+            (L, "loom.code_hook_events"),
+        ),
+    ),
     ("search_misses.delete", ((D, "loom.search_misses"),)),
     ("knowledge_gaps.delete", ((D, "loom.knowledge_gaps"),)),
     (
@@ -535,7 +549,14 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
-    ("code_search_trace.delete", ((D, "loom.code_search_trace"), (D, "loom.code_search_outcome"))),
+    (
+        "code_search_trace.delete",
+        (
+            (D, "loom.code_search_trace"),
+            (D, "loom.code_search_outcome"),
+            (L, "loom.code_hook_events"),
+        ),
+    ),
     ("search_misses.delete", ((D, "loom.search_misses"),)),
     ("knowledge_gaps.delete", ((D, "loom.knowledge_gaps"),)),
     (
@@ -803,7 +824,14 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
-    ("code_search_trace.delete", ((D, "loom.code_search_trace"),)),
+    (
+        "code_search_trace.delete",
+        (
+            (D, "loom.code_search_trace"),
+            (D, "loom.code_search_outcome"),
+            (L, "loom.code_hook_events"),
+        ),
+    ),
     ("search_misses.delete", ((D, "loom.knowledge_gaps"), (D, "loom.search_misses"))),
     (
         "knowledge_reports.delete",

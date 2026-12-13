@@ -182,6 +182,10 @@ See [identities and namespaces](concepts/identities-and-namespaces.md#read-scope
 version row replaces the old one at merge or `FINAL` read time, so every write path must
 carry every column forward. See [ClickHouse](architecture/clickhouse.md).
 
+**Repository group** — a named set of 2 to 16 code namespaces of one org
+(`code.repo_group.*`, `loom repo-group`), edited by a maintainer of every member.
+See [repository groups](features/code-index/repository-groups.md).
+
 **Residue census** — the last step of an erasure saga: a count of live rows in scope over
 every table the read paths touch. Any residue fails the saga.
 
@@ -193,6 +197,8 @@ it recalled and wrote. See [runs](features/runs.md).
 
 **Scope** — where a memory applies: everywhere, or one session (`scope:session`), one
 branch of one repository (`scope:branch`) or one person (`scope:person`), from its tags.
+A coding-session capture stores an instruction the user limits to this session or branch
+with that scope, and a write is compared only with rows of its own scope.
 `memory.apply_everywhere` makes a scoped memory apply everywhere. Scope decides relevance;
 read scope decides what a read can reach.
 

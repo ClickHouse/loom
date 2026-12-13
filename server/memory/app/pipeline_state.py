@@ -36,9 +36,9 @@ class WorkflowState:
     operator_policy: str = ""
     max_tokens: int = 4096
     extra_tags: list[str] = field(default_factory=list)
-    # Per-call fallback for bi-temporal `valid_at`. Applied to every
-    # emitted fact that the extractor didn't anchor itself. None =
-    # leave the row's valid_at NULL.
+    # Per-call fallback for bi-temporal `valid_at`: the first stand-in start for a fact
+    # the extractor gave no start, or one on a later day than its end, unless the fact
+    # ended on or before it (`_stand_in_start`). None = no call default.
     valid_at: datetime | None = None
 
     # Populated by fetch_existing_memories step
@@ -69,6 +69,10 @@ class WorkflowState:
     # Capture review, settled on the request path (`extract.handler`): every fact waits
     # for its writer's review (`proposed`).
     propose: bool = False
+    # The latest offer of a review made in an earlier session (`expire_offered_before`):
+    # before writing, the writer's waiting captures offered before it are expired as the
+    # rule says (`capture_review.expire`), also when the batch is served.
+    expire_before: datetime | None = None
     # Rules that wrote a new candidate or this session's support of one.
     learning_candidates: int = 0
     segments: int = 1

@@ -20,6 +20,7 @@ from server.knowledge.domain.session_refs import (
     PER_SESSION,
     RRF_K,
     TOKEN_NOTE,
+    NoSession,
     SessionHit,
     by_label,
     cap_per_session,
@@ -54,8 +55,9 @@ def test_parse_ref_refuses_what_format_ref_cannot_write(ref: str) -> None:
 
 @pytest.mark.parametrize("sid", ["-", "%2D"])
 def test_parse_ref_refuses_sentinel(sid: str) -> None:
-    with pytest.raises(ValueError, match=re.escape(NO_SESSION)):
+    with pytest.raises(NoSession, match=re.escape(NO_SESSION)):
         parse_ref(f"session:{sid}#1")
+    assert issubclass(NoSession, ValueError)
 
 
 def test_parse_ref_refuses_a_session_id_past_the_bound() -> None:
@@ -174,7 +176,7 @@ def test_a_wire_hit_prints_the_line_its_hit_prints() -> None:
         _hit("a", 3, said="assistant", by="bob", namespace="team", title='The "retry" ]x'),
     ]
     for hit in hits:
-        wire = _wire_hit(hit, home="ns").model_dump()
+        wire = _wire_hit(hit, home="ns", deletable=False).model_dump()
         assert turn_line_from_wire(wire, home="ns") == turn_line(hit, home="ns")
 
 

@@ -8,11 +8,12 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypedDict
 
+from server.code.app.call_identity import code_call_identity
 from server.code.app.spans import (
     current_otel_ids,
     set_code_span_attributes,
@@ -538,11 +539,15 @@ def schedule_code_trace(
 
     The row carries the OTel trace/span ids of the request it describes and the span
     carries `loom.code.trace_run_id`, so a HyperDX waterfall and a code_search_trace row
-    resolve to each other from either side."""
+    resolve to each other from either side.
+
+    The session, client, actor and origin are the request's (`code_call_identity`), read
+    here, on the request path, before the deferred write."""
     otel_trace_id, otel_span_id = current_otel_ids()
     set_code_span_attributes(trace_run_id=trace_run_id)
     if not settings.code_trace_log_enabled:
         return
+    ident = code_call_identity()
 
     # A read of a restricted namespace stores the query's digest and no returned paths /
     # scope; ids, scores and counts stay so the ledger still measures the plane.
@@ -593,6 +598,7 @@ def schedule_code_trace(
         "args_json": bounded_args_json(args, redacted=bool(redacted)),
         "error_code": str(error_code or "")[:32],
         "error_text": bounded_error_text(error_text),
+        **{c: getattr(ident, c) for c in _TRACE_IDENTITY_COLS},
     }
     if as_of is not None:
         row.update(as_of_columns(as_of))
@@ -675,6 +681,8 @@ _TRACE_DECIDABLE_COLS = [
     "error_code",
     "error_text",
 ]
+# Who made the call: the `CallIdentity` fields, stamped from the request.
+_TRACE_IDENTITY_COLS = ["session_id", "client", "actor", "origin"]
 # Every column the insert sends, in order.
 TRACE_COLUMNS: list[str] = (
     _TRACE_COLS
@@ -684,6 +692,7 @@ TRACE_COLUMNS: list[str] = (
     + _TRACE_RESTRICTED_COLS
     + _TRACE_STAGE_COLS
     + _TRACE_DECIDABLE_COLS
+    + _TRACE_IDENTITY_COLS
 )
 
 
@@ -972,6 +981,36 @@ def record_code_outcome(*, action: str, reason: str) -> None:
                 "reason": (reason or "")[:32],  # closed set: OUTCOME_REASONS | ''
             },
         )
+    except Exception:  # noqa: BLE001 — metrics never fail an op
+        pass
+
+
+_HOOK_EVENTS_COUNTER: Any = None
+
+
+def record_hook_events(
+    client: str, *, decisions: Mapping[str, int], dropped: Mapping[str, int]
+) -> None:
+    """Add to `loom.code.hook_events` the events one `code.hook_events` call stored, by
+    decision, and those it dropped, as decision `dropped` with the dropped reason. Every
+    attribute comes from a closed set: `client` a hook client id or `unknown`, `decision`
+    one of DECISIONS or `dropped`, `reason` one of DROPPED_REASONS or ''. The table row
+    stays the durable counter. Never raises."""
+    global _HOOK_EVENTS_COUNTER
+    try:
+        from opentelemetry import metrics as _metrics
+
+        if _HOOK_EVENTS_COUNTER is None:
+            _HOOK_EVENTS_COUNTER = _metrics.get_meter("loom.code").create_counter(
+                name="loom.code.hook_events",
+                description="Code hook events posted, by client, decision and dropped reason",
+                unit="1",
+            )
+        counts = [((d, ""), n) for d, n in decisions.items()]
+        counts += [(("dropped", r), n) for r, n in dropped.items()]
+        for (decision, reason), n in counts:
+            attrs = {"client": client, "decision": decision, "reason": reason}
+            _HOOK_EVENTS_COUNTER.add(n, attributes=attrs)
     except Exception:  # noqa: BLE001 — metrics never fail an op
         pass
 

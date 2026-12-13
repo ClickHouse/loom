@@ -191,7 +191,7 @@ async def test_the_head_lists_answer_each_live_head_s_permission_list(
     row = documents.build_document_row(
         doc, version=documents.version_past(doc.version), access_json=listed
     )
-    await documents.insert_one(row, admission=admitting(row), over=doc.version, sources_added=0)
+    await documents.insert_one(row, admission=admitting(row), over=doc.version)
     uris = ["docs/kept.md", "docs/listed.md", "docs/gone.md", "docs/none.md"]
     lists = await pg_documents.head_lists(org, ns, uris)
     assert lists == {"docs/kept.md": "", "docs/listed.md": listed}
@@ -580,9 +580,7 @@ async def test_a_commit_over_a_version_its_writer_did_not_read_is_refused(
 
     stale = documents_repo.build_document_row(live, version=head["version"] + 1, title="stale")
     with pytest.raises(pg_documents.HeadMoved):
-        await documents_repo.insert_one(
-            stale, admission=admitting(stale), over=head["version"] - 1, sources_added=0
-        )
+        await documents_repo.insert_one(stale, admission=admitting(stale), over=head["version"] - 1)
     after = await _head(pg_conn, org, ns, uri)
     assert after["version"] == head["version"] and await _owed(pg_conn, org, ns) == 0
 
@@ -1014,9 +1012,7 @@ async def test_a_write_built_from_a_document_read_before_its_erasure_is_refused(
 
     late = documents_repo.build_document_row(read, version=time.time_ns(), title="edited")
     with pytest.raises(pg_documents.DocumentErased):
-        await documents_repo.insert_one(
-            late, admission=admitting(late), over=read.version, sources_added=0
-        )
+        await documents_repo.insert_one(late, admission=admitting(late), over=read.version)
     assert await _head(pg_conn, org, ns, uri) is None and await _owed(pg_conn, org, ns) == 0
     ch_row = await _ch_document(org, ns, uri)  # the erasure's own tombstone, at most
     assert ch_row is None or (int(ch_row["version"]), ch_row["superseded_at"] is not None) == (
@@ -1112,7 +1108,7 @@ async def test_a_user_erasure_removes_that_users_documents_only(
             version=time.time_ns(),
         )
         # Committed and published, as a request does.
-        await documents_repo.insert_one(row, admission=admitting(row), over=0, sources_added=1)
+        await documents_repo.insert_one(row, admission=admitting(row), over=0)
     out = await call(
         "erasure.request", {"scope_type": "user_id", "scope_value": "alice", "requester": "t"}
     )
@@ -1156,7 +1152,6 @@ async def test_an_upsert_built_from_a_live_read_before_its_erasure_is_refused(
             fresh,
             admission=admitting(fresh),
             over=read.version,
-            sources_added=0,
             built_from=read.doc_id,
         )
     assert await _head(pg_conn, org, ns, uri) is None
@@ -1179,7 +1174,7 @@ async def test_a_head_an_older_builds_user_purge_deleted_is_not_served_over_an_o
         user_id="bob",
         version=time.time_ns(),
     )
-    await documents_repo.insert_one(first, admission=admitting(first), over=0, sources_added=1)
+    await documents_repo.insert_one(first, admission=admitting(first), over=0)
     second = documents_repo.build_document_row(
         org=org,
         namespace=ns,
@@ -1188,9 +1183,7 @@ async def test_a_head_an_older_builds_user_purge_deleted_is_not_served_over_an_o
         user_id="alice",
         version=documents_repo.version_past(first["version"]),
     )
-    await documents_repo.insert_one(
-        second, admission=admitting(second), over=first["version"], sources_added=0
-    )
+    await documents_repo.insert_one(second, admission=admitting(second), over=first["version"])
     head = await _head(pg_conn, org, ns, uri)
     assert head["version"] == second["version"] and await _owed(pg_conn, org, ns) == 0
 
@@ -1272,7 +1265,7 @@ async def test_a_user_erasure_waits_for_that_users_publication_another_write_rep
         user_id="bob",
         version=documents_repo.version_past(first),
     )
-    await documents_repo.insert_one(bobs, admission=admitting(bobs), over=first, sources_added=0)
+    await documents_repo.insert_one(bobs, admission=admitting(bobs), over=first)
     removed, leases = await steps_pg._erase_knowledge_once(org, None, "alice")
     assert removed == 1 and len(leases) == 1 and -5 < leases[0] <= 0
     assert (await _head(pg_conn, org, ns, uri))["version"] == bobs["version"]
@@ -1371,7 +1364,7 @@ async def test_a_write_built_from_a_read_older_than_the_erased_head_is_refused(
         version=time.time_ns(),
         ingested_at=earlier,
     )
-    await documents_repo.insert_one(v1, admission=admitting(v1), over=0, sources_added=1)
+    await documents_repo.insert_one(v1, admission=admitting(v1), over=0)
     first = await documents_repo.get_one(org, ns, uri)
     assert first is not None and first.version == v1["version"]
     await call("knowledge.upsert", {"source_uri": uri, "content": "Second."})
@@ -1383,9 +1376,7 @@ async def test_a_write_built_from_a_read_older_than_the_erased_head_is_refused(
         first, version=documents_repo.version_past(first.version), superseded_at=first.ingested_at
     )
     with pytest.raises(pg_documents.DocumentErased):
-        await documents_repo.insert_one(
-            stale, admission=admitting(stale), over=first.version, sources_added=-1
-        )
+        await documents_repo.insert_one(stale, admission=admitting(stale), over=first.version)
     assert await _head(pg_conn, org, ns, uri) is None
 
     await call("knowledge.upsert", {"source_uri": uri, "content": "After the erasure."})

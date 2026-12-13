@@ -13,7 +13,6 @@ import { switchesShown } from "./shown-notices.mjs";
 import {
   bookmarkBranch,
   buildingLine,
-  checkoutDir,
   codeArbitration,
   codeScopeLine,
   headerMay,
@@ -36,6 +35,7 @@ import { HEADER, tokensOf } from "../lib/attention.mjs";
 import { writeRecording } from "../lib/recording.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { SWITCHES_LINE } from "../lib/session-switches.mjs";
+import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { processIdentity, projectReceiptKey } from "../lib/mcp-project.mjs";
 import {
   dropClaim,
@@ -46,7 +46,7 @@ import {
   readCache,
   writeCache,
 } from "../lib/repo-scope.mjs";
-import { askedStatePath, repoIdentity, writePrivateFile } from "../lib/loom-client.mjs";
+import { askedStatePath, checkoutDir, repoIdentity, writePrivateFile } from "../lib/loom-client.mjs";
 import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { installPointers } from "../lib/plugin-options.mjs";
@@ -179,10 +179,14 @@ test("the local-first primer stands the guard down whatever the commits and skip
 
 // ---- a stalled mirror is not "master" ----
 
-test("codeArbitration: fresh status keeps the taught block; a stalled mirror rewrites the head and the master rule", () => {
+test("codeArbitration: fresh status keeps the taught block; a stalled mirror rewrites the head and the hook rule", () => {
   const fresh = codeArbitration({ git_head: "abc", fast_tier_lag: 0, fetch_overdue: false });
   assert.match(fresh, /^# Loom code index: this repository is indexed \(per-merge fresh\)\./);
-  assert.match(fresh, /- The index is master; this checkout may be behind it\./);
+  assert.match(
+    fresh,
+    /- The code hook answers a read or search only for files unchanged since the indexed commit; files this checkout changed run locally\. For unchanged files, report the index's path:line\.\n$/,
+  );
+  assert.doesNotMatch(fresh, /may be behind/i);
   assert.equal(codeArbitration(null), fresh);
   const stale = codeArbitration({
     git_head: "abc",
@@ -192,14 +196,15 @@ test("codeArbitration: fresh status keeps the taught block; a stalled mirror rew
   });
   assert.match(
     stale,
-    /^# Loom code index: this repository is indexed, but its mirror was last fetched at 2026-09-24T13:17:00Z — the index may be BEHIND this checkout\./,
+    /^# Loom code index: this repository is indexed, but its mirror was last fetched at 2026-09-24T13:17:00Z — commits since then are not in the index\./,
   );
-  assert.doesNotMatch(stale, /The index is master/);
+  assert.doesNotMatch(stale, /unchanged since the indexed commit; files this checkout/);
   assert.match(
     stale,
-    /- The index holds the code as of that fetch \(2026-09-24T13:17:00Z\); its lag reads 0 only because nothing fetched\./,
+    /- The index holds the code as of that fetch \(2026-09-24T13:17:00Z\); its lag reads 0 only because nothing fetched\. The code hook answers only for files unchanged since that commit;/,
   );
   assert.doesNotMatch(stale, /grep THIS checkout/, "information, not a stand-down");
+  assert.doesNotMatch(stale, /may be behind/i);
   // every other rule survives untouched
   for (const rule of ["loom_code_symbol", "loom_code_search", "loom_code_callers", "loom_code_impact"]) {
     assert.ok(stale.includes(rule), rule);
@@ -217,10 +222,14 @@ test("staleMirrorLine: a Claude Code primer adds nothing for a fresh index, the 
   });
   assert.match(
     stale,
-    /^Its mirror was last fetched at 2026-09-24T13:17:00Z, so the index may be BEHIND this checkout: /,
+    /^Its mirror was last fetched at 2026-09-24T13:17:00Z, so commits since then are not in the index: /,
   );
   assert.match(stale, /name the indexed commit when you report from it/);
-  assert.match(stale, /grep only files with your own uncommitted changes/, "information, not a stand-down");
+  assert.match(
+    stale,
+    /The code hook answers only for files unchanged since that commit\.$/,
+    "information, not a stand-down",
+  );
   assert.match(staleMirrorLine({ fetch_overdue: true }), /last fetched at an unknown time/);
 });
 
@@ -621,8 +630,13 @@ function receiptKey(endpoint, session = "s1") {
 
 /** Run the hook for a session in `cwd`; `processCwd` is the hook process's
  *  own folder, which a detached child it starts keeps; `shown` false leaves
- *  the switches notice unshown on the machine. */
-function startSession(url, cwd, home, { client, env = {}, source, processCwd = home, shown = true } = {}) {
+ *  the switches notice unshown on the machine; `payload` adds to its input. */
+function startSession(
+  url,
+  cwd,
+  home,
+  { client, env = {}, source, processCwd = home, shown = true, payload = {} } = {},
+) {
   if (shown) switchesShown(home);
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [HOOK, "SessionStart", ...(client ? [client] : [])], {
@@ -641,7 +655,13 @@ function startSession(url, cwd, home, { client, env = {}, source, processCwd = h
     child.stdout.on("data", (c) => (out += c));
     child.on("close", () => resolve(out));
     child.stdin.end(
-      JSON.stringify({ cwd, session_id: "s1", hook_event_name: "SessionStart", ...(source ? { source } : {}) }),
+      JSON.stringify({
+        cwd,
+        session_id: "s1",
+        hook_event_name: "SessionStart",
+        ...(source ? { source } : {}),
+        ...payload,
+      }),
     );
   });
 }
@@ -1054,7 +1074,7 @@ test("a stalled mirror is said on a connection that carries the checkout, with t
   assert.match(
     out,
     new RegExp(
-      `^${SCOPE_OWN} Its mirror was last fetched at 2026-09-24T13:17:00Z, so the index may be BEHIND[^\n]*\n$`,
+      `^${SCOPE_OWN} Its mirror was last fetched at 2026-09-24T13:17:00Z, so commits since then are not in the index[^\n]*\n$`,
     ),
   );
 });
@@ -1143,7 +1163,7 @@ test("the session's first hook and its MCP headers helper, started together, ask
 // captures carry, `X-Loom-Client` the coding agent.
 const XY_REPO = `repo:${repoIdentity("git@github.com:x/y.git").id}`;
 
-test("the primer's pack names the session's repository and the hook's client, and no other request does", async (t) => {
+test("the primer's pack, as every request of the hook, names the session's repository and the hook's client", async (t) => {
   const loom = await fakeLoom();
   t.after(loom.close);
   const { home, dir } = checkout(t);
@@ -1154,8 +1174,9 @@ test("the primer's pack names the session's repository and the hook's client, an
     await startSession(loom.url, dir, home, { client });
     const pack = loom.headers["context.pack"];
     assert.deepEqual([pack["x-loom-repo"], pack["x-loom-client"]], [XY_REPO, expected], client);
-    // Each request carries what its caller passes: no header is set for the whole process.
-    assert.equal(loom.headers["namespace.get"]["x-loom-repo"], undefined, client);
+    // Every request names the line of work it serves (lib/line-of-work.mjs).
+    const other = loom.headers["namespace.get"];
+    assert.deepEqual([other["x-loom-repo"], other["x-loom-client"]], [XY_REPO, expected], client);
   }
   // Outside a checkout there is no repository to name, and so no client either.
   const outside = checkout(t, null);
@@ -2143,4 +2164,106 @@ test("SessionStart syncs the default branch's markers before the pack, and an N-
   const same = (text) => text.replace(/loom-start-repo-\w+/g, "R").replace(/id="[0-9a-f]+"/g, 'id=""');
   assert.ok(primer.includes("<memories>"));
   assert.equal(same(after), same(primer));
+});
+
+test("native item follows operator gaps; its notice yields to conflicts", async (t) => {
+  const loom = await fakeLoom({
+    answers: { "conflicts.list": () => ({ total: 2 }), health: () => ({ extraction_queue_enabled: false }) },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  // The folder is named after the root git gives, in Windows' long spelling.
+  const root = fs.realpathSync.native(dir);
+  const memory = path.join(home, ".claude", "projects", root.replace(/[^A-Za-z0-9]/g, "-"), "memory");
+  fs.mkdirSync(memory, { recursive: true });
+  fs.writeFileSync(path.join(memory, "build_flags.md"), "---\ntype: project\n---\nx\n");
+  const start = () => startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) });
+  const first = JSON.parse(await start());
+  assert.match(first.systemMessage, /^Loom memory review needed: 2 conflicted rows/, "conflicts come first");
+  const lines = first.hookSpecificOutput.additionalContext.split(`${HEADER}\n`)[1].trimEnd().split("\n");
+  assert.match(lines[0], /^2 memories in code-x conflict;/);
+  assert.match(lines[1], /^unavailable: session search over extracted turns/);
+  assert.equal(
+    lines[2],
+    "1 Claude Code auto memory note for this project sits beside Loom; if asked where memories go, explain, but never change that setting.",
+  );
+  const second = JSON.parse(await start());
+  assert.match(
+    second.systemMessage,
+    /^Loom: Claude Code auto memory keeps 1 note for this project beside Loom\. To switch it off, set "autoMemoryEnabled": false in /,
+  );
+  assert.doesNotMatch(second.hookSpecificOutput?.additionalContext ?? "", /needs attention/, "each line weekly");
+  assert.doesNotMatch(await start(), /auto memory/, "the notice shows once");
+  assert.deepEqual(fs.readdirSync(memory), ["build_flags.md"], "the hook writes nothing there");
+});
+
+test("session start passes recordRoot to startSession", async (t) => {
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const record = (home) =>
+    JSON.parse(fs.readFileSync(path.join(home, ".loom", "state", "sessions", "640d87e741e6.json"), "utf8"));
+  const claude = checkout(t);
+  fs.mkdirSync(path.join(claude.dir, "src"));
+  await startSession(loom.url, path.join(claude.dir, "src"), claude.home);
+  assert.equal(
+    record(claude.home).main_root,
+    fs.realpathSync.native(claude.dir),
+    "the checkout's top, from a subdirectory",
+  );
+  const codex = checkout(t);
+  await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
+  assert.equal(record(codex.home).main_root, "", "no reader needs Codex's");
+});
+
+test("with capture review on, a session start in an own namespace counts what waits and prints the line and the notice", async (t) => {
+  const { home, dir } = checkout(t, null);
+  const loom = await fakeLoom({
+    answers: {
+      "namespace.get": () => ({ found: true, own: true, own_with_personal_token: true }),
+      "memory.proposals": () => ({ total: 4, expiring_3d: 0, corrected_7d: 0, capture_ttl_days: 14 }),
+    },
+  });
+  t.after(loom.close);
+  const out = await startSession(loom.url, dir, home, { env: { LOOM_CAPTURE_REVIEW: "on" } });
+  assert.match(
+    out,
+    /\n4 memories from the user's recent sessions are waiting for review\. Do not ask now; if the user asks, follow loom-memory "Review"\./,
+  );
+  assert.match(out, /Tell the user once: Loom: 4 memories from your sessions are waiting for review\./);
+  assert.deepEqual(loom.bodies["memory.proposals"], {
+    org: "o",
+    namespace: "code-x",
+    count_only: true,
+    mine: true,
+    consumer: "capture-review-start",
+  });
+  const entries = JSON.parse(fs.readFileSync(path.join(home, ".loom", "capture-review.json"), "utf8"));
+  assert.equal(entries[`${loom.url}|o|code-x`].own, true);
+
+  // Review off and no correction to offer the switch for: no count.
+  loom.ops.length = 0;
+  writePrivateFile(path.join(home, ".loom", "config.json"), JSON.stringify({ capture_review: false }));
+  const off = await startSession(loom.url, dir, home, {});
+  assert.doesNotMatch(off, /waiting for review/);
+  assert.equal(loom.ops.includes("memory.proposals"), false);
+});
+
+test("session start begins the store-write counts of a new session, a fork its host starts as a resume included", async (t) => {
+  const { home, dir } = checkout(t, null);
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const counted = (sid) => fs.existsSync(sessionStatePath("store-writes", sid, { ext: ".log", tmp: home }));
+  // A resume of a session this machine never counted stays uncounted.
+  await startSession(loom.url, dir, home, { source: "resume" });
+  assert.equal(counted("s1"), false);
+  await startSession(loom.url, dir, home, { source: "startup", payload: { session_id: "s2" } });
+  assert.equal(counted("s2"), true);
+  // `--resume s1 --fork-session`: a new id whose transcript starts with s1's rows.
+  const transcript = path.join(home, "fork.jsonl");
+  fs.writeFileSync(transcript, `${JSON.stringify({ type: "user", sessionId: "s1" })}\n`);
+  await startSession(loom.url, dir, home, {
+    source: "resume",
+    payload: { session_id: "s3", transcript_path: transcript },
+  });
+  assert.equal(counted("s3"), true);
 });

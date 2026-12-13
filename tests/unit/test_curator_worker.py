@@ -2099,3 +2099,56 @@ async def test_the_pass_row_holds_no_report_id_or_text(
     titles = {question["code"]: (question["title"], question["count"]) for question in served}
     assert titles["sensitive_report"] == ("The report's text reads as sensitive", 1)
     assert titles["report_closed"] == ("The report is no longer open", 1)
+
+
+@pytest.mark.asyncio
+async def test_the_pass_row_counts_the_correction_step_in_codes_only(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an `assist` pass does not store the correction step's count per code,
+    when a `findings` pass runs the step, when a pass an erasure reached keeps the
+    counts, when a step that raised loses the pass's row, or when the status serves a
+    code without its title."""
+    from server.memory.app import curator_corrections
+
+    stepped: list[tuple[str, int]] = []
+    counted = {"prepared": 1, "waiting": 3, "target_changed": 1}
+
+    async def run_step(org: str, namespace: str, began: float) -> Any:
+        return curator_opinions.ModelWork()
+
+    async def corrected(
+        org: str, namespace: str, began: float, started_s: int, work: Any
+    ) -> curator_corrections.CorrectionWork:
+        stepped.append((namespace, started_s))
+        if namespace == "raising":
+            raise RuntimeError("the reports were not read")
+        return curator_corrections.CorrectionWork(dict(counted))
+
+    monkeypatch.setattr(curator_opinions, "run_step", run_step)
+    monkeypatch.setattr(curator_corrections, "run_step", corrected)
+    world.modes = {"team": "assist", "counted": "findings", "erased": "assist", "raising": "assist"}
+    world.erasing = {"erased"}
+    done = await worker.run_pass()
+    assert (done["passes"], done["failed"]) == (4, 0)
+    rows = {name: world.ledger.passes(name)[0] for name in world.modes}
+
+    assert rows["team"]["metadata"]["corrections"] == {"counts": counted}
+    for name in ("counted", "erased", "raising"):
+        assert "corrections" not in rows[name]["metadata"], name
+    assert rows["raising"]["metadata"]["outcome"] == "ok"
+    assert sorted(name for name, _ in stepped) == ["erased", "raising", "team"]
+    # The step is given the second the pass row was opened at: its corrections name it.
+    assert all(started_s > 0 for _, started_s in stepped)
+    served = curator_status._last_pass(
+        {
+            **rows["team"],
+            "started_at": run.UNIX_EPOCH,
+            "metadata": run._dumps(rows["team"]["metadata"]),
+        }
+    ).model_dump()["corrections"]
+    assert served == [
+        {"code": "prepared", "title": "A correction was prepared", "count": 1},
+        {"code": "waiting", "title": codes.CORRECTION_TITLES["waiting"], "count": 3},
+        {"code": "target_changed", "title": "target_changed", "count": 1},
+    ]

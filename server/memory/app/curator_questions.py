@@ -283,7 +283,7 @@ async def _claimed(org: str, namespace: str, gap: BuiltGap) -> str:
     return ""
 
 
-async def _evidence(org: str, namespace: str, text: str) -> tuple[str, list[Any]]:
+async def evidence(org: str, namespace: str, text: str) -> tuple[str, list[Any]]:
     """Step 4: the code of a question the namespace's shared documents do not answer,
     or '' and the passages that answer it and do not read as `high`. The search is a
     call made for the org: its model-call switch applies to the embedding, and the
@@ -332,7 +332,7 @@ async def _question(
         return code, []
     if not shared:
         return codes.QUESTION_NO_EVIDENCE, []
-    code, passages = await _evidence(org, namespace, question.text)
+    code, passages = await evidence(org, namespace, question.text)
     return code or codes.QUESTION_DRAFTABLE, passages
 
 

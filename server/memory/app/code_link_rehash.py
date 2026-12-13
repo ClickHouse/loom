@@ -8,21 +8,22 @@ from dataclasses import replace
 from typing import Any
 
 from server.code.app import memory_links as code
+from server.code.app.anchor_follow import baseline_source
+from server.code.app.anchor_reads import RepoReads, link_of
 from server.code.domain.anchor import NO_BASELINE, cited_fingerprint, recheck
+from server.code.domain.anchor_rows import Former
 from server.code.domain.declaration import fingerprint_version
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app import code_link_policy as policy
 from server.memory.app import code_links as links
 from server.memory.store import code_links as store
-from server.memory.store.code_links import Former, LinkRow
+from server.memory.store.code_links import LinkRow
 
 # links re-fingerprinted per write after the fingerprint rules or grammars changed
 _REFINGERPRINT_PAGE = 500
 
 
-async def refingerprint(
-    org: str, cns: str, files: link_pass.RepoReads, result: link_pass.PassResult
-) -> None:
+async def refingerprint(org: str, cns: str, files: RepoReads, result: link_pass.PassResult) -> None:
     """Re-hash the links hashed under other rules or grammars than these, a page at a
     time, each page written as it is done. A link whose old text does not parse stays
     under its rules, out of rechecks and policies, and is reported."""
@@ -61,7 +62,7 @@ async def refingerprint(
         result.errors.append(f"re-hash {org}/{cns}: did not parse: {', '.join(sorted(failed))}")
 
 
-async def _rehashed(a: LinkRow, files: link_pass.RepoReads) -> dict[str, Any]:
+async def _rehashed(a: LinkRow, files: RepoReads) -> dict[str, Any]:
     """A symbol link's hashes, former baselines included, re-hashed under the current
     rules from the commits they were taken at, its judgement dropped, and its state set
     by what these rules see between the checked text and the baseline. No hash is ever
@@ -75,7 +76,7 @@ async def _rehashed(a: LinkRow, files: link_pass.RepoReads) -> dict[str, Any]:
         found = await files.defs(commit, path, qualified_name)
         return (found[0].body_hash, found[0].shape.exact) if found else ("", "")
 
-    link = link_pass.link_of(a)
+    link = link_of(a)
     anchored = await read_at(a["anchored_commit"], link.anchored_path, link.anchored_name)
     checked = await read_at(a["checked_commit"], link.read_path, link.qualified_name)
     out: dict[str, Any] = {
@@ -111,9 +112,7 @@ async def _rehashed(a: LinkRow, files: link_pass.RepoReads) -> dict[str, Any]:
     return out
 
 
-async def _file_rehashed(
-    a: LinkRow, names: Sequence[str], files: link_pass.RepoReads
-) -> dict[str, Any]:
+async def _file_rehashed(a: LinkRow, names: Sequence[str], files: RepoReads) -> dict[str, Any]:
     """A file link's hashes under the current rules: those of the lines that hold one of
     `names`, which its memory cites, at the commit it was written at and at the one it
     was last read at, and the state they give. One written against no cited line keeps
@@ -128,7 +127,7 @@ async def _file_rehashed(
         # matching lines is CPU work: off the loop
         return await asyncio.to_thread(cited_fingerprint, file.lines, names) if file else None
 
-    link = link_pass.link_of(a)
+    link = link_of(a)
     written = await cited_at(a["anchored_commit"], link.anchored_path) or ""
     first = written or await cited_at(a["baseline_commit"], a["baseline_path"]) or ""
     read = await cited_at(a["checked_commit"], link.path)
@@ -150,14 +149,6 @@ async def _file_rehashed(
         if after.state != a["state"]:
             out |= {"state": after.state, "changed_since": after.changed_since}
     return out
-
-
-def baseline_source(a: LinkRow) -> tuple[str, str, str]:
-    """(commit, path, qualified name) of the text `a`'s baseline hashes: the anchor,
-    unless a rename moved the baseline onto the renamed text."""
-    if a["baseline_commit"]:
-        return a["baseline_commit"], a["baseline_path"], a["baseline_name"]
-    return a["anchored_commit"], a["anchored_path"], a["anchored_name"]
 
 
 def _baseline_of(f: Former) -> tuple[str, str, str]:

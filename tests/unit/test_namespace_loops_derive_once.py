@@ -596,7 +596,7 @@ async def _rechecked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, st
     async def blob(git_dir: str, commit: str, path: str, **_: Any) -> bytes:
         return b"retry_limit = 2\n\n\ndef read():\n    return retry_limit\n"
 
-    async def cursor(name: str) -> str:
+    async def cursor(name: str, *, namespace: str) -> str:
         return ""
 
     async def pending(*_: Any, **__: Any) -> tuple[list[Any], None]:

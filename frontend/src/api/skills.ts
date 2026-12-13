@@ -381,6 +381,39 @@ export async function checkSkill(
   return post<SkillCheckResponse>("/v1/skill.check", { org: id.org, namespace: id.namespace, files }, opts.signal);
 }
 
+/** One memory a draft is built from, named by its namespace and key. */
+export interface SkillMemoryRef {
+  namespace: string;
+  key: string;
+}
+
+/** The check of a `SKILL.md` the server built from memories, with that text. */
+export interface SkillDraftResponse extends SkillCheckResponse {
+  /** The text built from the named memories; empty when a memory was refused (`refusals`
+   *  says which) and when the text is over the size of one file. */
+  draft?: string;
+  /** One entry a memory of `draft`, in the order named, for a save's `evidence`. */
+  evidence?: SkillEvidence[];
+  /** The fields of the request this server did not read: `from_memories` from a server one
+   *  release behind, which checked an empty folder and built nothing. */
+  ignored_args?: string[];
+}
+
+/** POST /v1/skill.check with `from_memories`: the server reads each named memory as the
+ *  caller reads it and builds a `SKILL.md` with one section a memory, under an empty name
+ *  and description. One refused memory builds no text. The server stores nothing. */
+export async function draftSkillFromMemories(
+  id: Pick<Identity, "org" | "namespace">,
+  memories: SkillMemoryRef[],
+  opts: RequestOpts = {},
+): Promise<SkillDraftResponse> {
+  return post<SkillDraftResponse>(
+    "/v1/skill.check",
+    { org: id.org, namespace: id.namespace, files: [], from_memories: memories },
+    opts.signal,
+  );
+}
+
 /** The skill's latest revision, as a save that found another one answers it. */
 export interface SkillCurrent {
   revision: number;

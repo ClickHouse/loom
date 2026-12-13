@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Any, cast
 
 from server.code.app import memory_links as code
+from server.code.app.anchor_reads import Cursor
 from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import derived_once, repo_for_namespace
 from server.core import org_registry
@@ -270,7 +271,7 @@ async def event_backfill(
     the queue delivers only what is written after a build starts extracting. An hour
     after the scan finishes, re-read the queue once (`_catch_up`). A newer build's scan
     is left alone."""
-    cursor = link_pass.Cursor[dict[str, Any]]("event_backfill", {})
+    cursor = Cursor[dict[str, Any]]("event_backfill", {}, namespace=code.MEMORY_CURSOR_NS)
     eb = EventBackfill.from_json(await cursor.read())
     if eb.cue_version > CUE_VERSION:
         return

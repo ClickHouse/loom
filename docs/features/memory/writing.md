@@ -287,6 +287,11 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
         ...  # re-read (the error carries current_sha256), decide, retry
 ```
 
+The 409 of a row graded `high` carries an empty `current_sha256`, whichever op took the
+precondition: read the row by key (`memory.get` or `memory.get_by_id`, an audited read)
+and retry with the hash that read returns; an empty `if_match_sha256` checks nothing, so
+never resend the empty hash.
+
 `memory.update`, `memory.update_by_id` and `memory.move` (source row) accept the same
 precondition. [`memory.verify`](./history-and-provenance.md#attestation-memoryverify)
 accepts it for the row being attested or revoked, and takes the hash a `memory.get` or
@@ -816,7 +821,8 @@ and a rejection can carry a reason. The tab does not undo a rejection:
 the proposal back in the queue, waiting again from that moment.
 A call decides one pending row of a key, and the tab offers no decision for a key
 that more than one listed proposal holds. Accepting a proposal that recorded a
-contradiction while on trial stores it `conflicted`, and it waits on the **Conflicts** tab.
+contradiction while on trial stores it `conflicted`, and it waits on the **Conflicts** tab,
+unless every row it contradicted has been retired since.
 An administrator can also tick rows and decide them in one call. **Reject…** takes any
 number of the listed rows: its plan shows each row's key, proposer and preview, takes one
 optional reason for all of them, and sends the hashes the list served. **Accept…** takes
@@ -885,8 +891,12 @@ It is not a copy of the chat turn. See
 
 The coding-agent plugins do not follow this instruction for their own capture. They
 send the session to `memory.set_from_messages`, which writes extracted facts directly.
-Those facts are not proposals. The instruction covers the agent's own `memory.set`
-calls. To constrain what extraction keeps, see
+With [capture review](../integrations/claude-code.md#capture-review) on, the plugin
+sends `proposed: true` with the session, and in a namespace that is the person's own
+the server holds each extracted fact as a proposal until the person keeps it, through
+the agent ("review Loom memories") or on the dashboard. The instruction covers the
+agent's own `memory.set` calls, which capture review does not hold. To constrain what
+extraction keeps, see
 [when captures keep task-only instructions](./extraction.md#when-captures-keep-task-only-instructions).
 
 ### Citing a document on a proposal
@@ -1018,6 +1028,15 @@ sign-in, every session memory there. Each proposal of a `mine` page carries
 it as it is sends them with its `memory.set`. A cursor of a `mine` listing pages only
 for the caller that asked for it.
 
+A `mine` listing also says what the expiry rule drops soon
+([expiry and the cap](./extraction.md#expiry-and-the-cap)). Send `offered_before`, the
+time the caller was last offered a review: with `count_only` the answer adds
+`expiring_3d`, the memories it counts that were last written before then and are dropped
+within 3 days, and on a page each of those proposals carries `expiring`. With `count_only`
+and `corrected`, the answer adds `corrected_7d`, the session memories it covers that were
+deleted in the last 7 days. Every `mine` answer carries `capture_ttl_days`, the
+deployment's `memory_capture_proposal_ttl_days`.
+
 A session memory waits for its own writer's review. In a namespace that is not the
 caller's own, the listing, its `count_only` total, its `same_text_keys` and the
 **Review queue** badge leave out the session memories another writer's token wrote; a
@@ -1026,6 +1045,17 @@ person sees its agent's. Each listed proposal carries `seen_count`: 1, plus each
 later extraction by the same identity found its exact text again, which is folded into
 it ([held for the writer's review](./extraction.md#held-for-the-writers-review)); 0
 when the usage counts could not be read.
+
+On every page in a namespace that is the caller's own, `mine` or not, a session memory
+names the rows its keep replaces: its writer's live rows at the key it was captured over
+and its sibling keys ([held for the writer's review](./extraction.md#held-for-the-writers-review)).
+`replaces` holds at most 5, each with its id, hash and the first 400 characters of its text
+(neither for a `high` row), its `kept_tags`, and `by_edit` for a pinned, locked or
+definition row, which the keep flags and only an edit replaces; `replaces_total` counts
+them all. `flagged_total` counts the other peers a keep flags as conflicting beside it.
+Every other row's `flagged_total` counts the rows of its `conflict_with` still live or
+waiting, which an accept flags, and its `replaces` is empty. A row outside the caller's
+read scope is left out of both.
 
 ```console
 $ loom call memory.proposals memory_keys:='["deploy_window"]'
@@ -1439,7 +1469,9 @@ In this mode the curator sends content of this namespace to the deployment's mod
 provider: the namespace's guide, the text of each pending proposal of its shared scope
 that is not marked `high`, cut to 2,000 characters, the questions people keep asking
 that no search answered, the text of open missing-knowledge reports, cut to 600
-characters, and the passages of its shared documents that answer them. A namespace with
+characters, the passages of its shared documents that answer them, and each reported
+fact of its shared scope that is not marked `high`, with the words of the report about
+it and the passages of its shared documents on the subject. A namespace with
 no guide gets no opinion.
 
 An opinion is for the person who reviews the proposal. It accepts and rejects nothing,

@@ -1073,8 +1073,15 @@ def _serving(assist: _Assist, monkeypatch: pytest.MonkeyPatch) -> None:
         assert samples == []
         return {}
 
+    async def decisions_by_people(org: str, ns: str, ids: list[str], **_: Any) -> list[Any]:
+        # Nobody decided a proposal: the count of the decisions against an opinion has
+        # its own tests (tests/unit/test_curator_status.py).
+        assert (org, ns) == (ORG, NS) and ids
+        return []
+
     monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
     monkeypatch.setattr(curator_status, "_proposals", proposals)
+    monkeypatch.setattr(store, "decisions_by_people", decisions_by_people)
     # The deployment's switch, which the state and the `setup` list read; the fleet is
     # the worker world's.
     monkeypatch.setattr(settings, "curator_enabled", True)

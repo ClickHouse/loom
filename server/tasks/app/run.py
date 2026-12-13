@@ -64,6 +64,7 @@ from server.tasks.api.models_run import (
     RunRow,
 )
 from server.tasks.app import run_as_served
+from server.tasks.app.run_privacy import STORE_WRITES, hide_store_writes, stamp_store_writes
 from server.tasks.domain.budgets import budgets_exceeded
 from server.tasks.domain.reliance import Reliance, Reported, reliance, reported_entries
 from server.tasks.domain.session_runs import (
@@ -115,7 +116,7 @@ def _metadata_json(meta: dict[str, Any]) -> str:
     text = _dumps(meta)
     keys = meta.get("recalled_keys")
     if len(text) > _METADATA_LIMIT and isinstance(keys, list):
-        # Drop the last recalled keys first: the marker below keeps four keys only
+        # Drop the last recalled keys first: the marker below keeps a few keys only
         # (`_kept_when_cut`).
         over = len(text) - _METADATA_LIMIT
         kept = list(keys)
@@ -128,18 +129,25 @@ def _metadata_json(meta: dict[str, Any]) -> str:
 
 
 def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
-    """The four keys a cut metadata keeps: `implicit` and `subject`, by which a
-    session's run is found and closed, `retain` when it holds a mode, the one a close
-    applied and a row a deferred extraction inserts under the run later takes, and
-    `session_run` in its session-run form, which ties a run to the reads of the session
-    it was opened in. Every other key goes, `role` and `recalled_keys` included, which
-    the server also reads from the row."""
+    """The keys a cut metadata keeps: `implicit` and `subject`, by which a session's run
+    is found and closed, `retain` when it holds a mode, the one a close applied and a row
+    a deferred extraction inserts under the run later takes, `session_run` in its
+    session-run form, which ties a run to the reads of the session it was opened in, and
+    a coding plugin's off-the-record mark (`off_record`, `off_record_spans`), by which
+    run.list never folds the run. Every other key goes, `role` and `recalled_keys`
+    included, which the server also reads from the row."""
     kept: dict[str, Any] = {k: meta[k] for k in ("implicit", "subject") if k in meta}
     # A begin stores the client's own `retain`, of any size: only a mode is kept.
     if meta.get(RETAIN) in run_retention.RETAIN_MODES:
         kept[RETAIN] = meta[RETAIN]
     if session_run := session_run_of(meta):
         kept[SESSION_RUN] = session_run
+    # The mark only in the shapes the plugin sends (a bool is no span count).
+    if meta.get("off_record") is True:
+        kept["off_record"] = True
+    spans = meta.get("off_record_spans")
+    if type(spans) is int and 0 <= spans <= 1000:
+        kept["off_record_spans"] = spans
     return kept
 
 
@@ -147,8 +155,9 @@ def _begin_metadata(input: RunBeginInput, prior: RunLedgerRow) -> dict[str, Any]
     """The metadata a begin stores: the client's, with its role, and the session run.
     Only the server writes `session_run`, so one the client sent is dropped: it is the
     run of the MCP session the call came in, else the one the run's row already names
-    (a begin re-sent outside the session keeps it)."""
-    metadata = {k: v for k, v in input.metadata.items() if k != SESSION_RUN}
+    (a begin re-sent outside the session keeps it). Store-write counts are a close's
+    (`run_privacy`): a begin's are dropped."""
+    metadata = {k: v for k, v in input.metadata.items() if k not in (SESSION_RUN, STORE_WRITES)}
     if input.role.strip():
         metadata["role"] = input.role.strip().lower()
     session_run = current_session_run() or session_run_of(_parse_metadata(prior.get("metadata")))
@@ -857,6 +866,7 @@ async def _complete(
     meta.pop("closed_by", None)
     # `session_run` is the server's, written at the begin: a close cannot set or change it.
     meta.update({k: v for k, v in input.metadata.items() if k != SESSION_RUN})
+    stamp_store_writes(meta, input.metadata, input.org)
     # The mode this close applied, over a caller's own key: a row written under the run
     # after the close takes it (`closed_retain`).
     meta[RETAIN] = retain_mode
@@ -1387,6 +1397,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     if existing is None:
         return RunGetOutput(found=False)
     run = _row_to_model(existing)
+    await hide_store_writes([run], input.org, input.namespace)
     # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
     # so it always reads the whole namespace.
     written = await runs_store.written_keys(
@@ -1568,9 +1579,9 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     # The memory-activity fold is a filter, not a client-side slice, so `limit` counts
     # visible runs.
     if input.memory_activity == "with":
-        where.append("(notEmpty(memories_used) OR notEmpty(memories_written))")
+        where.append(runs_store.MEMORY_ACTIVE)
     elif input.memory_activity == "without":
-        where.append("(empty(memories_used) AND empty(memories_written))")
+        where.append(runs_store.HOLLOW)
     # A grader pages the runs it has not graded yet. A curator pass is not one of them.
     if input.grade == "ungraded":
         where += ["grade = ''", runs_store.NOT_A_CURATOR_ROW]
@@ -1622,6 +1633,7 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
             total = offset + len(rows)
 
     runs = [_row_to_model(r) for r in rows]
+    await hide_store_writes(runs, input.org, input.namespace)
     project_rows(runs, RunRow, input.fields, always=frozenset({"run_id"}))
     return RunListOutput(runs=runs, total=total, coverage=coverage)
 

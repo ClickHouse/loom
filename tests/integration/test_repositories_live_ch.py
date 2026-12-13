@@ -286,7 +286,7 @@ async def test_documents_and_chunks_roundtrip(
         "ingested_at": now,
         "content_sha256": sha256_document_text("T\nC"),
     }
-    await documents_repo.insert_one(row, admission=admitting(row), over=0, sources_added=1, ch=ch)
+    await documents_repo.insert_one(row, admission=admitting(row), over=0, ch=ch)
 
     await knowledge_repo.insert_chunks(
         [
@@ -342,6 +342,7 @@ async def test_retention_apply_emits_multiif_with_per_namespace_overrides(
         retention_conversations_days: int = 0
         retention_chunks_days: int = 0
         retention_documents_days: int = 0
+        retention_memory_usage_events_days: int = 0
         tiering_audit_log_warm_days: int = 0
         tiering_agent_events_warm_days: int = 0
         tiering_memory_warm_days: int = 0

@@ -43,6 +43,7 @@ import { MenuChoice, MenuChoiceGroup } from "../components/MenuChoice";
 import { MenuTrigger } from "../components/ui/Menu";
 import { RowSkeleton, TableSkeleton } from "../components/Skeleton";
 import { ScopeBadge } from "../components/ScopeBadge";
+import { StoreWritesSection, WroteCell } from "../components/StoreWrites";
 import { displayAgent, listTime, relativeTime, truncate } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { fmtDuration } from "../lib/duration";
@@ -197,6 +198,27 @@ function metaBool(m: Record<string, unknown> | undefined, k: string): boolean {
   return Boolean(m && m[k] === true);
 }
 
+// The goal a coding plugin sends for a run while its session is off the record.
+const OFF_GOAL = "(off the record)";
+
+/** A run a coding plugin marked off the record (`metadata.off_record`): nothing from the
+ *  time its session was off reached Loom, so it is never folded or drawn as hollow. */
+function offRecord(r: RunRow): boolean {
+  return metaBool(r.metadata, "off_record");
+}
+
+/** The goal as the page shows it: the plugin's placeholder for a goal it withheld reads
+ *  as what it is. */
+function goalText(r: RunRow): string {
+  return r.goal === OFF_GOAL ? "Goal withheld: off the record" : r.goal;
+}
+
+function OffRecordBadge() {
+  return (
+    <TipBadge text="Off the record" tip="Nothing from the time this session was off the record was sent to Loom." />
+  );
+}
+
 /** A run with no memory activity: nothing relied on, nothing written under
  * its run_id. This holds for an implicit MCP run AND for a run a program opened and
  * closed with nothing threaded in between — thousands of such rows a week can read as
@@ -212,7 +234,7 @@ export function hasNoMemoryActivity(r: RunRow): boolean {
  *  server's record that a scheduled pass ran: it uses and writes no memory by design, so it
  *  is drawn as a run with its id, and its replay says nothing of memory it did not report. */
 function reportedNoMemory(r: RunRow): boolean {
-  return hasNoMemoryActivity(r) && !isPassRun(r);
+  return hasNoMemoryActivity(r) && !isPassRun(r) && !offRecord(r);
 }
 
 /** What each empty field on the replay would have needed. The reader is usually the
@@ -370,7 +392,7 @@ function runHeaders(order: RunOrder, sortable: boolean): TableColumnConfigProps[
     { label: "Status", width: "140px" },
     { label: "Agent", width: "160px" },
     column("Relied on", "relied_on", "104px", true),
-    { label: <span className={NUMERIC}>Wrote</span>, width: "80px" },
+    { label: <span className={NUMERIC}>Wrote</span>, width: "140px" },
     column("Took", "duration", "96px", true),
     column("Started", "started", "120px", false),
   ];
@@ -413,7 +435,7 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
           <div className="min-w-0">
             <div className="flex items-center gap-2 min-w-0">
               <GoalButton
-                goal={r.goal}
+                goal={goalText(r)}
                 dim={dim}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -426,6 +448,7 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
                   tip="Loom inferred this run from a connection; the agent did not start it itself"
                 />
               )}
+              {offRecord(r) && <OffRecordBadge />}
             </div>
             <div className="text-xs font-mono text-text-muted truncate">
               {dim ? (inferred ? "connection only — no memory activity" : "no memory activity") : r.run_id}
@@ -436,7 +459,7 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
       { label: <StatusBadge status={r.status} inferred={inferred} idleClosed={closedOnIdle(r.metadata)} /> },
       { label: displayAgent(r.agent) },
       { label: <span className={NUMERIC}>{(r.memories_used ?? []).length}</span> },
-      { label: <span className={NUMERIC}>{(r.memories_written ?? []).length}</span> },
+      { label: <WroteCell run={r} className={NUMERIC} /> },
       { label: <span className={NUMERIC}>{fmtDuration(r.duration_ms)}</span> },
       { label: <ListTime time={r.started_at} quiet className="text-text-muted" /> },
     ],
@@ -505,8 +528,13 @@ function RunRows({ label, rows, onOpen, busy }: RunListProps) {
                     reportedNoMemory(r) ? "text-text-muted" : "text-text"
                   }`}
                 >
-                  {r.goal || "(no goal)"}
+                  {goalText(r) || "(no goal)"}
                 </button>
+                {offRecord(r) && (
+                  <span className="list-row-control shrink-0">
+                    <OffRecordBadge />
+                  </span>
+                )}
                 <span className="list-row-control shrink-0">
                   <StatusBadge status={r.status} inferred={inferred} idleClosed={closedOnIdle(r.metadata)} />
                 </span>
@@ -869,6 +897,8 @@ export function Runs() {
   // The run the replay draws: the list's row, or what run.get answered for the address's.
   const open = opened?.row ?? fetched;
   const replayed = fetched ?? open;
+  // The memories written under the run: run.get's live read, else the list row's.
+  const written = detail?.memories_written || open?.memories_written || [];
   const notFound = opened?.row === null && missing === opened.id;
   // The page the rows on screen are: the pager pages from it while they are what the list
   // shows, so a second Next during a read asks for the same page; for another filter or
@@ -1219,7 +1249,7 @@ export function Runs() {
         onOpenChange={(v) => {
           if (!v) closeRun();
         }}
-        title={open?.goal || "Run"}
+        title={(open && goalText(open)) || "Run"}
         className="max-w-[820px] w-full"
         initialFocus="dialog"
         onCloseAutoFocus={(e) => {
@@ -1243,6 +1273,7 @@ export function Runs() {
               inferred={metaBool(open.metadata, "implicit")}
               idleClosed={closedOnIdle(open.metadata)}
             />
+            {offRecord(open) && <OffRecordBadge />}
             <span>{displayAgent(open.agent)}</span>
             {open.session_id && open.session_id !== "-" && (
               <>
@@ -1311,8 +1342,9 @@ export function Runs() {
             <KeyChipButtons keys={open?.memories_used || []} empty={EMPTY_WHY.used} />
           </Section>
           <Section title="Memories this run wrote">
-            <KeyChipButtons keys={detail?.memories_written || open?.memories_written || []} empty={EMPTY_WHY.written} />
+            <KeyChipButtons keys={written} empty={EMPTY_WHY.written} />
           </Section>
+          {replayed && <StoreWritesSection run={replayed} written={written.length} />}
           <Section title="Recalled, observed, cost">
             {detailLoading && <Loading layout="inline" label="Loading the run's figures" />}
             {!detailLoading &&

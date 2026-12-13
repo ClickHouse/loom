@@ -60,6 +60,11 @@ settingsFileWithPostgres:
   entity_extract_call_concurrency: 32
   entity_extract_interval_seconds: 1
   entity_extract_max_pass_seconds: 600
+  # Re-embedding at a restore's rate: passes of 4,000 stubs back to back, four embedding
+  # calls in flight (docs/operations/cell-administration.md).
+  embedding_worker_batch_size: 4000
+  embedding_worker_concurrency: 4
+  embedding_worker_interval_seconds: 0
   # A namespace's model spend a day, every model call it makes counted, extraction's
   # included; a namespace's own daily_cost_cap_usd replaces it.
   default_daily_cost_cap_usd: 5.0

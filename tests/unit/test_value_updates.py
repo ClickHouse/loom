@@ -130,7 +130,7 @@ class _FakeCH:
         if isinstance(self.rows, Exception):
             raise self.rows
         if "IN {ids:" in sql:
-            return self.rows
+            return [{"scope_tags": [], **r} for r in self.rows]
         return [{"memory_key": r["memory_key"], "dist": 1 - r["cos"]} for r in self.rows]
 
 

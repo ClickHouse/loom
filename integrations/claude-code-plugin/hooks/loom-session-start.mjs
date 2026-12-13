@@ -36,6 +36,7 @@
 
 import { hookClient } from "../lib/hook-client.mjs";
 import {
+  checkoutDir,
   claudeEntryInUse,
   envNumber,
   envSwitch,
@@ -66,6 +67,8 @@ import {
 import { sweepDurable } from "../lib/durable-state.mjs";
 import { armSendGate } from "../lib/off-record-gate.mjs";
 import { startSession } from "../lib/session-lineage.mjs";
+import { recordRoot } from "../lib/main-root.mjs";
+import { NO_NATIVE, nativeAttention } from "../lib/native-memory.mjs";
 import {
   START_LOST_NOTICE,
   SWITCHES_LINE,
@@ -77,12 +80,12 @@ import { claudeEndpoint } from "../lib/mcp-endpoint.mjs";
 import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session.mjs";
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
-import { sessionRunId } from "../lib/run-hook.mjs";
+import { runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
+import { startStoreWrites } from "../lib/store-writes.mjs";
 import { serverVersionLine } from "../lib/server-version.mjs";
 import {
   bookmarkBranch,
   buildingLine,
-  checkoutDir,
   codeArbitration,
   codeScopeLine,
   headerMay,
@@ -111,6 +114,7 @@ import {
   writeRecording,
 } from "../lib/recording.mjs";
 import { compose, conflictsAttention, resetShown, serverGaps } from "../lib/attention.mjs";
+import { captureReviewItems, captureReviewShown, entryKey } from "../lib/capture-review.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
 import {
   applyPluginOptions,
@@ -134,12 +138,15 @@ import {
 } from "../lib/instructions.mjs";
 
 /** Where another plane adds items to the "needs attention" section: each
- *  provider is `async ({ scope, token, serverUrl, root, client }) =>
- *  AttentionItem[]` (lib/attention.mjs), checks its own plane, reads through
- *  postBounded or local state, and runs beside the primer's other reads; a
- *  failure counts as no item. `root` is the checkout's root ("" outside one,
- *  without a remote or with the memory plane off), `client` the coding agent. */
-const attentionProviders = [instructionsOfferProvider];
+ *  provider is `async ({ scope, token, serverUrl, root, client, payload,
+ *  namespaceState }) => AttentionItem[]` (lib/attention.mjs), checks its own
+ *  plane, reads through postBounded or local state, and runs beside the
+ *  primer's other reads; a failure counts as no item. `root` is the
+ *  checkout's root ("" outside one, without a remote or with the memory plane
+ *  off), `client` the coding agent, `payload` the hook's, `namespaceState`
+ *  the promise of this start's `namespaceState` (null without the memory
+ *  plane). */
+const attentionProviders = [instructionsOfferProvider, captureReviewItems];
 
 async function main() {
   const payload = await readStdinJson();
@@ -157,7 +164,13 @@ async function main() {
   // Nor do the sweeps of day-old state files and of old session records.
   sweepStaleStateFiles();
   sweepDurable();
-  const view = startSession(payload, { priorHost, client: hookClient() });
+  // The record keeps the main checkout's root, by which an import of Claude
+  // Code's auto memory tells the off spans that may have reached a folder.
+  const view = startSession(payload, {
+    priorHost,
+    client: hookClient(),
+    mainRoot: recordRoot(checkoutDir(payload), hookClient()),
+  });
   // The payload armed the gate before a fork or a `/clear` had the off
   // record this start just wrote: arm it again from that record.
   armSendGate(payload);
@@ -193,6 +206,9 @@ async function main() {
     scheduleExit(0);
     return;
   }
+  // The native memory folder as the session found it, and the log of which
+  // store each tool call saved to, for the run's close (lib/store-writes.mjs).
+  if (planeEnabled("ledger") && runLedgerEnabled()) startStoreWrites(payload, { forked: view.forked });
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
     scheduleExit(0);
@@ -256,6 +272,9 @@ async function main() {
   // The primer's parts are independent bounded reads: run them side by side,
   // so a hung server costs the session one request bound, not one per part
   // (two where the pack is asked again: startPack).
+  // One namespace.get serves the recording line, the notices and capture
+  // review's ownership (`captureReviewItems`), which waits for it.
+  const nsRead = memory ? namespaceState(scope, token, serverUrl) : null;
   const [
     { versionLine, body: healthBody },
     result,
@@ -279,11 +298,13 @@ async function main() {
     // Read whenever memory runs, not only where the recording line is
     // printed: the notices read it too. `record_sessions` may turn recording
     // on from it (`recordOnce`), beside the other reads.
-    memory ? namespaceState(scope, token, serverUrl).then((state) => recordOnce(scope, token, serverUrl, state)) : null,
+    nsRead ? nsRead.then((state) => recordOnce(scope, token, serverUrl, state)) : null,
     memory && envSwitch("LOOM_COLLECTIONS_LINE", true) ? collectionsLine(scope, token, endpoint) : "",
     memory ? conflictCount(scope, token, serverUrl) : null,
     Promise.all(
-      attentionProviders.map((provide) => provide({ scope, token, serverUrl, root, client }).catch(() => [])),
+      attentionProviders.map((provide) =>
+        provide({ scope, token, serverUrl, root, client, payload, namespaceState: nsRead }).catch(() => []),
+      ),
     ).then((lists) => lists.flat()),
   ]);
 
@@ -319,12 +340,15 @@ async function main() {
     sessionId: payload.session_id,
     startWriteLost: view.startWriteLost,
     switches,
+    native: memory ? nativeAttention(payload, { client }) : NO_NATIVE,
   });
   // An offer of the repository's rules counts once printed as its own line:
   // it takes the session's question and starts a count-only refresh.
   if (memory && scope.repo) {
     noteOfferPrinted(scope.repo.id, attention.printed, { root, client }, { sessionId: payload.session_id });
   }
+  // A capture-review gap line is told once per token: marked once printed.
+  captureReviewShown(attention.printed, { key: entryKey(serverUrl, scope.org, scope.namespace) });
   const primer = renderPrimer({
     notices: [firstSessionNotice, versionLine, dup, optionNotice, modeNotice, setup],
     project: scope.project,
@@ -352,22 +376,23 @@ async function main() {
 
 /** The "needs attention" section and the person's notice (lib/attention.mjs):
  *  the conflicts line and review notice, the server's operator gaps, the
- *  namespace's notices, what the providers found, a start that could not
- *  keep an off or copied session's record (`startWriteLost`), and once the
- *  switches where the client's wiring applies them (`switches`). Only Claude
- *  Code's plugin shows the person a systemMessage; under Codex or a
- *  hand-wired client the notice is the section's first line. The rules offer
- *  gives way to the session's one question when it is taken (`offerYields`). */
+ *  native memory beside Loom (lib/native-memory.mjs), the namespace's
+ *  notices, what the providers found, a start that could not keep an off or
+ *  copied session's record (`startWriteLost`), and once the switches where
+ *  the client's wiring applies them (`switches`). Only Claude Code's plugin
+ *  shows the person a systemMessage; under Codex or a hand-wired client the
+ *  notice is the section's first line. The rules offer gives way to the
+ *  session's one question when it is taken (`offerYields`). */
 function attentionFor(
   scope,
   serverUrl,
-  { memory, healthBody, nsState, conflictTotal, providedItems, sessionId, startWriteLost, switches },
+  { memory, healthBody, nsState, conflictTotal, providedItems, sessionId, startWriteLost, switches, native },
 ) {
   const scopeKey = `${serverUrl}|${scope.org}|${scope.namespace}`;
   const conflicts = conflictsAttention({ count: conflictTotal, serverUrl, namespace: scope.namespace });
   // Conflicts that come back after the queue was cleared are told at once.
   if (conflictTotal === 0) resetShown(scopeKey, "conflicts");
-  const items = [...conflicts.items, ...(memory ? serverGaps(healthBody) : []), ...providedItems];
+  const items = [...conflicts.items, ...(memory ? serverGaps(healthBody) : []), ...native.items, ...providedItems];
   return compose({
     items: offerYields(items, sessionId),
     notices: [
@@ -375,6 +400,7 @@ function attentionFor(
       ...namespaceNotices(nsState, { namespace: scope.namespace, recordSessions: recordSessions() }),
       ...conflicts.notices,
       ...(switches ? [SWITCHES_NOTICE] : []),
+      ...native.notices,
     ],
     systemMessage: ownsMcpEntry(),
     scopeKey,
@@ -436,8 +462,9 @@ async function namespaceState(scope, token, serverUrl) {
   if (cached && !(cached.neverSet && recordSessions())) return cached;
   const body = await postBounded("namespace.get", { org: scope.org, namespace: scope.namespace }, { token, serverUrl });
   const state = namespaceStateFrom(body);
-  if (state) cacheNamespaceState(scope, serverUrl, state);
-  return state;
+  if (!state) return null;
+  cacheNamespaceState(scope, serverUrl, state);
+  return { ...state, fetched: true }; // this token's answer, this session
 }
 
 function cacheNamespaceState(scope, serverUrl, state) {

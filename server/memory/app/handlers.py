@@ -52,6 +52,7 @@ from server.memory.api.models_crud import (
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.app import graph_write_marks, past_time, pg_admission, webhooks
+from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
     duplicate_of_shown,
     item_fields,
@@ -62,10 +63,12 @@ from server.memory.app.get_output import (
 )
 from server.memory.app.provenance import writer_actor
 from server.memory.app.write import handle_memory_set
+from server.memory.domain import fact_scope
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import delete_version_trace
 from server.memory.domain.event_refs import EventRef
+from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.past_time import Verdict
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
@@ -118,13 +121,17 @@ async def _fetch_relevant_existing_memories(
     msgs: list[dict[str, str]],
     *,
     limit: int = 50,
+    line: ServeLine | None = None,
 ) -> list[dict[str, str]]:
     """Retrieve the `limit` existing memories under `identity` most
     semantically relevant to `msgs`, as extractor cross-session dedup
-    context (recency alone loses early sessions in long haystacks).
+    context (recency alone loses early sessions in long haystacks). With
+    `line`, only the rows that line is served: a session or branch row of
+    another line is no context for this capture.
 
-    Returns `{memory_key, value, content_sha256}` dicts. Fail-open:
-    caller wraps in try/except; we never block extraction.
+    Returns `{memory_key, value, content_sha256, scope}` dicts, `scope` the
+    row's `fact_scope.scope_id`. Fail-open: caller wraps in try/except; we
+    never block extraction.
     """
     query_text = (
         " ".join(str(m.get("content", "")).strip() for m in msgs if m.get("role") == "user")[:1024]
@@ -142,8 +149,9 @@ async def _fetch_relevant_existing_memories(
             "value": str(r.value)[:200] if r.value is not None else "",
             # sha over canonical JSON so the caller can hash-dedup extractions.
             "content_sha256": served_content_sha256(r.value),
+            "scope": fact_scope.scope_id(r.tags, r.session_id),
         }
-        for r in await nearest_existing_rows(identity, query_text, top_k)
+        for r in in_line_rows(await nearest_existing_rows(identity, query_text, top_k), line)
     ]
 
 
@@ -1658,6 +1666,36 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
     )
 
 
+def _touch_rows(
+    input: MemoryTouchInput,
+    wanted: list[str],
+    by_key: dict[str, Any],
+    new_expires_at: datetime | None,
+) -> tuple[list[dict[str, Any]], list[Any], dict[str, int]]:
+    """One version row for each wanted key that has a head: the rows, the head each is
+    built from, in the same order, and the version each key is written at."""
+    import server.memory.store as memory_repo
+
+    touch_rows: list[dict[str, Any]] = []
+    touched: list[Any] = []
+    versions: dict[str, int] = {}
+    for key in wanted:
+        existing = by_key.get(key)
+        if existing is None:
+            continue
+        version = version_over(existing)
+        versions[key] = version
+        # Mirror every persisted column; only the touch deltas override.
+        overrides: dict[str, Any] = {"version": version, "expires_at": new_expires_at}
+        if input.on_expire:
+            overrides["on_expire"] = input.on_expire
+        if input.expire_reason:
+            overrides["expire_reason"] = input.expire_reason[:512]
+        touch_rows.append(memory_repo.build_memory_version_row(existing, **overrides))
+        touched.append(existing)
+    return touch_rows, touched, versions
+
+
 async def handle_memory_touch(
     input: MemoryTouchInput, *, expected_version: int | None = None
 ) -> MemoryTouchOutput:
@@ -1709,23 +1747,7 @@ async def handle_memory_touch(
     if not input.clear_expiry:
         new_expires_at = datetime.now(UTC) + timedelta(seconds=input.ttl_seconds or 0)
     naive_expiry = new_expires_at.replace(tzinfo=None) if new_expires_at else None
-    touch_rows: list[dict[str, Any]] = []
-    touched: list[Any] = []  # the head each touch row is built from
-    versions: dict[str, int] = {}
-    for key in wanted:
-        existing = by_key.get(key)
-        if existing is None:
-            continue
-        version = version_over(existing)
-        versions[key] = version
-        # Mirror every persisted column; only the touch deltas override.
-        overrides: dict[str, Any] = {"version": version, "expires_at": new_expires_at}
-        if input.on_expire:
-            overrides["on_expire"] = input.on_expire
-        if input.expire_reason:
-            overrides["expire_reason"] = input.expire_reason[:512]
-        touch_rows.append(memory_repo.build_memory_version_row(existing, **overrides))
-        touched.append(existing)
+    touch_rows, touched, versions = _touch_rows(input, wanted, by_key, new_expires_at)
     if touch_rows:
 
         def revived() -> None:

@@ -4,7 +4,7 @@
   "server/cli/code_maintenance.py": 1,
   "server/cli/hygiene.py": 1,
   "server/cli/import_clickgap.py": 1,
-  "server/cli/shell.py": 2,
+  "server/cli/shell.py": 1,
   "server/code/app/search/handler.py": 1,
   "server/code/app/symbol/impact.py": 1,
   "server/code/app/symbol/neighbours.py": 1,

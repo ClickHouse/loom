@@ -160,12 +160,17 @@ def repo(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["subjects"].extend(subjects)
 
     async def _flag(
-        org: str, ids: list[str], update: Any, *, ch: Any = None, namespace: str | None = None
+        org: str, ids: list[str], update: Any, *, namespace: str | None = None, **_: Any
     ) -> int:
         seen["flagged"].append((ids, update(_proposal_row("fact", "active"))))
         return len(ids)
 
+    async def _by_ids(org: str, namespace: str, ids: list[str], **_: Any) -> dict[str, Any]:
+        by_id = {row.memory_id: row for row in rows.values()}
+        return {i: by_id[i] for i in ids if i in by_id}
+
     monkeypatch.setattr(memory_repo, "get_many_by_keys", _many)
+    monkeypatch.setattr(memory_repo, "heads_by_ids", _by_ids)
     monkeypatch.setattr(memory_repo, "pending_heads_by_keys", _pending)
     monkeypatch.setattr(memory_repo, "whole_rows", _whole)
     monkeypatch.setattr(memory_repo, "mirror_status_to_embeddings", _mirror)
@@ -674,6 +679,10 @@ async def test_count_only_answers_the_namespace_policy(monkeypatch):
         "policy": {"mode": "auto", "min_passes": 3, "max_fails": 0, "reject_after_fails": 2},
         # A count is not a page: it carries no cursor.
         "next_cursor": "",
+        # Only a count of `mine` answers the capture review counts.
+        "expiring_3d": 0,
+        "corrected_7d": 0,
+        "capture_ttl_days": 0,
     }
 
 

@@ -67,10 +67,11 @@
 // (`planeEnabled`, `promptPointersMode`, `promptRecallMode`, `promptContextOn`,
 // `gateMode`); the launcher reads the planes and switches of the scripts the
 // host waits for (WAITED) only to leave one unloaded. What the launcher does
-// itself is the ledger's, keeping the run's begin, and memory's: reading the
-// test report at SessionEnd for the cost of a run that outlived its command,
-// and noting the runs of a shell command for the repository's command
-// conventions and what a slow one took for its command cost.
+// itself is the ledger's, keeping the run's begin and counting which store a
+// tool call saved to, and memory's: reading the test report at SessionEnd for
+// the cost of a run that outlived its command, and noting the runs of a shell
+// command for the repository's command conventions and what a slow one took
+// for its command cost.
 
 import { recordsToolCall } from "../lib/after-tool.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
@@ -348,6 +349,11 @@ async function hook(script, event, client) {
     // And what the call cost, for the repository's command cost row.
     const { noteCall } = await import("../lib/command-cost.mjs");
     noteCall(payload.session_id, payload);
+  }
+  // Which store a call saved to, for the run's close (lib/store-writes.mjs); an
+  // off session's calls are not counted.
+  if (event === "PostToolUse" && !off && planeEnabled("ledger") && runLedgerEnabled()) {
+    (await import("../lib/store-writes.mjs")).noteStoreWrite(payload);
   }
   // An agent's token is left to the copy, or at a prompt to what the hook runs
   // anyway: renewing one is a request. An off session's copy runs only at a

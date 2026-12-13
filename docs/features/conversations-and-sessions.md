@@ -233,8 +233,8 @@ when it is not the caller), `match`, and an excerpt of
 match. `namespace` is set only on a hit outside the addressed namespace. No hit returns
 text that reads as high: each turn is checked whole. Read the turns around any hit with
 `conversation.get {ref}` (below), and a whole recorded thread with `conversation.get` or
-`conversation.list`. A kept turn (`source: "evidence"`) belongs to no recorded thread: the
-dashboard's Conversations page shows its excerpt in place and opens no replay for it.
+`conversation.list`. A kept turn (`source: "evidence"`) belongs to no recorded thread: read
+around it by its `ref`.
 
 #### Reading around a hit
 
@@ -296,6 +296,24 @@ coding agent, and what a token narrowed below the namespace receives, are in
 `memory.recall` pages the kept turns alone, by words or by time, with a count of every
 match. See [search and ask](./memory/search-and-ask.md#memoryrecall).
 
+#### On the dashboard
+
+The Conversations page searches the box by **Words** (`search_mode: "lexical"`), as an
+**Exact phrase** (`phrase`, by words, cut after the last whole word within 200 characters)
+or by **Meaning** (`search_mode: "semantic"`), and **Mine** keeps your own sessions in the
+search (`mine`); the recent threads list every writer's. Meaning reads recorded sessions
+only, in every namespace the search reaches; Words also finds the turns kept for memories.
+Where the namespace's recording is off, a note beside the choice says so.
+
+Each hit names who spoke: **You** for your own words, a teammate's name for theirs, and
+**Assistant** for an assistant's turn, with the teammate's name in brackets in a teammate's
+session (**Assistant (ben@example.com)**), so a teammate's words never read as yours. A hit
+opens the ten turns on each side of it (`conversation.get` with its `ref`), its own turn
+ringed, and the page's address carries the hit (`?ref=`), so a reload or a copied link opens
+the same turns. A recorded session's hit also offers **Open the whole thread**, and **Delete
+my session** shows where you may delete the session. A search that finds nothing prints the
+answer's `empty_note`, and one whose older matches were left out says so.
+
 ### Compacting and deleting
 
 - **`conversation.compact`** (writer, needs an LLM provider) summarises the oldest turns
@@ -321,29 +339,36 @@ match. See [search and ask](./memory/search-and-ask.md#memoryrecall).
   turns are live, so a retry pays for the same summarizer call and most likely gets the
   same summary. A window that holds only saved turns or turns that read as high
   answers `reason: "nothing-to-compact"`.
-- **`conversation.delete`** (admin) tombstones one thread's turns, thread row and
-  embeddings; `confirm_thread_id` must equal `thread_id`. A turn another agent also
-  logged in the thread keeps its embedding while that agent holds a live copy with the
-  same text that search indexes (a user or assistant turn, or a summary), since the
-  two copies share one embedding row; the row takes that copy's agent, role, run and
-  user, so the deleting agent's own search drops it (compaction does the same). A row
-  of exactly 240 characters (an earlier build's cut, or a turn of that length) is kept
-  only for a copy whose first 2,048 characters match its agent's turn, and is
-  tombstoned when no message row is left to check that against. A
-  delete also finishes rows of the thread whose own agent no longer holds a live message
-  for the turn: one it deleted or compacted (earlier builds left some), or one the
-  retention TTL expired. For a
-  person's, a namespace's or one session's data everywhere, use
+- **`conversation.delete`** deletes one session for good: every agent's recorded turns,
+  its thread row, their embeddings and the turns kept for memory extraction. Memories
+  learned from it stay. Name the session by `thread_id` or by a search hit's `ref`;
+  `confirm_thread_id` must equal the session id.
+  - **Who.** An admin of the namespace may delete any session. Any other writer may delete
+    a session every row of which they wrote, as themselves or through a token they made
+    that acts as them (the writer list of [session reach](../architecture/security.md)).
+    A caller who wrote none of it gets 404, as for a missing session. One who wrote part
+    of it gets 403: a session that holds another writer's turns, or turns from before
+    Loom recorded writers, needs an admin.
+  - **How.** The delete runs a [session erasure](./memory/retention-and-erasure.md#one-session)
+    before it answers, and names it (`erasure_id`, `status`). One that has not finished
+    (`in_progress`, `failed`) is retried by the recovery worker, and `erasure.status`
+    follows it. A second delete of the same session while its erasure runs answers that
+    erasure. A person may have three session deletes unfinished; a fourth answers 503 with
+    `retry_after_s` 60.
+  - **Dashboard.** The Conversations page offers **Delete my session** on a search hit, in
+    the turns around a hit and in the thread view when the server says the caller may delete
+    that session (the hit's or `conversation.get`'s `deletable`).
+
+  For a person's or a namespace's data everywhere, use
   [`erasure.request`](./memory/retention-and-erasure.md).
 
 Tombstoned turns are filtered from every read but `erasure.export`, which returns them
 unless asked with `include_tombstoned: false`. They are removed from disk only if the
 operator set a table TTL (`LOOM_RETENTION_CONVERSATIONS_DAYS`, 0 = keep forever). That
 TTL covers `loom.conversations` only: a turn's embedding row, which keeps up to 2,048
-characters of its text, has no TTL. Once its message has expired, a whole-thread
-delete in its thread passes it to a live copy of the turn or tombstones it; an erasure
-request tombstones it, and removes it on a `session` erasure or a `namespace_list`
-erasure with `purge`.
+characters of its text, has no TTL. Once its message has expired, an erasure request
+tombstones it, and a `session` erasure (what `conversation.delete` runs) or a
+`namespace_list` erasure with `purge` removes it.
 `erasure.export` does not return embedding rows, so the excerpt of a turn the TTL
 expired is erased with the subject but is not in their export.
 
@@ -371,9 +396,13 @@ last `LOOM_CONVERSATION_TITLER_WINDOW_HOURS` (168) with at least
 `loom ingest-transcript --namespace NS --file session.md` reads a Markdown file with
 alternating `# user` / `# assistant` sections, or a JSON array of `{role, content}`,
 and appends each turn (`--dry-run` counts them; `--thread-id` sets a stable id). The
-same command imports a Claude or ChatGPT `.zip` export and the session files Claude
-Code and Codex already wrote. Logging has to be on or the turns are not stored. The
-steps, the re-run that skips stored turns, and the 30-day thread list are in
+same command imports a Claude or ChatGPT `.zip` export, and the sessions Claude Code,
+Codex, Gemini CLI, opencode, GitHub Copilot (VS Code chat and Copilot CLI) and Cursor (the
+IDE and cursor-agent) keep on this machine with the times they recorded, leaving out the
+turns a person kept off the record. A session import lists what it would send unless
+given `--apply`, and `--undo <batch>` removes what one run wrote.
+Logging has to be on or the turns are not stored. The steps, the re-run that skips
+stored turns, and the 30-day thread list are in
 [import chat history](../guides/import-chat-history.md).
 
 The plugins also hand the session's turns to `memory.set_from_messages(defer=true)` in
@@ -417,25 +446,27 @@ LLM the deterministic builder writes goal, status, files, errors and pointers (n
 decisions or dead ends). `author` in the response says `llm`, `deterministic` or
 `model` (the calling agent wrote the sections). Under an operator's
 [extraction policy](memory/extraction.md#operator-extraction-policy) the builder never
-runs and no client summary is taken from the events. A window whose model call failed
-is skipped while the rest are revised. A save of events alone with no model to call (none
-configured, `use_llm: false`, or the org's model calls switched off before its first
-window was revised) writes nothing and answers `changed: false`, `reason: "not-revised"`;
-an org switched off after some windows were revised keeps those windows and revises no
-more. A save of events alone whose every model call failed, was held by an unread switch
-or did not parse is refused with 503 for the client to send again. A save that also
-carries the agent's `sections` writes them over the brief as it was in both cases, and
-takes nothing from the events.
-State sections are replaced on each revision; decisions, dead ends and done items
-accumulate. Every revision is kept in `loom.session_brief_revisions`; `revision=N` on
-`brief_get` reads one. A save that repeats the previous save's session and
-`event_cursor` is a retry and writes nothing; `if_revision` makes a save
-compare-and-set (409 on a mismatch).
+runs and no client summary is taken from the events. Under the policy, a window whose
+model call failed is skipped while the rest are revised, and a save of events alone with
+no model to call (none configured, `use_llm: false`, or the org's model calls switched
+off before its first window was revised) writes nothing and answers `changed: false`,
+`reason: "not-revised"`; an org switched off after some windows were revised keeps those
+windows and revises no more. Under the policy, a save of events alone whose every model
+call failed, was held by an unread switch or did not parse is refused with 503 for the
+client to send again. A save that also carries the agent's `sections` writes them over
+the brief as it was in both cases, and takes nothing from the events.
+State sections are replaced on each revision, except constraints and pointers, which
+merge into the stored ones newest first, and files, which a revision from events merges
+the same way; decisions, dead ends and done items accumulate. Every revision is kept in
+`loom.session_brief_revisions`; `revision=N` on `brief_get` reads one. A save that
+repeats the previous save's session and `event_cursor` is a retry and writes nothing;
+`if_revision` refuses a save (409) when the stored revision is another one.
 
 **Restoring is the person's choice.** The coding plugins save briefs at compaction and
-session end with zero model tokens on the client, and the session-start primer only
-names the saved briefs. Loading one happens when the person asks, through the
-`loom-session` skill or the briefs section of the dashboard's Conversations page.
+session end with zero model tokens on the client, and the session-start primer names
+the saved briefs only with `LOOM_SESSION_BRIEF_PRIMER=on`. Loading one happens when the
+person asks, through the `loom-session` skill or the briefs section of the dashboard's
+Conversations page.
 `brief_get(full=true)` appends the client's own last compaction summary verbatim below
 the brief. Briefs never load on their own: only the person knows which line of work they are resuming.
 
@@ -512,8 +543,10 @@ provider the turns are still recorded.
 - **Briefs are bounded.** A rendered brief stays under about 12,000 characters; each
   list section has a cap (for example 20 decisions, 12 dead ends, 8 next steps), so old
   items fall off.
-- **A brief is not a lock.** Two sessions on the same branch revise the same brief;
-  pass `if_revision` when that must not interleave.
+- **A brief is not a lock.** Two sessions on the same branch revise the same brief.
+  `if_revision` refuses a save when another save has landed since its read, but two
+  saves that read the same revision at the same moment both store the next revision,
+  and one replaces the other.
 
 ## Related
 

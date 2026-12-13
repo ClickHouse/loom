@@ -1,7 +1,7 @@
 {
   "name": "clickhouse-loom",
   "displayName": "ClickHouse Loom",
-  "version": "1.2.274",
+  "version": "1.2.290",
   "description": "ClickHouse Loom: memory for coding agents, linked to your code. Shared long-term memory and a code index for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
   "author": {
     "name": "ClickHouse"
@@ -44,6 +44,12 @@
       "description": "Off by default. On: search the working tree with grep/Read and use the code index only when this checkout is exactly at the indexed commit (LOOM_CODE_LOCAL_FIRST=on does the same).",
       "default": false
     },
+    "capture_review": {
+      "type": "boolean",
+      "title": "Hold session memories for review",
+      "description": "Off by default. On: in a namespace that is yours alone (with a token that acts as you), memories Loom learns from your sessions are not used until you keep them (what your agent saves on purpose is not held); ones offered to you and left for 14 days are dropped. Saying \"hold Loom memories\" or \"stop holding Loom memories\" in a session overrides this, and LOOM_CAPTURE_REVIEW overrides both.",
+      "default": false
+    },
     "prompt_pack": {
       "type": "string",
       "title": "Code pointers with a prompt",
@@ -79,6 +85,12 @@
       "title": "Keep full session transcripts",
       "description": "Off: Loom still keeps the prompts and replies it learns memories from (secrets removed, no tool output), and you and your agent can search them by words. On: Loom also keeps every turn as it happens, with titles, on the Conversations page, searchable by meaning. Applies only to a namespace that is yours alone; a shared namespace's recording is its admin's switch. Turn it off any time on the Conversations page, or ask your agent to stop recording.",
       "default": false
+    },
+    "native_memory": {
+      "type": "string",
+      "title": "Native memory",
+      "description": "both: keep Claude Code auto memory beside Loom; session start then says nothing about it except once when it is newly turned on or written while settings say off.",
+      "default": ""
     },
     "code_repo": {
       "type": "string",

@@ -342,14 +342,6 @@ export function indexStatusBody(hit) {
   return hit && hit.org && hit.namespace ? { org: hit.org, namespace: hit.namespace } : {};
 }
 
-/** The checkout the hook payload names, falling back to this process's cwd.
- *  The code block (remote, branch, cache root) must come from the project the
- *  session opened, not from the directory node happened to start in. */
-export function checkoutDir(payload, fallback = process.cwd()) {
-  const cwd = payload && typeof payload.cwd === "string" ? payload.cwd.trim() : "";
-  return cwd || fallback;
-}
-
 /** The session primer's code block in local-first mode: no repo map, no
  *  arbitration towards the index — the working tree is what this user wants
  *  searched, the guard stands down whatever the commits, and the index is named
@@ -369,12 +361,12 @@ export function localFirstBlock(asOf, scopeLine = "") {
  *  not been fetched for `code_fetch_stale_after_seconds`
  *  (`status.fetch_overdue`), "" for a fresh one. Information, as in
  *  `codeArbitration`: it names the fetch time and does not send the model to
- *  grep. */
+ *  grep; the code hook already runs every file changed since the indexed commit. */
 export function staleMirrorLine(status) {
   if (!status || status.fetch_overdue !== true) return "";
   return (
-    `Its mirror was last fetched at ${fetchedAt(status)}, so the index may be BEHIND this checkout: ` +
-    "name the indexed commit when you report from it, and grep only files with your own uncommitted changes."
+    `Its mirror was last fetched at ${fetchedAt(status)}, so commits since then are not in the index: ` +
+    "name the indexed commit when you report from it. The code hook answers only for files unchanged since that commit."
   );
 }
 
@@ -403,7 +395,8 @@ const CODE_ARBITRATION =
   "- Explicit local-tool requests, uncommitted changes and unindexed files: use local grep/Read. " +
   "A code question quoting an identifier or error is still a code investigation. If Loom is " +
   "unavailable or abstains, use a targeted local lookup and name the limitation.\n" +
-  "- The index is master; this checkout may be behind it. For unchanged files, report the index's path:line.\n";
+  "- The code hook answers a read or search only for files unchanged since the indexed commit; files this " +
+  "checkout changed run locally. For unchanged files, report the index's path:line.\n";
 
 /** The arbitration block for this session. When the entry's
  *  mirror has not been fetched for `code_fetch_stale_after_seconds`
@@ -417,11 +410,11 @@ export function codeArbitration(status) {
   return CODE_ARBITRATION.replace(
     "# Loom code index: this repository is indexed (per-merge fresh).\n",
     `# Loom code index: this repository is indexed, but its mirror was last fetched at ${when} — ` +
-      "the index may be BEHIND this checkout.\n",
+      "commits since then are not in the index.\n",
   ).replace(
-    /- The index is master; this checkout may be behind it\.[^\n]*\n/,
+    /- The code hook answers a read or search only for files unchanged since the indexed commit;[^\n]*\n/,
     `- The index holds the code as of that fetch (${when}); its lag reads 0 only because nothing ` +
-      "fetched. For files you have not modified, report the index's path:line and name its commit; " +
-      "grep only files with your own uncommitted changes.\n",
+      "fetched. The code hook answers only for files unchanged since that commit; for those, report the " +
+      "index's path:line and name its commit.\n",
   );
 }

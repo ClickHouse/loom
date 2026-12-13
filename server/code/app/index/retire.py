@@ -25,10 +25,15 @@ from server.code.domain.index.repos import externally_indexed
 
 logger = logging.getLogger("loom.code_index.retire")
 
-# Not purged here: search telemetry and the answer cache (`code_answers`) are deleted by
-# their own saga steps.
+# Not purged here: search and hook telemetry and the answer cache (`code_answers`) are
+# deleted by their own saga steps.
 KEEP_TABLES: frozenset[str] = frozenset(
-    {"loom.code_search_trace", "loom.code_search_outcome", "loom.code_answers"}
+    {
+        "loom.code_search_trace",
+        "loom.code_search_outcome",
+        "loom.code_hook_events",
+        "loom.code_answers",
+    }
 )
 
 

@@ -17,6 +17,7 @@ import pytest
 from server.memory.app import conflict_resolver as resolver
 from server.memory.app import intent_marks
 from server.memory.domain import conflict_resolution as cr
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.store import conflict_resolver as queue
 from server.settings import Settings, settings
 from tests.unit import clickhouse_local
@@ -505,6 +506,7 @@ def _mem(mid: str = "m1", **kw: Any) -> Any:
         valid_to=None,
         sensitivity="",
         version=0,
+        tags=[],
     )
     return NS(**(base | kw))
 
@@ -2404,6 +2406,7 @@ async def test_a_peer_below_the_threshold_marks_the_write_but_never_flags_it(mon
     monkeypatch.setattr(cf, "get_client", lambda: ch)
     monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
     res = await cf.check_on_commit(
+        write_scope=EVERYWHERE_KEY,
         new_user_id="-",
         org="o",
         namespace="n",

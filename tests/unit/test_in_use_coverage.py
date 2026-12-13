@@ -32,8 +32,9 @@ EXEMPT: dict[str, str] = {
     # derived
     "loom.chunk_supersessions": _DERIVED,
     "loom.chunk_vector_state": (
-        "the method, reset requests and build state of the name's document vector index; "
-        "no content, and an index is built only from the name's own chunks"
+        "the method, reset requests and build state of the name's document vector index, "
+        "and the state of its postings; no content, and both are built only from the "
+        "name's own chunks"
     ),
     "loom.chunk_term_freq": _DERIVED,
     "loom.memory_term_freq": _DERIVED,

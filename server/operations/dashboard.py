@@ -168,11 +168,16 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     dict.fromkeys(
         (
             "code.calibrate",
+            # the code hook checks which files changed since the indexed commit
+            "code.changed_paths",
             "code.coverage.unwatch",
             "code.coverage.watch",
+            "code.hook_events",
             "code.outcome",
             "code.scip_ingest",
             "code.scip_status",
+            # a person undoes their own `loom ingest-transcript` run from the CLI
+            "conversation.undo_import",
             "cost.record_turns",
             "knowledge.bulk_add",
             # an evaluation job records how a suite's cases went

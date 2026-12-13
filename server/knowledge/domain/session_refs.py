@@ -103,6 +103,10 @@ Said = Literal["user", "assistant"]
 _WORD_CHAR = re.compile(r"[0-9A-Za-z_]")
 
 
+class NoSession(ValueError):
+    """A ref or an id that names no session ('' or '-')."""
+
+
 @dataclass(frozen=True, slots=True)
 class SessionRef:
     session_id: str
@@ -115,7 +119,7 @@ def format_ref(session_id: str, turn: int) -> str:
 
 def parse_ref(ref: str) -> SessionRef:
     """The session and turn `ref` names. Raises ValueError for anything `format_ref` cannot
-    produce, and for a session id that names no session ('' or '-')."""
+    produce, and its subclass NoSession for a session id that names no session ('' or '-')."""
     text = ref.strip()
     if not text.startswith(REF_PREFIX):
         raise ValueError("ref must start with session:")
@@ -128,7 +132,7 @@ def parse_ref(ref: str) -> SessionRef:
     if len(session_id) > MAX_SESSION_ID:
         raise ValueError("session id too long")
     if named(session_id) is None:
-        raise ValueError(NO_SESSION)
+        raise NoSession(NO_SESSION)
     return SessionRef(session_id, int(turn))
 
 

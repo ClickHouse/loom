@@ -14646,6 +14646,272 @@
       }
      ]
     },
+    "import-native-memory": {
+     "prog": "loom import-native-memory",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {
+      "dry_run": true,
+      "apply_gated": true,
+      "func": "server.cli.import_native_memory:cmd_import_native_memory"
+     },
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help",
+        "client",
+        "project",
+        "include_personal",
+        "include_off_record",
+        "include_deleted",
+        "undo",
+        "org",
+        "namespace",
+        "agent",
+        "server_url",
+        "token",
+        "dry_run",
+        "dry_run"
+       ]
+      }
+     ],
+     "mutually_exclusive": [
+      {
+       "required": false,
+       "dests": [
+        "dry_run",
+        "dry_run"
+       ]
+      }
+     ],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--client"
+       ],
+       "dest": "client",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": [
+        "claude-code",
+        "codex"
+       ],
+       "nargs": null,
+       "type": null,
+       "required": true,
+       "help": "whose native memory",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--project"
+       ],
+       "dest": "project",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "the project whose notes to import (default: the git checkout of this directory)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--include-personal"
+       ],
+       "dest": "include_personal",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "also import notes about you where others can read them",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--include-off-record"
+       ],
+       "dest": "include_off_record",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "also import notes an off-the-record session may have written",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--include-deleted"
+       ],
+       "dest": "include_deleted",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "also write notes whose key was deleted in Loom, once their text no longer holds the deleted text; the dry run lists them",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--undo"
+       ],
+       "dest": "undo",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "remove what the import with this batch id (imp_…) wrote",
+       "metavar": "BATCH"
+      },
+      {
+       "option_strings": [
+        "--org"
+       ],
+       "dest": "org",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "default: the token's org",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--namespace"
+       ],
+       "dest": "namespace",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "default: where the plugin hooks write: under LOOM_PROJECT_SCOPE=namespace the project's own (LOOM_PROJECT_NAME, else the checkout's name), else LOOM_NAMESPACE, ~/.loom/config.json, the token's first namespace, coding",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--agent"
+       ],
+       "dest": "agent",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "default: LOOM_AGENT, ~/.loom/config.json agent, else the client id",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--server-url"
+       ],
+       "dest": "server_url",
+       "action": "_StoreAction",
+       "default": "http://localhost:7777",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Loom server URL (default LOOM_BASE_URL, else http://localhost:7777).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--token"
+       ],
+       "dest": "token",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "JWT to authenticate with. Defaults to LOOM_API_KEY, then ~/.loom/token.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--apply"
+       ],
+       "dest": "dry_run",
+       "action": "_StoreFalseAction",
+       "default": true,
+       "const": false,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "write the entries, or with --undo remove the import's rows (default: dry run)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--dry-run"
+       ],
+       "dest": "dry_run",
+       "action": "_StoreTrueAction",
+       "default": true,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "report what --apply would write, write nothing (the default)",
+       "metavar": null
+      }
+     ]
+    },
     "claim-release": {
      "prog": "loom claim-release",
      "usage": null,
@@ -22884,6 +23150,8 @@
      "add_help": true,
      "allow_abbrev": true,
      "defaults": {
+      "dry_run": null,
+      "apply_gated": false,
       "func": "server.cli.shell:_cmd_ingest_transcript"
      },
      "groups": [
@@ -22906,6 +23174,8 @@
         "file",
         "discover",
         "project",
+        "client",
+        "undo",
         "newest",
         "retention_days",
         "list",
@@ -22913,11 +23183,20 @@
         "since",
         "until",
         "select",
+        "dry_run",
         "dry_run"
        ]
       }
      ],
-     "mutually_exclusive": [],
+     "mutually_exclusive": [
+      {
+       "required": false,
+       "dests": [
+        "dry_run",
+        "dry_run"
+       ]
+      }
+     ],
      "arguments": [
       {
        "option_strings": [
@@ -22992,7 +23271,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Namespace to ingest the thread into (required unless --discover).",
+       "help": "Namespace to import into (required with --file, --apply and --undo).",
        "metavar": null
       },
       {
@@ -23037,7 +23316,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Path to the transcript file: Claude Code or Codex .jsonl, markdown (`# user` / `# assistant`), JSON array of {role, content} objects, or a Claude/ChatGPT export .zip.",
+       "help": "Path to one transcript file: a Claude Code or Codex .jsonl session, markdown (`# user` / `# assistant`), a JSON array of {role, content} objects, or a Claude/ChatGPT export .zip. The other clients' sessions are found by --project, --client and --discover.",
        "metavar": null
       },
       {
@@ -23052,7 +23331,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "List local Claude Code and Codex sessions by project without writing anything.",
+       "help": "List local sessions of every client (Claude Code, Codex, Gemini CLI, opencode, VS Code chat, Copilot CLI, Cursor) by project; with --apply, import them all.",
        "metavar": null
       },
       {
@@ -23067,7 +23346,45 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Project name or path from --discover to batch-import (repeatable).",
+       "help": "Project name or path whose Claude Code, Codex, Gemini CLI, opencode, VS Code chat, Copilot CLI and Cursor sessions to import (repeatable; default: the checkout of the current folder).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--client"
+       ],
+       "dest": "client",
+       "action": "_AppendAction",
+       "default": [],
+       "const": null,
+       "choices": [
+        "claude-code",
+        "codex",
+        "gemini",
+        "opencode",
+        "vscode",
+        "copilot-cli",
+        "cursor"
+       ],
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Only sessions of this client (repeatable): claude-code, codex, gemini, opencode, vscode, copilot-cli, cursor.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--undo"
+       ],
+       "dest": "undo",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Remove the turns of one earlier import (its imp_… batch id); a dry run unless --apply.",
        "metavar": null
       },
       {
@@ -23097,7 +23414,7 @@
        "nargs": null,
        "type": "server.cli.shell:_retention_days_arg",
        "required": false,
-       "help": "Skip sessions older than N days (0 = use namespace setting or no limit).",
+       "help": "Skip sessions whose last turn is older than N days (0 = the namespace setting).",
        "metavar": null
       },
       {
@@ -23142,7 +23459,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "For .zip exports: filter conversations on or after this date (YYYY-MM-DD).",
+       "help": "Sessions (and .zip conversations) on or after this date (YYYY-MM-DD).",
        "metavar": null
       },
       {
@@ -23157,7 +23474,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "For .zip exports: filter conversations on or before this date (YYYY-MM-DD).",
+       "help": "Sessions (and .zip conversations) on or before this date (YYYY-MM-DD).",
        "metavar": null
       },
       {
@@ -23177,17 +23494,32 @@
       },
       {
        "option_strings": [
+        "--apply"
+       ],
+       "dest": "dry_run",
+       "action": "_StoreFalseAction",
+       "default": null,
+       "const": false,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Import the listed sessions or remove the --undo batch (default: a dry run, except with --file, which writes without it).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
         "--dry-run"
        ],
        "dest": "dry_run",
        "action": "_StoreTrueAction",
-       "default": false,
+       "default": null,
        "const": true,
        "choices": null,
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Parse and print the turn count and each turn's size in bytes (never its text) without writing anything.",
+       "help": "Report what would be written and write nothing (the default, except with --file); with --file, print the turn count and each turn's size in bytes, never its text.",
        "metavar": null
       }
      ]
@@ -23948,6 +24280,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "repo-group": {
+     "prog": "loom repo-group",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -23986,6 +24342,7 @@
     "import-clickgap": "loom import-clickgap",
     "import-recall": "loom import-recall",
     "import-brain": "loom import-brain",
+    "import-native-memory": "loom import-native-memory",
     "claim-release": "loom claim-release",
     "mint-token": "loom mint-token",
     "revoke-token": "loom revoke-token",
@@ -24037,7 +24394,8 @@
     "worklist": "loom worklist",
     "memory": "loom memory",
     "namespace": "loom namespace",
-    "instructions": "loom instructions"
+    "instructions": "loom instructions",
+    "repo-group": "loom repo-group"
    },
    "choices_help": [
     {
@@ -24216,6 +24574,11 @@
      "metavar": "import-brain"
     },
     {
+     "dest": "import-native-memory",
+     "help": "Import Claude Code auto memory notes or Codex memories into Loom: listed unless --apply; a re-import writes what changed; --undo removes one import.",
+     "metavar": "import-native-memory"
+    },
+    {
      "dest": "claim-release",
      "help": "Release a self-signup claim: revoke its grants, clear the owner, deactivate it. The name stays reserved.",
      "metavar": "claim-release"
@@ -24377,7 +24740,7 @@
     },
     {
      "dest": "ingest-transcript",
-     "help": "Ingest a chat-history file (markdown / JSON into one thread, or Claude / ChatGPT account export .zip archives into per-conversation threads). Generic ingest for tools without an MCP integration (Aider, Continue.dev, JetBrains AI, anything else): export the chat → run this command → the thread shows in the dashboard's Conversations.",
+     "help": "Import into Loom's conversation record the sessions coding tools keep on this machine, a transcript file, or a Claude or ChatGPT export .zip. Sessions of Claude Code, Codex, Gemini CLI, opencode, GitHub Copilot (VS Code chat and Copilot CLI) and Cursor are listed unless --apply; --undo removes what one earlier run wrote.",
      "metavar": "ingest-transcript"
     },
     {
@@ -24474,6 +24837,11 @@
      "dest": "instructions",
      "help": "Render one instruction file into the files other coding agents read, and check the copies for drift (`loom instructions --help`).",
      "metavar": "instructions"
+    },
+    {
+     "dest": "repo-group",
+     "help": "List, set and delete the repository groups of an org: named sets of code namespaces a maintainer of every member edits (`loom repo-group --help`).",
+     "metavar": "repo-group"
     }
    ]
   }

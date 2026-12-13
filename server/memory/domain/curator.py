@@ -168,8 +168,9 @@ def over_budget(used_pins: Sequence[tuple[str, int, int]]) -> list[str]:
 # A namespace's curator mode (`loom.namespaces.curator_mode`): whether a scheduled pass
 # reads the namespace. `findings` reports what `curator.status` reports and calls no model.
 # `assist` does the same, then asks the deployment's model whether each pending proposal
-# fits the namespace's guide, and to draft an answer to a repeated question or to an open
-# missing-knowledge report from a shared document that answers it.
+# fits the namespace's guide, to draft an answer to a repeated question or to an open
+# missing-knowledge report from a shared document that answers it, and to prepare a
+# correction plan for a reported fact that a shared document contradicts.
 # The modes this build accepts on a write; a read serves the stored word as it is, so a
 # mode a newer build stored is neither refused nor rewritten.
 Mode = Literal["off", "findings", "assist"]
@@ -189,8 +190,10 @@ ASSIST_SENDS = (
     "the namespace's guide, the text of each pending proposal of its shared scope "
     "that is not marked `high`, cut to 2,000 characters, the questions people keep "
     "asking that no search answered, the text of open missing-knowledge reports, cut "
-    f"to {REPORT_QUESTION_CHARS} characters, and the passages of its shared documents "
-    "that answer them"
+    f"to {REPORT_QUESTION_CHARS} characters, the passages of its shared documents "
+    "that answer them, and each reported fact of its shared scope that is not marked "
+    "`high`, with the words of the report about it and the passages of its shared "
+    "documents on the subject"
 )
 
 # The number of the migration that adds the column, which a fleet gate compares with
@@ -296,6 +299,17 @@ OPINION_CALL_SECONDS = 15
 # provider is down, and the proposals wait for the next pass. An answer outside the
 # closed sets comes from a provider that is up, and starts the count again.
 OPINION_FAILURES_STOP = 3  # not a setting: the rule of the `unavailable` code
+# The verdict a person's decision overrides, by the decision's audit event: accepting
+# what the model said does not fit, rejecting what it said fits. `unclear` is on
+# neither side.
+OVERRIDDEN_BY: dict[str, str] = {
+    "memory.proposal_accept": "does_not_fit",
+    "memory.proposal_reject": "fits",
+}
+# The decision rows one count of overridden opinions reads; with more the count is
+# withheld.
+# not a setting: bounds one read of the audit log; the docs state it
+OVERRIDE_DECISION_ROWS = 5000
 
 
 # ---- the question walk of an `assist` pass (`server/memory/app/curator_questions.py`) --
@@ -518,6 +532,103 @@ def question_facts(metadata: Mapping[str, object]) -> dict[str, int]:
         return {}
     # A bool is an int to isinstance, and no count.
     return {code: counts[code] for code in QUESTION_TITLES if type(counts.get(code)) is int}
+
+
+# ---- the correction step of an `assist` pass (`server/memory/app/curator_corrections.py`)
+
+# The bounds of the correction step, the same for every namespace.
+# not a setting: the reported targets one pass lists; the docs state it
+CORRECTION_SCAN = 20
+# not a setting: with DRAFT_CALL_SECONDS it bounds what one pass sends and spends
+CORRECTIONS_A_PASS = 2
+# The longest fact the step takes up, and the longest value it proposes in its place.
+CORRECTION_FACT_MAX_CHARS = 2000  # not a setting: the prompt and the docs state it
+CORRECTION_VALUE_MAX_CHARS = 2000  # not a setting: the prompt and the docs state it
+# The spend limit of one prepared correction where the namespace has no daily cost cap.
+# not a setting: a ceiling far above one call's cost; the cap share bounds it below
+CORRECTION_MAX_USD = 1.0
+# How long a correction the step opened may stay without a write before a later pass
+# cancels it as interrupted.
+# not a setting: several passes long, so a pass that still runs is never interrupted
+CORRECTION_IDLE_SECONDS = 900
+
+# What the step found of one reported fact. The first group is counted without an open.
+CORRECTION_PREPARED = "prepared"
+CORRECTION_AWAITING_REVIEW = "awaiting_review"
+CORRECTION_IN_PROGRESS = "in_progress"
+CORRECTION_UNCHANGED = "unchanged"
+CORRECTION_NOT_NEEDED = "no_correction_needed"
+CORRECTION_NO_EVIDENCE = "evidence_unavailable"
+CORRECTION_SENSITIVE = "sensitive"
+CORRECTION_PRIVATE_SCOPE = "private_scope"
+CORRECTION_TYPE_NOT_SUPPORTED = "type_not_supported"
+CORRECTION_TOO_LONG = "too_long"
+CORRECTION_REPORT_CLOSED = "report_closed"
+CORRECTION_ATTEMPTS_EXHAUSTED = "attempts_exhausted"
+CORRECTION_WAITING = "waiting"
+CORRECTION_UNREADABLE = "unreadable"
+# The reason a correction is cancelled with when its host stopped: a later pass found it
+# open and idle past its limit.
+CORRECTION_INTERRUPTED = "interrupted"
+CORRECTION_SENSITIVE_VALUE = "sensitive_value"
+CORRECTION_BUDGET_EXHAUSTED = "budget_exhausted"
+# The reason of a plan refusal that names none.
+CORRECTION_PLAN_REFUSED = "plan_refused"
+
+CORRECTION_TITLES: dict[str, str] = {
+    CORRECTION_PREPARED: "A correction was prepared",
+    CORRECTION_AWAITING_REVIEW: "A prepared correction awaits review",
+    CORRECTION_IN_PROGRESS: "Another run is preparing it",
+    CORRECTION_UNCHANGED: "Nothing changed since the last try",
+    CORRECTION_NOT_NEEDED: "No shared document contradicts the fact",
+    CORRECTION_NO_EVIDENCE: "No shared document covers it",
+    CORRECTION_SENSITIVE: "The fact or the report reads as sensitive",
+    CORRECTION_PRIVATE_SCOPE: "The fact belongs to one user or session",
+    CORRECTION_TYPE_NOT_SUPPORTED: "Definitions and procedures are not corrected here",
+    CORRECTION_TOO_LONG: "The fact is longer than the curator rewrites",
+    CORRECTION_REPORT_CLOSED: "The report or the fact is gone",
+    CORRECTION_ATTEMPTS_EXHAUSTED: "Twenty tries were used",
+    CORRECTION_WAITING: "Not reached in this pass",
+    CORRECTION_UNREADABLE: "The reports could not be read",
+}
+# The reasons of a cancelled correction the next pass tries again, whatever the report
+# and the fact hold: the try did not finish.
+CORRECTION_TRANSIENT: frozenset[str] = frozenset(
+    {
+        QUESTION_TIMEOUT,
+        QUESTION_MODEL_ERROR,
+        QUESTION_OVER_CAP,
+        QUESTION_TIME_BOUND,
+        QUESTION_STORE_BUSY,
+        CORRECTION_INTERRUPTED,
+    }
+)
+# The most codes a pass row keeps of the step, and the longest of them: a code is a word
+# of a closed set, or the reason of a cancel or of a plan refusal.
+CORRECTION_CODES_MAX = 30  # not a setting: with PASS_METADATA_MAX it bounds the row
+CORRECTION_CODE_MAX_CHARS = 40  # not a setting: the longest reason code a refusal names
+
+
+def correction_facts(metadata: Mapping[str, object]) -> dict[str, int]:
+    """The reported facts a pass row's metadata counts, by code: those of
+    `CORRECTION_TITLES` in its order, then any other in the row's order. A row without
+    them counted none. A code that is no short word and a value that is no count read as
+    not there."""
+    stored = metadata.get("corrections")
+    counts = stored.get("counts") if isinstance(stored, Mapping) else None
+    if not isinstance(counts, Mapping):
+        return {}
+    # A bool is an int to isinstance, and no count.
+    kept = {
+        code: count
+        for code, count in counts.items()
+        if isinstance(code, str)
+        and 0 < len(code) <= CORRECTION_CODE_MAX_CHARS
+        and type(count) is int
+    }
+    ordered = [code for code in CORRECTION_TITLES if code in kept]
+    ordered += [code for code in kept if code not in CORRECTION_TITLES]
+    return {code: kept[code] for code in ordered[:CORRECTION_CODES_MAX]}
 
 
 # ---- a request for opinions on chosen proposals (`server/memory/workers/curator.py`) ---

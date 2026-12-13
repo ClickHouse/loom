@@ -35,7 +35,7 @@ import java.util.Objects;
  *
  * <p>{@link #updateMessages} keeps the log append-only and moves a window pointer instead of
  * deleting turns; {@link ConversationWindow} describes how. {@link #deleteMessages} calls {@code
- * conversation.delete}, which needs the {@code admin} role.
+ * conversation.delete}, which deletes the thread for good when this token wrote all of it.
  *
  * <pre>{@code
  * ChatMemory memory = MessageWindowChatMemory.builder()
@@ -87,9 +87,10 @@ public final class LoomChatMemoryStore implements ChatMemoryStore {
   }
 
   /**
-   * Soft-delete the memory's thread with {@code conversation.delete}.
+   * Delete the memory's thread for good with {@code conversation.delete}.
    *
-   * @throws LoomException with status 403 for a token without the {@code admin} role
+   * @throws LoomException with status 403 when another writer wrote part of the thread (an admin
+   *     of the namespace can delete it), or 404 when this token wrote none of it
    */
   @Override
   public void deleteMessages(Object memoryId) {

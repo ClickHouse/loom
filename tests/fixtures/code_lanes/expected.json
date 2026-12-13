@@ -67,6 +67,19 @@
   "md/fences.md | reads | operator": 1,
   "md/glossary.md | reads | operator": 1,
   "md/glossary.md | reads | variable": 1,
+  "php/shop/app/Concerns/HasTotals.php | calls | function": 2,
+  "php/shop/app/Http/Controllers/OrderController.php | calls | class": 1,
+  "php/shop/app/Http/Controllers/OrderController.php | calls | function": 4,
+  "php/shop/app/Http/Controllers/OrderController.php | includes | file": 1,
+  "php/shop/app/Models/Order.php | calls | class": 1,
+  "php/shop/app/Models/Order.php | calls | function": 6,
+  "php/shop/app/Models/Order.php | includes | file": 1,
+  "php/shop/app/Models/Order.php | inherits | class": 1,
+  "php/shop/app/Models/Order.php | inherits | trait": 1,
+  "php/shop/bootstrap.php | calls | function": 3,
+  "php/shop/bootstrap.php | includes | file": 2,
+  "php/shop/resources/views/order.php | calls | function": 4,
+  "php/shop/routes/api.php | includes | file": 1,
   "prisma/langfuse/packages/shared/prisma/schema.prisma | uses_type | model": 4,
   "proto/acme/v1/common.proto | uses_type | enum": 1,
   "proto/acme/v1/common.proto | uses_type | struct": 1,
@@ -246,7 +259,9 @@
    }
   },
   "csharp/ledger/Api/InvoicesController.cs": {
-   "facets": {},
+   "facets": {
+    "http_route": 2
+   },
    "includes": [],
    "lang": "csharp",
    "symbols": {
@@ -285,7 +300,9 @@
    }
   },
   "csharp/ledger/Program.cs": {
-   "facets": {},
+   "facets": {
+    "http_route": 2
+   },
    "includes": [],
    "lang": "csharp",
    "symbols": {
@@ -761,6 +778,83 @@
    "symbols": {
     "section": 2
    }
+  },
+  "php/shop/app/Concerns/HasTotals.php": {
+   "facets": {},
+   "includes": [],
+   "lang": "php",
+   "symbols": {
+    "function": 2,
+    "trait": 1
+   }
+  },
+  "php/shop/app/Http/Controllers/OrderController.php": {
+   "facets": {
+    "http_route": 1
+   },
+   "includes": [
+    "php/shop/app/Models/Order.php"
+   ],
+   "lang": "php",
+   "symbols": {
+    "class": 1,
+    "function": 2
+   }
+  },
+  "php/shop/app/Models/Model.php": {
+   "facets": {},
+   "includes": [],
+   "lang": "php",
+   "symbols": {
+    "class": 1,
+    "function": 4
+   }
+  },
+  "php/shop/app/Models/Order.php": {
+   "facets": {},
+   "includes": [
+    "php/shop/app/Concerns/HasTotals.php"
+   ],
+   "lang": "php",
+   "symbols": {
+    "class": 1,
+    "enum": 1,
+    "function": 6,
+    "interface": 1
+   }
+  },
+  "php/shop/bootstrap.php": {
+   "facets": {},
+   "includes": [
+    "php/shop/lib/helpers.php",
+    "php/shop/app/Models/Model.php"
+   ],
+   "lang": "php",
+   "symbols": {}
+  },
+  "php/shop/lib/helpers.php": {
+   "facets": {},
+   "includes": [],
+   "lang": "php",
+   "symbols": {
+    "function": 2
+   }
+  },
+  "php/shop/resources/views/order.php": {
+   "facets": {},
+   "includes": [],
+   "lang": "php",
+   "symbols": {}
+  },
+  "php/shop/routes/api.php": {
+   "facets": {
+    "http_route": 8
+   },
+   "includes": [
+    "php/shop/app/Http/Controllers/OrderController.php"
+   ],
+   "lang": "php",
+   "symbols": {}
   },
   "prisma/langfuse/packages/shared/prisma/schema.prisma": {
    "facets": {

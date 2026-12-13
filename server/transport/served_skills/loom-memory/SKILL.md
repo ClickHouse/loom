@@ -1,6 +1,6 @@
 ---
 name: loom-memory
-description: "Loom memory, not code. Use before you write to Loom, when the user states, decides or corrects a fact to keep, and at the end of a substantial task."
+description: "Loom memory, not code. Use before you write to Loom, when the user states, decides or corrects a fact, and when a task ends."
 ---
 
 # loom-memory — write facts a future session can trust

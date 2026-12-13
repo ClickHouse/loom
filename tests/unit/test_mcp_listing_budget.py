@@ -28,6 +28,7 @@ from server.transport.mcp_descriptions import (
     ASSISTANT_TOOL_DESCRIPTIONS,
     ATOMIC_TOOL_DESCRIPTIONS,
     CODING_TOOL_DESCRIPTIONS,
+    OP_POINTERS,
     REVISION_POLICY,
     TOOL_DESCRIPTIONS,
     revision_policy,
@@ -269,6 +270,28 @@ def test_an_unlisted_op_loom_op_routes_is_marked_via_loom_op(
                     )
 
 
+def test_a_listing_of_code_tools_alone_names_no_op_it_leaves_out():
+    """A listing of the code tools alone, the plugin's code mode or a compact `coding`
+    listing bound to a repository, carries no `loom_op`: its texts name only the tools it
+    lists, and a clause pointing at another op (`OP_POINTERS`) is left out."""
+    scope = set_code_scope("acme/code-repo")
+    try:
+        bound = _listing("coding", False, "compact")
+    finally:
+        reset_code_scope(scope)
+    for tools in (bound, _listing("coding", False, "plugin-code")):
+        names = {t["name"] for t in tools}
+        assert "loom_op" not in names and "loom_code_callers" in names
+        listed = {TOOL_TO_OP[n] for n in names}
+        for t in tools:
+            for text in _texts(t):
+                assert _op_refs(text) <= listed, (t["name"], _op_refs(text) - listed)
+    for op, pointers in OP_POINTERS.items():
+        for target, clause in pointers:
+            assert target in OPS, (op, target)
+            assert any(clause in texts.get(op, "") for texts in _SOURCE_TEXTS), (op, target)
+
+
 def test_the_assistant_listing_names_only_its_own_tools():
     """With no loom_op to reach the rest, a text may name only tools the listing carries,
     the synthetic ones included."""
@@ -486,6 +509,28 @@ def test_compact_coding_grep_advertises_common_args_and_help_lists_the_rest():
     assert advanced <= set(help_row["optional"])
 
 
+@pytest.mark.parametrize(
+    ("profile", "listed"),
+    [
+        ("standard", True),
+        ("full", True),
+        ("compact", False),
+        ("plugin", False),
+        ("plugin-code", False),
+    ],
+)
+def test_only_the_full_size_listings_advertise_repo_group_on_callers_and_impact(
+    profile: str, listed: bool
+):
+    """A compact or plugin listing leaves `repo_group` out of code.callers and code.impact,
+    which take it all the same; the coding listing shows it."""
+    tools = {t["name"]: t for t in _listing("coding", False, profile)}
+    for op in ("code.callers", "code.impact"):
+        schema = tools[OPS[op].mcp_tool_name]["inputSchema"]
+        assert ("repo_group" in schema["properties"]) is listed, (profile, op)
+        assert "repo_group" in OPS[op].input_model.model_fields
+
+
 def test_compact_coding_grep_context_bounds_apply_to_the_advertised_type():
     def radius(profile):
         tool = next(t for t in _listing("coding", True, profile) if t["name"] == "loom_code_grep")
@@ -559,10 +604,11 @@ def test_roster_sizes_derive_from_the_registry():
 
 # The most the coding and compact listings may reach: 600 and 200 tokens over 9,800
 # and 3,700. The working ceilings below rise toward these as tools land, never past
-# them; the reply size hint's 24 coding tokens count inside the 600.
+# them; the reply size hint's 24 coding tokens and the 18 of code.callers' pointer to
+# code.diagram count inside the 600.
 CODING_CEILING_END = 10_400
 COMPACT_CEILING_END = 3_900
-CODING_CEILING = 9_864
+CODING_CEILING = 9_998
 COMPACT_CEILING = 3_700
 
 
@@ -583,7 +629,12 @@ def test_listing_budget_chars_over_four():
     # must know its next recall does not return it.
     # `loom_search`'s `include_scoped` field (40 tokens) is on every listing here: it is
     # how an agent reaches the memories kept for its own session or branch.
-    assert _tok({"tools": _listing("core", True)}) <= 10_116
+    # The first sentence of `loom_code_callers` names code.diagram (18 tokens), here and
+    # on the coding listing: no curated listing carries the diagram op.
+    # `repo_group` on code.search, code.grep and code.symbol, with the code.search
+    # sentence that names it (30 tokens).
+    # `repo_group` on code.callers, with the clause on its `cross_repo` block (40 tokens).
+    assert _tok({"tools": _listing("core", True)}) <= 10_203
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
@@ -593,6 +644,10 @@ def test_listing_budget_chars_over_four():
     # The coding listing carries the sentence of `loom_search` that says how to cite a
     # knowledge hit (19 tokens): its agents get the document's link on the hit's line
     # and need the rule that goes with it.
+    # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
+    # coding text that says which mode takes it (51 tokens).
+    # `repo_group` on code.callers and code.impact, with the clause in each text on the
+    # `cross_repo` block it adds (66 tokens).
     assert _tok({"tools": _listing("coding", False)}) <= CODING_CEILING
     assert _tok({"tools": _listing("atomic", False)}) <= 5_103
     # every listed tool on every listing: a text's length depends on the listing,
@@ -797,8 +852,10 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
     Memory mode lists the plugin's listing without its code tools and with the
     duplicate check, which no hook runs there; code mode lists its code tools alone,
     bound to a repository or not. Each tool is exactly as the listing of both planes
-    describes it, and the duplicate check as the compact `coding` listing does. Any
-    other mode, and a mode on another profile, changes nothing."""
+    describes it, and the duplicate check as the compact `coding` listing does, except
+    `loom_code_callers` in code mode: with no `loom_op` there, its text leaves out the
+    pointer at code.diagram. Any other mode, and a mode on another profile, changes
+    nothing."""
     from server.transport.mcp import _capabilities, _listing_params
     from server.transport.mcp_schemas import plugin_profile
 
@@ -809,6 +866,10 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
     code_names = {name for name in both if TOOL_TO_OP.get(name, "").startswith("code.")}
     assert len(both) == 19 and len(code_names) == 13
     described = {t["name"]: t for t in _listing("coding", False, "compact")} | both
+    pointer = "; code.diagram (via loom_op) kind=calls draws them as a Mermaid diagram"
+    callers = both["loom_code_callers"]
+    assert pointer in callers["description"]
+    unpointed = {**callers, "description": callers["description"].replace(pointer, "")}
     listed = {}
     for mode in ("memory", "code"):
         profile = selectors(toolset="coding", schema_profile="plugin", mode=mode)["schema_profile"]
@@ -821,7 +882,10 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
             reset_code_scope(scope)
         listed[mode] = {t["name"]: t for t in unbound}
         for name, tool in listed[mode].items():
-            assert tool == described[name], name
+            if (mode, name) == ("code", "loom_code_callers"):
+                assert tool == unpointed
+            else:
+                assert tool == described[name], name
     assert set(listed["code"]) == code_names
     assert set(listed["memory"]) == (set(both) - code_names) | {"loom_tracker_duplicate_check"}
     assert {"loom_search", "loom_op", "loom_memory_set"} <= set(listed["memory"])
@@ -906,7 +970,9 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # One entry may list the union, within the two budgets added
     union = _listing("core", True) and asyncio.run(mt._tools_descriptor(toolset="coding+tracker"))
     assert len(union) == len(_MCP_CODING_OPS | _MCP_CODE_CORE_OPS | _MCP_TRACKER_OPS) + 3
-    assert _tok({"tools": union}) <= 12_000
+    # `repo_group` on code.callers and code.impact, with the clause in each text on the
+    # `cross_repo` block it adds (66 tokens).
+    assert _tok({"tools": union}) <= 12_066
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 

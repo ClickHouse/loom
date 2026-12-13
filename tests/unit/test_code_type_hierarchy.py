@@ -194,6 +194,21 @@ def test_each_edge_takes_the_kind_of_its_own_seed() -> None:
     ]
 
 
+def test_a_trait_seed_lists_the_classes_that_use_it_as_subtypes() -> None:
+    from server.code.app.symbol.hierarchy import _symbol_hierarchy
+
+    trait = "app.Concerns.HasTotals::HasTotals"
+    seeds = [{"symbol_id": "t", "kind": "trait", "qualified_name": trait, "tier": "treesitter"}]
+    order = "app.Models.Order::Order"
+    repo = _Repo(
+        [], [_edge("o", "t", "treesitter", order, trait)], [{"symbol_id": "o", "kind": "class"}]
+    )
+    out = asyncio.run(_symbol_hierarchy(repo, "o", "n", seeds))  # type: ignore[arg-type]
+    assert [(r["symbol"], r["kind"], r["via"]) for r in out["subtypes"]] == [
+        (order, "class", "extends")
+    ]
+
+
 def test_a_function_seed_reads_no_hierarchy() -> None:
     from server.code.app.symbol.hierarchy import _symbol_hierarchy
 
