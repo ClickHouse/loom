@@ -4828,12 +4828,14 @@ full stop covers it.
      N writes it again, and a delete N-1 serves leaves its record and rows behind until N
      writes the address. N's `knowledge.add`, `upsert` and `bulk_add` answers carry
      `anchor_warnings`, its `knowledge.list` entries their count and its outline the
-     anchor fields, which N-1's lack. N-1's erasure has no step for the two tables, so an
-     erasure it completes leaves their rows in its scope:
-     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes them
-     (the versions written before the saga's census: a namespace's, and for a user every
-     such version of each key holding one of theirs, so a document written since keeps
-     its own) and counts them again. A rollback leaves both tables, which N-1 ignores.
+     anchor fields, which N-1's lack. A list entry carries a count above 0 whatever
+     `fields` names, so no reader names the field, which N-1 refuses with a 422. N-1's
+     erasure has no step for the two tables, so an erasure it completes leaves their rows
+     in its scope: `loom erasure-re-verify --completed-since <rollout start> --resume`
+     deletes them (the versions written before the saga's census: a namespace's, and for
+     a user every such version of each key holding one of theirs, so a document written
+     since keeps its own) and counts them again. A rollback leaves both tables, which N-1
+     ignores.
 
 ## What checks them
 

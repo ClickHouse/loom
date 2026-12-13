@@ -1,5 +1,6 @@
 """`anchor_views`: a document's anchors as the outline serves them, with code details
-only for a caller who reads the repository. CH-free."""
+only for a caller who reads the repository, and the warning count a list row carries.
+CH-free."""
 
 from __future__ import annotations
 
@@ -7,13 +8,13 @@ import asyncio
 import hashlib
 import time
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from server.code.app.repo_scope import Repository
-from server.knowledge.api.models_knowledge import KnowledgeOutlineInput
-from server.knowledge.app import anchor_views, anchoring, code_readers
+from server.knowledge.api.models_knowledge import KnowledgeListInput, KnowledgeOutlineInput
+from server.knowledge.app import anchor_views, anchoring, code_readers, document_reads
 from server.knowledge.app.anchor_views import DocumentAnchors
 from server.knowledge.app.document_reads import _outline_output
 from server.knowledge.domain import anchor_grammar
@@ -22,7 +23,8 @@ from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row
 from server.knowledge.domain.chunking import chunk_document
 from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.domain.sections import DOCUMENT_KEY, SectionLookup, from_record
-from server.knowledge.store.documents import DocumentRow
+from server.knowledge.store import document_parses
+from server.knowledge.store.documents import DocumentListRow, DocumentRow
 
 BILLING = Repository("0123456789", "acme/billing", "acme-billing")
 HEAD = "c" * 40
@@ -292,3 +294,46 @@ async def test_a_document_with_no_record_answers_its_outline_alone(reads: set[st
     assert out.document_anchors == [] and out.anchor_warnings == []
     assert all(e.section_key == "" and e.anchors == [] for e in out.sections)
     assert (out.scope_via, out.anchors_current) == ("none", False)
+
+
+def _list_row(uri: str) -> DocumentListRow:
+    row = {
+        "namespace": "docs",
+        "source_uri": uri,
+        "title": "T",
+        "tags": [],
+        "ingested_at": T0,
+        "superseded_at": None,
+        "chunk_count": 1,
+    }
+    return cast(DocumentListRow, row)
+
+
+async def test_a_list_row_carries_a_warning_count_whatever_fields_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a projected list row leaves out a count above 0 its `fields` do not
+    name (a reader who named it would get a 422 from a build without it), when a row
+    with none grows the key nobody named, or when the counts go unread for a projection."""
+    asked: list[list[tuple[str, str]]] = []
+
+    async def counts(org: str, keys: list[tuple[str, str]]) -> dict[tuple[str, str], int]:
+        asked.append(keys)
+        return {("docs", "warned"): 2}
+
+    monkeypatch.setattr(document_parses, "warning_counts", counts)
+    page = [_list_row("warned"), _list_row("clean")]
+
+    async def listed(fields: list[str]) -> list[dict[str, Any]]:
+        input = KnowledgeListInput(org="acme", namespace="docs", fields=fields)
+        warnings = await document_reads.anchor_warning_counts(input.org, page)
+        return [r.model_dump() for r in document_reads.list_entries(page, input, warnings)]
+
+    bare = {"namespace": "docs", "title": "T"}
+    assert await listed(["title"]) == [
+        {**bare, "source_uri": "warned", "anchor_warnings": 2},
+        {**bare, "source_uri": "clean"},
+    ]
+    assert asked == [[("docs", "warned"), ("docs", "clean")]]
+    named = await listed(["title", "anchor_warnings"])
+    assert [r["anchor_warnings"] for r in named] == [2, 0]

@@ -64,7 +64,7 @@ async def list_directory(input: KnowledgeListInput) -> KnowledgeListOutput:
         by_address = {(r["namespace"], r["source_uri"]): r for r in rows}
         # In path order; a document deleted between the two reads is dropped.
         listed = [by_address[a] for a in addresses if a in by_address]
-        warnings = await document_reads.anchor_warning_counts(input, listed)
+        warnings = await document_reads.anchor_warning_counts(input.org, listed)
     return KnowledgeListOutput(
         rows=document_reads.list_entries(listed, input, warnings),
         prefixes=[

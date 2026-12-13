@@ -3177,7 +3177,8 @@ name.
 A document keeps at most 500 declared anchors and 8 globs without a literal directory
 (such as `**/*.ts`); an entry holds at most 1,024 characters and a glob 200. A write
 answers at most 100 warnings. `knowledge.list` counts each document's warnings in
-`anchor_warnings`.
+`anchor_warnings`. A count above 0 comes with the row whether `fields` names it or not; a
+row with no warnings carries the key only when `fields` is unset or names it.
 
 When recording the sections and anchors fails, the write is still stored and answers no
 warnings; its next write records them.

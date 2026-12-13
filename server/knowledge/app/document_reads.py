@@ -58,10 +58,10 @@ if TYPE_CHECKING:
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
-# A link or a date the document has comes with its list row whatever `fields` names: a
-# reader that asked for one by name would get a 422 from a replica still on a build
-# without it. A projected row of a document without one carries no key for it.
-_LIST_WHEN_SET = ("source_link", "source_modified_at")
+# A link, a date or anchor warnings the document has come with its list row whatever
+# `fields` names: a reader that asked for one by name would get a 422 from a replica still
+# on a build without it. A projected row of a document without one carries no key for it.
+_LIST_WHEN_SET = ("source_link", "source_modified_at", "anchor_warnings")
 
 
 async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
@@ -273,7 +273,7 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
                 limit=input.limit + 1,
                 exclude=withheld.sql,
             )
-            warnings = await anchor_warning_counts(input, ordinary)
+            warnings = await anchor_warning_counts(input.org, ordinary)
         proofs = None
         mirrored = []
         if plan.marked:
@@ -306,15 +306,14 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
 
 
 async def anchor_warning_counts(
-    input: KnowledgeListInput, ordinary: list[DocumentListRow]
+    org: str, ordinary: list[DocumentListRow]
 ) -> dict[tuple[str, str], int]:
-    """The anchor warning count of each live row of `ordinary`, when the caller reads it."""
+    """The anchor warning count of each live row of `ordinary`, read whatever `fields`
+    names (`_LIST_WHEN_SET`)."""
     from server.knowledge.store import document_parses
 
-    if input.fields and "anchor_warnings" not in input.fields:
-        return {}
     keys = [(r["namespace"], r["source_uri"]) for r in ordinary if r["superseded_at"] is None]
-    return await document_parses.warning_counts(input.org, keys)
+    return await document_parses.warning_counts(org, keys)
 
 
 def _list_output(
@@ -367,7 +366,7 @@ def list_entries(
     keep = _resolve_projection(_KnowledgeListEntry, input.fields, always=_LIST_ALWAYS)
     if keep is not None:
         for e in rows:
-            e._projection = keep | {f for f in _LIST_WHEN_SET if getattr(e, f) is not None}
+            e._projection = keep | {f for f in _LIST_WHEN_SET if getattr(e, f)}
     return rows
 
 
