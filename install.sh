@@ -754,7 +754,7 @@ main() {
       elif claude_plugin_is loom@loom enabled; then
         # Checked first: beside clickhouse-loom@loom, this one loads too. One
         # disabled or failed to load loads nothing and is left to the branches below.
-        printf 'Claude Code: loom@loom is installed already and is left as it is; beside clickhouse-loom@loom, both load. To use this server (its options do not carry over, and if your organization'"'"'s policy keeps clickhouse-loom@loom off, ask whoever sets the managed settings to turn it on first, or the move leaves no plugin): claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=%s"\n' "$claude_endpoint"
+        printf 'Claude Code: loom@loom is installed already and is left as it is; beside clickhouse-loom@loom, both load. To use this server (its options do not carry over): claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=%s". If your organization'"'"'s policy keeps clickhouse-loom@loom off, ask whoever sets the managed settings to turn it on first, or the move leaves no plugin.\n' "$claude_endpoint"
         kept=1
       elif grep -Eq '(^|[[:space:]])clickhouse-loom@loom$' "$tmp_dir/claude.plugins"; then
         if claude_plugin_is clickhouse-loom@loom enabled; then
