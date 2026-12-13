@@ -41,9 +41,25 @@ def _cite(key: str, quote: str, *, version: int = 1, namespace: str = "") -> dic
     return {"ref": {**named, "key": key, "version": version}, "quote": quote}
 
 
+# The ten digits of a hexadecimal id as the ten letters after `f`.
+_DIGITS_AS_LETTERS = str.maketrans("0123456789", "ghijklmnop")
+
+
+def _word() -> str:
+    """A random id of 32 letters, as unlike every other as the hexadecimal id it is
+    written from."""
+    return uuid.uuid4().hex.translate(_DIGITS_AS_LETTERS)
+
+
 def _value() -> str:
-    """A fact unlike every other: no conflict check reads two of them as one."""
-    return f"Fact {uuid.uuid4().hex} holds for {uuid.uuid4().hex} and {uuid.uuid4().hex}"
+    """A fact unlike every other: no conflict check reads two of them as one.
+
+    The server grades it no sensitivity: it holds no digit, none of `-_:=@` and no
+    capital but its first letter, and every shape `detect_sensitivity` reads holds one
+    of those. Written from hexadecimal ids, about one value in 6,000 holds a run of 15
+    or 16 digits that reads as a card number and is graded `high`, and a listing
+    answers a null `citation_check` for a `high` proposal."""
+    return f"Fact {_word()} holds for {_word()} and {_word()}"
 
 
 class Space:
