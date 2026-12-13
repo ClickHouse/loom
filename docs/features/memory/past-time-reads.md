@@ -59,6 +59,10 @@ Every answer for another time carries `verdict`. Only `value` and `redacted` set
 | `redacted`              | The version is redacted. The answer is its marker (`redacted_at`, `redaction_reason`).     |
 | `pending`               | The answer can still change: a write at or below the record time may not have landed yet.  |
 
+A read by key with `known_as_of` and no `as_of` judges no version by its status: a key
+whose newest version at the record time is a rejected one answers `value`, with that
+version's text and `status: rejected`.
+
 A `value` answer also carries:
 
 | Field           | Meaning                                                                                                                     |
@@ -130,6 +134,10 @@ call and a `verdict` for each key; `missing` lists the keys with `found: false`.
 | `cut`                     | No version one read counted decides, and the key has more versions at or below the record time than one read counts. |
 | `date_not_stated`         | On an `as_of` read, `count` answers rest on a date the writer did not state.                                         |
 | `below_precision`         | On a list, `count` keys hold two stored rows of one version that differ, so the page rests on either.                |
+
+One read counts a key's newest 256 versions at or below the record time. `cut` is listed
+for a key that holds at least that many, on a read by key and on a list alike, and only
+when none of the 256 decides it.
 
 A gap of a list carries `count`, the number of the page's keys it applies to. A list
 counts a key under `below_precision` when the two rows differ in status, delete stamp
