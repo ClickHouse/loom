@@ -7,7 +7,8 @@ import asyncio
 import json
 import math
 import random
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -26,7 +27,12 @@ from server.code.domain.bundle import Budget, FilePlan, Scope, Unit
 from server.code.domain.extract.lang_reference import REFERENCE_LANG
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.units import estimate_json_tokens, reply_chars
-from server.core.errors import BackendUnavailableError, NotFoundError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    LoomServerError,
+    NotFoundError,
+    ValidationError,
+)
 from server.observability import degradations, invocation
 from server.observability.budget_shape import current_budget_shape
 from server.settings import settings
@@ -289,6 +295,15 @@ def assert_within(out: CodeReadOutput, budget: Budget, *, notes: list[Any] | Non
         assert reply_chars(reply) <= budget.max_chars
     for f in out.bundle.files:  # every `tokens` recomputes from the reply
         assert f.tokens == bundle.block_tokens(f.path, f.text)
+
+
+def sent_budgets(refusal: ValidationError) -> tuple[int, int] | None:
+    """The least and the largest `token_budget` a refusal names, None when it names none."""
+    if str(refusal).startswith("no token_budget leaves room"):
+        return None
+    found = re.search(r"; send one from (\d+) to (\d+)$", str(refusal))
+    assert found is not None, str(refusal)
+    return int(found[1]), int(found[2])
 
 
 # ---- under budget
@@ -832,17 +847,17 @@ def test_plan_and_fit_run_off_the_event_loop(monkeypatch: pytest.MonkeyPatch, en
 def test_the_skeleton_costs_the_same_at_every_budget_of_a_transport(
     env: Env, least: int, most: int, mcp: bool
 ) -> None:
-    # What `minimum_budget` relies on: the least budget it names for the reply's own
-    # fields costs them as the budget it was named at did.
+    # What `budgets_with_room` relies on: a budget it names for the reply's own fields
+    # costs them as the budget it was named at did.
     def skeletons(token_budget: int) -> list[tuple[int, int]]:
         budget = bundle.budget_for(token_budget, mcp=mcp)
         reads = read_bundle._Reads(FakeRepo(env.world), "org", "ns", "src/", budget, 250)  # type: ignore[arg-type]
         block = reads._bundle_block("src/: a summary")
         counts = CountBlock(total_tokens=9_999, files=12, budget=budget.budget, fits=False)
         return [
-            reads.skeleton(bundle=block),
+            reads.skeleton(bundle_block=block),
             reads.skeleton(counts=counts),
-            reads.skeleton(bundle=block, counts=counts),
+            reads.skeleton(bundle_block=block, counts=counts),
         ]
 
     assert skeletons(least) == skeletons(most)
@@ -914,6 +929,26 @@ def test_a_blob_missing_from_the_mirror_is_served_and_not_kept(env: Env) -> None
     assert env.store.rows == {}
     env.call(prefix="")
     assert env.world.file_reads == 2  # built again, not served from a cache
+
+
+def test_a_build_over_its_budget_answers_500_and_is_not_kept(
+    monkeypatch: pytest.MonkeyPatch, env: Env
+) -> None:
+    # A planner bug: the build is checked before the cache can keep it, so the next call
+    # builds again instead of every replica answering 500 from the cache.
+    env.world.add("a.py", "x = 1\n")
+    real_fit = bundle.fit
+
+    def oversized(*a: Any) -> bundle.Fitted:
+        fitted = real_fit(*a)
+        row = {"path": "b.py", "blob": "b" * 40, "mode": "full", "tokens": 1, "text": "x" * 80_000}
+        return replace(fitted, files=[*fitted.files, row])
+
+    monkeypatch.setattr(bundle, "fit", oversized)
+    for _ in range(2):
+        with pytest.raises(LoomServerError, match="exceeded its budget"):
+            env.call(prefix="")
+    assert env.world.file_reads == 2 and env.store.rows == {}
 
 
 def test_a_blob_that_is_not_utf8_is_kept(env: Env) -> None:
@@ -1011,18 +1046,33 @@ def test_past_2000_files_the_reply_is_counts_and_an_empty_bundle(
     assert bundle.reply_tokens(dumped(out)) <= out.bundle.total_tokens <= 16_000
 
 
-def test_past_2000_files_too_small_a_budget_names_the_least_that_fits(env: Env) -> None:
+def test_past_2000_files_the_total_stays_within_the_budget(env: Env) -> None:
+    # The children are costed inside the counts block, whose estimate floors the sum of
+    # the block and the rows, so they fit a token less than the block leaves.
+    for i in range(2_001):
+        env.world.add(f"big/d{i % 250}/f{i}.py", "x = 1\n")
+    for token_budget in range(500, 700, 3):
+        out = env.call(mcp=True, prefix="big/", token_budget=token_budget)
+        assert out.bundle is not None and out.counts is not None
+        effective = bundle.budget_for(token_budget, mcp=True).effective
+        assert bundle.reply_tokens(dumped(out)) <= out.bundle.total_tokens <= effective
+
+
+def test_past_2000_files_too_small_a_budget_names_the_budgets_that_fit(env: Env) -> None:
     root = "q" * 600 + "/"
     for i in range(2_001):
         env.world.add(f"{root}d{i % 3}/f{i}.py", "x = 1\n")
-    with pytest.raises(ValidationError, match=r"send at least (\d+)") as e:
+    with pytest.raises(ValidationError) as e:
         env.call(mcp=True, prefix=root, token_budget=500)
-    least = int(str(e.value).rsplit(" ", 1)[1])
-    out = env.call(mcp=True, prefix=root, token_budget=least)
+    sent = sent_budgets(e.value)
+    assert sent is not None and sent[1] == bundle.MCP_MAX
+    out = env.call(mcp=True, prefix=root, token_budget=sent[0])
     assert out.bundle is not None and out.counts is not None and out.bundle.files == []
     reply = dumped(out)
     assert bundle.reply_tokens(reply) <= out.bundle.total_tokens
-    assert out.bundle.total_tokens <= bundle.budget_for(least, mcp=True).effective
+    assert out.bundle.total_tokens <= bundle.budget_for(sent[0], mcp=True).effective
+    with pytest.raises(ValidationError):
+        env.call(mcp=True, prefix=root, token_budget=sent[0] - 1)
 
 
 def test_reference_files_are_counted_and_left_out(env: Env) -> None:
@@ -1040,14 +1090,64 @@ def test_an_empty_scope_is_not_found(env: Env) -> None:
         env.call(prefix="nope/")
 
 
-def test_too_small_a_budget_names_the_least_that_fits(env: Env) -> None:
+def test_too_small_a_budget_names_the_budgets_that_fit(env: Env) -> None:
     for i in range(50):
         env.world.add(f"p/{'n' * 300}{i}.py", "x = 1\n" * 50)
-    with pytest.raises(ValidationError, match=r"send at least (\d+)") as e:
+    with pytest.raises(ValidationError) as e:
         env.call(prefix="p/", token_budget=500)
-    least = int(str(e.value).rsplit(" ", 1)[1])
-    out = env.call(prefix="p/", token_budget=least)
-    assert_within(out, bundle.budget_for(least, mcp=False))
+    sent = sent_budgets(e.value)
+    assert sent is not None and sent[1] == bundle.HTTP_MAX
+    out = env.call(prefix="p/", token_budget=sent[0])
+    assert_within(out, bundle.budget_for(sent[0], mcp=False))
+    with pytest.raises(ValidationError):
+        env.call(prefix="p/", token_budget=sent[0] - 1)
+
+
+@pytest.mark.parametrize(
+    ("root", "lengths", "outcomes"),
+    [
+        # Past about 13,000 characters the summary bound, which costs the longest path
+        # three times, leaves MCP's largest budget no room in its tokens.
+        ("p/", range(12_000, 15_001, 500), {"from", "none"}),
+        # The prefix, in the summary once, escapes to 6,000 characters (\u00e9 each) and
+        # costs 250 tokens: the characters run out first, and since the left-out rows'
+        # room grows with the budget, the budgets served can stop short of the largest.
+        ("\u00e9" * 1_000 + "/", range(5_800, 6_301, 100), {"from", "capped", "none"}),
+    ],
+)
+def test_over_mcp_a_refusal_names_only_budgets_that_are_served(
+    monkeypatch: pytest.MonkeyPatch, root: str, lengths: range, outcomes: set[str]
+) -> None:
+    # A path a crafted repository can hold: git bounds no path's length.
+    seen = set()
+    for length in lengths:
+        world = World()
+        world.add(f"{root}{'n' * length}.py", "x = 1\n")
+        env = install(monkeypatch, world)
+        sent: set[tuple[int, int] | None] = set()
+        for token_budget in (bundle.MIN_BUDGET, bundle.MCP_MAX):
+            try:
+                out = env.call(mcp=True, prefix=root, token_budget=token_budget)
+            except ValidationError as e:
+                sent.add(sent_budgets(e))
+                continue
+            assert_within(out, bundle.budget_for(token_budget, mcp=True))
+        for named in sent:
+            if named is None:  # no budget is served: the largest is refused too
+                seen.add("none")
+                with pytest.raises(ValidationError, match="read a narrower prefix"):
+                    env.call(mcp=True, prefix=root, token_budget=bundle.MCP_MAX)
+                continue
+            least, most = named
+            seen.add("capped" if most < bundle.MCP_MAX else "from")
+            for token_budget in (least, most):
+                out = env.call(mcp=True, prefix=root, token_budget=token_budget)
+                assert_within(out, bundle.budget_for(token_budget, mcp=True))
+            for token_budget in (least - 1, most + 1):
+                if bundle.MIN_BUDGET <= token_budget <= bundle.MCP_MAX:
+                    with pytest.raises(ValidationError):
+                        env.call(mcp=True, prefix=root, token_budget=token_budget)
+    assert seen == outcomes
 
 
 def test_outline_rows_are_read_up_to_what_the_budget_could_carry(env: Env) -> None:

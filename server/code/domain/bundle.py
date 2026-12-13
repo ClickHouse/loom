@@ -26,6 +26,7 @@ from server.code.domain.units import (
 )
 
 DEFAULT_BUDGET = 16_000
+MIN_BUDGET = 500
 MCP_MAX = 20_000
 HTTP_MAX = 64_000
 MCP_FILL = 0.85
@@ -114,8 +115,8 @@ def budget_for(token_budget: int | None, *, mcp: bool) -> Budget:
 
 def largest_budget(budget: Budget) -> Budget:
     """The largest budget of `budget`'s transport. The reply's own fields costed with its
-    numbers cost the same at every budget of the transport, so the least budget
-    `minimum_budget` names for them still holds once it is sent."""
+    numbers cost the same at every budget of the transport, so the budgets
+    `budgets_with_room` names for them still hold once one is sent."""
     mcp = budget.max_chars is not None
     return budget_for(MCP_MAX if mcp else HTTP_MAX, mcp=mcp)
 
@@ -476,24 +477,44 @@ def whole_summary_reserve(prefix: str, budget: Budget) -> int:
     return max(SUMMARY_PLAN_CHARS, len(json.dumps(longest, ensure_ascii=False)) - 2)
 
 
-def minimum_budget(
-    budget: Budget, skeleton_tokens: int, skeleton_chars: int, *, left_out: bool = True
-) -> int:
-    """0 when the reply's own fields (`skeleton_*`) and, with `left_out`, the left-out
-    rows' room fit the budget, else the smallest `token_budget` that gives them room."""
-
-    def room(effective: int) -> int:
-        return left_out_room(effective) if left_out else 0
-
-    chars_fit = (
-        budget.max_chars is None or skeleton_chars + 4 * room(budget.effective) <= budget.max_chars
+def _room(
+    budget: Budget, skeleton_tokens: int, skeleton_chars: int, left_out: bool
+) -> tuple[bool, bool]:
+    """`leaves_room`'s two checks: (in tokens, in characters)."""
+    room = left_out_room(budget.effective) if left_out else 0
+    return (
+        skeleton_tokens + room <= budget.effective,
+        budget.max_chars is None or skeleton_chars + 4 * room <= budget.max_chars,
     )
-    if skeleton_tokens + room(budget.effective) <= budget.effective and chars_fit:
-        return 0
-    effective = skeleton_tokens
-    while effective < skeleton_tokens + room(effective):
-        effective = skeleton_tokens + room(effective)
-    return math.ceil(effective / budget.fill) + 1
+
+
+def leaves_room(
+    budget: Budget, skeleton_tokens: int, skeleton_chars: int, *, left_out: bool = True
+) -> bool:
+    """Whether `budget` leaves room for the reply's own fields (`skeleton_*`) and, with
+    `left_out`, the left-out rows' room: in its tokens, and over MCP in its characters."""
+    return all(_room(budget, skeleton_tokens, skeleton_chars, left_out))
+
+
+def budgets_with_room(
+    budget: Budget, skeleton_tokens: int, skeleton_chars: int, *, left_out: bool = True
+) -> tuple[int, int] | None:
+    """The least and the largest `token_budget` from MIN_BUDGET to the largest budget of
+    `budget`'s transport that leave room (`leaves_room`), None when none does. A larger
+    budget has more room in tokens and, since the left-out rows' room grows with it, less
+    in characters, so the budgets with room are one run."""
+    mcp = budget.max_chars is not None
+    sent = range(MIN_BUDGET, largest_budget(budget).budget + 1)
+
+    def room(token_budget: int) -> tuple[bool, bool]:
+        at = budget_for(token_budget, mcp=mcp)
+        return _room(at, skeleton_tokens, skeleton_chars, left_out)
+
+    least = bisect.bisect_left(sent, True, key=lambda n: room(n)[0])
+    if least == len(sent) or not room(sent[least])[1]:
+        return None
+    end = bisect.bisect_left(sent, True, lo=least, key=lambda n: not room(n)[1])
+    return sent[least], sent[end - 1]
 
 
 @dataclass(frozen=True)
@@ -601,7 +622,7 @@ def fit(
     tokens and, over MCP, its characters; then the bodies that still fit are added at
     their exact cost. `skeleton` is the (tokens, characters) of the reply without its
     files and left-out rows, with the `summary_bound`, as_of and transport allowance;
-    `minimum_budget` has checked that the one it was planned with leaves room. `whole` is
+    `leaves_room` has checked that the one it was planned with leaves room. `whole` is
     the same with the exact summary of every file whole, which costs the reply while no
     file is demoted."""
     unread = _drop_unread(files, scope)
@@ -687,7 +708,7 @@ class _Reply:
                 b = self.blocks[outlines.pop().path]
                 b.f.mode = "left_out"
             else:
-                return  # every file left out: `minimum_budget` kept room for the rest
+                return  # every file left out: `leaves_room` kept room for the rest
             self._remeasure(b)
 
     def _remeasure(self, b: _Block) -> None:

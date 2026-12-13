@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field
 
 from server.code.api.models_common import _CodeIdentity, _LessonsOut, _ResultLessons
+from server.code.domain.bundle import HTTP_MAX, MIN_BUDGET
 from server.code.domain.units import TOKENIZER_NOTE
 
 # not a setting: the request schema publishes this string length.
@@ -47,7 +48,7 @@ class CodeReadInput(_CodeIdentity, _ResultLessons):
     prefix: str | None = Field(None, max_length=1024)
     # The bundle's cap in estimated tokens: default 16000; over MCP at most 20000, filled
     # to 85 % and never over 12000 so the reply stays under 48000 characters.
-    token_budget: int | None = Field(None, ge=500, le=64_000)
+    token_budget: int | None = Field(None, ge=MIN_BUDGET, le=HTTP_MAX)
     # With prefix: estimated tokens per child directory and whether the scope fits whole,
     # no source.
     count_only: bool = False
@@ -123,10 +124,11 @@ class CountBlock(BaseModel):
     budget: int
     # Whether every file whole fits the effective budget (`budget` x 0.85 over MCP, at most
     # 12000) by its size estimate, the scope is within 2000 files and holds no file a
-    # bundle does not read whole (a notebook, a file past the per-file read cap), and the
-    # budget leaves a bundle room for its own fields (else the bundle is a 422). A bundle
-    # then reads each whole, given its source; a file whose JSON-escaped text runs longer
-    # than the estimate (tabs, quotes, non-ASCII) can still come back as an outline.
+    # bundle does not read whole (a notebook, a file past the per-file read cap, a row
+    # without a blob id), and the budget leaves a bundle room for its own fields (else the
+    # bundle is a 422). A bundle then reads each whole, given its source; a file whose
+    # JSON-escaped text runs longer than the estimate (tabs, quotes, non-ASCII) can still
+    # come back as an outline.
     fits: bool
 
 

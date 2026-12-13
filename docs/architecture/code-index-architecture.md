@@ -1069,18 +1069,24 @@ plans and fits it without I/O; `server/code/store/index/bundle.py` holds its sta
   (its as_of block and the notes recorded before the build, rounded up to 250
   characters), and 50 tokens for the fields the transport adds (`namespace_resolved`, a
   default-namespace note). A note recorded after the plan, from a failed source read,
-  comes out of the room kept for left-out rows. A budget too small for those fields is
-  refused with the least budget that fits, a scope of more than 2,000 files included;
-  the fields cost the same at every budget of the transport, so the budget named is
-  enough. The serialized reply, its `degraded` notes included, is checked again before it
-  is sent; a miss is logged and answers 500, never an oversized reply.
+  comes out of the room kept for left-out rows. A budget without room for those fields
+  is refused, a scope of more than 2,000 files included, with the least and the largest
+  `token_budget` of the transport that have room: room in tokens grows with the budget,
+  and over MCP room in characters shrinks with it, since the left-out rows' room grows.
+  The fields cost the same at every budget of the transport, so a budget named is served
+  when it is sent. When no budget of the transport has room, the refusal says so and
+  names no budget. The serialized reply, its `degraded` notes included, is checked inside
+  the build, with what the request adds costed at its reserve, so a miss is never cached,
+  and again before it is sent; a miss is logged and answers 500, never an oversized
+  reply.
 - **Cache.** Bundles and counts are `CommitCache` kinds `read_bundle` and `read_count`,
   keyed by the prefix, budget, fill, the request's reserve and graph stamp, and built at
-  a stable head. A request that ran or waited on a build is held to the `prefix_bundle`
-  latency budget and traced as built; a hit keeps `code.read`'s base budget. A bundle
-  without a mirror, with a blob the mirror does not hold or with a failed fan-in read is
-  served and not kept. A blob that is not UTF-8 gives its file an outline, and the bundle
-  is kept, since the blob id addresses its content.
+  a stable head. A request that ran or waited on a build is traced as built. A bundle
+  request that did is held to the `prefix_bundle` latency budget; a count, and any hit,
+  keeps `code.read`'s base budget. A bundle without a mirror, with a blob the mirror does
+  not hold or with a failed fan-in read is served and not kept. A blob that is not UTF-8
+  gives its file an outline, and the bundle is kept, since the blob id addresses its
+  content.
 
 ## Query patterns
 

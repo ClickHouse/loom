@@ -504,19 +504,21 @@ against o200k_base, and `tokenizer` says that other tokenizers count differently
 per child directory, most first (up to 200), and `fits`, whether every file whole fits
 the effective budget (`token_budget` × 0.85 over MCP, at most 12,000) by its size
 estimate. A bundle reads every indexed file whole, an empty one included, except a
-notebook (its outline) and a file larger than `code_ingest_max_file_bytes`; while the
-scope holds either, `fits` is false. A bundle then reads each file whole when the server
-holds its source, though a file whose JSON-escaped text runs longer than the estimate
-(tabs, quotes, non-ASCII) can still come back as an outline. A budget too small for a
-bundle's own fields (its summary at its longest for the scope's file count and longest
-path, `as_of`, room for left-out rows) is refused with a 422 that names the least budget
-with room for them, and `fits` is false at any budget the bundle refuses. A scope of
-more than 2,000 files answers with its counts and an empty bundle (and `fits` false):
-read a child directory. Vendored and excluded paths are never indexed, so no bundle
-holds them; a generated file, whose declarations the index holds without its text, is
-read as any other file. Expected-output fixtures are counted in the summary and left
-out. A bundle carries no lessons. On a server without a mirror of the repository, a
-bundle holds outlines only and says so.
+notebook (its outline), a file larger than `code_ingest_max_file_bytes` and a row
+without a blob id; while the scope holds any of them, `fits` is false. A bundle then
+reads each file whole when the server holds its source, though a file whose JSON-escaped
+text runs longer than the estimate (tabs, quotes, non-ASCII) can still come back as an
+outline. A budget without room for a bundle's own fields (its summary at its longest for
+the scope's file count and longest path, `as_of`, room for left-out rows) is refused
+with a 422 that names the least and the largest `token_budget` with room for them, or,
+when no budget of the transport has room, says to read a narrower prefix; `fits` is
+false at any budget the bundle refuses. A scope of more than 2,000 files answers with
+its counts and an empty bundle (and `fits` false): read a child directory. Vendored and
+excluded paths are never indexed, so no bundle holds them; a generated file, whose
+declarations the index holds without its text, is read as any other file.
+Expected-output fixtures are counted in the summary and left out. A bundle carries no
+lessons. On a server without a mirror of the repository, a bundle holds outlines only
+and says so.
 
 A caller with a clock of its own passes `deadline_ms` to `code.grep` or `code.search`
 (clamped to 200–60000; 0 means none, and unset takes `LOOM_CODE_SEARCH_DEADLINE_MS`):

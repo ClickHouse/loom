@@ -132,6 +132,8 @@ async def handle(input: CodeReadInput, org: str, ns: str, started: float) -> Cod
         )
         if at != head or graph_stamp(await repo.all_state(org, ns)) != stamp:
             degradations.unkeepable()  # served, but it answers to another commit or stamp
+        # Checked before the cache can keep it, with what the request adds at `reserve`.
+        _check(_output(payload, {}), budget, reserve)
         return payload
 
     cache = COUNT_CACHE if count else BUNDLE_CACHE
@@ -143,19 +145,24 @@ async def handle(input: CodeReadInput, org: str, ns: str, started: float) -> Cod
         # budget. Noted here: `build` runs in the cache's fill task, whose context does not
         # reach this request.
         note_budget_shape(route if built else "")
-    out = CodeReadOutput(results=[], as_of=as_of, trace_run_id=new_trace_run_id(), **payload)
+    out = _output(payload, as_of)
     _check(out, budget)
     _trace(input, out, org, ns, prefix, budget, route, started, cached=not built)
     return out
 
 
-def _check(out: CodeReadOutput, budget: Budget) -> None:
-    """The reply as the transport will write it, its `degraded` notes included: a bundle
-    within its effective budget, and over MCP every reply within its characters. A miss
-    is a bug, never sent."""
+def _output(payload: dict[str, Any], as_of: dict[str, Any]) -> CodeReadOutput:
+    return CodeReadOutput(results=[], as_of=as_of, trace_run_id=new_trace_run_id(), **payload)
+
+
+def _check(out: CodeReadOutput, budget: Budget, reserve: int = 0) -> None:
+    """The reply as the transport will write it, its `degraded` notes included, and
+    `reserve` characters for what the request adds when it is checked in the build: a
+    bundle within its effective budget, and over MCP every reply within its characters.
+    A miss is a bug, neither sent nor cached."""
     dumped = degradations.on_response(out.model_dump(mode="json"))
-    tokens = bundle.reply_tokens(dumped) if out.bundle is not None else 0
-    chars = reply_chars(dumped)
+    tokens = bundle.reply_tokens(dumped) + math.ceil(reserve / 4) if out.bundle is not None else 0
+    chars = reply_chars(dumped) + reserve
     if tokens <= budget.effective and (budget.max_chars is None or chars <= budget.max_chars):
         return
     files = len(out.bundle.files) if out.bundle is not None else 0
@@ -241,7 +248,7 @@ class _Reads:
         self.indexed: tuple[str, ...] = self.cfg.path_prefixes if self.cfg is not None else ()
 
     def skeleton(
-        self, *, bundle: BundleBlock | None = None, counts: CountBlock | None = None
+        self, *, bundle_block: BundleBlock | None = None, counts: CountBlock | None = None
     ) -> tuple[int, int]:
         """(tokens, characters) of the reply without its files, left-out rows or
         children: its `bundle` and `counts` blocks, each costed with the numbers of the
@@ -249,15 +256,13 @@ class _Reads:
         at every budget (`largest_budget`), with the notes this build has recorded, the
         request's reserve and the transport's allowance."""
         largest = largest_budget(self.budget)
-        if bundle is not None:
-            bundle = bundle.model_copy(
+        if bundle_block is not None:
+            bundle_block = bundle_block.model_copy(
                 update={"budget": largest.budget, "total_tokens": largest.effective}
             )
         if counts is not None:
             counts = counts.model_copy(update={"budget": largest.budget})
-        reply = CodeReadOutput(
-            results=[], as_of={}, trace_run_id=new_trace_run_id(), bundle=bundle, counts=counts
-        )
+        reply = _output({"bundle": bundle_block, "counts": counts}, {})
         dumped = degradations.on_response(reply.model_dump(mode="json"))
         reserve = self.reserve
         tokens = estimate_json_tokens(dumped) + math.ceil(reserve / 4) + TRANSPORT_ALLOWANCE
@@ -288,12 +293,22 @@ class _Reads:
         """The reply's tokens besides its files with the summary of every file whole at
         its longest: what a count's `fits` and a bundle's all-whole check both reserve."""
         text = "x" * bundle.whole_summary_reserve(self.prefix, self.budget)
-        return self.skeleton(bundle=self._bundle_block(text))[0]
+        return self.skeleton(bundle_block=self._bundle_block(text))[0]
 
-    def _too_small(self, need: int) -> ValidationError:
+    def _too_small(self, tokens: int, chars: int, *, left_out: bool = True) -> ValidationError:
+        """The refusal of a budget without room for the reply's own fields (`tokens` and
+        `chars`, `bundle.leaves_room`): it names the budgets of the transport with room,
+        or that none has."""
+        sent = bundle.budgets_with_room(self.budget, tokens, chars, left_out=left_out)
+        if sent is None:
+            return ValidationError(
+                f"no token_budget leaves room for a bundle of '{self.prefix}' beside its own "
+                "fields over this transport; read a narrower prefix"
+            )
+        least, most = sent
         return ValidationError(
             f"token_budget {self.budget.requested} leaves no room for a bundle of "
-            f"'{self.prefix}' beside its own fields; send at least {need}"
+            f"'{self.prefix}' beside its own fields; send one from {least} to {most}"
         )
 
     async def counts(self) -> dict[str, Any]:
@@ -322,14 +337,14 @@ class _Reads:
             budget=b.budget,
             fits=self._fits(totals),
         )
-        tokens, chars = self.skeleton(counts=block, bundle=bundle_block)
-        if bundle_block is not None and (
-            need := bundle.minimum_budget(b, tokens, chars, left_out=False)
-        ):
-            raise self._too_small(need)
+        tokens, chars = self.skeleton(counts=block, bundle_block=bundle_block)
+        if bundle_block is not None and not bundle.leaves_room(b, tokens, chars, left_out=False):
+            raise self._too_small(tokens, chars, left_out=False)
+        # The rows are costed inside the counts block, whose estimate floors their sum with
+        # the block's: up to a token more than the two floored apart.
         shown, _, _ = bundle.fit_rows(
             map(bundle.json_lengths, children),
-            tokens=b.effective - tokens if bundle_block is not None else None,
+            tokens=b.effective - tokens - 1 if bundle_block is not None else None,
             chars=b.max_chars - chars if b.max_chars is not None else None,
         )
         return CountBlock.model_validate(
@@ -354,7 +369,7 @@ class _Reads:
         ):
             return False
         bound = self._bound(files, tokens, totals["widest_path"])
-        return not bundle.minimum_budget(b, *self.skeleton(bundle=bound))
+        return bundle.leaves_room(b, *self.skeleton(bundle_block=bound))
 
     async def bundle(self) -> dict[str, Any]:
         b = self.budget
@@ -390,9 +405,9 @@ class _Reads:
         )
         widest = max(bundle.escaped_len(f.path) for f in files)
         bound = self._bound(scope.files, scope.tokens, widest)
-        skeleton = self.skeleton(bundle=bound)
-        if need := bundle.minimum_budget(b, *skeleton):
-            raise self._too_small(need)
+        skeleton = self.skeleton(bundle_block=bound)
+        if not bundle.leaves_room(b, *skeleton):
+            raise self._too_small(*skeleton)
         await asyncio.to_thread(bundle.plan, files, b, skeleton[0], self._whole_reserve())
         with code_span("bundle.blobs"):
             await self._sources(git_dir, files, cap)
@@ -401,8 +416,8 @@ class _Reads:
         )
         # Costed again: a failed read has noted it since.
         skeleton, whole = (
-            self.skeleton(bundle=bound),
-            self.skeleton(bundle=self._bundle_block(said)),
+            self.skeleton(bundle_block=bound),
+            self.skeleton(bundle_block=self._bundle_block(said)),
         )
         with code_span("bundle.exact"):
             fitted = await asyncio.to_thread(bundle.fit, files, b, scope, skeleton, whole)
@@ -426,7 +441,7 @@ class _Reads:
         )
         empty = self._bundle_block(said)
         counts = await self._count_block(bundle_block=empty)
-        tokens, _ = self.skeleton(bundle=empty, counts=counts)
+        tokens, _ = self.skeleton(bundle_block=empty, counts=counts)
         return {
             "bundle": empty.model_copy(update={"total_tokens": tokens}).model_dump(),
             "counts": counts.model_dump(),
