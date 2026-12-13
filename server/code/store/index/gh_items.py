@@ -247,7 +247,9 @@ class GhItemsMixin(CodeRepoBase):
 
     async def branch_states(self, org: str, ns: str, names: list[str]) -> dict[str, dict[str, Any]]:
         """branch name -> the newest merged PR opened from it (`head_ref`): `pr` its number
-        and `last_merged_at` its merge time. A branch no merged PR came from is absent. A
+        and `last_merged_at` its merge time. A name matches the head branch in any case:
+        `names` come with their ASCII letters lowercased, and the answer is keyed by
+        ClickHouse's `lower(head_ref)`. A branch no merged PR came from is absent. A
         thousand names a statement, one row per name, over one trunk's merged PRs."""
         out: dict[str, dict[str, Any]] = {}
         # '' is what a row written before the column holds, never a branch
@@ -256,18 +258,18 @@ class GhItemsMixin(CodeRepoBase):
             # argMax as the alias, an aggregate inside an aggregate (ILLEGAL_AGGREGATION).
             rows = await self._ch.query_all(
                 """
-                SELECT head_ref, argMax(pr_number, merged_at) AS pr,
+                SELECT lower(head_ref) AS branch, argMax(pr_number, merged_at) AS pr,
                        max(merged_at) AS last_merged_at
                 FROM loom.code_pr_history FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
-                  AND head_ref IN {names:Array(String)} AND tombstoned_at IS NULL
-                GROUP BY head_ref
+                  AND lower(head_ref) IN {names:Array(String)} AND tombstoned_at IS NULL
+                GROUP BY branch
                 LIMIT {lim:UInt32}
                 """,
                 {"org": org, "ns": ns, "names": list(part), "lim": len(part)},
             )
             for r in rows:
-                out[str(r["head_ref"])] = r
+                out[str(r["branch"])] = r
         return out
 
     async def merged_past_head(self, org: str, ns: str, pr_number: int) -> bool:

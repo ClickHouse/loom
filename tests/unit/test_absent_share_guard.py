@@ -22,6 +22,7 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.settings import settings
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.principals import acting_as, principal
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
 

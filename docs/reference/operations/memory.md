@@ -1635,7 +1635,7 @@ List memory keys under this identity, optionally filtered.
 | `contains` | `str \| None` | `None` | Only rows whose value or key holds this text, any case (a high row by its key only) — the keyword filter of a browse page's search box, which must find every row that names a word (a ranked search returns its top k and misses the rest). |
 | `marker` | `str` | `''` | Only the memory whose id starts with this marker's 12 hex digits ("loom:<12>.<8>", the marker an instruction-file line or a rules PR carries), in this namespace. |
 | `instruction_state` | `Literal['', 'present', 'declined']` | `''` | Only memories a repository's instruction file carries (`present`, a kept line included) or whose line a review declined (`declined`, an undone decline left out). '' = no filter. |
-| `applies` | `Literal['', 'session', 'branch', 'person']` | `''` | Only memories kept for one session, one branch or one person (`fact_scope`). '' = no filter. |
+| `applies` | `Literal['', 'session', 'branch', 'person', 'ended']` | `''` | Only memories kept for one session, one branch or one person (`fact_scope`), or the session and branch memories that `ended` (the session idled, the branch merged). '' = no filter. |
 | `pinned_only` | `bool` | `False` | Only pinned rows. |
 | `conflicted_only` | `bool` | `False` | Only rows whose status is `conflicted`, each listed as its own row (another agent's or user's row under the same key is not). |
 | `undecided_only` | `bool` | `False` | Only rows that read undecided (memory_stage.UNDECIDED_SQL): an idea put forward and never decided, or a coding capture's preference, decision or constraint said by the assistant alone. |
@@ -2164,7 +2164,7 @@ Re-embed a namespace's memories with no vector of the current embedding model (a
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `200` | Max rows per call (bounded to avoid spiking the embedder / holding CH locks). |
 | `force` | `bool` | `False` | Also re-embed rows already matching the current model (force a clean rebuild). |
-| `cursor` | `str \| None` | `None` | The previous call's next_cursor, to go on below the memories it read; omit to start at the newest memory. |
+| `cursor` | `str \| None` | `None` | The previous call's next_cursor, to go on below the last memory it embedded or left out; omit to start at the newest memory. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

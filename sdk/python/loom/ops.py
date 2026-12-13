@@ -2880,7 +2880,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "stable",
-        50,
+        115,
         False,
         False,
     ),
@@ -3060,7 +3060,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "experimental",
-        100,
+        165,
         True,
         False,
     ),
@@ -3880,7 +3880,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "experimental",
-        100,
+        165,
         False,
         False,
     ),
@@ -11030,6 +11030,7 @@ class ContextPackInput(TypedDict, total=False):
     include_decisions: NotRequired[bool]
     reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
+    scoped_ended_since: NotRequired[Optional[str]]
 
 
 class ContextPackBody(TypedDict, total=False):
@@ -11080,6 +11081,7 @@ class ContextPackBody(TypedDict, total=False):
     include_decisions: NotRequired[bool]
     reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
+    scoped_ended_since: NotRequired[Optional[str]]
 
 
 class ContextPackOutput(TypedDict, total=False):
@@ -11101,6 +11103,7 @@ class ContextPackOutput(TypedDict, total=False):
     procedure_keys_withheld: NotRequired[list[str]]
     partial: NotRequired[bool]
     partial_reason: NotRequired[str]
+    scoped_ended: NotRequired[Optional["ScopedEnded"]]
 
 
 class ContextBlock(TypedDict, total=False):
@@ -11119,6 +11122,11 @@ class ContextUseGuidance(TypedDict, total=False):
     citation: Required[str]
     item_index: Required[int]
     use_guidance: Required["UseGuidance"]
+
+
+class ScopedEnded(TypedDict, total=False):
+    count: NotRequired[int]
+    keys: NotRequired[list[str]]
 
 
 class ConversationAppendInput(TypedDict, total=False):
@@ -13810,6 +13818,10 @@ class KnowledgeAddBody(TypedDict, total=False):
 
 
 class KnowledgeAddOutput(TypedDict, total=False):
+    outcome: NotRequired[Optional[Literal["published", "unchanged", "deleted", "updated"]]]
+    revision: NotRequired[Optional[int]]
+    written: NotRequired[Optional[bool]]
+    conflict: NotRequired[bool]
     doc_id: Required[str]
     chunks_created: Required[int]
     embedding_model: Required[str]
@@ -13857,6 +13869,7 @@ class KnowledgeBulkAddOutput(TypedDict, total=False):
     written: Required[list["KnowledgeBulkEntryResult"]]
     unchanged: NotRequired[list[str]]
     skipped_checks_required: NotRequired[list["DocumentChecksHeld"]]
+    outcomes: NotRequired[Optional[list["KnowledgeBulkEntryOutcome"]]]
     embedding_model: Required[str]
     embedding_dim: Required[int]
 
@@ -13878,6 +13891,20 @@ class DocumentChecksHeld(TypedDict, total=False):
     failed: NotRequired[Optional[int]]
     unavailable: NotRequired[Optional[int]]
     content_sha256: NotRequired[str]
+
+
+class KnowledgeBulkEntryOutcome(TypedDict, total=False):
+    source_uri: Required[str]
+    outcome: Required[Literal["published", "unchanged", "refused"]]
+    revision: Required[int]
+    written: Required[bool]
+    conflict: NotRequired[bool]
+    refused: NotRequired[Optional["KnowledgeEntryRefusal"]]
+
+
+class KnowledgeEntryRefusal(TypedDict, total=False):
+    code: Required[str]
+    reason: NotRequired[str]
 
 
 class KnowledgeBulkDeleteInput(TypedDict, total=False):
@@ -14588,6 +14615,10 @@ class KnowledgeDeleteBody(TypedDict, total=False):
 
 
 class KnowledgeDeleteOutput(TypedDict, total=False):
+    outcome: NotRequired[Optional[Literal["published", "unchanged", "deleted", "updated"]]]
+    revision: NotRequired[Optional[int]]
+    written: NotRequired[Optional[bool]]
+    conflict: NotRequired[bool]
     deleted: Required[bool]
     chunks_tombstoned: Required[int]
 
@@ -17810,6 +17841,10 @@ class KnowledgeUpdateMetadataBody(TypedDict, total=False):
 
 
 class KnowledgeUpdateMetadataOutput(TypedDict, total=False):
+    outcome: NotRequired[Optional[Literal["published", "unchanged", "deleted", "updated"]]]
+    revision: NotRequired[Optional[int]]
+    written: NotRequired[Optional[bool]]
+    conflict: NotRequired[bool]
     updated: Required[bool]
     title: NotRequired[str]
     description: NotRequired[str]
@@ -17860,6 +17895,10 @@ class KnowledgeUpsertBody(TypedDict, total=False):
 
 
 class KnowledgeUpsertOutput(TypedDict, total=False):
+    outcome: NotRequired[Optional[Literal["published", "unchanged", "deleted", "updated"]]]
+    revision: NotRequired[Optional[int]]
+    written: NotRequired[Optional[bool]]
+    conflict: NotRequired[bool]
     doc_id: Required[str]
     chunks_created: Required[int]
     chunks_superseded: Required[int]
@@ -18760,6 +18799,7 @@ class MemorySearchHit(TypedDict, total=False):
     fact_scope: NotRequired[Literal["everywhere", "session", "branch", "person"]]
     fact_branch: NotRequired[str]
     fact_scope_label: NotRequired[str]
+    fact_scope_ended: NotRequired[bool]
     derived_from: NotRequired[list[str]]
     score_components: NotRequired[dict[str, float]]
     resolved_from: NotRequired[Optional[str]]
@@ -21309,7 +21349,7 @@ class MemoryListInput(TypedDict, total=False):
     contains: NotRequired[Optional[str]]
     marker: NotRequired[str]
     instruction_state: NotRequired[Literal["", "present", "declined"]]
-    applies: NotRequired[Literal["", "session", "branch", "person"]]
+    applies: NotRequired[Literal["", "session", "branch", "person", "ended"]]
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
@@ -21348,7 +21388,7 @@ class MemoryListBody(TypedDict, total=False):
     contains: NotRequired[Optional[str]]
     marker: NotRequired[str]
     instruction_state: NotRequired[Literal["", "present", "declined"]]
-    applies: NotRequired[Literal["", "session", "branch", "person"]]
+    applies: NotRequired[Literal["", "session", "branch", "person", "ended"]]
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
@@ -21413,6 +21453,7 @@ class MemoryListEntry(TypedDict, total=False):
     fact_scope: NotRequired[Literal["everywhere", "session", "branch", "person"]]
     fact_branch: NotRequired[str]
     fact_scope_label: NotRequired[str]
+    fact_scope_ended: NotRequired[bool]
     evidence_count: NotRequired[int]
     recall_count: NotRequired[int]
     last_recalled_at: NotRequired[Optional[str]]

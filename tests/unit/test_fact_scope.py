@@ -4,6 +4,7 @@ same rows."""
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -24,6 +25,7 @@ ROWS: list[tuple[str, list[str], str]] = [
     ("session_lineage_tag", ["scope:session", "lineage:s-abc"], "s-later"),
     ("session_other", ["scope:session"], "s-other"),
     ("branch_on", BRANCH_TAGS, "s-other"),
+    ("branch_on_after_merge", BRANCH_TAGS, "s-other"),
     ("branch_other_repo", ["scope:branch", "branch:feat/x", "repo:9999999999"], "s-abc"),
     ("branch_other_branch", ["scope:branch", "branch:feat/y", f"repo:{REPO}"], "s-abc"),
     ("branch_without_tags", ["scope:branch"], "s-abc"),
@@ -36,9 +38,19 @@ ROWS: list[tuple[str, list[str], str]] = [
     ("upper_case_tag", ["Scope:Session"], "s-other"),
 ]
 
+# When each row was written: every row on the 1st, but one branch row after its branch
+# merged on the 5th.
+WRITTEN: dict[str, datetime] = {"branch_on_after_merge": datetime(2026, 12, 10, 9, 0)}
+FIRST = datetime(2026, 12, 1, 9, 0)
+MERGED = datetime(2026, 12, 5, 9, 0)
+
 LINES: dict[str, ServeLine] = {
     "none": ServeLine(),
     "full": ServeLine(lineage="s-abc", repo=REPO, branch="feat/x", person=MINE),
+    # The branch merged: its rows written by then have ended.
+    "merged": ServeLine(
+        lineage="s-abc", repo=REPO, branch="feat/x", person=MINE, branch_merged_at=MERGED
+    ),
     # A branch with no repository names no branch.
     "branch_without_repo": ServeLine(lineage="s-xyz", branch="feat/x"),
     "theirs": ServeLine(person=THEIRS),
@@ -52,6 +64,15 @@ SERVED: dict[str, set[str]] = {
         "session_own",
         "session_lineage_tag",
         "branch_on",
+        "branch_on_after_merge",
+        "person_mine",
+        "upper_case_tag",
+    },
+    "merged": {
+        "everywhere",
+        "session_own",
+        "session_lineage_tag",
+        "branch_on_after_merge",
         "person_mine",
         "upper_case_tag",
     },
@@ -62,8 +83,22 @@ SERVED: dict[str, set[str]] = {
 
 @pytest.mark.parametrize("line", LINES)
 def test_in_line_truth_table(line: str) -> None:
-    served = {key for key, tags, session in ROWS if fact_scope.in_line(tags, session, LINES[line])}
+    served = {
+        key
+        for key, tags, session in ROWS
+        if fact_scope.in_line(tags, session, LINES[line], created_at=WRITTEN.get(key, FIRST))
+    }
     assert served == SERVED[line]
+
+
+def test_merged_branch_term() -> None:
+    line = LINES["merged"]
+    # A row written at the merge has ended; one whose time is not known is served.
+    assert not fact_scope.in_line(BRANCH_TAGS, "-", line, created_at=MERGED)
+    assert fact_scope.in_line(BRANCH_TAGS, "-", line)
+    assert fact_scope.in_line_params(line)["fs_merged_at"] == MERGED
+    # A branch that has not merged: every row is after the epoch.
+    assert fact_scope.in_line_params(LINES["full"])["fs_merged_at"] == datetime(1970, 1, 1)
 
 
 def test_scope_of_by_precedence() -> None:
@@ -123,10 +158,13 @@ def _rows_sql() -> list[str]:
             return "[" + ", ".join(literal(x) for x in v) + "]"
         return "'" + str(v) + "'"
 
-    values = ", ".join(f"({literal(k)}, {literal(t)}, {literal(s)})" for k, t, s in ROWS)
+    values = ", ".join(
+        f"({literal(k)}, {literal(t)}, {literal(s)}, {literal(WRITTEN.get(k, FIRST))})"
+        for k, t, s in ROWS
+    )
     return [
         ddl("memory"),
-        f"INSERT INTO loom.memory (memory_key, tags, session_id) VALUES {values}",
+        f"INSERT INTO loom.memory (memory_key, tags, session_id, created_at) VALUES {values}",
     ]
 
 
@@ -139,6 +177,32 @@ def test_sql_twin_matches(line: str) -> None:
         fact_scope.in_line_params(LINES[line]),
     )
     assert {r["memory_key"] for r in rows} == SERVED[line]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_applies_ended_sql_twin() -> None:
+    """`applies="ended"` lists the session rows of the lineages that ended and the branch
+    rows written by the time their branch merged."""
+    ended = ["s-abc", "s-other"]
+    merged = [(f"repo:{REPO}", "branch:feat/x", MERGED)]
+    rows = run(
+        _rows_sql(),
+        f"SELECT memory_key, {fact_scope.applies_sql('ended')} AS ended FROM loom.memory",
+        {"fs_ended_lineages": ended, "fs_merged": merged},
+    )
+
+    def want(tags: list[str], session: str, written: datetime) -> bool:
+        scope = fact_scope.fact_scope_of(tags)
+        if scope == "session":
+            return fact_scope.lineage_of(tags, session) in ended
+        if scope == "branch":
+            return any(r in tags and b in tags and written <= at for r, b, at in merged)
+        return False
+
+    got = {r["memory_key"]: bool(r["ended"]) for r in rows}
+    assert got == {k: want(t, s, WRITTEN.get(k, FIRST)) for k, t, s in ROWS}
+    assert got["branch_on"] and not got["branch_on_after_merge"]
+    assert got["session_own"] and got["session_lineage_tag"] and got["session_over_branch"]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

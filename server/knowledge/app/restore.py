@@ -32,7 +32,7 @@ from server.core.shielded import shielded
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
 from server.knowledge.api.models_knowledge import KnowledgeRestoreInput, KnowledgeRestoreOutput
-from server.knowledge.app import chunk_writes, document_gate, ingest_run
+from server.knowledge.app import chunk_writes, document_gate, source_claims
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.store import blobs
 from server.knowledge.store import chunks as chunks_repo
@@ -144,7 +144,7 @@ async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRest
     admission = await document_gate.require(
         org, ns, uri, sha256_document_text(f"{doc.title}\n{doc.content}")
     )
-    async with ingest_run.claim_source(org, ns, uri) as held:
+    async with source_claims.claim_source(org, ns, uri) as held:
         if not held:
             raise BackendUnavailableError(
                 "another write of this source holds it", operation="knowledge.restore"
@@ -205,8 +205,9 @@ async def _write_back(
     try:
         if versions:
             await chunk_writes.unretire(org, ns, uri, versions, at)
-        # Over the version read under the claim: a text write takes no claim, and one
-        # committed since refuses this restore (under the Postgres authority).
+        # Over the version read under the claim: an older build's text write takes no
+        # claim, and one committed since refuses this restore (under the Postgres
+        # authority).
         await documents_repo.insert_one(
             documents_repo.build_document_row(
                 doc, version=restored_version, superseded_at=None, **dropped

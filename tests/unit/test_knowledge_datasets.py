@@ -436,7 +436,7 @@ class Stores:
 
 @pytest.fixture
 def stores(monkeypatch: pytest.MonkeyPatch) -> Stores:
-    from server.knowledge.app import ingest_run
+    from server.knowledge.app import source_claims
     from server.knowledge.store import blobs
     from server.knowledge.store import documents as documents_repo
 
@@ -496,7 +496,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Stores:
 
     monkeypatch.setattr(blobs, "locate", locate)
     monkeypatch.setattr(blobs, "read", read)
-    monkeypatch.setattr(ingest_run, "claim_source", claim)
+    monkeypatch.setattr(source_claims, "claim_source", claim)
     monkeypatch.setattr("server.memory.app.provenance.writer_actor", lambda: "user:approver")
     job = {
         "org": "o",
