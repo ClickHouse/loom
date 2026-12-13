@@ -1912,6 +1912,84 @@ PARTITION BY toYYYYMM(created_at)
 ORDER BY (org, namespace, subject, predicate, category)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
+-- loom.document_anchors
+CREATE TABLE IF NOT EXISTS loom.document_anchors
+(
+    `org` LowCardinality(String),
+    `code_namespace` LowCardinality(String),
+    `path` String,
+    `qualified_name` String,
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `anchor_key` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `section_key` String,
+    `section_path` Array(String) DEFAULT [],
+    `section_sha256` String DEFAULT '',
+    `channel` Enum8('frontmatter' = 1, 'inline' = 2, 'automatic' = 3),
+    `declared_in` LowCardinality(String) DEFAULT '',
+    `kind` Enum8('symbol' = 1, 'file' = 2, 'glob' = 3),
+    `declared` String,
+    `repo_id` String DEFAULT '',
+    `resolvable` UInt8 DEFAULT 1,
+    `reason` LowCardinality(String) DEFAULT '',
+    `tracks` UInt8 DEFAULT 0,
+    `cited_names` Array(String) DEFAULT [],
+    `body_hash` String DEFAULT '',
+    `checked_hash` String DEFAULT '',
+    `start_line` UInt32 DEFAULT 0,
+    `end_line` UInt32 DEFAULT 0,
+    `state` Enum8('fresh' = 1, 'moved' = 2, 'changed' = 3, 'missing' = 4, 'pending' = 5, 'unresolved' = 6),
+    `checked_commit` String DEFAULT '',
+    `checked_path` String DEFAULT '',
+    `anchored_commit` String DEFAULT '',
+    `anchored_path` String DEFAULT '',
+    `anchored_hash` String DEFAULT '',
+    `anchored_name` String DEFAULT '',
+    `baseline_commit` String DEFAULT '',
+    `baseline_path` String DEFAULT '',
+    `baseline_name` String DEFAULT '',
+    `changed_since` String DEFAULT '',
+    `former` Array(Tuple(
+        path String,
+        name String,
+        hash String,
+        baseline_commit String,
+        baseline_path String,
+        baseline_name String)) DEFAULT [],
+    `carried` UInt8 DEFAULT 0,
+    `covered` UInt8 DEFAULT 0,
+    `fingerprint_version` LowCardinality(String) DEFAULT '',
+    `checked_at` DateTime64(3) DEFAULT now64(3),
+    `sig_hash` String DEFAULT '',
+    `checked_sig_hash` String DEFAULT '',
+    `change_kind` Enum8('' = 0, 'signature' = 1, 'body' = 2) DEFAULT '',
+    `glob_class` Enum8('' = 0, 'subtree' = 1, 'ext' = 2, 'basename' = 3, 'regex' = 4, 'all' = 5) DEFAULT '',
+    `glob_key` String DEFAULT '',
+    `glob_re2` String DEFAULT '',
+    `glob_rank` Int32 DEFAULT 0,
+    `def_kind` Enum8('' = 0, 'leaf' = 1, 'container' = 2) DEFAULT '',
+    `doc_blind_hash` String DEFAULT '',
+    `checked_doc_blind_hash` String DEFAULT '',
+    `own_hash` String DEFAULT '',
+    `checked_own_hash` String DEFAULT '',
+    `pending_since` Nullable(DateTime64(3)) DEFAULT NULL,
+    `mark_id` String DEFAULT '',
+    `muted_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `muted_by` String DEFAULT '',
+    `tombstoned_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `version` UInt64,
+    INDEX idx_doc_anchors_doc source_uri TYPE bloom_filter GRANULARITY 1,
+    INDEX idx_doc_anchors_former former.path TYPE bloom_filter GRANULARITY 1,
+    INDEX idx_doc_anchors_anchored anchored_path TYPE bloom_filter GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, code_namespace, path, qualified_name, namespace, source_uri, anchor_key)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
 -- loom.document_blobs
 CREATE TABLE IF NOT EXISTS loom.document_blobs
 (
@@ -1926,6 +2004,55 @@ CREATE TABLE IF NOT EXISTS loom.document_blobs
 ENGINE = ReplacingMergeTree(created_at)
 ORDER BY (org, namespace, sha256)
 SETTINGS index_granularity = 128, non_replicated_deduplication_window = 1000;
+
+-- loom.document_parses
+CREATE TABLE IF NOT EXISTS loom.document_parses
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `doc_version` UInt64,
+    `revision` UInt64 DEFAULT 0,
+    `content_sha256` String DEFAULT '',
+    `parse_version` UInt16 DEFAULT 1,
+    `rules_digest` String DEFAULT '',
+    `inputs_sha256` String DEFAULT '',
+    `repo_ids` Array(String) DEFAULT [],
+    `scope_via` Enum8('none' = 0, 'trunk' = 1, 'tag' = 2, 'frontmatter' = 3, 'default' = 4) DEFAULT 'none',
+    `scope_ref` String DEFAULT '',
+    `auto_anchors` UInt8 DEFAULT 0,
+    `sections` Array(Tuple(
+        key String,
+        path Array(String),
+        ordinal UInt16,
+        depth UInt8,
+        start UInt32,
+        end UInt32,
+        body_sha256 String,
+        anchor_id String,
+        subtree_sha256 String,
+        token_sha256 String)) DEFAULT [],
+    `properties` Map(String, String) DEFAULT map(),
+    `properties_skipped` Array(String) DEFAULT [],
+    `fm_links` Array(Tuple(
+        kind LowCardinality(String),
+        address String)) DEFAULT [],
+    `fm_auto_anchors` Int8 DEFAULT -1,
+    `fm_check` Int8 DEFAULT -1,
+    `anchor_warnings` String DEFAULT '[]',
+    `link_warnings` String DEFAULT '[]',
+    `explicit_anchors` UInt16 DEFAULT 0,
+    `parsed_at` DateTime64(3) DEFAULT now64(3),
+    `tombstoned_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_uri)
+SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
 
 -- loom.documents
 CREATE TABLE IF NOT EXISTS loom.documents

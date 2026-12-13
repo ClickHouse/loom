@@ -1,0 +1,423 @@
+"""`anchoring`: resolving a revision's declarations on the code index, the warnings the
+writer is answered, and the fast path that plans nothing. The registry, the code index
+and the two stores are in-memory fakes."""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.code.app import memory_links
+from server.code.app.repo_scope import AnchorTarget, Repository
+from server.code.domain.anchor import Definition
+from server.code.domain.anchor_globs import matches_re2
+from server.code.domain.index import repo_documents
+from server.knowledge.app import anchor_views, anchoring
+from server.knowledge.domain.anchor_grammar import WARNINGS_MAX, AnchorWarning
+from server.knowledge.domain.anchor_rows import AnchorRow
+from server.knowledge.domain.sections import from_record
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.store import document_anchors, document_parses
+from server.knowledge.store.document_parses import ParseRow
+from server.knowledge.store.documents import DocumentRow
+
+ORG = "acme"
+BILLING = Repository("0123456789", "acme/billing", "acme-billing")
+PRIVATE = Repository("abcdef0123", "acme/private", "acme-private")
+HEAD = "c" * 40
+T0 = datetime(2026, 1, 5, 12, 0, tzinfo=UTC)
+
+
+class _World:
+    """The registry, the code index and the stored rows the fakes answer from."""
+
+    def __init__(self) -> None:
+        self.repos = {BILLING.repo_id: BILLING, PRIVATE.repo_id: PRIVATE}
+        self.heads = {BILLING.repo_id: HEAD, PRIVATE.repo_id: HEAD}
+        self.defs = [
+            Definition("src/billing.py", "charge", "charge", start_line=3, end_line=9),
+            Definition(
+                "src/billing.py", "Invoice", "Invoice", start_line=12, end_line=40, kind="class"
+            ),
+            Definition("src/billing.py", "Invoice.total", "total", start_line=20, end_line=25),
+            Definition("src/refund.py", "refund", "refund", start_line=1, end_line=5),
+            Definition("src/a.py", "dup", "dup", start_line=1, end_line=2),
+            Definition("src/b.py", "dup", "dup", start_line=1, end_line=2),
+        ]
+        self.files = {"src/billing.py", "src/refund.py", "src/a.py", "src/b.py"}
+        self.records: dict[str, ParseRow] = {}
+        self.rows: list[AnchorRow] = []
+
+    def store(self, plan: anchoring.RevisionPlan) -> None:
+        if plan.parse is not None:
+            self.records[plan.source_uri] = plan.parse
+        keys = {r["anchor_key"] for r in plan.anchors}
+        self.rows = [r for r in self.rows if r["anchor_key"] not in keys] + plan.anchors
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    w = _World()
+
+    def resolve(org: str, ref: str) -> Repository | None:
+        return next((r for r in w.repos.values() if ref in (r.name, r.code_namespace)), None)
+
+    async def targets(org: str, ids: Sequence[str]) -> dict[str, AnchorTarget]:
+        return {
+            rid: AnchorTarget(w.repos[rid], w.heads.get(rid, ""), "", repo_documents.Options())
+            for rid in dict.fromkeys(ids)
+            if rid in w.repos
+        }
+
+    async def candidates(org: str, ns: str, *, names: list[str]) -> list[Definition]:
+        return [d for d in w.defs if d.name in names] if ns == BILLING.code_namespace else []
+
+    async def present(org: str, ns: str, paths: Sequence[str]) -> set[str]:
+        return set(paths) & w.files if ns == BILLING.code_namespace else set()
+
+    async def glob_hits(org: str, ns: str, globs: Sequence[tuple[str, str]]) -> set[int]:
+        return {
+            i
+            for i, (prefix, re2) in enumerate(globs)
+            if any(f.startswith(prefix) and matches_re2(re2, f) for f in w.files)
+        }
+
+    async def records(org: str, ns: str, uris: Sequence[str]) -> dict[str, ParseRow]:
+        return {u: w.records[u] for u in uris if u in w.records}
+
+    async def for_documents(
+        org: str,
+        ns: str,
+        uris: Sequence[str],
+        *,
+        code_namespaces: Sequence[str],
+        with_tombstones: bool = True,
+    ) -> dict[str, list[AnchorRow]]:
+        found: dict[str, list[AnchorRow]] = {}
+        for r in w.rows:
+            if r["code_namespace"] in code_namespaces and (
+                with_tombstones or r["tombstoned_at"] is None
+            ):
+                found.setdefault(r["source_uri"], []).append(r)
+        return found
+
+    def trunk(org: str, ns: str) -> str:
+        return ns if ns == BILLING.code_namespace else ""
+
+    monkeypatch.setattr(anchoring, "repositories_by_id", lambda org: dict(w.repos))
+    monkeypatch.setattr(anchoring, "resolve_repository", resolve)
+    monkeypatch.setattr(anchoring, "anchor_targets", targets)
+    monkeypatch.setattr(anchoring, "trunk_namespace_of", trunk)
+    monkeypatch.setattr(anchoring, "namespace_repo_tag", lambda org, ns: f"repo:{BILLING.repo_id}")
+    monkeypatch.setattr(memory_links, "candidates", candidates)
+    monkeypatch.setattr(memory_links, "present_paths", present)
+    monkeypatch.setattr(memory_links, "glob_hits", glob_hits)
+    monkeypatch.setattr(document_parses, "records", records)
+    monkeypatch.setattr(document_anchors, "for_documents", for_documents)
+    return w
+
+
+def _doc(
+    text: str,
+    *,
+    namespace: str = BILLING.code_namespace,
+    version: int = 1,
+    tags: Sequence[str] = (),
+    actor: str = "ada",
+) -> DocumentRow:
+    return DocumentRow(
+        org=ORG,
+        namespace=namespace,
+        source_uri="doc://guide.md",
+        doc_id="d1",
+        title="Guide",
+        content=text,
+        tags=list(tags),
+        version=version,
+        ingested_at=T0,
+        content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        actor=actor,
+        revision=version,
+    )
+
+
+def _reads(*namespaces: str) -> anchoring.WriterReads:
+    async def reads(code_namespace: str) -> bool:
+        return code_namespace in namespaces
+
+    return reads
+
+
+async def _plan(
+    row: DocumentRow,
+    *,
+    reads: anchoring.WriterReads | None = None,
+    prior: DocumentRow | None = None,
+    at: datetime = T0,
+) -> anchoring.RevisionPlan:
+    return await anchoring.plan_revision(
+        row,
+        writer="ada",
+        writer_reads=_reads(BILLING.code_namespace) if reads is None else reads,
+        at=at,
+        prior=prior,
+    )
+
+
+def _by_declared(plan: anchoring.RevisionPlan) -> dict[str, AnchorRow]:
+    return {r["declared"]: r for r in plan.anchors if r["tombstoned_at"] is None}
+
+
+GUIDE = (
+    "# Guide\n\n## Billing\n\n"
+    "<!-- loom:covers src/billing.py#charge src/billing.py src/** -->\n\n"
+    "Call `charge` and `refund`.\n"
+)
+
+
+async def test_declarations_resolve_on_the_index_at_its_head(world: _World) -> None:
+    plan = await _plan(_doc(GUIDE))
+    rows = _by_declared(plan)
+    symbol = rows["src/billing.py#charge"]
+    assert (symbol["state"], symbol["reason"], symbol["resolvable"]) == ("fresh", "", 1)
+    assert (symbol["repo_id"], symbol["code_namespace"]) == (BILLING.repo_id, "acme-billing")
+    assert (symbol["path"], symbol["qualified_name"], symbol["def_kind"]) == (
+        "src/billing.py",
+        "charge",
+        "leaf",
+    )
+    assert (symbol["start_line"], symbol["end_line"], symbol["tracks"]) == (3, 9, 1)
+    assert (symbol["anchored_commit"], symbol["checked_commit"]) == (HEAD, HEAD)
+    file = rows["src/billing.py"]
+    assert (file["state"], file["path"], file["qualified_name"]) == ("fresh", "src/billing.py", "")
+    # the file defines `charge`, which its section anchors as a symbol; `refund` lives elsewhere
+    assert (file["cited_names"], file["tracks"]) == ([], 0)
+    glob = rows["src/**"]
+    assert (glob["state"], glob["path"], glob["qualified_name"]) == ("fresh", "src/", "#subtree:")
+    assert (glob["glob_class"], glob["glob_key"], glob["tracks"]) == ("subtree", "", 0)
+    assert plan.outcome.warnings == []
+    assert plan.read_index
+    assert plan.parse is not None
+    assert (plan.parse["repo_ids"], plan.parse["scope_via"]) == ([BILLING.repo_id], "trunk")
+    assert plan.parse["explicit_anchors"] == 3
+
+
+async def test_a_file_anchor_tracks_the_names_its_section_cites_that_it_defines(
+    world: _World,
+) -> None:
+    text = "# Guide\n\n<!-- loom:covers src/billing.py -->\n\nSee `charge` and `refund`.\n"
+    row = _by_declared(await _plan(_doc(text)))["src/billing.py"]
+    assert (row["cited_names"], row["tracks"]) == (["charge"], 1)
+
+
+async def test_a_container_symbol_follows_the_names_its_section_cites(world: _World) -> None:
+    text = "# Guide\n\n<!-- loom:covers #Invoice -->\n\nSee `total` and `refund`.\n"
+    row = _by_declared(await _plan(_doc(text)))["#Invoice"]
+    assert (row["qualified_name"], row["def_kind"]) == ("Invoice", "container")
+    assert row["cited_names"] == ["refund", "total"]
+
+
+async def test_symbol_unresolved_names_why_and_the_commit_checked(world: _World) -> None:
+    text = "# Guide\n\n## Billing\n\n<!-- loom:covers #nowhere_found #dup -->\n"
+    plan = await _plan(_doc(text))
+    rows = _by_declared(plan)
+    assert (rows["#nowhere_found"]["state"], rows["#nowhere_found"]["reason"]) == (
+        "unresolved",
+        "not_found",
+    )
+    assert rows["#dup"]["reason"] == "ambiguous"
+    assert rows["#dup"]["qualified_name"] == "*"
+    assert plan.outcome.warnings == [
+        AnchorWarning(
+            "symbol_unresolved", "#nowhere_found", "inline", "Billing", f"not_found@{HEAD}"
+        ),
+        AnchorWarning("symbol_unresolved", "#dup", "inline", "Billing", f"ambiguous@{HEAD}"),
+    ]
+
+
+async def test_a_file_or_glob_that_matches_nothing_warns(world: _World) -> None:
+    text = "---\npaths: [src/gone.py]\nglobs: 'lib/**'\n---\n# Guide\n"
+    plan = await _plan(_doc(text))
+    rows = _by_declared(plan)
+    assert rows["src/gone.py"]["state"] == "missing"
+    assert rows["lib/**"]["state"] == "missing"
+    assert plan.outcome.warnings == [
+        AnchorWarning("glob_matches_nothing", "src/gone.py", "frontmatter", "", HEAD),
+        AnchorWarning("glob_matches_nothing", "lib/**", "frontmatter", "", HEAD),
+    ]
+
+
+async def test_a_repository_not_yet_indexed_leaves_rows_unresolved(world: _World) -> None:
+    world.heads[BILLING.repo_id] = ""
+    plan = await _plan(_doc(GUIDE))
+    assert {r["reason"] for r in plan.anchors} == {"not_indexed"}
+    assert {r["repo_id"] for r in plan.anchors} == {BILLING.repo_id}
+    assert not plan.read_index
+    assert plan.outcome.warnings == []
+
+
+async def test_anchors_with_no_repository_scope_are_stored_unresolved(world: _World) -> None:
+    plan = await _plan(_doc(GUIDE, namespace="docs"))
+    assert {(r["reason"], r["repo_id"], r["resolvable"]) for r in plan.anchors} == {
+        ("no_repository_scope", "", 1)
+    }
+    assert plan.outcome.warnings == [AnchorWarning("no_repository_scope")]
+
+
+async def test_unknown_and_unreadable_loom_repo_names_answer_alike(world: _World) -> None:
+    """A writer who cannot read a repository learns nothing a name the registry lacks
+    would not tell them: the same warnings and the same served anchors."""
+
+    async def answer(ref: str) -> tuple[list[AnchorWarning], list[Any], list[AnchorRow]]:
+        text = f"---\nloom-repo: {ref}\npaths: [src/billing.py]\n---\n# Guide\n"
+        plan = await _plan(_doc(text, namespace="docs"))
+        assert plan.parse is not None
+        sections = from_record(plan.parse["sections"])
+        served = anchor_views.served(plan.anchors, sections, readable=set())
+        return plan.outcome.warnings, [a.model_dump() for a in served], plan.anchors
+
+    world.repos.pop(PRIVATE.repo_id)
+    unknown = await answer("acme/private")
+    world.repos[PRIVATE.repo_id] = PRIVATE
+    unreadable = await answer("acme/private")
+    assert (
+        unknown[0]
+        == unreadable[0]
+        == [AnchorWarning("repository_unknown", "acme/private", detail="frontmatter")]
+    )
+    assert unknown[1] == unreadable[1]
+    assert unknown[1][0]["code_details"] is False
+    for rows in (unknown[2], unreadable[2]):
+        assert [(r["resolvable"], r["reason"], r["state"]) for r in rows] == [
+            (0, "repository_unknown", "unresolved")
+        ]
+    assert unknown[2][0]["repo_id"] == ""
+
+
+async def test_tagged_repositories_the_writer_cannot_read_warn_per_tag(world: _World) -> None:
+    tags = [f"repo:{BILLING.repo_id}", f"repo:{PRIVATE.repo_id}"]
+    text = "---\npaths: [src/billing.py]\n---\n# Guide\n"
+    plan = await _plan(_doc(text, namespace="docs", tags=tags))
+    (row,) = plan.anchors
+    assert (row["state"], row["repo_id"]) == ("fresh", BILLING.repo_id)
+    assert plan.outcome.warnings == []
+    nothing = await _plan(_doc(text, namespace="docs", tags=tags), reads=_reads())
+    assert nothing.outcome.warnings == [
+        AnchorWarning("repository_unknown", f"repo:{BILLING.repo_id}", detail="tag"),
+        AnchorWarning("repository_unknown", f"repo:{PRIVATE.repo_id}", detail="tag"),
+    ]
+
+
+async def test_warnings_are_bounded(world: _World) -> None:
+    many = ", ".join(f"'!x{i}'" for i in range(WARNINGS_MAX + 20))
+    plan = await _plan(_doc(f"---\npaths: [{many}]\n---\n# Guide\n"))
+    warnings = plan.outcome.warnings
+    assert len(warnings) == WARNINGS_MAX
+    assert warnings[-1] == AnchorWarning("limit_exceeded", detail="warnings:21")
+
+
+async def test_a_metadata_write_in_an_unchanged_scope_plans_nothing(world: _World) -> None:
+    first = _doc(GUIDE)
+    plan = await _plan(first)
+    world.store(plan)
+    retitled_tags = first.model_copy(update={"version": 2, "tags": ["team:billing"]})
+    again = await _plan(retitled_tags, prior=first, at=T0 + timedelta(minutes=1))
+    assert again.parse is None and again.anchors == []
+    assert again.outcome == plan.outcome
+    assert not again.read_index
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["title", "repo_tag", "indexed_now", "parse_version"],
+)
+async def test_the_fast_path_parses_again_when_an_input_changed(
+    world: _World, change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = "---\npaths: [src/billing.py]\n---\n# Guide\n"
+    if change == "indexed_now":
+        world.heads[BILLING.repo_id] = ""
+    first = _doc(text)
+    world.store(await _plan(first))
+    update: dict[str, Any] = {"version": 2}
+    if change == "title":
+        update["title"] = "Billing guide"
+    if change == "repo_tag":
+        update["tags"] = [f"repo:{PRIVATE.repo_id}"]
+    if change == "indexed_now":
+        world.heads[BILLING.repo_id] = HEAD
+    if change == "parse_version":
+        monkeypatch.setattr(anchoring.grammar, "PARSE_VERSION", 2)
+    again = await _plan(first.model_copy(update=update), prior=first, at=T0 + timedelta(minutes=1))
+    assert again.parse is not None
+
+
+async def test_a_refused_repository_the_writer_reads_now_parses_again(world: _World) -> None:
+    text = "---\nloom-repo: acme/billing\npaths: [src/billing.py]\n---\n# Guide\n"
+    first = _doc(text, namespace="docs")
+    refused = await _plan(first, reads=_reads())
+    assert [w.code for w in refused.outcome.warnings] == ["repository_unknown"]
+    world.store(refused)
+    later = first.model_copy(update={"version": 2})
+    again = await _plan(later, prior=first, at=T0 + timedelta(minutes=1))
+    assert again.parse is not None
+    (row,) = [r for r in again.anchors if r["tombstoned_at"] is None]
+    assert (row["state"], row["resolvable"], row["repo_id"]) == ("fresh", 1, BILLING.repo_id)
+
+
+async def test_a_re_parse_of_the_same_text_keeps_its_revision(world: _World) -> None:
+    first = _doc("# Guide\n")
+    world.store(await _plan(first))
+    tagged = first.model_copy(
+        update={"version": 5, "revision": 5, "tags": [f"repo:{PRIVATE.repo_id}"]}
+    )
+    again = await _plan(tagged, prior=first, at=T0 + timedelta(minutes=1))
+    assert again.parse is not None
+    assert (again.parse["revision"], again.parse["doc_version"]) == (1, 5)
+
+
+async def test_the_same_text_written_after_a_delete_takes_its_new_revision(
+    world: _World,
+) -> None:
+    first = _doc("# Guide\n")
+    world.store(await _plan(first))
+    at = T0 + timedelta(minutes=1)
+    world.store(await anchoring.delete_plan(ORG, first.namespace, first.source_uri, at=at))
+    back = first.model_copy(update={"version": 3, "revision": 3})
+    again = await _plan(back, prior=first, at=at + timedelta(minutes=1))
+    assert again.parse is not None
+    assert (again.parse["revision"], again.parse["tombstoned_at"]) == (3, None)
+
+
+async def test_a_write_without_a_principal_reads_its_trunk_and_a_sync_copy_its_tags(
+    world: _World,
+) -> None:
+    trunk_row = _doc("# G\n")
+    reads = anchoring.worker_reads(
+        ORG, BILLING.code_namespace, trunk_row, anchoring.RepoScope((), "trunk")
+    )
+    assert await reads(BILLING.code_namespace)
+    assert not await reads(PRIVATE.code_namespace)
+    synced = _doc("# G\n", namespace="docs", actor=SYNC_WORKER_ACTOR)
+    tag_scope = anchoring.RepoScope((PRIVATE.repo_id,), "tag")
+    assert await anchoring.worker_reads(ORG, "docs", synced, tag_scope)(PRIVATE.code_namespace)
+    by_person = _doc("# G\n", namespace="docs")
+    assert not await anchoring.worker_reads(ORG, "docs", by_person, tag_scope)(
+        PRIVATE.code_namespace
+    )
+
+
+async def test_a_delete_tombstones_the_live_rows_and_the_record(world: _World) -> None:
+    world.store(await _plan(_doc(GUIDE)))
+    at = T0 + timedelta(minutes=1)
+    plan = await anchoring.delete_plan(ORG, BILLING.code_namespace, "doc://guide.md", at=at)
+    assert len(plan.anchors) == 3
+    assert {r["tombstoned_at"] for r in plan.anchors} == {at}
+    assert plan.parse is not None and plan.parse["tombstoned_at"] == at
+    world.store(plan)
+    again = await anchoring.delete_plan(ORG, BILLING.code_namespace, "doc://guide.md", at=at)
+    assert again.anchors == [] and again.parse is None

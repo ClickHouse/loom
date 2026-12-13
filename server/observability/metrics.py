@@ -68,6 +68,7 @@ _memory_extraction_yield: Any = None
 _extract_cost_per_row: Any = None
 _memory_drops: Any = None
 _instruction_plans: Any = None
+_document_anchoring: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
@@ -240,6 +241,7 @@ def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
+    global _document_anchoring
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -316,6 +318,13 @@ def _init_memory_instruments(meter: Any) -> None:
 
     # How often a plan for a repository's instruction file adds a rule, only edits the
     # file, counts for the offer, or answers empty and why.
+    # A document write whose anchors could not be recorded is stored anyway; the count
+    # says how often that happens.
+    _document_anchoring = meter.create_counter(
+        name="loom.knowledge.document_anchoring",
+        description="Document writes by anchoring outcome: recorded or deferred",
+        unit="1",
+    )
     _instruction_plans = meter.create_counter(
         name="loom.memory.instruction_plans",
         description=(
@@ -1016,6 +1025,18 @@ def record_instruction_plan(*, outcome: str) -> None:
         return
     try:
         _instruction_plans.add(1, attributes={"outcome": str(outcome)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_document_anchoring(*, outcome: str) -> None:
+    """Count one published document's anchoring: "recorded" (its parse record and anchor
+    rows written) or "deferred" (they failed and the document was stored anyway)."""
+    if _document_anchoring is None:
+        return
+    try:
+        _document_anchoring.add(1, attributes={"outcome": str(outcome)[:16]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

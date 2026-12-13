@@ -22,6 +22,7 @@ from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_ledgers as ledger_steps
+from server.erasure.store import steps_living_documents as living_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.memory.domain import curator as curator_codes
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
@@ -1032,6 +1033,15 @@ def _no_shared_history(monkeypatch) -> None:
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", none_deleted)
 
 
+def _no_living_documents(monkeypatch) -> None:
+    """The scope holds no parse record or anchor written before the census."""
+
+    async def none_counted(org, st, sv, *, spellings, verified_at, ch=None):
+        return 0
+
+    monkeypatch.setattr(living_steps, "count_before", none_counted)
+
+
 async def _zero_gauges(*, ch=None):
     return {"orphan_entity_vectors": 0, "orphan_graph_namespaces": 0}
 
@@ -1118,6 +1128,7 @@ async def test_completed_since_deletes_only_what_the_saga_left_before_its_census
     monkeypatch.setattr(ledger_steps, "delete_read_receipts_by_namespace", fake_ns_step)
     monkeypatch.setattr(ledger_steps, "delete_read_receipts_by_user", no_user_step)
     monkeypatch.setattr(memory_steps, "count_shared_versions_before", fake_history)
+    _no_living_documents(monkeypatch)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_namespace", fake_history_step)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", no_user_history_step)
     monkeypatch.setattr(erasure_census, "residue_census", no_census)
@@ -1202,6 +1213,7 @@ async def test_completed_since_bounds_a_users_late_receipts_by_the_recorded_seco
         return 0
 
     monkeypatch.setattr(memory_steps, "count_shared_versions_before", fake_history)
+    _no_living_documents(monkeypatch)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", fake_history_step)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_namespace", no_ns_step)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
@@ -1251,6 +1263,7 @@ async def test_completed_since_exits_1_while_late_receipts_are_left(monkeypatch)
         return 2
 
     _no_shared_history(monkeypatch)
+    _no_living_documents(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", _no_orphan_links)
     monkeypatch.setattr(ledger_steps, "count_late_read_receipts", fake_late)
@@ -1305,6 +1318,7 @@ async def test_completed_since_reports_an_unread_directory_and_deletes_nothing(
         raise AssertionError("the namespace step deleted nothing: no recount")
 
     _no_shared_history(monkeypatch)
+    _no_living_documents(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr("server.erasure.app.saga_steps.folded_spellings", directory_down)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", fake_orphans)
@@ -1337,6 +1351,9 @@ async def test_completed_since_refuses_a_row_with_no_census_time(monkeypatch) ->
     monkeypatch.setattr(memory_steps, "count_shared_versions_before", no_store_call)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_namespace", no_store_call)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", no_store_call)
+    monkeypatch.setattr(living_steps, "count_before", no_store_call)
+    monkeypatch.setattr(living_steps, "delete_by_namespace", no_store_call)
+    monkeypatch.setattr(living_steps, "delete_by_user", no_store_call)
     monkeypatch.setattr("server.erasure.app.saga_steps.folded_spellings", no_store_call)
     for row in (
         _ledger_row(verified_at=None),
@@ -1344,6 +1361,76 @@ async def test_completed_since_refuses_a_row_with_no_census_time(monkeypatch) ->
     ):
         with pytest.raises(ValueError, match="e9 has no census time"):
             await hygiene._re_verify_completed(object(), row, resume=True)
+
+
+@pytest.mark.parametrize("scope_type", ["namespace", "user"])
+async def test_completed_since_deletes_parse_records_and_anchors_through_the_sagas_step(
+    monkeypatch, capsys, scope_type
+) -> None:
+    """A saga a build with no step for them completed left the parse records and anchors
+    in its scope: the saga's own step deletes them (a user's keys whole), then a recount."""
+    from datetime import datetime
+
+    from server.cli import hygiene
+
+    since = datetime(2026, 10, 17, 8, 0)
+    scope: Any = ["lme-1"] if scope_type == "namespace" else "alice"
+    spellings = [] if scope_type == "namespace" else ["alice", "alice@example.com"]
+    counts = iter([5, 0])
+    steps: list[Any] = []
+
+    async def counted(org, st, sv, *, spellings: list[str], verified_at, ch=None):
+        assert (org, st, sv, verified_at) == ("o", scope_type, scope, since)
+        return next(counts)
+
+    async def by_namespace(org, namespace, *, ch=None):
+        steps.append((org, namespace, erasure_mutations.current_saga()))
+        return 5
+
+    async def by_user(org, folded, *, ch=None):
+        steps.append((org, list(folded), erasure_mutations.current_saga()))
+        return 5, {("docs", "doc://a.md")}
+
+    async def folded_spellings(org, user_id):
+        return spellings
+
+    monkeypatch.setattr(living_steps, "count_before", counted)
+    monkeypatch.setattr(living_steps, "delete_by_namespace", by_namespace)
+    monkeypatch.setattr(living_steps, "delete_by_user", by_user)
+    monkeypatch.setattr(saga_steps, "folded_spellings", folded_spellings)
+    row = {"org": "o", "id": "c1"}
+    left = await hygiene._living_documents_left(
+        object(), row, scope_type, scope, spellings, since, resume=True
+    )
+    assert left == 0
+    named = scope if scope_type == "namespace" else spellings
+    assert steps == [("o", named, ("c1", "living_documents.delete"))]
+    assert "parse records and anchors before the census: deleted 5; left 0" in (
+        capsys.readouterr().out
+    )
+    assert erasure_mutations.current_saga() == ("", "")
+
+
+async def test_completed_since_only_counts_parse_records_and_anchors_without_resume(
+    monkeypatch,
+) -> None:
+    from datetime import datetime
+
+    from server.cli import hygiene
+
+    async def counted(*a, **k):
+        return 2
+
+    async def no_step(*a, **k):
+        raise AssertionError("read-only without --resume")
+
+    monkeypatch.setattr(living_steps, "count_before", counted)
+    monkeypatch.setattr(living_steps, "delete_by_namespace", no_step)
+    since = datetime(2026, 10, 17, 8, 0)
+    left = await hygiene._living_documents_left(
+        object(), {"org": "o", "id": "c1"}, "namespace", ["lme-1"], [], since, resume=False
+    )
+    assert left == 2
 
 
 async def test_completed_since_takes_only_completed_sagas(monkeypatch, capsys) -> None:
@@ -1376,6 +1463,7 @@ async def test_completed_since_takes_only_completed_sagas(monkeypatch, capsys) -
         return {"orphan_entity_vectors": 0, "orphan_graph_namespaces": 0}
 
     _no_shared_history(monkeypatch)
+    _no_living_documents(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_failed_requests", fake_failed)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", fake_orphans)

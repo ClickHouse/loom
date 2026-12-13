@@ -71,7 +71,7 @@ def _listed(link: str, date: str, fields: list[str] | None = None) -> dict[str, 
     request = document_reads.ListRequest(
         KnowledgeListInput(org="acme", namespace="docs", fields=fields), ("docs",), None
     )
-    [row] = document_reads._list_output([_list_row(link, date)], request).rows
+    [row] = document_reads._list_output([_list_row(link, date)], request, {}).rows
     return dict(row.model_dump(mode="json"))
 
 

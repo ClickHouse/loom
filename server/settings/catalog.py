@@ -8044,6 +8044,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "rewrite": deduplication dropped the saved turn, + the rewritten row's wait.
     "conversation.import": {"rewrite": 180},
     "conversation.save_message": {"rewrite": 350},
+    # "anchored": a write whose anchors were resolved on a repository's code index: the
+    # parse, the reads of the parse record, the stored anchors and the index, and one
+    # insert per table, on top of the write. Not measured.
+    "knowledge.add": {"anchored": 145},
     # "bulk": references that name more than one namespace (two statements each under the
     # ClickHouse authority, four under the Postgres authority, for up to four namespaces),
     # or more text compared than one document may hold, up to 2 MiB. Priced at those
@@ -8074,6 +8078,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # copies before it answers: the commit itself, one count more, up to 10 s of pages
     # of knowledge.bulk_delete, then the page in hand and one count. Not measured.
     "knowledge.source.worker.commit": {"revoked": 12000},
+    # "anchored": as knowledge.add's.
+    "knowledge.upsert": {"anchored": 195},
     # "rewrite": a curator draft's rewrite, which holds one `memory.set` of the reviewer's
     # text: that op's 250 ms on the review's 150 ms. Not measured.
     "learnings.review": {"rewrite": 400},

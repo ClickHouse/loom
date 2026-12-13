@@ -479,8 +479,9 @@ async def _gc_run(
 def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     """Re-verify the sagas the ledger holds as `failed`, or with `--completed-since`
     instead the `completed` ones verified since then: the orphan row links, the event
-    refs and the rows of the history of shared copies a rollout left (rules 14, 158 and
-    202 of docs/architecture/rolling-upgrades.md) and the read receipts that landed after their
+    refs, the rows of the history of shared copies and the parse records and anchors of
+    documents a rollout left (rules 14, 158, 202 and 245 of
+    docs/architecture/rolling-upgrades.md) and the read receipts that landed after their
     census (docs/architecture/read-receipts.md).
 
     Read-only by default: for every such saga, print the last step-named
@@ -590,12 +591,12 @@ async def _spellings_or_none(
 
 async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool) -> int:
     """A completed saga gets no second run: everything in its scope may have been written
-    after it finished. Three things are counted (and with `resume`, deleted): the row links
+    after it finished. Four things are counted (and with `resume`, deleted): the row links
     an older build's erasure did not know, whose memory has no live row and no row written
     since the census, the read receipts that landed after the census, and the rows of the
-    history of shared copies stamped before the census, which an older build's erasure
-    did not know either. 1 while any are left or a user saga's directory cannot be read,
-    else 0."""
+    history of shared copies and the parse records and anchors of documents written
+    before the census, which an older build's erasure did not know either. 1 while any
+    are left or a user saga's directory cannot be read, else 0."""
     from server.erasure.app.saga_steps import erased_scope
     from server.erasure.store import mutations as erasure_mutations
 
@@ -625,7 +626,52 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
                 ch, row, scope_type, scope, spellings, cut, resume=resume
             )
             history = await _shared_versions_left(ch, row, scope_type, scope, cut, resume=resume)
-    return 1 if links or receipts or history else 0
+            living = await _living_documents_left(
+                ch, row, scope_type, scope, spellings, cut, resume=resume
+            )
+    return 1 if links or receipts or history or living else 0
+
+
+async def _living_documents_left(
+    ch: Any,
+    row: Mapping[str, Any],
+    scope_type: str,
+    scope: str | Sequence[str],
+    spellings: Sequence[str],
+    cut: datetime,
+    *,
+    resume: bool,
+) -> int:
+    """The parse records and anchors in the saga's scope written before its census, which
+    an erasure run by a build with no step for them leaves: counted, and with `resume`
+    deleted by the saga's own `living_documents.delete` step, which deletes a user's keys
+    whole (the census time bounds the count only). How many are left."""
+    from server.erasure.app import saga_steps
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_living_documents
+
+    org = str(row["org"])
+
+    async def count() -> int:
+        return await steps_living_documents.count_before(
+            org, scope_type, scope, spellings=spellings, verified_at=cut, ch=ch
+        )
+
+    found = await count()
+    if not found or not resume:
+        print(f"    parse records and anchors before the census: {found}")
+        return found
+    with (
+        erasure_mutations.saga_scope(str(row["id"])),
+        erasure_mutations.step_scope("living_documents.delete"),
+    ):
+        if scope_type == "namespace":
+            deleted = await saga_steps._step_delete_living_documents_by_ns(org, scope)
+        else:
+            deleted = await saga_steps._step_delete_living_documents_by_user(org, str(scope))
+    left = await count()
+    print(f"    parse records and anchors before the census: deleted {deleted}; left {left}")
+    return left
 
 
 async def _shared_versions_left(

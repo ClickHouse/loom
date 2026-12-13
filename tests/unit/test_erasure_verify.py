@@ -229,6 +229,9 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
         "loom.code_hook_events",
         # the user's correction events and examined turns
         "loom.memory_user_corrections",
+        # the parse records and anchors of documents the user wrote, by whole key
+        "loom.document_parses",
+        "loom.document_anchors",
     } <= set(out)
     assert "loom.memory_answers" not in out
     # the spelling counts of the namespaces that still hold a live search row of the user

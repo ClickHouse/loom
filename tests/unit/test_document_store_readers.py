@@ -167,6 +167,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "path_after_sql",
             "prefixes_sql",
             "publish",
+            "row_of",
             "serves_original",
             "version_of",
             "version_past",

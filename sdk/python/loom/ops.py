@@ -14345,6 +14345,26 @@ class KnowledgeAddOutput(TypedDict, total=False):
     embedding_dim: Required[int]
     namespace: NotRequired[str]
     source_uri: NotRequired[str]
+    anchor_warnings: NotRequired[list["AnchorWarningOut"]]
+
+
+class AnchorWarningOut(TypedDict, total=False):
+    "What is wrong with one anchor or with the document's anchors; the document is"
+
+    code: Required[
+        Literal[
+            "bad_syntax",
+            "no_repository_scope",
+            "limit_exceeded",
+            "glob_matches_nothing",
+            "repository_unknown",
+            "symbol_unresolved",
+        ]
+    ]
+    declared: NotRequired[str]
+    channel: NotRequired[Union[Literal["frontmatter", "inline", "automatic"], Literal[""]]]
+    section: NotRequired[str]
+    detail: NotRequired[str]
 
 
 class DocumentCurrent(TypedDict, total=False):
@@ -14426,6 +14446,7 @@ class KnowledgeBulkEntryOutcome(TypedDict, total=False):
     conflict: NotRequired[bool]
     current: NotRequired[Optional["DocumentCurrent"]]
     refused: NotRequired[Optional["KnowledgeEntryRefusal"]]
+    anchor_warnings: NotRequired[list["AnchorWarningOut"]]
 
 
 class KnowledgeEntryRefusal(TypedDict, total=False):
@@ -15841,6 +15862,7 @@ class KnowledgeListEntry(TypedDict, total=False):
     content_preview: NotRequired[str]
     source_link: NotRequired[Optional[str]]
     source_modified_at: NotRequired[Optional[str]]
+    anchor_warnings: NotRequired[int]
 
 
 class DirectoryPrefix(TypedDict, total=False):
@@ -15910,6 +15932,11 @@ class KnowledgeOutlineOutput(TypedDict, total=False):
     sections: NotRequired[list["OutlineEntry"]]
     section_content: NotRequired[Optional[str]]
     section_chunk_idxs: NotRequired[list[int]]
+    document_anchors: NotRequired[list["AnchorOut"]]
+    anchor_warnings: NotRequired[list["AnchorWarningOut"]]
+    scope_via: NotRequired[Literal["none", "trunk", "tag", "frontmatter", "default"]]
+    repositories: NotRequired[list[str]]
+    anchors_current: NotRequired[bool]
 
 
 class OutlineEntry(TypedDict, total=False):
@@ -15918,6 +15945,33 @@ class OutlineEntry(TypedDict, total=False):
     depth: Required[int]
     chunk_idxs: Required[list[int]]
     chars: Required[int]
+    section_key: NotRequired[str]
+    address: NotRequired[str]
+    section_sha256: NotRequired[str]
+    anchors: NotRequired[list["AnchorOut"]]
+
+
+class AnchorOut(TypedDict, total=False):
+    "One anchor of a document: what a section declares it describes, and how the code"
+
+    anchor_key: Required[str]
+    section: Required[str]
+    section_key: Required[str]
+    channel: Required[Literal["frontmatter", "inline", "automatic"]]
+    kind: Required[Literal["symbol", "file", "glob"]]
+    declared: Required[str]
+    state: Required[Literal["fresh", "moved", "changed", "missing", "pending", "unresolved"]]
+    reason: NotRequired[str]
+    tracks: Required[bool]
+    coverage_only: NotRequired[Literal["", "glob", "file_no_names", "auto_off"]]
+    code_details: NotRequired[bool]
+    repo_id: NotRequired[str]
+    path: NotRequired[str]
+    name: NotRequired[str]
+    start_line: NotRequired[int]
+    end_line: NotRequired[int]
+    anchored_commit: NotRequired[str]
+    checked_commit: NotRequired[str]
 
 
 class KnowledgeQueryInput(TypedDict, total=False):
@@ -18533,6 +18587,7 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     duplicate_chunk_count: NotRequired[int]
     namespace: NotRequired[str]
     source_uri: NotRequired[str]
+    anchor_warnings: NotRequired[list["AnchorWarningOut"]]
 
 
 class KnowledgeVectorSearchSetInput(TypedDict, total=False):

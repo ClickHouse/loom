@@ -1,0 +1,153 @@
+"""What a published document write does beside storing the document.
+
+Every route that publishes or deletes a document calls one of these, inside its claim,
+right after the insert: the document's sections and anchors are recorded
+(`anchoring`). A multi-document route hands its documents over at once; they are planned
+a few at a time and inserted in waves, one insert per table a wave.
+
+The effects never fail a write that was stored: a failure is logged and counted, the
+document answers no anchor warnings, and its parse record stays behind its text until
+the next parse.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from itertools import batched
+
+from server.auth.context import current_auth
+from server.core.background import bounded_gather
+from server.core.datetimes import naive_utc_now_ms
+from server.knowledge.api.models_anchors import AnchorWarningOut
+from server.knowledge.app import anchoring
+from server.knowledge.app.anchoring import AnchorOutcome, RevisionPlan, WriterReads
+from server.knowledge.app.code_readers import CodeReaders
+from server.knowledge.app.source_claims import ClaimNested
+from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, row_of
+from server.observability.budget_shape import note_budget_shape
+from server.observability.metrics import record_document_anchoring
+from server.settings import settings
+
+log = logging.getLogger("loom.knowledge.document_effects")
+
+EFFECTS_CONCURRENCY = 8  # not a setting: documents planned at once (index reads and CPU)
+WAVE_MAX = 100  # not a setting: documents one write wave inserts
+
+
+@dataclass(frozen=True)
+class WriteContext:
+    """One document a route just stored."""
+
+    org: str
+    namespace: str
+    source_uri: str
+    route: str
+    actor: str
+    prior: DocumentRow | None  # the source's row the write replaced
+    row: DocumentRow | None  # the row it stored; None for a delete
+
+    @classmethod
+    def stored(
+        cls, row: DocumentInsertRow, *, route: str, actor: str, prior: DocumentRow | None
+    ) -> WriteContext:
+        """A route's published `row`, written over `prior`."""
+        org, ns, uri = row["org"], row["namespace"], row["source_uri"]
+        return cls(org, ns, uri, route, actor, prior, row_of(row))
+
+    @classmethod
+    def deleted(cls, prior: DocumentRow, *, route: str, actor: str) -> WriteContext:
+        """A route's tombstone over the live `prior`."""
+        return cls(prior.org, prior.namespace, prior.source_uri, route, actor, prior, None)
+
+
+def warnings_out(outcome: AnchorOutcome) -> list[AnchorWarningOut]:
+    """A write's anchor warnings as its answer carries them."""
+    return [AnchorWarningOut.model_validate(w.as_json()) for w in outcome.warnings]
+
+
+def _writer_reads(ctx: WriteContext) -> WriterReads | None:
+    """Whether the writer reads a code namespace: the principal's own access, also on a
+    deployment without authentication; None for a write no principal makes (a worker's),
+    which reads what its own rules allow."""
+    if current_auth() is not None or not settings.auth_actually_required():
+        return CodeReaders(ctx.org).reads
+    return None
+
+
+async def _plan(ctx: WriteContext, at: datetime) -> RevisionPlan:
+    if ctx.row is None:
+        return await anchoring.delete_plan(ctx.org, ctx.namespace, ctx.source_uri, at=at)
+    return await anchoring.plan_revision(
+        ctx.row,
+        writer=ctx.actor,
+        writer_reads=_writer_reads(ctx),
+        at=at,
+        prior=ctx.prior,
+    )
+
+
+def _deferred(ctx: WriteContext, e: BaseException) -> AnchorOutcome:
+    log.warning(
+        "anchoring deferred %s/%s/%s: %s", ctx.org, ctx.namespace, ctx.source_uri, type(e).__name__
+    )
+    record_document_anchoring(outcome="deferred")
+    return AnchorOutcome()
+
+
+async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
+    """Plan `ctxs` a few at a time, then insert their plans at once."""
+    at = naive_utc_now_ms()
+    plans = await bounded_gather(
+        EFFECTS_CONCURRENCY, [_plan(c, at) for c in ctxs], return_exceptions=True
+    )
+    for p in plans:
+        # a nested claim is a bug to answer, never a deferral; cancellation stops the wave
+        if isinstance(p, ClaimNested | asyncio.CancelledError):
+            raise p
+    ready = [p for p in plans if isinstance(p, RevisionPlan)]
+    if any(p.read_index for p in ready):
+        # noted here, in the request's context: the plans ran in tasks of their own
+        note_budget_shape("anchored")
+    try:
+        await anchoring.write_plans(ready)
+    except ClaimNested:
+        raise
+    except Exception as e:  # noqa: BLE001 — a published write's side effects must not fail it; the next parse repairs them
+        return [_deferred(c, e) for c in ctxs]
+    outcomes: list[AnchorOutcome] = []
+    for c, p in zip(ctxs, plans, strict=True):
+        if isinstance(p, RevisionPlan):
+            record_document_anchoring(outcome="recorded")
+            outcomes.append(p.outcome)
+        else:
+            outcomes.append(_deferred(c, p))
+    return outcomes
+
+
+async def after_publish_many(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
+    """The effects of documents a route stored (or deleted, `row` None), in waves of
+    WAVE_MAX: each wave's plans are made EFFECTS_CONCURRENCY at a time and inserted
+    with one insert per table. The outcomes are in the order of `ctxs`."""
+    outcomes: list[AnchorOutcome] = []
+    for wave in batched(ctxs, WAVE_MAX):
+        outcomes += await _wave(wave)
+    return outcomes
+
+
+async def after_publish(ctx: WriteContext) -> AnchorOutcome:
+    """The effects of one stored document: a wave of one."""
+    return (await after_publish_many([ctx]))[0]
+
+
+async def after_delete(ctx: WriteContext) -> AnchorOutcome:
+    """The effects of one deleted document (`ctx.row` None)."""
+    return (await after_publish_many([ctx]))[0]
+
+
+async def after_delete_many(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
+    """The effects of deleted documents (`row` None), in waves."""
+    return await after_publish_many(ctxs)

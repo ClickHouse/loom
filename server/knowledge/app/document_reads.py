@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Mapping
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -37,7 +38,7 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeListEntry,
     _OutlineEntry,
 )
-from server.knowledge.app import copy_freshness, pg_serving, source_publication
+from server.knowledge.app import anchor_views, copy_freshness, pg_serving, source_publication
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus, Proofs
@@ -137,11 +138,13 @@ async def resolve_list(input: KnowledgeListInput) -> ListRequest:
 @dataclass(frozen=True)
 class _ListRenderer:
     request: ListRequest
+    # (namespace, source_uri) -> the anchor warnings of an ordinary row's current parse
+    anchor_warnings: Mapping[tuple[str, str], int] = field(default_factory=dict)
 
     def render(
         self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
     ) -> KnowledgeListOutput:
-        return _list_output(self.selected(ordinary, mirrored), self.request)
+        return _list_output(self.selected(ordinary, mirrored), self.request, self.anchor_warnings)
 
     def selected(
         self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
@@ -270,6 +273,7 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
                 limit=input.limit + 1,
                 exclude=withheld.sql,
             )
+            warnings = await _anchor_warning_counts(input, ordinary)
         proofs = None
         mirrored = []
         if plan.marked:
@@ -278,7 +282,7 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
             )
             mirrored = listing.rows
             proofs = listing.proofs if listing.proofs.mirrored else None
-        renderer = _ListRenderer(request)
+        renderer = _ListRenderer(request, warnings)
         if proofs is not None:
             mirrored_rows = {id(row) for row in mirrored}
             proofs = proofs.selected(
@@ -301,7 +305,23 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
         return CheckedList(output, proofs, plan.marked, renderer, ordinary, lost=lost)
 
 
-def _list_output(raw_rows: list[DocumentListRow], request: ListRequest) -> KnowledgeListOutput:
+async def _anchor_warning_counts(
+    input: KnowledgeListInput, ordinary: list[DocumentListRow]
+) -> dict[tuple[str, str], int]:
+    """The anchor warning count of each live row of `ordinary`, when the caller reads it."""
+    from server.knowledge.store import document_parses
+
+    if input.fields and "anchor_warnings" not in input.fields:
+        return {}
+    keys = [(r["namespace"], r["source_uri"]) for r in ordinary if r["superseded_at"] is None]
+    return await document_parses.warning_counts(input.org, keys)
+
+
+def _list_output(
+    raw_rows: list[DocumentListRow],
+    request: ListRequest,
+    anchor_warnings: Mapping[tuple[str, str], int],
+) -> KnowledgeListOutput:
     input = request.input
     page = raw_rows[: input.limit]
     next_cursor = (
@@ -334,6 +354,7 @@ def list_entries(
             content_preview=(r.get("content_preview") or "").strip(),
             source_link=link,
             source_modified_at=date,
+            anchor_warnings=anchor_warnings.get((r["namespace"], r["source_uri"]), 0),
         )
         for r, (link, date) in zip(page, served, strict=True)
     ]
@@ -423,12 +444,19 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         with own_write_reads():
             doc = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
     if doc is not None:
-        listed = await knowledge_repo.list_for_doc(
-            input.org, input.namespace, input.source_uri, embedding_model=get_embedder().model_name
+        listed, anchors = await asyncio.gather(
+            knowledge_repo.list_for_doc(
+                input.org,
+                input.namespace,
+                input.source_uri,
+                embedding_model=get_embedder().model_name,
+            ),
+            anchor_views.read(doc),
         )
         rows, _ = await pg_serving.keep_served(input.org, listed)
         chunks = [_outline_chunk(r.chunk_idx, r.content, r.chunk_metadata) for r in rows]
-        return _outline_output(input, doc.title or "", chunks)
+        output = _outline_output(input, doc.title or "", chunks)
+        return await anchor_views.outline(output, doc, chunks, anchors)
     if not plan.marked:
         return KnowledgeOutlineOutput(found=False, source_uri=input.source_uri)
     checked = await source_documents.get(plan, input.namespace, input.source_uri)

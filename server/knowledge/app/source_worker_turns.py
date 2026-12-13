@@ -94,6 +94,7 @@ from server.knowledge.api.models_source_worker import (
 )
 from server.knowledge.app import (
     copy_freshness,
+    document_effects,
     document_gate,
     source_claims,
     source_exclusions,
@@ -101,6 +102,7 @@ from server.knowledge.app import (
     writes,
 )
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.domain import convert
 from server.knowledge.domain import source_exclusions as exclusions
@@ -974,8 +976,15 @@ async def _keeps_chunks(
         # The row holds the copy's title and text, and so its hash: the read admits it.
         admission = await document_gate.admit(src.org, src.namespace, [(uri, live.content_sha256)])
         async with _commit_guard(turn):
-            with contextlib.suppress(PublicationPending):  # committed; the worker publishes it
+            try:
                 await documents_repo.insert_one(row, admission=admission, over=live.version)
+            except PublicationPending:  # committed; the worker publishes it
+                return True
+        await document_effects.after_publish(
+            WriteContext.stored(
+                row, route="knowledge.source.worker.put", actor=SYNC_WORKER_ACTOR, prior=live
+            )
+        )
     return True
 
 

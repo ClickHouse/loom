@@ -228,7 +228,9 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `delete_version_checks` | `ReplacingMergeTree(updated_at)` | `(org, namespace, agent, user_id, session_id, memory_key, tombstone)` |  | `created_at + toIntervalDay(30)` |  |
 | `deployment_config` | `ReplacingMergeTree(version)` | `name` |  |  |  |
 | `derived_facts` | `MergeTree` | `(org, namespace, subject, predicate, category)` | `toYYYYMM(created_at)` |  |  |
+| `document_anchors` | `ReplacingMergeTree(version)` | `(org, code_namespace, path, qualified_name, namespace, source_uri, anchor_key)` |  |  | 3 skip index (bloom_filter) |
 | `document_blobs` | `ReplacingMergeTree(created_at)` | `(org, namespace, sha256)` |  |  |  |
+| `document_parses` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri)` |  |  |  |
 | `documents` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri)` | `toYYYYMM(ingested_at)` |  | 2 skip index (bloom_filter) |
 | `embedder_calibration` | `ReplacingMergeTree(version)` | `embedder_model` |  |  |  |
 | `embedding_cache` | `ReplacingMergeTree(created_at)` | `(model, key)` |  | `created_at + toIntervalDay(30)` |  |

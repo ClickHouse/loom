@@ -198,11 +198,15 @@ def mentions(text: str, *, cap: int = 16) -> list[Mention]:
     out: dict[str, bool] = {}
     for start, end, spelled, in_prose in found:
         name = _RECEIVER.sub("", spelled)  # `self.read_rows()` names `read_rows`
-        explicit = "::" in name or "." in name  # `Reader.get`: resolution decides
-        long = len(bare_name(name).lstrip("~")) >= _MIN_BARE
-        if (start, end) not in inside and (explicit or long):
+        if (start, end) not in inside and mention_worthy(name):
             out[name] = out.get(name, True) and in_prose  # backticked anywhere: not prose
     return [Mention(name, in_prose) for name, in_prose in list(out.items())[:cap]]
+
+
+def mention_worthy(name: str) -> bool:
+    """A name `mentions` keeps: qualified (`Reader.get`: resolution decides), or a bare
+    name of _MIN_BARE or more characters."""
+    return "::" in name or "." in name or len(bare_name(name).lstrip("~")) >= _MIN_BARE
 
 
 class Span(NamedTuple):

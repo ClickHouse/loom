@@ -4819,6 +4819,21 @@ full stop covers it.
      `tests/integration/test_graph_marks_postgres.py` checks two processes' layouts on
      one Postgres; the mixed-version gate does not check this rule.
 
+246. **Document writes record their sections and anchors** (`loom.document_parses` and
+     `loom.document_anchors`, migrations `218_document_parses.sql` and
+     `219_document_anchors.sql`): nothing is gated. N writes a parse record and anchor
+     rows for each document it publishes or deletes, under the source's claim; N-1 writes
+     neither and reads neither. A document N-1 wrote last keeps the record of its last
+     N write, or none: its outline answers `anchors_current: false` (or no anchors) until
+     N writes it again, and a delete N-1 serves leaves its record and rows behind until N
+     writes the address. N's `knowledge.add`, `upsert` and `bulk_add` answers carry
+     `anchor_warnings`, its `knowledge.list` entries their count and its outline the
+     anchor fields, which N-1's lack. N-1's erasure has no step for the two tables, so an
+     erasure it completes leaves their rows in its scope:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes them
+     through the saga's own `living_documents.delete` step (a user's by whole key) and
+     counts them again. A rollback leaves both tables, which N-1 ignores.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
