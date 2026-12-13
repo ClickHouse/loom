@@ -1933,20 +1933,29 @@ during it kept from removing every row.
 **Reading the state.** One statement (`postings` in
 `server/knowledge/store/chunk_terms.py`) answers, for a namespace or for every namespace
 of an org, the `terms` row's state (`none` with no row), the time and the two counts of
-its last check, the time of a reset the worker has not deleted for yet, and two counts:
-the chunks that hold a chunk row, of the versions not retired, and the chunks search
-ranks, which are the live chunks with a vector under the serving model outside an
-access list's namespace. The check's time is answered only from a row that holds the
-check's counts: the row of a sweep under way or of a reset keeps the time and not the
-counts, and reads as no check. It reads the key columns of the chunk rows and the filter
-columns of `chunks`, and no text. `knowledge.inspect` returns it as `postings` and
-reports `lexical_ranks_from_text` when the state is not `complete` and the namespace
-holds more than 100,000 rankable chunks; `loom lexical-postings-status --org <org>`
-prints a line a namespace, the largest first, under the 120 s limit of the sweep's
-reads. The two counts differ while a fill runs. They stay apart by the chunks with no
-text, which hold no postings, and by the postings of chunks search no longer ranks:
-those of another embedding model, and those of a superseded version until it is
-retired.
+its last check, the time of a reset the worker has not deleted for yet, and the two
+counts a search compares ([which ranking](#rank-then-read-rows)): the namespace's chunk
+rows of the versions not retired, and its rankable chunks, the live chunks with text
+and a vector under the serving model. Both are built from the fragments the search's
+corpus read is built from, so the two statements count alike; this one leaves out an
+access list's namespace, which holds no postings and is never complete, and also
+answers a namespace that holds no chunk. The check's time is answered only from a row
+that holds the check's counts: the row of a sweep under way or of a reset keeps the
+time and not the counts, and reads as no check. It reads the key columns of the chunk
+rows and the filter columns of `chunks` with the length of each text, and no text.
+`knowledge.inspect` returns it as `postings` and reports `lexical_ranks_from_text` for
+a namespace of more than 100,000 rankable chunks that a search ranks from text: the
+rule is one function (`text_ranking_reason` in
+`server/knowledge/domain/chunk_terms.py`) that the search and the report both call, and
+the finding says which of its two reasons holds. The report reads the state and the
+counts at each call and the search keeps them, the state for 30 s and the counts for
+the corpus statistics' time to live, so the search can follow the report by that long.
+`loom lexical-postings-status --org <org>` prints a line a namespace, the largest
+first, under the 120 s limit of the sweep's reads. The chunk rows are fewer than the
+rankable chunks while a fill runs, and more by the postings of chunks search no longer
+ranks: those of a chunk that is gone until the fill removes them, those of another
+embedding model, those of a superseded version until it is retired, and a row a second
+fill wrote until a merge.
 
 A part of `chunks` written before `doc_len` computes the length at each read. When an
 active part stores no `doc_len` and the table has no unfinished mutation, a pass sends

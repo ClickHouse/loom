@@ -245,9 +245,9 @@ def _postings_line(org: str, row: Mapping[str, Any]) -> str:
 
 def _cmd_lexical_postings_status(args: argparse.Namespace) -> int:
     """Print the state of the postings of each namespace of an org, or of one: its
-    state, the chunks whose postings are stored against the chunks lexical search
-    ranks, the last check and a reset still to be answered; the largest first. It
-    writes nothing."""
+    state, its chunk rows against the chunks lexical search ranks (the two counts a
+    search compares before it ranks a complete namespace from its postings), the last
+    check and a reset still to be answered; the largest first. It writes nothing."""
     from server.embedding import get_embedder
     from server.knowledge.store import chunk_terms
 
@@ -269,9 +269,10 @@ def _cmd_lexical_postings_reset(args: argparse.Namespace) -> int:
     """Ask the postings worker to delete one namespace's postings and write them again
     from its chunks. The command writes the request and deletes nothing: the worker
     marks the namespace `filling`, deletes the postings `RESET_HOLD_SECONDS` later and
-    fills them. The parser requires `--namespace`, and the command refuses a namespace
-    that holds no chunk and no postings, which the request would otherwise leave a row
-    for."""
+    fills them. From that mark until the worker's clean check, searches of the namespace
+    rank from chunk text: the same results, at the cost of reading its text. The parser
+    requires `--namespace`, and the command refuses a namespace that holds no chunk and
+    no postings, which the request would otherwise leave a row for."""
     from server.embedding import get_embedder
     from server.knowledge.domain.chunk_terms import RESET_HOLD_SECONDS
     from server.knowledge.store import chunk_terms
@@ -297,8 +298,9 @@ def _cmd_lexical_postings_reset(args: argparse.Namespace) -> int:
             "The postings worker marks the namespace filling at its next pass, deletes "
             f"its postings {RESET_HOLD_SECONDS} s later and writes them again from the "
             "namespace's chunks. No chunk is touched.\n"
-            "Search of the namespace answers throughout: its lexical leg ranks from "
-            "chunk text in every state.\n"
+            "Search of the namespace answers throughout with the same results: from "
+            "that pass on its lexical leg ranks from chunk text, which costs more a "
+            "search, until the worker has refilled the namespace and found it complete.\n"
             f"Follow it with: loom lexical-postings-status --org {args.org} "
             f"--namespace {args.namespace}"
         )
@@ -323,7 +325,9 @@ def _add_lexical_postings_parsers(sub: Any) -> None:
         "lexical-postings-reset",
         help="Ask the postings worker to delete one namespace's postings and write them "
         "again from its chunks, after a suspected fault. The command deletes nothing "
-        "itself and touches no chunk, and search answers throughout. "
+        "itself and touches no chunk. Search answers throughout with the same results: "
+        "searches of the namespace rank from chunk text, at a higher cost, until the "
+        "worker has refilled it. "
         "It does not rebuild document frequencies: that is lexical-stats-rebuild.",
     )
     p_reset.add_argument("--org", required=True, help="Org that owns the namespace")

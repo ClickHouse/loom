@@ -131,21 +131,31 @@ class ChunkTotals(BaseModel):
     by_model: list[ChunkModelCount] = Field(default_factory=list)
 
 
-# complete: a check found the postings of every chunk stored; filling: the postings fill
-# is writing them, or its last check wrote some; none: no check of the namespace has ended.
+# complete: a check found the postings of every chunk stored, and a search ranks the
+# namespace from them; filling: the postings fill is writing them, or its last check wrote
+# some; none: no check of the namespace has ended. A search ranks a namespace that is
+# filling or none from chunk text.
 PostingsStateName = Literal["none", "filling", "complete"]
 
 
 class PostingsState(BaseModel):
     """The state of a namespace's postings, each chunk's stored term counts.
 
-    The worker that completes and checks them records it."""
+    The worker that completes and checks them records it. Lexical search ranks a
+    namespace from its postings when the state is `complete` and `chunk_rows` is not
+    below `rankable_chunks`, and from chunk text otherwise: the scores are the same
+    either way and the cost is not. A search at a past time ranks from chunk text. The
+    block is read at each call, where a search keeps the state for 30 s and the two
+    counts for as long as its corpus statistics, so it can follow this block by that
+    long."""
 
     state: PostingsStateName = "none"
-    # Chunks whose postings are stored, of versions that are not retired.
+    # Chunk rows of the postings, one a chunk whose postings are stored, of versions
+    # that are not retired: the count a search compares with `rankable_chunks`. It can
+    # exceed it by the postings of chunks that are gone or no longer ranked.
     chunk_rows: int = 0
-    # Live chunks under the server's embedding model that carry a vector: the chunks
-    # lexical search ranks.
+    # Live chunks under the server's embedding model that have text and carry a vector:
+    # the chunks lexical search ranks.
     rankable_chunks: int = 0
     # When the last check of the namespace's chunks against its postings ended; null
     # before the first, and while a sweep under way or a reset has replaced the row
@@ -358,8 +368,8 @@ class DocumentFinding(FindingContract):
     """A finding on the namespace's documents and chunks.
 
     `kind` is `system_state` for the server's own state (chunks missing, unembedded, or
-    under another model, postings not complete) and `usage_heuristic` for a pattern in
-    how the documents were written."""
+    under another model, postings a search does not rank from) and `usage_heuristic` for
+    a pattern in how the documents were written."""
 
     code: str
     severity: InspectSeverity

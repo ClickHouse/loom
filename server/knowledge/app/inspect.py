@@ -80,7 +80,7 @@ from server.knowledge.app import (
     source_titles,
 )
 from server.knowledge.app.ingest_run import JOB_LEASE_S
-from server.knowledge.domain.chunk_terms import COMPLETE
+from server.knowledge.domain import chunk_terms as terms
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.store import chunk_terms as chunk_terms_store
 from server.knowledge.store import documents as documents_repo
@@ -223,9 +223,10 @@ _CHECKS: dict[str, tuple[RuleContract, str, str, str, list[str]]] = {
     ),
 }
 
-# The finding on a namespace whose postings are not complete, and the rankable chunks
-# above which it is reported: below it, a ranking from chunk text reads under 200 MB a
-# search.
+# The finding on a namespace a search ranks from its chunks' text and not from its
+# postings (`terms.text_ranking_reason`, the rule the search applies), and the rankable
+# chunks above which it is reported: below it, a ranking from chunk text reads under
+# 200 MB a search.
 TEXT_RANKING = "lexical_ranks_from_text"
 # not a setting: the rule's built-in threshold, which `rule_version` versions.
 TEXT_RANKING_CHUNKS = 100_000
@@ -234,19 +235,33 @@ _TEXT_RANKING_CONTRACT = RuleContract(
     1,
     exceptions="A namespace of 100,000 rankable chunks or fewer is not reported.",
     uncertainty="A namespace whose documents were written in the last minutes waits for "
-    "the worker's next check.",
+    "the worker's next check. A search keeps the state for 30 s and the two counts for "
+    "the time its corpus statistics are kept, so it can follow this report by that long.",
 )
-_TEXT_RANKING_DETAIL = (
-    "The postings of this namespace, the stored term counts of each chunk, are not "
-    "complete, and it holds more than 100,000 rankable chunks. Lexical search ranks from "
-    "chunk text in every state: each search reads the text of every rankable chunk."
+# What the finding says, by the reason a search ranks the namespace from text. The
+# second names the block's two counts.
+_TEXT_RANKING_COST = (
+    "The scores are the same either way and the cost is not: each search of this "
+    "namespace reads the text of every rankable chunk."
 )
+_TEXT_RANKING_DETAIL = {
+    terms.TEXT_NOT_COMPLETE: "The postings of this namespace, the stored term counts of "
+    "each chunk, are not complete, and it holds more than 100,000 rankable chunks. "
+    "Lexical search ranks a namespace from its postings once they are complete and from "
+    "chunk text until then. " + _TEXT_RANKING_COST,
+    terms.TEXT_CHUNK_ROWS_SHORT: "The postings of this namespace, the stored term counts "
+    "of each chunk, are complete, and it holds {chunk_rows:,} chunk rows for "
+    "{rankable_chunks:,} rankable chunks. Lexical search ranks a complete namespace from "
+    "its postings only while it holds a chunk row for each rankable chunk, and from "
+    "chunk text otherwise. " + _TEXT_RANKING_COST,
+}
 _TEXT_RANKING_REMEDY = (
     "Wait for the worker that fills the postings: it writes the ones that are missing and "
     "checks the namespace, and this report's postings section says how far it is. The "
     "status command lists the state of every namespace of the org. If a namespace's "
-    "postings stay incomplete across checks, the reset command has the worker delete "
-    "them and write them again; it touches no chunk."
+    "postings stay incomplete or short of its chunks across checks, the reset command "
+    "has the worker delete them and write them again; it touches no chunk, and searches "
+    "of the namespace rank from chunk text until the worker has refilled it."
 )
 _TEXT_RANKING_REFS = [
     "knowledge.search",
@@ -713,9 +728,12 @@ class _Inspect:
 
     async def postings(self, model: str) -> tuple[PostingsState | None, DocumentFinding | None]:
         """The state of the namespace's postings with its counts, and the finding on a
-        namespace above `TEXT_RANKING_CHUNKS` rankable chunks whose postings are not
-        complete. A namespace that holds neither a chunk nor a state row reads `none`
-        with zero counts."""
+        namespace above `TEXT_RANKING_CHUNKS` rankable chunks that a search ranks from
+        its text: one whose postings are not complete, or are complete with fewer chunk
+        rows than rankable chunks. The rule is the search's own
+        (`terms.text_ranking_reason`) over the state and the counts read now, where a
+        search keeps both for a while. A namespace that holds neither a chunk nor a
+        state row reads `none` with zero counts."""
         i = self.inp
         rows = await self.guarded(
             "postings",
@@ -739,7 +757,10 @@ class _Inspect:
             orphans_found_by_last_check=int(row["orphans_found_by_last_check"]),
             reset_requested_at=as_aware_utc(reset) if reset else None,
         )
-        if out.state == COMPLETE or out.rankable_chunks <= TEXT_RANKING_CHUNKS:
+        reason = terms.text_ranking_reason(
+            out.state, rankable=out.rankable_chunks, chunk_rows=out.chunk_rows
+        )
+        if reason is None or out.rankable_chunks <= TEXT_RANKING_CHUNKS:
             return out, None
         contract = _TEXT_RANKING_CONTRACT
         return out, DocumentFinding(
@@ -754,7 +775,9 @@ class _Inspect:
             sample_limit=i.sample_limit,
             # It names no document: the count is of chunks.
             samples_complete=False,
-            detail=_TEXT_RANKING_DETAIL,
+            detail=_TEXT_RANKING_DETAIL[reason].format(
+                chunk_rows=out.chunk_rows, rankable_chunks=out.rankable_chunks
+            ),
             remedy=_TEXT_RANKING_REMEDY,
             refs=_TEXT_RANKING_REFS,
             exceptions=contract.exceptions,

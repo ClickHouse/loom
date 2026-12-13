@@ -104,6 +104,9 @@ def test_reset_writes_one_slot_and_deletes_nothing(
     said = capsys.readouterr().out
     assert "nothing is deleted yet" in said and f"{terms.RESET_HOLD_SECONDS} s later" in said
     assert "loom lexical-postings-status --org o --namespace n" in said
+    # What the reset costs a search, and for how long.
+    assert "ranks from chunk text" in said and "until the worker has refilled" in said
+    assert "every state" not in said
 
     # The row has landed: one row, of the reset slot, under the command's actor.
     assert asyncio.run(ch.query_all(_STATE_ROWS)) == [

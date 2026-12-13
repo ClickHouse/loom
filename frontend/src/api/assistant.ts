@@ -650,12 +650,13 @@ export interface MemoryFindingRef {
 }
 
 /** A namespace's postings, the stored term counts of each chunk: how far the worker that
- *  fills them is. `none`: the worker has not looked at the namespace yet. */
+ *  fills them is. `none`: the worker has not looked at the namespace yet. A search ranks
+ *  the namespace from them once they are complete, and from chunk text until then. */
 export interface PostingsState {
   state: "none" | "filling" | "complete";
-  /** Chunks that hold postings, of the versions not retired. */
+  /** Chunk rows of the postings, one a chunk that holds postings, of the versions not retired. */
   chunk_rows: number;
-  /** Chunks search ranks: live, with a vector under the server's embedding model. */
+  /** Chunks search ranks: live, with text and a vector under the server's embedding model. */
   rankable_chunks: number;
   checked_at: string | null;
   filled_by_last_check: number;

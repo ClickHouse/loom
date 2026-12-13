@@ -24571,7 +24571,7 @@
     },
     {
      "dest": "lexical-postings-reset",
-     "help": "Ask the postings worker to delete one namespace's postings and write them again from its chunks, after a suspected fault. The command deletes nothing itself and touches no chunk, and search answers throughout. It does not rebuild document frequencies: that is lexical-stats-rebuild.",
+     "help": "Ask the postings worker to delete one namespace's postings and write them again from its chunks, after a suspected fault. The command deletes nothing itself and touches no chunk. Search answers throughout with the same results: searches of the namespace rank from chunk text, at a higher cost, until the worker has refilled it. It does not rebuild document frequencies: that is lexical-stats-rebuild.",
      "metavar": "lexical-postings-reset"
     },
     {
