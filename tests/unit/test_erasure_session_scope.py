@@ -441,7 +441,7 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
     out = await saga.run_saga(
         input=input, row=row, erasure_id=erasure_id, requested_at=now, previously_completed=set()
     )
-    assert out.status == "failed" and str(out.failure_reason).startswith("receipt: ")
+    assert out.status == "failed" and str(out.failure_reason).startswith("audit.receipt: ")
     assert "completed" not in written and written[-1] == "failed"
     down[0] = False
     written.clear()

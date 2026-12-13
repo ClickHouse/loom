@@ -666,7 +666,8 @@ async def _record_failed(run: _Run, error: Exception) -> ErasureRequestOutput:
 
 async def _record_completed(run: _Run) -> ErasureRequestOutput:
     """The terminal rows of a run whose steps all ran: the webhook event, the completed
-    row, the Postgres ledger row and the audit receipt."""
+    row, the Postgres ledger row and the audit receipt, which a session saga writes
+    before the completed row."""
     input, row, erasure_id = run.input, run.row, run.erasure_id
     # After the census and before the checkpoint: a crash in between reopens the saga,
     # which announces again under the same event id. The event names the erasure only,
@@ -674,18 +675,20 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     await webhooks.announce_erasure(
         input.org, _erased_namespaces(input.scope_type, run.scope_value), erasure_id
     )
-    completed_at = datetime.now(UTC).replace(tzinfo=None)
     census = _census(run.verify)
+    receipt = (input, row, erasure_id, run.steps, census, run.requested_at)
     session = input.scope_type == "session"
     if session:
         # The ledger drops a session saga's rows 7 days after its request, and then the
         # receipt is its only record (`loom restore-carry export` reads it): written
         # before the completed row, one not written fails the run, which runs again.
         try:
-            await _audit_completed(input, row, erasure_id, run.steps, census, strict=True)
+            await _audit_completed(*receipt, strict=True)
         except Exception as e:  # noqa: BLE001 — the run's failure, retried as a step's
             log.warning("erasure %s: receipt not written: %s", erasure_id, error_summary(e))
-            return await _record_failed(run, ErasureStepError("receipt", e))
+            return await _record_failed(run, ErasureStepError("audit.receipt", e))
+    # After the receipt: the completed row lands within one insert of its time.
+    completed_at = datetime.now(UTC).replace(tzinfo=None)
     await checkpoint(
         row=row,
         status="completed",
@@ -698,7 +701,7 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
         await _complete_ledger_row(input.org, erasure_id, completed_at)
 
     if not session:
-        await _audit_completed(input, row, erasure_id, run.steps, census)
+        await _audit_completed(*receipt)
 
     return ErasureRequestOutput(
         erasure_id=erasure_id,
@@ -721,6 +724,7 @@ async def _audit_completed(
     erasure_id: str,
     steps: list[_ErasureStepResult],
     census: dict[str, int] | None,
+    requested_at: datetime,
     *,
     strict: bool = False,
 ) -> None:
@@ -740,7 +744,7 @@ async def _audit_completed(
                 "scope_value": shown_scope(input.scope_type, input.scope_value),
                 "requester": input.requester,
                 # The ledger's row of it leaves, for a session's after 7 days.
-                "requested_at": as_aware_utc(row["requested_at"]).isoformat(),
+                "requested_at": as_aware_utc(requested_at).isoformat(),
                 "steps": [s.model_dump() for s in steps],
                 # Counts only: a copy of the receipt that outlives the ledger row.
                 "census": census,

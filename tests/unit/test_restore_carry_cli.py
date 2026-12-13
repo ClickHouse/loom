@@ -2310,6 +2310,44 @@ def _insert(table: str, row: str) -> str:
     __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
     reason="clickhouse binary not installed",
 )
+def test_the_session_receipts_read_keeps_the_first_of_each_id() -> None:
+    """On clickhouse-local, against audit_log as schema.sql has it. A crash between a
+    session saga's receipt and its completed row, or an apply's rerun, writes another
+    receipt under its id: the first stands, with the request time it names. One an
+    older build wrote names none."""
+    from server.observability.audit import audit_row
+    from tests.unit import clickhouse_local
+
+    scope = json.dumps({"namespace": "n", "session_id": "s1"})
+
+    def receipt(
+        erasure_id: str, at: str, asked: str, requester: str = "u1", kind: str = "session"
+    ) -> str:
+        subject = {"erasure_id": erasure_id, "scope_type": kind, "scope_value": scope}
+        subject |= {"requester": requester} | ({"requested_at": asked} if asked else {})
+        when = datetime.fromisoformat(at).replace(tzinfo=UTC)
+        row = audit_row("erasure.completed", "o", "n", "human:a", subject, ts=when)
+        return _insert("audit_log", json.dumps(row | {"ts": at}, default=str))
+
+    setup = [
+        clickhouse_local.ddl("audit_log"),
+        receipt("e-1", "2026-01-01 00:00:05", "2025-12-28T09:00:00+00:00"),
+        receipt("e-1", "2026-01-02 00:00:00", "2026-01-02T00:00:00+00:00", "restore-carry"),
+        receipt("e-2", "2026-01-01 00:10:00", ""),
+        receipt("e-3", "2026-01-01 00:20:00", "", kind="user_id"),
+    ]
+    rows = clickhouse_local.run(setup, restore_carry._SESSION_ERASURES)
+    got = [(r["id"], r["requester"], r["requested_at"], r["completed_at"][:19]) for r in rows]
+    assert got == [
+        ("e-1", "u1", "2025-12-28T09:00:00+00:00", "2026-01-01 00:00:05"),
+        ("e-2", "u1", "", "2026-01-01 00:10:00"),
+    ]
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
 def test_the_redactions_read_names_the_head_of_their_key_and_the_call_that_ended_them() -> None:
     """On clickhouse-local, against the tables as schema.sql has them.
 

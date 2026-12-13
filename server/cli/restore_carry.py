@@ -47,7 +47,8 @@ END = "end"
 WOULD = "would issue"
 ISSUED = "issued"
 SCRUBBED_WITH = "skipped: scrubbed with an earlier entry's redaction"
-# The apply's exit code when nothing failed and it names an erasure it does not carry.
+# The apply's exit code when nothing failed and it names an erasure it does not carry, or
+# the point is older than the session erasures the record holds.
 UNCARRIED_EXIT = 3
 
 # Every org with a refusal or a memory version: a sweep's tombstone records no refusal.
@@ -352,10 +353,11 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "--past-erasure-window",
         action="store_true",
         help="apply although the point is older than the erasures the record holds (its "
-        "export less the ledger's 89 days): every other kind is carried, and an erasure "
+        "export less the ledger's 89 days), or than its session erasures (less "
+        "LOOM_RETENTION_AUDIT_LOG_DAYS): every other kind is carried, and an erasure "
         "requested before then is not. The apply names the line of the record that holds "
-        "the refusals of each, and exits 3: send `erasure.request` for its user or "
-        "namespace again",
+        "the refusals of each, says when session erasures may be missing, and exits 3: "
+        "send `erasure.request` for its user, namespace or session again",
     )
     a.add_argument(
         "--checkpoints-after-point",
