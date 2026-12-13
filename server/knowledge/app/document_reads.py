@@ -85,12 +85,10 @@ async def document_heads(
     read where its last write is and without its title or text; a source with no live
     document is absent, and so is a copy of an assigned source nobody verified within
     the bound."""
-    from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
     served = await copy_freshness.served(org, namespace, source_uris)
-    with own_write_reads():
-        return await documents_repo.document_heads(org, namespace, served)
+    return await documents_repo.document_heads(org, namespace, served, own_write=True)
 
 
 async def document_counts(org: str, namespaces: list[str]) -> dict[str, int]:
@@ -647,18 +645,18 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     """The namespace's own document at the address; None for an address that holds
     nothing, and for a copy of an assigned source nobody verified within the bound,
     which is not read."""
-    from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
     if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         return None
-    with own_write_reads():  # a get right after an add must see it
-        return await documents_repo.get_one(
-            input.org,
-            input.namespace,
-            input.source_uri,
-            include_superseded=input.include_superseded,
-        )
+    # A get right after an add must see it.
+    return await documents_repo.get_one(
+        input.org,
+        input.namespace,
+        input.source_uri,
+        include_superseded=input.include_superseded,
+        own_write=True,
+    )
 
 
 def _get_output(
