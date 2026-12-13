@@ -25083,11 +25083,12 @@ class OpsFailingSource(TypedDict, total=False):
 
 
 class OpsObjective(TypedDict, total=False):
-    "One SLO class of the org's calls against the latency objective: 99% of its ok calls"
+    "One request objective by the chart's thresholds and windows, for the caller's org."
 
+    objective: Required[Literal["latency", "server_faults"]]
     slo_class: Required[str]
-    ok_calls: Required[int]
-    over_budget: Required[int]
+    calls: Required[int]
+    missed: Required[int]
     burn: Required[float]
     state: Required[Literal["within", "slow_burn", "fast_burn"]]
 

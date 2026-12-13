@@ -208,16 +208,18 @@ deadline), or when a leg of it fails for most of the orgs it serves, as
 [source failures and the worker's health](../features/knowledge.md#source-failures-and-the-workers-health)
 describes.
 
-On a ClickHouse-only deployment, a server or Lite, the answer also carries `objectives`
-when `requests` is `read`: for each SLO class with `ok` calls in the last 6 hours, its
-`ok_calls` in the last hour, how many of them were `over_budget`, `burn` (their share over
-the 1% the [latency objective](#request-objectives) allows) and `state`, `fast_burn`,
-`slow_burn` or `within`, as the chart's latency alerts judge the same windows. The same
-statement reads the failures and the objective, so a poll reads the rollup once. A burn is
-no incident and never makes `status` `degraded`: a client that wants to act on it reads
-`state`. Under the Postgres authority `objectives` is null, and the chart's alerts hold the
-objective: the rollup is sorted by SLO class and minute before org, so each org's poll
-would read every org's rows of 6 hours.
+On a ClickHouse-only deployment, a server or Lite, the answer also carries `objectives` when
+`requests` is `read`, judged by the chart's burn-rate thresholds and windows for the org:
+`server_faults` once the org has calls in the last 6 hours, then `latency` for each SLO
+class with `ok` calls in them. Each row gives the `calls` the objective counted in the last
+hour (every call, or the class's `ok` calls), how many of them `missed` it (failed on the
+server, or ran past their op's budget), `burn` (their share over the 0.1% or 1% the
+[objective](#request-objectives) allows) and `state`, `fast_burn`, `slow_burn` or `within`.
+The same statement reads the failures and the objectives, so a poll reads the rollup once. A
+burn is no incident and never makes `status` `degraded`: a client that wants to act on it
+reads `state`. Under the Postgres authority `objectives` is null, and the chart's alerts
+hold the objectives: the rollup is sorted by SLO class and minute before org, so each org's
+poll would read every org's rows of 6 hours.
 
 ### Smoke test
 
@@ -437,13 +439,12 @@ Under the Postgres authority each commit keeps its org's usage counters, and the
 ### Server-fault SLO
 
 `loom.requests` counts the ledger rows `loom_telemetry.sli_minute` counts, by
-`loom.operation`, `loom.transport`, `loom.slo_class` and `loom.status_class` (`ok`,
-`client`, `server`); a failure's code is on `loom.request.errors`. Two kinds of refusal
-write no ledger row and are added from their own counters: a bearer refused because the
-revocation list is not loaded (`loom.auth.refusals{reason="unavailable"}`) and a 503 a
-process answers before any route runs (`loom.process.refusals`). The share of requests
-that failed on the server, over 10 minutes, in the names an OTLP-to-Prometheus export
-gives:
+`loom.operation`, `loom.transport`, `loom.slo_class`, `loom.status_class` (`ok`, `client`,
+`server`) and `loom.over_budget`; a failure's code is on `loom.request.errors`. Two kinds of
+refusal write no ledger row and are added from their own counters: a bearer refused because
+the revocation list is not loaded (`loom.auth.refusals{reason="unavailable"}`) and a 503 a
+process answers before any route runs (`loom.process.refusals`). The share of requests that
+failed on the server, over 10 minutes, in the names an OTLP-to-Prometheus export gives:
 
 ```promql
 (
@@ -515,14 +516,16 @@ leaves, burns too fast over a long window and a short one:
 - A latency burn needs at least 20 `ok` requests of its class in the long window, and a
   fault burn at least 5 faults, so one slow request or one fault on a quiet deployment
   fires nothing.
-- The latency fast burn is a warning, not a page, until the op budgets are confirmed on a
-  production deployment; the release that confirms them makes it critical.
-- The latency ratio reads `loom_over_budget="true"` over every `ok` request, so requests
-  counted without the attribute (the build before this one exported none, and its series
-  stay in a 6-hour window after the upgrade) can only lower it.
+- The latency fast burn is a warning, not a page: no production deployment has confirmed
+  the op budgets.
+- The latency ratio reads `loom_over_budget="true"` over every `ok` request, so a series
+  without the attribute can only lower it.
 
-A ClickHouse-only deployment without Prometheus, Lite included, reads the latency states
-for its org from [`ops.incidents`](#opsincidents)' `objectives`.
+A ClickHouse-only deployment without Prometheus, Lite included, reads both objectives'
+states for its org from [`ops.incidents`](#opsincidents)' `objectives`, by the same
+thresholds and windows over `sli_minute`. They are the org's alone and leave out
+`ops.incidents`' own polls, and the server-fault share leaves out the two refusals
+`sli_minute` holds no row for, which the ratio above adds.
 
 ### Pipeline SLOs
 

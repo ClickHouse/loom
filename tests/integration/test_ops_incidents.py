@@ -1,6 +1,6 @@
 """ops.incidents over the transport against the real store: the caller org's failing
 document sources, read from their sync states, and nothing of another org's; under auth,
-nothing for a member and no collection the caller holds no grant for; and the org's latency
+nothing for a member and no collection the caller holds no grant for; and the org's
 objectives from the SLI rollup on a ClickHouse-only server, none under the Postgres
 authority."""
 
@@ -88,17 +88,18 @@ def test_a_member_reads_none_and_an_ungranted_collection_is_left_out(
     }
 
 
-def test_the_answer_reports_the_orgs_latency_objectives_on_a_clickhouse_only_server(
+def test_the_answer_reports_the_orgs_objectives_on_a_clickhouse_only_server(
     control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
     org = unique_org("incidents")
     authority = httpx.get(f"{control_plane_url}/v1/health", timeout=30).json()["storage_authority"]
-    # 100 ok write calls a minute for 70 minutes, 20 of each minute's over their budget.
+    # 100 write calls a minute for 70 minutes: 2 failed on the server, 20 of the 98 ok
+    # ones over their budget.
     ch_client.command(
         "INSERT INTO loom_telemetry.sli_minute (minute, slo_class, operation, transport, "
         "traffic_class, org, requests, server_errors, client_errors, slow) "
         "SELECT toStartOfMinute(now() - toIntervalMinute(number)), 'write', 'memory.set', "
-        "'http', 'agent', {org:String}, 100, 0, 0, 20 FROM numbers(71)",
+        "'http', 'agent', {org:String}, 100, 2, 0, 20 FROM numbers(71)",
         parameters={"org": org},
     )
     admin = mint_test_token(org=org, roles=["org_admin"], subject="incidents-admin")
@@ -117,13 +118,23 @@ def test_the_answer_reports_the_orgs_latency_objectives_on_a_clickhouse_only_ser
     if authority == "postgres":
         assert body["objectives"] is None
         return
-    (write,) = body["objectives"]
+    faults, write = body["objectives"]
     # A minute can turn between the insert and the read: 60 or 61 minutes in the hour.
-    assert write["ok_calls"] in (6000, 6100)
-    assert write == {
-        "slo_class": "write",
-        "ok_calls": write["ok_calls"],
-        "over_budget": write["ok_calls"] // 5,
+    minutes = faults["calls"] // 100
+    assert minutes in (60, 61)
+    assert faults == {
+        "objective": "server_faults",
+        "slo_class": "",
+        "calls": minutes * 100,
+        "missed": minutes * 2,
         "burn": 20.0,
+        "state": "fast_burn",
+    }
+    assert write == {
+        "objective": "latency",
+        "slo_class": "write",
+        "calls": minutes * 98,
+        "missed": minutes * 20,
+        "burn": 20.41,
         "state": "fast_burn",
     }

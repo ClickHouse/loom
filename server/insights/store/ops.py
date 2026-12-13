@@ -119,15 +119,15 @@ async def memory_op_counts(
 async def request_errors_by_class(
     org: str, minutes: int, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The org's requests and server-side failures per SLO class over the last
-    `minutes`, from the SLI rollup (`slo_class != ''` leaves out its resume marks), not
-    counting `ops.incidents`' own polls. The rollup trails the ledger by one to two
-    minutes."""
+    """The org's requests (`calls`) and server-side failures (`failed`) per SLO class
+    over the last `minutes`, from the SLI rollup (`slo_class != ''` leaves out its resume
+    marks), not counting `ops.incidents`' own polls. The rollup trails the ledger by one
+    to two minutes."""
     ch = ch or _default_client()
     return list(
         await ch.query_all(
             """
-            SELECT slo_class, sum(requests) AS requests, sum(server_errors) AS server_errors
+            SELECT slo_class, sum(requests) AS calls, sum(server_errors) AS failed
             FROM loom_telemetry.sli_minute
             WHERE slo_class != ''
               AND minute >= toStartOfMinute(now() - toIntervalMinute({minutes:UInt32}))
@@ -145,13 +145,13 @@ async def request_errors_by_class(
 async def request_objectives(
     org: str, minutes: int, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """`request_errors_by_class`'s counts and the latency objective's in one statement,
-    which the ClickHouse-only mode runs in its place: per SLO class, the requests
-    (`calls`) and server-side failures (`failed`) of the last `minutes`, and the ok and
-    slow calls of the last 5 and 30 minutes, hour and 6 hours (`ok_5m`, `slow_5m`, ...).
-    The rollup's sort key puts `org` last, so the read scans every org's rows of the 6
-    hours, which a ClickHouse-only deployment's traffic keeps small. The aliases differ
-    from the columns: one that shadowed `requests` would put a sum inside a sum."""
+    """`request_errors_by_class`'s counts and the objectives' in one statement, which the
+    ClickHouse-only mode runs in its place: per SLO class, `calls` and `failed` over the
+    last `minutes`, and over the last 5 and 30 minutes, hour and 6 hours the requests,
+    server-side failures, ok calls and slow calls (`calls_5m`, `failed_5m`, `ok_5m`,
+    `slow_5m`, ...). The rollup's sort key puts `org` last, so the read scans every org's
+    rows of the 6 hours, which a ClickHouse-only deployment's traffic keeps small. No
+    alias is a column's name, which would shadow the column in the other sums."""
     ch = ch or _default_client()
     return list(
         await ch.query_all(
@@ -164,12 +164,20 @@ async def request_objectives(
             SELECT slo_class,
                    sumIf(requests, minute >= since) AS calls,
                    sumIf(server_errors, minute >= since) AS failed,
+                   sumIf(requests, minute >= m5) AS calls_5m,
+                   sumIf(server_errors, minute >= m5) AS failed_5m,
                    sumIf(requests - server_errors - client_errors, minute >= m5) AS ok_5m,
                    sumIf(slow, minute >= m5) AS slow_5m,
+                   sumIf(requests, minute >= m30) AS calls_30m,
+                   sumIf(server_errors, minute >= m30) AS failed_30m,
                    sumIf(requests - server_errors - client_errors, minute >= m30) AS ok_30m,
                    sumIf(slow, minute >= m30) AS slow_30m,
+                   sumIf(requests, minute >= h1) AS calls_1h,
+                   sumIf(server_errors, minute >= h1) AS failed_1h,
                    sumIf(requests - server_errors - client_errors, minute >= h1) AS ok_1h,
                    sumIf(slow, minute >= h1) AS slow_1h,
+                   sumIf(requests, minute >= h6) AS calls_6h,
+                   sumIf(server_errors, minute >= h6) AS failed_6h,
                    sumIf(requests - server_errors - client_errors, minute >= h6) AS ok_6h,
                    sumIf(slow, minute >= h6) AS slow_6h
             FROM loom_telemetry.sli_minute

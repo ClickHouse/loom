@@ -12854,9 +12854,10 @@ export interface OpsFailingSource {
 }
 
 export interface OpsObjective {
+  objective: "latency" | "server_faults";
   slo_class: string;
-  ok_calls: number;
-  over_budget: number;
+  calls: number;
+  missed: number;
   burn: number;
   state: "within" | "slow_burn" | "fast_burn";
 }

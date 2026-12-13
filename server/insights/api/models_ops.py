@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from server.insights.domain.objectives import BurnState, ObjectiveName
+
 
 class OpsHealthInput(BaseModel):
     org: str
@@ -248,22 +250,29 @@ class OpsIncidentSources(BaseModel):
 
 
 class OpsObjective(BaseModel):
-    """One SLO class of the org's calls against the latency objective: 99% of its ok calls
-    within their op's latency budget over 30 days. The states are the Helm chart's
-    burn-rate alerts on the same windows; neither makes `status` `degraded`."""
+    """One request objective by the chart's thresholds and windows, for the caller's org.
 
-    # The SLO class: `code`, `search`, `read`, `write` or `admin`.
+    It leaves out `ops.incidents`' own polls and has no pending period; no state makes
+    `status` `degraded`."""
+
+    # `latency`: 99% of an SLO class's ok calls within their op's latency budget;
+    # `server_faults`: 99.9% of the org's calls without a server fault; both over 30 days.
+    objective: ObjectiveName
+    # The SLO class of a `latency` row (`code`, `search`, `read`, `write` or `admin`); empty
+    # for `server_faults`, which counts every class.
     slo_class: str
-    # Ok calls in the last hour.
-    ok_calls: int
-    # Of those, the calls that ran past their op's latency budget.
-    over_budget: int
-    # The hour's share of over-budget calls over the 1% the objective allows.
+    # Calls the objective counted in the last hour: ok calls for `latency`, every call for
+    # `server_faults`.
+    calls: int
+    # Of those, the calls that missed it: over their op's latency budget, or failed on the
+    # server.
+    missed: int
+    # The hour's share of missed calls over the share the objective allows (1% or 0.1%).
     burn: float
-    # `fast_burn` when the share passes 14.4 times 1% over the last hour and 5 minutes, at
-    # least 20 ok calls in the hour; `slow_burn` when it passes 6 times over 6 hours and
-    # 30 minutes, at least 20 ok calls in 6 hours; else `within`.
-    state: Literal["within", "slow_burn", "fast_burn"]
+    # `fast_burn` when the share passes 14.4 times the allowed one over the last hour and 5
+    # minutes, `slow_burn` when it passes 6 times over 6 hours and 30 minutes, the long
+    # window holding 20 ok calls (`latency`) or 5 failures (`server_faults`); else `within`.
+    state: BurnState
 
 
 class OpsIncidentsOutput(BaseModel):
@@ -286,7 +295,8 @@ class OpsIncidentsOutput(BaseModel):
     # The org's document sources whose last sync failed, for its admin to fix; by
     # default none, unread (`{failing: 0, sample: [], read: "unread"}`).
     sources: OpsIncidentSources = Field(default_factory=OpsIncidentSources)
-    # The org's SLO classes with ok calls in the last 6 hours, against the latency
-    # objective, when `requests` is `read` on a ClickHouse-only deployment; null otherwise
-    # (under the Postgres authority the chart's burn-rate alerts hold the objective).
+    # The org's request objectives when `requests` is `read` on a ClickHouse-only
+    # deployment: `server_faults` once the org has calls in the last 6 hours, then `latency`
+    # for each SLO class with ok calls in them; null otherwise (under the Postgres authority
+    # the chart's burn-rate alerts hold the objectives).
     objectives: list[OpsObjective] | None = None

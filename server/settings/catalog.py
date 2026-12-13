@@ -6962,11 +6962,11 @@ class TrackerSettings(BaseModel):
 # model providers (embedders, LLMs, rerankers, a namespace's classifier), which count in its
 # `latency_ms` but not against its op (`budgets.loom_ms`). The local embedder runs in Loom's
 # own process, so its inference is Loom time. A request whose Loom time runs longer emits a
-# `budget.violated` event (`memory.budget_violations`). An entry whose comment prices model
-# calls (LLM turns, embeddings, reranks) includes their time, which Loom time leaves out: it
-# is headroom until the entry is re-priced in Loom time. Every registered op has an entry
-# (tests/unit/test_op_budgets.py). A deployment tunes them without editing this table:
-# `latency_budget_overrides` (one op, in ms or "<n>x"),
+# `budget.violated` event, which `/v1/admin/budget.violations` reads. An entry whose comment
+# prices model calls (LLM turns, embeddings, reranks) includes their time, which Loom time
+# leaves out: it is headroom until the entry is re-priced in Loom time. Every registered op
+# has an entry (tests/unit/test_op_budgets.py). A deployment tunes them without editing this
+# table: `latency_budget_overrides` (one op, in ms or "<n>x"),
 # `latency_budget_overrides_by_consumer` (one consumer), `latency_budget_multiplier` (all of
 # them), and `POST /v1/admin/budget.set` while Loom runs. Each batched or waited async
 # insert an op awaits adds up to `ch_batched_insert_wait_max_ms`; the budgets assume its

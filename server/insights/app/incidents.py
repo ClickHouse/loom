@@ -6,9 +6,9 @@ provider calls it made (`provider_health`), a `SELECT 1` of its own, the failure
 of the workers this deployment runs (`loom.worker_status`) and the org's request failures
 (`loom_telemetry.sli_minute`). Beside the incidents it names the org's document sources
 whose last sync failed (their sync states), which are the org's to fix, and in the
-ClickHouse-only mode each SLO class's latency objective from the same rollup read; neither
-makes the answer `degraded`. Nothing names another org: a provider or worker incident carries
-an error's kind, never its text, and the request counts and the sources are those of the
+ClickHouse-only mode the org's request objectives from the same rollup read; neither makes
+the answer `degraded`. Nothing names another org: a provider or worker incident carries an
+error's kind, never its text, and the request counts and the sources are those of the
 org the call acts in, read only by a token over every namespace of it (the rollup keeps
 no namespace or user; a source names its namespace). In each process, each of its
 ClickHouse reads runs at most once per `_READ_TTL_S` (the ping, the worker streaks, and
@@ -27,7 +27,7 @@ import asyncio
 import math
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core import pg
 from server.core.ch import statement_timeout
@@ -42,7 +42,7 @@ from server.insights.api.models_ops import (
     OpsObjective,
     OrgRead,
 )
-from server.insights.domain.objectives import Calls, burn, burn_state
+from server.insights.domain.objectives import LATENCY, SERVER_FAULTS, Calls, Objective
 from server.insights.store import ops as ops_store
 from server.observability import degradations, provider_health
 from server.settings import settings
@@ -225,13 +225,22 @@ def _org_unread(kind: str) -> OrgRead:
     return "unread"
 
 
-Requests = tuple[list[OpsIncident], list[OpsObjective] | None]
+# The windows `ops_store.request_objectives` sums, the chart's burn-rate windows.
+_WINDOWS = ("5m", "30m", "1h", "6h")
 
 
-def _failing(classes: list[tuple[str, int, int]], minutes: int) -> list[OpsIncident]:
-    """Each (SLO class, calls, server-side failures) whose failures reach the share."""
+class _OrgCalls(NamedTuple):
+    """The org's request incidents, and its objectives in the ClickHouse-only mode."""
+
+    incidents: list[OpsIncident]
+    objectives: list[OpsObjective] | None
+
+
+def _failing(rows: list[dict[str, Any]], minutes: int) -> list[OpsIncident]:
+    """An SLO class of the org's calls whose server-side failures reach the share."""
     out: list[OpsIncident] = []
-    for slo_class, total, failed in classes:
+    for r in rows:
+        total, failed = int(r["calls"]), int(r["failed"])
         if total < settings.ops_incidents_min_requests:
             continue
         if failed / total < settings.ops_incidents_error_share:
@@ -239,7 +248,7 @@ def _failing(classes: list[tuple[str, int, int]], minutes: int) -> list[OpsIncid
         out.append(
             OpsIncident(
                 kind="requests",
-                subject=slo_class,
+                subject=str(r["slo_class"]),
                 severity="error",
                 detail=f"{failed} of {total} calls failed on the server in {minutes} min",
             )
@@ -247,34 +256,49 @@ def _failing(classes: list[tuple[str, int, int]], minutes: int) -> list[OpsIncid
     return out
 
 
-def _objective(r: dict[str, Any]) -> OpsObjective:
-    def calls(window: str) -> Calls:
-        return Calls(ok=int(r[f"ok_{window}"]), slow=int(r[f"slow_{window}"]))
-
-    hour = calls("1h")
+def _judged(objective: Objective, slo_class: str, windows: dict[str, Calls]) -> OpsObjective:
+    hour = windows["1h"]
     return OpsObjective(
-        slo_class=str(r["slo_class"]),
-        ok_calls=hour.ok,
-        over_budget=hour.slow,
-        burn=burn(hour),
-        state=burn_state(calls("5m"), calls("30m"), hour, calls("6h")),
+        objective=objective.name,
+        slo_class=slo_class,
+        calls=hour.total,
+        missed=hour.missed,
+        burn=objective.burn(hour),
+        state=objective.state(windows["5m"], windows["30m"], hour, windows["6h"]),
     )
 
 
-async def _requests(org: str, minutes: int) -> Requests:
+def _objectives(rows: list[dict[str, Any]]) -> list[OpsObjective]:
+    """The server-fault objective over every class of the org's calls, as the chart counts
+    it, then the latency objective of each class with ok calls in the last 6 hours."""
+    out: list[OpsObjective] = []
+    faults = {
+        w: Calls(
+            total=sum(int(r[f"calls_{w}"]) for r in rows),
+            missed=sum(int(r[f"failed_{w}"]) for r in rows),
+        )
+        for w in _WINDOWS
+    }
+    if faults["6h"].total:
+        out.append(_judged(SERVER_FAULTS, "", faults))
+    for r in rows:
+        slow = {w: Calls(total=int(r[f"ok_{w}"]), missed=int(r[f"slow_{w}"])) for w in _WINDOWS}
+        if slow["6h"].total:
+            out.append(_judged(LATENCY, str(r["slo_class"]), slow))
+    return out
+
+
+async def _requests(org: str, minutes: int) -> _OrgCalls:
     """The SLO classes of the org's calls whose server-side failures reach the share, and,
-    in the ClickHouse-only mode, each class's latency objective from the same statement.
-    Under the Postgres authority the read stays the failures' alone and the objectives
-    are null: a per-org read of the rollup scans every org's rows, and the chart's
-    burn-rate alerts hold the objective there."""
+    in the ClickHouse-only mode, the org's objectives from the same statement. Under the
+    Postgres authority the read stays the failures' alone and the objectives are null: a
+    per-org read of the rollup scans every org's rows, and the chart's burn-rate alerts
+    hold the objectives there."""
     if pg.enabled():
         rows = await ops_store.request_errors_by_class(org, minutes)
-        classes = [(str(r["slo_class"]), int(r["requests"]), int(r["server_errors"])) for r in rows]
-        return _failing(classes, minutes), None
+        return _OrgCalls(_failing(rows, minutes), None)
     rows = await ops_store.request_objectives(org, minutes)
-    classes = [(str(r["slo_class"]), int(r["calls"]), int(r["failed"])) for r in rows]
-    objectives = [_objective(r) for r in rows if int(r["ok_6h"]) > 0]
-    return _failing(classes, minutes), objectives
+    return _OrgCalls(_failing(rows, minutes), _objectives(rows))
 
 
 async def _sources(org: str, scope: str, params: dict[str, Any]) -> OpsIncidentSources:
@@ -332,16 +356,15 @@ async def _sources_read(org: str) -> OpsIncidentSources:
     return sources
 
 
-async def _org_reads(org: str, minutes: int) -> tuple[Requests, OrgRead, OpsIncidentSources]:
+async def _org_reads(org: str, minutes: int) -> tuple[_OrgCalls, OrgRead, OpsIncidentSources]:
     """The org's request incidents and objectives, whether its counts were read, and its
     failing sources. No single org to read (an org-wide token that named none) is
     `not_permitted`, as is a token that may not read the whole org."""
     whole: OrgRead = await _reads_org_whole(org) if org and org != "*" else "not_permitted"
     if whole != "read":
-        return ([], None), whole, OpsIncidentSources(read=whole)
-    unread: Requests = ([], None)
+        return _OrgCalls([], None), whole, OpsIncidentSources(read=whole)
     (calls, answered), sources = await asyncio.gather(
-        _cached("requests", org, lambda: _requests(org, minutes), unread),
+        _cached("requests", org, lambda: _requests(org, minutes), _OrgCalls([], None)),
         _sources_read(org),
     )
     return calls, "read" if answered else "unread", sources
@@ -349,15 +372,10 @@ async def _org_reads(org: str, minutes: int) -> tuple[Requests, OrgRead, OpsInci
 
 async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
     """The current incidents, errors first, the org's failing sources and, in the
-    ClickHouse-only mode, its latency objectives; neither of the last two is an incident:
-    a source's refused credential is its org's to fix, and a burn is the chart's alert."""
+    ClickHouse-only mode, its objectives; neither of the last two is an incident: a
+    source's refused credential is its org's to fix, and a burn is the chart's alert."""
     minutes = settings.ops_incidents_window_minutes
-    (
-        ready,
-        (workers, _),
-        ((calls, objectives), requests, sources),
-        (pinged, _),
-    ) = await asyncio.gather(
+    ready, (workers, _), (calls, requests, sources), (pinged, _) = await asyncio.gather(
         _readiness(),
         _cached("workers", "", _workers, list[OpsIncident]()),
         _org_reads(input.org, minutes),
@@ -374,7 +392,7 @@ async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
                 detail="SELECT 1 failed; its kind is in degraded as clickhouse_unread",
             )
         )
-    incidents = [*ready, *_providers(minutes * 60.0), *workers, *calls]
+    incidents = [*ready, *_providers(minutes * 60.0), *workers, *calls.incidents]
     incidents.sort(key=lambda i: (i.severity != "error", i.kind, i.subject))
     return OpsIncidentsOutput(
         status="degraded" if incidents else "ok",
@@ -382,5 +400,5 @@ async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
         window_minutes=minutes,
         requests=requests,
         sources=sources,
-        objectives=objectives,
+        objectives=calls.objectives,
     )

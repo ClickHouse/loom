@@ -46,27 +46,6 @@ read, and [monitoring](monitoring.md#what-to-alert-on) the signals no rule cover
   ([billing](billing.md#what-can-be-lost)).
 - The HyperDX and ClickStack alerts in `deploy/dashboards` are separate from these.
 
-## LoomServerFaultRatio
-
-More than 5% of requests failed on the server over 10 minutes, with at least 5 such
-failures in the window: the server-fault ratio of
-[monitoring](monitoring.md#server-fault-slo), which counts server-class requests,
-bearers refused because the revocation list is not loaded, and requests a process refused
-before any route ran. A pod whose ClickHouse fails stays in rotation and answers 503
-`BACKEND_UNAVAILABLE`, so a ClickHouse outage shows here.
-
-First step: `GET /v1/health` on a pod names the failing dependency. Then the server-class
-codes, with the alert's job:
-
-```promql
-sum by (loom_error_code) (
-  rate(loom_request_errors_total{job="loom/<name>", loom_status_class="server"}[10m]))
-```
-
-and `loom_process_refusals_total` by `loom_error_code` for a process that refuses
-everything (`CONFIG_DRIFT`, `AUTH_UNAVAILABLE`). A planned model change refuses with
-`MODEL_CHANGE_IN_PROGRESS`: silence the alert for it.
-
 ## LoomInstanceBackendUnavailable
 
 One pod answers more than 20% of its requests with 503 `BACKEND_UNAVAILABLE`, at least 5
@@ -74,7 +53,7 @@ in 10 minutes, and four times the share of the other pods: its own path to Click
 broken (its node, its DNS), not ClickHouse. The rule takes the pod from the host part of
 `instance` (`host:pid`) and adds up its web workers, which share that path and fail
 together. A ClickHouse outage raises every pod's share together, so this rule stays quiet
-and LoomServerFaultRatio fires instead; with one replica it never fires.
+and LoomServerFaultFastBurn fires instead; with one replica it never fires.
 
 First step: the alert's `pod`, its log for the ClickHouse error, and `GET /v1/health` on
 that pod. Restarting it moves it off the broken path; if the next one fails the same way,
@@ -86,7 +65,7 @@ Over the last hour and the last 5 minutes, more than 14.4% of one SLO class's `o
 ran past their op's latency budget, with at least 20 `ok` requests in the hour: the class
 spends 2% of the [latency objective](monitoring.md#request-objectives)'s 30-day error
 budget an hour, against the 1% of requests over budget the objective allows. It is a
-warning until the op budgets are confirmed on a production deployment.
+warning: no production deployment has confirmed the op budgets.
 
 First step: the class's ops by their over-budget rate, with the alert's job and class:
 
@@ -115,11 +94,23 @@ First step: as for LoomLatencyBudgetFastBurn, over `[6h]`.
 ## LoomServerFaultFastBurn
 
 Over the last hour and the last 5 minutes, more than 1.44% of requests failed on the
-server, by the [server-fault ratio](monitoring.md#server-fault-slo), with at least 5
-failures in the hour: 2% of the 99.9% objective's 30-day error budget an hour. It pages
-earlier than LoomServerFaultRatio, which waits for 5% over 10 minutes.
+server, with at least 5 failures in the hour: 2% of the 99.9% objective's 30-day error
+budget an hour. The share is the [server-fault ratio](monitoring.md#server-fault-slo),
+which counts server-class requests, bearers refused because the revocation list is not
+loaded, and requests a process refused before any route ran. A pod whose ClickHouse fails
+stays in rotation and answers 503 `BACKEND_UNAVAILABLE`, so a ClickHouse outage shows here.
 
-First step: as for LoomServerFaultRatio, over `[1h]`.
+First step: `GET /v1/health` on a pod names the failing dependency. Then the server-class
+codes, with the alert's job:
+
+```promql
+sum by (loom_error_code) (
+  rate(loom_request_errors_total{job="loom/<name>", loom_status_class="server"}[1h]))
+```
+
+and `loom_process_refusals_total` by `loom_error_code` for a process that refuses
+everything (`CONFIG_DRIFT`, `AUTH_UNAVAILABLE`). A planned model change refuses with
+`MODEL_CHANGE_IN_PROGRESS`: silence the alert for it.
 
 ## LoomServerFaultSlowBurn
 
@@ -127,8 +118,8 @@ Over the last 6 hours and the last 30 minutes, more than 0.6% of requests failed
 server, with at least 5 failures in the 6 hours: 5% of the 99.9% objective's 30-day error
 budget in 6 hours.
 
-First step: the server-class codes, as for LoomServerFaultRatio, over `[6h]`; a code that
-stands out is a dependency failing now and then.
+First step: the server-class codes, as for LoomServerFaultFastBurn, over `[6h]`; a code
+that stands out is a dependency failing now and then.
 
 ## LoomClickHousePoolSaturated
 

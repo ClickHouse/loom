@@ -74,15 +74,24 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
 
 
 def _calls(slo_class: str, total: int, failed: int, **windows: int) -> dict[str, Any]:
-    """One SLO class's rollup row as either mode's statement answers it: the Postgres
-    authority's `requests` and `server_errors`, the ClickHouse-only mode's `calls`,
-    `failed` and the objective's windows (`ok_1h=...`; those not given are 0)."""
-    row: dict[str, Any] = {"slo_class": slo_class, "requests": total, "server_errors": failed}
-    row.update(calls=total, failed=failed)
+    """One SLO class's rollup row as either mode's statement answers it: `calls` and
+    `failed`, and in the ClickHouse-only mode the objectives' windows (`ok_1h=...`;
+    those not given are 0)."""
+    row: dict[str, Any] = {"slo_class": slo_class, "calls": total, "failed": failed}
     for window in ("5m", "30m", "1h", "6h"):
-        row[f"ok_{window}"] = windows.get(f"ok_{window}", 0)
-        row[f"slow_{window}"] = windows.get(f"slow_{window}", 0)
+        for counted in ("calls", "failed", "ok", "slow"):
+            row[f"{counted}_{window}"] = windows.get(f"{counted}_{window}", 0)
     return row
+
+
+def _per_minute(calls: int, failed: int, ok: int, slow: int) -> dict[str, int]:
+    """The objectives' windows of a class that took the same calls every minute."""
+    minutes = {"5m": 5, "30m": 30, "1h": 60, "6h": 360}
+    return {
+        f"{counted}_{w}": n * m
+        for w, m in minutes.items()
+        for counted, n in (("calls", calls), ("failed", failed), ("ok", ok), ("slow", slow))
+    }
 
 
 @pytest.fixture(params=["clickhouse", "postgres"])
@@ -222,40 +231,58 @@ async def test_a_class_is_an_incident_from_the_failure_share_and_the_call_floor(
 
 
 @pytest.mark.asyncio
-async def test_a_clickhouse_only_deployment_reports_each_classs_objective_and_stays_ok(
+async def test_a_clickhouse_only_deployment_reports_each_objective_and_stays_ok(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Every call answered ok, at over-budget shares that burn the objective: the burns are
-    in `objectives` and `status` stays `ok`. The statement that reads them is the one the
+    """Calls that burn both objectives, no class at the incident share: the burns are in
+    `objectives` and `status` stays `ok`. The statement that reads them is the one the
     failures come from."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    minute = {"read": (700, 46), "write": (347, 156), "search": (700, 525)}
+    # calls, failed, ok and slow calls a minute
+    minute = {
+        "read": (700, 14, 686, 46),
+        "write": (347, 0, 347, 156),
+        "search": (700, 0, 700, 525),
+    }
     rows = [
-        _calls(
-            cls,
-            ok * 15,
-            0,
-            **{f"ok_{w}": ok * m for w, m in (("5m", 5), ("30m", 30), ("1h", 60), ("6h", 360))},
-            **{f"slow_{w}": s * m for w, m in (("5m", 5), ("30m", 30), ("1h", 60), ("6h", 360))},
-        )
-        for cls, (ok, s) in minute.items()
+        _calls(cls, c * 15, f * 15, **_per_minute(c, f, ok, s))
+        for cls, (c, f, ok, s) in minute.items()
     ]
-    rows.append(_calls("admin", 3, 3))  # no ok call in 6 hours
+    rows.append(_calls("admin", 3, 3, calls_6h=3, failed_6h=3))  # no ok call in 6 hours
     ch = _ch(monkeypatch, sli=rows)
 
     out = await _incidents()
 
     assert (out.status, out.incidents, out.requests) == ("ok", [], "read")
     assert out.objectives is not None
-    assert [(o.slo_class, o.state) for o in out.objectives] == [
-        ("read", "slow_burn"),
-        ("write", "fast_burn"),
-        ("search", "fast_burn"),
+    assert [(o.objective, o.slo_class, o.state) for o in out.objectives] == [
+        ("server_faults", "", "slow_burn"),
+        ("latency", "read", "slow_burn"),
+        ("latency", "write", "fast_burn"),
+        ("latency", "search", "fast_burn"),
     ]
-    (write,) = [o for o in out.objectives if o.slo_class == "write"]
-    assert (write.ok_calls, write.over_budget, write.burn) == (347 * 60, 156 * 60, 44.96)
+    faults, _, write, _ = out.objectives
+    # 14 failed calls a minute in 1,747: 0.8%, 8 times the 0.1% allowed.
+    assert (faults.calls, faults.missed, faults.burn) == (1747 * 60, 14 * 60, 8.01)
+    assert (write.calls, write.missed, write.burn) == (347 * 60, 156 * 60, 44.96)
     (sli,) = ch.statements("sli_minute")
-    assert "AS ok_6h" in sli.sql and sli.params["org"] == "acme"
+    assert "AS failed_6h" in sli.sql and "AS ok_6h" in sli.sql and sli.params["org"] == "acme"
+
+
+def test_the_fault_objective_counts_every_class_and_needs_5_faults() -> None:
+    """The chart judges server faults over every class: 3 faults a minute spread over two
+    classes burn as one, and 4 faults in the hour stay under the floor."""
+    spread = [
+        _calls("read", 0, 0, **_per_minute(50, 2, 48, 0)),
+        _calls("write", 0, 0, **_per_minute(50, 1, 49, 0)),
+    ]
+    (faults, *_) = incidents._objectives(spread)
+    assert (faults.objective, faults.calls, faults.missed) == ("server_faults", 6000, 180)
+    assert (faults.burn, faults.state) == (30.0, "fast_burn")
+    windows = {"calls_5m": 2, "failed_5m": 2, "calls_30m": 20, "failed_30m": 4}
+    windows.update(calls_1h=40, failed_1h=4, calls_6h=40, failed_6h=4)
+    (quiet,) = incidents._objectives([_calls("write", 0, 0, **windows)])
+    assert (quiet.burn, quiet.state) == (100.0, "within")
 
 
 @pytest.mark.asyncio
@@ -271,7 +298,7 @@ async def test_under_the_postgres_authority_the_request_read_is_unchanged(
 
     assert [i.subject for i in out.incidents] == ["code"] and out.objectives is None
     (sli,) = ch.statements("sli_minute")
-    assert "sum(requests) AS requests" in sli.sql and "slow" not in sli.sql
+    assert "sum(requests) AS calls" in sli.sql and "slow" not in sli.sql
 
 
 @pytest.mark.asyncio

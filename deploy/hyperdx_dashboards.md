@@ -546,28 +546,30 @@ Time-series chart, group by `op`. Counts exported call attempts, including
 each MCP tool call in a batch. Sampling and export filters can reduce coverage.
 
 <details>
-<summary>Counter-based alternative (needs cumulative deltas)</summary>
+<summary>Counter-based alternative</summary>
 
 ```sql
-SELECT
-    time,
-    op,
-    greatest(cum - lagInFrame(cum, 1) OVER (PARTITION BY op ORDER BY time), 0) / 60 AS rps
+SELECT toStartOfMinute(TimeUnix) AS time,
+       Attributes['loom.operation'] AS op,
+       sum(d) / 60 AS rps
 FROM (
-    SELECT
-        toStartOfMinute(TimeUnix) AS time,
-        Attributes['loom.operation'] AS op,
-        max(Value) AS cum
+    -- per-series step: reads cumulative and delta rows alike
+    SELECT TimeUnix, Attributes,
+           if(AggregationTemporality = 1, Value,
+              if(Value < lagInFrame(Value, 1, Value) OVER w, Value,
+                 Value - lagInFrame(Value, 1, Value) OVER w)) AS d
     FROM default.otel_metrics_sum
     WHERE MetricName = 'loom.requests'
       AND TimeUnix > now() - INTERVAL 1 HOUR
-    GROUP BY time, op
+    WINDOW w AS (PARTITION BY ResourceAttributes, Attributes, StartTimeUnix ORDER BY TimeUnix)
 )
+GROUP BY time, op
 ORDER BY time ASC
 ```
 
-`greatest(…, 0)` discards the negative delta produced when the counter
-resets on process restart.
+Each series (a process, transport, status class and `loom.over_budget` value) is
+stepped on its own before the sum, as in the calls and errors query above; a counter
+that reset on a process restart counts from zero.
 </details>
 
 ---

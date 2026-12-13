@@ -370,14 +370,6 @@ def test_every_test_series_and_expected_job_is_the_rendered_release() -> None:
                     assert alert["exp_labels"]["job"] == TEST_JOB, (file, check["alertname"])
 
 
-def test_the_server_fault_rule_is_the_ratio_monitoring_states() -> None:
-    (rule,) = [r for r in _rules() if r["alert"] == "LoomServerFaultRatio"]
-    block = expression(PAGE)
-    assert ratio_matches(rule["expr"], block)
-    no_process = block.split("+ (sum(rate(loom_process_refusals_total")[0]
-    assert not ratio_matches(rule["expr"], no_process + block[block.index("/\n") :])
-
-
 @pytest.mark.parametrize(
     ("alert", "long", "short"),
     [("LoomServerFaultFastBurn", "1h", "5m"), ("LoomServerFaultSlowBurn", "6h", "30m")],
@@ -387,10 +379,12 @@ def test_the_server_fault_burns_read_the_ratio_monitoring_states(
 ) -> None:
     """Each burn compares the page's ratio over its long window, then over its short one."""
     (rule,) = [r for r in _rules() if r["alert"] == alert]
-    block = expression(PAGE)
-    assert ratio_matches(rule["expr"], block.replace("[10m]", f"[{long}]"))
-    assert _flat(block.replace("[10m]", f"[{short}]")) in _flat(rule["expr"])
-    assert not ratio_matches(rule["expr"], block)
+    block = expression(PAGE).replace("[10m]", f"[{long}]")
+    assert ratio_matches(rule["expr"], block)
+    assert _flat(block.replace(f"[{long}]", f"[{short}]")) in _flat(rule["expr"])
+    assert not ratio_matches(rule["expr"], expression(PAGE))
+    no_process = block.split("+ (sum(rate(loom_process_refusals_total")[0]
+    assert not ratio_matches(rule["expr"], no_process + block[block.index("/\n") :])
 
 
 def test_the_objectives_cases_move_only_the_latency_fast_burn_to_critical() -> None:

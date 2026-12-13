@@ -13445,11 +13445,12 @@ type OpsIncidentsOutput struct {
 
 // OpsObjective is a model used by Loom operations.
 type OpsObjective struct {
-	SloClass   string  `json:"slo_class"`
-	OkCalls    int64   `json:"ok_calls"`
-	OverBudget int64   `json:"over_budget"`
-	Burn       float64 `json:"burn"`
-	State      string  `json:"state"`
+	Objective string  `json:"objective"`
+	SloClass  string  `json:"slo_class"`
+	Calls     int64   `json:"calls"`
+	Missed    int64   `json:"missed"`
+	Burn      float64 `json:"burn"`
+	State     string  `json:"state"`
 }
 
 // OpsProjectionFailuresListInput is the request to ops.projection_failures.list.

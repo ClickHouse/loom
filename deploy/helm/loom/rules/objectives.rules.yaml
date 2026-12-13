@@ -1,14 +1,17 @@
 # The request objectives over a 30-day period, as multiwindow burn-rate alerts: 99% of a
 # class's ok calls within their op's latency budget (an ok call over it carries
 # loom_over_budget="true", the calls sli_minute counts slow), and 99.9% of requests without
-# a server fault, on the ratio docs/operations/monitoring.md states. A fast burn spends 2%
-# of the period's error budget in an hour (14.4 times the allowed share over 1 hour and 5
-# minutes), a slow burn 5% in 6 hours (6 times over 6 hours and 30 minutes); the short
-# window ends the alert soon after the burn stops. A latency burn needs 20 ok calls in its
-# long window, and a fault burn 5 faults, as LoomServerFaultRatio, so one slow call or one
-# fault on a quiet deployment does not fire. The latency fast burn is a warning until the
-# op budgets are confirmed on a production deployment; ops.incidents reports the latency
-# states from sli_minute in the ClickHouse-only mode (server/insights/domain/objectives.py).
+# a server fault, on the ratio docs/operations/monitoring.md states
+# (tests/unit/test_alert_rules.py compares them). A fast burn spends 2% of the period's
+# error budget in an hour (14.4 times the allowed share over 1 hour and 5 minutes), a slow
+# burn 5% in 6 hours (6 times over 6 hours and 30 minutes); the short window ends the alert
+# soon after the burn stops. A latency burn needs 20 ok calls in its long window and a fault
+# burn 5 faults, so one slow call or one fault on a quiet deployment does not fire. The
+# latency fast burn is a warning: no production deployment has confirmed the op budgets.
+# Each ratio is written in the alert that reads it: the burns share no window, so per-window
+# recording rules would hold the same ratios and save only each floor's repeat of its long
+# window's count. ops.incidents reports the same states from sli_minute in the
+# ClickHouse-only mode (server/insights/domain/objectives.py).
 groups:
   - name: loom-objectives
     rules:

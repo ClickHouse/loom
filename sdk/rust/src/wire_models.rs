@@ -66583,6 +66583,15 @@ pub struct OpsIncidentSources {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum OpsObjectiveObjective {
+    #[serde(rename = "latency")]
+    Latency,
+    #[serde(rename = "server_faults")]
+    ServerFaults,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum OpsObjectiveState {
     #[serde(rename = "within")]
     Within,
@@ -66595,9 +66604,10 @@ pub enum OpsObjectiveState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OpsObjective {
+    pub objective: OpsObjectiveObjective,
     pub slo_class: String,
-    pub ok_calls: Integer,
-    pub over_budget: Integer,
+    pub calls: Integer,
+    pub missed: Integer,
     pub burn: f64,
     pub state: OpsObjectiveState,
 }
