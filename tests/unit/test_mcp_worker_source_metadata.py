@@ -150,15 +150,58 @@ async def test_partial_worker_marker_is_never_native(kind, mode):
     assert not mirror_synced(replace(source, access="mirrored"))
 
 
-async def test_worker_history_reads_every_replicas_writes():
-    def worker_history(_sql, _params):
+async def test_the_worker_inventory_reads_every_replicas_writes():
+    def named(_sql, _params):
         # Every replica's writes count, as for deployment restore.
-        return [{"present": 1}] if query_settings().get("select_sequential_consistency") else []
+        if not query_settings().get("select_sequential_consistency"):
+            return []
+        return [{"org": "tenant", "connection_id": str(CONNECTION), "unreadable": 0}]
 
-    ch = RecordingCH().on("SELECT 1 AS present", worker_history)
-    assert await sources.worker_history_exists(ch=ch)
+    ch = RecordingCH().on("GROUP BY org, connection_id", named)
+    assert await sources.worker_restore_inventory(ch=ch) == [("tenant", str(CONNECTION), 0)]
     [query] = ch.calls
-    assert query.params == {}
+    assert "FINAL" not in query.sql
+    # An assignment is left out, and every connection id but a canonical UUID is marked.
+    assert "AND NOT (owner_subject = '' AND credential_mode = 'worker')" in query.sql
+    for shape in (
+        "owner_subject = ''",
+        "toUUIDOrZero(connection_id) = toUUID('00000000-0000-0000-0000-000000000000')",
+        "toString(toUUIDOrZero(connection_id)) != connection_id",
+    ):
+        assert shape in query.sql.split(" FROM ")[0]
+
+
+async def test_registrations_are_listed_erased_and_counted_by_account():
+    from server.erasure.store import census
+
+    accounts = [str(CONNECTION)]
+    bound = {"org": "tenant", "connections": accounts}
+    listed = [{"namespace": "docs", "name": "selected", "source_id": SOURCE}]
+    ch = RecordingCH().on("GROUP BY namespace, name, source_id", _sequential(listed))
+    ch.on("SELECT count() AS n", _sequential([{"n": 2}]))
+    [source] = await sources.worker_account_sources("tenant", accounts, ch=ch)
+    assert (source.namespace, source.name, source.source_id) == ("docs", "selected", str(SOURCE))
+    await sources.erase_worker_accounts("tenant", "docs", accounts, ch=ch)
+    assert await census.worker_account_residue("tenant", accounts, ch=ch) == 2
+    listing, delete, residue = ch.calls
+    for statement in (listing, delete, residue):
+        assert "org = {org:String}" in statement.sql and "FINAL" not in statement.sql
+        assert "(source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')" in (
+            statement.sql
+        )
+        assert "owner_subject != ''" in statement.sql
+        assert "connection_id IN {connections:Array(String)}" in statement.sql
+    assert delete.sql.startswith("DELETE FROM loom.knowledge_sources WHERE namespace")
+    assert delete.params == {**bound, "ns": "docs"}
+    assert residue.params == bound and "namespace" not in residue.sql
+
+
+async def test_an_unanswered_worker_account_census_refuses():
+    from server.erasure.store import census
+
+    ch = RecordingCH().on("SELECT count() AS n", [])
+    with pytest.raises(RuntimeError, match="worker_source_census_unavailable"):
+        await census.worker_account_residue("tenant", [str(CONNECTION)], ch=ch)
 
 
 def _sequential(rows):
@@ -242,27 +285,42 @@ async def test_a_retired_worker_marked_crawl_row_keeps_no_selected_addresses():
     assert ch.calls[-1].rows[0]["options_json"] == "{}"
 
 
-async def test_deployment_restore_refuses_worker_history_before_native_inventory():
-    def worker_history(_sql, _params):
-        return [{"present": 1}] if query_settings().get("select_sequential_consistency") else []
+async def test_deployment_restore_reads_the_native_inventory_with_no_worker_read():
+    """The worker step runs before the native cleanup and owns the worker rows."""
+    ch = RecordingCH(strict=False)
+    assert await _metadata(ch) == ([], [])
+    accounts, history = ch.calls
+    assert "FROM loom.connected_accounts" in accounts.sql
+    assert "credential_mode = 'connected' AND NOT (source_kind = 'mcp'" in history.sql
 
-    ch = RecordingCH(strict=False).on("SELECT 1 AS present", worker_history)
-    with pytest.raises(RuntimeError, match="worker source history requires worker-aware restore"):
-        await _metadata(ch)
-    assert len(ch.calls) == 1
 
-
-async def test_deployment_restore_census_refuses_worker_history_on_a_lagging_replica():
-    def worker_history(_sql, _params):
+async def test_deployment_restore_census_counts_a_native_connected_row_on_a_lagging_replica():
+    def native(_sql, _params):
         return [{"n": 1 if query_settings().get("select_sequential_consistency") else 0}]
 
     ch = (
         RecordingCH()
         .on("FROM loom.connected_accounts", [{"n": 0}])
-        .on("FROM loom.knowledge_sources", worker_history)
+        .on("FROM loom.knowledge_sources", native)
     )
     with pytest.raises(OverloadedError, match="restore cleanup is incomplete"):
         await require_restore_erased(ch=ch)
+    # A worker-marked row is the worker step's to verify, never this census's.
+    assert ch.calls[-1].sql.endswith(
+        "WHERE credential_mode = 'connected' AND NOT "
+        "(source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')"
+    )
+
+
+async def test_the_worker_account_census_counts_a_row_on_a_lagging_replica():
+    from server.erasure.app.connected_accounts import require_worker_accounts_erased
+
+    def left(_sql, _params):
+        return [{"n": 1 if query_settings().get("select_sequential_consistency") else 0}]
+
+    ch = RecordingCH().on("FROM loom.knowledge_sources", left)
+    with pytest.raises(OverloadedError, match="worker-source cleanup is incomplete; retry"):
+        await require_worker_accounts_erased("tenant", [str(CONNECTION)], ch=ch)
 
 
 async def test_connected_history_answers_string_source_ids_from_uuid_columns():

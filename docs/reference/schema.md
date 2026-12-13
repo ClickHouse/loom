@@ -191,6 +191,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `code_edges` | `ReplacingMergeTree(version)` | `(org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)` |  |  | 2 skip index (bloom_filter); 2 projection |
 | `code_files` | `ReplacingMergeTree(version)` | `(org, namespace, path)` |  |  |  |
 | `code_gh_items` | `ReplacingMergeTree(version)` | `(org, namespace, number)` |  |  |  |
+| `code_hook_events` | `ReplacingMergeTree` | `(org, namespace, ts, session_id, event_id)` | `toYYYYMM(ts)` | `toDateTime(ts) + toIntervalDay(180)` | 2 skip index (bloom_filter) |
 | `code_index_state` | `ReplacingMergeTree(version)` | `(org, namespace, state_key)` |  |  |  |
 | `code_pr_history` | `ReplacingMergeTree(version)` | `(org, namespace, pr_number)` |  |  | 3 skip index (bloom_filter, minmax) |
 | `code_pr_reviews` | `ReplacingMergeTree(version)` | `(org, namespace, path, pr_number, comment_id)` |  |  |  |
@@ -332,7 +333,6 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `org_directory` | `ReplacingMergeTree(version)` | `org` |  |  |  |
 | `org_model_calls` | `ReplacingMergeTree(version)` | `org` |  |  |  |
 | `org_retention` | `ReplacingMergeTree(version)` | `org` |  |  |  |
-| `org_usage` | `ReplacingMergeTree(version)` | `org` |  |  |  |
 | `policy_decisions` | `MergeTree` | `(org, namespace, ts)` | `toYYYYMM(ts)` | `toDateTime(ts) + toIntervalDay(90)` |  |
 | `principal_groups` | `ReplacingMergeTree(version)` | `(org, group_id)` |  |  |  |
 | `procedure_runs` | `MergeTree` | `(org, namespace, memory_key, ts)` | `toYYYYMM(ts)` |  |  |

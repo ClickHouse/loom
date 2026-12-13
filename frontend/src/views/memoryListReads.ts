@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   bulkGetMemories,
   listMemories,
   searchMemory,
@@ -63,10 +64,11 @@ const INSTRUCTION_STATES: Partial<Record<string, "present" | "declined">> = {
 };
 
 /** The scope statuses, as memory.list's `applies` asks for them. */
-export const APPLIES: Partial<Record<string, "session" | "branch" | "person">> = {
+export const APPLIES: Partial<Record<string, "session" | "branch" | "person" | "ended">> = {
   session_only: "session",
   branch_only: "branch",
   person_only: "person",
+  scope_ended: "ended",
 };
 
 /** A tag and agent filter: what a search's keyword half reads with; its ranked half reads the agent. */
@@ -718,6 +720,16 @@ export function useMemoryListRead({
           }
         } catch (e) {
           if (!live()) return;
+          // A server a release behind that knows `applies` but not "ended" refuses it (422):
+          // like one that ignores `applies`, it cannot tell which memories ended.
+          if (isFirst && filter.status === "scope_ended" && e instanceof ApiError && e.status === 422) {
+            setRefreshing(false);
+            setStatusServed(false);
+            setEntries([]);
+            setReadFor(filter);
+            setLoadError(null);
+            return;
+          }
           if (isFirst) {
             setRefreshing(false);
             // Say so inline — an empty list that is really a failed read looked like "no

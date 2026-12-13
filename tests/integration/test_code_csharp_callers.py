@@ -1,7 +1,7 @@
 """`code.callers` on a C# method, from rows the ingest stored: the same-file caller at 1.0,
 a caller in another file at the repository-unique 0.6, a top-level statement as the file,
 and an answer that says it is a lower bound because only the parser read the seed's
-file."""
+file. And a controller's attribute route, stored as an `http_route` facet row."""
 
 from __future__ import annotations
 
@@ -33,14 +33,31 @@ _CONTROLLER = b"""using Ledger.Billing;
 
 namespace Ledger.Api;
 
-public class InvoicesController
+[Route("api/[controller]")]
+public class InvoicesController : ControllerBase
 {
+    [HttpGet("{id:int}")]
     public decimal GetTotal(Invoice invoice) => invoice.Total();
 }
 """
 _PROGRAM = b"""var invoice = Ledger.Billing.Make();
 System.Console.WriteLine(invoice.Total());
 """
+_COMMIT = "a" * 40
+
+
+async def _ingest(repo: CodeRepo, org: str, ns: str, path: str, source: bytes) -> None:
+    embedder = FakeNGramEmbedder(dim=settings.embedding_dim)
+    await ingest_file(
+        repo,
+        org,
+        ns,
+        path=path,
+        source=source,
+        commit_sha=_COMMIT,
+        embedding_model=embedder.model_name,
+        embedder=embedder,
+    )
 
 
 @pytest.mark.asyncio
@@ -49,21 +66,8 @@ async def test_callers_of_a_csharp_method_carry_epistemic(
 ) -> None:
     org, ns = unique_org("csharp-callers"), "ledger"
     monkeypatch.setattr(settings, "code_intel_enabled", True)
-    embedder = FakeNGramEmbedder(dim=settings.embedding_dim)
     await get_client().connect()
     repo = CodeRepo()
-
-    async def ingest(path: str, source: bytes) -> None:
-        await ingest_file(
-            repo,
-            org,
-            ns,
-            path=path,
-            source=source,
-            commit_sha="a" * 40,
-            embedding_model=embedder.model_name,
-            embedder=embedder,
-        )
 
     # the invoice again last, so each file's edges see the other's names
     for path, source in (
@@ -72,7 +76,7 @@ async def test_callers_of_a_csharp_method_carry_epistemic(
         ("Program.cs", _PROGRAM),
         ("Billing/Invoice.cs", _INVOICE),
     ):
-        await ingest(path, source)
+        await _ingest(repo, org, ns, path, source)
 
     rows = await repo.symbols_by_name(org, ns, "Invoice::Total")
     assert [(r["qualified_name"], r["kind"]) for r in rows] == [
@@ -99,3 +103,30 @@ async def test_callers_of_a_csharp_method_carry_epistemic(
     ]
     assert out.epistemic == "lower_bound"
     assert "treesitter_only_files" in out.causes
+
+
+@pytest.mark.asyncio
+async def test_route_facet_written_for_a_controller(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org, ns = unique_org("csharp-routes"), "ledger"
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    await get_client().connect()
+    repo = CodeRepo()
+    await _ingest(repo, org, ns, "Api/InvoicesController.cs", _CONTROLLER)
+
+    (row,) = await repo.live_facets_for_path(org, ns, "Api/InvoicesController.cs")
+    assert row["created_at"] is not None and row["version"]
+    got = {k: v for k, v in row.items() if k not in ("created_at", "version")}
+    assert got == {
+        "org": org,
+        "namespace": ns,
+        "facet_kind": "http_route",
+        "name": "GET /api/invoices/{id}",
+        "path": "Api/InvoicesController.cs",
+        "ordinal": 1,
+        "line": 8,  # the attribute's line, inside the action's span
+        "confidence": 1.0,
+        "indexed_commit": _COMMIT.encode(),  # a FixedString(40) reads back as bytes
+        "tombstoned_at": None,
+    }

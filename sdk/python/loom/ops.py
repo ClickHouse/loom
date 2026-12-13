@@ -76,6 +76,7 @@ OpName = Literal[
     "code.first_build",
     "code.grep",
     "code.history",
+    "code.hook_events",
     "code.impact",
     "code.index_errors",
     "code.index_status",
@@ -564,6 +565,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.first_build",
     "code.grep",
     "code.history",
+    "code.hook_events",
     "code.impact",
     "code.index_errors",
     "code.index_status",
@@ -1414,6 +1416,18 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         True,
+    ),
+    "code.hook_events": OpSpec(
+        "code.hook_events",
+        "CodeHookEventsInput",
+        "CodeHookEventsBody",
+        "CodeHookEventsOutput",
+        True,
+        "viewer",
+        "stable",
+        300,
+        False,
+        False,
     ),
     "code.impact": OpSpec(
         "code.impact",
@@ -8718,6 +8732,40 @@ class CodeHistoryOutput(TypedDict, total=False):
     trace_run_id: NotRequired[str]
 
 
+class CodeHookEventsInput(TypedDict, total=False):
+    "Record what a code hook decided about the local reads and searches of one session."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    session_id: Required[str]
+    client: NotRequired[str]
+    hook_version: NotRequired[str]
+    events: Required[list[dict[str, Any]]]
+
+
+class CodeHookEventsBody(TypedDict, total=False):
+    "Record what a code hook decided about the local reads and searches of one session."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    session_id: NotRequired[str]
+    client: NotRequired[str]
+    hook_version: NotRequired[str]
+    events: Required[list[dict[str, Any]]]
+
+
+class CodeHookEventsOutput(TypedDict, total=False):
+    recorded: Required[int]
+    dropped: Required[int]
+    dropped_reasons: NotRequired[dict[str, int]]
+
+
 class CodeImpactInput(TypedDict, total=False):
     "Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast"
 
@@ -10985,6 +11033,7 @@ class ContextPackInput(TypedDict, total=False):
     include_decisions: NotRequired[bool]
     reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
+    scoped_ended_since: NotRequired[Optional[str]]
 
 
 class ContextPackBody(TypedDict, total=False):
@@ -11035,6 +11084,7 @@ class ContextPackBody(TypedDict, total=False):
     include_decisions: NotRequired[bool]
     reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
+    scoped_ended_since: NotRequired[Optional[str]]
 
 
 class ContextPackOutput(TypedDict, total=False):
@@ -11056,6 +11106,7 @@ class ContextPackOutput(TypedDict, total=False):
     procedure_keys_withheld: NotRequired[list[str]]
     partial: NotRequired[bool]
     partial_reason: NotRequired[str]
+    scoped_ended: NotRequired[Optional["ScopedEnded"]]
 
 
 class ContextBlock(TypedDict, total=False):
@@ -11074,6 +11125,11 @@ class ContextUseGuidance(TypedDict, total=False):
     citation: Required[str]
     item_index: Required[int]
     use_guidance: Required["UseGuidance"]
+
+
+class ScopedEnded(TypedDict, total=False):
+    count: NotRequired[int]
+    keys: NotRequired[list[str]]
 
 
 class ConversationAppendInput(TypedDict, total=False):
@@ -18715,6 +18771,7 @@ class MemorySearchHit(TypedDict, total=False):
     fact_scope: NotRequired[Literal["everywhere", "session", "branch", "person"]]
     fact_branch: NotRequired[str]
     fact_scope_label: NotRequired[str]
+    fact_scope_ended: NotRequired[bool]
     derived_from: NotRequired[list[str]]
     score_components: NotRequired[dict[str, float]]
     resolved_from: NotRequired[Optional[str]]
@@ -21264,7 +21321,7 @@ class MemoryListInput(TypedDict, total=False):
     contains: NotRequired[Optional[str]]
     marker: NotRequired[str]
     instruction_state: NotRequired[Literal["", "present", "declined"]]
-    applies: NotRequired[Literal["", "session", "branch", "person"]]
+    applies: NotRequired[Literal["", "session", "branch", "person", "ended"]]
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
@@ -21303,7 +21360,7 @@ class MemoryListBody(TypedDict, total=False):
     contains: NotRequired[Optional[str]]
     marker: NotRequired[str]
     instruction_state: NotRequired[Literal["", "present", "declined"]]
-    applies: NotRequired[Literal["", "session", "branch", "person"]]
+    applies: NotRequired[Literal["", "session", "branch", "person", "ended"]]
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
@@ -21368,6 +21425,7 @@ class MemoryListEntry(TypedDict, total=False):
     fact_scope: NotRequired[Literal["everywhere", "session", "branch", "person"]]
     fact_branch: NotRequired[str]
     fact_scope_label: NotRequired[str]
+    fact_scope_ended: NotRequired[bool]
     evidence_count: NotRequired[int]
     recall_count: NotRequired[int]
     last_recalled_at: NotRequired[Optional[str]]

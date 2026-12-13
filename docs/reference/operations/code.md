@@ -934,6 +934,30 @@ The merged PRs that most recently touched a symbol or path: number, title, autho
 | `items` | `list[dict[str, Any]]` | number lookups only: what each number is (issue / pr, state, title) |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
+## `code.hook_events`
+
+Record what a code hook decided about the local reads and searches of one session.
+
+`POST /v1/code.hook_events` · not served over MCP · role `viewer` · idempotent
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
+| `session_id` | `str` | required | The client's session id; required. |
+| `client` | `str` | `'unknown'` | The hook client id, in any letter case; a value that names no hook client lets the X-Loom-Client header decide, and the row stores unknown when neither does. |
+| `hook_version` | `str` | `''` | The plugin or bundle version that wrote the events. |
+| `events` | `list[dict[str, Any]]` | required | Up to 200 events of this session, each checked on its own; the event fields are listed on the agent-use page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `recorded` | `int` | Events stored. |
+| `dropped` | `int` | Events not stored; recorded + dropped = events posted. |
+| `dropped_reasons` | `dict[str, int]` | Events not stored, by reason: invalid, stale_ts, future_ts, unknown_reason, log_off (the deployment records no code telemetry). |
+
 ## `code.impact`
 
 Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.

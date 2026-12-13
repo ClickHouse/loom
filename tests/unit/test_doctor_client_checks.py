@@ -590,6 +590,17 @@ def test_a_plugin_the_managed_settings_turn_off_asks_whoever_sets_them(tmp_path:
     remote.write_text(json.dumps({"enabledPlugins": {"other@x": True}}))
     assert "`claude plugin enable clickhouse-loom@loom`" in detail()
     assert "managed settings" not in detail()
+    # Beside a loom@loom that loads, the move to clickhouse-loom@loom waits for
+    # whoever keeps it off: moving first would leave no plugin.
+    both = {"clickhouse-loom@loom": install, "loom@loom": install}
+    record.write_text(json.dumps({"version": 2, "plugins": both}))
+    (tmp_path / ".claude" / "settings.json").write_text("{}")
+    remote.write_text(json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}}))
+    assert detail().startswith("`loom@loom` is installed")
+    assert f"The managed settings in {remote} turn clickhouse-loom@loom off" in detail()
+    assert "ask whoever sets them to turn it on, then `claude plugin marketplace update" in detail()
+    remote.unlink()
+    assert "managed settings" not in detail()  # nothing keeps it off: the plain move
 
 
 def test_the_start_dir_and_the_managed_settings_decide(

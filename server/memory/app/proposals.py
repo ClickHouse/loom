@@ -42,6 +42,7 @@ from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import hash_text, sha256_value
 from server.core.repo_base import query_all_sliced
+from server.core.ttl_cache import TtlCache
 from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subjects
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.knowledge.app import suite_checks
@@ -139,7 +140,11 @@ def _gate(decision: Decision, decider: Decider) -> None:
         raise _forbidden(_DECIDE_REFUSED)
 
 
-_POLICY_CACHE: dict[tuple[str, str], tuple[float, ProposalPolicy]] = {}
+# (org, namespace) -> (read's start, its policy); the reader checks the start against the
+# live TTL too.
+_POLICY_CACHE: TtlCache[tuple[str, str], tuple[float, ProposalPolicy]] = TtlCache(
+    lambda: settings.memory_proposals_policy_ttl_s, name="memory.proposal_policies", maxsize=50_000
+)
 
 
 async def policy_for(
@@ -169,7 +174,7 @@ async def policy_for(
         log.warning("proposals: policy read failed for %s/%s: %s", org, namespace, e)
         return ProposalPolicy()
     policy = parse_policy((row or {}).get("proposal_policy"))
-    _POLICY_CACHE[key] = (now, policy)
+    _POLICY_CACHE.put(key, (now, policy), started=now)
     return policy
 
 

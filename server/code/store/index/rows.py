@@ -413,6 +413,27 @@ _TABLE_COLS: dict[str, dict[str, Any]] = {
 # mind; moved_of() refuses to touch these columns.
 VERSION_INVARIANT_COLS: dict[str, frozenset[str]] = {
     "code_chunks": frozenset({"content", "content_hash", "lexemes", "path", "chunk_id"}),
+    # Every copy of a key is one event a hook posted again under one token identity
+    # (`code.hook_events`): a re-post repeats the event, so its copies differ only in
+    # `ingested_at`.
+    "code_hook_events": frozenset(
+        {
+            "ts",
+            "session_id",
+            "event_id",
+            "decision",
+            "reason",
+            "follow",
+            "follows_event",
+            "follows_trace",
+            "tool",
+            "client",
+            "actor",
+            "tokens",
+            "answer_tokens",
+            "answer_tool",
+        }
+    ),
 }
 
 

@@ -18,7 +18,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import authority_copy, object_store, pg
+from server.core import authority_copy, ch_params, object_store, pg
 from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import SESSION_TABLES, parse_session_scope
@@ -32,6 +32,7 @@ from server.erasure.store.predicates import (
     ANSWER_NS_EQ,
     CODE_CALLER_UP_TO,
     CORRECTION_PERSON,
+    HOOK_CALLER_UP_TO,
     LABEL_ACTOR,
     LIVE,
     MISS_ASKER,
@@ -68,6 +69,7 @@ from server.knowledge.domain.chunk_terms import CHUNK_ROWS
 from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
+    WORKER_ACCOUNT_ROWS,
     WORKER_HISTORY,
     worker_owner_rows,
 )
@@ -474,9 +476,10 @@ _CENSUS: tuple[Substrate, ...] = (
         sequential=True,  # a transfer indexed after the step's read must fail the census
         session_step="instance_transfers.drop",
     ),
-    # A code call's trace and outcome rows: in the user scope those filed under the user id
-    # or made with the user's token, up to the second the erasure was recorded in. The
-    # user's later calls keep adding rows.
+    # A code call's trace and outcome rows, and a code hook's event rows: in the user scope
+    # those filed under the user id or made with the user's token, up to the second the
+    # erasure was recorded in (a call's `ts`, an event's `ingested_at`). The user's later
+    # calls keep adding rows.
     Substrate(
         "loom.code_search_trace",
         "1",
@@ -488,6 +491,13 @@ _CENSUS: tuple[Substrate, ...] = (
         "loom.code_search_outcome",
         "1",
         CODE_CALLER_UP_TO,
+        "code_search_trace.delete",
+        "code_search_trace.delete",
+    ),
+    Substrate(
+        "loom.code_hook_events",
+        "1",
+        HOOK_CALLER_UP_TO,
         "code_search_trace.delete",
         "code_search_trace.delete",
     ),
@@ -952,10 +962,6 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "with no router, each org's row: display name, origin, version, state, when it was "
         "suspended, and its owner claim's hash and times; no memory, no subject or email."
     ),
-    "loom.org_usage": (
-        "no longer written; each org's counts of live memories and sources from an earlier "
-        "build; no memory, no subject."
-    ),
     "loom.org_admins": (
         "auth plane, with no router: the account subjects a redeemed owner claim made org "
         "admins of an org, and when each was granted or revoked; no memory content. A revoked "
@@ -1165,6 +1171,25 @@ async def worker_source_residue(
     return int(row["n"])
 
 
+async def worker_account_residue(
+    org: str, connections: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The org's raw worker rows bound to `connections` in every namespace
+    (`WORKER_ACCOUNT_ROWS`), counted with sequential consistency, so a row another
+    replica wrote still counts."""
+    total = 0
+    with sequential_reads():
+        for part in ch_params.chunks(list(connections)):
+            row = await (ch or _default_client()).query_one(
+                f"SELECT count() AS n FROM loom.knowledge_sources WHERE {WORKER_ACCOUNT_ROWS}",
+                params={"org": org, "connections": part},
+            )
+            if row is None or "n" not in row:
+                raise RuntimeError("worker_source_census_unavailable")
+            total += int(row["n"])
+    return total
+
+
 def _pg_census(scope_type: str) -> dict[str, str]:
     """The Postgres authority's substrates a scope counts, only under that authority; none
     for a session, whose raw turns Postgres never holds."""
@@ -1299,7 +1324,7 @@ async def table_residue(
         params["spellings"] = list(spellings)
         params["label_actors"] = label_actors(spellings)
         # Where the count of the user's read receipts and code calls stops
-        # (`RECEIPT_READER_UP_TO`, `CODE_CALLER_UP_TO`).
+        # (`RECEIPT_READER_UP_TO`, `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`).
         params["recorded_at"] = recorded_at()
     out: dict[str, int] = {}
     # A purge leaves nothing behind, so its census counts every row, not the
@@ -1415,8 +1440,8 @@ async def _owned_on_first_page(bucket: str, org: str, namespace: str) -> int:
 
 
 async def connected_restore_residue(*, ch: _CHClient | None = None) -> int:
-    """Offline restore purges all account and connected-source history in this deployment;
-    worker rows are counted too, so the census cannot pass while worker history exists."""
+    """Offline restore purges all account and native connected-source history in this
+    deployment."""
     from server.core.ch import set_query_tag
 
     set_query_tag("erasure.connected_accounts.restore")
@@ -1425,7 +1450,7 @@ async def connected_restore_residue(*, ch: _CHClient | None = None) -> int:
     with sequential_reads():
         for table, predicate in (
             ("loom.connected_accounts", "1"),
-            ("loom.knowledge_sources", f"credential_mode = 'connected' OR {WORKER_HISTORY}"),
+            ("loom.knowledge_sources", f"credential_mode = 'connected' AND NOT {WORKER_HISTORY}"),
         ):
             row = await client.query_one(f"SELECT count() AS n FROM {table} WHERE {predicate}")
             if row is None or "n" not in row:

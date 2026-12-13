@@ -1923,17 +1923,19 @@ async def test_the_write_flag_and_the_search_ceiling_are_apart(
 async def test_a_parked_page_serves_past_the_ceiling(
     ceiling: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from server.memory.api.models_search import MemorySearchOutput
     from server.memory.app.search import handler
 
     served: list[str] = []
+    kept = MemorySearchOutput(results=[], embedding_model="fake")
 
     async def parked(inp: Any) -> Any:
         served.append(inp.page)
-        return "kept hits"
+        return kept
 
     monkeypatch.setattr(handler, "_serve_parked_page", parked)
     await _keep(ceiling.counts, 5000)
-    assert await _op_search(_whole(page="p1")) == "kept hits"
+    assert await _op_search(_whole(page="p1")) is kept
     assert served == ["p1"]
 
 

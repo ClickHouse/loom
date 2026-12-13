@@ -82,6 +82,7 @@ _VIEWER_WRITES = (
     "namespace.restore",
     "knowledge.synthesize",
     "code.outcome",
+    "code.hook_events",
     "code.coverage.watch",
     "namespace.mark_seen",
     "memory.instructions_sync",

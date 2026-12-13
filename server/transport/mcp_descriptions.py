@@ -1927,6 +1927,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "error). Free relevance labels: the ranking fold and the weekly "
         "eval read them."
     ),
+    "code.hook_events": (
+        "Record what a code hook decided about local reads and searches in one session: "
+        "up to 200 events, each kept or dropped on its own; the reply counts both."
+    ),
     "code.examples": (
         "Real call sites of a symbol, ranked test-covered-first — a "
         "current, tested usage example beats the deprecated one grep "

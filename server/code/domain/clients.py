@@ -3,7 +3,7 @@ hook. Pure."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal
@@ -169,10 +169,11 @@ def _listed(values: tuple[str, ...], *, code: bool) -> str:
     return ", ".join(f"`{v}`" if code else v for v in values) or "—"
 
 
-def render_client_table() -> str:
-    """The docs table of hook clients: client, code hook, calls refused, calls observed
-    only, MCP calls attributed, versions checked. Columns are padded as the docs formatter
-    pads them, so the page holds this text unchanged."""
+def render_client_table(shipped: Collection[str]) -> str:
+    """The docs table of the hook clients in `shipped`, in `HOOK_CLIENTS` order: client,
+    code hook, calls refused, calls observed only, MCP calls attributed, versions checked.
+    The page lists only the clients whose hook ships. Columns are padded as the docs
+    formatter pads them, so the page holds this text unchanged."""
     rows = [_TABLE_HEAD] + [
         (
             c.label,
@@ -183,6 +184,7 @@ def render_client_table() -> str:
             _listed(c.checked_versions, code=False),
         )
         for c in HOOK_CLIENTS.values()
+        if c.id in shipped
     ]
     widths = [max(3, *(len(row[i]) for row in rows)) for i in range(len(_TABLE_HEAD))]
 

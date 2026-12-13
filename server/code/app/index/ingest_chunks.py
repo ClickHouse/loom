@@ -325,12 +325,7 @@ def _chunks_for(
         from server.code.domain.extract.lane_units import span_chunks
 
         lane = _lane_module(pf.lang)
-        lane_facets = getattr(lane, "facets", None)  # Manifest / crd facets
-        return (
-            span_chunks(pf, max_chunk_chars, **lane.CHUNK_OPTIONS),
-            {},
-            list(lane_facets(pf)) if lane_facets else [],
-        )
+        return span_chunks(pf, max_chunk_chars, **lane.CHUNK_OPTIONS), {}, _lane_facets(lane, pf)
     lane = _lane_chunks(pf, path, source, max_chunk_chars)
     if lane is not None:
         return lane
@@ -424,6 +419,19 @@ def _contract_facets(pf: ParsedFile, path: str) -> list[Facet]:
         return contract_facets(pf, path)
     except Exception as e:  # noqa: BLE001 — contract facts must not fail the file's ingest
         logger.debug("code ingest: contract facets failed for %s: %s", path, e)
+        return []
+
+
+def _lane_facets(lane: Any, pf: ParsedFile) -> list[Any]:
+    """A `LANE_UNIT_LANGS` lane's facet rows: manifest and CRD facets, the SQL a Ruby file
+    runs, the routes a C# or PHP file serves."""
+    facets = getattr(lane, "facets", None)
+    if facets is None:
+        return []
+    try:
+        return list(facets(pf))
+    except Exception as e:  # noqa: BLE001 — a facet is never worth a lost file
+        logger.debug("code ingest: lane facets failed for %s: %s", pf.path, e)
         return []
 
 

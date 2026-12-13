@@ -1710,6 +1710,30 @@ type CodeHistoryOutput struct {
 	TraceRunID  *string                       `json:"trace_run_id,omitempty"`
 }
 
+// CodeHookEventsInput is the request to code.hook_events.
+type CodeHookEventsInput struct {
+	Org         *string                      `json:"org,omitempty"`
+	Namespace   *string                      `json:"namespace,omitempty"`
+	Agent       *string                      `json:"agent,omitempty"`
+	UserID      *string                      `json:"user_id,omitempty"`
+	Consumer    *string                      `json:"consumer,omitempty"`
+	SessionID   string                       `json:"session_id"`
+	Client      *string                      `json:"client,omitempty"`
+	HookVersion *string                      `json:"hook_version,omitempty"`
+	Events      []map[string]json.RawMessage `json:"events"`
+}
+
+// CodeHookEventsOutput is the response from code.hook_events.
+type CodeHookEventsOutput struct {
+	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored       *bool              `json:"mirrored,omitempty"`
+	Degraded       *[]string          `json:"degraded,omitempty"`
+	Recorded       int64              `json:"recorded"`
+	Dropped        int64              `json:"dropped"`
+	DroppedReasons *map[string]int64  `json:"dropped_reasons,omitempty"`
+}
+
 // CodeImpactInput is the request to code.impact.
 type CodeImpactInput struct {
 	IncludeLessons   *bool              `json:"include_lessons,omitempty"`
@@ -3617,6 +3641,7 @@ type ContextPackInput struct {
 	IncludeDecisions     *bool             `json:"include_decisions,omitempty"`
 	ReviewedOnly         *bool             `json:"reviewed_only,omitempty"`
 	DeadlineMs           *int64            `json:"deadline_ms,omitempty"`
+	ScopedEndedSince     Optional[string]  `json:"scoped_ended_since,omitempty"`
 }
 
 // ContextPackOutput is the response from context.pack.
@@ -3643,6 +3668,7 @@ type ContextPackOutput struct {
 	ProcedureKeysWithheld *[]string                              `json:"procedure_keys_withheld,omitempty"`
 	Partial               *bool                                  `json:"partial,omitempty"`
 	PartialReason         *string                                `json:"partial_reason,omitempty"`
+	ScopedEnded           Optional[ScopedEnded]                  `json:"scoped_ended,omitempty"`
 }
 
 // ContextUseGuidance is a model used by Loom operations.
@@ -10773,6 +10799,7 @@ type MemoryListEntry struct {
 	FactScope       *string           `json:"fact_scope,omitempty"`
 	FactBranch      *string           `json:"fact_branch,omitempty"`
 	FactScopeLabel  *string           `json:"fact_scope_label,omitempty"`
+	FactScopeEnded  *bool             `json:"fact_scope_ended,omitempty"`
 	EvidenceCount   *int64            `json:"evidence_count,omitempty"`
 	RecallCount     *int64            `json:"recall_count,omitempty"`
 	LastRecalledAt  Optional[string]  `json:"last_recalled_at,omitempty"`
@@ -11652,6 +11679,7 @@ type MemorySearchHit struct {
 	FactScope          *string               `json:"fact_scope,omitempty"`
 	FactBranch         *string               `json:"fact_branch,omitempty"`
 	FactScopeLabel     *string               `json:"fact_scope_label,omitempty"`
+	FactScopeEnded     *bool                 `json:"fact_scope_ended,omitempty"`
 	DerivedFrom        *[]string             `json:"derived_from,omitempty"`
 	ScoreComponents    *map[string]float64   `json:"score_components,omitempty"`
 	ResolvedFrom       Optional[string]      `json:"resolved_from,omitempty"`
@@ -15706,6 +15734,12 @@ type SchemaFieldOutput struct {
 	EnumValues  *[]string                   `json:"enum_values,omitempty"`
 	Constraints *map[string]json.RawMessage `json:"constraints,omitempty"`
 	Description *string                     `json:"description,omitempty"`
+}
+
+// ScopedEnded is a model used by Loom operations.
+type ScopedEnded struct {
+	Count *int64    `json:"count,omitempty"`
+	Keys  *[]string `json:"keys,omitempty"`
 }
 
 // SearchHit is a model used by Loom operations.

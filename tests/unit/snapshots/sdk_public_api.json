@@ -403,6 +403,10 @@
               "body",
               "options"
             ],
+            "hook_events": [
+              "body",
+              "options"
+            ],
             "impact": [
               "body",
               "options"

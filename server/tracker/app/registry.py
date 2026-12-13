@@ -15,12 +15,18 @@ first read; `boot.register_tracker_namespaces` retries a namespace it skipped.
 from __future__ import annotations
 
 import logging
+import math
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core.ttl_cache import TtlCache
+
 logger = logging.getLogger("loom.tracker.registry")
 
-_DONE: set[tuple[str, str]] = set()
+# The tracker namespaces this process registered, or found registered.
+_DONE: TtlCache[tuple[str, str], bool] = TtlCache(
+    math.inf, name="tracker.registered", maxsize=10_000
+)
 
 
 async def ensure_tracker_registered(
@@ -60,7 +66,7 @@ async def ensure_tracker_registered(
 
             note_restricted(org, namespace)
             logger.warning("qa namespace %s/%s narrowed to restricted", org, namespace)
-        _DONE.add(key)
+        _DONE.put(key, True)
         return False
     from server.identity.domain.take_back import kept_policy
 
@@ -100,7 +106,7 @@ async def ensure_tracker_registered(
         from server.identity.app.namespace_classification import note_restricted
 
         note_restricted(org, namespace)
-    _DONE.add(key)
+    _DONE.put(key, True)
     logger.info("registered qa namespace %s/%s (classification=%s)", org, namespace, classification)
     return True
 

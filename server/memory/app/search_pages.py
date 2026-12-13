@@ -73,7 +73,15 @@ def split_tail(pool: list[Any], final: list[Any]) -> tuple[int, list[Any]]:
 
 # The hit fields a page derives on every read and never parks.
 _DERIVED = frozenset(
-    {"use_guidance", "said_by", "stage", "fact_scope", "fact_branch", "fact_scope_label"}
+    {
+        "use_guidance",
+        "said_by",
+        "stage",
+        "fact_scope",
+        "fact_branch",
+        "fact_scope_label",
+        "fact_scope_ended",
+    }
 )
 
 

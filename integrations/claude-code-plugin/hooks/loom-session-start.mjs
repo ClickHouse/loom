@@ -98,6 +98,8 @@ import {
   opensConversation,
   ownsMcpEntry,
   recallFollows,
+  scopedEndedAnswered,
+  scopedEndedSince,
   sessionStartOutput,
   staleMirrorLine,
   startPackBody,
@@ -113,7 +115,7 @@ import {
   recordingStopLine,
   writeRecording,
 } from "../lib/recording.mjs";
-import { compose, conflictsAttention, resetShown, serverGaps } from "../lib/attention.mjs";
+import { compose, conflictsAttention, endedScopeAttention, resetShown, serverGaps } from "../lib/attention.mjs";
 import { captureReviewItems, captureReviewShown, entryKey } from "../lib/capture-review.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
 import {
@@ -257,6 +259,9 @@ async function main() {
   const switches = appliesSwitches(client);
   // The checkout's root, for the repository rules: their sync and their offer.
   const root = memory && scope.repo ? gitToplevel(checkoutDir(payload)) : "";
+  // The markers of the attention section are kept per server and namespace.
+  const scopeKey = `${serverUrl}|${scope.org}|${scope.namespace}`;
+  const endedSince = scopedEndedSince(scopeKey);
   // The Loom markers of the default branch, recorded before the pack asks, so
   // the primer leaves out what the merged instruction file already says. Sent
   // only when the branch moved since the last sync (lib/instructions.mjs);
@@ -287,7 +292,7 @@ async function main() {
     providedItems,
   ] = await Promise.all([
     health,
-    memory ? startPack(scope, payload, { tokenBudget, token, serverUrl, synced }) : null,
+    memory ? startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince }) : null,
     // Code-plane orientation for an indexed checkout (LOOM_CODE_MAP=false
     // drops it; the map's budget is additive to the primer's).
     code && envSwitch("LOOM_CODE_MAP", true)
@@ -331,7 +336,7 @@ async function main() {
           shared: promptPointersSetting() === "auto",
         })
       : "";
-  const attention = attentionFor(scope, serverUrl, {
+  const attention = attentionFor(scope, serverUrl, scopeKey, {
     memory,
     healthBody,
     nsState,
@@ -341,7 +346,11 @@ async function main() {
     startWriteLost: view.startWriteLost,
     switches,
     native: memory ? nativeAttention(payload, { client }) : NO_NATIVE,
+    ended: endedScopeAttention({ scopedEnded: result?.scoped_ended, since: endedSince }),
   });
+  // After compose, which reads the last answer's marker: printed or not, the count
+  // is asked again in a week.
+  scopedEndedAnswered(scopeKey, result?.scoped_ended);
   // An offer of the repository's rules counts once printed as its own line:
   // it takes the session's question and starts a count-only refresh.
   if (memory && scope.repo) {
@@ -377,22 +386,29 @@ async function main() {
 /** The "needs attention" section and the person's notice (lib/attention.mjs):
  *  the conflicts line and review notice, the server's operator gaps, the
  *  native memory beside Loom (lib/native-memory.mjs), the namespace's
- *  notices, what the providers found, a start that could not keep an off or
- *  copied session's record (`startWriteLost`), and once the switches where
- *  the client's wiring applies them (`switches`). Only Claude Code's plugin
- *  shows the person a systemMessage; under Codex or a hand-wired client the
- *  notice is the section's first line. The rules offer gives way to the
- *  session's one question when it is taken (`offerYields`). */
+ *  notices, what the providers found, the session and branch memories that
+ *  ended (`ended`), a start that could not keep an off or copied session's
+ *  record (`startWriteLost`), and once the switches where the client's wiring
+ *  applies them (`switches`). Only Claude Code's plugin shows the person a
+ *  systemMessage; under Codex or a hand-wired client the notice is the
+ *  section's first line. The rules offer gives way to the session's one
+ *  question when it is taken (`offerYields`). */
 function attentionFor(
   scope,
   serverUrl,
-  { memory, healthBody, nsState, conflictTotal, providedItems, sessionId, startWriteLost, switches, native },
+  scopeKey,
+  { memory, healthBody, nsState, conflictTotal, providedItems, sessionId, startWriteLost, switches, native, ended },
 ) {
-  const scopeKey = `${serverUrl}|${scope.org}|${scope.namespace}`;
   const conflicts = conflictsAttention({ count: conflictTotal, serverUrl, namespace: scope.namespace });
   // Conflicts that come back after the queue was cleared are told at once.
   if (conflictTotal === 0) resetShown(scopeKey, "conflicts");
-  const items = [...conflicts.items, ...(memory ? serverGaps(healthBody) : []), ...native.items, ...providedItems];
+  const items = [
+    ...conflicts.items,
+    ...(memory ? serverGaps(healthBody) : []),
+    ...native.items,
+    ...providedItems,
+    ...ended,
+  ];
   return compose({
     items: offerYields(items, sessionId),
     notices: [
@@ -427,7 +443,7 @@ function settledWithin(promise, ms) {
  *  prompt recall follows (`recallFollows`) the pack runs no search and lists
  *  the pinned and newest memories; a continued one keeps the search, since
  *  under `first` its recall may be spent. */
-async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced }) {
+async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince }) {
   // The sync waits at most SYNC_WAIT_MS: a slow one is retried next session.
   await settledWithin(synced, SYNC_WAIT_MS);
   const recallAhead = opensConversation(payload) && recallFollows();
@@ -435,11 +451,15 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
   // The server leaves out what the checkout's instruction file already says.
   const headers = repoHeader(scope);
   const ask = (bookmark) =>
-    postBounded("context.pack", startPackBody(scope, payload, { tokenBudget, runId, bookmark, recallAhead }), {
-      token,
-      serverUrl,
-      headers,
-    });
+    postBounded(
+      "context.pack",
+      startPackBody(scope, payload, { tokenBudget, runId, bookmark, recallAhead, endedSince }),
+      {
+        token,
+        serverUrl,
+        headers,
+      },
+    );
   const result = await ask(true);
   const noted = opensConversation(payload) ? bookmarkBranch(result, scope.project) : "";
   // symbolic-ref reads HEAD alone and names nothing when it is detached. The
