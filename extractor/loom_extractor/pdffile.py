@@ -17,10 +17,11 @@ in `attrs.images_unread`, with one warning for the file.
 
 Text drawn invisibly (render mode 3) is hidden text, read apart into one
 paragraph block after its page's (`attrs.hidden_text`), unless it lies over a
-scan: an image of 50 pixels per inch or more that no visible text lies over,
-whose text layer it is. A page whose drawing could not be read whole keeps its
-invisible text over no known scan as text, and the artifact says the file was not
-checked (`attrs.hidden_checked`). Colour is not read.
+scan, whose text layer it is: an image of 50 pixels per inch or more under
+which any visible text (a stamp or a page number added to the scan) holds under
+a tenth of the invisible text's characters. A page whose drawing could not be
+read whole keeps its invisible text over no known scan as text, and the artifact
+says the file was not checked (`attrs.hidden_checked`). Colour is not read.
 
 Pure and I/O-free.
 """
@@ -65,6 +66,9 @@ PARSER_VERSION = "5"  # invisible text is marked hidden
 _TRUSTED = 0.998  # not a setting: a guard against a layout reading that drops text
 _MAX_FURNITURE = 200  # not a setting: the furniture lines the artifact names
 _MAX_COVER_TESTS = 2_000_000  # not a setting: the run-in-picture tests one page may take
+# Not a setting: the share of a scan's text layer, in characters, that visible text
+# over the scan (a stamp, a page number, a filing header) stays under.
+_STAMP_SHARE = 0.1
 _NEEDS_OCR = "no text layer: its images need OCR, which is not run"
 
 
@@ -360,10 +364,10 @@ def _without_hidden(
     read: _Page, found: list[layout.Span], pictures: list[layout.Picture], whole: bool
 ) -> list[layout.Span]:
     """The page's runs without its hidden text, which goes to `read.hidden`: an
-    invisible run is hidden unless it lies over a scan (a picture of SCAN_MIN_PPI
-    or more that no visible run lies over), whose text layer it is. When the
-    drawing was not read whole (`whole`), or past _MAX_COVER_TESTS, an invisible
-    run over no known scan is kept as text and the page is not checked."""
+    invisible run is hidden unless it lies over a scan (`_scan`), whose text layer
+    it is. When the drawing was not read whole (`whole`), or past
+    _MAX_COVER_TESTS, an invisible run over no known scan is kept as text and the
+    page is not checked."""
     invisible = [s for s in [*found, *read.other] if s.invisible]
     if not invisible:
         return found
@@ -372,7 +376,7 @@ def _without_hidden(
     if (len(visible) + len(invisible)) * len(scans) > _MAX_COVER_TESTS:
         read.hidden_unchecked = True
         return found
-    scans = [p for p in scans if not any(p.holds(s) for s in visible)]
+    scans = [p for p in scans if _scan(p, visible, invisible)]
     hidden = {id(s) for s in invisible if not any(p.holds(s) for p in scans)}
     if hidden and not whole:
         read.hidden_unchecked = True
@@ -384,6 +388,20 @@ def _without_hidden(
     read.hidden += [s.text for s in read.other if id(s) in hidden]
     read.other = [s for s in read.other if id(s) not in hidden]
     return [s for s in found if id(s) not in hidden]
+
+
+def _scan(
+    picture: layout.Picture, visible: list[layout.Span], invisible: list[layout.Span]
+) -> bool:
+    """Whether the invisible runs over `picture`, one of SCAN_MIN_PPI or more, are
+    its text layer: the visible text over it, if any, is what is added to a scan
+    (a stamp, a page number), under _STAMP_SHARE of their characters. A page's own
+    text over a blank image is not."""
+
+    def chars(spans: list[layout.Span]) -> int:
+        return sum(len(s.text) for s in spans if picture.holds(s))
+
+    return chars(visible) < _STAMP_SHARE * chars(invisible)
 
 
 def _filled(found: list[layout.Span], picture: layout.Picture) -> bool:

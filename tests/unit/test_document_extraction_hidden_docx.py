@@ -96,8 +96,41 @@ def test_white_on_dark_cell_is_text() -> None:
     assert _shown(a) == ["label | value", "label", "marked"] and not _hidden(a)
     # a dark page shows white text, and hides black text
     ink = _r("ink", '<w:color w:val="000000"/>')
-    page = extract(docx(_p(white) + _p(ink), background="000000"), "p.docx")
+    shown = "<w:displayBackgroundShape/>"
+    page = extract(docx(_p(white) + _p(ink), background="000000", settings=shown), "p.docx")
     assert _shown(page) == ["label"] and _hidden(page) == [("ink", "low_contrast", "paragraph 2")]
+    # Word shows the page colour only when its settings say so: else the page is white
+    for settings in ("", '<w:displayBackgroundShape w:val="0"/>'):
+        unset = extract(docx(_p(white) + _p(ink), background="000000", settings=settings), "u.docx")
+        assert _shown(unset) == ["ink"]
+        assert _hidden(unset) == [("label", "low_contrast", "paragraph 1")]
+
+
+def test_shading_paints_its_fill_or_solid_colour_and_a_pattern_is_not_judged() -> None:
+    white = _r("label", '<w:color w:val="FFFFFF"/>')
+    solid_dark = _p(white, ppr='<w:shd w:val="solid" w:color="000000" w:fill="FFFFFF"/>')
+    solid_light = _p(white, ppr='<w:shd w:val="solid" w:color="FFFFFF" w:fill="000000"/>')
+    blend = _p(white, ppr='<w:shd w:val="pct50" w:color="000000" w:fill="FFFFFF"/>')
+    nil = _p(white, ppr='<w:shd w:val="nil" w:fill="000000"/>')
+    a = extract(docx(solid_dark + solid_light + blend + nil), "s.docx")
+    assert _shown(a) == ["label", "label"]
+    assert _hidden(a) == [
+        ("label", "low_contrast", "paragraph 2"),
+        ("label", "low_contrast", "paragraph 4"),
+    ]
+
+
+def test_a_table_shading_is_behind_cells_without_their_own() -> None:
+    white = _p(_r("header", '<w:color w:val="FFFFFF"/>'))
+    light = '<w:tc><w:tcPr><w:shd w:val="clear" w:fill="FFFFFF"/></w:tcPr>' + _p(
+        _r("value "), _r("note", '<w:color w:val="FFFFFF"/>')
+    )
+    table = (
+        '<w:tbl><w:tblPr><w:shd w:val="clear" w:fill="1F3864"/></w:tblPr>'
+        f"<w:tr><w:tc>{white}</w:tc>{light}</w:tc></w:tr></w:tbl>"
+    )
+    a = extract(docx(table), "t.docx")
+    assert _shown(a) == ["header | value"] and _hidden(a) == [("note", "low_contrast", "table 1")]
 
 
 def test_eeeeee_on_white_is_hidden_dddddd_is_not() -> None:

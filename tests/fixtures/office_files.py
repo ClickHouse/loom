@@ -141,9 +141,11 @@ def laid_out_pdf(
     image: bytes | list[bytes] = b"",
     forms: tuple[bytes, ...] = (),
     chain: tuple[bytes, ...] = (),
+    cmap: bytes = b"",
 ) -> bytes:
     """A PDF of `pages`, each its content stream as written: fonts F1
-    (Helvetica), F2 (Helvetica-Bold) and F3 (Courier), `width` points wide and
+    (Helvetica), F2 (Helvetica-Bold) and F3 (Courier), and with `cmap` F4, a
+    Helvetica whose codes read through that ToUnicode map, `width` points wide and
     792 high, and `/Rotate 90` on the pages `rotate` lists. `image` is an image
     XObject's dictionary entries and stream (`/Width 1 ... >>\nstream\n...`),
     drawn as /Im1, or a list of them, drawn as /Im1, /Im2 and on. `forms` are
@@ -167,6 +169,11 @@ def laid_out_pdf(
         )
         for i, name in enumerate((b"Helvetica", b"Helvetica-Bold", b"Courier"), start=1)
     )
+    if cmap:
+        ref = add(b"<< /Length %d >>\nstream\n%s\nendstream" % (len(cmap), cmap))
+        fonts += b" /F4 %d 0 R" % add(
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode %d 0 R >>" % ref
+        )
     entries = [
         b"/Im%d %d 0 R" % (n, add(b"<< /Type /XObject /Subtype /Image " + one + b"\nendstream"))
         for n, one in enumerate([image] if isinstance(image, bytes) else image, start=1)
@@ -183,7 +190,9 @@ def laid_out_pdf(
         for n, one in enumerate(forms, start=1)
     ]
     if chain:
-        inner = b"/Im1 %d 0 R" % add(b"<< /Type /XObject /Subtype /Image " + GRAY_IMAGE + b"\nendstream")
+        inner = b"/Im1 %d 0 R" % add(
+            b"<< /Type /XObject /Subtype /Image " + GRAY_IMAGE + b"\nendstream"
+        )
         for n in range(len(chain), 0, -1):
             one = chain[n - 1]
             ref = add(
@@ -257,10 +266,12 @@ def wp(text: str, style: str = "", extra: str = "") -> str:
     return f"<w:p>{ppr}<w:r><w:t>{text}</w:t></w:r></w:p>"
 
 
-def docx(body: str, *, footnotes: str = "", styles: str = "", background: str = "") -> bytes:
+def docx(
+    body: str, *, footnotes: str = "", styles: str = "", background: str = "", settings: str = ""
+) -> bytes:
     """A DOCX whose document part holds `body`, with heading and title styles and
-    `styles` (more style elements, the document defaults), on a page of
-    `background` colour when one is given."""
+    `styles` (more style elements, the document defaults), a page colour of
+    `background` when one is given, and a settings part of `settings` when given."""
     style_part = (
         f"<w:styles {WORD_NS}>"
         '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>'
@@ -281,6 +292,8 @@ def docx(body: str, *, footnotes: str = "", styles: str = "", background: str = 
     }
     if footnotes:
         parts["word/footnotes.xml"] = f"<w:footnotes {WORD_NS}>{footnotes}</w:footnotes>"
+    if settings:
+        parts["word/settings.xml"] = f"<w:settings {WORD_NS}>{settings}</w:settings>"
     return zip_parts(parts)
 
 

@@ -17,9 +17,13 @@ right after it (`attrs.hidden_text`, its reason and its line): an element with a
 against the nearest background its element or an ancestor sets inline (white
 when the page holds no stylesheet, else unknown, and then not judged). An element
 whose `role` is `tabpanel` keeps its own `hidden`, `display` and `visibility`
-from hiding it (an inactive tab). Styles follow the elements as HTML nests them,
-the end tags it lets a writer leave out included; where the nesting is unsure,
-text is read as hidden rather than shown.
+from hiding it (an inactive tab). Styles follow the elements as HTML nests them:
+the end tags it lets a writer leave out, the scopes an end tag or an implied end
+does not close across, and a slash that does not close an element that is not
+void (`<div hidden/>`). Where the reader keeps an element open that a browser
+might close (a table after an open `p`), text reads as hidden rather than shown.
+A formatting element (`b`, `font`) that HTML opens again after a block closed it
+is not followed.
 
 Pure and I/O-free.
 """
@@ -28,6 +32,7 @@ from __future__ import annotations
 
 import bisect
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import NamedTuple
@@ -513,29 +518,21 @@ class _Table:
 
 # Elements that hold no text, so push no style.
 _VOID = frozenset("area base br col embed hr img input link meta source track wbr".split())
-# The start tags that end an element HTML lets a writer leave open: for each, the
-# names it ends, and the names an open element of which, above that one, stops it.
+# HTML's scopes: the open elements a search for the nearest open element of a name
+# stops at, so a stray end tag or an implied end never ends a hidden element early.
+_SCOPE = frozenset({"applet", "caption", "html", "table", "td", "th", "marquee", "object"})
+_BUTTON_SCOPE = _SCOPE | {"button"}
+_LIST_SCOPE = _SCOPE | {"ol", "ul"}
+_TABLE_SCOPE = frozenset({"html", "table", "template"})
+# The start tags that end an open `p`. A table ends one only in a page with a
+# doctype, so it is left out: a `p` kept open errs toward hidden text.
 _ENDS_P = frozenset(
     "address article aside blockquote details div dl fieldset figcaption figure footer form"
-    " h1 h2 h3 h4 h5 h6 header hgroup hr main menu nav ol p pre section table ul".split()
+    " h1 h2 h3 h4 h5 h6 header hgroup hr main menu nav ol p pre section ul".split()
 )
 _GROUPS = frozenset({"thead", "tbody", "tfoot"})
-_IMPLIED: dict[str, tuple[frozenset[str], frozenset[str]]] = {
-    **dict.fromkeys(_ENDS_P, (frozenset({"p"}), frozenset({"table", "td", "th"}))),
-    "li": (frozenset({"li"}), frozenset({"ul", "ol"})),
-    **dict.fromkeys(("dd", "dt"), (frozenset({"dd", "dt"}), frozenset({"dl"}))),
-    **dict.fromkeys(("td", "th"), (frozenset({"td", "th"}), frozenset({"tr"}))),
-    "tr": (frozenset({"tr"}), frozenset({"table"})),
-    **dict.fromkeys(_GROUPS, (_GROUPS, frozenset({"table"}))),
-    "option": (frozenset({"option"}), frozenset()),
-}
-# What an end tag does not close across, as HTML parses: a table part's end tag stops
-# at a table, another block's at a table, a cell or a caption (its scope), and an
-# inline element's at any block (HTML's special elements), so a stray end tag never
-# ends a hidden element early.
 _TABLE_PARTS = frozenset({"table", "caption", "tr", "td", "th", *_GROUPS})
-_TABLE_SCOPE = frozenset({"html", "table", "template"})
-_SCOPE = frozenset({"applet", "caption", "html", "table", "td", "th", "marquee", "object"})
+# HTML's special elements: an inline element's end tag does not close across one.
 _SPECIAL = (
     _ENDS_P
     | _TABLE_PARTS
@@ -544,6 +541,26 @@ _SPECIAL = (
         "body button center colgroup dd dir dt frameset iframe li listing noembed noframes"
         " plaintext search select summary template textarea xmp".split()
     )
+)
+_ITEM_STOPS = _SPECIAL - {"address", "div", "p"}  # what an `li`, `dd` or `dt` does not end across
+# For each start tag that ends an element HTML lets a writer leave open: the names
+# it ends, and the names an open element of which, above that one, stops it.
+_IMPLIED: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    **dict.fromkeys(_ENDS_P, (frozenset({"p"}), _BUTTON_SCOPE)),
+    "li": (frozenset({"li"}), _ITEM_STOPS),
+    **dict.fromkeys(("dd", "dt"), (frozenset({"dd", "dt"}), _ITEM_STOPS)),
+    **dict.fromkeys(("td", "th"), (frozenset({"td", "th"}), frozenset({"tr"}))),
+    "tr": (frozenset({"tr"}), frozenset({"table"})),
+    **dict.fromkeys(_GROUPS, (_GROUPS, frozenset({"table"}))),
+    "option": (frozenset({"option"}), frozenset()),
+}
+# What an end tag does not close across, by its name: a table part's stops at a
+# table, `</p>` at its button scope, `</li>` at its list item scope, another special
+# element's at its scope (`_SCOPE`), and any other element's at a special one.
+_END_STOPS = {**dict.fromkeys(_TABLE_PARTS, _TABLE_SCOPE), "p": _BUTTON_SCOPE, "li": _LIST_SCOPE}
+# Every set of names a search stops at: where their open elements lie is kept.
+_STOP_SETS = frozenset(
+    {stops for _, stops in _IMPLIED.values()} | set(_END_STOPS.values()) | {_SCOPE, _SPECIAL}
 )
 # The attributes that can change whether an element's text shows.
 _STYLED = frozenset({"style", "hidden", "bgcolor", "color", "role"})
@@ -674,6 +691,54 @@ class _Css:
         return color if isinstance(color, tuple) else None
 
 
+class _Element(NamedTuple):
+    """An open element and the styles its text reads under."""
+
+    tag: str
+    css: _Css
+    places: tuple[list[int], ...]  # the lists of places in `_Elements` it is in
+
+
+class _Elements:
+    """The open elements, each with its styles, as HTML nests them. Where the
+    nearest open element of each name lies, and of each set of names a search
+    stops at, is kept as elements open and close, so finding one walks nothing."""
+
+    def __init__(self, root: _Css) -> None:
+        self._root = root  # what text outside any element reads under
+        self._open: list[_Element] = []
+        self._names: dict[str, list[int]] = {}  # each open name's places, nearest last
+        self._stops: dict[frozenset[str], list[int]] = {s: [] for s in _STOP_SETS}  # likewise
+
+    def __len__(self) -> int:
+        return len(self._open)
+
+    def css(self) -> _Css:
+        return self._open[-1].css if self._open else self._root
+
+    def push(self, tag: str, css: _Css) -> None:
+        at = len(self._open)
+        names = self._names.setdefault(tag, [])
+        places = (names, *(p for stops, p in self._stops.items() if tag in stops))
+        for p in places:
+            p.append(at)
+        self._open.append(_Element(tag, css, places))
+
+    def close(self, names: Iterable[str], stops: frozenset[str]) -> None:
+        """Close the nearest open element of `names`, and those inside it, unless an
+        open element of `stops` lies above it."""
+        at = max((p[-1] for n in names if (p := self._names.get(n))), default=-1)
+        stop = self._stops[stops]
+        if at < 0 or (stop and stop[-1] > at):
+            return
+        for element in reversed(self._open[at:]):
+            for p in element.places:
+                p.pop()
+            if not self._names[element.tag]:
+                del self._names[element.tag]
+        del self._open[at:]
+
+
 class _HTMLBlocks(HTMLParser):
     """Block elements into blocks. A block closes at its own end tag, at the
     start of the next block, at the end of its container, or at the end of the
@@ -685,10 +750,9 @@ class _HTMLBlocks(HTMLParser):
     def __init__(self, stylesheet: bool) -> None:
         super().__init__(convert_charrefs=True)
         self.acc = Blocks()
-        # The open elements' styles, and what text outside any reads under: a white
-        # page unless a stylesheet may set its background.
-        self._styles: list[tuple[str, _Css]] = []
-        self._root = _Css(background=None if stylesheet else WHITE)
+        # The open elements' styles; text outside any reads on a white page unless a
+        # stylesheet may set its background.
+        self._styles = _Elements(_Css(background=None if stylesheet else WHITE))
         self._unpushed = 0  # elements opened past MAX_STYLE_DEPTH, so not followed
         self.overflow = False  # whether any was: its hidden text was not checked
         # Hidden elements open, by tag: counts, not a stack, so nesting costs
@@ -716,47 +780,36 @@ class _HTMLBlocks(HTMLParser):
             loc = Locator(line_start=p.first, line_end=max(p.first, p.last))
             self.acc.add("paragraph", p.text, loc, hidden_text=mark(p.reason, f"line {p.first}"))
 
-    def _css(self) -> _Css:
-        return self._styles[-1][1] if self._styles else self._root
-
     def _push(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        """A start tag: the elements it ends leave the stack, and it goes on with
-        its styles."""
-        if tag in _VOID:
-            return
-        if len(self._styles) >= MAX_STYLE_DEPTH:
-            self._unpushed += 1
-            self.overflow = True
+        """A start tag: the elements it ends leave the stack, and unless it is void
+        it goes on with its styles."""
+        if self._unpushed:  # inside an element opened past the depth followed
+            if tag not in _VOID:
+                self._unpushed += 1
             return
         implied = _IMPLIED.get(tag)
         if implied is not None:
-            self._pop(*implied)
+            self._styles.close(*implied)
+        if tag in _VOID:
+            return
+        if len(self._styles) >= MAX_STYLE_DEPTH:
+            self._unpushed, self.overflow = 1, True
+            return
+        css = self._styles.css()
         # the first of a repeated attribute, as HTML keeps it
         named = {k: v or "" for k, v in reversed(attrs)}
-        css = self._css().child(tag, named) if named.keys() & _STYLED else self._css()
-        self._styles.append((tag, css))
-
-    def _pop(self, names: frozenset[str], stops: frozenset[str]) -> None:
-        """Close the nearest open element of `names`, and those inside it, unless an
-        open element of `stops` lies above it."""
-        for i in range(len(self._styles) - 1, -1, -1):
-            tag = self._styles[i][0]
-            if tag in names:
-                del self._styles[i:]
-                return
-            if tag in stops:
-                return
+        self._styles.push(tag, css.child(tag, named) if named.keys() & _STYLED else css)
 
     def _end(self, tag: str) -> None:
         """An end tag closes its element as HTML would, or nothing. The page's own
-        end tags close nothing: text after them still sits in what is open."""
-        if tag in ("body", "html"):
+        end tags close nothing (text after them still sits in what is open), and
+        neither does a void element's."""
+        if tag in ("body", "html") or tag in _VOID:
             return
         if self._unpushed:
             self._unpushed -= 1  # it ends an element opened past the depth followed
             return
-        stops = _TABLE_SCOPE if tag in _TABLE_PARTS else _SCOPE if tag in _SPECIAL else _SPECIAL
-        self._pop(frozenset({tag}), stops)
+        self._styles.close((tag,), _END_STOPS.get(tag, _SCOPE if tag in _SPECIAL else _SPECIAL))
 
     def close(self) -> None:
         """The end of the document closes whatever is still open."""
@@ -959,6 +1012,15 @@ class _HTMLBlocks(HTMLParser):
         else:
             t.separate(tag, line)
 
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """`<x/>`: HTML ignores the slash, so an element that is not void keeps its
+        styles until its own end tag; the blocks read it as opened and closed."""
+        self.handle_starttag(tag, attrs)
+        if tag in _HIDDEN:
+            self._unhide(tag)
+        elif not self._hidden:
+            self._block_end(tag)
+
     def handle_endtag(self, tag: str) -> None:
         if tag in _HIDDEN:
             self._unhide(tag)
@@ -966,6 +1028,10 @@ class _HTMLBlocks(HTMLParser):
         if self._hidden:
             return
         self._end(tag)
+        self._block_end(tag)
+
+    def _block_end(self, tag: str) -> None:
+        """An end tag's effect on the blocks."""
         if self._table is not None:
             self._table_end(self._table, tag)
             return
@@ -993,7 +1059,7 @@ class _HTMLBlocks(HTMLParser):
             return
         self.seen += _visible(data)
         line = self.getpos()[0]
-        hidden = self._css().reason() if data.strip() else ""  # spacing alone hides nothing
+        hidden = self._styles.css().reason() if data.strip() else ""  # spacing alone hides nothing
         if self._table is not None:
             t = self._table
             # Spacing between cells or rows starts no run of text; within one it parts words.

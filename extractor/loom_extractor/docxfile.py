@@ -25,12 +25,15 @@ note into a paragraph block of its own right after it (`attrs.hidden_text`, its
 reason and its place): a run set vanished, special-vanished or web-hidden (a
 table of contents' page numbers aside), one of 2 points or less, and one whose
 colour is under 1.2:1 against its background (its highlight, its shading, its
-paragraph's, its table cell's, the page's, else white; a text box's fill is not
-read, so text in one is not judged by colour). A run's properties resolve as
-Word resolves them: its own, then its character style's chain, its paragraph
-style's (the default style's for a paragraph that names none) and the document
-defaults, `w:vanish` a toggle between styles. The artifact says it checked the
-file (`attrs.hidden_checked`) unless its styles could not be read.
+paragraph's, its table cell's or its table's, the page colour when the settings
+show it, else white). A shading paints its fill under a clear pattern and its
+colour when solid; under any other pattern, or in a text box, whose fill is not
+read, text is not judged by colour. A table style's shading is not read. A
+run's properties resolve as Word resolves them: its own, then its character
+style's chain, its paragraph style's (the default style's for a paragraph that
+names none) and the document defaults, `w:vanish` a toggle between styles. The
+artifact says it checked the file (`attrs.hidden_checked`) unless its styles
+could not be read.
 
 Pure and I/O-free.
 """
@@ -60,6 +63,7 @@ from loom_extractor.ooxml import Package, PartError, q
 PARSER_VERSION = "5"  # hidden text is marked
 _MAIN = "word/document.xml"
 _STYLES = "word/styles.xml"
+_SETTINGS = "word/settings.xml"
 _MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
 # What the document no longer holds, or holds twice: a tracked deletion (its runs
 # keep their tabs, breaks and pictures), the old place of moved text (a tracked move
@@ -74,10 +78,13 @@ _NO_LOC = Locator()
 # up, so no hostile number is parsed).
 _OUTLINE = {str(i): i + 1 for i in range(9)}
 _BODY_TEXT = "9"
-_P, _R, _T, _TC = q("w:p"), q("w:r"), q("w:t"), q("w:tc")
+_P, _R, _T = q("w:p"), q("w:r"), q("w:t")
 # The run content read as text besides `w:t`.
 _PIECES = {q("w:tab"): "\t", q("w:br"): "\n", q("w:cr"): "\n", q("w:noBreakHyphen"): "-"}
 _HEX6 = re.compile(r"[0-9A-Fa-f]{6}")
+_PATTERN = "pattern"  # a shading whose colour is not read: what it shows behind text is unknown
+# A table and a table cell, and the properties their shading is in.
+_SHADED = {q("w:tbl"): q("w:tblPr"), q("w:tc"): q("w:tcPr")}
 _SIZE = re.compile(r"[0-9]{1,6}")
 _ON = {"", "1", "true", "on"}
 _OFF = {"0", "false", "off"}
@@ -128,7 +135,7 @@ class _Look:
     web_hidden: bool | None = None
     color: str | None = None  # 'RRGGBB', 'auto', or 'theme' (a theme colour with no usable value)
     sz: int | None = None  # half points
-    shd: str | None = None  # the run's shading fill, 'RRGGBB'
+    shd: str | None = None  # the run's shading, as `_shading` reads it
     highlight: str | None = None  # a `w:highlight` name
 
 
@@ -155,12 +162,22 @@ def _on(rpr: Element, tag: str) -> bool | None:
     return True if val in _ON else False if val in _OFF else None
 
 
-def _fill(props: Element | None) -> str | None:
-    """The shading fill (`w:shd w:fill`) of paragraph, run or cell properties,
-    when it is a colour."""
+def _shading(props: Element | None) -> str | None:
+    """The colour the shading (`w:shd`) of run, paragraph, cell or table properties
+    paints: its fill under a clear pattern, its pattern colour when solid, `_PATTERN`
+    for any other pattern (a blend, stripes) or a solid one of no hex colour; None
+    when it paints nothing (none set, `nil`, an `auto` fill)."""
     shd = props.find(q("w:shd")) if props is not None else None
-    fill = shd.get(q("w:fill"), "") if shd is not None else ""
-    return fill if _HEX6.fullmatch(fill) else None
+    if shd is None:
+        return None
+    pattern = shd.get(q("w:val"), "clear")
+    if pattern == "nil":
+        return None
+    if pattern == "clear":
+        fill = shd.get(q("w:fill"), "")
+        return fill if _HEX6.fullmatch(fill) else None
+    color = shd.get(q("w:color"), "")
+    return color if pattern == "solid" and _HEX6.fullmatch(color) else _PATTERN
 
 
 def _color(rpr: Element) -> str | None:
@@ -184,7 +201,7 @@ def _look(rpr: Element | None) -> _Look:
         web_hidden=_on(rpr, "w:webHidden"),
         color=_color(rpr),
         sz=int(sz) if _SIZE.fullmatch(sz) else None,
-        shd=_fill(rpr),
+        shd=_shading(rpr),
         highlight=highlight if highlight != "none" else None,
     )
 
@@ -206,7 +223,7 @@ class _Styles:
             ppr, based = s.find(q("w:pPr")), _val(s, "w:basedOn")
             if kind == "paragraph":
                 headings[sid] = (_val(s, "w:name").lower(), _val(ppr, "w:outlineLvl"), based)
-            self._own[kind, sid] = (_look(s.find(q("w:rPr"))), _fill(ppr), based)
+            self._own[kind, sid] = (_look(s.find(q("w:rPr"))), _shading(ppr), based)
             if s.get(q("w:default"), "").lower() in _ON - {""}:
                 self._default[kind] = sid
         defaults = f"{q('w:docDefaults')}/{q('w:rPrDefault')}/{q('w:rPr')}"
@@ -256,7 +273,8 @@ def _run_text(node: Element) -> Iterator[str]:
 @dataclass(frozen=True)
 class _Context:
     """What a run is read against: its paragraph's style chain and shading, the
-    table cell around it, and whether it sits in a text box."""
+    shading of the table cell around it (else of its table), and whether it sits in
+    a text box."""
 
     para: _Look = _UNSET
     shading: str | None = None
@@ -267,18 +285,25 @@ class _Context:
 _BODY = _Context()
 
 
+def _within(cell_or_table: Element, around: _Context) -> _Context:
+    """`around` inside a table or one of its cells, whose own shading, if any, is
+    the one behind its text."""
+    props = cell_or_table.find(_SHADED[cell_or_table.tag])
+    return replace(around, cell=_shading(props) or around.cell)
+
+
 class _Runs:
     """Reads a paragraph, a table cell or a note as its visible text and its
     hidden passages, each run judged as one unit."""
 
     def __init__(self, styles: _Styles, background: str | None) -> None:
         self.styles = styles
-        self.background = background  # the page's (`w:background w:color`)
+        self.background = background  # the page's, when the document shows it
 
-    def split(self, el: Element) -> tuple[str, list[Passage]]:
+    def split(self, el: Element, around: _Context = _BODY) -> tuple[str, list[Passage]]:
         """`el`'s visible text in document order (runs, tabs and breaks; a tracked
         deletion, moved text at its old place and an alternate-content fallback
-        are not read), and the hidden passages lifted out of it."""
+        are not read), and the hidden passages lifted out of it, read in `around`."""
         visible: list[str] = []
         passages = Passages()
 
@@ -303,18 +328,18 @@ class _Runs:
             else:
                 if tag == _R:
                     reason = self.reason(node, ctx)
-                elif tag == _TC:
-                    ctx = replace(ctx, cell=_fill(node.find(q("w:tcPr"))) or ctx.cell)
+                elif tag in _SHADED:
+                    ctx = _within(node, ctx)
                 for child in node:
                     visit(child, ctx, reason, in_paragraph)
 
-        visit(el, _BODY, "", False)
+        visit(el, around, "", False)
         return "".join(visible).strip(), passages.read()
 
     def context(self, p: Element, around: _Context, *, textbox: bool) -> _Context:
         ppr = p.find(q("w:pPr"))
         look, shading = self.styles.chain("paragraph", _val(ppr, "w:pStyle"))
-        return _Context(look, _fill(ppr) or shading, around.cell, textbox)
+        return _Context(look, _shading(ppr) or shading, around.cell, textbox)
 
     def reason(self, run: Element, ctx: _Context) -> str:
         """Why a run's text is hidden, '' when it shows. Spacing alone hides no text."""
@@ -334,18 +359,22 @@ class _Runs:
         if (_DEFAULT_SIZE if look.sz is None else look.sz) <= TINY_FONT_HALF_POINTS:
             return "tiny_font"
         color = hex_rgb(look.color or "")
-        if ctx.textbox or color is None:
-            return ""  # a text box's fill is not read; `auto` and theme colours are not judged
-        return "low_contrast" if low_contrast(color, self._behind(look, ctx)) else ""
+        behind = None if ctx.textbox else self._behind(look, ctx)
+        if color is None or behind is None:
+            return ""  # `auto` and theme colours, a text box's fill and a pattern are not judged
+        return "low_contrast" if low_contrast(color, behind) else ""
 
-    def _behind(self, look: _Look, ctx: _Context) -> Rgb:
+    def _behind(self, look: _Look, ctx: _Context) -> Rgb | None:
         """The colour behind a run: its highlight, its shading, its paragraph's, its
-        table cell's, the page's, else white."""
+        table cell's or table's, the page's, else white; None under a pattern."""
         highlight = HIGHLIGHT.get(look.highlight or "")
         if highlight is not None:
             return highlight
         fills = (look.shd, ctx.shading, ctx.cell, self.background)
-        return next((rgb for fill in fills if fill and (rgb := hex_rgb(fill))), WHITE)
+        fill = next((f for f in fills if f), None)
+        if fill is None:
+            return WHITE
+        return None if fill == _PATTERN else hex_rgb(fill)
 
 
 def _children(el: Element, tag: str) -> list[Element]:
@@ -493,7 +522,8 @@ class _Body:
         self.tables += 1
         kept = _kept(tbl)
         self.pictures = self.pictures or any(_pictures(tc) for row in kept for tc in row)
-        cells = [[self.runs.split(tc) for tc in row] for row in kept]
+        around = _within(tbl, _BODY)
+        cells = [[self.runs.split(tc, around) for tc in row] for row in kept]
         text, rows, columns = _table([[t for t, _ in row] for row in cells])
         hidden = [p for row in cells for _, passages in row for p in passages]
         if text.strip(" |\n") or hidden:
@@ -550,14 +580,26 @@ def _styles(pkg: Package) -> tuple[_Styles, Failure | None]:
         return _Styles(None), Failure("styles", str(e))
 
 
+def _page_colour(pkg: Package, root: Element) -> str | None:
+    """The page's colour (`w:background w:color`), which Word shows only when the
+    settings part turns `w:displayBackgroundShape` on; else None, a white page."""
+    page = root.find(q("w:background"))
+    colour = page.get(q("w:color"), "") if page is not None else ""
+    if not _HEX6.fullmatch(colour) or not pkg.has(_SETTINGS):
+        return None
+    try:
+        shown = _on(pkg.xml(_SETTINGS), "w:displayBackgroundShape")
+    except PartError:
+        return None  # read as a white page, as when the setting is off
+    return colour if shown else None
+
+
 def extract_docx(data: bytes) -> Artifact:
     pkg = Package(data)
     root = pkg.xml(_MAIN)
     body = root.find(q("w:body"))
     styles, styles_failed = _styles(pkg)
-    page = root.find(q("w:background"))
-    background = page.get(q("w:color"), "") if page is not None else ""
-    reader = _Body(styles, _Runs(styles, background if _HEX6.fullmatch(background) else None))
+    reader = _Body(styles, _Runs(styles, _page_colour(pkg, root)))
     if styles_failed:
         reader.failed.append(styles_failed)
     if body is not None:

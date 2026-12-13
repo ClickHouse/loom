@@ -291,17 +291,11 @@ class Span:
         return self.centre or ((self.x0 + self.x1) / 2, self.y)
 
 
-def _render_mode(value: Any) -> int:
-    """A `Tr` operand: a whole number 0 to 7, else 0 (fill)."""
-    ok = isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 7
-    return int(value) if ok else 0
-
-
-def _blank(operands: list[Any]) -> bool:
-    """Whether a text operator shows only spacing, as some writers draw invisibly
-    between visible words: that hides nothing."""
-    shows = operands[0] if operands and isinstance(operands[0], list) else operands[-1:]
-    return all(not v.strip() for v in shows if isinstance(v, (str, bytes)))
+def _render_mode(value: Any, current: int) -> int:
+    """The mode a `Tr` operand sets: a number cut to a whole one, as PDFium and
+    pdf.js read `3.0`; one outside 0 to 7, or no number, leaves `current`, as
+    PDFium ignores it."""
+    return int(value) if isinstance(value, (int, float)) and 0 <= value < 8 else current
 
 
 def _mul(m: list[float], n: list[float]) -> list[float]:
@@ -361,11 +355,16 @@ def spans(
     pad: list[Any] = [None]  # spaces an operator showed before its next piece: (matrices, width)
     mode = [0]  # the text render mode in force
     saved: list[int] = []  # the modes `q` and a form saved, _FORM where a form's drawing starts
-    # For each operator that showed text since pypdf last handed text over, whether
-    # it drew invisibly (spaces aside). pypdf hands a line's text over in one piece
-    # across `Tr`, so a piece any of whose operators drew invisibly is invisible:
-    # hidden text never reads as visible.
+    # Whether each operator that showed text since pypdf last handed text over drew
+    # invisibly, and whether the one running now does. pypdf hands a line's text over
+    # in one piece across `Tr`, so a piece holding text of any invisible operator is
+    # invisible, spaces included. It also hands text over while an operator runs (at
+    # a change of direction inside it, or the line a `'` or `"` ends first), with
+    # nothing to tell whether the piece holds that operator's text, so a piece handed
+    # over while an invisible one runs is invisible too: the line before an invisible
+    # `'` reads as hidden rather than its own text as visible.
     shown: list[bool] = []
+    running = [False]
 
     def before(op: bytes, operands: list[Any], cm: Any, tm: Any) -> None:
         if op == b"q":
@@ -375,9 +374,9 @@ def spans(
         elif op == b"Do":  # a form draws in its own state, restored after it
             saved.extend((mode[0], _FORM))
         elif op == b"Tr" and operands:
-            mode[0] = _render_mode(operands[0])
+            mode[0] = _render_mode(operands[0], mode[0])
         elif op in _SHOWS:
-            shown.append(mode[0] == _INVISIBLE and not _blank(operands))
+            running[0] = mode[0] == _INVISIBLE
 
     def after(op: bytes, operands: list[Any], cm: Any, tm: Any) -> None:
         if op == b"Do":
@@ -385,9 +384,12 @@ def spans(
                 pass  # a `q` the form left open
             if saved:
                 mode[0] = saved.pop()
+        elif op in _SHOWS:
+            shown.append(running[0])
+            running[0] = False
 
     def visit(text: str, cm: list[float], tm: list[float], font: Any, size: float) -> None:
-        invisible = any(shown)
+        invisible = running[0] or any(shown)
         shown.clear()
         key = id(font)
         if key not in fonts:

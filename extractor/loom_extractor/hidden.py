@@ -129,7 +129,7 @@ CSS_NAMED: Mapping[str, Rgb] = {
 }
 _FUNCTION = re.compile(r"rgba?\(([^()]*)\)")
 _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(%?)")
-_MAX_DECLARATIONS = 64  # not a setting: a bound on hostile input
+_COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)", re.S)  # one left open runs to the end
 
 
 def mark(reason: str, place: str) -> dict[str, str]:
@@ -210,11 +210,11 @@ def css_color(value: str) -> Rgb | Literal["transparent", "inherit"] | None:
 
 
 def inline_style(style: str) -> dict[str, str]:
-    """A `style` attribute's declarations: `name: value` split on `;`, the names
-    and values lowercased and `!important` dropped, the last of a name kept, at
-    most the first 64 read."""
+    """A `style` attribute's declarations: comments parting tokens as CSS reads
+    them, `name: value` split on `;`, the names and values lowercased and
+    `!important` dropped, the last of a name kept."""
     out: dict[str, str] = {}
-    for declaration in style.split(";", _MAX_DECLARATIONS)[:_MAX_DECLARATIONS]:
+    for declaration in _COMMENT.sub(" ", style).split(";"):
         name, colon, value = declaration.partition(":")
         if colon:
             out[name.strip().lower()] = value.lower().replace("!important", "").strip()

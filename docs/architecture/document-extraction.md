@@ -549,9 +549,11 @@ its paragraph style's (the default paragraph style's for a paragraph that names 
 on the run, `w:vanish` is absolute; between styles it is a toggle, so a character style that sets it shows a run its
 paragraph style hides. A web-hidden run of digits, roman numerals and spacing alone is text: Word hides a table of
 contents' page numbers that way. A colour is judged against the run's highlight, its shading, its paragraph's shading
-(its own, then its style's), its table cell's, the page's (`w:background`), else white. Only a colour with a hex value
-is judged: `auto` and a theme colour that carries no value are not, and neither is text in a text box, whose shape's
-fill is not read. The paragraph mark's properties hide no text (a run-in heading sets `specVanish` there), and a run of
+(its own, then its style's), its table cell's, its table's, the page colour (`w:background`, which Word shows only when
+the settings turn `w:displayBackgroundShape` on), else white. A shading paints its fill under a clear pattern and its
+colour when solid; any other pattern (a blend, stripes) leaves the background unknown, and text over it is not judged.
+A table style's shading is not read. Only a colour with a hex value is judged: `auto` and a theme colour that carries no
+value are not, and neither is text in a text box, whose shape's fill is not read. The paragraph mark's properties hide no text (a run-in heading sets `specVanish` there), and a run of
 spacing alone hides nothing.
 
 **HTML.** The `hidden` attribute hides an element unless its value is `until-found` (the browser's find shows it).
@@ -563,17 +565,24 @@ background is white only when the page holds no stylesheet: a `<style>` element 
 element's colours, so with one a colour is judged only against a background set inline. A background image, a gradient
 or a value the reader does not resolve (`var()`) leaves the background unknown, and text over it is not judged by
 colour. An element whose `role` is `tabpanel` is not hidden by its own `hidden`, `display:none` or `visibility:hidden`,
-as a documentation site's inactive tab writes it: its text is the page's. Styles follow the elements as HTML nests them,
-the end tags HTML lets a writer leave out implied, and an end tag closes only what HTML would close, so a stray one never
-ends a hidden element early; where the nesting is unsure, text reads as hidden rather than shown. Past 1,024 open
-elements, the deeper ones keep the styles above them.
+as a documentation site's inactive tab writes it: its text is the page's. Every declaration of an inline style is read,
+its comments parting tokens as CSS reads them. Styles follow the elements as HTML nests them: the end tags HTML lets a
+writer leave out are implied, an end tag or an implied end closes nothing across HTML's scopes (a cell, a button, a
+list), so a stray one never ends a hidden element early, and a slash ends no element that is not void (`<span hidden/>`
+hides what follows it up to `</span>`). A table does not end an open `p`, as in a page without a doctype, so its text
+reads as hidden rather than shown. A formatting element (`b`, `font`) that HTML opens again after a block closed it is
+not followed. Past 1,024 open elements, the deeper ones keep the styles above them.
 
-**PDF.** The render mode is graphics state: `q` and `Q` save and restore it, and a form XObject draws in its own. pypdf
-hands a line's text over in one piece, so a piece drawn partly invisibly is hidden whole, while invisible spaces between
-visible words hide nothing. Invisible text over a scan is the scan's text layer and is read as text: a scan is an image
-of 50 pixels per inch or more (a one-pixel image stretched over a page is none) that no visible text lies over. So
-invisible text over an image of its own, with no visible text over that image, reads as text, by design: a scanned page
-stays readable, OCR's text layers included. A page's hidden lines are one block after its other blocks, and a page read
+**PDF.** The render mode is graphics state: `q` and `Q` save and restore it, and a form XObject draws in its own. A `Tr`
+operand written as a real number is cut to a whole one (`3.0` is 3), and one outside 0 to 7 leaves the mode as it was,
+as PDFium reads them. pypdf hands a line's text over in one piece, so a piece drawn partly invisibly is hidden whole,
+invisible spaces included. It also hands text over while an operator runs (where the text's direction changes, and the
+line before a `'` or `"`), and a piece handed over while an invisible operator runs is hidden with it. Invisible text
+over a scan is the scan's text layer and is read as text: a scan is an image of 50 pixels per inch or more (a one-pixel
+image stretched over a page is none) under which any visible text, such as a stamp, a filing header or a page number
+added to the scan, holds under a tenth of the invisible text's characters. So invisible text over an image of its own,
+with little visible text over that image, reads as text, by design: a scanned page stays readable, OCR's text layers
+included. A page's hidden lines are one block after its other blocks, and a page read
 as its text layer reads its visible lines. A page whose drawing could not be read whole, or past 2,000,000 tests of a run
 against a picture, keeps its invisible text over no known scan as text. Colour is not read.
 
