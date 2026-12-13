@@ -46,6 +46,7 @@ import { RowSkeleton, TableSkeleton } from "../components/Skeleton";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { StoreWritesSection, WroteCell } from "../components/StoreWrites";
 import { displayAgent, hoursSince, listTime, relativeTime, truncate } from "../lib/format";
+import { isSessionId } from "../lib/sessionId";
 import { parseChTime } from "../lib/chTime";
 import { fmtDuration } from "../lib/duration";
 import { usd } from "../lib/usd";
@@ -1289,10 +1290,13 @@ export function Runs() {
                 <span>·</span>
                 <span className="font-mono">session {truncate(open.session_id, 24)}</span>
                 <CopyButton text={open.session_id} label="Copy session id" className="shrink-0" />
-                {/* No read before the click: the timeline says when nothing was recorded. */}
-                <Link component="button" type="button" size="sm" onClick={() => openCodeSession(open)}>
-                  Code lookups in this session
-                </Link>
+                {/* No read before the click: the timeline says when nothing was recorded. A
+                    session id the timeline refuses names no code call, so it has no link. */}
+                {isSessionId(open.session_id) && (
+                  <Link component="button" type="button" size="sm" onClick={() => openCodeSession(open)}>
+                    Code lookups in this session
+                  </Link>
+                )}
               </>
             )}
             <span>·</span>

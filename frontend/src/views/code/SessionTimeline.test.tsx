@@ -1,7 +1,7 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodeRepoSummary } from "../../api";
-import { codeAgentSessions, codeSessionTimeline } from "../../api/agentUse";
+import { codeAgentSessions, codeSessionTimeline, type CodeSessionTimeline } from "../../api/agentUse";
 import { ApiError } from "../../lib/errors";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
@@ -90,6 +90,15 @@ const lane = timelineStep({
   reason: "",
 });
 
+/** A read that lands when the test says. */
+function pending<T>(): { promise: Promise<T>; land: (value: T) => Promise<void> } {
+  let resolve: (value: T) => void = () => {};
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, land: (value) => act(async () => resolve(value)) };
+}
+
 const navigate = vi.fn();
 const askedTimeline = () => vi.mocked(codeSessionTimeline).mock.calls.map(([q]) => q);
 const askedSessions = () => vi.mocked(codeAgentSessions).mock.calls.map(([q]) => q);
@@ -156,8 +165,12 @@ describe("a session's timeline", () => {
     );
   });
 
-  it("opens a row with Enter: the op in mono, what it returned and its trace id to copy", async () => {
+  it("opens a row with Enter: the op in mono, what it returned once each and its trace id to copy", async () => {
     const user = userEvent.setup();
+    // A call lists a file once per unit it returned from it.
+    vi.mocked(codeSessionTimeline).mockResolvedValue(
+      timeline([{ ...search, returned_paths: ["src/cart.py", "src/cart.py", "src/total.py"] }, ...STEPS.slice(1)]),
+    );
     show();
     await screen.findByText("4 steps", { exact: false });
     const call = rows(steps())[0];
@@ -166,6 +179,7 @@ describe("a session's timeline", () => {
     expect(head(call)).toHaveAttribute("aria-expanded", "true");
     const op = within(call).getByText("code.search");
     expect(op.closest("dd")).toHaveClass("font-mono");
+    expect(within(call).getAllByText("src/cart.py")).toHaveLength(1);
     expect(within(call).getByText("src/total.py")).toBeInTheDocument();
     expect(within(call).getByText("sym:cart.total")).toBeInTheDocument();
     expect(within(call).getByText("trace-0001")).toBeInTheDocument();
@@ -307,6 +321,63 @@ describe("a session's timeline", () => {
     });
   });
 
+  it("draws a compare only from the read made with it, and names the window it read", async () => {
+    const user = userEvent.setup();
+    const next = pending<CodeSessionTimeline>();
+    vi.mocked(codeSessionTimeline)
+      .mockResolvedValueOnce(
+        timeline(
+          STEPS.map((s, i) => ({ ...s, only_here: i === 0 })),
+          {
+            compare: {
+              session_id: "sess-other-0002",
+              only_here: { paths: ["src/total.py"], symbols: [] },
+              only_there: { paths: ["src/other.py"], symbols: [] },
+            },
+          },
+        ),
+      )
+      .mockReturnValueOnce(next.promise);
+    vi.mocked(codeAgentSessions).mockResolvedValue(sessionsPage([]));
+    show(`/repositories?session=${SESSION}&compare=sess-other-0002&hours=48`);
+    expect(await screen.findByRole("heading", { name: "Only in sess-other-0" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Compare with…" }));
+    const dialog = screen.getByRole("dialog", { name: "Compare with another session" });
+    await user.type(within(dialog).getByRole("textbox", { name: "Session id" }), "sess-pasted-1");
+    await user.click(within(dialog).getByRole("button", { name: "Compare" }));
+    // Until the pasted session's read lands, the steps on screen are another compare's.
+    expect(screen.getByText("Compared with sess-pasted-")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /^Only in / })).toBeNull();
+    expect(screen.queryByText(/nothing is compared/)).toBeNull();
+    expect(screen.queryByText("only in this session")).toBeNull();
+    await next.land(timeline(STEPS));
+    expect(
+      await screen.findByText(
+        "No step of sess-pasted- is recorded in the repositories you can read in the last 2 days, so nothing is compared.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("offers Load more only on the read the address names, and loads the new read's next page", async () => {
+    const user = userEvent.setup();
+    const next = pending<CodeSessionTimeline>();
+    vi.mocked(codeSessionTimeline)
+      .mockResolvedValueOnce(timeline(STEPS.slice(0, 2), { total_steps: 4, next_cursor: "c-compared" }))
+      .mockReturnValueOnce(next.promise)
+      .mockResolvedValueOnce(timeline(STEPS.slice(2), { total_steps: 4 }));
+    show(`/repositories?session=${SESSION}&compare=sess-other-0002`);
+    expect(await screen.findByText("2 of 4 steps")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Stop comparing" }));
+    // The cursor on screen is bound to the compare the page has left.
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    await next.land(timeline(STEPS.slice(0, 2), { total_steps: 4, next_cursor: "c-alone" }));
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(rows(steps())).toHaveLength(4));
+    expect(askedTimeline()).toHaveLength(3);
+    expect(askedTimeline()[2]).toMatchObject({ compare_with: "", cursor: "c-alone" });
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
   it("offers to look back 180 days when nothing is recorded for the session", async () => {
     const user = userEvent.setup();
     vi.mocked(codeSessionTimeline).mockResolvedValue(timeline([]));
@@ -434,6 +505,9 @@ describe("Compare with…", () => {
     const user = userEvent.setup();
     vi.mocked(codeAgentSessions).mockResolvedValue(sessionsPage([]));
     const dialog = await openDialog(user);
+    expect(
+      await within(dialog).findByText("No other session in the last 28 days; paste a session id."),
+    ).toBeInTheDocument();
     const field = within(dialog).getByRole("textbox", { name: "Session id" });
     await user.type(field, "not a session");
     await user.click(within(dialog).getByRole("button", { name: "Compare" }));
@@ -444,6 +518,20 @@ describe("Compare with…", () => {
     await user.type(field, "sess-pasted-1");
     await user.click(within(dialog).getByRole("button", { name: "Compare" }));
     expect(window.location.search).toBe(`?session=${SESSION}&compare=sess-pasted-1`);
+  });
+
+  it("clears a failed Load more once the next one loads", async () => {
+    const user = userEvent.setup();
+    vi.mocked(codeAgentSessions)
+      .mockResolvedValueOnce(sessionsPage([own], { next_cursor: "c2" }))
+      .mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }))
+      .mockResolvedValueOnce(sessionsPage([other]));
+    const dialog = await openDialog(user);
+    await user.click(await within(dialog).findByRole("button", { name: "Load more" }));
+    expect(await within(dialog).findByText(/^Couldn't load more sessions: /)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Load more" }));
+    expect(await within(dialog).findByRole("button", { name: /^lee@acme\.dev · / })).toBeInTheDocument();
+    expect(within(dialog).queryByText(/^Couldn't load more sessions: /)).toBeNull();
   });
 
   it("offers the pasted id when the sessions cannot be read", async () => {

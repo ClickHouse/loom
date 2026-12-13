@@ -1,8 +1,10 @@
 // Plain words for what the code hook decided, why, and what the agent did next, for the
-// clients that report them, and for the tools and operations a session's steps name. The keys are the server's sets (server/code/domain/clients.py,
+// clients that report them, and for the tools and operations a session's steps name. The
+// keys are the server's sets (server/code/domain/clients.py,
 // server/code/domain/hook_events.py, server/code/domain/agent_use.py), held equal by
 // tests/unit/test_agent_use_words.py: a code the server adds without words here fails there.
-// Each key starts its own line at two spaces ("key: …"), which that test reads; its value may wrap below it.
+// OP_WORDS is held equal to nothing: an op it lacks reads "Code lookup". Each key starts its
+// own line at two spaces ("key: …"), which that test reads; its value may wrap below it.
 import type { BadgeState } from "@clickhouse/click-ui/Badge";
 
 export const CLIENT_LABELS = {

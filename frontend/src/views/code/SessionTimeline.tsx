@@ -19,7 +19,6 @@ import type { CodeRepoSummary } from "../../api";
 import {
   codeAgentSessions,
   codeSessionTimeline,
-  isSessionId,
   TIMELINE_DEFAULT_HOURS,
   TIMELINE_MAX_HOURS,
   type AgentSessionRow,
@@ -44,6 +43,7 @@ import { fmtInt, hoursSince, listTime } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { readBackLabel } from "../../lib/place";
+import { isSessionId } from "../../lib/sessionId";
 import { setViewParam, urlParam, useStore } from "../../lib/state";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { useRowNav } from "../../lib/useRowNav";
@@ -169,7 +169,11 @@ export function SessionTimelinePage({
   );
 
   const steps = shown?.steps ?? [];
-  const more = !!shown?.next;
+  // Whether the answer on screen is of the read the address names. While another read is under
+  // way, or after it failed, it is of a read the page has left: its cursor is bound to that
+  // read's compare and window, so it offers no Load more, and it marks no compare.
+  const current = shown?.key === key;
+  const more = current && !!shown?.next;
   const markShown = useLastPageFocus({
     loading: loadingMore,
     more,
@@ -184,7 +188,7 @@ export function SessionTimelinePage({
   // Load more extends the steps of the read on screen only; the lane and the compare block
   // came with page 1.
   const loadMore = async () => {
-    if (!shown?.next) return;
+    if (!current || !shown?.next) return;
     const at = shown.key;
     markShown(steps.map((_, i) => String(i)));
     setLoadingMore(true);
@@ -299,7 +303,7 @@ export function SessionTimelinePage({
   const reread = () => setReads((n) => n + 1);
   const lane = data?.unattributed ?? [];
   const laneOpen = laneFold ?? steps.length === 0;
-  const comparing = !!data?.compare;
+  const comparing = current && !!data?.compare;
   const who = data?.own ? "Your account" : data?.actor || "This person";
   // Each step's time counts from the session's first; a lane alone counts from its own first call.
   const start = data?.first_ts ?? lane[0]?.ts ?? "";
@@ -335,7 +339,7 @@ export function SessionTimelinePage({
                   </>
                 )}
               </div>
-              {compare && <Compared compare={compare} block={data.compare} />}
+              {current && compare && <Compared compare={compare} block={data.compare} hours={hours} />}
               {data.truncated && (
                 <Alert
                   state="info"
@@ -488,11 +492,11 @@ function EmptyTimeline({ reason, hours, onLookBack }: { reason: string; hours: n
 }
 
 /** What only one of the two sessions touched: the files and the symbols, each side. */
-function Compared({ compare, block }: { compare: string; block: CompareBlock | null }) {
+function Compared({ compare, block, hours }: { compare: string; block: CompareBlock | null; hours: number }) {
   if (!block)
     return (
       <p className="text-sm text-text-muted">
-        {`No step of ${short(compare)} is recorded in the repositories you can read, so nothing is compared.`}
+        {`No step of ${short(compare)} is recorded in the repositories you can read in the last ${windowWords(hours)}, so nothing is compared.`}
       </p>
     );
   return (
@@ -604,6 +608,7 @@ function CompareDialog({
     if (!listed?.next) return;
     const at = listed.scope;
     setLoadingMore(true);
+    setError(null);
     try {
       const page = await codeAgentSessions({ org, namespace: ns, since_days: COMPARE_DAYS, cursor: listed.next });
       if (scopeRef.current !== at) return;
@@ -710,7 +715,7 @@ function CompareDialog({
             {matching.length === 0 ? (
               <p className="text-sm text-text-muted">
                 {others.length === 0
-                  ? "No other session in the last 28 days; paste a session id."
+                  ? `No other session in the last ${COMPARE_DAYS} days; paste a session id.`
                   : "No loaded session matches; load more or paste a session id."}
               </p>
             ) : (

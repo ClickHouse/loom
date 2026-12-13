@@ -94,6 +94,16 @@ describe("a repository's tabs", () => {
     expect(window.location.search).toBe("?repo=code-app&tab=agent-use");
   });
 
+  it("lands on the tab on Back from a timeline drawn fresh, as after a reload", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, "", "/repositories?repo=code-app&tab=agent-use");
+    window.history.pushState({ loomBack: "Agent use of acme/app" }, "", "/repositories?session=s1&hours=48");
+    render(<CodeView />);
+    await user.click(await screen.findByRole("button", { name: "Back to Agent use of acme/app" }));
+    await waitFor(() => expect(selected()).toBe("Agent use"));
+    expect(window.location.search).toBe("?repo=code-app&tab=agent-use");
+  });
+
   it("draws the timeline the address names, and no list", async () => {
     window.history.replaceState(null, "", "/repositories?session=s1");
     render(<CodeView />);
@@ -102,8 +112,8 @@ describe("a repository's tabs", () => {
     expect(screen.queryByRole("heading", { name: "Repositories" })).toBeNull();
   });
 
-  it("drops a session the timeline would refuse and draws the list", async () => {
-    window.history.replaceState(null, "", "/repositories?session=not%20an%20id");
+  it("drops a session the timeline would refuse, with its compare and window, and draws the list", async () => {
+    window.history.replaceState(null, "", "/repositories?session=not%20an%20id&compare=s2&hours=48");
     render(<CodeView />);
     expect(await screen.findByRole("heading", { name: "Repositories" })).toBeInTheDocument();
     expect(window.location.search).toBe("");

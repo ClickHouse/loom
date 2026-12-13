@@ -234,11 +234,12 @@ function StepDetails({
   );
 }
 
-/** The first 10 names a call returned, one a line. */
+/** The first 10 names a call returned, one a line, each once: a call lists a file once per
+ *  unit it returned from it. */
 function NameList({ names }: { names: readonly string[] }) {
   return (
     <ul>
-      {names.slice(0, 10).map((n) => (
+      {[...new Set(names)].slice(0, 10).map((n) => (
         <li key={n} className="break-all">
           {n}
         </li>

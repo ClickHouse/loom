@@ -6,7 +6,8 @@ import { cleanup, render, screen, within } from "../test/rtl";
 import { Runs } from "./Runs";
 
 // A run's replay links to its session's code lookups on the Repositories page, from the run's
-// start, with the run as the way back; a run with no session has no link.
+// start, with the run as the way back; a run with no session, or with one the timeline
+// refuses, has no link.
 
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
@@ -50,6 +51,7 @@ const runs = [
   row({}),
   row({ run_id: "r-dash", session_id: "-", goal: "a run with no session" }),
   row({ run_id: "r-none", session_id: "", goal: "a run that sent none" }),
+  row({ run_id: "r-chat", session_id: "chat/42", goal: "a run whose session the timeline refuses" }),
 ];
 
 const answer = (run: RunRow | null): RunGetResponse => ({
@@ -103,10 +105,11 @@ describe("a run's code lookups", () => {
     expect(useStore.getState().view).toBe("code");
   });
 
-  it("has no link for a run with no session", async () => {
+  it("has no link for a run with no session, or with one the timeline refuses", async () => {
     for (const [id, goal] of [
       ["r-dash", "a run with no session"],
       ["r-none", "a run that sent none"],
+      ["r-chat", "a run whose session the timeline refuses"],
     ]) {
       const page = show(id);
       const dialog = await screen.findByRole("dialog", { name: goal });

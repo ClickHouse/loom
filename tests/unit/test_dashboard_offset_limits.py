@@ -3,7 +3,8 @@ past the largest `offset` an op serves, its Runs search is cut to the longest `q
 check refuses a quote outside the lengths a citation takes, its Agent use windows are days
 code.agent_use reports, and its session list, timeline pages, timeline window and session
 ids are what code.agent_sessions and code.session_timeline take. Each constant in
-frontend/src/api must equal the model's bound, or the request is a 422."""
+frontend/src/api, and the session id pattern in frontend/src/lib/sessionId.ts, must equal
+the server's bound, or the request is a 422."""
 
 from __future__ import annotations
 
@@ -89,7 +90,7 @@ def test_the_timeline_window_is_since_hours_bounds() -> None:
 
 
 def test_a_session_id_the_dashboard_sends_is_one_the_timeline_takes() -> None:
-    src = (FRONTEND_API / "agentUse.ts").read_text()
+    src = (FRONTEND_API.parent / "lib/sessionId.ts").read_text()
     m = re.search(r"const SESSION_ID_PATTERN = /(.+)/;", src)
-    assert m, "SESSION_ID_PATTERN not found in frontend/src/api/agentUse.ts"
+    assert m, "SESSION_ID_PATTERN not found in frontend/src/lib/sessionId.ts"
     assert m.group(1) == ID_RE
