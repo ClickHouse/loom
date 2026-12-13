@@ -100,10 +100,10 @@ import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { canCall } from "../lib/canCall";
 import { ACCESS_LOADING, callReason, codeMember } from "../lib/callReason";
 import {
+  BOTH_DONE,
   NO_PERSON_HERE,
   outOfDateLines,
   PERSON_ONLY,
-  BOTH_DONE,
   RECHECK_DONE,
   recheckLine,
   STILL_TRUE_DONE,
@@ -868,7 +868,7 @@ export function MemoryInspector({
       }
       setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       // An out-of-date memory past its recheck time too has both settled by the one attestation.
-      const both = what === "event" && recheckLine(detail) !== null;
+      const both = what === "event" && !!detail.recheck_due;
       toast(what === "recheck" ? RECHECK_DONE : both ? BOTH_DONE : STILL_TRUE_DONE, "ok");
       await reread();
     } catch (e) {
