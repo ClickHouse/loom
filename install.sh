@@ -754,7 +754,7 @@ main() {
       elif claude_plugin_is loom@loom enabled; then
         # Checked first: beside clickhouse-loom@loom, this one loads too. One
         # disabled or failed to load loads nothing and is left to the branches below.
-        printf 'Claude Code: loom@loom is installed already and is left as it is; beside clickhouse-loom@loom, both load. To use this server: `claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=%s"`, with a `--config` for each other option that was set (the uninstall deletes them). If your organization'"'"'s policy keeps clickhouse-loom@loom off, ask whoever sets the managed settings to turn it on first, or the move leaves no plugin.\n' "$claude_endpoint"
+        printf 'Claude Code: loom@loom is installed already and is left as it is; beside clickhouse-loom@loom, both load. To use this server: `claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=%s"`, with a `--config` for each other option that was set, `token=…` included (the uninstall deletes them). If your organization'"'"'s policy keeps clickhouse-loom@loom off, ask whoever sets the managed settings to turn it on first, or the move leaves no plugin.\n' "$claude_endpoint"
         kept=1
       elif grep -Eq '(^|[[:space:]])clickhouse-loom@loom$' "$tmp_dir/claude.plugins"; then
         if claude_plugin_is clickhouse-loom@loom enabled; then
@@ -763,7 +763,7 @@ main() {
           printf 'Claude Code: the Loom plugin is installed but disabled, so it loads nothing; `claude plugin enable clickhouse-loom@loom` turns it on (unless your organization'"'"'s policy blocks it: then ask whoever sets the managed settings to turn it on), and `claude plugin install clickhouse-loom@loom --config "server_url=%s"` points it here\n' "$claude_endpoint"
         else
           # Failed to load: enabling does not repair it, a reinstall does.
-          printf 'Claude Code: the Loom plugin is installed but failed to load (`claude plugin list` says why); to reinstall it for this server: `claude plugin marketplace update loom && claude plugin uninstall clickhouse-loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=%s"`, with a `--config` for each other option that was set (the uninstall deletes them)\n' "$claude_endpoint"
+          printf 'Claude Code: the Loom plugin is installed but failed to load (`claude plugin list` says why); to reinstall it for this server: `claude plugin marketplace update loom && claude plugin uninstall clickhouse-loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=%s"`, with a `--config` for each other option that was set, `token=…` included (the uninstall deletes them)\n' "$claude_endpoint"
         fi
         old_plugin_hint
         kept=1

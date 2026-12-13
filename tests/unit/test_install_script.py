@@ -1392,8 +1392,8 @@ def test_an_enabled_loom_at_loom_as_listed_is_kept(install, installer_env: dict[
     assert "keeps clickhouse-loom@loom off, ask whoever sets the managed settings" in result.stdout
     # The command closes before the caution, so a copied command takes no period.
     assert (
-        'schema_profile=plugin"`, with a `--config` for each other option that was set '
-        "(the uninstall deletes them). If your organization" in result.stdout
+        'schema_profile=plugin"`, with a `--config` for each other option that was set, '
+        "`token=…` included (the uninstall deletes them). If your organization" in result.stdout
     )
 
 
@@ -1458,8 +1458,8 @@ def test_a_clickhouse_loom_that_failed_to_load_is_told_to_reinstall(
     assert "claude plugin uninstall clickhouse-loom@loom && claude plugin install" in result.stdout
     assert "for this server: `claude plugin marketplace update loom && " in result.stdout
     assert (
-        'schema_profile=plugin"`, with a `--config` for each other option that was set '
-        "(the uninstall deletes them)\n" in result.stdout
+        'schema_profile=plugin"`, with a `--config` for each other option that was set, '
+        "`token=…` included (the uninstall deletes them)\n" in result.stdout
     )
 
 
