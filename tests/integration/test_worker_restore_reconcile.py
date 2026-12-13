@@ -368,6 +368,98 @@ async def test_a_deleted_owners_worker_rows_are_deleted_again_in_a_restored_post
         )
 
 
+async def test_a_link_in_flight_is_an_account_row_to_each_restore_step(
+    fleet: _Fleet, ch_client: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The row a finish writes before it sends the worker the code, inside its deadline
+    or past it, is an account row to every restore step. After a ClickHouse restore it
+    answers as held, so a registration naming it would be kept as one bound to a
+    disconnected account is, and the row is not written. After a Postgres restore a
+    deleted owner's is deleted again with the owner's other rows, another owner's is as
+    the copy held it, for the pass that undoes a link past its deadline, and no worker
+    is asked. A cleanup with one store reads no account row."""
+    from server.cli import restore as cli_restore
+    from server.core.ch import get_client
+
+    org, conn = fleet.org, fleet.conn
+    erased, kept = f"erased-{uuid4().hex[:8]}", f"kept-{uuid4().hex[:8]}"
+    uid = f"worker-restore-{uuid4().hex}"
+    await fleet.seed(_TEAM, (erased, kept))
+    links = {
+        owner: [await fleet.linking(_TEAM, owner) for _ in range(2)] for owner in (erased, kept)
+    }
+    # Each owner's first link is past its deadline, as one a restore finds in flight is.
+    await conn.execute(
+        "UPDATE loom.mcp_worker_accounts SET link_until = link_until - 3600 "
+        "WHERE org = $1 AND connection_id = ANY($2::uuid[])",
+        org,
+        [links[erased][0], links[kept][0]],
+    )
+    backup = await _worker_rows(conn, org)
+    in_flight = {
+        row["connection_id"]
+        for row in backup["loom.mcp_worker_accounts"]
+        if row["link_until"] is not None and not row["active"]
+    }
+    assert in_flight == {*links[erased], *links[kept]}
+    point = datetime.now(UTC)
+    try:
+        # No flow registers a source on such a row: these show what the account read
+        # answers for one.
+        await get_client().insert(
+            "loom.knowledge_sources",
+            [
+                _source(org, f"handbook-{n}", owner=kept, connection=str(connection))
+                for n, connection in enumerate(links[kept])
+            ],
+        )
+        registry = await _registry(org)
+        capsys.readouterr()
+        assert await _reconcile("clickhouse", point, apply=True) == 0, worker_history_orgs(
+            ch_client
+        )
+        assert "account is gone, removed: 0 in 0 namespaces" in capsys.readouterr().out
+        assert await _registry(org) == registry and await _worker_rows(conn, org) == backup
+        remove_worker_sources(ch_client, [org])
+
+        await _directory_row(uid, erased, deleted=True, version=1)
+        await fleet.erase_owner(erased)  # stubs the owner's outright revocation
+        assert not await fleet.accounts() & set(links[erased])
+        await _restore_worker_rows(conn, org, backup)
+        asked = list(fleet.worker.calls)
+
+        assert await _reconcile("postgres", point, apply=False) == 0
+        assert "worker rows of deleted owners, to delete again: 1 owners" in capsys.readouterr().out
+        assert await _worker_rows(conn, org) == backup
+
+        assert await _reconcile("postgres", point, apply=True) == 0
+        # Two challenges, an account and a reader link, and the two links in flight.
+        out = capsys.readouterr().out
+        assert "worker rows of deleted owners, deleted again: 6 of 1 owners" in out
+        left = await _worker_rows(conn, org)
+        for table, rows in backup.items():
+            assert left[table] == [row for row in rows if row["subject"] != erased]
+        # The other owner's links keep their deadlines: neither completed nor undone here.
+        assert {
+            row["connection_id"]
+            for row in left["loom.mcp_worker_accounts"]
+            if row["link_until"] is not None
+        } == set(links[kept])
+        assert fleet.worker.calls == asked
+
+        # With one store the step reads the registry alone, which holds no row for a link.
+        for apply in (False, True):
+            await cli_restore._restore_private_sources(get_client(), apply=apply, restored=None)
+            assert await _worker_rows(conn, org) == left
+    finally:
+        remove_worker_sources(ch_client, [org])
+        ch_client.command(
+            "DELETE FROM loom.scim_users WHERE id = {id:String}",
+            parameters={"id": uid},
+            settings={"lightweight_deletes_sync": 2},
+        )
+
+
 async def test_the_account_read_answers_only_the_connections_postgres_does_not_hold(
     fleet: _Fleet,
 ) -> None:
