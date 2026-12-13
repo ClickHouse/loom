@@ -258,6 +258,7 @@ def test_the_journal_files() -> None:
         "209_code_trace_identity.sql",
         "210_usage_events_retention.sql",
         "211_scope_ending.sql",
+        "212_instruction_close_cut.sql",
     ]
 
 

@@ -8515,6 +8515,12 @@ pub struct CalibrationGetOutput {
     pub similar_pairs_n: Integer,
     #[serde(default = "default_calibration_get_output_distractor_pairs_n")]
     pub distractor_pairs_n: Integer,
+    #[serde(default = "default_calibration_get_output_instruction_close_threshold")]
+    pub instruction_close_threshold: f64,
+    #[serde(default = "default_calibration_get_output_rule_paraphrase_p10")]
+    pub rule_paraphrase_p10: f64,
+    #[serde(default = "default_calibration_get_output_rule_distractor_p90")]
+    pub rule_distractor_p90: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -82774,6 +82780,15 @@ fn default_calibration_get_output_similar_pairs_n() -> Integer {
 }
 fn default_calibration_get_output_distractor_pairs_n() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_calibration_get_output_instruction_close_threshold() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_calibration_get_output_rule_paraphrase_p10() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_calibration_get_output_rule_distractor_p90() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
 }
 fn default_code_ask_output_answer() -> String {
     serde_json::from_str("\"\"").expect("schema default")

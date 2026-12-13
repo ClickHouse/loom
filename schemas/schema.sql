@@ -3994,7 +3994,10 @@ CREATE TABLE IF NOT EXISTS loom.namespace_calibration_result
     `similar_pairs_n` UInt32,
     `distractor_pairs_n` UInt32,
     `calibrated_at` DateTime DEFAULT now(),
-    `version` UInt64
+    `version` UInt64,
+    `rule_paraphrase_p10` Float32 DEFAULT 0,
+    `rule_distractor_p90` Float32 DEFAULT 0,
+    `instruction_close_threshold` Float32 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace)
