@@ -129,8 +129,8 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                 ),
                 observed_tools=(),
                 mcp_attributed="client",
-                refusal_verified=False,
-                tool_follow_verified=False,
+                refusal_verified=True,
+                tool_follow_verified=True,
             ),
             HookClient(
                 id="opencode",
@@ -140,8 +140,8 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                 judged_tools=("read", "grep", "shell"),
                 observed_tools=(),
                 mcp_attributed="client",
-                refusal_verified=False,
-                tool_follow_verified=False,
+                refusal_verified=True,
+                tool_follow_verified=True,
             ),
         )
     }

@@ -36,7 +36,7 @@ import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { readStdinText } from "./hook-stdin.mjs";
 import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
-import { entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
+import { clientOf, entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
 import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 // The send gate is imported, never looked up, so no request can leave before it exists.
@@ -395,14 +395,25 @@ function renewDue(saved) {
   return Math.min(AGENT_RENEW_S, Number(saved.ttl) / 2 || AGENT_RENEW_S);
 }
 
-/** In agent mode, the saved token, renewed first when it is due. */
+// Set by markHostProcess: this is a host's process, not a hook's.
+let _hostProcess = false;
+
+/** Mark this process as that of a host running the hook in it (OpenCode),
+ *  whose process.execPath starts the host, not Node: from now on no agent
+ *  token is renewed, since a renewal runs a child of it. */
+export function markHostProcess() {
+  _hostProcess = true;
+}
+
+/** In agent mode, the saved token, renewed first when it is due; in a host's
+ *  process (markHostProcess), the saved token while it is usable. */
 export function agentToken({ env = process.env, renew = renewAgentToken, now = Date.now() / 1000 } = {}) {
   if (!agentMode(env)) return "";
   const path = agentTokenPath(env);
   let saved = readConfigFile(path);
   if (usable(saved, env, now, renewDue(saved))) return String(saved.token);
   // The retry mark names the proof that failed, never the saved token's.
-  if (!(Number(saved.retry_at) > now && saved.retry_proof === proofHash(env))) {
+  if (!_hostProcess && !(Number(saved.retry_at) > now && saved.retry_proof === proofHash(env))) {
     renew(env);
     saved = readConfigFile(path);
     if (usable(saved, env, now, renewDue(saved))) return String(saved.token);
@@ -962,19 +973,24 @@ export function truncate(text, max = 2000) {
 }
 
 const _hookEntryHeaders = entrypointHeaders(process.argv[1], fileURLToPath(new URL("../hooks/", import.meta.url)));
-let _hookPromptHeaders = { ..._hookEntryHeaders };
+// The hook call this process's requests serve, as attributeHook set it: its
+// payload, which names the line of work, and the headers that name the call.
+const NO_CALL = Object.freeze({ payload: null, headers: _hookEntryHeaders });
+let _hookCall = NO_CALL;
 // The script a shared hook process is running (runHooksTogether), so each names itself.
 const _hookScript = new AsyncLocalStorage();
-// The hook's payload (attributeHook) and the line of work it serves, read on the
-// first request that needs it: a hook that sends nothing runs no git.
-let _hookPayload = null;
+// Set in asHookScript: the requests serve no hook call.
+const _noCall = new AsyncLocalStorage();
+const hookCall = () => (_noCall.getStore() ? NO_CALL : _hookCall);
+// The line of work of each payload, read on the first request that needs it:
+// a hook that sends nothing runs no git.
 let _hookLines = new Map();
 const _lineHeaders = new WeakMap();
 
 /** The line of work of `payload`'s session and checkout (lib/line-of-work.mjs),
  *  computed once per session and directory in a process: `PreToolUse` runs on
  *  every tool call. A null line without a payload. */
-export function hookLine(payload = _hookPayload) {
+export function hookLine(payload = hookCall().payload) {
   if (!payload) return null;
   const key = `${String(payload.session_id ?? "")}\0${dirOf(payload.cwd)}`;
   if (!_hookLines.has(key)) _hookLines.set(key, lineOf(payload, { git, resolveScope, lineageOf }));
@@ -983,15 +999,18 @@ export function hookLine(payload = _hookPayload) {
 
 /** The line headers a hook's requests carry: repository, branch and lineage,
  *  and the client beside a repository, as `repoHeader` names it; computed once
- *  per line. {} outside a hook, and on any error: a request is never held back
- *  by its line. */
+ *  per line. The client is the one promptHeaders names (clientOf): the code
+ *  hook's call's, else the hook's own, since a hook run inside its host's
+ *  process has no arguments of its own. {} outside a hook, and on any error: a
+ *  request is never held back by its line. */
 function hookLineHeaders() {
   try {
-    const line = hookLine();
+    const { payload } = hookCall();
+    const line = hookLine(payload);
     if (!line) return {};
     if (!_lineHeaders.has(line)) {
       const headers = lineHeaders(line, (value) => redactSecrets(value));
-      const client = hookClient();
+      const client = clientOf(payload);
       if (headers["X-Loom-Repo"] && _INSTRUCTION_CLIENTS.has(client)) headers["X-Loom-Client"] = client;
       _lineHeaders.set(line, headers);
     }
@@ -1068,7 +1087,7 @@ export async function requestJson(
       headers: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
-        ..._hookPromptHeaders,
+        ...hookCall().headers,
         ...hookNameHeaders(_hookScript.getStore()),
         ...line,
         ...headers,
@@ -1386,8 +1405,7 @@ export async function runHooksTogether(raw, urls, payload, waits) {
   // Past any one hook's own bound: a settle of at most five seconds, then two requests.
   const exitMs = 2 * requestTimeoutMs() + 10000;
   scheduleExit(0, exitMs);
-  _hookPromptHeaders = { ..._hookEntryHeaders };
-  _hookPayload = null;
+  _hookCall = NO_CALL;
   _hookLines = new Map();
   shared = { raw, payload, mains: [], scopes: new Map(), tops: new Map() };
   for (const [i, url] of urls.entries()) {
@@ -1532,19 +1550,30 @@ export function parsePayload(raw) {
 }
 
 /** Set the attribution headers (conversation, prompt, tool call, hook event)
- *  that this process's requests carry from here on, from a hook payload's
- *  `session_id`, `prompt_id` or `turn_id`, `tool_use_id` and
- *  `hook_event_name`. A value that would be redacted is not sent. */
+ *  that this process's requests carry from here on, outside asHookScript,
+ *  from a hook payload's `session_id`, `prompt_id` or `turn_id`,
+ *  `tool_use_id` and `hook_event_name`, and the line of work of its `cwd`. A
+ *  value that would be redacted is not sent. */
 export function attributeHook(payload) {
-  _hookPayload = payload;
   const candidate = { ..._hookEntryHeaders, ...promptHeaders(payload) };
-  _hookPromptHeaders = Object.fromEntries(
-    Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value),
-  );
+  _hookCall = {
+    payload,
+    headers: Object.fromEntries(Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value)),
+  };
   armSendGate(payload);
   // The status check compares Codex's tool hold with the Loom tool calls that ran.
   noteToolRan(process.argv[2] || "", payload.tool_name, hookClient());
   return payload;
+}
+
+/** Run `fn` as hook script `script` (its path) serving no hook call: its
+ *  requests name the script (hookNameHeaders) and carry no conversation,
+ *  prompt, tool call, hook event or line of work, as a process started as
+ *  the script sends them. For a host that does a script's work in its own
+ *  process while the hook judges calls there (lib/code-events.mjs
+ *  startInlineFlush). */
+export function asHookScript(script, fn) {
+  return _noCall.run(true, () => _hookScript.run(script, fn));
 }
 
 /** Read the host's hook payload (JSON on stdin), normalized. Resolves to a

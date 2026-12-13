@@ -147,8 +147,9 @@ wrong type is dropped. The code hook (`loom-code-shunt`) is the exception: it
 reads each client's own field names through that client's adapter
 (`lib/adapters/<client>.mjs`; for Claude Code and Codex, `tool_name`,
 `tool_input`, `session_id` and `cwd`; for Cursor, `conversation_id` too; for
-Copilot CLI, `sessionId`, `toolName` and `toolArgs`) and maps no other
-spellings onto them.
+Copilot CLI, `sessionId`, `toolName` and `toolArgs`; for Gemini CLI,
+`timestamp` too; for OpenCode, the event's `tool`, `input`, `sessionID`, `id`
+and `codemode`) and maps no other spellings onto them.
 
 ## Off the record
 
@@ -904,9 +905,10 @@ in.
   the first claims the call with an O_EXCL file in $TMPDIR named by the
   session and the tool call (loom-code-call-<hash>.claim), and the others
   print the allow output and exit. A call with no tool_use_id is judged by
-  each. Only Codex, which starts the shunt before every shell command,
-  refuses a `git grep` or awk slice: an `if` that names more than the
-  program (`Bash(git grep *)`) starts its hook for every command holding
+  each. Only the clients whose hook judges every shell command (Codex,
+  Cursor, Copilot CLI, Gemini CLI and OpenCode) refuse a `git grep` or awk
+  slice: an `if` that names more than
+  the program (`Bash(git grep *)`) starts its hook for every command holding
   `$()` or backticks. Under Claude Code one starts the hook only
   beside a listed program (`git grep -n Foo a.py | head -5`), and is then
   counted as a part of a command of several parts, which is never refused.
@@ -932,8 +934,9 @@ in.
   never denied, since a denial withholds every part; its reads and greps are
   recorded as run locally, under compound_command where the same call alone
   would have asked the index, and cost no lookup. A shell command with no read,
-  no search of files and no issue search in it is not judged: under Claude
-  Code it exits before the policy loads, with no git call or request; under
+  no search of files and no issue search in it is not judged: under every
+  client but Codex the entry exits before the policy loads, and OpenCode's
+  plugin lets it run unjudged, with no git call or request; under
   Codex it costs no git call while the checkout's repository lookup is
   current, and renews one that is ten minutes old (the file context then
   finds it current).
@@ -981,21 +984,28 @@ in.
   in the session's spool in $TMPDIR (lib/code-events.mjs). A detached
   loom-code-events-flush posts a spool to code.hook_events at 20 lines, a
   minute after its last post, at Stop and SessionEnd unless the session is
-  off the record, and once it has been idle ten minutes. A line leaves the spool only once the server stored or
-  refused it: after a 404 the spool waits an hour, a chunk that got no
-  answer, a 408, 429 or 5xx is posted again unchanged, and a line older than
-  seven days is dropped. Under Codex, Cursor and Copilot CLI, whose MCP calls
-  carry no session, a call of the loom_code_symbol or loom_code_callers tool
-  an answer named is recorded as followed (tool_follow). An issue search
+  off the record, and once it has been idle ten minutes; under OpenCode,
+  whose process.execPath is OpenCode, not Node, the plugin posts the spools
+  in OpenCode's own process instead (startInlineFlush). A line leaves the
+  spool only once the server stored or refused it: after a 404 the spool
+  waits an hour, a chunk that got no answer, a 408, 429 or 5xx is posted
+  again unchanged, and a line older than seven days is dropped. Under Codex,
+  Cursor, Copilot CLI, Gemini CLI and OpenCode, whose MCP calls carry no
+  session, a call of the loom_code_symbol or loom_code_callers tool an
+  answer named is recorded as followed (tool_follow). An issue search
   records no event, and only Claude Code and Codex answer one. The code hook
-  bundle runs in Cursor (Grok Build) and Copilot CLI as `PreToolUse <client>`,
-  and as `SessionEnd <client>`, which flushes the session's spool; no Loom
-  command installs those entries yet. A Cursor Read, a Cursor Shell command
-  that names no cwd, a Copilot view, grep or rg, and a Copilot bash command
-  that names a shellId are never refused: one the rules would refuse is
-  recorded as observed, refusal_unverified. Such a Shell or bash command runs
-  in a shell an earlier cd may have moved, which the payload does not name.
-  A read of a directory or of a missing path is not judged.
+  bundle runs in Cursor (Grok Build), Copilot CLI and Gemini CLI as
+  `PreToolUse <client>`, and as `SessionEnd <client>`, which flushes the
+  session's spool, and in OpenCode as the plugin module opencode/plugin.mjs,
+  which gives the policy a deadline 150 ms before the call stops waiting: an
+  answer the policy has only after it lets the call run, is recorded as
+  index_timeout and spends no denial budget. No Loom command installs those
+  entries yet. A Cursor Read, a Cursor Shell command that names no cwd, a
+  Copilot view, grep or rg, and a Copilot bash command that names a shellId
+  are never refused: one the rules would refuse is recorded as observed,
+  refusal_unverified. Such a Shell or bash command runs in a shell an
+  earlier cd may have moved, which the payload does not name. A read of a
+  directory or of a missing path is not judged.
   LOOM_CODE_SHUNT=off, local_first and `git config loom.codeShunt off` (one
   repository) stand it down; the calls then run and are recorded as shunt_off.
 - **loom-mentor-hint.** On a loom tool result, lifts the store's one `hint`
@@ -2911,13 +2921,16 @@ after `LOOM_API_KEY`, the hooks and the MCP headers helper then use the token
 `bin/loom-agent-token.mjs` exchanges it for (RFC 8693), which never outlives the
 workload token: saved 0600 in ~/.loom/agent-token-<hash of LOOM_CLIENT_ID>.json,
 bound to the workload token it was exchanged for, renewed halfway through its
-life, and not retried for 30 s after a failed renewal. Agents of one client that
-share a home overwrite each other's file and exchange on every call; give each
-its own `HOME`. Use the file form for a workload token that lives minutes and is
-rotated: one in `LOOM_WORKLOAD_TOKEN` serves only until it expires. When the
-exchange fails the agent has no credential: never `~/.loom/config.json`, never
-`~/.loom/token`, never a sign-up, and the scope a person saved there is not used
-either; SessionStart says so once.
+life, and not retried for 30 s after a failed renewal. The OpenCode plugin never
+renews it, since a renewal would start OpenCode's binary: it uses the saved token
+while that token is usable, and its calls run unjudged after that until another
+client's hook renews it. Agents of one client that share a home overwrite each
+other's file and exchange on every call; give each its own `HOME`. Use the file
+form for a workload token that lives minutes and is rotated: one in
+`LOOM_WORKLOAD_TOKEN` serves only until it expires. When the exchange fails the
+agent has no credential: never `~/.loom/config.json`, never `~/.loom/token`, never
+a sign-up, and the scope a person saved there is not used either; SessionStart
+says so once.
 
 Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 

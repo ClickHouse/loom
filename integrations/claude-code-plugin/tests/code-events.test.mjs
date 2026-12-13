@@ -2,7 +2,8 @@
 // the model's context, when a spool is flushed, and how each answer of
 // code.hook_events settles the lines a flusher claimed. The flusher is never
 // started: `spawn` hands the job to the test, and `post` stands in for the
-// server.
+// server. In process (startInlineFlush, as under OpenCode) the claims are
+// posted to a local server.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -25,10 +26,14 @@ import {
 } from "../lib/code-events.mjs";
 import { READ_CAPS as CLAUDE_CAPS } from "../lib/adapters/claude-code.mjs";
 import { READ_CAPS as CODEX_CAPS } from "../lib/adapters/codex.mjs";
+import { READ_CAPS as GEMINI_CAPS } from "../lib/adapters/gemini.mjs";
+import { READ_CAPS as OPENCODE_CAPS } from "../lib/adapters/opencode.mjs";
 import { TOKENS_MAX } from "../lib/code-contract.mjs";
-import { resolveServerUrl } from "../lib/loom-client.mjs";
+import { UNCOUNTED_LINES } from "../lib/code-shunt.mjs";
+import { attributeHook, resolveServerUrl } from "../lib/loom-client.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import { tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+import { stub } from "./code-hook-entry.mjs";
 /** A JWT-shaped token whose one claim is `jti: "t"`, the id its spool lines carry. */
 const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
 
@@ -39,6 +44,7 @@ const SCOPE = { org: "o", namespace: "code-x" };
 const CALL = { session_id: "s1", client: "claude-code" };
 const SPOOL_RE = /^loom-code-events-[0-9a-f]{12}\.events\.jsonl$/;
 const RETRY_RE = /^loom-code-events-retry-[0-9a-f]{16}\.jsonl$/;
+const CLAIM_RE = /^loom-code-events-claim-[0-9a-f]{12}\.events\.jsonl$/;
 
 /** `fn({tmp, jobs, spawn})` in a fresh TMPDIR, with the hook's settings reset
  *  and `env` on top. `spawn` keeps each job's claims in `jobs`. */
@@ -87,16 +93,17 @@ function server(status = 200) {
   };
   return { posts, post };
 }
-/** The spool of `scope` and `call` under runHook's server and token. */
-const spoolOf = (tmp, scope = SCOPE, call = CALL) =>
-  tmpStatePath("code-events", `${URL_}|${"t"}|${scope.org}/${scope.namespace}|${call.session_id}`, {
+/** The spool of `scope` and `call` under server `srv` (runHook's unless
+ *  given) and runHook's token. */
+const spoolOf = (tmp, scope = SCOPE, call = CALL, srv = URL_) =>
+  tmpStatePath("code-events", `${srv}|${"t"}|${scope.org}/${scope.namespace}|${call.session_id}`, {
     ext: ".events.jsonl",
     tmp,
   });
 /** As if the spool of `scope` and `call` was posted at `ts`: it is not due
  *  again until 20 lines or a minute later. */
-const postedAt = (tmp, ts, scope = SCOPE, call = CALL) =>
-  writeJsonFile(tmpStatePath("code-events-posted", spoolOf(tmp, scope, call), { tmp }), { ts });
+const postedAt = (tmp, ts, scope = SCOPE, call = CALL, srv = URL_) =>
+  writeJsonFile(tmpStatePath("code-events-posted", spoolOf(tmp, scope, call, srv), { tmp }), { ts });
 /** Claim the spool's lines for a flusher: the claims its job names. */
 function claimed(tmp, jobs, spawn, events, { scope = SCOPE, call = CALL, now = Date.now() } = {}) {
   const before = jobs.length;
@@ -116,7 +123,37 @@ test("tokens a read puts into the context: a 300 KB file under each client's cap
   // Codex documents no cap: bytes/4, up to the most the server takes.
   assert.equal(estimateTokensRead({ bytes, lineCount: 3000, cap: CODEX_CAPS.shell }), 76800);
   assert.equal(estimateTokensRead({ bytes: 4 * TOKENS_MAX + 4, lineCount: 1, cap: CODEX_CAPS.shell }), TOKENS_MAX);
+  // Gemini CLI shows the first 2,000 lines of a read_file; OpenCode 2,000 lines and 50 KB of a read.
+  assert.equal(estimateTokensRead({ bytes, lineCount: 3000, cap: GEMINI_CAPS.read_file }), 51200);
+  assert.equal(estimateTokensRead({ bytes, lineCount: 3000, offset: 2001, cap: GEMINI_CAPS.read_file }), 25600);
+  assert.equal(estimateTokensRead({ bytes, lineCount: 3000, cap: OPENCODE_CAPS.read }), 12800);
+  assert.equal(estimateTokensRead({ bytes, lineCount: 3000, offset: 1, limit: 100, cap: OPENCODE_CAPS.read }), 2560);
   assert.equal(estimateTokensRead({ bytes: 0, lineCount: 0 }), 0);
+});
+
+test("tokens a read of a file too large to count puts into the context: the lines it shows, at its first bytes' line length", () => {
+  // 5 MiB in lines of 80 bytes, as its first 64 KiB measured them: 65,536 lines.
+  const bytes = 5 * 1024 * 1024;
+  const huge = { bytes, lineCount: UNCOUNTED_LINES, lineBytes: 80 };
+  // Gemini CLI shows 2,000 lines of a read_file, wherever it starts: its end is not known, so
+  // a read near the 65,536 lines the sample gives, or past them, shows 2,000 too.
+  assert.equal(estimateTokensRead({ ...huge, cap: GEMINI_CAPS.read_file }), 40000);
+  assert.equal(estimateTokensRead({ ...huge, offset: 2001, cap: GEMINI_CAPS.read_file }), 40000);
+  assert.equal(estimateTokensRead({ ...huge, offset: 65000, cap: GEMINI_CAPS.read_file }), 40000);
+  assert.equal(estimateTokensRead({ ...huge, offset: 70000, cap: GEMINI_CAPS.read_file }), 40000);
+  assert.equal(estimateTokensRead({ ...huge, offset: 70000, limit: 100, cap: CLAUDE_CAPS.Read }), 2000);
+  assert.equal(estimateTokensRead({ ...huge, cap: OPENCODE_CAPS.read }), 12800);
+  assert.equal(estimateTokensRead({ ...huge, offset: 1, limit: 100, cap: OPENCODE_CAPS.read }), 2000);
+  // Claude Code refuses a whole Read of it; a ranged one shows the lines asked for, 2,000 without a limit.
+  assert.equal(estimateTokensRead({ ...huge, cap: CLAUDE_CAPS.Read }), 100);
+  assert.equal(estimateTokensRead({ ...huge, offset: 1, limit: 100, cap: CLAUDE_CAPS.Read }), 2000);
+  assert.equal(estimateTokensRead({ ...huge, offset: 10, cap: CLAUDE_CAPS.Read }), 25000);
+  // Codex's `sed -n 1,20p` shows 20 lines; its `cat`, the whole file.
+  assert.equal(estimateTokensRead({ ...huge, offset: 1, limit: 20, cap: CODEX_CAPS.shell }), 400);
+  assert.equal(estimateTokensRead({ ...huge, cap: CODEX_CAPS.shell }), bytes / 4);
+  // A file with no newline in its first 64 KiB has lines of 64 KiB at least.
+  const long = { bytes, lineCount: UNCOUNTED_LINES, lineBytes: 64 * 1024 };
+  assert.equal(estimateTokensRead({ ...long, offset: 1, limit: 1, cap: CODEX_CAPS.shell }), 16384);
 });
 
 test("a spool line names its server, token, scope, session, client and the hook's version, and never the token", async () => {
@@ -218,7 +255,16 @@ test("while the server answers 404 nothing is flushed for an hour, and the lines
   await inTmp(({ tmp, jobs, spawn }) => {
     writeJsonFile(tmpStatePath("code-events-n1", URL_, { tmp }), { ts: Date.now() });
     appendEvents(SCOPE, CALL, [event()], { tmp, spawn });
-    assert.equal(flushSession("s1", { tmp, spawn }), false);
+    // The session's end lists no spool, so a Stop reads none of them.
+    const readdir = fs.readdirSync;
+    const listed = [];
+    fs.readdirSync = (dir, ...rest) => (listed.push(dir), readdir(dir, ...rest));
+    try {
+      assert.equal(flushSession("s1", { tmp, spawn }), false);
+    } finally {
+      fs.readdirSync = readdir;
+    }
+    assert.deepEqual(listed, []);
     assert.deepEqual(jobs, []);
     assert.equal(spoolLines(tmp).length, 1);
     // An hour later the marker is stale.
@@ -533,4 +579,119 @@ test("the idle sweep never throws: with an unresolvable server it drops week-old
     // Under Claude Code an origin-only server_url is no MCP endpoint.
     { CLAUDE_PLUGIN_OPTION_SERVER_URL: URL_ },
   );
+});
+
+/** startInlineFlush of a copy of lib/code-events.mjs of its own, so the
+ *  other tests keep the detached flusher, under mock interval timers:
+ *  {events, dispose, tick}, `tick` the next minute's flush. It flushes again
+ *  when the process runs out of work. */
+async function inProcess(t, copy) {
+  const events = await import(`../lib/code-events.mjs?${copy}`);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const once = t.mock.method(process, "once", () => process);
+  const dispose = events.startInlineFlush();
+  once.mock.restore();
+  assert.deepEqual(
+    once.mock.calls.map((c) => c.arguments),
+    [["beforeExit", dispose]],
+  );
+  assert.equal(events.startInlineFlush(), dispose, "once per process");
+  return { events, dispose, tick: () => t.mock.timers.tick(FLUSH_EVERY_MS) };
+}
+
+/** The hook-call headers of the requests `server` saw: none for a post that is the flusher's. */
+const callHeaders = (server) =>
+  server.seen.flatMap(({ headers }) =>
+    ["x-loom-conversation-id", "x-loom-tool-call-id", "x-loom-hook-event", "x-loom-repo"].filter((h) => h in headers),
+  );
+
+test("in process, each minute posts the spools that are due, the dispose all the others, and nothing while the code plane is off", async (t) => {
+  const server = await stub({ "/v1/code.hook_events": { accepted: 1 } });
+  try {
+    await inTmp(
+      async ({ tmp }) => {
+        const { events, dispose, tick } = await inProcess(t, "in-process");
+        const at = (session_id) => ({ ...CALL, session_id });
+        const sessions = () => server.seen.map((s) => s.body.session_id);
+        // A call judged in this process, in the loom-client.mjs the copy shares: no post names it.
+        attributeHook({ session_id: "s9", tool_use_id: "t9", hook_event_name: "PreToolUse", cwd: process.cwd() });
+        // s1 was posted a second before s2: a minute after s2's post only s1 is due.
+        const now = Date.now();
+        postedAt(tmp, now - 1000, SCOPE, at("s1"), server.url);
+        postedAt(tmp, now, SCOPE, at("s2"), server.url);
+        for (const session_id of ["s1", "s2"]) events.appendEvents(SCOPE, at(session_id), [event(now)], { tmp, now });
+        assert.equal(named(tmp, SPOOL_RE).length, 2);
+        const clock = t.mock.method(Date, "now", () => now + FLUSH_EVERY_MS - 1);
+        tick();
+        clock.mock.restore();
+        for (let i = 0; i < 100 && !sessions().length; i++) await new Promise((r) => setTimeout(r, 50));
+        assert.deepEqual(sessions(), ["s1"]);
+        assert.ok(fs.existsSync(spoolOf(tmp, SCOPE, at("s2"), server.url)));
+        await dispose();
+        assert.deepEqual(sessions(), ["s1", "s2"]);
+        assert.deepEqual(named(tmp, SPOOL_RE), []);
+        assert.deepEqual(callHeaders(server), []);
+        assert.deepEqual(
+          server.seen.map((s) => s.headers["x-loom-hook-name"]),
+          ["loom-code-events-flush", "loom-code-events-flush"],
+        );
+        // With the code plane off a due spool is claimed and posted by no one: the claim waits for a later sweep.
+        await withEnv({ LOOM_MODE: "memory" }, async () => {
+          events.appendEvents(SCOPE, at("s3"), [event()], { tmp });
+          await dispose();
+        });
+        assert.deepEqual(sessions(), ["s1", "s2"]);
+        assert.deepEqual(
+          linesOf(tmp, CLAIM_RE).map((l) => l.session_id),
+          ["s3"],
+        );
+      },
+      { LOOM_BASE_URL: server.url },
+    );
+  } finally {
+    server.close();
+  }
+});
+
+test("in process, a dispose leaves the minute's flush running for a host that sets the hook up again", async (t) => {
+  const server = await stub({ "/v1/code.hook_events": { accepted: 1 } });
+  try {
+    await inTmp(
+      async ({ tmp }) => {
+        const { events, dispose, tick } = await inProcess(t, "set-up-again");
+        await dispose();
+        assert.equal(events.startInlineFlush(), dispose);
+        const now = Date.now();
+        postedAt(tmp, now, SCOPE, CALL, server.url);
+        events.appendEvents(SCOPE, CALL, [event(now)], { tmp, now });
+        const clock = t.mock.method(Date, "now", () => now + FLUSH_EVERY_MS);
+        tick();
+        clock.mock.restore();
+        for (let i = 0; i < 100 && !server.seen.length; i++) await new Promise((r) => setTimeout(r, 50));
+        assert.deepEqual(
+          server.seen.map((s) => s.body.session_id),
+          ["s1"],
+        );
+      },
+      { LOOM_BASE_URL: server.url },
+    );
+  } finally {
+    server.close();
+  }
+});
+
+test("in process, the minute's flush and the dispose throw nothing when the server cannot be resolved, and the spool waits", async (t) => {
+  await inTmp(async ({ tmp }) => {
+    const { events, dispose, tick } = await inProcess(t, "unresolvable");
+    postedAt(tmp, Date.now());
+    events.appendEvents(SCOPE, CALL, [event()], { tmp });
+    assert.ok(fs.existsSync(spoolOf(tmp)));
+    // Under Claude Code an origin-only server_url is no MCP endpoint.
+    await withEnv({ CLAUDE_PLUGIN_OPTION_SERVER_URL: URL_ }, async () => {
+      assert.throws(() => resolveServerUrl(), EndpointError);
+      assert.doesNotThrow(tick);
+      await dispose();
+    });
+    assert.equal(spoolLines(tmp).length, 1);
+  });
 });

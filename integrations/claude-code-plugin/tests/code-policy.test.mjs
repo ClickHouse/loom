@@ -1044,6 +1044,23 @@ test("a call of a Loom tool an answer named is recorded once, in the answer's re
   });
 });
 
+test("a ranged read of a file too large to count, its tail included, is priced at the line length of its first 64 KiB", async () => {
+  await inSession(OUTLINE, {}, async ({ dir }) => {
+    // 5 MiB in lines of 64 bytes: past the 4 MiB whose lines are counted.
+    fs.writeFileSync(path.join(dir, "src/huge.cpp"), `${"x".repeat(63)}\n`.repeat(81920));
+    const v = await judge(readCall(dir, "src/huge.cpp", { offset: 1, limit: 100 }), ample());
+    // `tail -n 100` counts back from an end the hook does not know: still 100 lines of 64 bytes.
+    const tail = await judgeShell(shellCall(dir, "tail -n 100 src/huge.cpp"));
+    assert.deepEqual(
+      [...v.events, ...tail.events].map((e) => [e.tool, e.decision, e.reason, e.tokens]),
+      [
+        ["Read", "ran_locally", "targeted_span", 1600],
+        ["Bash:tail", "ran_locally", "targeted_span", 1600],
+      ],
+    );
+  });
+});
+
 test("a read's tokens are cut to what the client shows of one call", async () => {
   await inSession(OUTLINE, {}, async ({ dir }) => {
     const command = "cat src/small.cpp && cat src/a.cpp";

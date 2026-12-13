@@ -3,8 +3,8 @@
 // repository it refuses a whole-file read of a file over LOOM_SHUNT_MAX_LINES
 // with the file's declarations, a one-file grep for a symbol with its
 // definition and, with LOOM_SHUNT_READ_CAP set, a ranged read longer than the
-// cap with the declarations in its span; it answers a GitHub issue search from
-// the tracker record.
+// cap with the declarations in its span; under Claude Code and Codex it
+// answers a GitHub issue search from the tracker record.
 //
 // One policy for every client (lib/code-policy.mjs, whose rules are
 // lib/code-shunt.mjs, and lib/tracker-shunt.mjs for the issue search), and one
@@ -20,12 +20,15 @@
 // `grep`, `rg` and `gh`. Any other shell command starts no process. Codex
 // reads files through its shell and starts it before every shell command.
 // Cursor (Grok Build) and Copilot CLI start it as `PreToolUse cursor` /
-// `PreToolUse copilot` before the tools their hook config matches, and as
-// `SessionEnd <client>` when a session ends, which posts the session's events
-// now rather than at the next idle sweep, unless the session is off the
-// record. A shell command with no read or search in it, and under Claude Code
-// and Codex no issue search, is not judged: under every client but Codex it
-// ends here, before the policy loads.
+// `PreToolUse copilot` before the tools their hook config matches, and Gemini
+// CLI as `PreToolUse gemini` before a read_file, a grep_search, a
+// run_shell_command and a call of the Loom tool an answer named. The three
+// start it as `SessionEnd <client>` when a session ends, which posts the
+// session's events now rather than at the next idle sweep, unless the session
+// is off the record. OpenCode runs the policy in its own process
+// (opencode/plugin.mjs), not through this entry. A shell command with no read
+// or search in it, and under Claude Code and Codex no issue search, is not
+// judged: under every client but Codex it ends here, before the policy loads.
 //
 // One call may start several processes: a command that runs two listed
 // programs, or one Claude Code cannot split into subcommands, starts each
@@ -40,11 +43,13 @@
 // Every read or search it judges in an indexed repository is recorded in the
 // session's event spool (lib/code-events.mjs), which a detached flusher posts
 // to code.hook_events; LOOM_SHUNT_REPORT=off records nothing. Under a client
-// whose MCP calls carry no session (Codex, Cursor, Copilot CLI) it also sees a
-// call of a Loom tool an answer named, which it records and never refuses.
+// whose MCP calls carry no session (Codex, Cursor, Copilot CLI, Gemini CLI) it
+// also sees a call of a Loom tool an answer named, which it records and never
+// refuses.
 //
-// Output: the client's allow output (nothing, for Claude Code and Codex), one
-// `deny` whose reason carries the index's answer, or the tool input replaced.
+// Output: the client's allow output (nothing for Claude Code and Codex, `{}`
+// for Cursor, Copilot CLI and Gemini CLI), one `deny` whose reason carries the
+// index's answer, or the tool input replaced.
 // Whatever fails or hangs (the adapter's import, the payload, the policy), the
 // hook prints the allow output and exits 0 by DEADLINE_MS. This file and the
 // modules it imports statically import nothing that could fail or hang.
@@ -59,6 +64,7 @@ const ADAPTERS = Object.freeze({
   codex: "../lib/adapters/codex.mjs",
   cursor: "../lib/adapters/cursor.mjs",
   copilot: "../lib/adapters/copilot.mjs",
+  gemini: "../lib/adapters/gemini.mjs",
 });
 // The clients whose Loom plugin answers a GitHub issue search from the tracker
 // (lib/tracker-shunt.mjs); in another client the command is judged as any other.

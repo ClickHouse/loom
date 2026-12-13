@@ -24,7 +24,11 @@
 // for IDLE_MS (sweepIdleSpools, at most once per SWEEP_EVERY_MS). A flush
 // claims the spool by renaming it, so of two flushers only one posts a line,
 // and hands the claim to hooks/loom-code-events-flush.mjs, started detached
-// with the hook's client: the hook replies without waiting for the server.
+// with the hook's client: the hook replies without waiting for the server. In
+// a host that runs the hook in its own process (OpenCode), whose
+// process.execPath is the host and not Node, startInlineFlush has this process
+// post the claims instead, one flush at a time, never awaited by a judged call
+// and naming no call, as the flusher's posts do.
 
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -33,10 +37,18 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ID_RE, TOKENS_MAX } from "./code-contract.mjs";
-import { readSpan } from "./code-shunt.mjs";
+import { DEFAULT_READ_LIMIT, UNCOUNTED_LINES, readSpan } from "./code-shunt.mjs";
 import { spawnDetached } from "./flush-job.mjs";
 import { hookClient } from "./hook-client.mjs";
-import { envSwitch, postBoundedResult, resolveServerUrl, resolveToken, tokenId } from "./loom-client.mjs";
+import {
+  asHookScript,
+  envSwitch,
+  planeEnabled,
+  postBoundedResult,
+  resolveServerUrl,
+  resolveToken,
+  tokenId,
+} from "./loom-client.mjs";
 import { pluginVersion } from "./server-version.mjs";
 import {
   readJsonFile,
@@ -87,19 +99,30 @@ export function eventId(now = Date.now()) {
  * Tokens a read puts into the model's context: the file's bytes/4, scaled to
  * the share of lines a ranged read's span covers, then cut to what the
  * client shows for one call (`cap`, the adapter's READ_CAPS entry for the
- * tool): `tokens`, `inlineChars` (4 characters a token), and for a whole read
- * of a file over `refuseBytes`, which the client refuses, `refusedTokens`.
- * Never over TOKENS_MAX, past which the server drops the event.
+ * tool): `lines` (the span's first lines), `tokens`, `inlineChars` (4
+ * characters a token), and for a whole read of a file over `refuseBytes`,
+ * which the client refuses, `refusedTokens`. A file whose lines were not
+ * counted (UNCOUNTED_LINES) has no known end, so a ranged or line-capped read
+ * of it, a `tail -n N` included, is priced at every line it asks for (2,000
+ * without a limit) wherever it starts, each `lineBytes`, the mean length of a
+ * line in the file's first bytes, and at most the whole file. Never over
+ * TOKENS_MAX, past which the server drops the event.
  */
-export function estimateTokensRead({ bytes, lineCount, offset, limit, cap = {} }) {
+export function estimateTokensRead({ bytes, lineCount, lineBytes, offset, limit, cap = {} }) {
   const b = Number(bytes);
   if (!Number.isFinite(b) || b <= 0) return 0;
   const whole = offset == null && limit == null;
   if (whole && cap.refuseBytes && b > cap.refuseBytes) return cap.refusedTokens;
+  const shown = cap.lines ? Math.min(limit ?? cap.lines, cap.lines) : limit;
   let tokens = Math.floor(b / 4);
-  if (!whole) {
-    const { start, end } = readSpan({ lineCount, offset, limit });
-    tokens = start ? Math.floor((b * (end - start + 1)) / Number(lineCount) / 4) : 0;
+  if (!whole || shown != null) {
+    if (lineCount === UNCOUNTED_LINES) {
+      const want = shown > 0 ? Math.floor(shown) : DEFAULT_READ_LIMIT;
+      tokens = Math.min(tokens, Math.floor((want * lineBytes) / 4));
+    } else {
+      const { start, end } = readSpan({ lineCount, offset, limit: shown });
+      tokens = start ? Math.floor((b * (end - start + 1)) / Number(lineCount) / 4) : 0;
+    }
   }
   return Math.min(
     tokens,
@@ -188,12 +211,65 @@ function oldServer(srv, tmp, now) {
   return Boolean(marker) && now - Number(marker.ts) < OLD_SERVER_MS;
 }
 
-/** Start the detached flusher on `claims`; true when it started. It is
- *  given this hook's client, so it resolves the server this hook resolved. A
- *  claim whose flusher never starts is taken over by a later sweep. */
+// Set by startInlineFlush: the spools this process wrote and no flush has
+// taken yet ({spool: tmp}), and its posts, each after the one before.
+let inline = null;
+
+/** Start the detached flusher on `claims`, or post them in this process
+ *  after startInlineFlush, as the flusher's script and so naming none of the
+ *  calls this process judges (asHookScript); true when it started. The flusher is given this
+ *  hook's client, so it resolves the server this hook resolved. Either posts
+ *  only while the code plane runs. A claim whose flusher never starts, or
+ *  posts nothing, is taken over by a later sweep. */
 function startFlusher(claims, { tmp, spawn = spawnDetached }) {
+  if (!claims.length) return false;
+  if (inline) {
+    const post = () => planeEnabled("code") && postClaims(claims, { tmp });
+    inline.posts = inline.posts.then(() => asHookScript(FLUSHER, post)).catch(() => {});
+    return true;
+  }
   const env = { ...process.env, LOOM_CLIENT: hookClient() };
-  return claims.length > 0 && spawn([FLUSHER], JSON.stringify({ v: 1, claims }), { kind: "code-events-job", env, tmp });
+  return spawn([FLUSHER], JSON.stringify({ v: 1, claims }), { kind: "code-events-job", env, tmp });
+}
+
+/** Claim `files`, spools in `tmp`, and flush them; nothing while the server
+ *  answers 404. True when a flusher started. */
+function flushFiles(files, { tmp, now, spawn }) {
+  if (oldServer(resolveServerUrl(), tmp, now)) return false;
+  return startFlusher(files.map((file) => claim(file, tmp)).filter(Boolean), { tmp, spawn });
+}
+
+/**
+ * From now on, flush in this process and start no child: for a host that
+ * runs the hook in its own process (OpenCode), where process.execPath starts
+ * the host, not the flusher. Every FLUSH_EVERY_MS the spools this process
+ * wrote are flushed when due (maybeFlush), and all of them when the host
+ * disposes the hook or its process runs out of work. Returns that dispose,
+ * which resolves once the posts settle and leaves the minute's flush running:
+ * its timer never holds the process, and a host that sets the hook up again
+ * keeps it. Once per process; a second call returns the first's.
+ */
+export function startInlineFlush() {
+  if (inline) return inline.dispose;
+  const spools = new Map();
+  // Flush each spool, and forget one a flush took or another process did:
+  // appendEvents adds it again at its next line. A throw here would reach the
+  // host's process.
+  const each = (flush) => {
+    try {
+      for (const [spool, tmp] of spools) if (flush(spool, tmp) || !fs.existsSync(spool)) spools.delete(spool);
+    } catch {
+      /* an unresolvable server: the spools wait for a later flush or sweep */
+    }
+  };
+  setInterval(() => each((spool, tmp) => maybeFlush(spool, { tmp })), FLUSH_EVERY_MS).unref();
+  const dispose = () => {
+    each((spool, tmp) => flushFiles([spool], { tmp, now: Date.now() }));
+    return inline.posts;
+  };
+  inline = { spools, posts: Promise.resolve(), dispose };
+  process.once("beforeExit", dispose);
+  return dispose;
 }
 
 /**
@@ -220,6 +296,7 @@ export function appendEvents(scope, call, events, { tmp = os.tmpdir(), now = Dat
     };
     const spool = spoolPath(head, tmp);
     writePrivateFile(spool, events.map((ev) => `${JSON.stringify({ ...head, ev })}\n`).join(""), { append: true });
+    inline?.spools.set(spool, tmp);
     let lines = fileLines(spool).length;
     if (lines > SPOOL_MAX_LINES) {
       const taken = claim(spool, tmp);
@@ -263,6 +340,7 @@ export function maybeFlush(
 /** Flush every spool of session `sessionId` (Stop, SessionEnd). True when a
  *  flusher started. */
 export function flushSession(sessionId, { tmp = os.tmpdir(), now = Date.now(), spawn } = {}) {
+  // While the server answers 404 no spool is read: a Stop must stay cheap.
   if (!sessionId || oldServer(resolveServerUrl(), tmp, now)) return false;
   const claims = ownFiles(tmp, SPOOL_RE)
     .filter(({ file }) => parsed(fileLines(file)[0] ?? "")?.line.session_id === sessionId)
@@ -303,11 +381,10 @@ export function sweepIdleSpools({ idleMs = IDLE_MS, tmp = os.tmpdir(), now = Dat
     else if (sweepDue(name, st, now, idleMs)) due.push(file);
   }
   try {
-    if (oldServer(resolveServerUrl(), tmp, now)) return false;
+    return flushFiles(due, { tmp, now, spawn });
   } catch {
     return false; // an unresolvable server: the spools wait, never the verdict
   }
-  return startFlusher(due.map((file) => claim(file, tmp)).filter(Boolean), { tmp, spawn });
 }
 
 // How a post settled its chunk, and so whether the flush posts on.
