@@ -29,6 +29,7 @@ from server.identity.domain.read_scope import (
 )
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.date_range import DateRange
+from server.memory.domain import fact_scope
 from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, SMALL_VEC, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 from tests.unit.session_reach_fakes import mine_only
@@ -372,7 +373,8 @@ def _handler_cases_for(module: str) -> list[tuple[Any, type]]:
             or fn.__module__ != mod.__name__
         ):
             continue
-        params = list(inspect.signature(fn).parameters.values())
+        # The input, plus any keyword a direct caller sets (it keeps its default here).
+        params = [p for p in inspect.signature(fn).parameters.values() if p.default is p.empty]
         if len(params) != 1:
             continue
         ann = params[0].annotation
@@ -593,6 +595,7 @@ async def _session_search(ch: RecordingCH, reach: Any, scope: Any, f: bool) -> N
     await L.candidate_partitions(kept, table=L.EVIDENCE, ch=ch)
     await L.sessions_with_conversations(ORG, [(NS, "s1"), (NS, "t1")], ch=ch)
     await L.conversation_turn_numbers(ORG, [(NS, "t1", "m1"), (NS, "t2", "m1")], ch=ch)
+    await L.session_writers(ORG, [(NS, "s1"), (NS, "t1")], ch=ch)
     await L.evidence_turn_numbers(ORG, [(NS, "s1", "user", "ab")], ch=ch)
     await L.thread_titles(ORG, [(NS, "t1")], ch=ch)
     # conversation.get {ref}: where the session is, then its window from either source.
@@ -664,19 +667,22 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
             table, ORG, NS, AGENT, "t1", "m1", user_id="u1", remove=f, when=_DT, ch=ch
         )
     await R.namespace_logging_enabled(ORG, NS, ch=ch)
-    await R.tombstone_thread(ORG, NS, AGENT, "t1", when=_DT, ch=ch)
     await R.tombstone_messages(ORG, NS, AGENT, "t1", ["m1"], when=_DT, ch=ch)
     await R.tombstone_embedding_if_message_gone(ORG, NS, AGENT, "t1", "m1", ch=ch)
+    # conversation.undo_import: the batch's size, its next page, that page tombstoned, and
+    # the threads a stopped call left titled.
+    from server.knowledge.store import conversation_batches as B
+
+    writers = ["human:a@x.io", "process:tok"]
+    await B.batch_size(ORG, NS, writers, "imp_0123456789abcdef", ch=ch)
+    await B.batch_page(ORG, NS, writers, "imp_0123456789abcdef", turns=1000, ch=ch)
+    page = {(AGENT, "t1"): ["m1", "m2"], (AGENT, "t2"): ["m3"]}
+    await B.tombstone_batch_page(ORG, NS, writers, "imp_0123456789abcdef", page, when=_DT, ch=ch)
+    await B.left_titled_threads(ORG, NS, writers, "imp_0123456789abcdef", threads=10, ch=ch)
 
 
-# A tombstoned message, so the writer's re-check tombstones its embedding, and one row
-# key for the delete's embeddings pass to reconcile.
-_CONVERSATION_ROWS = rows_by_substring(
-    {
-        "max(tombstoned_at) AS gone": [{"n": 1, "gone": _DT}],
-        "SELECT DISTINCT embedding_model, msg_id": [{"embedding_model": "m", "msg_id": "m1"}],
-    }
-)
+# A tombstoned message, so the writer's re-check tombstones its embedding.
+_CONVERSATION_ROWS = rows_by_substring({"max(tombstoned_at) AS gone": [{"n": 1, "gone": _DT}]})
 
 
 # A transcript turn already stored, unsaved and unowned, whose embedding row is
@@ -1123,6 +1129,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.definition_claims import definition_claims, definition_heads
     from server.memory.store.definition_exceptions import definition_exceptions
 
+    ew = fact_scope.EVERYWHERE_KEY
     f = c["filters"]
     await PF.list_projection_failures(
         org=ORG,
@@ -1201,6 +1208,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
         "emb": SMALL_VEC,
         "max_dist": 0.5,
         "dim": len(SMALL_VEC),
+        **fact_scope.peer_params(ew),
     }
     await ch.query_all(conflict_candidates._peer_candidates_sql(32), params={**_peer, "k": 32})
     await ch.query_all(
@@ -1209,15 +1217,15 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await CF._peer_rows_joined(ch, dict(_peer))
     # A writer bounded to one user: its peers in its scope, others' pinned rows.
     one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
-    await CF.nearest_peer_rows(ch, dict(_peer), one_user)
+    await CF.nearest_peer_rows(ch, dict(_peer), one_user, write_scope=ew)
     scoped = dict(_peer)
     await CF._peer_rows_joined(ch, scoped, scope_and(one_user, scoped, "m"))
-    await CF._foreign_pinned_rows(ch, dict(_peer), one_user)
+    await CF._foreign_pinned_rows(ch, dict(_peer), one_user, write_scope=ew)
     # A move's destination write: the same reads, the key it renames left out.
     renamed = {**_peer, "renamed_key": "k0"}
-    await CF.nearest_peer_rows(ch, dict(renamed))
+    await CF.nearest_peer_rows(ch, dict(renamed), write_scope=ew)
     await CF._peer_rows_joined(ch, renamed, conflict_candidates.not_renamed_key(renamed, "m"))
-    await CF._foreign_pinned_rows(ch, dict(renamed), one_user)
+    await CF._foreign_pinned_rows(ch, dict(renamed), one_user, write_scope=ew)
     await CF.check_against_shared(
         org=ORG, namespace=NS, target_key="k1", memory_type="preference", embedding=SMALL_VEC
     )

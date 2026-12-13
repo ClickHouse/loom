@@ -16,6 +16,7 @@ import { Modal } from "./ui/Modal";
 import { BusyButton } from "./ui/BusyButton";
 import { ListState } from "./ui/ListState";
 import { toastError } from "./Toast";
+import { deleteSession } from "../flows/ThreadActions";
 import { displayAgent } from "../lib/format";
 import { AgentBadge } from "./AgentBadge";
 import { CopyButton } from "./CopyButton";
@@ -33,6 +34,9 @@ export interface ReplayThread {
   focusMsgId?: string;
   /** The name its opener shows (`threadTitle`), until the thread's own detail lands. */
   knownTitle?: string;
+  /** Who wrote the session, as a search hit or a ref read names it: "" for the caller, else
+   *  the writer's name. Unset when the opener does not know, and the user's turns read "You". */
+  by?: string;
 }
 
 export const UNTITLED_THREAD = "Untitled thread";
@@ -48,9 +52,17 @@ export function threadTitle(title: string | null | undefined, firstUserMessage?:
   return (title || "").trim() || (firstUserMessage || "").replace(/\s+/g, " ").trim();
 }
 
+/** Who said a turn. A user turn is "You" only in the caller's own session (`by` is empty);
+ *  in a teammate's it is the teammate's name, so their words never read as the caller's. An
+ *  assistant turn of a teammate's session names whose assistant it was. */
+export function speakerLabel(said: "user" | "assistant", by: string | undefined): string {
+  if (said === "user") return by || "You";
+  return by ? `Assistant (${by})` : "Assistant";
+}
+
 // Role → treatment for the thread replay. The role is a neutral badge on each turn, and the
 // card's fill tells prose turns from the dashed system ones: colour stays for meaning.
-const ROLE_META: Record<string, { label: string; card: string; muted?: boolean }> = {
+export const ROLE_META: Record<string, { label: string; card: string; muted?: boolean }> = {
   user: { label: "You", card: "border-l-2 border-border bg-surface" },
   assistant: { label: "Assistant", card: "border-l-2 border-border bg-surface-2" },
   system: { label: "System", card: "bg-transparent border border-dashed border-border", muted: true },
@@ -59,7 +71,7 @@ const ROLE_META: Record<string, { label: string; card: string; muted?: boolean }
 
 // Click UI's Badge measures its text on every render; a long transcript re-renders each
 // turn on every "Load more", so the badge renders again only when its label changes.
-const RoleBadge = memo(function RoleBadge({ label }: { label: string }) {
+export const RoleBadge = memo(function RoleBadge({ label }: { label: string }) {
   return <Badge text={label} state="neutral" size="sm" />;
 });
 
@@ -98,7 +110,7 @@ function TranscriptCode({ code, lang }: { code: string; lang?: string }) {
 // Render message content: split on ``` fences (code blocks), and within prose
 // render inline `code` and linkify URLs. Zero deps — coding transcripts need
 // code legible, not buried in a gray paragraph.
-function MessageBody({ content, muted = false }: { content: string; muted?: boolean }) {
+export function MessageBody({ content, muted = false }: { content: string; muted?: boolean }) {
   const segs = content.split(/```/);
   return (
     <div className={`text-sm leading-relaxed ${muted ? "text-text-muted" : "text-text"}`}>
@@ -163,12 +175,16 @@ export function ThreadReplayDialog({
   thread,
   onClose,
   actions,
+  onDeleted,
 }: {
   identity: Identity;
   thread: ReplayThread | null;
   onClose: () => void;
   /** Under the thread's header: what else the opener offers. */
   actions?: ReactNode;
+  /** Set to offer "Delete my session" where conversation.get says the caller may delete the
+   *  session; called once a delete was sent. */
+  onDeleted?: () => void;
 }) {
   const [threadDetail, setThreadDetail] = useState<ConversationThreadDetail | null>(null);
   const [threadLoading, setThreadLoading] = useState(false);
@@ -191,6 +207,7 @@ export function ThreadReplayDialog({
   const [loadingMore, setLoadingMore] = useState(false);
   // Pages of the open thread read so far, the first included.
   const [pagesRead, setPagesRead] = useState(0);
+  const [deleting, setDeleting] = useState(false);
   // The open thread's reads (detail, memories, "Load more"); aborted when another thread
   // opens, the dialog closes or its opener unmounts, so thread A's answers never land
   // under thread B.
@@ -337,6 +354,21 @@ export function ThreadReplayDialog({
     if (seekingFocus && !loadingMore && pagesRead > 0 && pagesRead < FOCUS_PAGES) void loadMoreMessages(true);
     // `loadMoreMessages` reads the state these name.
   }, [seekingFocus, loadingMore, pagesRead]);
+  const title =
+    threadTitle(threadDetail?.title, threadDetail?.messages?.find((m) => m.role === "user")?.content) ||
+    thread?.knownTitle ||
+    UNTITLED_THREAD;
+  const canDelete = onDeleted !== undefined && threadDetail?.deletable === true;
+  const removeSession = async () => {
+    if (!thread || !threadDetail) return;
+    setDeleting(true);
+    try {
+      const where = { org: identity.org, namespace: thread.namespace };
+      if (await deleteSession(where, threadDetail.agent || "-", thread.thread_id, title)) onDeleted?.();
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   return (
     <Modal
@@ -344,11 +376,7 @@ export function ThreadReplayDialog({
       onOpenChange={(v) => {
         if (!v) onClose();
       }}
-      title={
-        threadTitle(threadDetail?.title, threadDetail?.messages?.find((m) => m.role === "user")?.content) ||
-        thread?.knownTitle ||
-        UNTITLED_THREAD
-      }
+      title={title}
       className="max-w-[820px] w-full"
       initialFocus="dialog"
     >
@@ -379,7 +407,23 @@ export function ThreadReplayDialog({
           )}
         </div>
       )}
-      {actions && <div className="mt-2">{actions}</div>}
+      {(actions || canDelete) && (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          {actions}
+          {canDelete && (
+            <Button
+              type="danger"
+              htmlType="button"
+              iconLeft="trash"
+              loading={deleting}
+              disabled={deleting}
+              onClick={() => void removeSession()}
+            >
+              Delete my session
+            </Button>
+          )}
+        </div>
+      )}
       <div className="mt-4">
         {thread && <SessionBriefPanel org={identity.org} namespace={thread.namespace} sessionId={thread.thread_id} />}
         {threadMemories.length > 0 && (
@@ -423,8 +467,14 @@ export function ThreadReplayDialog({
           >
             {threadDetail.messages.map((m) => {
               const meta = ROLE_META[m.role] || ROLE_META.assistant;
+              // The thread read names no writer per turn: the user's turns take the session's
+              // writer when the opener knows it.
               const label =
-                m.role === "assistant" ? displayAgent(m.agent || threadDetail.agent || "assistant") : meta.label;
+                m.role === "assistant"
+                  ? displayAgent(m.agent || threadDetail.agent || "assistant")
+                  : m.role === "user" && thread?.by !== undefined
+                    ? speakerLabel("user", thread.by)
+                    : meta.label;
               const highlighted = turnId(m) === highlightedTurn;
               return (
                 <div

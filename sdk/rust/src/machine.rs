@@ -251,12 +251,7 @@ impl MachineLogin {
                 {
                     return Err(invalid("workload token file must be a regular file"));
                 }
-                let mut text = String::new();
-                file.by_ref()
-                    .take(MAX_PROOF + 1)
-                    .read_to_string(&mut text)
-                    .map_err(|_| invalid("workload token file must contain UTF-8 text"))?;
-                proof_text(text)?
+                file_proof(&mut file)?
             }
             Proof::Github {
                 mut url,
@@ -480,6 +475,20 @@ fn proof_text(text: String) -> Result<String, Error> {
     Ok(text.into())
 }
 
+fn file_proof(reader: impl Read) -> Result<String, Error> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_PROOF + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| unavailable("cannot read workload token file"))?;
+    if bytes.len() as u64 > MAX_PROOF {
+        return Err(invalid("workload proof is too large"));
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| invalid("workload token file must contain UTF-8 text"))?;
+    proof_text(text)
+}
+
 fn answer(mut response: reqwest::blocking::Response) -> Result<Value, Error> {
     let status = response.status();
     if status.as_u16() == 429 || status.is_server_error() {
@@ -531,6 +540,42 @@ fn unavailable(message: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct ReadFailure;
+
+    impl Read for ReadFailure {
+        fn read(&mut self, _bytes: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("private filesystem detail"))
+        }
+    }
+
+    #[test]
+    fn file_read_failures_are_retryable_before_or_after_partial_data() {
+        for prefix in ["", "private-proof"] {
+            let reader = std::io::Cursor::new(prefix.as_bytes()).chain(ReadFailure);
+            let error = file_proof(reader).unwrap_err();
+            assert!(error.retryable(), "{error}");
+            assert!(!error.to_string().contains("private"));
+        }
+        assert_eq!(
+            file_proof("rotated-proof\n".as_bytes()).unwrap(),
+            "rotated-proof"
+        );
+    }
+
+    #[test]
+    fn file_proof_checks_raw_size_and_utf8_before_trimming() {
+        let mut proof = b"proof".to_vec();
+        proof.resize(MAX_PROOF as usize, b' ');
+        assert_eq!(file_proof(proof.as_slice()).unwrap(), "proof");
+        proof.push(b' ');
+        let error = file_proof(proof.as_slice()).unwrap_err();
+        assert!(!error.retryable());
+        assert!(error.to_string().contains("too large"));
+        for data in [vec![], vec![b' '], vec![0xff]] {
+            assert!(!file_proof(data.as_slice()).unwrap_err().retryable());
+        }
+    }
 
     fn cached(login: &MachineLogin, expires: Instant, renew: Instant) {
         login.shared.0.lock().unwrap().token = Some(CachedToken {

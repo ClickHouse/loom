@@ -10,7 +10,9 @@ is server-stamped and both terms are columns, so the SQL twin scans no array.
 A capture over a key that already holds a fact, at the key or at a sibling key of its
 base key, waits beside it under its own sibling key (`sibling_key`), and its
 `conflict_with` names the rows it would replace. A keep of it replaces (supersedes) its
-writer's own live rows under the same base key and flags the rest (`split_peers`).
+writer's own live rows under the same base key and flags the rest (`split_peers`). A row
+of another scope key (`fact_scope.scope_key`) is neither replaced nor flagged: the key is
+shared, the scope is not.
 
 A capture waits until its writer decides it, with two limits (`to_reject`). One that was
 offered to its writer for review and then left `memory_capture_proposal_ttl_days` is
@@ -29,6 +31,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from server.memory.domain import fact_scope
 from server.memory.domain.extracted_facts import KEY_MAX_LEN
 from server.memory.domain.lock import refuses_cross_key_retirement
 from server.memory.domain.proposal_review import row_field
@@ -107,18 +110,21 @@ def split_peers(row: Any, heads: Mapping[str, Any]) -> tuple[list[Any], list[Any
     - `flagged`: the ids the keep flags as conflicting beside it: `edit_only`'s, and
       every other live or waiting peer (another writer's, another key's).
 
+    A peer of another scope key than `row`'s is in none of them.
+
     A retired peer stands for the row its `superseded_by` chain ends at (at most `HOPS`
     links, which `heads` must hold), so a sibling kept after another replaces the first.
     The row at the end counts only when it is the writer's under the base key, and is
     never flagged: the capture was never judged against it."""
     writer = str(row_field(row, "actor") or "")
     base = base_key(str(row_field(row, "memory_key") or ""))
+    scope = _scope(row)
     gone: dict[str, Any] = {}
     edit_only: dict[str, Any] = {}
     flagged: list[str] = []
     for peer_id in row_field(row, "conflict_with") or []:
         head, hops = _chain_end(str(peer_id), heads)
-        if head is None:
+        if head is None or _scope(head) != scope:
             continue
         memory_id = str(row_field(head, "memory_id"))
         if _replaceable(head, writer, base):
@@ -135,10 +141,16 @@ def split_peers(row: Any, heads: Mapping[str, Any]) -> tuple[list[Any], list[Any
 
 def live_peers(row: Any, heads: Mapping[str, Any]) -> list[str]:
     """The ids of `row`'s `conflict_with` whose current version in `heads` is live or
-    waiting: what an accept that replaces nothing flags beside it. A retired peer, or one
-    `heads` does not hold, is left as it is."""
+    waiting and of `row`'s scope key: what an accept that replaces nothing flags beside
+    it. A retired peer, one of another scope, or one `heads` does not hold, is left as it
+    is."""
     ids = dict.fromkeys(str(p) for p in row_field(row, "conflict_with") or [] if p)
-    return [i for i in ids if i in heads and _status(heads[i]) in VALUE_STATUSES]
+    scope = _scope(row)
+    return [
+        i
+        for i in ids
+        if i in heads and _status(heads[i]) in VALUE_STATUSES and _scope(heads[i]) == scope
+    ]
 
 
 def _chain_end(peer_id: str, heads: Mapping[str, Any]) -> tuple[Any, int]:
@@ -164,6 +176,12 @@ def _replaceable(head: Any, writer: str, base: str) -> bool:
 
 def _status(row: Any) -> str:
     return str(row_field(row, "status") or "")
+
+
+def _scope(row: Any) -> tuple[str, ...]:
+    return fact_scope.scope_key(
+        row_field(row, "tags") or (), str(row_field(row, "session_id") or "")
+    )
 
 
 def epoch_seconds(at: datetime | None) -> int:

@@ -30,7 +30,7 @@ from server.memory.app.auto_resolution import (
     refuse_outranked,
     settle_retirements,
 )
-from server.memory.domain import lock, memory_stage
+from server.memory.domain import fact_scope, lock, memory_stage
 from server.memory.domain.memory_types import is_namespace_definition
 from server.memory.store import pg_memory
 
@@ -95,8 +95,11 @@ def same_key_victims(
     row, is not one of the new rows, is not pinned and is not a definition's
     namespace-wide row (`live_rows` carry `memory_type`); `superseded_by` is the
     new row's id. A key whose newest new row is undecided retires nothing: an
-    undecided row disputes nothing."""
-    newest_by_key: dict[str, str] = {}
+    undecided row disputes nothing. A live row retires only behind a new row of its
+    own scope key (`fact_scope.scope_key` over `tags` and `session_id`, which both
+    sides carry): an everywhere row and a session note of one key never retire each
+    other, and a live row whose tags were not read retires behind none."""
+    newest_by_key: dict[str, tuple[str, tuple[str, ...]]] = {}
     new_ids: set[str] = set()
     for r in new_rows:
         key = str(r.get("memory_key") or "")
@@ -107,7 +110,8 @@ def same_key_victims(
         if memory_stage.row_stage(r) == "undecided":
             newest_by_key.pop(key, None)
         else:
-            newest_by_key[key] = mid
+            scope = fact_scope.scope_key(r.get("tags") or (), str(r.get("session_id") or ""))
+            newest_by_key[key] = (mid, scope)
     out: list[dict[str, Any]] = []
     for m in live_rows:
         key = str(m.get("memory_key") or "")
@@ -116,7 +120,11 @@ def same_key_victims(
             continue
         if is_namespace_definition(m):
             continue  # only a write of the namespace-wide row itself revises it
-        out.append(_victim(m, newest_by_key[key]))
+        newest, scope = newest_by_key[key]
+        tags = m.get("tags")
+        if tags is None or fact_scope.scope_key(tags, str(m.get("session_id") or "")) != scope:
+            continue
+        out.append(_victim(m, newest))
     return out
 
 
@@ -201,10 +209,11 @@ async def _live_same_key_rows(
     org: str, namespace: str, keys: list[str], *, ch: Any, user_id: str = ""
 ) -> list[dict[str, Any]]:
     """The live rows of `keys` in the write's scope that a same-key write may retire,
-    each with its identity, type, value and `pinned`. Under Postgres the authority's heads: a
-    first write of the key in another session answers at its commit, before ClickHouse
-    holds it. A write that names its user, under a namespace-wide token, reads that
-    user's rows only; a write that names no user keeps the request's scope."""
+    each with its identity, type, value, `pinned` and `tags`. Under Postgres the
+    authority's heads: a first write of the key in another session answers at its commit,
+    before ClickHouse holds it. A write that names its user, under a namespace-wide
+    token, reads that user's rows only; a write that names no user keeps the request's
+    scope."""
     scope = conflicts._writer_scope(user_id)
     if scope is None:
         return []
@@ -218,6 +227,7 @@ async def _live_same_key_rows(
                 "memory_type": h["memory_type"],
                 "value": h.get("value"),
                 "pinned": h.get("pinned"),
+                "tags": h.get("tags"),
             }
             for h in heads
             if h.get("status") in _SUPERSEDABLE
@@ -230,7 +240,7 @@ async def _live_same_key_rows(
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT toString(memory_id) AS memory_id, namespace, agent, user_id, session_id,
-               memory_key, memory_type, value, pinned
+               memory_key, memory_type, value, pinned, tags
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL

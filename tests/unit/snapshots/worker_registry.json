@@ -2881,6 +2881,22 @@
    }
   },
   {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 240.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_seconds": null,
+   "name": "worker_account_link_sweep",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.worker_account_links:run_pass"
+   }
+  },
+  {
    "behind_interval_seconds": 300,
    "deadline_seconds()": 900.0,
    "due_scope": null,

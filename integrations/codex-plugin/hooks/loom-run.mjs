@@ -161,12 +161,15 @@ async function main() {
     const finalText =
       (transcript ? lastAssistantText(keptObjs(parseLines(readTail(transcript)), view)) : "") ||
       lastAssistant(keptTurns(readJournal(sessionId), view));
+    // Which store the session saved to, loaded here only: this script runs at every prompt.
+    const { storeWritesAtEnd } = await import("../lib/store-writes.mjs");
+    const counts = storeWritesAtEnd(payload, { view });
     // Awaited, then an exit at once: a host gives its SessionEnd hooks a
     // short shared budget (Codex one second), and a process that lingers
     // past its own request is reported as cancelled even after the row
     // landed. loom-record runs this script beside others in one process,
     // where scheduleExit leaves the exit to it.
-    const body = completeBody(scope, payload, finalText, process.env, recalled, view);
+    const body = completeBody(scope, payload, finalText, process.env, recalled, view, counts);
     // No longer begun, so a resumed session's next prompt opens a new run. The
     // id stays for the other SessionEnd hooks, which run beside this one; the
     // stale-file sweep removes it later.

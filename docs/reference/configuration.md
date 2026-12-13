@@ -723,8 +723,8 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_CORPUS_STATS_MAX_TERMS` | `int` | `50000` |  | Max terms whose df the per-process cache holds, at least 1; the least recently read goes first. |
 | `LOOM_CODE_SEARCH_CURSOR_ENABLED` | `bool` | `True` |  | A computed code.search / code.grep stores its ranked pool (no bodies) in loom.code_search_memo and issues `next_cursor`; the next page is a point read. The pool size is `code_search_cursor_pool`. |
 | `LOOM_CODE_SEARCH_CURSOR_POOL` | `int` | `100` |  | Units kept in a cursor's ranked pool; capped at 200. |
-| `LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS` | `int` | `3000` |  | Wall deadline (ms) per namespace in a multi-namespace search; a late namespace is dropped and named in `fanout.dropped`. |
-| `LOOM_CODE_SEARCH_FANOUT_MAX_NAMESPACES` | `int` | `8` |  | Max namespaces one request fans out to; can only lower the wire cap of 8. |
+| `LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS` | `int` | `3000` |  | Wall deadline (ms) of a search or presence check over several namespaces, the wait for a turn included, or the request's `deadline_ms` when that is shorter; a late namespace is named in `fanout.dropped` (search) or answers `unknown` with reason `deadline` (presence). |
+| `LOOM_CODE_SEARCH_FANOUT_MAX_NAMESPACES` | `int` | `8` |  | Max namespaces a `namespaces` list may name, and how many namespaces one request reads at once (a repository group's up to 16 members take turns); can only lower the wire cap of 8. |
 | `LOOM_CODE_SEARCH_PATTERN_MAX_FILES` | `int` | `1500` |  | A `pattern` admitting more files than this is refused with `pattern_too_broad` and the count (1,500 = 5% of a large namespace's files). |
 | `LOOM_CODE_SEARCH_CARD_LEG` | `bool` | `False` |  | The card leg: file cards are searched by cosine and the top files' chunks join fusion as a capped RRF list (the history leg's shape). No per-request override. |
 | `LOOM_CODE_SEARCH_CARD_LEG_FILES` | `int` | `15` |  | Files the card leg votes for. |
@@ -1852,7 +1852,7 @@ Telemetry, audit, tracing and the ops surface.
 | `LOOM_OTEL_CENSUS_SCOPE` | `'leader' \| 'process'` | `'leader'` |  | Who takes the whole-table censuses (invariants, code-tier lags, agent trusts, storage): "leader" = only the supervisor-lease holder, "process" = every process (costly). |
 | `LOOM_USAGE_METER_FLUSH_INTERVAL_S` | `float` | `60.0` | live | Seconds between a process's usage-meter flushes (`loom.usage_meter`, the billing record): a crash loses at most this much metering; read at each pass. |
 | `LOOM_OTEL_METRICS_EXPORT_INTERVAL_S` | `int` | `60` |  | Metric export cadence, seconds. Spans keep their own 3 s batch delay, which bounds span loss at SIGTERM. |
-| `LOOM_OTEL_METRICS_CARDINALITY_LIMIT` | `int` | `20000` |  | Most series per metric; past it, new attribute sets join one `otel.metric.overflow` series. loom.requests and loom.request.duration need operations x 3 transports x 3 status classes; loom.request.errors error codes x 3 transports x 2. |
+| `LOOM_OTEL_METRICS_CARDINALITY_LIMIT` | `int` | `20000` |  | Most series per metric; past it, new attribute sets join one `otel.metric.overflow` series. loom.request.duration needs operations x 3 transports x 3 status classes, loom.requests x 4 (ok within its budget or over it, client, server); loom.request.errors error codes x 3 transports x 2. |
 | `LOOM_OTEL_METRICS_DELTA_TEMPORALITY` | `bool` | `False` |  | Delta temporality for counters and histograms (an idle synchronous series writes no row). Off: the dashboards (deploy/hyperdx_dashboards.md) read cumulative rows — flip together with them. |
 | `LOOM_OTEL_GAUGE_HEARTBEAT_S` | `int` | `0` |  | Write a gauge point only when its value changed or this many seconds after the last write; 0 = every export. The ClickHouse exporter only (LOOM_OTEL_EXPORTER=ch); OTLP exports every point. Off because gauge tiles fill gaps with 0 and would draw a sawtooth. |
 | `LOOM_OTEL_EXPORTER_OTLP_ENDPOINT` | `str` | `''` |  | OTLP/HTTP collector base URL (`/v1/traces` and `/v1/metrics` are appended); set with `otel_exporter` = "", it selects the otlp exporter. |
@@ -2057,7 +2057,7 @@ Storage: document originals, per-table retention and warm-tier moves.
 
 ### Retention
 
-Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/retention_overrides.py: a retention_*_days setting deletes a table's rows older than that many days, at the first TTL merge of their partition after they expire. A partition takes one at most every merge_with_ttl_timeout: a day on agent_events and agent_events_private, 4 hours by default elsewhere.
+Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/retention_overrides.py: a retention_*_days setting deletes a table's rows older than that many days, at the first TTL merge of their partition after they expire. A partition takes one at most every merge_with_ttl_timeout: a day on agent_events, agent_events_private and memory_usage_events, 4 hours by default elsewhere.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
@@ -2068,6 +2068,7 @@ Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage
 | `LOOM_RETENTION_CONVERSATIONS_DAYS` | `int` | `0` |  | Days `loom.conversations` rows are kept; 0 = forever. |
 | `LOOM_RETENTION_CHUNKS_DAYS` | `int` | `0` |  | Days `loom.chunks` rows are kept; 0 = forever. |
 | `LOOM_RETENTION_DOCUMENTS_DAYS` | `int` | `0` |  | Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it. |
+| `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` | `int` | `0` |  | Days `loom.memory_usage_events` rows are kept, for every namespace (a namespace's retention_days does not reach it); 0 = forever, else at least 31. Its readers count only credits of the last N - 1 days, and only while the credit's label is kept; the usage totals keep their whole history. The table drops whole parts of its monthly partitions, so a row stays up to about N + 32 days. After N is set or lowered, the retention_recalc worker recalculates every partition's expiry, so rows written before also leave. A change of N can leave out or count again credits between the two windows' starts until the larger N has passed, never below zero. |
 | `LOOM_RETENTION_RECONCILE_ENABLED` | `bool` | `True` |  | The supervisor re-applies table TTLs from settings + namespace rows on this timer as metadata changes (materialize_ttl_after_modify = 0). A manual MATERIALIZE TTL recalculates each part's recorded expiry (materialize_ttl_recalculate_only = 1), and rows past it leave at the next TTL merge. Also runs the retention_recalc, retention_restamp and retention_backfill workers. |
 | `LOOM_RETENTION_RECONCILE_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between TTL re-apply passes, and between the passes of those workers. |
 | `LOOM_NAMESPACE_RETENTION_CACHE_TTL_S` | `int` | `60` | live | Seconds a writer keeps a namespace's and its org's retention for the stamps it writes on each row; a change reaches new rows within this time. |

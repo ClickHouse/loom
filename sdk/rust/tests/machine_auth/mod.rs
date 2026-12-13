@@ -99,6 +99,25 @@ async fn file_proof_rotates_without_writing_credentials() {
 }
 
 #[tokio::test]
+async fn oversized_padded_file_is_rejected_before_exchange_and_recovers_after_rotation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("proof");
+    let mut proof = b"short-proof".to_vec();
+    proof.resize(1024 * 1024 + 1, b' ');
+    proof.extend_from_slice(b"trailing-proof");
+    std::fs::write(&path, proof).unwrap();
+    let server = Server::new(vec![tokens("loom-token", 3600.0)]);
+    let login = MachineLogin::from_token_file(&server.url, "build-agent", &path).unwrap();
+    let error = login.token().await.unwrap_err();
+    assert!(!error.retryable());
+    assert!(error.to_string().contains("too large"));
+    assert!(server.requests.lock().await.try_recv().is_err());
+    std::fs::write(&path, "rotated-proof").unwrap();
+    assert_eq!(login.token().await.unwrap(), "loom-token");
+    assert_exchange(&server.request().await, "rotated-proof");
+}
+
+#[tokio::test]
 async fn github_gets_fresh_proofs_and_preserves_query() {
     let issuer = Server::new(vec![
         response(200, json!({"value":"proof-one"}), ""),

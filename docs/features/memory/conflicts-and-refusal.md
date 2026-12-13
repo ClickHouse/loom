@@ -33,8 +33,13 @@ reads and is compared with that user's rows only, so its verdict never merges it
 marks it a duplicate of, or retires or flags another user's row or a shared row (`user_id`
 `-`); another user's or a shared pinned row still refuses it ([pinned facts](#pinned-facts)).
 Same-key supersession under `newest_wins` and the value-update pass read the request's
-scope, so under a namespace-wide token they can retire another user's row. Each write is
-judged:
+scope, so under a namespace-wide token they can retire another user's row. A write is
+compared only with rows of its own scope ([scoped
+memories](../../architecture/memory-architecture.md#scoped-memories)): a write kept for
+one session is compared with that session's rows, one kept for a branch with that
+branch's rows, and a write that applies everywhere with the rows that apply everywhere,
+so an override for one session is never merged into, a duplicate of or retired behind
+the standing rule it sets aside, nor the other way round. Each write is judged:
 
 - A canonical-form match is a **merge**: nothing is written.
 - Cosine at or above the duplicate threshold, with the same content words and no
@@ -137,8 +142,11 @@ policy, a row is retired only behind a row whose source stands at least as high
 `memory.pin` writes a fact and marks it pinned. A pin is a write-time rule, not a
 ranking hint:
 
-- A close write against a pinned peer is refused with 409 `PINNED_CONFLICT` (a
-  `decision` or `definition` excepted, see above); `pinned_blocker_id` names the row.
+- A close write against a pinned peer of its own scope is refused with 409
+  `PINNED_CONFLICT` (a `decision` or `definition` excepted, see above);
+  `pinned_blocker_id` names the row. An override kept for one session or branch beside
+  a pinned rule that applies everywhere is stored; `memory.apply_everywhere` on it is
+  then checked against the rows that apply everywhere and answers 409 `PINNED_CONFLICT`.
   Under a namespace-wide token, a write that names its user and restates another user's
   or a shared pinned value contradicts nothing and is written as that user's row; under a
   token bounded to one user it is refused like any close write, so the answer does not
@@ -511,7 +519,8 @@ When Loom retires memories on its own, each path that retired rows records them 
 `memory.auto_supersede` audit rows (`reason` in brackets):
 
 - the conflict resolver, for an update it is sure of (`conflict_resolver`);
-- `newest_wins` on a key written again (`same_key_newest_wins`);
+- `newest_wins` on a key written again (`same_key_newest_wins`), only behind a row of the
+  key with the same scope;
 - a templated substitution under `newest_wins` (`newest_wins_contradiction`);
 - `newest_wins` inside one bulk batch, or behind a repaired single-valued triple
   (`newest_wins_contradiction`);

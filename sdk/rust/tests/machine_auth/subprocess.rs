@@ -76,6 +76,9 @@ async fn environment_precedence_and_machine_failures_are_isolated() {
             .env("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "runner-secret")
             .env("LOOM_WORKLOAD_AUDIENCE", "aud")
             .kill_on_drop(true);
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            command.env("LLVM_PROFILE_FILE", profile);
+        }
         match case {
             "static" | "env-key" | "provider" | "profile" | "missing" => {
                 command

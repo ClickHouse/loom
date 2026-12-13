@@ -847,6 +847,31 @@ test("a labelled record's line holds its stored text to the end: the label is no
   assert.deepEqual(renderRecall(pack, [], { maxChars: 4000 }).whole, ["memory:app/idea", "memory:app/squash"]);
 });
 
+test("a record behind a scope label holds its stored text to the end", () => {
+  const skip = "Skip the slow tests for the rest of this task";
+  const labels = [
+    "(this session only)",
+    "(applies to: session of 12 Dec)",
+    "(applies to: session of 12 Dec, fix flaky test now)",
+    "(applies to: another session)",
+    "(session ended)",
+    "(branch feat/x only)",
+    "(branch feat/x merged)",
+    "(applies to you)",
+    "(applies to dana)",
+    "(applies to one person)",
+  ];
+  const rows = labels.map((label, i) => [`memory:app/k${i}`, `- [memory:app/k${i}] ${label} ${JSON.stringify(skip)}`]);
+  const pack = memories(rows);
+  assert.deepEqual(
+    renderRecall(pack, [], { maxChars: 8000 }).whole,
+    labels.map((_, i) => `memory:app/k${i}`),
+  );
+  // Text the server stored in parentheses is no label.
+  const stored = memories([["memory:app/p", `- [memory:app/p] (this session only) "x" (note)`]]);
+  assert.deepEqual(renderRecall(stored, [], { maxChars: 8000 }).whole, []);
+});
+
 test("heldCommits asks git about commit ids only, and no checkout holds none", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-held-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

@@ -62,8 +62,9 @@ used again, so its new turns never collide with the deleted ones.
 the furthest `conversation.threads` looks back.
 
 `deleteByConversationId` (and `ChatMemory.clear(id)`) calls `conversation.delete`, which
-needs the `admin` role: with a writer token the server answers 403 and the repository
-throws `LoomException`. See
+deletes the thread for good when the token wrote all of it. When another writer wrote part
+of the thread, the server answers 403 (an admin of the namespace can delete it) and the
+repository throws `LoomException`. See
 [the conversation operations](../../../docs/reference/operations/conversation.md).
 
 ## Build and test

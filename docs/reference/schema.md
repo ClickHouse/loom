@@ -154,7 +154,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `agent_events` | `MergeTree` | `(org, namespace, agent, ts)` | `toYYYYMM(ts)` |  | 2 skip index (bloom_filter, minmax) |
 | `agent_events_private` | `MergeTree` | `(org, namespace, agent, ts)` | `toYYYYMM(ts)` |  | 2 skip index (bloom_filter, minmax) |
 | `agent_run_claims` | `KeeperMap('/loom/agent_run_claims')` |  |  |  |  |
-| `agent_runs` | `ReplacingMergeTree(version)` | `(org, namespace, run_id)` |  |  | 1 skip index (bloom_filter) |
+| `agent_runs` | `ReplacingMergeTree(version)` | `(org, namespace, run_id)` |  |  | 2 skip index (bloom_filter) |
 | `agent_spend_hourly` | `AggregatingMergeTree` | `(org, namespace, scope, user_id, operation, hour)` | `toYYYYMMDD(ingested_hwm)` | `toDateTime(ingested_hwm) + toIntervalDay(2)` |  |
 | `agent_turn_usage` | `ReplacingMergeTree(version)` | `(org, namespace, session_id, message_id)` | `toYYYYMM(turn_at)` |  |  |
 | `analysis_canary` | `ReplacingMergeTree` | `id` |  |  |  |
@@ -201,7 +201,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `code_scip_parts` | `MergeTree` | `(org, namespace, batch_id, seq)` | `toYYYYMM(created_at)` | `created_at + toIntervalDay(7)` |  |
 | `code_search_memo` | `ReplacingMergeTree(created_at)` | `(org, namespace, key)` |  | `created_at + toIntervalMinute(60)` |  |
 | `code_search_outcome` | `MergeTree` | `(org, namespace, trace_run_id, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(180)` |  |
-| `code_search_trace` | `MergeTree` | `(org, namespace, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(180)` |  |
+| `code_search_trace` | `MergeTree` | `(org, namespace, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(180)` | 2 skip index (bloom_filter) |
 | `code_summaries` | `ReplacingMergeTree(version)` | `(org, namespace, embedding_model, scope_type, scope_path)` |  |  |  |
 | `code_symbol_ids` | `ReplacingMergeTree` | `(org, namespace, symbol_id, tier, qualified_name)` |  |  |  |
 | `code_symbol_names` | `ReplacingMergeTree` | `(org, namespace, name, tier, qualified_name, symbol_id)` |  |  |  |

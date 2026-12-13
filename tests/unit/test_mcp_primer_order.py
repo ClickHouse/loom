@@ -102,13 +102,18 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     rules, profile = _split(plugin)
     assert profile == _split(full)[1]
     rules = rules.strip()
-    # 320 for the two sentences, the clause that says what a listed skill is for, and the
-    # sentence on a switch no hook answered.
-    budget = 320 + len(mcp_primer._PLUGIN_SKILLS_CLAUSE) + len(mcp_primer._PLUGIN_SWITCH_SENTENCE)
-    assert len(rules) <= budget and "\n" not in rules
+    # 320 for the two sentences, the clause that says what a listed skill is for, the
+    # sentence on a switch no hook answered, and the clause that says how to reach a note
+    # kept for this task or branch.
+    clauses = (
+        len(mcp_primer._PLUGIN_SKILLS_CLAUSE)
+        + len(mcp_primer._PLUGIN_SWITCH_SENTENCE)
+        + len(mcp_primer._PLUGIN_SCOPED_CLAUSE)
+    )
+    assert len(rules) <= 320 + clauses and "\n" not in rules
     for part in (
         "Loom's code tools search and read unchanged indexed code and tests",
-        "`loom_search` recalls saved memory",
+        "`loom_search` recalls saved memory (`include_scoped: true` for notes kept for this",
         "`loom_memory_set` saves a fact when the user asks",
         '`loom_op` (`op="help"`) finds other operations',
         '`loom_op` with `op="skill.get"` loads a listed skill that fits the task',
@@ -559,3 +564,18 @@ def test_startup_resolves_toolset_like_the_listing(
     monkeypatch.setattr(settings, "mcp_toolset", configured)
     expected = asyncio.run(mcp_primer._initialize_instructions(object(), configured))
     assert asyncio.run(mcp_primer._initialize_instructions(object(), requested)) == expected
+
+
+@pytest.mark.parametrize(("toolset", "save"), [("core", True), ("readonly", False)])
+def test_primer_names_loom_for_durable_facts(toolset: str, save: bool) -> None:
+    """Rule 6 names Loom as the home of durable facts, offers saving only where
+    memory.set is reachable, and an empty search is answered from the
+    conversation rather than from another memory."""
+    rules = mcp_primer._loom_rules(toolset, None)
+    assert (
+        "**6. Durable facts.** Loom holds the durable facts that teammates "
+        "and the user's other tools share"
+    ) in rules
+    assert ("share; save them here." in rules) is save
+    assert "say so and answer from this conversation" in rules
+    assert "native memory" not in rules.lower()

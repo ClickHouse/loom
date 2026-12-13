@@ -138,12 +138,19 @@ def _build_extraction_user_prompt(
         # The existing memories are agent-written text read by the model that
         # writes the next rows, a write-side injection channel. Each body sits
         # between nonce-carrying markers the body cannot forge; the index label
-        # stays outside so `linked_keys` is unchanged.
+        # stays outside so `linked_keys` is unchanged. A session or branch memory
+        # (its `scope` id) is marked outside the fence too, so a body can neither forge
+        # nor hide the mark.
+        from server.memory.domain.fact_scope import scope_mark
         from server.memory.domain.prompt_fence import fence, new_nonce
 
         values = [str(m.get("value", "") or "") for m in existing_memories]
         nonce = new_nonce("extract", *values)
-        memory_lines = [f"  [{idx}] {fence(str(idx), v, nonce)}" for idx, v in enumerate(values)]
+        memory_lines = [
+            f"  [{idx}] {scope_mark(str(m.get('scope') or '').partition('|')[0])}"
+            f"{fence(str(idx), v, nonce)}"
+            for idx, (m, v) in enumerate(zip(existing_memories, values, strict=True))
+        ]
         parts.append(
             "existing_memories (refer to these by integer index when "
             "linking — e.g. `linked_keys: [3]` means the existing "

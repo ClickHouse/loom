@@ -4,24 +4,26 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Link } from "@clickhouse/click-ui/Link";
+import { Switch } from "@clickhouse/click-ui/Switch";
 import { Table } from "@clickhouse/click-ui/Table";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
   decideProposals,
   getMemoryById,
+  getNamespace,
   isSingleUser,
   listProposals,
   type MemoryProposal,
   type MemoryById,
   type ProposalDecision,
   type ProposalOrder,
+  type ReplacedMemory,
   type Scope,
 } from "../../api";
 import { type CuratorRequest, curatorStatus, type OpinionOnProposal, opinionsByProposal } from "../../api/curator";
 import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
-import { needsRole, useNamespaceRoleRead } from "../../lib/namespaceRole";
-import { callReason } from "../../lib/callReason";
-import { hasAdminClaim } from "../../lib/role";
+import { useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { callReason, roleReason } from "../../lib/callReason";
 import { useAbortableEffect } from "../../lib/hooks";
 import { openButtonRows, useRowNav } from "../../lib/useRowNav";
 import { useRowSelection } from "../../lib/useRowSelection";
@@ -85,6 +87,30 @@ const ORDERS: { value: ProposalOrder; label: string }[] = [
 const ORDER_IGNORED = "Oldest first is not available on this deployment yet.";
 // A server a release behind answers its first page again for a cursor.
 const CURSOR_IGNORED = "More proposals wait. This deployment lists only the first page for now.";
+
+// The Mine switch lists only the session memories waiting for the caller's review.
+const MINE_LABEL = "Waiting for my review";
+const MINE_EMPTY = "No memories from your sessions are waiting for review";
+// A server a release behind lists every proposal whatever `mine` says.
+const MINE_IGNORED = "Waiting for my review is not available on this deployment yet.";
+// The tooltip of a Keep that records the caller as the memory's reviewer, where the
+// namespace is the caller's own.
+const KEEP_ATTESTS =
+  "Keeping it here records you as its reviewer, so views of verified memories include it. A keep through your coding agent does not.";
+
+/** The words of each decision: under Mine those of memories, which a person keeps or
+ *  drops, else the panel's own. `done` is what a toast and a plan's result say. */
+const DECISION_WORDS = {
+  all: {
+    accept: { verb: "Accept", done: "Accepted", plan: "Read each complete fact before accepting." },
+    reject: { verb: "Reject", done: "Rejected", plan: "Each proposal is rejected as the list shows it." },
+  },
+  mine: {
+    accept: { verb: "Keep", done: "Kept", plan: "Read each complete memory before keeping it." },
+    reject: { verb: "Drop", done: "Dropped", plan: "Each memory is dropped as the list shows it." },
+  },
+} as const;
+
 // The most proposals one read of the model's opinions names (`curator.status`).
 const OPINION_IDS_MAX = 100;
 // No request for opinions read yet, or none in the namespace.
@@ -129,12 +155,40 @@ function aloneReason(proposal: MemoryProposal, perKey: Map<string, number>): str
   return (perKey.get(proposal.memory_key) ?? 0) > 1 ? SHARED_KEY : null;
 }
 
+/** Whether `proposal` is a session memory waiting for its writer's review: one the session
+ *  capture extracted. The listing serves no session id, so the class the server stamped
+ *  stands for it. */
+function isCapture(proposal: MemoryProposal): boolean {
+  return proposal.source?.source_class === "extracted";
+}
+
+/** Whether its writer keeps `proposal` with no other reviewer: a session memory where the
+ *  namespace is the caller's own. There the hint that another administrator accepts a
+ *  reviewer's own proposal does not hold. */
+function writerKeeps(proposal: MemoryProposal, own: boolean): boolean {
+  return own && isCapture(proposal);
+}
+
+/** Whether `actor` (`human:<subject>` or `process:<subject>`) names the reader `subject`.
+ *  A hint only: the server knows the reader's linked identities and decides. */
+function proposedBy(actor: string, subject: string): boolean {
+  return subject !== "" && actor.replace(/^(human|process):/, "").toLowerCase() === subject.toLowerCase();
+}
+
+/** How many memories accepting `proposal` flags as conflicting beside it. A server a release
+ *  behind sends no count, and its `conflict_with` stands for it. */
+function flaggedTotal(proposal: MemoryProposal): number {
+  return proposal.flagged_total ?? (proposal.conflict_with ?? []).length;
+}
+
 /** Facts on trial (written with `proposed=true`) and how the runs that relied on each
  *  went: a row's key opens its review, which accepts it to serve it by default or rejects
  *  it to retire it. The address names the proposal under review (`?key=`). The toolbar's
  *  toggle lists the newest or the oldest end of the queue, and Load more under the table
  *  reads the page after the rows listed. A caller who can decide ticks rows and rejects or
- *  accepts them in one batch, from a plan that shows what is sent. */
+ *  accepts them in one batch, from a plan that shows what is sent. The Mine switch lists only
+ *  the session memories waiting for the caller's review, which it keeps or drops; it is on
+ *  when the panel opens where the namespace is the caller's own, and for a writer elsewhere. */
 export function ProposalsPanel() {
   const identity = useIdentity();
   const scope = { org: identity.org, namespace: identity.namespace };
@@ -166,22 +220,56 @@ export function ProposalsPanel() {
   const [notice, setNotice] = useState<string | null>(null);
   const reasonHint = useId();
   const whoami = useStore((s) => s.whoami);
+  const subject = whoami?.subject ?? "";
   const roleRead = useNamespaceRoleRead(identity.namespace);
+
+  // Whether the namespace is the caller's own (namespace.get `own`): null until the one
+  // read the panel makes when it opens answers. A failed read counts as not own.
+  const [own, setOwn] = useState<boolean | null>(null);
+  useAbortableEffect(
+    (signal, live) => {
+      getNamespace(scope, { signal })
+        .then((info) => live() && setOwn(info?.own === true))
+        .catch(() => live() && setOwn(false));
+    },
+    [identity.org, identity.namespace],
+  );
+
+  // The Mine switch is offered where the namespace is the caller's own, whatever the role,
+  // and to a writer elsewhere, and it is on until the person turns it off. Null until the
+  // role and `own` are read: the list waits for it, so it is read once.
+  const offersMine = own === null || roleRead.loading ? null : own || roleRead.role === "writer";
+  // The person's choice, kept while the panel is open; null until they flip the switch.
+  const [mineChoice, setMineChoice] = useState<boolean | null>(null);
+  const mine = offersMine === null ? null : offersMine && (mineChoice ?? true);
+  // A server a release behind ignored `mine`: the switch went off. The next flip clears it.
+  const [mineIgnored, setMineIgnored] = useState(false);
+  const words = DECISION_WORDS[mine ? "mine" : "all"];
+
   // Accept and Reject stay in view for a role that cannot decide, with the role it needs.
-  // A writer decides only the session memories it wrote, in a namespace that is its own;
-  // this panel does not tell those apart, so it offers decisions to an administrator.
-  const decideReason =
-    hasAdminClaim(whoami) || roleRead.role === "admin"
-      ? null
-      : roleRead.role
-        ? needsRole("admin", identity.namespace)
-        : callReason("memory.proposal_decide", roleRead, whoami, identity.namespace);
+  // In a namespace that is the caller's own a writer keeps and drops the session memories
+  // it wrote, and the server leaves any other row undecided (`not_writer`); elsewhere only
+  // an administrator decides.
+  const decideReason = own
+    ? callReason("memory.proposal_decide", roleRead, whoami, identity.namespace)
+    : roleReason("admin", roleRead, whoami, identity.namespace);
 
   // A person accepts: signed in and no service account, or with sign-in off the single
-  // user of a server only this machine reaches, who has no second person to wait for.
-  const person =
-    whoami?.authenticated === false ? isSingleUser() : !!whoami?.subject && whoami.is_service_account === false;
-  const acceptReason = decideReason ?? (person ? null : "Acceptance needs an authenticated human administrator.");
+  // user of a server only this machine reaches, who has no second person to wait for. In a
+  // namespace that is the caller's own, any signed-in writer keeps the session memories it
+  // wrote, a service account included.
+  const signedOut = whoami?.authenticated === false;
+  const person = signedOut ? isSingleUser() : !!whoami?.subject && whoami.is_service_account === false;
+  const keeps = person || (own === true && whoami?.authenticated === true);
+  const acceptReason = decideReason ?? (keeps ? null : "Acceptance needs an authenticated human administrator.");
+  // A Keep that records the caller as the memory's reviewer where the namespace is the
+  // caller's own: every keep of the single user with sign-in off, and an administrator's
+  // keep of a session memory another writer captured. A writer's keep of its own session
+  // memory records no reviewer.
+  const keepAttests = (p: MemoryProposal) =>
+    own === true &&
+    person &&
+    (signedOut || (roleRead.role === "admin" && isCapture(p) && !proposedBy(p.actor ?? "", subject)));
 
   // Closing a review returns the focus to the row's key (the Modal's opener); after a
   // decision, or with no row behind it (the address opened it), the panel takes it.
@@ -296,12 +384,14 @@ export function ProposalsPanel() {
   const [firstPage, setFirstPage] = useState<MemoryProposal[] | null>(null);
   useAbortableEffect(
     (signal, live) => {
+      // Not before the Mine switch has its default: the list is read once, under it.
+      if (mine === null) return;
       setError(null);
       setReading(true);
       moreRead.current?.abort();
       moreRead.current = null;
       setLoadingMore(false);
-      listProposals(scope, { order, signal })
+      listProposals(scope, { order, mine, signal })
         .then((r) => {
           if (!live()) return;
           // A server a release behind names the order among the inputs it ignored and lists
@@ -309,6 +399,12 @@ export function ProposalsPanel() {
           if (order === "oldest" && r.ignored_args?.includes("order")) {
             setOrderIgnored(true);
             setOrder("newest");
+            return;
+          }
+          // The same for `mine`, with every proposal listed: the switch goes off.
+          if (mine && r.ignored_args?.includes("mine")) {
+            setMineIgnored(true);
+            setMineChoice(false);
             return;
           }
           setRows(r.proposals);
@@ -322,7 +418,7 @@ export function ProposalsPanel() {
         .catch((e) => live() && setError(e))
         .finally(() => live() && setReading(false));
     },
-    [identity.org, identity.namespace, reload, order],
+    [identity.org, identity.namespace, reload, order, mine],
   );
 
   // The opinions of the first rows listed, in the one read an open request is polled
@@ -379,7 +475,9 @@ export function ProposalsPanel() {
     markShown((rows ?? []).map((p) => p.memory_id));
     setLoadingMore(true);
     try {
-      const r = await listProposals(scope, { order: listed, cursor, signal: ctl.signal });
+      // The cursor is bound to `mine`: a flip of the switch reads the first page again, and
+      // `reading` holds Load more until it has answered.
+      const r = await listProposals(scope, { order: listed, mine: mine === true, cursor, signal: ctl.signal });
       if (ctl.signal.aborted) return;
       // A server a release behind names the cursor among the inputs it ignored and answers
       // its first page again: none of it is appended, and the list says it is cut.
@@ -458,11 +556,16 @@ export function ProposalsPanel() {
       // The sidebar reads its counts again now, not at its next minute.
       useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
       if (r.decided === 0)
-        // Not a proposal any more: rejected by the policy, or decided by someone else first.
-        toast(`Not decided: ${result?.reason || "it is no longer a proposal"}`, "info");
+        // Not a proposal any more (rejected by the policy, or decided by someone else first),
+        // or not one this caller decides here: the words of a code this build knows, else
+        // the server's sentence.
+        toast(
+          `Not decided: ${UNDECIDED.get(result?.code ?? "") ?? (result?.reason || "it is no longer a proposal")}`,
+          "info",
+        );
       else if (result?.status === "conflicted")
-        toast("Accepted; it contradicts another fact, so it waits in Conflicts", "ok");
-      else toast(decision === "accept" ? "Accepted" : "Rejected", "ok");
+        toast(`${words.accept.done}; it contradicts another fact, so it waits in Conflicts`, "ok");
+      else toast(words[decision].done, "ok");
     } catch (e) {
       toastError("Decision failed", e);
       // No answer, so nothing is known to be decided: the review stays open with its text
@@ -493,6 +596,7 @@ export function ProposalsPanel() {
   // stays available and the server decides.
   const unmet = review?.row?.content_sha256 === checksRead?.sha ? requiredHold(checksRead?.results ?? null) : null;
   const checksReason = unmet ? `A required suite's checks are not satisfied: ${unmet}` : null;
+  const keepReason = acceptReason ?? shared ?? checksReason;
   const unread = !review?.row || !!review.error;
 
   // A batch names each row by the hash served with it, so it takes the rows the caller can
@@ -515,8 +619,9 @@ export function ProposalsPanel() {
     enabled: review === null && batch === null && asking === null,
   });
   const selected = selection.selected;
-  // The bar stays over the skeleton, the rows and a failed read; an empty answer takes it away.
-  const barShown = !!error || rows?.length !== 0;
+  // The bar stays over the skeleton, the rows and a failed read. An empty answer takes it
+  // away, unless it holds the Mine switch, which lists the other set.
+  const barShown = !!error || rows?.length !== 0 || offersMine === true;
   // What last took the focus inside the panel: once it is off the page, it left with the focus.
   const focused = useRef<Element | null>(null);
   useEffect(() => {
@@ -564,6 +669,18 @@ export function ProposalsPanel() {
     enabled: review === null && batch === null && asking === null && (rows?.length ?? 0) > 0,
   });
 
+  // An empty answer's state, in the bar's place, or under the bar that holds the Mine switch.
+  const emptyState = mine ? (
+    <ListState kind="empty" icon="check-in-circle" title={MINE_EMPTY} />
+  ) : (
+    <ListState
+      kind="empty"
+      icon="check-in-circle"
+      title="No proposals"
+      description="A fact an agent writes as proposed waits here until it is accepted or rejected."
+    />
+  );
+
   // One wrapper in every state, so the focus a decision gives it survives an empty answer.
   return (
     <div ref={panel} tabIndex={-1} className="outline-none">
@@ -583,17 +700,20 @@ export function ProposalsPanel() {
         }}
       >
         {review && (
-          <ProposalFacts
-            proposal={review.proposal}
-            reader={whoami?.subject ?? ""}
-            opinion={opinions.get(review.proposal.memory_id)}
-            citations={review.citations}
-            // The read by key opens that proposal's review, or says why it opens none.
-            onOpen={(key) => {
-              setViewParam("key", key);
-              setLinked({ key });
-            }}
-          />
+          <>
+            <ProposalFacts
+              proposal={review.proposal}
+              reader={writerKeeps(review.proposal, own === true) ? "" : subject}
+              opinion={opinions.get(review.proposal.memory_id)}
+              citations={review.citations}
+              // The read by key opens that proposal's review, or says why it opens none.
+              onOpen={(key) => {
+                setViewParam("key", key);
+                setLinked({ key });
+              }}
+            />
+            <ReplacesLines proposal={review.proposal} className="mb-4" />
+          </>
         )}
         {review?.error ? (
           <p role="alert">{review.error}</p>
@@ -646,12 +766,15 @@ export function ProposalsPanel() {
           </Unavailable>
           <Unavailable reason={rejectReason}>
             <Button type="danger" htmlType="button" disabled={busy || unread} onClick={() => void decide("reject")}>
-              Reject
+              {words.reject.verb}
             </Button>
           </Unavailable>
-          <Unavailable reason={acceptReason ?? shared ?? checksReason}>
+          <Unavailable
+            reason={keepReason}
+            tip={review && keepReason === null && keepAttests(review.proposal) ? KEEP_ATTESTS : undefined}
+          >
             <Button htmlType="button" disabled={busy || unread} onClick={() => void decide("accept")}>
-              Accept reviewed fact
+              {mine ? words.accept.verb : "Accept reviewed fact"}
             </Button>
           </Unavailable>
         </ModalFooter>
@@ -660,7 +783,10 @@ export function ProposalsPanel() {
         key={batchNo}
         batch={batch}
         scope={scope}
-        reader={whoami?.subject ?? ""}
+        reader={subject}
+        mine={mine === true}
+        ownNamespace={own === true}
+        keepTip={acceptReason === null && batch?.proposals.some(keepAttests) ? KEEP_ATTESTS : undefined}
         onAnswered={batchAnswered}
         onClose={() => setBatch(null)}
         onCloseAutoFocus={(e) => {
@@ -694,12 +820,7 @@ export function ProposalsPanel() {
         />
       )}
       {!barShown ? (
-        <ListState
-          kind="empty"
-          icon="check-in-circle"
-          title="No proposals"
-          description="A fact an agent writes as proposed waits here until it is accepted or rejected."
-        />
+        emptyState
       ) : (
         <>
           <ListToolbar
@@ -723,9 +844,14 @@ export function ProposalsPanel() {
                     onClear: selection.clear,
                     all: { total: batchable.length, checked: selection.allSelected, onToggle: selection.toggleAll },
                     actions: [
-                      { label: "Reject…", icon: "cross", danger: true, onClick: () => openBatch("reject") },
                       {
-                        label: "Accept…",
+                        label: `${words.reject.verb}…`,
+                        icon: "cross",
+                        danger: true,
+                        onClick: () => openBatch("reject"),
+                      },
+                      {
+                        label: `${words.accept.verb}…`,
                         icon: "check",
                         reason: acceptReason ?? (selected.size > ACCEPT_MAX ? ACCEPT_OVER : null),
                         onClick: () => openBatch("accept"),
@@ -749,10 +875,22 @@ export function ProposalsPanel() {
                 selected={order}
                 onClick={(value) => reorder(value === "oldest" ? "oldest" : "newest")}
               />
-              {/* Mounted empty, so the line is announced when the toggle goes back, and when
-                  a page asked by its cursor is not served. */}
+              {offersMine && (
+                <Switch
+                  label={MINE_LABEL}
+                  checked={mine === true}
+                  onCheckedChange={(on) => {
+                    setMineIgnored(false);
+                    setMineChoice(on === true);
+                  }}
+                  orientation="horizontal"
+                  dir="start"
+                />
+              )}
+              {/* Mounted empty, so the line is announced when a toggle goes back, and when a
+                  page asked by its cursor is not served. */}
               <span role="status" className="whitespace-nowrap text-xs text-text-muted">
-                {orderIgnored ? ORDER_IGNORED : cursorIgnored && CURSOR_IGNORED}
+                {orderIgnored ? ORDER_IGNORED : mineIgnored ? MINE_IGNORED : cursorIgnored && CURSOR_IGNORED}
               </span>
             </div>
           </ListToolbar>
@@ -769,6 +907,8 @@ export function ProposalsPanel() {
           />
           {error ? (
             <ListState kind="error" things="proposals" error={error} onRetry={() => setReload((n) => n + 1)} />
+          ) : rows?.length === 0 ? (
+            emptyState
           ) : (
             <div ref={rowNav}>
               <Table
@@ -819,6 +959,7 @@ export function ProposalsPanel() {
                           ) : (
                             <div className="text-sm line-clamp-2">{p.value_preview}</div>
                           )}
+                          <ReplacesLines proposal={p} clamp className="mt-1 text-text-muted" />
                           {hasAdvice(p) && <ProposalAdvice proposal={p} className="mt-1" />}
                           <ProposalCitations check={p.citation_check} />
                           {canDecide && !inBatch.has(p.memory_id) && (
@@ -889,6 +1030,44 @@ function ProposalOpinion({ opinion }: { opinion: OpinionOnProposal | undefined }
         ? `Model opinion: ${opinion.served.verdict.title}`
         : `Needs a new opinion: ${opinion.withheld.title}`}
     </div>
+  );
+}
+
+/** What keeping `proposal` does to one memory the listing names: replaces it, or, for a
+ *  pinned, locked or definition memory, leaves it beside the kept one. A sensitive memory's
+ *  text is not served. */
+function replacesLine(replaced: ReplacedMemory): string {
+  const text = replaced.value_preview ? `"${replaced.value_preview}"` : "a sensitive memory";
+  return replaced.by_edit
+    ? `Keeping this leaves ${text} beside it, flagged as a conflict: it is pinned, locked or a definition.`
+    : `Keeping this replaces: ${text}`;
+}
+
+/** What keeping a session memory replaces, where the namespace is the caller's own: a line
+ *  for each memory the listing names, then how many more there are. A proposal that names
+ *  none draws nothing. `clamp` cuts each line to two lines, for a list row. */
+function ReplacesLines({
+  proposal,
+  clamp = false,
+  className = "",
+}: {
+  proposal: MemoryProposal;
+  clamp?: boolean;
+  className?: string;
+}) {
+  const shown = proposal.replaces ?? [];
+  if (shown.length === 0) return null;
+  const more = (proposal.replaces_total ?? shown.length) - shown.length;
+  const line = clamp ? "line-clamp-2" : "break-words";
+  return (
+    <ul aria-label="What keeping it replaces" className={`m-0 list-none p-0 text-xs ${className}`}>
+      {shown.map((replaced) => (
+        <li key={replaced.memory_id} className={line}>
+          {replacesLine(replaced)}
+        </li>
+      ))}
+      {more > 0 && <li>{`+${more} more`}</li>}
+    </ul>
   );
 }
 
@@ -1001,14 +1180,15 @@ function ProposalFacts({
  *  reviewer who proposed it: a hint only, since the server knows the reviewer's linked
  *  identities and decides. */
 function Proposer({ actor, reader = "" }: { actor: string; reader?: string }) {
-  const own = reader !== "" && actor.replace(/^(human|process):/, "").toLowerCase() === reader.toLowerCase();
   return (
     <>
       <span className="inline-flex flex-wrap items-center gap-1.5">
         <NameBadge name={actorName(actor)} />
         {actorKind(actor) === "human" ? "a person" : "an agent"}
       </span>
-      {own && <span className="block basis-full">You proposed this, so another administrator accepts it.</span>}
+      {proposedBy(actor, reader) && (
+        <span className="block basis-full">You proposed this, so another administrator accepts it.</span>
+      )}
     </>
   );
 }
@@ -1080,6 +1260,11 @@ interface BatchResult {
   undecided: { key: string; why: string }[];
 }
 
+/** `n` memories, as a plan under Mine counts the rows it sends. */
+function memoriesCounted(n: number): string {
+  return `${n.toLocaleString()} ${n === 1 ? "memory" : "memories"}`;
+}
+
 // A plan's list scrolls inside the dialog, which stays within the window.
 const PLAN_LIST = "max-h-[50vh] divide-y divide-border overflow-y-auto rounded-md border border-border";
 
@@ -1095,6 +1280,9 @@ function BatchDialog({
   batch,
   scope,
   reader,
+  mine,
+  ownNamespace,
+  keepTip,
   onAnswered,
   onClose,
   onCloseAutoFocus,
@@ -1104,6 +1292,13 @@ function BatchDialog({
   scope: Scope;
   /** The reviewer's subject, for the hint on a proposal of their own. */
   reader: string;
+  /** The rows are the session memories waiting for the reviewer's review: the plan says
+   *  keep and drop. */
+  mine: boolean;
+  /** The namespace is the reviewer's own, where a writer keeps its own session memories. */
+  ownNamespace: boolean;
+  /** The tooltip of the acceptance's button, when it records the reviewer as a reviewer. */
+  keepTip?: string;
   /** The batch was answered: the ids of the rows it decided. */
   onAnswered: (decided: string[]) => void;
   onClose: () => void;
@@ -1185,15 +1380,13 @@ function BatchDialog({
     if (result) close.current?.focus();
   }, [result]);
 
-  const verb = accept ? "Accept" : "Reject";
+  const { verb, done, plan: planWords } = DECISION_WORDS[mine ? "mine" : "all"][accept ? "accept" : "reject"];
   return (
     <Modal
       open={batch !== null}
       onOpenChange={(open) => !open && !busy && onClose()}
-      title={`${verb} proposals`}
-      description={
-        accept ? "Read each complete fact before accepting." : "Each proposal is rejected as the list shows it."
-      }
+      title={`${verb} ${mine ? "memories" : "proposals"}`}
+      description={planWords}
       className="w-full max-w-[720px]"
       // Enter on a plan that has just opened does not send it.
       onOpenAutoFocus={(e) => {
@@ -1204,7 +1397,7 @@ function BatchDialog({
     >
       {/* Mounted with the plan, so the result is said when it lands. */}
       <p role="status" className={`m-0 text-sm ${result ? "mb-3" : ""}`}>
-        {result && `${accept ? "Accepted" : "Rejected"} ${result.decided} of ${result.sent}`}
+        {result && `${done} ${result.decided} of ${result.sent}`}
       </p>
       {result ? (
         result.undecided.length > 0 && (
@@ -1238,11 +1431,14 @@ function BatchDialog({
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                     <span className="font-medium">{verb}</span>
                     <span className="font-mono break-all">{p.memory_key}</span>
-                    {p.actor && <Proposer actor={p.actor} reader={accept ? reader : ""} />}
-                    {accept && (p.conflict_with ?? []).length > 0 && (
+                    {p.actor && (
+                      <Proposer actor={p.actor} reader={accept && !writerKeeps(p, ownNamespace) ? reader : ""} />
+                    )}
+                    {accept && flaggedTotal(p) > 0 && (
                       <Badge text="Lands in Conflicts when accepted" state="neutral" size="sm" />
                     )}
                   </div>
+                  {accept && <ReplacesLines proposal={p} className="mt-1" />}
                   {hash && (
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
                       <span>
@@ -1311,14 +1507,16 @@ function BatchDialog({
             <Button ref={cancel} type="secondary" htmlType="button" disabled={busy} onClick={onClose}>
               Cancel
             </Button>
-            <Button
-              type={accept ? "primary" : "danger"}
-              htmlType="button"
-              disabled={busy || loading || sending.length === 0}
-              onClick={() => void apply()}
-            >
-              {verb} {counted(sending.length)}
-            </Button>
+            <Unavailable tip={accept ? keepTip : undefined}>
+              <Button
+                type={accept ? "primary" : "danger"}
+                htmlType="button"
+                disabled={busy || loading || sending.length === 0}
+                onClick={() => void apply()}
+              >
+                {verb} {mine ? memoriesCounted(sending.length) : counted(sending.length)}
+              </Button>
+            </Unavailable>
           </>
         )}
       </ModalFooter>

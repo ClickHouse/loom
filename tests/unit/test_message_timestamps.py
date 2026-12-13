@@ -303,7 +303,11 @@ def _compared(
             return [[0.0] for _ in texts]
 
     async def _nearest(identity: Any, text: str, k: int, **kw: Any) -> list[Any]:
-        return [SimpleNamespace(value=text, tombstoned_at=None, status="active", **no_end)]
+        return [
+            SimpleNamespace(
+                value=text, tombstoned_at=None, status="active", tags=[], session_id="-", **no_end
+            )
+        ]
 
     async def _policy(state: Any) -> str:
         return "newest_wins"

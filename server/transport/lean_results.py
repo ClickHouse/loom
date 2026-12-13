@@ -458,7 +458,8 @@ def lean_conversation_hits(section: Any, bodies: Any, home_ns: str = "") -> None
     """Trim loom_search's conversation hits in place: the
     per-turn `msg_id` (the `ref` reads around the turn and the `thread_id` opens the
     thread; 13% of the section's tokens), the `source` and `match` the ranking used,
-    `ts` to the minute, the home namespace. `bodies="full"` / `"unit"` keep the msg_id."""
+    `deletable` (the leg never computes it), `ts` to the minute, the home namespace.
+    `bodies="full"` / `"unit"` keep the msg_id."""
     if not isinstance(section, dict):
         return
     keep_ids = str(bodies or "excerpt") in ("full", "unit")
@@ -469,6 +470,7 @@ def lean_conversation_hits(section: Any, bodies: Any, home_ns: str = "") -> None
             h.pop("msg_id", None)
         h.pop("source", None)
         h.pop("match", None)
+        h.pop("deletable", None)
         ts = h.get("ts")
         if isinstance(ts, datetime):  # the payload's timestamps are unconverted
             h["ts"] = ts.strftime("%Y-%m-%d %H:%M")

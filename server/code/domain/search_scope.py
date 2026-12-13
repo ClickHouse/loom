@@ -51,6 +51,7 @@ LANG_EXTENSIONS: dict[str, tuple[str, ...]] = {
     "kotlin": (".kt", ".kts"),
     "csharp": (".cs",),
     "swift": (".swift",),
+    "php": (".php",),
     "sql": (".sql",),
     "sh": (".sh", ".bash", ".zsh"),
     "md": (".md", ".markdown"),

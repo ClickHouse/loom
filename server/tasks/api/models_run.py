@@ -193,9 +193,11 @@ class RunCompleteInput(BaseModel):
     weight: int = Field(default=1, ge=1, le=100)
     # Wall-clock override; 0 = computed from started_at.
     duration_ms: int = Field(default=0, ge=0)
-    # Key/values merged into the run's stored metadata; keys given here win, except
-    # `session_run`, which only the server writes (one sent is dropped), and `retain`,
-    # which the close sets to the retain mode it applied.
+    # Key/values merged into the run's stored metadata; keys given here win, except the
+    # server's own `session_run`, `retain` and `store_writes`. Only the server writes
+    # `session_run` (one sent is dropped), the close sets `retain` to the retain mode it
+    # applied, and it keeps `store_writes` in its shape with the caller as owner
+    # (`run_privacy`).
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Optional process learning, written as a `reflection` memory (see
     # RunReflection). Omit when nothing reusable was learned.
@@ -257,13 +259,17 @@ class RunRetractCreditInput(BaseModel):
 
     Name exactly one of `run_id` and `since`; `until` goes with `since`. Each label
     (`used`, `evidence`, `harm`) gets an event of the opposite count, so the totals net to
-    what they were before it and the ledger keeps both."""
+    what they were before it and the ledger keeps both. With
+    retention_memory_usage_events_days above 0, only labels credited in its last N - 1
+    days are found: a window that starts earlier cancels the part inside them."""
 
     org: str
     namespace: str
     # The run whose credit to cancel ("" = none; set it or `since`, not both): the
     # caller's own labels on it, or every principal's for an admin of the namespace, who
-    # also reaches a run with labels but no ledger row there.
+    # also reaches a run with labels but no ledger row there. A run with no ledger row
+    # whose labels all left the usage retention answers as missing; one with a row
+    # answers with nothing retracted.
     run_id: str = Field(default="", max_length=128)
     # Start of the window (UTC), from the start of its second, at most 30 days before
     # `until`; set it or `run_id`, not both: the caller's own labels credited at or after

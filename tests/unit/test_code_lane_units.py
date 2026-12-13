@@ -109,6 +109,30 @@ def test_bind_sites_prefer_kinds_settle_a_class_over_its_constructors_on_either_
     assert bind_sites(caller, greeting, {"Greeting": unrelated}, prefer) == []
 
 
+def test_bind_sites_leaves_the_callers_own_definition_out_before_it_settles() -> None:
+    # a class, its constructor, and a function of the same name elsewhere in the file
+    pf = _pf(
+        "New();\n",
+        _sym("src.Ledger::Ledger", "class", 1, 1),
+        _sym("src.Ledger::Ledger::Ledger", "function", 1, 1),
+        _sym("src.B::Ledger", "function", 1, 1),
+    )
+    kinds, prefer = frozenset({"class", "function"}), frozenset({"class"})
+    left_out = {"new": SiteRule("calls", kinds, prefer_kinds=prefer)}
+    counted = {"new": SiteRule("calls", kinds, caller_counts=True, prefer_kinds=prefer)}
+    # from the class, two functions are left and neither wins; from `B::Ledger`, the class
+    # wins over its constructor
+    sites = [(1, "Ledger", "new", 0), (1, "Ledger", "new", 2)]
+    (edge,) = bind_sites(pf, sites, {}, left_out)
+    assert (edge.from_qualified_name, edge.to_qualified_name, edge.confidence) == (
+        "src.B::Ledger",
+        "src.Ledger::Ledger",
+        1.0,
+    )
+    # a rule the caller's own definition counts for keeps all three: no edge
+    assert bind_sites(pf, sites, {}, counted) == []
+
+
 def test_bind_lane_sites_reads_TOP_LEVEL_UNIT() -> None:
     pf = _pf("Log();\nvoid Log() { }\n", _sym("src.A::Log", "function", 2, 2))
     sites = [(1, "Log", "call", -1)]
@@ -180,6 +204,23 @@ def test_span_chunks_type_holding_methods_is_not_a_leaf() -> None:
     ]
 
 
+def test_span_chunks_a_comment_closer_above_a_unit_reads_no_higher_than_the_unit_before() -> None:
+    # a block comment opened on the last line of the unit before rides the next unit from
+    # the line after it, as a `// */` line under any opener does
+    src = "void A() { } /* the doc of B,\n   which runs on */\nvoid B() { }\n// */\nvoid C() { }\n"
+    pf = _pf(
+        src,
+        _sym("src.A::A", "function", 1, 1),
+        _sym("src.A::B", "function", 3, 3),
+        _sym("src.A::C", "function", 5, 5),
+    )
+    assert _units(pf) == [
+        ("function", "src.A::A", 1, 1),
+        ("function", "src.A::B", 2, 3),
+        ("function", "src.A::C", 4, 5),
+    ]
+
+
 def test_bodyless_unit_kind_is_not_a_unit() -> None:
     src = "interface IAudit\n{\n    void Audit();\n    void Log();\n}\n"
     pf = _pf(
@@ -195,6 +236,36 @@ def test_bodyless_unit_kind_is_not_a_unit() -> None:
     )
     assert (chunk.kind, chunk.scope) == ("function", "src.A::IAudit")
     assert chunk.symbol_ids == [s.id for s in pf.symbols]
+
+
+def test_an_oversize_unit_lists_each_member_once_in_the_first_piece_holding_its_line() -> None:
+    # every piece carries the unit, and a member rides the first piece its line is in, so a
+    # unit's pieces hold as many ids as it holds symbols: one member per line in IAudit, all
+    # of them on the one line of IOne, which the chunker cuts mid-line
+    audit_lines = "".join(f"    void M{i}();\n" for i in range(40))
+    one_line = "interface IOne { " + " ".join(f"void N{i}();" for i in range(40)) + " }\n"
+    audit = _sym("src.A::IAudit", "interface", 1, 43)
+    one = _sym("src.A::IOne", "interface", 44, 44)
+
+    def member(qn: str, line: int) -> Symbol:
+        return _sym(qn, "function", line, line, has_body=False)
+
+    units = [
+        (audit, [member(f"src.A::IAudit::M{i}", 3 + i) for i in range(40)]),
+        (one, [member(f"src.A::IOne::N{i}", 44) for i in range(40)]),
+    ]
+    members = [m for _, held in units for m in held]
+    pf = _pf("interface IAudit\n{\n" + audit_lines + "}\n" + one_line, audit, one, *members)
+    chunks = span_chunks(
+        pf, 200, unit_kinds=frozenset({"function"}), leaf_kinds=frozenset({"interface"})
+    )
+    for unit, held in units:
+        pieces = [c for c in chunks if c.scope == unit.qualified_name]
+        assert len(pieces) > 1 and all(c.symbol_ids[0] == unit.id for c in pieces)
+        assert [i for c in pieces for i in c.symbol_ids[1:]] == [m.id for m in held]
+        for m in held:
+            first = next(c for c in pieces if c.start_line <= m.start_line <= c.end_line)
+            assert m.id in first.symbol_ids
 
 
 def test_lane_modules_table_matches_LANE_UNIT_LANGS() -> None:

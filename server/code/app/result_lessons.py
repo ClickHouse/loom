@@ -305,8 +305,9 @@ def grep_paths(input: CodeGrepInput, out: CodeGrepOutput) -> list[str]:
 
 def search_paths(input: Any, out: Any) -> list[str]:
     # An abstained search's results are not stood behind, and a search over several
-    # repositories has no one team namespace: no lessons on either.
-    if out.abstain or len(input.namespaces) > 1:
+    # repositories, or over a repository group of any size, has no one team namespace:
+    # no lessons on any of them.
+    if out.abstain or len(input.namespaces) > 1 or input.repo_group.strip():
         return []
     return [u.path for u in out.results]
 

@@ -17,27 +17,54 @@ export interface ConversationHit {
   content_excerpt: string;
   ts: string;
   namespace?: string; // populated on cross-namespace search
-  ref?: string; // session:<id>#<n>
+  // session:<id>#<n>, which conversation.get reads around. Absent from a previous build's
+  // answer, whose hit opens its thread instead.
+  ref?: string;
   title?: string;
-  by?: string; // who said it, when not the caller
+  // Who wrote the session: "" when it is the caller, else the writer's name. Absent from a
+  // previous build's answer.
+  by?: string;
   // "evidence": a turn kept for memories from a session that was not recorded, so it has
   // no thread to open. Absent from a previous build's answer during a rolling upgrade.
   source?: "conversation" | "evidence";
+  // Whether the caller may delete the hit's whole session. Absent from a previous build's
+  // answer, which hides the delete.
+  deletable?: boolean;
+}
+
+/** What conversation.search answers. A previous build answers neither note. */
+export interface ConversationSearchAnswer {
+  hits: ConversationHit[];
+  /** One sentence saying why `hits` is empty. */
+  empty_note?: string;
+  /** More turns matched the words than one search scores: older matches were left out. */
+  lexical_truncated?: boolean;
+  /** The arguments the server did not apply: a previous build names `phrase` and `mine`. */
+  ignored_args?: string[];
 }
 
 export type SearchScope = "this" | "all_mine";
+
+/** lexical ranks by the words (BM25), semantic by meaning (embeddings, recorded turns only),
+ *  hybrid fuses both. */
+export type ConversationSearchMode = "hybrid" | "semantic" | "lexical";
 
 export async function searchConversations(
   id: Identity,
   query: string,
   opts: {
+    /** Keep only the turns that hold this exact phrase. */
+    phrase?: string;
+    search_mode?: ConversationSearchMode;
+    /** Only the sessions the caller wrote. */
+    mine?: boolean;
     thread_id?: string;
     role?: ChatRole;
     top_k?: number;
     namespace_scope?: SearchScope;
     agent?: string;
   } = {},
-): Promise<{ hits: ConversationHit[] }> {
+): Promise<ConversationSearchAnswer> {
   const body: Record<string, unknown> = {
     org: id.org,
     namespace: id.namespace,
@@ -49,9 +76,12 @@ export async function searchConversations(
     // Server default is "all_mine" (cross-namespace fan-out).
     ...(opts.namespace_scope ? { namespace_scope: opts.namespace_scope } : {}),
   };
+  if (opts.phrase) body["phrase"] = opts.phrase;
+  if (opts.search_mode) body["search_mode"] = opts.search_mode;
+  if (opts.mine) body["mine"] = true;
   if (opts.thread_id) body["thread_id"] = opts.thread_id;
   if (opts.role) body["role"] = opts.role;
-  return post<{ hits: ConversationHit[] }>("/v1/conversation.search", body);
+  return post<ConversationSearchAnswer>("/v1/conversation.search", body);
 }
 
 export interface ConversationThreadSummary {
@@ -90,6 +120,8 @@ export interface ConversationThreadDetail {
   messages: ConversationMessage[];
   /** The conversation.list cursor for the turns after these; absent at the end. */
   next_cursor?: string | null;
+  /** Whether the caller may delete this session; absent from a previous build's answer. */
+  deletable?: boolean;
 }
 
 /** Fetch one thread with its full message list, for the Conversations
@@ -109,6 +141,56 @@ export async function getConversationThread(
       thread_id,
       include_messages: true,
       limit: opts.limit ?? 200,
+    },
+    opts.signal,
+  );
+}
+
+/** One turn of a ref read. */
+export interface SessionTurn {
+  /** session:<id>#<n>: the turn's place in its session, as a search hit names it. */
+  ref: string;
+  said: "user" | "assistant";
+  ts: string;
+  /** Who wrote the turn: empty when it is the caller, else the writer's name. */
+  by: string;
+  content: string;
+  /** The turn was longer than the read returns, and `content` is cut. */
+  truncated: boolean;
+}
+
+/** What conversation.get answers for a `ref`: the hit's turn and its neighbours. */
+export interface ConversationWindow {
+  /** False when the ref's turn cannot be read: deleted, out of the caller's reach or held. */
+  found: boolean;
+  /** The ref's session. */
+  thread_id: string;
+  title: string;
+  /** Where the turns come from: a recorded conversation, or the turns kept for memories. */
+  source: "conversation" | "evidence" | "";
+  /** The namespace the session was read in. */
+  namespace: string;
+  turns: SessionTurn[];
+  /** Whether the caller may delete this session. */
+  deletable: boolean;
+}
+
+/** POST /v1/conversation.get with a search hit's `ref`: its turn and `window` turns on each
+ *  side (the server's default when unset), every agent's. The server looks for the session
+ *  in the addressed namespace, then in the caller's others. */
+export async function getConversationWindow(
+  id: Pick<Identity, "org" | "namespace">,
+  ref: string,
+  opts: { window?: number } & RequestOpts = {},
+): Promise<ConversationWindow> {
+  return post(
+    "/v1/conversation.get",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      agent: "*",
+      ref,
+      ...(opts.window !== undefined ? { window: opts.window } : {}),
     },
     opts.signal,
   );
@@ -277,13 +359,25 @@ export async function renameThread(
   return post("/v1/conversation.update", { org: id.org, namespace: id.namespace, agent, thread_id: threadId, title });
 }
 
-/** POST /v1/conversation.delete (ADMIN): tombstones the thread and its messages; the
- *  server asks for the thread id again as its confirmation. */
+/** What conversation.delete answers. A previous build answers neither `status` nor
+ *  `deleted_at`. */
+export interface ThreadDeleted {
+  total: number;
+  /** "in_progress" or "failed": the delete has not finished, and Loom retries it. */
+  status?: "in_progress" | "completed" | "failed";
+  deleted_at?: string | null;
+  erasure_id?: string;
+}
+
+/** POST /v1/conversation.delete: deletes the session for good, every agent's turns, when the
+ *  caller is an admin of the namespace or wrote all of it (403 when they wrote part of it,
+ *  404 when none). It sends `thread_id`, which every build reads, and the server asks for
+ *  the id again as its confirmation. */
 export async function deleteThread(
   id: Pick<Identity, "org" | "namespace">,
   agent: string,
   threadId: string,
-): Promise<{ total: number }> {
+): Promise<ThreadDeleted> {
   return post("/v1/conversation.delete", {
     org: id.org,
     namespace: id.namespace,

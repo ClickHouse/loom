@@ -162,8 +162,18 @@ export function retainFor(env = process.env) {
 
 /** Body for run.complete at SessionEnd. A session that went off the record
  *  (`view`) carries the mark, and while it is off no final text and no
- *  recalled keys. */
-export function completeBody(scope, payload, finalText, env = process.env, recalledKeys = [], view = null) {
+ *  recalled keys; any other carries which store it saved to, `storeWrites`
+ *  (lib/store-writes.mjs's storeWritesAtEnd, which the caller loads so that
+ *  this module's other importers do not). */
+export function completeBody(
+  scope,
+  payload,
+  finalText,
+  env = process.env,
+  recalledKeys = [],
+  view = null,
+  storeWrites = null,
+) {
   const body = {
     org: scope.org,
     namespace: scope.namespace,
@@ -180,6 +190,8 @@ export function completeBody(scope, payload, finalText, env = process.env, recal
   if (view?.off || view?.everOff) {
     body.metadata.off_record = true;
     body.metadata.off_record_spans = view.spans.length;
+  } else if (storeWrites) {
+    body.metadata.store_writes = storeWrites;
   }
   if (view?.off) {
     body.final_response = "";

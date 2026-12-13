@@ -372,8 +372,8 @@ async def admin_events_tail(
 async def admin_budget_violations(
     input: BudgetViolationsInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> BudgetViolationsOutput:
-    """Aggregate recent `budget.violated` events (loom.events)
-    for ops alerting."""
+    """Aggregate recent `budget.violated` events (loom.events): a sampled
+    per-namespace drill-down of the requests over their latency budget."""
     since_seconds = input.since_seconds
     orgs = await _orgs_to_read(
         auth,

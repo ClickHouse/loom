@@ -208,6 +208,19 @@ deadline), or when a leg of it fails for most of the orgs it serves, as
 [source failures and the worker's health](../features/knowledge.md#source-failures-and-the-workers-health)
 describes.
 
+On a ClickHouse-only deployment, a server or Lite, the answer also carries `objectives` when
+`requests` is `read`, judged by the chart's burn-rate thresholds and windows for the org:
+`server_faults` once the org has calls in the last 6 hours, then `latency` for each SLO
+class with `ok` calls in them. Each row gives the `calls` the objective counted in the last
+hour (every call, or the class's `ok` calls), how many of them `missed` it (failed on the
+server, or ran past their op's budget), `burn` (their share over the 0.1% or 1% the
+[objective](#request-objectives) allows) and `state`, `fast_burn`, `slow_burn` or `within`.
+The same statement reads the failures and the objectives, so a poll reads the rollup once. A
+burn is no incident and never makes `status` `degraded`: a client that wants to act on it
+reads `state`. Under the Postgres authority `objectives` is null, and the chart's alerts
+hold the objectives: the rollup is sorted by SLO class and minute before org, so each org's
+poll would read every org's rows of 6 hours.
+
 ### Smoke test
 
 After a deploy, write and read one memory end to end:
@@ -426,13 +439,12 @@ Under the Postgres authority each commit keeps its org's usage counters, and the
 ### Server-fault SLO
 
 `loom.requests` counts the ledger rows `loom_telemetry.sli_minute` counts, by
-`loom.operation`, `loom.transport`, `loom.slo_class` and `loom.status_class` (`ok`,
-`client`, `server`); a failure's code is on `loom.request.errors`. Two kinds of refusal
-write no ledger row and are added from their own counters: a bearer refused because the
-revocation list is not loaded (`loom.auth.refusals{reason="unavailable"}`) and a 503 a
-process answers before any route runs (`loom.process.refusals`). The share of requests
-that failed on the server, over 10 minutes, in the names an OTLP-to-Prometheus export
-gives:
+`loom.operation`, `loom.transport`, `loom.slo_class`, `loom.status_class` (`ok`, `client`,
+`server`) and `loom.over_budget`; a failure's code is on `loom.request.errors`. Two kinds of
+refusal write no ledger row and are added from their own counters: a bearer refused because
+the revocation list is not loaded (`loom.auth.refusals{reason="unavailable"}`) and a 503 a
+process answers before any route runs (`loom.process.refusals`). The share of requests that
+failed on the server, over 10 minutes, in the names an OTLP-to-Prometheus export gives:
 
 ```promql
 (
@@ -465,11 +477,12 @@ gives:
   Both biases read toward a fault, and only while the revocation list is unloaded or the
   process refuses everything. The other refusal reasons (`missing`, `malformed`,
   `expired`, `revoked`, `invalid`) are the caller's and stay out of both terms.
-- Process refusals: `AUTH_UNAVAILABLE` (a cell whose rows do not let it serve, or a
-  process its cell state gates), `CONFIG_DRIFT`, `MODEL_CHANGE_IN_PROGRESS` and
-  `GATEWAY_REQUIRED` are server faults; silence the alert for a planned model change.
-  `PROCESS_STOPPING` is the drain of every rolling restart and is left out by name, so a
-  code added later counts as a fault until this page says otherwise.
+- Process refusals: `AUTH_UNAVAILABLE` (a cell whose rows do not let it serve, or a process
+  its cell state gates), `CONFIG_DRIFT`, `MODEL_CHANGE_IN_PROGRESS` and `GATEWAY_REQUIRED`
+  are server faults; for a planned model change silence both server-fault burns,
+  `alertname=~"LoomServerFault(Fast|Slow)Burn"`. `PROCESS_STOPPING` is the drain of every
+  rolling restart and is left out by name, so a code added later counts as a fault until
+  this page says otherwise.
 - Refusals without a ledger row have no SLO class, so per-class panels leave them out.
 - Latency panels read `loom_request_duration_milliseconds` at `loom_status_class="ok"`:
   every refusal made before dispatch is recorded too, at 0 ms.
@@ -478,6 +491,42 @@ gives:
   `loom.process.refusals`. The selectors above match none of its series, so the ratio
   reads the upgraded replicas alone; total-traffic panels that sum without a status class
   add both builds.
+
+### Request objectives
+
+Two objectives over 30 days read `loom.requests`:
+
+- **Latency:** 99% of each SLO class's `ok` requests finish within their op's latency
+  budget. A budget is a p99, so a class whose budgets hold has 1% of its requests over
+  them. `loom.over_budget` is `true` on an `ok` request whose `latency_ms` passed its
+  `budget_ms`, the requests `sli_minute` counts `slow`, and `false` on every other request.
+- **Server faults:** 99.9% of requests do not fail on the server, by the
+  [server-fault ratio](#server-fault-slo).
+
+The chart's `objectives` group alerts when an objective's error budget, the 1% or 0.1% it
+leaves, burns too fast over a long window and a short one:
+
+| Alert                                                              | Windows                | Burn rate | Spends        | Severity |
+| ------------------------------------------------------------------ | ---------------------- | --------- | ------------- | -------- |
+| [`LoomLatencyBudgetFastBurn`](alerts.md#loomlatencybudgetfastburn) | 1 hour and 5 minutes   | 14.4      | 2% in 1 hour  | warning  |
+| [`LoomLatencyBudgetSlowBurn`](alerts.md#loomlatencybudgetslowburn) | 6 hours and 30 minutes | 6         | 5% in 6 hours | warning  |
+| [`LoomServerFaultFastBurn`](alerts.md#loomserverfaultfastburn)     | 1 hour and 5 minutes   | 14.4      | 2% in 1 hour  | critical |
+| [`LoomServerFaultSlowBurn`](alerts.md#loomserverfaultslowburn)     | 6 hours and 30 minutes | 6         | 5% in 6 hours | warning  |
+
+- The short window ends an alert within minutes of the burn stopping.
+- A latency burn needs at least 20 `ok` requests of its class in the long window, and a
+  fault burn at least 5 faults, so one slow request or one fault on a quiet deployment
+  fires nothing.
+- The latency fast burn is a warning, not a page: no production deployment has confirmed
+  the op budgets.
+- The latency ratio reads `loom_over_budget="true"` over every `ok` request, so a series
+  without the attribute can only lower it.
+
+A ClickHouse-only deployment without Prometheus, Lite included, reads both objectives'
+states for its org from [`ops.incidents`](#opsincidents)' `objectives`, by the same
+thresholds and windows over `sli_minute`. They are the org's alone and leave out
+`ops.incidents`' own polls, and the server-fault share leaves out the two refusals
+`sli_minute` holds no row for, which the ratio above adds.
 
 ### Pipeline SLOs
 
@@ -805,7 +854,12 @@ that passes the endpoint's checks records one span with
 | `loom.benchmark.run_id`, `.case_id`, `.variant`        | Supplied evaluator correlation                                                         |
 
 Origin and the supplied IDs are caller-declared. They grant no permissions and
-never change the stored session, tenant identity or capture consent. A caller
+never change a memory row's session, the tenant identity or capture consent. A
+code call's trace and outcome rows store the declared conversation in their
+`session_id` column and a client derived from the declared one in their
+`client` column, and a trace row stores the declared origin in its `origin`
+column, all as telemetry
+([agent-use telemetry](../architecture/agent-use-telemetry.md)). A caller
 cannot declare `worker`; the server sets it on its own worker passes, which
 are not received calls. Use opaque IDs, never credentials or prompt text:
 accepted IDs are exported as supplied. Over HTTP they are recorded before the

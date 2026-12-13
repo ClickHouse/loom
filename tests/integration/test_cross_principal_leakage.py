@@ -207,6 +207,7 @@ _CODE_PLANE_UNPROBED = {
     "code.context_pack",
     "code.context_packs",
     "code.coverage",
+    "code.diagram",
     "code.enclosing",
     "code.examples",
     "code.history",
@@ -506,6 +507,8 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
         "erasure_id": seed.erasure_id or str(uuid.uuid4()),
         "file": "canary.py",
         "path": "canary.py",
+        # A commit is 40 lower-case hex characters.
+        "base_commit": "a" * 40,
         "ranges": ["canary.py:1-2"],
         "session_id": "-",
         "user_id": "-",
@@ -1814,6 +1817,25 @@ def test_org_level_lookups_do_not_bypass_the_namespace(control_plane_url, seed, 
         assert r.status_code in _OK_STATUSES and not seed.leaked(r.text)
 
 
+def test_changed_paths_of_an_unreadable_namespace_lists_no_path(
+    control_plane_url, seed, tokens
+) -> None:
+    """`code.changed_paths` names its namespace in the body, so the transport's scope gate
+    refuses a caller who cannot read it before the handler reads any mirror: the
+    refusal `code.index_status` gets there, with no `paths` and no `known`."""
+    scope = {"org": seed.org, "namespace": seed.ns_a}
+    body = {**scope, "base_commit": "a" * 40}
+    for who in ("b_writer", "b_viewer", "other_org"):
+        r = _post(control_plane_url, tokens[who], "code.changed_paths", body)
+        status = _post(control_plane_url, tokens[who], "code.index_status", scope)
+        assert r.status_code == status.status_code == 403, f"{who}: {r.text[:200]}"
+        answer = r.json()
+        assert answer["detail"]["code"] == status.json()["detail"]["code"], r.text[:200]
+        assert "paths" not in answer and "known" not in answer, f"{who}: {r.text[:200]}"
+    r = _post(control_plane_url, tokens["a_writer"], "code.changed_paths", body)
+    assert r.status_code == 200 and "known" in r.json(), r.text[:200]
+
+
 def test_a_viewer_adds_no_repository(control_plane_url, seed, tokens) -> None:
     """`code.repo.add` names no namespace, so the token's own role decides: it makes a
     namespace, its caller's admin grant and an indexing job. Tenant B's viewer and a
@@ -2127,6 +2149,46 @@ def test_writes_addressed_by_id_do_not_cross_the_namespace(control_plane_url, se
     assert after.get("value") == before.get("value") and after.get("version") == before.get(
         "version"
     )
+
+
+def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(
+    control_plane_url, seed, tokens
+) -> None:
+    """conversation.delete names a session by its id. A writer of namespace B, in A's
+    namespace or its own, and a principal of another org get the answer an unknown id
+    gets, a 404 in the caller's own namespace, and A's session stays."""
+    unknown = f"thread-{uuid.uuid4().hex[:6]}"
+
+    def delete(who: str, org: str, namespace: str, session: str) -> httpx.Response:
+        body = {"org": org, "namespace": namespace, "agent": "a"}
+        body |= {"thread_id": session, "confirm_thread_id": session}
+        return _post(control_plane_url, tokens[who], "conversation.delete", body)
+
+    other = f"{seed.org}-other"
+    asks = [
+        ("b_writer", seed.org, seed.ns_a),
+        ("b_writer", seed.org, seed.ns_b),
+        ("other_org", seed.org, seed.ns_a),
+        ("other_org", other, seed.ns_a),
+    ]
+    for who, org, namespace in asks:
+        real = delete(who, org, namespace, seed.thread_id)
+        absent = delete(who, org, namespace, unknown)
+        assert real.status_code == absent.status_code, (who, namespace, real.text)
+        assert real.status_code in (403, 404), (who, namespace, real.text)
+        same = real.text.replace(seed.thread_id, "<id>") == absent.text.replace(unknown, "<id>")
+        assert same, (who, namespace, real.text, absent.text)
+        assert not seed.leaked(real.text)
+    assert delete("b_writer", seed.org, seed.ns_b, seed.thread_id).status_code == 404
+
+    kept = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "conversation.get",
+        {"org": seed.org, "namespace": seed.ns_a, "agent": "a", "thread_id": seed.thread_id},
+    )
+    assert kept.status_code == 200 and kept.json()["found"] is True, kept.text
+    assert kept.json()["msg_count"] >= 1
 
 
 def test_apply_everywhere_other_org_reads_not_found(control_plane_url, seed, tokens) -> None:
@@ -9427,3 +9489,96 @@ def test_a_ref_is_never_read_in_a_namespace_the_caller_cannot_read(control_plane
     for token in (bob, mallory):
         addressed = call(token, ns_a, "conversation.get", read)
         assert addressed.status_code == 403 and nonce not in addressed.text
+
+
+def test_an_import_undo_by_another_writer_removes_nothing(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """`conversation.undo_import` reaches only the caller's own turns. Another writer of
+    the namespace, a person or a token, sending the importer's batch id answers zeros, as
+    for a batch that never existed; a writer of another namespace or org is refused or
+    answers zeros. Every turn stays live until the importer's own undo removes them."""
+    org, ns = unique_org("leak-import-undo"), "desk"
+    scope = {"org": org, "namespace": ns}
+
+    def token(subject: str, *, namespaces: list[str] | None = None, **kw: Any) -> str:
+        return mint_test_token(
+            org=kw.pop("org", org),
+            namespaces=namespaces or [ns],
+            roles=kw.pop("roles", ["writer"]),
+            subject=f"{subject}-{uuid.uuid4().hex[:6]}",
+            **kw,
+        )
+
+    def ok(who: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        r = _post(control_plane_url, who, op, {**scope, **body})
+        assert r.status_code == 200, (op, r.text[:300])
+        return dict(r.json())
+
+    importer = token("importer")
+    ok(token("owner", roles=["admin"]), "conversation.set_logging", {"enabled": True})
+    batch, ts = f"imp_{uuid.uuid4().hex[:16]}", datetime.now(UTC) - timedelta(days=1)
+    threads = [f"thr-{_canary()}" for _ in range(2)]
+    for i, (tid, mid) in enumerate([(threads[0], "m-1"), (threads[0], "m-2"), (threads[1], "m-3")]):
+        stored = ok(
+            importer,
+            "conversation.import",
+            {
+                "agent": "a",
+                "thread_id": tid,
+                "msg_id": mid,
+                "role": "user",
+                "content": f"imported turn {mid}",
+                "ts": (ts + timedelta(seconds=i)).isoformat(),
+                "metadata": {"import_batch": batch},
+            },
+        )
+        assert (stored["stored"], stored["reason"]) == (True, ""), stored
+
+    def live() -> int:
+        return int(
+            ch_client.query(
+                "SELECT count() FROM loom.conversations WHERE org = {org:String} "
+                "AND namespace = {ns:String} AND tombstoned_at IS NULL",
+                parameters={"org": org, "ns": ns},
+            ).result_rows[0][0]
+        )
+
+    def undo(who: str, batch_id: str, *, dry_run: bool) -> httpx.Response:
+        body = {**scope, "batch_id": batch_id, "dry_run": dry_run}
+        return _post(control_plane_url, who, "conversation.undo_import", body)
+
+    nothing = {"turns_removed": 0, "threads": 0, "more": False}
+    unknown = f"imp_{uuid.uuid4().hex[:16]}"
+    peers = {
+        "token": token("peer"),
+        "person": token("person", is_service_account=False),
+        "admin": token("peer-admin", roles=["admin", "writer"]),
+    }
+    for name, who in peers.items():
+        for dry_run in (True, False):
+            for batch_id in (batch, unknown):
+                r = undo(who, batch_id, dry_run=dry_run)
+                assert r.status_code == 200, (name, r.text[:300])
+                assert {**r.json(), "batch_id": None} == {**nothing, "batch_id": None}, name
+    outsiders = {
+        "other namespace": token("elsewhere", namespaces=["elsewhere"]),
+        "other org": token("mallory", org=f"{org}-other", namespaces=["*"]),
+    }
+    for name, who in outsiders.items():
+        for dry_run in (True, False):
+            r = undo(who, batch, dry_run=dry_run)
+            assert r.status_code in _OK_STATUSES, (name, r.text[:300])
+            if r.status_code == 200:
+                assert {**r.json(), "batch_id": None} == {**nothing, "batch_id": None}, name
+    assert live() == 3
+
+    assert ok(importer, "conversation.undo_import", {"batch_id": batch, "dry_run": True}) == {
+        "batch_id": batch,
+        "turns_removed": 3,
+        "threads": 2,
+        "more": False,
+    }
+    removed = ok(importer, "conversation.undo_import", {"batch_id": batch})
+    assert (removed["turns_removed"], removed["more"]) == (3, False), removed
+    assert live() == 0
