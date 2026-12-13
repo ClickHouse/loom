@@ -45,8 +45,10 @@ subject ending `(#N)`), a rebase-merged pull request (commits GitHub committed a
 time) or a series of direct commits with one committer and one commit time. For each
 unit it moves the clone's trunk to the unit's tip, calls `code.refresh` with `wait` until
 the index and the documents leg are there, and runs the anchor worker's reconcile and
-follow passes until the trunk is checked at the tip and neither pass finds work. The open
-parts of the repository's marks are then compared with the unit before.
+follow passes until the trunk is checked at the tip and neither pass finds work or fails:
+a pass that fails on the same document or repository for ten rounds stops the run, and the
+worker's log names it. The open parts of the repository's marks are then compared with the
+unit before.
 
 It writes to `out/`: `marks.jsonl` (each part opened or closed), `suppressed.jsonl` (each
 change the `doc_only`, `member_only` or `companion` rule advanced without a part),
@@ -74,7 +76,7 @@ labels, drawn within it. A row's `top_up` names the marginals that drew it; an e
 `top_up` is part of the overall figure. A marginal with fewer than 30 parts in the whole
 replay is labelled entirely and reported as small. The same seed draws the same rows.
 
-For each row, open the section and the code change: `diff_url` on GitHub, else
+For each row, open the section and its unit's code change: `diff_url` on GitHub, else
 `git --git-dir work/<host>/<owner>/<name>.git diff <revs>`. Then set:
 
 - `label`: `real_drift` when the section no longer says what the code does, else `noise`;
@@ -151,7 +153,8 @@ corpus out of commits.
 
 `sample` takes up to 100 documents with flags. A person opens each original and labels
 each flagged passage `visible` (a reader of the rendered document sees it) or `hidden`.
-Any flag on a scan fails the run.
+Any flag on a scan fails the run. A document the extractor refused was not read: it counts
+toward none of the 1,000, so replace it in the manifest and extract again.
 
 ## 5. Ledger joins
 

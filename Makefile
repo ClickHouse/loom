@@ -468,13 +468,14 @@ bench-code-legs:
 # state. It indexes for hours, so it runs only on request; with the fake embedder and LLM in
 # the env file it calls no provider. A killed run continues where it stopped. The labels and
 # their score follow by hand (bench/living_docs_label.py):
-#   make bench-living-docs REPOS="mono=<url> lib=<url> svc=<url>" ENV_FILE=$PWD/.env
+#   make bench-living-docs REPOS="mono=<url> lib=<url> svc=<url>" LOOM_ENV_FILE=<its .env>
 bench-living-docs:
-	@$(BENCH_PYTHON) bench/living_docs_replay.py --env-file $(or $(ENV_FILE),$(CURDIR)/.env) \
+	@test -n "$(LOOM_ENV_FILE)" || (echo "LOOM_ENV_FILE must name the private ClickHouse's env file"; exit 1)
+	@$(BENCH_PYTHON) bench/living_docs_replay.py --env-file $(LOOM_ENV_FILE) \
 		--out $(or $(OUT),/tmp/loom_living_docs) --work $(or $(WORK),/tmp/loom_living_docs_work) \
 		$(foreach r,$(REPOS),--repo $(r))
 	@$(BENCH_PYTHON) bench/living_docs_search_replay.py \
-		--env-file $(or $(ENV_FILE),$(CURDIR)/.env) --replay $(or $(OUT),/tmp/loom_living_docs) \
+		--env-file $(LOOM_ENV_FILE) --replay $(or $(OUT),/tmp/loom_living_docs) \
 		--seed $(or $(SEED),7) $(if $(CAPTURED),--captured $(CAPTURED))
 
 bench-clickgap-replay:

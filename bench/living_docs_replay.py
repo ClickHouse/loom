@@ -18,8 +18,8 @@ file names (`loom-dev-setup`):
     units     the clone's trunk moved to the unit's tip; `code.refresh` with `wait` until
               the index and the documents leg are at the tip; the anchor worker's reconcile
               and follow passes until the trunk is checked at the tip and neither pass finds
-              work; then the open parts of the repository's marks compared with the unit
-              before.
+              work or fails; then the open parts of the repository's marks compared with the
+              unit before.
 
 The remote is the clone's path relative to --work, `<host>/<owner>/<name>.git`, which the
 replay runs in: the mirror fetches it as it fetches any remote, and the repository's id is
@@ -99,7 +99,8 @@ UNIT_COLUMNS = (
     "parts",
     "closed",
 )
-# the anchor worker's counts that mean a pass found work
+# the anchor worker's counts that mean a pass found work, or left some: the next pass tries
+# again what one failed on
 PASS_WORK_COUNTS = (
     "raised",
     "advanced",
@@ -109,6 +110,7 @@ PASS_WORK_COUNTS = (
     "reparsed",
     "gone",
     "busy",
+    "errors",
 )
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _PR_SUFFIX = re.compile(r"\(#(\d+)\)\s*$")
@@ -232,14 +234,12 @@ def remote_of(url: str) -> str:
 
 
 def diff_fields(url: str, base: str, tip: str) -> dict[str, str]:
-    """Where a labeller reads `tip`'s changes since `base`, or the commit's own when `base`
-    is '': `diff_url`, its GitHub page ('' on another host), and `revs`, what `git diff`
-    takes in the clone (`tip^..tip`: the commit against its first parent, which a merge's
-    `tip^!` is not: that is its combined diff, empty for a clean merge)."""
+    """Where a labeller reads a unit's changes from `base` to `tip`: `diff_url`, their
+    GitHub page ('' on another host), and `revs`, what `git diff` takes in the clone. A
+    merge's unit starts at its first parent, so this is what the merge brought in, not its
+    combined diff (empty for a clean merge)."""
     m = _GITHUB.search(url.removesuffix(".git"))
     page = f"https://github.com/{m.group(1)}/{m.group(2)}" if m else ""
-    if not base:
-        return {"diff_url": page and f"{page}/commit/{tip}", "revs": f"{tip}^..{tip}"}
     return {"diff_url": page and f"{page}/compare/{base}...{tip}", "revs": f"{base}..{tip}"}
 
 
@@ -299,7 +299,9 @@ def part_row(
     event: str, repository: str, unit: Unit, url: str, mark: Any, part: Any
 ) -> dict[str, Any]:
     """A marks.jsonl row. `change_kind` is the part's signature or body for a `changed`
-    part, else its state (moved, missing, unresolved)."""
+    part, else its state (moved, missing, unresolved). `diff_url` and `revs` span the whole
+    unit: `commit` is the newest of its commits that changed the part's file, which in a
+    series of several need not be the one that changed the symbol."""
     from server.knowledge.domain.marks import closer_of
 
     row = {
@@ -318,12 +320,7 @@ def part_row(
         "change_kind": part["change_kind"] if part["state"] == "changed" else part["state"],
         "def_kind": part["def_kind"],
         "commit": part["first_commit"],
-        # the commit that changed the code, else the whole unit
-        **(
-            diff_fields(url, "", part["first_commit"])
-            if part["first_commit"]
-            else diff_fields(url, unit.base, unit.tip)
-        ),
+        **diff_fields(url, unit.base, unit.tip),
         "opened_at": part["opened_at"],
     }
     if event == "closed":
@@ -450,9 +447,15 @@ def run_cli(work: Path, *args: str) -> None:
     subprocess.run([sys.executable, "-m", "server.cli", *args], check=True, cwd=work, env=env)
 
 
+def idle(passes: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether the anchor worker's passes found no work and failed on nothing: a unit is
+    recorded only once its marks are all written."""
+    return not any(p[k] for p in passes for k in PASS_WORK_COUNTS)
+
+
 async def reach(org: str, ns: str, tip: str) -> None:
     """`code.refresh` with wait until the index and the documents leg are at `tip`, then the
-    anchor worker until the trunk is checked at `tip` and its passes find no work."""
+    anchor worker until the trunk is checked at `tip` and its passes are idle."""
     from server.code.api.models_ingest import CodeRefreshInput
     from server.code.app.ingest import handle_code_refresh
     from server.code.domain.index import repo_documents
@@ -474,10 +477,12 @@ async def reach(org: str, ns: str, tip: str) -> None:
     for _ in range(ROUNDS_MAX):
         passes = [await doc_anchors.run_reconcile_pass(), await doc_anchors.run_pass()]
         checked = await repo.get_state(org, ns, CHECKED_MARK) == tip
-        idle = not any(p[k] for p in passes for k in PASS_WORK_COUNTS)
-        if idle and (checked or not await document_anchors.holds_live(org, ns)):
+        if idle(passes) and (checked or not await document_anchors.holds_live(org, ns)):
             return
-    raise SystemExit(f"{ns}: the anchor worker was not idle at {tip[:12]} in {ROUNDS_MAX} rounds")
+    raise SystemExit(
+        f"{ns}: the anchor worker was not idle at {tip[:12]} in {ROUNDS_MAX} rounds"
+        " (its log names what a pass failed on)"
+    )
 
 
 async def baseline(spec: Spec, rs: dict[str, Any], org: str, work: Path) -> None:

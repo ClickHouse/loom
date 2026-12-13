@@ -249,15 +249,11 @@ def rate_of(rows: Iterable[Mapping[str, Any]], real: str = "real_drift") -> Rate
     return Rate(labelled.count(real), len(labelled))
 
 
-def marginal_rows(
-    rows: Iterable[Mapping[str, Any]], marginal: Marginal, *, small: bool
-) -> list[Mapping[str, Any]]:
-    """The rows a marginal's estimate reads: its uniform rows and its own top-ups, or every
-    row in it when the marginal is small (labelled whole, so no draw biases it)."""
+def marginal_rows(rows: Iterable[Mapping[str, Any]], marginal: Marginal) -> list[Mapping[str, Any]]:
+    """The rows a marginal's estimate reads: its uniform rows and its own top-ups, which
+    for a small marginal are every row in it (`draw` labels it whole)."""
     key = marginal.key
-    return [
-        r for r in rows if marginal.holds(r) and (small or not r["top_up"] or key in r["top_up"])
-    ]
+    return [r for r in rows if marginal.holds(r) and (not r["top_up"] or key in r["top_up"])]
 
 
 def top_reasons(rows: Iterable[Mapping[str, Any]], k: int = 3) -> list[str]:
@@ -272,16 +268,13 @@ def small_marginals(marks: Iterable[Mapping[str, Any]]) -> frozenset[str]:
 
 
 def decide(labels: Sequence[Mapping[str, Any]], small: frozenset[str]) -> dict[str, Any]:
-    """The release decision on labelled marks, body first (module docstring)."""
-
-    def read(marginal: Marginal) -> list[Mapping[str, Any]]:
-        return marginal_rows(labels, marginal, small=marginal.key in small)
-
-    body_fails = fails(rate_of(read(BODY)))
+    """The release decision on labelled marks, body first (module docstring). `small`
+    names the small marginals, as the score reports them."""
+    body_fails = fails(rate_of(marginal_rows(labels, BODY)))
     # labelled body marks no longer demote, so they no longer count against a channel or
     # the overall figure
     channels = WITHOUT_BODY if body_fails else BY_CHANNEL
-    scored = {mg.key: read(mg) for mg in (*channels, *BY_KIND)}
+    scored = {mg.key: marginal_rows(labels, mg) for mg in (*channels, *BY_KIND)}
     marginals = {key: rate_of(rows) for key, rows in scored.items()}
     uniform = [r for r in labels if not r["top_up"] and not (body_fails and BODY.holds(r))]
     overall = rate_of(uniform)

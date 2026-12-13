@@ -39,7 +39,9 @@ from bench.living_docs_replay import (
     Spec,
     Unit,
     diff_fields,
+    idle,
     part_id,
+    part_row,
     plan_units,
     quiet_rules_watched,
     suppressed_rows,
@@ -66,7 +68,7 @@ def mark(i: int, channel: str, change_kind: str, repository: str = "lib") -> dic
         "change_kind": change_kind,
         "def_kind": "leaf",
         "diff_url": "",
-        "revs": "c1^..c1",
+        "revs": "c0..c1",
     }
 
 
@@ -336,6 +338,37 @@ def test_a_part_keeps_its_id_when_its_section_relocates_and_its_anchor_is_re_key
     assert part_id(episode, part | {"opened_at": "t1"}) != pid
 
 
+def test_a_part_links_its_whole_unit_where_a_series_changed_the_symbol_before_its_file() -> None:
+    """A rebase-merged series of four: c2 changed `Invoice.total`, c4 another function of
+    its file, so the part's commit is c4. The labeller reads c0..c4, which holds c2."""
+    unit = Unit("c4", "c0", "rebase", 4, "")
+    episode = SimpleNamespace(
+        mark_id="m-1",
+        namespace="code-lib",
+        source_uri="repo-doc:r:docs/a.md",
+        section_path=["Billing", "Totals"],
+        section_key="s1",
+    )
+    part = {"channel": "inline", "declared": "Invoice.total", "opened_at": "t0"}
+    part |= {"kind": "symbol", "state": "changed", "change_kind": "body", "def_kind": "leaf"}
+    part["first_commit"] = "c4"  # the newest commit of the unit that changed billing.py
+    row = part_row("opened", "lib", unit, "https://github.com/o/n.git", episode, part)
+    assert (row["commit"], row["revs"]) == ("c4", "c0..c4")
+    assert row["diff_url"] == "https://github.com/o/n/compare/c0...c4"
+    assert (row["section"], row["change_kind"]) == ("Billing › Totals", "body")
+
+
+def test_a_pass_that_failed_on_a_document_leaves_the_unit_unrecorded() -> None:
+    """A document whose re-parse fails reparses nothing: its marks come with a later pass."""
+    from server.knowledge.app.anchor_pass import AnchorPassResult
+
+    quiet = AnchorPassResult().as_dict()
+    assert idle([quiet, quiet])
+    failed = AnchorPassResult(errors=["reconcile o/code-lib/repo-doc:r:docs/a.md: boom"])
+    assert not idle([failed.as_dict(), quiet])
+    assert not idle([quiet, AnchorPassResult(busy=1).as_dict()])
+
+
 def test_a_unit_counts_the_marks_it_opened_once_per_section_and_its_parts_apart() -> None:
     """Three names one section cites change: one mark of three parts. A part added to a
     mark open before is a part, not a mark."""
@@ -524,9 +557,9 @@ async def test_a_suppressed_sample_names_the_section_and_scores_per_rule(
     ["https://github.com/o/n.git", "git@github.com:o/n.git", "ssh://git@github.com/o/n"],
 )
 def test_a_github_remote_in_any_form_links_its_diffs(url: str) -> None:
-    assert diff_fields(url, "", "c1") == {
-        "diff_url": "https://github.com/o/n/commit/c1",
-        "revs": "c1^..c1",
+    assert diff_fields(url, "b", "t") == {
+        "diff_url": "https://github.com/o/n/compare/b...t",
+        "revs": "b..t",
     }
 
 
@@ -577,16 +610,19 @@ def hidden_run(
     scan_flag: bool = False,
     html: int = 300,
     stamped: int = STAMPED_MIN,
+    failed_scans: int = 0,
 ) -> dict[str, Any]:
-    """The hidden-text score of the planned corpus (but `html` HTML documents and `stamped`
-    stamped scans), with a flagged DOCX passage per label and, when asked, a flag on a scan."""
+    """The hidden-text score of the planned corpus (but `html` HTML documents, `stamped`
+    stamped scans and `failed_scans` scans the extractor refused), with a flagged DOCX
+    passage per label and, when asked, a flag on a scan."""
     plan = {"docx": 400, "html": html, "pdf": 300}
     docs = [
-        {"path": f"{kind}/{i}", "kind": kind, "corpus": "c"}
+        {"path": f"{kind}/{i}", "kind": kind, "corpus": "c", "flags": 0}
         | {"scan": kind == "pdf" and i < 100, "stamped": kind == "pdf" and i < stamped}
-        | {"checked": True, "flags": 0, "error": ""}
+        | {"checked": not failed, "error": "not a PDF" if failed else ""}
         for kind, n in plan.items()
         for i in range(n)
+        for failed in [kind == "pdf" and i < failed_scans]
     ]
     flags = [
         {"flag_id": f"docx/{i}#b1", "path": f"docx/{i}", "kind": "docx", "scan": False}
@@ -624,6 +660,17 @@ def test_hidden_text_passes_at_half_a_percent_on_the_planned_corpus_fully_labell
 def test_a_flag_on_a_scan_fails_the_hidden_text_run(tmp_path: Path) -> None:
     report = hidden_run(tmp_path, ["hidden"] * 200, scan_flag=True)
     assert report["scan_flags"] == 1 and not report["passes"]
+
+
+def test_scans_the_extractor_refused_are_not_read_and_fail_the_hidden_text_run(
+    tmp_path: Path,
+) -> None:
+    """No scan flagged, as none was read: the corpus is short of its scans and its PDFs."""
+    report = hidden_run(tmp_path, ["visible"] + ["hidden"] * 199, failed_scans=100)
+    corpus = report["corpus"]
+    assert report["scan_flags"] == 0
+    assert (corpus["scans"], corpus["stamped"], corpus["kinds"]["pdf"]) == (0, 0, 200)
+    assert corpus["errors"] == 100 and not corpus["as_planned"] and not report["passes"]
 
 
 def test_a_parser_defect_fails_its_document_and_the_corpus_run_goes_on(

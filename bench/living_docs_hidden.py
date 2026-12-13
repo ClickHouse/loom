@@ -106,11 +106,13 @@ def draw(flags: Sequence[Mapping[str, Any]], n: int, seed: int) -> list[dict[str
 
 def make_up(docs: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     """The corpus's documents by kind, its scans and its stamped scans, against MAKE_UP,
-    SCANS_MIN and STAMPED_MIN."""
+    SCANS_MIN and STAMPED_MIN: a document whose extraction failed was never read, so it
+    counts toward none of them."""
     listed = list(docs)
-    kinds = Counter(d["kind"] for d in listed)
-    scans = sum(1 for d in listed if d["scan"])
-    stamped = sum(1 for d in listed if d["scan"] and d["stamped"])
+    read = [d for d in listed if not d["error"]]
+    kinds = Counter(d["kind"] for d in read)
+    scans = sum(1 for d in read if d["scan"])
+    stamped = sum(1 for d in read if d["scan"] and d["stamped"])
     return {
         "kinds": dict(sorted(kinds.items())),
         "scans": scans,
@@ -119,7 +121,7 @@ def make_up(docs: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         and scans >= SCANS_MIN
         and stamped >= STAMPED_MIN,
         "unchecked": sum(1 for d in listed if not d["checked"]),
-        "errors": sum(1 for d in listed if d["error"]),
+        "errors": len(listed) - len(read),
     }
 
 
