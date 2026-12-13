@@ -49,6 +49,7 @@ from server.settings import settings
 from tests.integration._resources import past_rate_limit_sync, unique_org
 from tests.integration._sources import CONFIG as SOURCE_CONFIG
 from tests.integration._sources import seed_source
+from tests.integration._suite_reads import SuiteReads
 from tests.integration.test_source_worker_turn_ch import DIGEST as WORKER_DIGEST
 from tests.integration.test_source_worker_turn_ch import HOME as WORKER_HOME
 from tests.integration.test_source_worker_turn_ch import HOST as WORKER_HOST
@@ -1060,19 +1061,6 @@ async def test_the_source_status_lists_the_held_files_with_their_hashes(
     assert narrowed["checks_held_total"] == 2
 
 
-async def _statements(ch: Any, tag: str) -> dict[str, int]:
-    """How many statements tagged `tag` read the suites and their result sets."""
-    await ch.execute("SYSTEM FLUSH LOGS query_log")
-    rows = await ch.query_all(
-        "SELECT countIf(positionCaseInsensitive(query, 'FROM loom.knowledge_suites ') > 0) AS suites, "
-        "countIf(positionCaseInsensitive(query, 'FROM loom.knowledge_suite_results') > 0) AS results "
-        "FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select' "
-        "AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))",
-        params={"tag": tag, "tag_sp": f"{tag} "},
-    )
-    return {"suites": int(rows[0]["suites"]), "results": int(rows[0]["results"])}
-
-
 async def test_a_write_reads_the_suites_once_and_adds_little(
     space: _Space, connected: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1085,14 +1073,15 @@ async def test_a_write_reads_the_suites_once_and_adds_little(
         return _input(space.org, f"{BASE}notes/measured/{n}", f"measured {n} {uuid.uuid4().hex}")
 
     tag = f"document-gate-{uuid.uuid4().hex}"
+    reads = SuiteReads(monkeypatch)
     set_query_tag(f"{tag}-free")
     await writes.handle_knowledge_upsert(free(-1))
     set_query_tag(f"{tag}-covered")
     with pytest.raises(ChecksRequiredError):
         await writes.handle_knowledge_upsert(_input(space.org, POLICY, TEXT))
     set_query_tag("")
-    assert await _statements(connected, f"{tag}-free") == {"suites": 1, "results": 0}
-    assert await _statements(connected, f"{tag}-covered") == {"suites": 1, "results": 1}
+    assert await reads.of(connected, f"{tag}-free") == {"suites": 1, "results": 0}
+    assert await reads.of(connected, f"{tag}-covered") == {"suites": 1, "results": 1}
 
     # The added median: the same writes with the read answering "not covered",
     # interleaved.

@@ -1,15 +1,15 @@
 """The regression suites under the Postgres authority, on a live ClickHouse with its Keeper
-and a Postgres database of the test's own, beside a build that writes ClickHouse alone
-(docs/architecture/rolling-upgrades.md, "The regression suites in Postgres"). That build
-is this process with the ClickHouse authority: its suite code is the same. Skips without
-LOOM_CH_HOST or LOOM_PG_DSN."""
+and a Postgres database of the test's own: every read and write is Postgres's alone, and
+a boot copies once the rows a ClickHouse-only deployment left
+(docs/architecture/rolling-upgrades.md, "The regression suites in Postgres"). That
+deployment is this process with the ClickHouse authority: its suite code is the same.
+Skips without LOOM_CH_HOST or LOOM_PG_DSN."""
 
 from __future__ import annotations
 
 import asyncio
 import os
 import time
-import uuid
 import weakref
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
@@ -30,14 +30,12 @@ from server.knowledge.api.models_suites import (
     KnowledgeSuitesResultsInput,
     KnowledgeSuitesSubmitResultsInput,
 )
-from server.knowledge.app import suite_checks, suite_stores
+from server.knowledge.app import suite_checks, suite_stores, suites_boot
 from server.knowledge.app import suite_drafts as drafts_app
 from server.knowledge.app import suite_results as results_app
 from server.knowledge.app import suites as suites_app
 from server.knowledge.domain.suites import PG_TABLES
-from server.knowledge.store import pg_suites, suite_results
-from server.knowledge.store import suites as suites_repo
-from server.knowledge.workers import suites_backfill
+from server.knowledge.store import pg_suites
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
@@ -82,7 +80,7 @@ def scope() -> tuple[str, str]:
 
 @contextmanager
 def clickhouse_only(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Run as the build that writes ClickHouse alone."""
+    """Run as a ClickHouse-only deployment."""
     with monkeypatch.context() as m:
         m.setattr(settings, "storage_authority", "clickhouse")
         yield
@@ -190,9 +188,17 @@ async def _served(org: str, ns: str) -> list[tuple[str, int, list[str]]]:
     return [(h["suite"], int(h["revision"]), list(h["case_ids"])) for h in heads]
 
 
-async def test_a_publish_lands_in_both_stores_and_a_clickhouse_only_reader_reads_it(
-    stores: Any, scope: tuple[str, str]
-) -> None:
+async def _boot() -> int:
+    return await suites_boot.copy_at_boot(get_client())
+
+
+async def _boot_again(conn: Any) -> int:
+    """A boot as if the copy had never ended."""
+    await conn.execute("DELETE FROM loom.suites_backfill")
+    return await _boot()
+
+
+async def test_a_publish_lands_in_postgres_alone(stores: Any, scope: tuple[str, str]) -> None:
     org, ns = scope
     out = await _publish(org, ns, 0, "no-legal-advice")
     assert (out.written, out.revision) == (True, 1)
@@ -203,48 +209,99 @@ async def test_a_publish_lands_in_both_stores_and_a_clickhouse_only_reader_reads
         ns,
     )
     assert (row["revision"], row["case_ids"], row["copied"]) == (1, ["no-legal-advice"], False)
-    [twin] = await _ch_rows("loom.knowledge_suites", org, ns)
-    assert twin["id"] == str(row["id"])
-    # What a build that writes ClickHouse alone reads, its numbering included.
-    head = await suites_repo.head(org, ns, "billing")
-    assert head is not None and int(head["revision"]) == 1
-    assert "no-legal-advice" in head["cases"]
-    assert await stores.fetchval("SELECT count(*) FROM loom.suite_sends") == 0
+    assert await _served(org, ns) == [("billing", 1, ["no-legal-advice"])]
+    for table in PG_TABLES:
+        assert await _ch_rows(table, org, ns) == []
 
 
-async def test_rows_of_a_clickhouse_only_build_are_served_once_before_and_after_the_copy(
+async def test_the_rows_a_clickhouse_only_deployment_left_are_copied_once_at_boot(
     stores: Any, scope: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     org, ns = scope
     with clickhouse_only(monkeypatch):
-        assert (await _publish(org, ns, 0, "a")).revision == 1
-    assert await _served(org, ns) == [("billing", 1, ["a"])]
-    # The next number is above the other build's revision, and it reads this one.
-    assert (await _publish(org, ns, 1, "b")).revision == 2
-    with clickhouse_only(monkeypatch):
-        assert (await _publish(org, ns, 2, "c")).revision == 3
-        assert (await _publish(org, ns, 2, "d")).conflict  # the gate answer on both builds
-    assert (await _publish(org, ns, 2, "d")).conflict
-    served = await _served(org, ns)
-    assert served == [("billing", 3, ["c"])]
-
-    await suites_backfill.copy_pass()
-    assert await stores.fetchval(
-        "SELECT array_agg(revision ORDER BY revision) FROM loom.suite_revisions "
-        "WHERE org = $1 AND namespace = $2 AND copied",
-        org,
-        ns,
-    ) == [1, 3]
-    assert await _served(org, ns) == served
-    # A boundary past every stamp: Postgres serves the copies, and ClickHouse's tail is empty.
-    await stores.execute(
-        "UPDATE loom.suites_backfill SET copied_through = clock_timestamp() + interval '2 hours'"
+        await _publish(org, ns, 0, "a")
+        await _submit(org, ns, "c" * 64, candidate="fail")
+        await _publish(org, ns, 1, "b")
+        kept = await _add_draft(org, ns, "Is a refund due after 30 days?")
+        gone = await _add_draft(org, ns, "Is a refund due after 60 days?")
+        assert await _dismiss(org, ns, [gone]) == 1
+        served = await _served(org, ns)
+        result = await _results(org, ns, "c" * 64)
+    assert await _boot() >= 6  # and the rows other tests left in the shared ClickHouse
+    assert (
+        await stores.fetchval(
+            "SELECT count(*) FROM loom.suite_revisions WHERE org = $1 AND namespace = $2 "
+            "AND NOT copied",
+            org,
+            ns,
+        )
+        == 0
     )
+    # Postgres alone serves what ClickHouse served.
     assert await _served(org, ns) == served
+    assert await _results(org, ns, "c" * 64) == result
+    assert await _drafts(org, ns) == ([kept], 1)
     first = await suite_stores.head(org, ns, "billing", 1)
     assert first is not None and '"a"' in first["cases"]
-    await suites_backfill.copy_pass()  # a second copy inserts nothing
-    assert await _pg_count(stores, "loom.suite_revisions", org, ns) == 3
+    # The next publish numbers above the copied head.
+    assert (await _publish(org, ns, 2, kept)).revision == 3
+    assert await _drafts(org, ns) == ([], 0)
+    # The copy ended: a boot copies nothing, and a copy run again inserts nothing.
+    assert await _boot() == 0
+    counts = [await _pg_count(stores, t, org, ns) for t in PG_TABLES.values()]
+    await _boot_again(stores)
+    assert [await _pg_count(stores, t, org, ns) for t in PG_TABLES.values()] == counts == [3, 1, 3]
+
+
+async def test_a_boot_cut_short_goes_on_from_the_namespace_its_walk_recorded(
+    stores: Any, scope: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org, ns = scope
+    with clickhouse_only(monkeypatch):
+        await _publish(org, ns, 0, "a")
+        await _publish(org, ns + "-next", 0, "b")
+    # An earlier boot copied every namespace up to this one, then stopped.
+    await stores.execute(
+        "INSERT INTO loom.suites_backfill (walk_started, walk_org, walk_namespace) "
+        "VALUES (clock_timestamp(), $1, $2)",
+        org,
+        ns,
+    )
+    await _boot()
+    assert await _pg_count(stores, "loom.suite_revisions", org, ns) == 0
+    assert await _pg_count(stores, "loom.suite_revisions", org, ns + "-next") == 1
+    row = await stores.fetchrow("SELECT * FROM loom.suites_backfill")
+    assert row["copied_through"] is not None and row["walk_started"] is None
+
+
+async def test_two_boots_at_once_copy_each_row_once(
+    stores: Any, scope: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org, ns = scope
+    with clickhouse_only(monkeypatch):
+        await _publish(org, ns, 0, "a")
+        await _submit(org, ns, "a" * 64)
+    await asyncio.gather(_boot(), _boot())
+    assert await _pg_count(stores, "loom.suite_revisions", org, ns) == 1
+    assert await _pg_count(stores, "loom.suite_result_sets", org, ns) == 1
+    assert await stores.fetchval("SELECT copied_through FROM loom.suites_backfill") is not None
+
+
+async def test_a_walk_ended_elsewhere_is_never_moved_or_ended_again(stores: Any) -> None:
+    import asyncpg
+
+    conn = await asyncpg.connect(settings.pg_dsn)
+    try:
+        walk = await pg_suites.open_walk(conn)
+        assert walk.after == ("", "")
+        assert await pg_suites.advance_walk(conn, walk, "o", "b")
+        assert await pg_suites.advance_walk(conn, walk, "o", "a")  # never back
+        assert (await pg_suites.open_walk(conn)) == pg_suites.Walk(walk.started, ("o", "b"))
+        await pg_suites.end_walk(conn, walk)
+        assert await pg_suites.copied_through(conn) == walk.started
+        assert not await pg_suites.advance_walk(conn, walk, "o", "c")
+    finally:
+        await conn.close()
 
 
 async def test_an_erasure_leaves_no_row_in_either_store_and_no_copy_comes_back(
@@ -253,33 +310,15 @@ async def test_an_erasure_leaves_no_row_in_either_store_and_no_copy_comes_back(
     org, ns = scope
     with clickhouse_only(monkeypatch):
         await _publish(org, ns, 0, "a")
+    await _boot()
     await _publish(org, ns, 1, "b")
     assert await steps_ledgers.delete_knowledge_suites_by_namespace(org, ns) > 0
     for ch_table, pg_table in PG_TABLES.items():
         assert await _ch_rows(ch_table, org, ns) == []
         assert await _pg_count(stores, pg_table, org, ns) == 0
-    await suites_backfill.copy_pass()
+    await _boot_again(stores)
     assert await _pg_count(stores, "loom.suite_revisions", org, ns) == 0
     assert await _served(org, ns) == []
-
-
-async def test_an_erasure_waits_for_a_writes_send_row(stores: Any, scope: tuple[str, str]) -> None:
-    org, ns = scope
-    await _publish(org, ns, 0, "a")
-    # A write whose ClickHouse insert may still land until its send row's end.
-    await stores.execute(
-        "INSERT INTO loom.suite_sends (org, namespace, token, until) "
-        "VALUES ($1, $2, $3, clock_timestamp() + interval '1.5 seconds')",
-        org,
-        ns,
-        uuid.uuid4(),
-    )
-    t0 = time.monotonic()
-    await steps_ledgers.delete_knowledge_suites_by_namespace(org, ns)
-    assert time.monotonic() - t0 >= 1.0
-    assert await _pg_count(stores, "loom.suite_revisions", org, ns) == 0
-    assert await _ch_rows("loom.knowledge_suites", org, ns) == []
-    assert await stores.fetchval("SELECT count(*) FROM loom.suite_sends") == 0
 
 
 async def test_a_publish_waits_for_another_writes_lock(stores: Any, scope: tuple[str, str]) -> None:
@@ -306,17 +345,17 @@ async def test_two_result_submits_to_one_namespace_do_not_wait_for_each_other(
     monkeypatch.setattr(settings, "pg_dedicated_max_sessions", 2)
     monkeypatch.setattr(pg, "_class_places_by_loop", weakref.WeakKeyDictionary())
     await _publish(org, ns, 0, "a")
-    real = suite_results.insert_rows
+    real = pg_suites.insert
     held = asyncio.Event()
 
-    async def first_held(rows: list[dict[str, Any]]) -> None:
+    async def first_held(conn: Any, table: str, rows: list[dict[str, Any]]) -> None:
         if rows[0]["content_sha256"] == "a" * 64:
             held.set()
             # past the lock wait: an exclusive lock would answer the other submit 503
             await asyncio.sleep(pg_suites.SUITES_LOCK_WAIT_MS / 1000 + 1)
-        await real(rows)
+        await real(conn, table, rows)
 
-    monkeypatch.setattr(suite_results, "insert_rows", first_held)
+    monkeypatch.setattr(pg_suites, "insert", first_held)
     first = asyncio.create_task(_submit(org, ns, "a" * 64))
     await held.wait()
     t0 = time.monotonic()
@@ -339,57 +378,40 @@ async def test_a_copy_of_many_result_sets_lands_once(stores: Any, scope: tuple[s
         params={"org": org, "ns": ns, "n": n},
     )
     t0 = time.monotonic()
-    copied = await suites_backfill.copy_pass()
+    copied = await _boot()
     took = time.monotonic() - t0
-    print(f"copied {copied} result sets in {took:.1f} s")
+    print(f"copied {copied} suite rows in {took:.1f} s")
     assert copied >= n  # and the rows other tests left in the shared ClickHouse
     assert await _pg_count(stores, "loom.suite_result_sets", org, ns) == n
-    await suites_backfill.copy_pass()
+    await _boot_again(stores)
     assert await _pg_count(stores, "loom.suite_result_sets", org, ns) == n
 
 
-async def test_drafts_of_both_builds_are_pending_once_and_either_build_ends_them(
-    stores: Any, scope: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+async def test_drafts_are_pending_until_dismissed_or_taken(
+    stores: Any, scope: tuple[str, str]
 ) -> None:
     org, ns = scope
     await _publish(org, ns, 0, "a")
-    with clickhouse_only(monkeypatch):
-        old = await _add_draft(org, ns, "Is a refund due after 30 days?")
-    new = await _add_draft(org, ns, "Is a refund due after 60 days?")
-    assert await _drafts(org, ns) == (sorted([old, new]), 2)
-    with clickhouse_only(monkeypatch):
-        assert await _drafts(org, ns) == (sorted([old, new]), 2)
-
-    # This build dismisses the other's draft, and the other dismisses this one's.
-    assert await _dismiss(org, ns, [old]) == 1
-    assert await _drafts(org, ns) == ([new], 1)
-    with clickhouse_only(monkeypatch):
-        assert await _drafts(org, ns) == ([new], 1)
-        assert await _dismiss(org, ns, [new]) == 1
+    first = await _add_draft(org, ns, "Is a refund due after 30 days?")
+    second = await _add_draft(org, ns, "Is a refund due after 60 days?")
+    assert await _drafts(org, ns) == (sorted([first, second]), 2)
+    assert await _dismiss(org, ns, [first]) == 1
+    assert await _drafts(org, ns) == ([second], 1)
+    assert await _dismiss(org, ns, [first]) == 0
+    assert (await _publish(org, ns, 1, second)).revision == 2
     assert await _drafts(org, ns) == ([], 0)
-    assert await _dismiss(org, ns, [old, new]) == 0
-
-    # A draft of the other build that this build's publish takes is pending on neither.
-    with clickhouse_only(monkeypatch):
-        taken = await _add_draft(org, ns, "Is a refund due after 90 days?")
-    assert await _drafts(org, ns) == ([taken], 1)
-    assert (await _publish(org, ns, 1, taken)).revision == 2
-    assert await _drafts(org, ns) == ([], 0)
-    with clickhouse_only(monkeypatch):
-        assert await _drafts(org, ns) == ([], 0)
-    # This build's draft and its dismissal of the other's: the other's rows are in
-    # ClickHouse alone until the backfill copies them.
-    assert await _pg_count(stores, "loom.suite_drafts", org, ns) == 2
+    assert await _dismiss(org, ns, [first, second]) == 0
+    # two drafts and one dismissal
+    assert await _pg_count(stores, "loom.suite_drafts", org, ns) == 3
 
 
-async def test_result_sets_of_both_builds_add_up_and_each_kind_reads_its_own(
-    stores: Any, scope: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+async def test_result_sets_add_up_and_each_kind_reads_its_own(
+    stores: Any, scope: tuple[str, str]
 ) -> None:
     org, ns = scope
     await _publish(org, ns, 0, "a", source_uris=[ADDRESS])
     sha = "c" * 64
-    with clickhouse_only(monkeypatch):
-        await _submit(org, ns, sha, candidate="fail")
+    await _submit(org, ns, sha, candidate="fail")
     await _submit(org, ns, sha)
     await _submit(org, ns, sha, candidate="fail", source_uri=ADDRESS)
 
@@ -397,19 +419,14 @@ async def test_result_sets_of_both_builds_add_up_and_each_kind_reads_its_own(
     assert (key.state, key.passed, key.earlier, key.earlier_failed) == ("satisfied", 1, 1, 1)
     document = await _results(org, ns, sha, source_uri=ADDRESS)
     assert (document.state, document.failed, document.earlier) == ("failed", 1, 0)
-    # The build that reads ClickHouse alone answers the same.
-    with clickhouse_only(monkeypatch):
-        assert await _results(org, ns, sha) == key
-        assert await _results(org, ns, sha, source_uri=ADDRESS) == document
 
     # The gates read the same counts, each of its own kind.
     checks = await suite_checks.for_keys(org, ns, [(KEY, sha)])
     assert (checks[(KEY, sha)].state, checks[(KEY, sha)].passed) == ("satisfied", 1)
     checks = await suite_checks.for_documents(org, ns, [(ADDRESS, sha)])
     assert (checks[(ADDRESS, sha)].state, checks[(ADDRESS, sha)].failed) == ("failed", 1)
-    edge = await pg_suites.boundary()
-    assert await pg_suites.newest_counts(org, ns, edge, [ADDRESS], "memory", 10) == []
-    [group] = await pg_suites.newest_counts(org, ns, edge, [ADDRESS], "document", 10)
+    assert await pg_suites.newest_counts(org, ns, [ADDRESS], "memory", 10) == []
+    [group] = await pg_suites.newest_counts(org, ns, [ADDRESS], "document", 10)
     assert (group["sets"], group["failed"]) == (1, 1)
 
 
@@ -419,36 +436,18 @@ async def test_a_revision_reads_the_document_selection_in_force_at_it(
     org, ns = scope
     with clickhouse_only(monkeypatch):
         await _publish(org, ns, 0, "a", source_uris=[ADDRESS])
-    await _publish(org, ns, 1, "b")  # states no selection: revision 1's stays
-    with clickhouse_only(monkeypatch):
-        await _publish(org, ns, 2, "c", source_uris=[])
-
-    async def read() -> list[tuple[str, list[str]]]:
-        got = [await _get(org, ns, revision) for revision in (1, 2, 3)]
-        return [(g.cases[0].case_id, g.source_uris) for g in got]
-
-    expected = [("a", [ADDRESS]), ("b", [ADDRESS]), ("c", [])]
-    assert await read() == expected
-    assert (await _get(org, ns)).revision == 3
-    with clickhouse_only(monkeypatch):
-        assert await read() == expected
-
-
-async def test_the_re_verify_deletes_a_postgres_row_a_clickhouse_only_erasure_left(
-    stores: Any, scope: tuple[str, str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from server.cli import hygiene
-
-    org, ns = scope
-    await _publish(org, ns, 0, "a")
-    with clickhouse_only(monkeypatch):
-        await steps_ledgers.delete_knowledge_suites_by_namespace(org, ns)
-    assert await _pg_count(stores, "loom.suite_revisions", org, ns) == 1
-    ch = get_client()
-    assert await hygiene._suite_rows_left(ch, org, ns, resume=False) == 1
-    assert await hygiene._suite_rows_left(ch, org, ns, resume=True) == 0
-    assert await _pg_count(stores, "loom.suite_revisions", org, ns) == 0
-    assert await hygiene._suite_rows_left(ch, org, ns, resume=False) == 0
+        await _publish(org, ns, 1, "b")  # states no selection: revision 1's stays
+    await _boot()
+    await _publish(org, ns, 2, "c")
+    await _publish(org, ns, 3, "d", source_uris=[])
+    got = [await _get(org, ns, revision) for revision in (1, 2, 3, 4)]
+    assert [(g.cases[0].case_id, g.source_uris) for g in got] == [
+        ("a", [ADDRESS]),
+        ("b", [ADDRESS]),
+        ("c", [ADDRESS]),
+        ("d", []),
+    ]
+    assert (await _get(org, ns)).revision == 4
 
 
 async def test_an_orgs_deletion_takes_its_suite_rows_batch_by_batch(
@@ -462,19 +461,11 @@ async def test_an_orgs_deletion_takes_its_suite_rows_batch_by_batch(
     await _submit(org, ns, "b" * 64)
     await _add_draft(org, ns, "Is a refund due after 30 days?")
     await _add_draft(org, ns, "Is a refund due after 60 days?")
-    await stores.execute(
-        "INSERT INTO loom.suite_sends (org, namespace, token, until) "
-        "VALUES ($1, $2, $3, clock_timestamp())",
-        org,
-        ns,
-        uuid.uuid4(),
-    )
     held = {t: n for t, n in (await org_scope.pg_counts(org)).items() if "suite_" in t}
     assert held == {
         "pg:loom.suite_revisions": 1,
         "pg:loom.suite_result_sets": 2,
         "pg:loom.suite_drafts": 2,
-        "pg:loom.suite_sends": 1,
     }
     # One row a batch, so each batch after the first starts past the last key.
     for batch in (b for b in org_scope.PG_ORG_BATCHES if f"pg:{b.table}" in held):

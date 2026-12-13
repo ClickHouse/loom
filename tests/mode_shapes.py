@@ -128,8 +128,6 @@ _USER_ERASURE = "erasure.request.user_id"
 _PUBLICATION_FENCES = ("deliveries sent without publication fences", "N+1")
 _KEY_LEASES = ("key writes locked by their Postgres head alone", "N+1")
 _WRITE_KEYS = ("search read-your-writes decided by the barrier alone", "N+1")
-_GRAPH_MARKS = ("graph marks in Postgres", "N+1")
-_SUITES = ("regression suites in Postgres", "N+1")
 _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _GRANTS = ("grants read from Postgres", "N+1")
 _SOURCE_CLAIMS = ("knowledge source claims as Postgres leases", "N+2")
@@ -147,7 +145,6 @@ _BARRIER = "the barrier's read: rows Postgres committed, on every replica"
 _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in both modes"
 
 P_ALLOWED: tuple[Allowed, ...] = (
-    *_allowed(("memory.set", _PROPOSED), ["keeper:graph_projections"], _GRAPH_MARKS),
     *_allowed(
         ("memory.set.if_match", "memory.pin", "memory.delete_version"),
         ["keeper:memory_key/"],
@@ -190,16 +187,6 @@ P_ALLOWED: tuple[Allowed, ...] = (
         ("memory.promote",),
         _seq("memory.app.review_routes.refuse_non_person", "namespaces"),
         _SETTINGS,
-    ),
-    *_allowed(
-        (*_SET, *_UPDATE, "memory.amend", "memory.bulk_set", "memory.promote"),
-        _seq("memory.app.suite_holds.read_required", "knowledge_suites"),
-        _SUITES,
-    ),
-    *_allowed(
-        ("knowledge.add", "knowledge.restore"),
-        _seq("knowledge.app.document_gate.admit", "knowledge_suites"),
-        _SUITES,
     ),
     *_allowed((*_SET, _PROPOSED, *_UPDATE), ["final:conflict_allowlist"], _HEADS),
     # The document reads of a search, a get, the writers and the heads a proposal cites:

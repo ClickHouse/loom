@@ -1103,8 +1103,10 @@ def dedicated(
 
 
 def migration_session() -> AbstractAsyncContextManager[Any]:
-    """The boot migration's session: a `long` place it waits for however long it takes,
-    since a booting process serves nothing yet and holds no other long place."""
+    """A booting process's session for its migrations and its copy of the regression
+    suites (`server/knowledge/app/suites_boot.py`): a `long` place it waits for however
+    long it takes, since a booting process serves nothing yet and holds no other long
+    place."""
     return _session(statement_timeout_ms=0, marked=True, session_class="long", timeout_s=None)
 
 
@@ -1647,10 +1649,10 @@ async def lock_suites(
     client_s: float | None = None,
 ) -> None:
     """The advisory lock of each of `namespaces`' regression suites, to the end of the
-    transaction. A result or draft write and a backfill copy hold it shared, so they do
-    not wait for each other; a publish, an erasure and `loom hygiene erasure-re-verify`
-    hold it exclusive, so no write of the namespace commits beside them. One per distinct
-    key, in ascending key order, so two holders of several never wait in a cycle."""
+    transaction. A result or draft write and a page of the boot's copy hold it shared, so
+    they do not wait for each other; a publish and an erasure hold it exclusive, so no
+    write of the namespace commits beside them. One per distinct key, in ascending key
+    order, so two holders of several never wait in a cycle."""
     fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
     keys = await conn.fetch(
         "SELECT DISTINCT hashtextextended('loom.suites/' || $1::text || '/' || n, 0) AS k "
