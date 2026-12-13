@@ -1714,6 +1714,25 @@ what is returned: a chunk retired between the two statements returns no row and 
 dropped, and no other version stands in. Each key reads the granule that holds it, so
 the vectors read are bounded by the page and not by the namespace.
 
+**One version of an address.** A write that replaces a document inserts the new
+version's chunks, then the document row, then the retirement of the older versions, so
+both versions are live between the first statement and the last. An add at an existing
+address under the ClickHouse authority retires nothing and leaves both live. Under that
+authority a page of the lexical leg holds chunks of one version of an address: the
+newest version of which the request's scope and filters hold a chunk. An older version
+is served only when they hold no chunk of a newer one. The term is
+`(namespace, source_uri, doc_version) IN (SELECT namespace, source_uri, max(doc_version)
+FROM chunks WHERE … GROUP BY namespace, source_uri)` over the statement's own WHERE
+(`newest_version_sql`). The text ranking and both tie-group statements take it over the
+request's namespaces: the subquery reads the key columns and the filter's columns of
+their chunks, and its set holds one row an address. The row read takes it at the
+addresses of its keys, which are key ranges of `chunks`: at most 64 addresses a
+statement. The postings ranking does not take it: an id of an older version is ranked,
+returns no row and is skipped as a retired one is (the windows, below). Under the
+Postgres authority no statement takes it: the heads say which version of an address is
+served, and a write's chunks are stored before its head is committed. The vector leg
+does not take it either: it returns the chunks of every live version.
+
 **The page rule** says which keys are read. Two rows tie when their score bits are
 equal, and ties are ordered by distance, which the ranking does not read. With `G` the
 returned rows that share the score of the row at position `top_k`:
@@ -1762,7 +1781,8 @@ still the namespace's ranges of the query's terms.
 (`term = ''`) of those ids and returns `(namespace, source_uri, chunk_idx,
 doc_version)` for each. The row read then runs at those keys under the request's scope,
 as after the text ranking, and `chunks` decides what is returned: an id whose chunk is
-stored under another model, was retired since the ranking, or is gone returns no row.
+stored under another model, was retired since the ranking, is of a version older than
+the newest of its address, or is gone returns no row.
 The tie group's statement (case 3) takes its candidates from the same aggregate with
 `HAVING` the group's score bits, as an `IN` subquery on
 `(sipHash64(namespace, source_uri, doc_version), chunk_idx)`.
@@ -1779,8 +1799,9 @@ windows at most, `62 × top_k` ids. Past that the page is returned short,
 the namespace's postings. The retired-version purge and a retention
 delete chunks and leave their postings, so the ids of those versions are ranked and
 skipped until the [postings fill](#postings) removes them: at most 500 versions of a
-namespace every two minutes, and 1,000 a pass over the deployment. The text ranking is
-never sent for a namespace ranked from postings.
+namespace every two minutes, and 1,000 a pass over the deployment. The ids of an older
+live version of an address are skipped until a write retires that version. The text
+ranking is never sent for a namespace ranked from postings.
 
 **Which ranking.** A namespace is ranked from postings when its `terms` row says
 `complete` ([state](#postings)), as the process's 30 s cache of the org's state holds

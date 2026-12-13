@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from server.core import bm25
+from server.core import bm25, pg
 from server.core.past_time import record_bound_ns
 from server.core.vectors import quantized_setting
 from server.core.vectors.index import state as index_state
@@ -265,8 +265,29 @@ async def test_pages_and_score_bits_equal_the_text_statement_s(tmp_path: Path) -
         "SELECT version_id FROM loom.chunk_terms "
         "WHERE source_uri IN ('notes/doc04', 'guides/doc05'))"
     )
+    # Two documents hold a second version and no retirement of the first, as between a
+    # replacing write's chunk insert and its retirement. The second version of one is
+    # under every filter its first is; that of the other is one chunk with no tag, no
+    # session and another block type, so four filters hold its first version alone.
+    stamp = datetime.now(UTC).replace(microsecond=0)
+    again = [
+        _chunk(
+            "guides/doc07",
+            _random_text(rng, 40),
+            idx=i,
+            version=8,
+            fmt="sql",
+            source_class="imported",
+            dated=(stamp - timedelta(days=7)).isoformat(),
+            vector=_vector(rng),
+        )
+        for i in range(3)
+    ]
+    again.append(_chunk("notes/doc08", _random_text(rng, 40), version=8, vector=_vector(rng)))
+    ch.create(_INSERT + ", ".join(again))
     words = [w for w in knowledge_bm25.tokenize(" ".join(_WORDS)) if w]
     compared, found = 0, set()
+    served: set[tuple[str, int]] = set()
     for case, narrowed in enumerate(_filters()):
         tokens = rng.sample(words, rng.randint(1, 4))
         if "every_token" in narrowed:
@@ -284,9 +305,18 @@ async def test_pages_and_score_bits_equal_the_text_statement_s(tmp_path: Path) -
             ]
             compared += len(text.hits)
             found |= {h.source_uri for h in posted.hits}
+            versions = {(h.source_uri, h.doc_version) for h in posted.hits}
+            assert len(versions) == len({uri for uri, _version in versions}), (narrowed, tokens)
+            # A filter on a chunk's words can leave every chunk of the second version out.
+            if not narrowed.keys() & {"every_token", "contains"}:
+                assert ("guides/doc07", 7) not in versions, (narrowed, tokens)
+            served |= versions
     # The cases together scored chunks: an alphabet no chunk matched would prove nothing.
     assert compared > 150
     assert "notes/doc02" in found and not found & {"guides/doc01", "guides/doc03", "notes/other"}
+    # Each second version was served, and the first of the document whose second a
+    # filter leaves out.
+    assert {("guides/doc07", 8), ("notes/doc08", 8), ("notes/doc08", 7)} <= served
 
 
 async def test_a_request_over_a_complete_and_an_incomplete_namespace_merges_both_rankings(
@@ -440,6 +470,62 @@ async def test_a_dead_key_is_skipped_and_the_next_window_is_read(
     # The first window held four dead ids: the fifth and the live chunks follow it.
     assert second["window"] == 8 and (second["after_id"], second["after_idx"]) == (1003, 0)
     assert not counted["short"] and not ch.text_statements()
+
+
+async def test_a_page_holds_the_newest_version_of_an_address_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, counted: dict[str, list[Any]]
+) -> None:
+    """An address holds two versions and no retirement of the older, as between a
+    replacing write's chunk insert and its retirement; the older version's two chunks
+    outscore every other. Fails when a page of either ranking holds a chunk of the
+    older version, alone or beside the newer; when the two rankings differ; when the
+    page is short of the chunks that follow the older version's; and when the page
+    changes once the older version is retired. A request whose scope leaves the newer
+    version out is served the older."""
+    chunks = [
+        _chunk("doc", "deploy deploy window", version=7),
+        _chunk("doc", "deploy window", idx=1, version=7),
+        _chunk("doc", "deploy window opens", version=8, user_id="alice"),
+        _chunk("other", "deploy filler filler filler"),
+        _chunk("third", "deploy filler filler filler filler"),
+    ]
+    ch = _db(tmp_path, after=chunks)
+    ch.create(_COMPLETE.format(ns="n"))
+    _serve(monkeypatch, ch)
+    newest = [("doc", 0, 8), ("other", 0, 7), ("third", 0, 7)]
+
+    async def pages(**more: Any) -> dict[int, list[tuple[str, int, int]]]:
+        """The page of each size, which both rankings return."""
+        held = {}
+        for top_k in (1, 2, 5):
+            q = _q(["deploy"], top_k=top_k, **more)
+            posted = await lexical_leg.rank(q, ch=ch)
+            assert posted.methods == ("postings",)
+            assert posted.hits == (await lexical_leg._text_page(q, ch)).hits, top_k
+            held[top_k] = _keys(posted.hits)
+        return held
+
+    assert await pages() == {1: newest[:1], 2: newest[:2], 5: newest}
+    # The page of one: the first window held the older version's two ids, and the
+    # second, twice as large, starts after them.
+    first, second = ch.rankings()[:2]
+    assert first["window"] == 2 and "after_bits" not in first
+    assert second["window"] == 4 and second["after_idx"] == 1
+    assert not counted["short"]
+
+    older = [("doc", 0, 7), ("doc", 1, 7), ("other", 0, 7), ("third", 0, 7)]
+    assert await pages(shared_only=True) == {1: older[:1], 2: older[:2], 5: older}
+
+    # Under the Postgres authority the heads say which version is served, and it can
+    # be the older one: the leg returns both.
+    with monkeypatch.context() as heads:
+        heads.setattr(pg, "enabled", lambda: True)
+        assert (await pages())[5] == [*older[:2], *newest]
+
+    ch.create(_retire("doc", 7))
+    knowledge_bm25.reset_cache()
+    assert await pages() == {1: newest[:1], 2: newest[:2], 5: newest}
+    assert await pages(shared_only=True) == {1: newest[1:2], 2: newest[1:], 5: newest[1:]}
 
 
 async def test_the_text_statement_is_never_issued_for_a_complete_namespace(

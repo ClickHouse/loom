@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 SUPERSESSIONS_TABLE = "loom.chunk_supersessions"
 
 
@@ -89,6 +91,32 @@ def live_chunk_at_sql(
         scope += f" AND source_uri IN {{{source_uris}:Array(String)}}"
     return "doc_version <= {k:UInt64} AND " + _live_chunk_sql(
         f"{scope} AND superseded_at <= {{k_s:DateTime}}"
+    )
+
+
+def newest_version_sql(where: Sequence[str], *, sources: str = "") -> str:
+    """The term that keeps, of each address, the chunks of its newest version among the
+    rows `where` holds: the WHERE of a statement over loom.chunks, liveness included.
+
+    A write that replaces a document inserts the new version's chunks before it retires
+    the older ones, and an add under the ClickHouse authority retires none, so an
+    address can hold live chunks of two versions. A reader that returns passages takes
+    this term so that no answer holds two versions of one address: an older version is
+    left out while `where` holds a chunk of a newer one, and is returned when it holds
+    none (a filter the newer version's chunks do not pass).
+
+    The subquery reads the key columns and the columns `where` names of every chunk
+    `where` holds, and keeps one row an address. A statement that reads the chunks of
+    named addresses alone says so: `sources` names the bound
+    `Array(Tuple(String, String))` of their `(namespace, source_uri)`, and the subquery
+    then reads those addresses' key ranges."""
+    scope = [*where]
+    if sources:
+        scope.append(f"(namespace, source_uri) IN {{{sources}:Array(Tuple(String, String))}}")
+    return (
+        "(namespace, source_uri, doc_version) IN ("
+        "SELECT namespace, source_uri, max(doc_version) FROM loom.chunks "
+        f"WHERE {' AND '.join(scope)} GROUP BY namespace, source_uri)"
     )
 
 

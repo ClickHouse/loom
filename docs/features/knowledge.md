@@ -2798,6 +2798,15 @@ named by `uri_prefix`, the ranking still reads the namespace's counts of the que
 words and keeps the chunks the filter holds
 ([postings](../architecture/clickhouse.md#postings)).
 
+A write that replaces a document stores the new version's passages before the older
+ones stop being served, so for a moment both are live. Under the ClickHouse authority a
+page of the lexical leg holds passages of one version of a `source_uri`: the newest
+that holds a passage under the search's filters, whichever way the namespace is ranked.
+The vector leg returns passages of every live version, so a semantic or hybrid search
+can return both until the write is answered. Under the Postgres authority search
+serves the version the document's head names
+([one version of an address](../architecture/clickhouse.md#rank-then-read-rows)).
+
 The answer says what ranked the leg:
 
 | Field                  | Holds                                                                                                                                                                                                                 |
@@ -3488,8 +3497,9 @@ stored, a newer delete's row at the same `source_uri` retires its own chunks: th
 address stays deleted and that write's text is not searched. A failure of that check
 answers a 503 that says the document is written. A repeated `knowledge.upsert` then
 finishes the retirement; a repeated `knowledge.add`, or `knowledge.bulk_add` without
-`replace`, stores a further version beside the first, and both are searched until a
-`knowledge.upsert` or a `knowledge.delete` of the address. Under that authority a delete,
+`replace`, stores a further version beside the first, and both stay live until a
+`knowledge.upsert` or a `knowledge.delete` of the address: the vector leg searches both,
+the lexical leg the newer. Under that authority a delete,
 once its own row is stored, reads the address's live chunks again and retires those
 older than its row, so a write that read the address before the delete's row and stored
 its chunks after the delete's first retirement is not searched either; when that second
@@ -4564,7 +4574,8 @@ reports, facts or documents records the investigation as a
   the vector statement.
 - **`bulk_add` supersedes under the ClickHouse authority only with `replace`.** Without
   the flag it behaves like `add` per document, and an `add` again at a source keeps its
-  earlier text searchable beside the new one; send `replace: true` to
+  earlier text live beside the new one, where the vector leg still finds it; send
+  `replace: true` to
   [reload a corpus](#reloading-a-corpus), or use `upsert` per document. A batch names
   each `source_uri` at most once; one that repeats a source is refused (422) with
   nothing written.

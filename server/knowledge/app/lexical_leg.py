@@ -18,7 +18,16 @@ Two statements rank, and a namespace takes one of them (`bm25.postings_namespace
   (`store.lexical.ranked`).
 
 Both score a chunk by the same expression over the same counts and length, so a request
-that reads namespaces of both kinds merges the two pages in the leg's order."""
+that reads namespaces of both kinds merges the two pages in the leg's order.
+
+Under the ClickHouse authority a page holds one version of an address: the newest of
+which the request's scope holds a chunk (`live_chunks.newest_version_sql`). A replacing
+write inserts its chunks before it retires the older version's, so for that moment both
+are live. The text ranking and the statements that order a tie group take the term in
+their WHERE; the row read takes it at the addresses of its keys, so an id of an older
+version that the postings ranked is skipped as a retired one is. Under the Postgres
+authority the heads say which version is served (`pg_serving`), and the leg returns
+every live one."""
 
 from __future__ import annotations
 
@@ -30,11 +39,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.core import pg
 from server.core.repo_base import _default_client
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import copy_freshness, search
 from server.knowledge.domain import ranked_page
 from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
+from server.knowledge.domain.live_chunks import newest_version_sql
 from server.knowledge.store import chunk_terms, lexical, source_candidates
 from server.observability import degradations
 
@@ -100,6 +111,14 @@ def reporting() -> Iterator[Report]:
 
 def _key(row: dict[str, Any]) -> source_candidates.VersionKey:
     return (row["namespace"], row["source_uri"], int(row["chunk_idx"]), int(row["doc_version"]))
+
+
+def _newest(where: list[str]) -> list[str]:
+    """`where` and, under the ClickHouse authority, the term that keeps each address's
+    newest version. Under the Postgres authority a write's chunks are stored before its
+    head is committed, so the newest stored version can be one the head does not serve
+    yet: the term would leave out the version that is served."""
+    return where if pg.enabled() else [*where, newest_version_sql(where)]
 
 
 def _order(hit: search.ChunkHit) -> tuple[float, float, str, str, int, int]:
@@ -190,6 +209,9 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
     statement returns rows, so a key repeated among a group's nearest rows fills its
     places once and the page is shorter by the repeats."""
     where, common = await search._where(q, ch)
+    # The ranking and the group statement keep each address's newest version: a row
+    # the row read would drop takes no place of the window.
+    newest = _newest(where)
     scored = {
         **common,
         "toks": q.tokens,
@@ -197,14 +219,14 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
         "avgdl": float(q.avgdl),
     }
     window = _PAGES_RANKED * int(q.top_k)
-    ranking = await lexical.ranked(ch, where, scored, window=window)
+    ranking = await lexical.ranked(ch, newest, scored, window=window)
     plan = ranked_page.plan(
         [int(r["lexical_bits"]) for r in ranking], top_k=int(q.top_k), window=window
     )
     _count(plan.resolution)
 
     async def group() -> list[dict[str, Any]]:
-        return await lexical.tie_group(ch, where, scored, bits=plan.bits, places=plan.places)
+        return await lexical.tie_group(ch, newest, scored, bits=plan.bits, places=plan.places)
 
     return await _page(
         ch,
@@ -310,7 +332,8 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
     that runs past the ranked ids adds the statement that orders it by distance.
 
     An id the row read does not return (a chunk under another model, a version retired
-    since, a posting whose chunk is gone) is skipped: every id of the window is then
+    since, a version older than the newest its address holds, a posting whose chunk is
+    gone) is skipped: every id of the window is then
     read, and while the rows found do not decide a full page and the last window was
     full, the next window is read after it, `_WINDOWS` at most. Past that the page is
     returned short, counted and named in the answer's `degraded`
@@ -328,7 +351,7 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
     async def group(plan: ranked_page.Plan) -> list[dict[str, Any]]:
         return await chunk_terms.group_nearest(
             ch,
-            where,
+            _newest(where),
             params,
             tokens=len(q.tokens),
             bits=plan.bits,
@@ -421,12 +444,14 @@ async def _rows(
     common: dict[str, Any],
 ) -> dict[source_candidates.VersionKey, dict[str, Any]]:
     """The hit columns and the exact distance of each of `keys` the leg's scope still
-    holds, 64 keys a statement."""
+    holds at the newest version of its address, 64 keys a statement."""
     params = {name: value for name, value in common.items() if name != "top_k"}
     rows: dict[source_candidates.VersionKey, dict[str, Any]] = {}
     for at in range(0, len(keys), 64):
         batch = keys[at : at + 64]
-        for row in await source_candidates.chunks_at(batch, _FIELDS, where, params, ch=ch):
+        for row in await source_candidates.chunks_at(
+            batch, _FIELDS, where, params, newest=not pg.enabled(), ch=ch
+        ):
             rows.setdefault(_key(row), row)
     return rows
 

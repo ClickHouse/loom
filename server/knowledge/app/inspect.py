@@ -194,7 +194,8 @@ _CHECKS: dict[str, tuple[RuleContract, str, str, str, list[str]]] = {
         ),
         "mixed_versions",
         "Live documents with live chunks of more than one version under the server's "
-        "model: search serves both texts (under the Postgres authority it serves the "
+        "model: the vector leg of search serves both texts and the lexical leg the newer "
+        "one's (under the Postgres authority search serves the "
         "current one alone, a document written before heads excepted, and the older one's "
         "chunks stay live until their retirement lands). Adding a document again at the "
         "same source keeps the earlier version beside it under the ClickHouse authority; "
