@@ -1402,6 +1402,9 @@ serves the other namespaces' section on top of it, loses only the section's size
 The rules line is the [offer at session start](../memory/repo-instructions.md#the-offer-at-session-start)
 of the repository's rules.
 
+`loom-status` shows every session search gap the server reports, each on its own
+`session search` row, every time it runs; the section prints only the first, once a week.
+
 After an offer's line the section adds one line that names the ops the agent answers an
 offer with (`memory.user_corrections.accept` on yes, `.decline` on no) and asks it to check
 with you before pinning a correction for everyone in the namespace. The offers share the

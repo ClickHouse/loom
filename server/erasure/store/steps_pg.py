@@ -813,13 +813,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
     "loom.suites_backfill": (
-        "the suites backfill's last walk, the walk in progress with the last (org, "
-        "namespace) it copied, and when a Postgres-only build first booted; no content."
+        "when the boot's copy of the ClickHouse suite rows ended, or the copy in progress "
+        "with the last (org, namespace) it copied; no content."
     ),
     "loom.suite_sends": (
-        "a random token and a deadline per regression suite insert that may still land in "
-        "ClickHouse; no content; deleted by the write's commit, the namespace's erasure, or "
-        "the namespace's next send once expired."
+        "a random token and a deadline per row; no content, and no build writes it."
     ),
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "

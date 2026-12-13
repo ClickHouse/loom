@@ -247,29 +247,40 @@ export function endedScopeAttention({ scopedEnded, since }) {
   ];
 }
 
-/** Slot 6 from the `/v1/health` body: the first session-search gap the
- *  server reports, whose fix is the operator's. An older server that reports
- *  neither field adds nothing; a fake LLM is no gap (the extraction worker
- *  still writes the turns it keeps). */
-export function serverGaps(health) {
-  const gap = (key, line) => [{ slot: 6, key, line, noun: ["operator gap", "operator gaps"], weekly: true }];
+/** Every session-search gap the `/v1/health` body reports, as `{ key, line }`,
+ *  the extraction worker's first; each fix is the operator's. An older server
+ *  that reports neither field has none; a fake LLM is no gap (the extraction
+ *  worker still writes the turns it keeps). */
+export function sessionSearchGaps(health) {
+  const gaps = [];
   if (health?.extraction_queue_enabled === false) {
-    return gap(
-      "gap-extraction",
-      gapLine(
+    gaps.push({
+      key: "gap-extraction",
+      line: gapLine(
         "session search over extracted turns",
         "the server's extraction worker is off",
         "the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true",
       ),
-    );
+    });
   }
   if (health?.fake_embedding === true) {
-    return gap(
-      "gap-embedder",
-      gapLine("session search by meaning", "the server has no embedder", "the Loom operator sets LOOM_EMBEDDING_MODEL"),
-    );
+    gaps.push({
+      key: "gap-embedder",
+      line: gapLine(
+        "session search by meaning",
+        "the server has no embedder",
+        "the Loom operator sets LOOM_EMBEDDING_MODEL",
+      ),
+    });
   }
-  return [];
+  return gaps;
+}
+
+/** Slot 6 from the `/v1/health` body: the first session-search gap
+ *  (`sessionSearchGaps`); the client status check lists them all. */
+export function serverGaps(health) {
+  const [first] = sessionSearchGaps(health);
+  return first ? [{ slot: 6, ...first, noun: ["operator gap", "operator gaps"], weekly: true }] : [];
 }
 
 // --- markers ------------------------------------------------------------------
