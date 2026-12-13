@@ -565,11 +565,11 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   Above the stale list, each repository's check state is a line, with **Turn on repository
   documents** for a maintainer of a repository whose documents are off (after a
   confirmation that the next ingest pass brings its Markdown files over), and **Confirm
-  all back to anchored text (n)** per commit for the sections whose code came back, where
-  n counts the sections the caller may write. An empty **Mine to act on** says nothing
-  listed is yours and opens the namespace's **Stewardship…**. A server that ignores a
-  filter or refuses the order lists nothing and says
-  `This server does not support <field>; nothing was listed.`
+  all back to anchored text (n)** per commit for the sections whose code came back and
+  whose change the caller reads, where n counts the sections the caller may write. An
+  empty **Mine to act on** says nothing listed is yours and opens the namespace's
+  **Stewardship…**. A server that ignores a filter, on any page, or refuses the order lists
+  nothing and says `This server does not support <field>; nothing was listed.`
 - **Callouts.** A document with an open mark opens on its extracted text, with one
   callout directly above the first line of each marked section (the document level above
   the text). A document with no stored file shows that text in place of the file. Above
@@ -589,8 +589,8 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   `client_channel: "dashboard"`. A conflict shows the server's note and **Reload the
   document**. When every open part is missing or unresolved, **Ignore the missing
   anchors** takes its place and lists the anchors it mutes. A caller who cannot read the
-  change sees the mark's `cannot_check_note` instead. A known viewer of the namespace sees these controls
-  disabled with the writer role they need.
+  change sees the mark's `cannot_check_note` instead. A known viewer of the namespace sees
+  these controls disabled with the writer role they need.
 - **Panels.** Under the text, **Open outdated reports (n)** lists the document's open
   `outdated` reports, each linking to the Review queue (**Your open outdated reports**
   for someone who does not administer the namespace, who sees only their own).
@@ -601,7 +601,8 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   `knowledge.update_metadata` at the revision read and reads the outline again; a known
   viewer sees it disabled with the writer role they need. **Stale history** lists every
   episode: when it opened and closed, how, and who closed it ("Dana (person, via CLI)");
-  only an open episode carries a trust word.
+  only an open episode carries a trust word. A history the server did not serve is said
+  to be unread, never shown as empty.
 - **Writes.** After a text write through **Add document**, the anchor warnings the write
   answered are shown as served.
 
@@ -613,8 +614,9 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   marks: n** when its `open_marks` is above 0.
 - **Knowledge sources.** A source registered with the shared credential takes **Repository
   its documents describe**, chosen from the repositories the person reads and sent as
-  `repo`, so the names its documents write as code become anchors there. The source's
-  edit dialog leaves it as stored.
+  `repo`, so the names its documents write as code become anchors there. A server that
+  ignores `repo` adds the source without it, and the dashboard says the repository was not
+  saved. The source's edit dialog leaves it as stored.
 
 ### Repositories
 
@@ -622,12 +624,16 @@ On a repository whose Markdown files are documents, the card's **Documents** pan
 each file with its trust word and its anchor warnings. A file opens with its callouts,
 and **Fix in** opens the file. Above the files are the repository's check state as the
 server words it and its open marks over the last 30 days, drawn as a line with a table
-of the days. **Possibly stale, by commit** groups the repository's marked sections by the
-commit that changed their code, oldest mark first, counting only the marks on this
-repository's code. A commit's group offers **Still accurate for every moved section of
-this commit**, which confirms each section at that commit. A group confirm sends only
-documents the caller may write and names the others; it sends up to four documents at
-once, and a document's sections in calls of at most 50, one after another.
+of the days. **Possibly stale, by commit** groups the marks on this repository's code by
+the commit that changed it, oldest mark first. A mark served with no commit, as one
+whose change the caller cannot read is, is listed under **Commit not shown**, with its
+`cannot_check_note`. The documents' built-from marks follow under **Built from a source**.
+A commit's group offers **Still accurate for every moved section of this commit** and
+**Confirm all back to anchored text (n)** for the sections whose code came back, each
+confirming every section at that commit; the other groups offer no action. A group
+confirm sends only documents the caller may write and names the others; it sends up to
+four documents at once, and a document's sections in calls of at most 50, one after
+another.
 
 **Markdown files as documents** takes the repository's **Automatic anchors**, its
 **Excluded paths** and how **Body-only code changes** mark a section

@@ -4,8 +4,10 @@
  * mark first. A listed document's marks of other repositories are left out. A commit's group
  * offers Still accurate for every moved section of it, and Confirm all back to anchored text
  * for the sections whose code came back; each confirms the sections with that commit as the
- * one read, in the documents the caller may write. Built-from marks are listed under their
- * own group, with no group action.
+ * one read, in the documents the caller may write. A code mark served with no commit (as one
+ * whose change the caller cannot read is) is listed under no commit, with the server's note
+ * of who can check it, and built-from marks under their own group; neither offers a group
+ * action.
  */
 import { useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -28,13 +30,19 @@ const PAGE = 50;
 /** The fields the stale list sends this release adds: a server that ignores one lists more. */
 const SENT = ["stale", "repo"];
 
-/** The marks of one commit, or the built-from marks (`commit` ""). */
+/** The code marks of one commit (`commit` "" for those served with none), or the built-from
+ *  marks (`source`). */
 export interface CommitGroup {
   commit: string;
+  source: boolean;
   author: string;
   changedAt: string;
   items: GroupItem[];
 }
+
+/** A group's key; the built-from group's never equals a commit's. */
+const SOURCES = "sources";
+const groupKey = (g: Pick<CommitGroup, "commit" | "source">) => (g.source ? SOURCES : `commit:${g.commit}`);
 
 /** The rows' code marks of repository `repoId` by the commit that last changed them, in the
  *  order listed, and the built-from marks last. A row's marks are its document's, whatever
@@ -43,11 +51,13 @@ export function groupByCommit(org: string, repoId: string, rows: readonly Knowle
   const groups = new Map<string, CommitGroup>();
   for (const row of rows)
     for (const mark of row.marks ?? []) {
-      const code = mark.cause === "code";
-      if (code && !mark.repos?.includes(repoId)) continue;
-      const commit = code ? (mark.latest_commit ?? "") : "";
-      const group = groups.get(commit) ?? {
+      const source = mark.cause === "source";
+      if (!source && !mark.repos?.includes(repoId)) continue;
+      const commit = source ? "" : (mark.latest_commit ?? "");
+      const key = groupKey({ commit, source });
+      const group = groups.get(key) ?? {
         commit,
+        source,
         author: mark.latest_commit_author ?? "",
         changedAt: mark.changed_at,
         items: [],
@@ -59,10 +69,10 @@ export function groupByCommit(org: string, repoId: string, rows: readonly Knowle
         title: row.title || row.source_uri,
         mark,
       });
-      groups.set(commit, group);
+      groups.set(key, group);
     }
-  const sources = groups.get("");
-  groups.delete("");
+  const sources = groups.get(SOURCES);
+  groups.delete(SOURCES);
   return [...groups.values(), ...(sources ? [sources] : [])];
 }
 
@@ -72,7 +82,8 @@ interface Action {
   items: GroupItem[];
 }
 
-/** A commit's group actions; the back count counts the sections the caller may confirm. */
+/** A commit's group actions; the back count counts the sections the caller may confirm.
+ *  A group with no commit has none: a confirm sends the commit read. */
 function groupActions(group: CommitGroup, writerReason: (namespace: string) => string | null): Action[] {
   if (!group.commit) return [];
   const of = (trust: MarkOut["trust"]) => group.items.filter((it) => trustOf(it.mark) === trust);
@@ -97,16 +108,18 @@ function Group({
   return (
     <li className="space-y-1 border-b border-border py-2 last:border-b-0">
       <p className="m-0 flex flex-wrap items-center gap-x-2 text-xs">
-        {group.commit ? (
+        {group.source ? (
+          <span className="font-semibold">{docsText("ui.repo.source_group")}</span>
+        ) : (
           <>
-            <span className="font-mono font-semibold">
-              {docsText("ui.callout.commit", { c: shortCommit(group.commit) })}
+            <span className={group.commit ? "font-mono font-semibold" : "font-semibold"}>
+              {group.commit
+                ? docsText("ui.callout.commit", { c: shortCommit(group.commit) })
+                : docsText("ui.repo.no_commit_group")}
             </span>
             {group.author && <span>{docsText("ui.callout.by", { author: group.author })}</span>}
             <ListTime time={group.changedAt} />
           </>
-        ) : (
-          <span className="font-semibold">{docsText("ui.repo.source_group")}</span>
         )}
       </p>
       <ul className="m-0 list-none space-y-1 p-0 text-xs">
@@ -118,6 +131,9 @@ function Group({
             <Badge text={trustLabel(it.mark)} state={markTone(it.mark)} size="sm" />
             <span className="text-text-muted">{it.title}</span>
             <span>{sectionName(it.mark)}</span>
+            {!it.mark.change_readable && it.mark.cannot_check_note && (
+              <span className="text-text-muted">{it.mark.cannot_check_note}</span>
+            )}
           </li>
         ))}
       </ul>
@@ -178,7 +194,13 @@ export function RepoStaleByCommit({ org, namespace, repoId }: { org: string; nam
     setMore(true);
     try {
       const answer = await page(read.cursor);
-      setRead({ kind: "ready", rows: [...read.rows, ...answer.rows], cursor: answer.next_cursor });
+      // A replica a release behind answered this page without the filter: it lists more.
+      const ignored = notApplied(answer, SENT);
+      setRead(
+        ignored.length
+          ? { kind: "not_supported", field: ignored[0] }
+          : { kind: "ready", rows: [...read.rows, ...answer.rows], cursor: answer.next_cursor },
+      );
     } catch (e) {
       setRead({ kind: "error", message: errorLine(e) });
     } finally {
@@ -203,7 +225,7 @@ export function RepoStaleByCommit({ org, namespace, repoId }: { org: string; nam
       {groups.length > 0 && (
         <ul className="m-0 list-none p-0">
           {groups.map((g) => (
-            <Group key={g.commit || "sources"} group={g} writerReason={writerReason} onAction={setAction} />
+            <Group key={groupKey(g)} group={g} writerReason={writerReason} onAction={setAction} />
           ))}
         </ul>
       )}

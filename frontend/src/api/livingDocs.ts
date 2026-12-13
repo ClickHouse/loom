@@ -1,6 +1,6 @@
 /** The calls of the living-documents views: the confirm, a document's automatic-anchor
- *  switch, its anchors, its stale history and the repositories its namespace describes. Not re-exported by `api.ts`, so they
- *  load with the views that make them. */
+ *  switch, its anchors, its stale history and the repositories its namespace describes.
+ *  Not re-exported by `api.ts`, so they load with the views that make them. */
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import type { ConfirmAnswer, ConfirmIn, DocumentAnchors, MarkOut, MetadataAnswer, RepoAnchorTotals } from "./knowledge";

@@ -743,7 +743,7 @@ export function Documents() {
           // A collection that answers again earns a fresh re-read if it is refused later.
           reReadFor.current = "";
           setRowsFor(stamp);
-          setNextCursor(r.next_cursor ?? null);
+          setNextCursor(ignored.length ? null : (r.next_cursor ?? null));
         }
       })
       .catch((e) => {
@@ -859,6 +859,15 @@ export function Documents() {
       // any date, so none is added and the list starts again without the range.
       if (readIsRanged && r.rangeIgnored) {
         dropIgnoredRange();
+        return;
+      }
+      // One that ignored a filter lists more than it says: no row is shown for it, as on
+      // the first page.
+      const ignored = notApplied({ ignored_args: r.ignored }, livingSent(living));
+      if (ignored.length) {
+        setNotSupported(ignored[0]);
+        setRows([]);
+        setNextCursor(null);
         return;
       }
       setRows((prev) => [...(prev || []), ...r.rows]);

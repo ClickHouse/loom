@@ -84,10 +84,18 @@ describe("RepoDocumentsPanel", () => {
       { org: "acme", namespace: NS },
       expect.objectContaining({ tags: ["source-kind:repo_file"], fields: ["source_uri", "title", "ingested_at"] }),
     );
-    expect(screen.getByText("acme/api: checked at 0123456789ab.")).toBeInTheDocument();
+    expect(await screen.findByText("acme/api: checked at 0123456789ab.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "As a table" })).toBeInTheDocument();
     expect(screen.getByText("Stale sections of r-1")).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("lists the files while the namespace report is still being read", async () => {
+    vi.mocked(repositoryChecks).mockReturnValue(new Promise(() => {}));
+    render(<RepoDocumentsPanel org="acme" namespace={NS} />);
+    const files = await screen.findByRole("list", { name: "Documents" });
+    expect(within(files).getByRole("button", { name: "docs/setup.md" })).toBeInTheDocument();
+    expect(screen.queryByText(/Stale sections of/)).toBeNull();
   });
 
   it("opens a file with its callouts above their sections and Fix in its repository", async () => {

@@ -147,13 +147,29 @@ describe("The Library's stale sections", () => {
     expect(within(empty).getByRole("button", { name: "Stewardship…" })).toBeInTheDocument();
   });
 
-  it("lists nothing from a server that ignores the filter, and says so", async () => {
+  it("lists nothing from a server that ignores the filter, and offers no more of it", async () => {
     await library();
-    api.listKnowledge.mockResolvedValue({ rows: [ROW], next_cursor: null, ignored_args: ["stale", "order"] });
+    api.listKnowledge.mockResolvedValue({ rows: [ROW], next_cursor: "c2", ignored_args: ["stale", "order"] });
     await userEvent.click(screen.getByRole("button", { name: "Possibly stale" }));
     await settle();
     expect(screen.getByText("This server does not support stale; nothing was listed.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Preview Setup" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
+  it("adds no page a server that ignores the filter answers to Load more, and says so", async () => {
+    await library();
+    api.listKnowledge.mockResolvedValue({ rows: [ROW], next_cursor: "c2", checked: CHECKED });
+    await userEvent.click(screen.getByRole("button", { name: "Possibly stale" }));
+    await settle();
+    const other = { ...ROW, source_uri: "docs/other.md", title: "Other", marks: [] };
+    api.listKnowledge.mockResolvedValue({ rows: [other], next_cursor: "c3", ignored_args: ["stale", "order"] });
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await settle();
+    expect(lastOpts()).toMatchObject({ cursor: "c2", stale: true });
+    expect(screen.getByText("This server does not support stale; nothing was listed.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Preview Other" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 
   it("lists nothing from a server that refuses the stale list's order, and says so", async () => {

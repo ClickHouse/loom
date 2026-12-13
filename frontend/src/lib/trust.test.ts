@@ -47,6 +47,10 @@ describe("trustWord", () => {
     expect(trustText(trustWord(row, checked, null))).toBe("Code moved (1) · Not checked: no git mirror on this server");
   });
 
+  it("composes no reason the server did not word", () => {
+    expect(trustWord({ tracks_code_in: ["r1"] }, [check("r1", "behind")], null)).toEqual([]);
+  });
+
   it("ignores the check of a repository the row does not track", () => {
     expect(trustWord({ tracks_code_in: ["r2"] }, [check("r1", "failing", "checks fail")], null)).toEqual([]);
   });

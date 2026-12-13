@@ -77,7 +77,9 @@ function Episode({ mark }: { mark: MarkOut }) {
   );
 }
 
-type Read = { marks: MarkOut[]; more: boolean } | { error: unknown } | null;
+/** `unread`: the server served no history (an older build, or its read failed), which is
+ *  not an empty one. */
+type Read = { marks: MarkOut[]; more: boolean } | { error: unknown } | "unread" | null;
 
 function HistoryList({ place, sourceUri }: StaleHistoryProps) {
   const [read, setRead] = useState<Read>(null);
@@ -85,7 +87,7 @@ function HistoryList({ place, sourceUri }: StaleHistoryProps) {
     async (signal, live) => {
       try {
         const answer = await staleHistory(place, sourceUri, { signal });
-        if (live()) setRead(answer ?? { marks: [], more: false });
+        if (live()) setRead(answer ?? "unread");
       } catch (error) {
         if (live()) setRead({ error });
       }
@@ -93,6 +95,7 @@ function HistoryList({ place, sourceUri }: StaleHistoryProps) {
     [place.org, place.namespace, sourceUri],
   );
   if (read === null) return <Loading label={docsText("ui.history.title")} className="h-12" />;
+  if (read === "unread") return <p className="m-0 text-xs text-text-muted">{docsText("ui.history.unread")}</p>;
   if ("error" in read) return <p className="m-0 text-xs text-danger">{errorLine(read.error)}</p>;
   if (read.marks.length === 0) return <p className="m-0 text-xs text-text-muted">{docsText("ui.history.empty")}</p>;
   return (

@@ -28,8 +28,10 @@ import {
   parseKnowledgeSourceLinks,
   type KnowledgeSourceParsedLink,
 } from "../api/knowledgeSources";
+import { docsText } from "../lib/docsText";
 import { ApiError, writeWarning } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
+import { notApplied } from "../lib/notApplied";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { useStore } from "../lib/state";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
@@ -393,6 +395,9 @@ function SourceRegistration({
       else {
         const shared = out.access_rule?.reader_policy === "collection_wide";
         onAdded(out.name, destination ? { namespace, title: destination.title } : undefined, shared);
+        // A server a release behind adds the source without the repository it ignored.
+        const [unsaved] = notApplied(out, ["repo"]);
+        if (unsaved) toast(docsText("ui.not_saved_write", { field: unsaved }), "info");
         onOpenChange(false);
       }
     } catch (e) {

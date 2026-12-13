@@ -6,8 +6,9 @@ import { ApiError } from "./errors";
 /** `namespace` and the 100 `namespaces` beside it: the most places one read names. */
 export const MAX_PLACES_READ = 101;
 
-/** Places read alone at once while a failed read finds which of them failed. */
-const PROBES_AT_ONCE = 6;
+/** Places read alone at once: while a failed read finds which of them failed, and for a
+ *  page's other reads of each place. */
+export const PLACES_AT_ONCE = 6;
 
 /** A place the read left out, and why. */
 export interface PlaceFailure {
@@ -127,7 +128,7 @@ async function failingPlaces(org: string, places: string[], signal: AbortSignal)
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(PROBES_AT_ONCE, places.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(PLACES_AT_ONCE, places.length) }, worker));
   if (signal.aborted) throw new DOMException("aborted", "AbortError");
   // In the order the places were asked, whichever answered first.
   return places.flatMap((p) => failed.filter((f) => f.namespace === p));

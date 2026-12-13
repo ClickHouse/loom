@@ -136,6 +136,37 @@ describe("RepoStaleByCommit", () => {
     expect(screen.queryByText("Install")).toBeNull();
   });
 
+  it("adds no page a server that ignores the stale filter answers to Load more", async () => {
+    vi.mocked(listKnowledge).mockResolvedValueOnce({ rows: ROWS.slice(0, 1), next_cursor: "c2" });
+    vi.mocked(listKnowledge).mockResolvedValueOnce({ rows: ROWS.slice(1), next_cursor: "c3", ignored_args: ["stale"] });
+    render(<RepoStaleByCommit org="acme" namespace="code-acme-api" repoId="r-1" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("This server does not support stale; nothing was listed.")).toBeInTheDocument();
+    expect(listKnowledge).toHaveBeenLastCalledWith(
+      { org: "acme", namespace: "code-acme-api" },
+      expect.objectContaining({ stale: true, repo: "r-1", cursor: "c2" }),
+    );
+    expect(screen.queryByText("Deploy")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
+  it("lists a section the caller cannot check under no commit, with who can, and offers no group action", async () => {
+    const note = "Only someone who can read acme/secret can check this; ask a steward who can";
+    const unreadable = { change_readable: false, latest_commit: "", latest_commit_author: "", cannot_check_note: note };
+    vi.mocked(listKnowledge).mockResolvedValue({
+      rows: [
+        row("team", "Setup", [back({ mark_id: "u-1", section: "Install", repos: ["r-1", "r-9"], ...unreadable })]),
+      ],
+      next_cursor: null,
+    });
+    const { container } = render(<RepoStaleByCommit org="acme" namespace="code-acme-api" repoId="r-1" />);
+    expect(await screen.findByText("Commit not shown")).toBeInTheDocument();
+    expect(screen.getByText(note)).toBeInTheDocument();
+    expect(screen.queryByText("Built from a source")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Confirm all back/ })).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
   it("says a server that refuses the order listed nothing", async () => {
     vi.mocked(listKnowledge).mockRejectedValue(
       new ApiError({ status: 422, detail: { code: "VALIDATION_FAILED", errors: [{ loc: ["order"] }] } }),
@@ -152,6 +183,15 @@ describe("groupByCommit", () => {
       [COMMIT, ["m-1", "m-2", "m-3"]],
       [FIRST, ["m-4"]],
       ["", ["m-5"]],
+    ]);
+  });
+
+  it("never puts a code mark served with no commit in the built-from group", () => {
+    const rows = [row("team", "Setup", [mark({ mark_id: "u-1", change_readable: false, latest_commit: "" })])];
+    const groups = groupByCommit("acme", "r-1", [...rows, ROWS[3]]);
+    expect(groups.map((g) => [g.commit, g.source, g.items.map((it) => it.mark.mark_id)])).toEqual([
+      ["", false, ["u-1"]],
+      ["", true, ["m-5"]],
     ]);
   });
 

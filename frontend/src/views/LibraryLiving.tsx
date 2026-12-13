@@ -12,7 +12,9 @@ import { CheckStateLine } from "../components/docs/CheckStateLine";
 import { type GroupItem, GroupConfirmDialog, writableItems } from "../components/docs/GroupConfirmDialog";
 import { useEnableDocuments } from "../components/docs/turnOnDocuments";
 import { Chip, Unavailable } from "../components/ui";
+import { inTurn } from "../lib/batchIngest";
 import { docsText, shortCommit } from "../lib/docsText";
+import { PLACES_AT_ONCE } from "../lib/libraryAcross";
 import { useWriterReason } from "../lib/namespaceRole";
 import { notSupportedLine } from "../lib/notApplied";
 import { trustOf } from "../lib/trust";
@@ -56,12 +58,13 @@ export function LivingFilters({ filter, onChange }: { filter: LivingFilter; onCh
 }
 
 /** The listed sections whose code came back to its anchored text, by the commit that brought
- *  it back. */
+ *  it back. A mark whose change the caller cannot read is left out: it is served with no
+ *  commit, and a confirm sends the commit read. */
 function backByCommit(org: string, rows: readonly KnowledgeEntry[]): Map<string, GroupItem[]> {
   const groups = new Map<string, GroupItem[]>();
   for (const row of rows)
     for (const mark of row.marks ?? []) {
-      if (mark.cause !== "code" || trustOf(mark) !== "back") continue;
+      if (mark.cause !== "code" || !mark.change_readable || trustOf(mark) !== "back") continue;
       const commit = mark.latest_commit ?? "";
       const item = {
         org,
@@ -167,7 +170,8 @@ export function LivingEmpty({
 }
 
 /** The stewardship state of each listed document: one `stewardship.list` per namespace
- *  listed, kept for the page. A namespace whose read is absent or refused gives no state. */
+ *  listed, a few at a time, kept for the page. A namespace whose read is absent or refused
+ *  gives no state. */
 export function useStewardshipStates(
   org: string,
   namespaces: readonly string[],
@@ -181,22 +185,22 @@ export function useStewardshipStates(
       setStates(new Map());
     }
     const read = asked.current;
-    for (const namespace of key.split("\n").filter(Boolean)) {
-      if (read.namespaces.has(namespace)) continue;
-      read.namespaces.add(namespace);
-      listStewardship({ org, namespace }, { mine: false, problemsOnly: false, limit: 500 }).then(
-        (list) => {
-          if (asked.current !== read) return;
-          const docs = new Map<string, string>();
-          for (const item of list.items ?? [])
-            if (item.target_kind === "document" && item.state) docs.set(item.target_key, item.state);
-          setStates((prev) => new Map(prev).set(namespace, docs));
-        },
-        () => {
-          // Absent or refused: the rows show no stewardship word.
-        },
-      );
-    }
+    const fresh = key.split("\n").filter((namespace) => namespace && !read.namespaces.has(namespace));
+    for (const namespace of fresh) read.namespaces.add(namespace);
+    void inTurn(fresh, PLACES_AT_ONCE, async (namespace) => {
+      // Another org's page: its reads are not this one's.
+      if (asked.current !== read) return;
+      try {
+        const list = await listStewardship({ org, namespace }, { mine: false, problemsOnly: false, limit: 500 });
+        if (asked.current !== read) return;
+        const docs = new Map<string, string>();
+        for (const item of list.items ?? [])
+          if (item.target_kind === "document" && item.state) docs.set(item.target_key, item.state);
+        setStates((prev) => new Map(prev).set(namespace, docs));
+      } catch {
+        // Absent or refused: the rows show no stewardship word.
+      }
+    });
   }, [org, key]);
   return useCallback((namespace: string, uri: string) => states.get(namespace)?.get(uri) ?? null, [states]);
 }

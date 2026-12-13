@@ -36,18 +36,16 @@ export function markWords(marks: readonly Pick<MarkOut, "trust">[]): TrustPart[]
 export const backCount = (marks: readonly Pick<MarkOut, "trust">[]) =>
   marks.filter((m) => trustOf(m) === "back").length;
 
-/** The words of a row: its marks', then one per repository it tracks whose check is not
- *  `checked` (its reason as served), else the stewardship state of a stewarded document,
- *  else none. */
+/** The words of a row: its marks', then one per reason a repository it tracks is not
+ *  checked (`reason_text` as served, which is "" for a checked one), else the stewardship
+ *  state of a stewarded document, else none. */
 export function trustWord(
   row: Pick<KnowledgeEntry, "marks" | "tracks_code_in">,
   checked: readonly CheckStateOut[],
   stewardshipState: string | null,
 ): TrustPart[] {
   const tracked = new Set(row.tracks_code_in ?? []);
-  const reasons = new Set(
-    checked.filter((c) => tracked.has(c.repo) && c.state !== "checked").map((c) => c.reason_text || c.state),
-  );
+  const reasons = new Set(checked.flatMap((c) => (tracked.has(c.repo) && c.reason_text ? [c.reason_text] : [])));
   const words = [
     ...markWords(row.marks ?? []),
     ...[...reasons].map((reason_text) => ({

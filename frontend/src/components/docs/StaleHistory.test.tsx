@@ -58,11 +58,19 @@ describe("StaleHistory", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
-  it("says no section was marked when the history is empty or not served", async () => {
-    vi.mocked(staleHistory).mockResolvedValue(null);
+  it("says no section was marked when the served history is empty", async () => {
+    vi.mocked(staleHistory).mockResolvedValue({ marks: [], more: false });
     render(<StaleHistory place={PLACE} sourceUri="loom://docs/setup.md" />);
     await userEvent.click(screen.getByRole("button", { name: /Stale history/ }));
     expect(await screen.findByText("No section of this document was marked.")).toBeInTheDocument();
+  });
+
+  it("says the history could not be read when the server served none, never that it is empty", async () => {
+    vi.mocked(staleHistory).mockResolvedValue(null);
+    render(<StaleHistory place={PLACE} sourceUri="loom://docs/setup.md" />);
+    await userEvent.click(screen.getByRole("button", { name: /Stale history/ }));
+    expect(await screen.findByText("The stale history could not be read.")).toBeInTheDocument();
+    expect(screen.queryByText("No section of this document was marked.")).toBeNull();
   });
 });
 

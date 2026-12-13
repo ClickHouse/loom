@@ -322,6 +322,8 @@ export interface KnowledgeSourceAddResult {
   dry_run: boolean;
   /** Who would read the source's copies; absent from an older server. */
   access_rule?: AccessRule | null;
+  /** The request fields the server did not know: a build a release behind names `repo`. */
+  ignored_args?: string[];
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {

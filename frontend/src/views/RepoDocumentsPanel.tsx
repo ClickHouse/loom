@@ -130,20 +130,27 @@ export function RepoDocumentsPanel({ org, namespace }: { org: string; namespace:
   const page = (cursor: string | undefined, signal?: AbortSignal) =>
     listKnowledge({ org, namespace }, { tags: FILE_TAGS, fields: FIELDS, limit: PAGE, cursor, signal });
 
+  // The files show as soon as the list answers: the namespace report is a far slower read.
   useAbortableEffect(
     async (signal, live) => {
-      const [list, entries] = await Promise.allSettled([
-        page(undefined, signal),
-        repositoryChecks({ org, namespace }, { signal }),
-      ]);
-      if (!live()) return;
-      setFiles(
-        list.status === "fulfilled"
-          ? { rows: list.value.rows, cursor: list.value.next_cursor, checked: list.value.checked ?? [] }
-          : { error: list.reason },
-      );
-      // A server that serves no check state shows none.
-      setRepo(entries.status === "fulfilled" ? ownEntry(entries.value, namespace) : null);
+      try {
+        const list = await page(undefined, signal);
+        if (live()) setFiles({ rows: list.rows, cursor: list.next_cursor, checked: list.checked ?? [] });
+      } catch (error) {
+        if (live()) setFiles({ error });
+      }
+    },
+    [org, namespace, nonce],
+  );
+  useAbortableEffect(
+    async (signal, live) => {
+      try {
+        const entries = await repositoryChecks({ org, namespace }, { signal });
+        if (live()) setRepo(ownEntry(entries, namespace));
+      } catch {
+        // A server that serves no check state shows none.
+        if (live()) setRepo(null);
+      }
     },
     [org, namespace, nonce],
   );
