@@ -527,7 +527,9 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     else if (status === "in_file") all = all.filter((e) => (e.instruction_refs ?? []).some(inFile));
     else if (status === "declined_in_review")
       all = all.filter((e) => (e.instruction_refs ?? []).some((ref) => ref.state === "declined"));
-    // Ended rows as the server marked them: a server a release behind marks none.
+    // Ended rows as the server marked them: every row it lists under the filter, and a
+    // search's rows from outside the page as it judged each; a server a release behind
+    // marks none.
     else if (status === "scope_ended") all = all.filter((e) => e.fact_scope_ended);
     // By each row's scope, or its tags from a server a release behind, which lists every row.
     else if (APPLIES[status] !== undefined) all = all.filter((e) => factScopeOf(e) === APPLIES[status]);

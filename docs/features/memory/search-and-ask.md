@@ -297,9 +297,9 @@ search could not read the writer). An undecided memory's line names both,
 
 A session memory ends once its session lineage has had no run open for
 `LOOM_MEMORY_SESSION_SCOPE_IDLE_SECONDS` (a day by default); a run opened again in the
-lineage reopens it. A branch memory ends when a pull request from its branch merges after
-it was written, as the code namespace's pull request history records it; a pull request
-from a fork ends nothing. An ended memory
+lineage reopens it. A branch memory ends when a pull request from its branch merges at or
+after it was written, as the code namespace's pull request history records it; a pull
+request from a fork ends nothing. An ended memory
 keeps its content and history. The automatic surfaces stop serving a branch memory on
 its branch once the branch merged. `memory.search`, `memory.list` and `loom_search`
 with `include_scoped` mark it with `fact_scope_ended`, and a search hit reads `(session

@@ -330,7 +330,7 @@ ones from this task to the person and asks whether any should apply everywhere, 
 
 **Ended notes.** A session memory ends once its lineage has had no run open for a day
 (`memory_session_scope_idle_seconds`), and a branch memory once a pull request from its
-branch merged after it was written ([scoped
+branch merged at or after it was written ([scoped
 memories](memory-architecture.md#scoped-memories)). Once a week the session-start hook
 asks the startup `context.pack` for the caller's ended session and branch memories of
 the repository (`scoped_ended_since`: when the pack last answered that count, else a week

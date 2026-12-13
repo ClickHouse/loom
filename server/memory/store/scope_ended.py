@@ -1,12 +1,12 @@
 """The reads that tell when a memory kept for one session or one branch has ended: the
 namespace's session and branch rows, the runs of their sessions, and the caller's own
 session and branch rows. Each reads one (org, namespace) prefix of its table and is
-bounded by its `LIMIT`. Whether a branch merged is read through the code plane
-(`memory_links.branch_states`)."""
+bounded by its `LIMIT`; the two row reads carry the request's read scope. Whether a
+branch merged is read through the code plane (`memory_links.branch_states`)."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import batched
@@ -14,6 +14,7 @@ from typing import Any, Final
 
 from server.core.datetimes import parse_iso_dt
 from server.core.repo_base import _CHClient, _default_client
+from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.fact_scope import lineage_sql
 
 # A live session or branch row of a namespace.
@@ -26,22 +27,25 @@ _LIVE_SCOPED = (
 # not a setting: memory.list notes a full read as a partial answer (`ended_filter`)
 SCOPED_LINES_LIMIT: Final = 1000
 
+# `{scope}` is the request's read scope (`scope_and`); `session_id` is read as stored, as
+# the runs read matches it.
 _SCOPED_LINES_SQL = f"""
-    SELECT {lineage_sql()} AS lineage, lower(session_id) AS sid,
+    SELECT {lineage_sql()} AS lineage, session_id,
            arrayFirst(t -> startsWith(t, 'repo:'), tags) AS repo_tag,
            arrayFirst(t -> startsWith(t, 'branch:'), tags) AS branch_tag,
            has(tags, 'scope:session') AS is_session
     FROM loom.memory FINAL
-    WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {_LIVE_SCOPED}
-    GROUP BY lineage, sid, repo_tag, branch_tag, is_session
+    WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {_LIVE_SCOPED}{{scope}}
+    GROUP BY lineage, session_id, repo_tag, branch_tag, is_session
     ORDER BY max(created_at) DESC
     LIMIT {SCOPED_LINES_LIMIT}
 """
 
 # The sessions one runs read asks for: one row each, so its `LIMIT` never cuts.
 _SESSIONS_PER_READ = 1000
-# `session_id_bloom_idx` skips the granules that hold none of the sessions. The goal is cut
-# here so a long one is not read whole; the caller cleans it for a label.
+# `session_id_bloom_idx` skips the granules that hold none of the sessions, so they are
+# matched as stored and grouped lowercased. The goal is cut here so a long one is not
+# read whole; the caller cleans it for a label.
 _SESSION_RUNS_SQL = f"""
     SELECT lower(session_id) AS sid, countIf(status = 'active') AS active,
            max(coalesce(completed_at, started_at)) AS last_at,
@@ -56,11 +60,12 @@ _SESSION_RUNS_SQL = f"""
 """
 
 # `{repo_tag}` is 'repo:' when the request named no repository: every repository's rows.
+# `{scope}` is the request's read scope (`scope_and`).
 _OWN_SCOPED_SQL = f"""
-    SELECT memory_key, lower(session_id) AS sid, {lineage_sql()} AS lineage, tags, created_at
+    SELECT memory_key, session_id, {lineage_sql()} AS lineage, tags, created_at
     FROM loom.memory FINAL
     WHERE org = {{org:String}} AND namespace = {{ns:String}} AND actor IN {{actors:Array(String)}}
-      AND {_LIVE_SCOPED}
+      AND {_LIVE_SCOPED}{{scope}}
       AND ({{repo_tag:String}} = 'repo:' OR has(tags, {{repo_tag:String}}))
     ORDER BY created_at DESC
     LIMIT 200
@@ -81,7 +86,7 @@ class ScopedLine:
     """One lineage or branch a namespace's session or branch rows are kept for."""
 
     lineage: str
-    sid: str
+    session: str  # as the rows store it
     repo_tag: str  # 'repo:<10 hex>', '' when the row has none
     branch_tag: str  # 'branch:<b>', '' when the row has none
     is_session: bool
@@ -102,22 +107,24 @@ class SessionRuns:
 @dataclass(frozen=True, slots=True)
 class OwnScopedRow:
     memory_key: str
-    sid: str
+    session: str  # as stored
     lineage: str
     tags: list[str]
     created_at: datetime
 
 
-async def scoped_lines(org: str, ns: str, *, ch: _CHClient | None = None) -> list[ScopedLine]:
-    """The lineages and branches of the namespace's live session and branch rows, those of
-    its newest rows first, at most `SCOPED_LINES_LIMIT`."""
-    rows = await (ch or _default_client()).query_all(
-        _SCOPED_LINES_SQL, params={"org": org, "ns": ns}
-    )
+async def scoped_lines(
+    org: str, ns: str, scope: ReadFilters, *, ch: _CHClient | None = None
+) -> list[ScopedLine]:
+    """The lineages and branches of the namespace's live session and branch rows inside
+    `scope`, those of its newest rows first, at most `SCOPED_LINES_LIMIT`."""
+    params: dict[str, Any] = {"org": org, "ns": ns}
+    sql = _SCOPED_LINES_SQL.replace("{scope}", scope_and(scope, params))
+    rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         ScopedLine(
             lineage=str(r["lineage"]),
-            sid=str(r["sid"]),
+            session=str(r["session_id"]),
             repo_tag=str(r["repo_tag"]),
             branch_tag=str(r["branch_tag"]),
             is_session=bool(r["is_session"]),
@@ -127,16 +134,16 @@ async def scoped_lines(org: str, ns: str, *, ch: _CHClient | None = None) -> lis
 
 
 async def session_runs(
-    org: str, ns: str, sids: Sequence[str], *, ch: _CHClient | None = None
+    org: str, ns: str, sessions: Mapping[str, Iterable[str]], *, ch: _CHClient | None = None
 ) -> dict[str, SessionRuns]:
-    """The runs of each session in `sids` that has any, by its lowercased id: a thousand
-    sessions a statement."""
+    """The runs of each session of `sessions` (lowercased id -> the ids its rows store it
+    under) that has any, by its lowercased id: those stored under one of those ids or the
+    lowercased one. A thousand sessions a statement."""
     client = ch or _default_client()
     out: dict[str, SessionRuns] = {}
-    for part in batched(sorted(set(sids)), _SESSIONS_PER_READ):
-        rows = await client.query_all(
-            _SESSION_RUNS_SQL, params={"org": org, "ns": ns, "sids": list(part)}
-        )
+    for part in batched(sorted(sessions), _SESSIONS_PER_READ):
+        ids = sorted({s for sid in part for s in (sid, *sessions[sid])})
+        rows = await client.query_all(_SESSION_RUNS_SQL, params={"org": org, "ns": ns, "sids": ids})
         for r in rows:
             out[str(r["sid"])] = SessionRuns(
                 active=int(r["active"]),
@@ -149,21 +156,28 @@ async def session_runs(
 
 
 async def own_scoped_rows(
-    org: str, ns: str, actors: Sequence[str], repo: str, *, ch: _CHClient | None = None
+    org: str,
+    ns: str,
+    actors: Sequence[str],
+    repo: str,
+    scope: ReadFilters,
+    *,
+    ch: _CHClient | None = None,
 ) -> list[OwnScopedRow]:
-    """The newest 200 live session and branch rows `actors` wrote, of the repository
-    `repo` (10 hex digits; '' = any)."""
+    """The newest 200 live session and branch rows `actors` wrote inside `scope`, of the
+    repository `repo` (10 hex digits; '' = any)."""
     params: dict[str, Any] = {
         "org": org,
         "ns": ns,
         "actors": list(actors),
         "repo_tag": f"repo:{repo}",
     }
-    rows = await (ch or _default_client()).query_all(_OWN_SCOPED_SQL, params=params)
+    sql = _OWN_SCOPED_SQL.replace("{scope}", scope_and(scope, params))
+    rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         OwnScopedRow(
             memory_key=str(r["memory_key"]),
-            sid=str(r["sid"]),
+            session=str(r["session_id"]),
             lineage=str(r["lineage"]),
             tags=[str(t) for t in r["tags"]],
             created_at=_at(r["created_at"]),

@@ -17,7 +17,7 @@ import pytest
 from server.clients import forgejo, github
 from server.code.workers.pr_history import pr_rows
 from server.core import ttl_cache
-from server.identity.domain.read_scope import ReadFilters
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_crud import MemoryListInput, MemoryListOutput, _MemoryListEntry
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app import scope_ended, serve_line
@@ -57,6 +57,11 @@ def _run(
     }
 
 
+def _head(sql: str) -> str:
+    """A rows read's statement up to where the read scope goes in."""
+    return sql.split("{scope}")[0]
+
+
 class World(NS):
     ch: RecordingCH
     runs: dict[str, dict[str, Any]]
@@ -74,7 +79,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w = World(runs={}, merges={}, memory=[], readable={"code-ns"})
 
     def runs(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"sid": s, **w.runs[s]} for s in params["sids"] if s in w.runs]
+        return [
+            {"sid": fact_scope.ascii_lower(s), **w.runs[s]} for s in params["sids"] if s in w.runs
+        ]
 
     def merges(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         assert params["ns"] == "code-ns"
@@ -91,8 +98,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         RecordingCH()
         .on(store._SESSION_RUNS_SQL, runs)
         .on("FROM loom.code_pr_history", merges)
-        .on(store._SCOPED_LINES_SQL, lambda _sql, _params: w.memory)
-        .on(store._OWN_SCOPED_SQL, lambda _sql, _params: w.memory)
+        .on(_head(store._SCOPED_LINES_SQL), lambda _sql, _params: w.memory)
+        .on(_head(store._OWN_SCOPED_SQL), lambda _sql, _params: w.memory)
     )
     w.ch.install(monkeypatch)
     monkeypatch.setattr(scope_ended, "naive_utc_now", lambda: NOW)
@@ -144,8 +151,9 @@ async def test_idle_lineage_ends(world: World, monkeypatch: pytest.MonkeyPatch) 
     assert not no_runs.fact_scope_ended and no_runs.fact_scope_label == ""
     # A row on the request's line and an everywhere row ask for no run.
     assert not own.fact_scope_ended and not everywhere.fact_scope_ended
+    # A session is asked for as its row stores it and lowercased.
     (read,) = world.ch.statements("FROM loom.agent_runs")
-    assert read.params["sids"] == ["s-api", "s-new", "s-old"]
+    assert read.params["sids"] == ["S-OLD", "s-api", "s-new", "s-old"]
     assert not world.ch.statements("FROM loom.code_pr_history")
 
     # The idle time is the setting's; the boundary has ended.
@@ -274,7 +282,7 @@ async def test_branch_of_an_unreadable_repository_never_merges(
     world.memory = [
         {
             "lineage": "s-x",
-            "sid": "s-x",
+            "session_id": "s-x",
             "repo_tag": REPO_TAG,
             "branch_tag": "branch:feat/x",
             "is_session": False,
@@ -284,7 +292,7 @@ async def test_branch_of_an_unreadable_repository_never_merges(
     world.memory = [
         {
             "memory_key": "before",
-            "sid": "s-x",
+            "session_id": "s-x",
             "lineage": "s-x",
             "tags": BRANCH_TAGS,
             "created_at": NOW - timedelta(days=3),
@@ -384,7 +392,7 @@ async def test_weekly_count_since(world: World, monkeypatch: pytest.MonkeyPatch)
     def row(key: str, tags: list[str], sid: str, written: datetime) -> dict[str, Any]:
         return {
             "memory_key": key,
-            "sid": sid,
+            "session_id": sid,
             "lineage": fact_scope.lineage_of(tags, sid),
             "tags": tags,
             "created_at": written,
@@ -430,7 +438,7 @@ async def test_applies_ended_params(world: World) -> None:
     ) -> dict[str, Any]:
         return {
             "lineage": lineage,
-            "sid": sid,
+            "session_id": sid,
             "repo_tag": repo,
             "branch_tag": branch,
             "is_session": session,
@@ -509,13 +517,13 @@ async def test_session_row_with_no_session_never_ends(
     assert read.params["sids"] == ["s-old"]
 
     world.memory = [
-        {"lineage": "-", "sid": "-", "repo_tag": "", "branch_tag": "", "is_session": True}
+        {"lineage": "-", "session_id": "-", "repo_tag": "", "branch_tag": "", "is_session": True}
     ]
     assert await scope_ended.ended_filter("o", "ns") == ([], [])
     world.memory = [
         {
             "memory_key": "api_note",
-            "sid": "-",
+            "session_id": "-",
             "lineage": "-",
             "tags": ["scope:session"],
             "created_at": NOW - timedelta(days=3),
@@ -533,7 +541,7 @@ async def test_full_reads_are_noted_or_batched(
     are read a bounded number of sessions a statement, so none is cut."""
     monkeypatch.setattr(store, "SCOPED_LINES_LIMIT", 2)
     world.memory = [
-        {"lineage": s, "sid": s, "repo_tag": "", "branch_tag": "", "is_session": True}
+        {"lineage": s, "session_id": s, "repo_tag": "", "branch_tag": "", "is_session": True}
         for s in ("s-a", "s-b")
     ]
     with degradations.unit():
@@ -543,7 +551,7 @@ async def test_full_reads_are_noted_or_batched(
         ]
     monkeypatch.setattr(store, "_SESSIONS_PER_READ", 2)
     world.runs.update({s: _run(48) for s in ("s-1", "s-2", "s-3")})
-    runs = await store.session_runs("o", "ns", ["s-1", "s-2", "s-3"])
+    runs = await store.session_runs("o", "ns", {s: [s] for s in ("s-1", "s-2", "s-3")})
     assert sorted(runs) == ["s-1", "s-2", "s-3"]
     assert [c.params["sids"] for c in world.ch.statements("FROM loom.agent_runs")][-2:] == [
         ["s-1", "s-2"],
@@ -564,6 +572,30 @@ async def test_weekly_count_failure_is_partial(
     with degradations.unit():
         assert await scope_ended.scoped_ended("o", "ns", NOW - timedelta(days=7)) is None
         assert degradations.current() == ["context.pack: fact_scope_unverified (ConnectionError)"]
+
+
+async def test_rows_reads_carry_the_read_scope(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A token bounded to one user counts and lists the ended rows of that user only: the
+    weekly count's rows read and `applies="ended"`'s lines read both carry its scope."""
+    monkeypatch.setattr(
+        scope_ended,
+        "request_scope",
+        lambda: ReadFilters(scope="own_user", user_id="u1", session_id=None),
+    )
+    monkeypatch.setattr(scope_ended, "session_owner", lambda: "human:dana@example.com")
+    await scope_ended.scoped_ended("o", "ns", NOW - timedelta(days=7))
+    await scope_ended.ended_filter("o", "ns")
+    own, lines = world.ch.statements("FROM loom.memory")
+    for read in (own, lines):
+        assert "user_id = {scope_uid:String}" in read.sql and "{scope}" not in read.sql
+        assert read.params["scope_uid"] == "u1"
+    # Under the whole namespace neither carries a user.
+    monkeypatch.setattr(scope_ended, "request_scope", lambda: WHOLE_NAMESPACE)
+    await scope_ended.ended_filter("o", "ns")
+    whole = world.ch.statements("FROM loom.memory")[-1]
+    assert "user_id" not in whole.sql and "scope_uid" not in whole.params
 
 
 async def test_search_op_labels_ended(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -616,6 +648,21 @@ async def test_search_op_labels_ended(world: World, monkeypatch: pytest.MonkeyPa
     listed = await query.handle_memory_list_op(MemoryListInput(org="o", namespace="ns", agent="a"))
     assert [e.fact_scope_ended for e in listed.entries] == [True, False]
     assert listed.entries[0].fact_scope_label == ""
+
+    # Under `applies="ended"` every entry is marked: the filter listed only ended ones,
+    # also one whose own session has no run (another session of its lineage ended it).
+    other = entry.model_copy(update={"memory_key": "other_session", "session_id": "s-other"})
+    calls = len(world.ch.calls)
+
+    async def ended_only(_input: MemoryListInput) -> MemoryListOutput:
+        return MemoryListOutput(entries=[other], truncated=False)
+
+    monkeypatch.setattr(query, "handle_memory_list", ended_only)
+    listed = await query.handle_memory_list_op(
+        MemoryListInput(org="o", namespace="ns", agent="a", applies="ended")
+    )
+    assert [e.fact_scope_ended for e in listed.entries] == [True]
+    assert len(world.ch.calls) == calls
 
 
 async def test_goal_hidden_outside_read_scope(
@@ -718,8 +765,12 @@ async def test_hot_paths_read_no_runs(world: World, monkeypatch: pytest.MonkeyPa
     )
 
     # The pack's own run reads (mentor reliance) are not the ended reads.
-    ended_reads = {store._SESSION_RUNS_SQL, store._SCOPED_LINES_SQL, store._OWN_SCOPED_SQL}
-    assert not [s for s in world.ch.calls if s.sql in ended_reads]
+    ended_reads = (
+        store._SESSION_RUNS_SQL,
+        _head(store._SCOPED_LINES_SQL),
+        _head(store._OWN_SCOPED_SQL),
+    )
+    assert not [s for s in world.ch.calls if s.sql.startswith(ended_reads)]
     assert not world.ch.statements("loom.code_pr_history")
 
     # And no other module calls `mark_ended`.
@@ -738,28 +789,40 @@ async def test_store_reads_on_the_production_tables() -> None:
     ch = LocalCH(
         ddl("memory"),
         ddl("agent_runs"),
-        "INSERT INTO loom.memory (org, namespace, memory_key, memory_id, session_id, actor, tags,"
-        " created_at) VALUES"
-        " ('o', 'ns', 'a', generateUUIDv4(), 'S-One', 'agent:x', ['scope:session'], '2026-12-01 09:00:00'),"
-        " ('o', 'ns', 'b', generateUUIDv4(), 's-two', 'agent:x', ['scope:session', 'lineage:s-one'],"
-        " '2026-12-02 09:00:00'),"
-        f" ('o', 'ns', 'c', generateUUIDv4(), 's-three', 'agent:y', {BRANCH_TAGS!r}, '2026-12-03 09:00:00'),"
-        " ('o', 'ns', 'd', generateUUIDv4(), 's-four', 'agent:x', ['topic'], '2026-12-04 09:00:00')",
+        "INSERT INTO loom.memory (org, namespace, memory_key, memory_id, user_id, session_id,"
+        " actor, tags, created_at) VALUES"
+        " ('o', 'ns', 'a', generateUUIDv4(), 'u1', 'S-One', 'agent:x', ['scope:session'],"
+        " '2026-12-01 09:00:00'),"
+        " ('o', 'ns', 'b', generateUUIDv4(), 'u1', 'S-Two', 'agent:x',"
+        " ['scope:session', 'lineage:s-one'], '2026-12-02 09:00:00'),"
+        f" ('o', 'ns', 'c', generateUUIDv4(), 'u2', 's-three', 'agent:y', {BRANCH_TAGS!r},"
+        " '2026-12-03 09:00:00'),"
+        " ('o', 'ns', 'd', generateUUIDv4(), 'u1', 's-four', 'agent:x', ['topic'],"
+        " '2026-12-04 09:00:00')",
         "INSERT INTO loom.agent_runs (org, namespace, run_id, session_id, user_id, status, goal,"
         " started_at, completed_at, metadata) VALUES"
         " ('o', 'ns', 'r1', 's-one', 'u1', 'completed', 'first goal', '2026-12-01 09:00:00',"
         " '2026-12-01 10:00:00', '{}'),"
         " ('o', 'ns', 'r2', 's-one', 'u1', 'active', 'second goal', '2026-12-02 09:00:00', NULL,"
-        " '{\"off_record\": true}')",
+        " '{\"off_record\": true}'),"
+        " ('o', 'ns', 'r3', 'S-Two', 'u1', 'completed', 'third goal', '2026-12-02 09:00:00',"
+        " '2026-12-02 11:00:00', '{}')",
     )
-    # One line per lineage, session, repository and branch, those of the newest rows first.
-    lines = await store.scoped_lines("o", "ns", ch=ch)
-    assert [(ln.lineage, ln.sid, ln.is_session) for ln in lines] == [
+    # One line per lineage, session as stored, repository and branch, those of the newest
+    # rows first.
+    lines = await store.scoped_lines("o", "ns", WHOLE_NAMESPACE, ch=ch)
+    assert [(ln.lineage, ln.session, ln.is_session) for ln in lines] == [
         ("s-three", "s-three", False),
-        ("s-one", "s-two", True),
-        ("s-one", "s-one", True),
+        ("s-one", "S-Two", True),
+        ("s-one", "S-One", True),
     ]
-    runs = await store.session_runs("o", "ns", ["s-one", "s-none"], ch=ch)
+    u2 = ReadFilters(scope="own_user", user_id="u2", session_id=None)
+    assert [ln.session for ln in await store.scoped_lines("o", "ns", u2, ch=ch)] == ["s-three"]
+    # A run is found under the id its session's rows store (`S-Two`) or lowercased
+    # (`s-one`), and keyed lowercased.
+    runs = await store.session_runs(
+        "o", "ns", {"s-one": ["S-One"], "s-two": ["S-Two"], "s-none": []}, ch=ch
+    )
     assert runs == {
         "s-one": store.SessionRuns(
             active=1,
@@ -767,13 +830,23 @@ async def test_store_reads_on_the_production_tables() -> None:
             goal="second goal",
             run_user="u1",
             off_record=True,
-        )
+        ),
+        "s-two": store.SessionRuns(
+            active=0,
+            last_at=datetime(2026, 12, 2, 11, 0),
+            goal="third goal",
+            run_user="u1",
+            off_record=False,
+        ),
     }
-    own = await store.own_scoped_rows("o", "ns", ["agent:x"], REPO, ch=ch)
+    own = await store.own_scoped_rows("o", "ns", ["agent:x"], REPO, WHOLE_NAMESPACE, ch=ch)
     assert own == []
-    own = await store.own_scoped_rows("o", "ns", ["agent:x", "agent:y"], "", ch=ch)
-    assert [(r.memory_key, r.lineage) for r in own] == [
-        ("c", "s-three"),
-        ("b", "s-one"),
-        ("a", "s-one"),
+    actors = ["agent:x", "agent:y"]
+    own = await store.own_scoped_rows("o", "ns", actors, "", WHOLE_NAMESPACE, ch=ch)
+    assert [(r.memory_key, r.session, r.lineage) for r in own] == [
+        ("c", "s-three", "s-three"),
+        ("b", "S-Two", "s-one"),
+        ("a", "S-One", "s-one"),
     ]
+    own = await store.own_scoped_rows("o", "ns", actors, "", u2, ch=ch)
+    assert [r.memory_key for r in own] == ["c"]

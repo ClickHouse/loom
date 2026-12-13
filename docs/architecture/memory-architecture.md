@@ -2811,17 +2811,19 @@ person. Tags match as stored, case-sensitively.
   `(applies to: session of 12 Dec, "<goal>")`, the goal of its newest run, cleaned and cut
   to 40 characters, only when that run is on the record and its user is in the caller's
   read scope. `memory.list`'s `applies: "ended"` resolves the namespace's ended lineages
-  and merged branches first, from the lines of its newest 1000 scoped rows (a full read
-  notes the answer as partial), and binds them to its list and count reads. What has
-  ended moves with time, not with the namespace version, so that list counts again on
-  every read and answers a `known_version` it matches in full. A startup `context.pack`
-  that names `scoped_ended_since` answers `scoped_ended` (how many of the caller's session
-  and branch rows of the request's repository ended since then, and the first five keys),
-  which the plugins print as a weekly attention line naming the keys that fit it; the
-  count runs beside the sections but is not one, so a deadline that cuts it leaves the
-  pack whole and answers no count. Runs are read through `agent_runs`' `session_id` bloom
-  index, a thousand sessions a statement; each read is cached a minute per session or
-  branch, and a read that fails ends nothing, answers no weekly count and notes
+  and merged branches first, from the lines of its newest 1000 scoped rows inside the
+  caller's read scope (a full read notes the answer as partial), binds them to its list
+  and count reads, and marks every entry it lists ended. What has ended moves with time,
+  not with the namespace version, so that list counts again on every read and answers a
+  `known_version` it matches in full. A startup `context.pack` that names
+  `scoped_ended_since` answers `scoped_ended` (how many of the caller's session and
+  branch rows of the request's repository, inside its read scope, ended since then, and
+  the first five keys), which the plugins print as a weekly attention line naming the
+  keys that fit it; the count runs beside the sections but is not one, so a deadline that
+  cuts it leaves the pack whole and answers no count. Runs are read through
+  `agent_runs`' `session_id` bloom index, a thousand sessions a statement, each session
+  under the id its rows store and lowercased; each read is cached a minute per session
+  or branch, and a read that fails ends nothing, answers no weekly count and notes
   `fact_scope_unverified` as partial. `context.pack`, prompt recall, `memory.for_file`,
   the default `loom_search` and `memory.ask` read no run and no pull request for it
   beyond the cached merge of the request's own branch.
@@ -2878,7 +2880,7 @@ person. Tags match as stored, case-sensitively.
   ([rule 224](rolling-upgrades.md#the-rules)), N stamps no scope tag until every
   replica has the one-scope rules ([rule 232](rolling-upgrades.md#the-rules)), and a
   fork's pull request that N-1 synced can end a branch row
-  ([rule 235](rolling-upgrades.md#the-rules)).
+  ([rule 236](rolling-upgrades.md#the-rules)).
 
 ## Audit rows
 

@@ -4609,8 +4609,7 @@ full stop covers it.
      the table and its rows, which age out under its 180-day TTL.
      `tests/unit/test_code_agent_use_migration.py` checks the table, and the
      mixed-version gate does not check this rule.
-
-235. **Session and branch rows end** (no migration): N ends a branch row written
+236. **Session and branch rows end** (no migration): N ends a branch row written
      by the time a pull request from its branch merged, as `code_pr_history.head_ref`
      records it: the automatic surfaces stop serving it on that branch, and
      `memory.search`, `memory.list` and `loom_search` with `include_scoped` label it

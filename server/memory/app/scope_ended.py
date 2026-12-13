@@ -27,6 +27,7 @@ from functools import partial
 from typing import Any
 
 from server.code.app import memory_links
+from server.code.domain.index.repos import derived_once
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.naming import ANONYMOUS_IDS
 from server.core.ttl_cache import MISS, TtlCache
@@ -60,10 +61,13 @@ _reading: dict[tuple[str, str, tuple[str, ...]], asyncio.Task[dict[str, datetime
 _KEYS_SHOWN = 5
 
 
-async def _session_runs(org: str, ns: str, sids: Iterable[str]) -> dict[str, SessionRuns]:
-    """The runs of each session of `sids` that has any, read once a minute per session."""
-    held = {sid: _runs.get((org, ns, sid), MISS) for sid in set(sids)}
-    unread = [sid for sid, runs in held.items() if runs is MISS]
+async def _session_runs(
+    org: str, ns: str, sessions: Mapping[str, set[str]]
+) -> dict[str, SessionRuns]:
+    """The runs of each session of `sessions` (lowercased id -> the ids rows store it
+    under) that has any, by its lowercased id, read once a minute per session."""
+    held = {sid: _runs.get((org, ns, sid), MISS) for sid in sessions}
+    unread = {sid: sessions[sid] for sid, runs in held.items() if runs is MISS}
     if unread:
         read = await store.session_runs(org, ns, unread)
         for sid in unread:
@@ -124,7 +128,8 @@ async def _merges(
     named = {
         (r, b) for r, b in pairs if r != fact_scope.REPO_PREFIX and b != fact_scope.BRANCH_PREFIX
     }
-    cns_of = {r: code_namespace_for(org, namespace, [r]) for r, _ in named}
+    with derived_once():  # each repository is asked for its code namespace
+        cns_of = {r: code_namespace_for(org, namespace, [r]) for r in {r for r, _ in named}}
     readable = await readable_namespaces(org, {cns for cns in cns_of.values() if cns})
     wanted: dict[str, set[str]] = {}
     for repo_tag, branch_tag in named:
@@ -144,16 +149,21 @@ def _branch(branch_tag: str) -> str:
 
 
 async def _lineage_runs(
-    org: str, ns: str, sids_by_lineage: Mapping[str, Iterable[str]]
+    org: str, ns: str, sessions_by_lineage: Mapping[str, Iterable[str]]
 ) -> dict[str, list[tuple[str, SessionRuns]]]:
-    """Each lineage's runs, by session: those of the lineage's own id and of every session
-    in it that wrote a row read. One read for all. `-` and "" name no session: the runs
-    with none (every SDK call's) are never a lineage's."""
-    members = {
-        lineage: {lineage, *sids}.difference(ANONYMOUS_IDS)
-        for lineage, sids in sids_by_lineage.items()
-    }
-    runs = await _session_runs(org, ns, set().union(*members.values()))
+    """Each lineage's runs, by lowercased session: those of the lineage's own id and of
+    every session in it that wrote a row read (as the row stores it). One read for all.
+    `-` and "" name no session: the runs with none (every SDK call's) are never a
+    lineage's."""
+    members: dict[str, set[str]] = {}
+    stored: dict[str, set[str]] = {}  # lowercased session -> as rows store it
+    for lineage, sessions in sessions_by_lineage.items():
+        held = members[lineage] = set()
+        for session in {lineage, *sessions}.difference(ANONYMOUS_IDS):
+            sid = fact_scope.ascii_lower(session)
+            held.add(sid)
+            stored.setdefault(sid, set()).add(session)
+    runs = await _session_runs(org, ns, stored)
     return {
         lineage: [(sid, runs[sid]) for sid in sorted(sids) if sid in runs]
         for lineage, sids in members.items()
@@ -171,13 +181,14 @@ def _ended_at(runs: Sequence[tuple[str, SessionRuns]], now: datetime) -> datetim
     return ended if ended <= now else None
 
 
-def _goal(runs: Sequence[tuple[str, SessionRuns]], sid: str, lineage: str) -> str:
-    """The goal a label may show for a row of the session `sid` in `lineage`, which has
-    `runs`: the newest run's of that session, else of the lineage's first session, when
-    that run is on the record and its user is in the caller's read scope; "" otherwise."""
+def _goal(runs: Sequence[tuple[str, SessionRuns]], session: str, lineage: str) -> str:
+    """The goal a label may show for a row of `session` in `lineage`, which has `runs`:
+    the newest run's of that session, else of the lineage's first session, when that run
+    is on the record and its user is in the caller's read scope; "" otherwise."""
     held = dict(runs)
-    session = sid if sid in held else lineage
-    run = held.get(session)
+    if (sid := fact_scope.ascii_lower(session)) not in held:
+        sid = session = lineage
+    run = held.get(sid)
     if run is None or run.off_record:
         return ""
     return run.goal if row_in_read_scope(request_scope(), run.run_user, session) else ""
@@ -201,22 +212,21 @@ async def mark_ended(
         if tags is None or fact_scope.in_line(tags, session, line, created_at=created_at):
             continue
         ns = getattr(item, "namespace", "") or namespace
-        sid = fact_scope.ascii_lower(session)
         if item.fact_scope == "session":
             lineage = fact_scope.lineage_of(tags, session)
-            sessions.setdefault(ns, {}).setdefault(lineage, []).append((item, sid))
+            sessions.setdefault(ns, {}).setdefault(lineage, []).append((item, session))
         else:
             branches.setdefault(ns, []).append((item, _branch_pair(tags), created_at))
     try:
         now = naive_utc_now()
         for ns, by_lineage in sessions.items():
             runs = await _lineage_runs(
-                org, ns, {lin: {sid for _, sid in held} for lin, held in by_lineage.items()}
+                org, ns, {lin: {s for _, s in held} for lin, held in by_lineage.items()}
             )
             for lineage, held in by_lineage.items():
                 ended = _ended_at(runs[lineage], now) is not None
-                for item, sid in held:
-                    _mark_session(item, ended=ended, goal=_goal(runs[lineage], sid, lineage))
+                for item, session in held:
+                    _mark_session(item, ended=ended, goal=_goal(runs[lineage], session, lineage))
         for ns, held_branches in branches.items():
             merges = await _merges(org, ns, {pair for _, pair, _ in held_branches})
             for item, pair, created_at in held_branches:
@@ -246,11 +256,12 @@ def _mark_session(item: Any, *, ended: bool, goal: str) -> None:
 async def ended_filter(
     org: str, namespace: str
 ) -> tuple[list[str], list[tuple[str, str, datetime]]]:
-    """memory.list's `applies="ended"`, resolved before the list reads: the namespace's
-    session lineages that ended, and its merged branches as (repo tag, branch tag, merged
-    at). Both empty when nothing ended or the reads failed (noted as partial)."""
+    """memory.list's `applies="ended"`, resolved before the list reads: the session
+    lineages of the namespace's rows inside the request's read scope that ended, and their
+    merged branches as (repo tag, branch tag, merged at). Both empty when nothing ended or
+    the reads failed (noted as partial)."""
     try:
-        lines = await store.scoped_lines(org, namespace)
+        lines = await store.scoped_lines(org, namespace, request_scope())
         if len(lines) >= store.SCOPED_LINES_LIMIT:
             # the newest rows' lines were read: an older ended row may be left out
             degradations.partial(
@@ -258,11 +269,11 @@ async def ended_filter(
                 "fact_scope_unverified",
                 f"over {store.SCOPED_LINES_LIMIT} scoped lines",
             )
-        sids: dict[str, set[str]] = {}
+        sessions: dict[str, set[str]] = {}
         for ln in lines:
             if ln.is_session:
-                sids.setdefault(ln.lineage, set()).add(ln.sid)
-        runs = await _lineage_runs(org, namespace, sids)
+                sessions.setdefault(ln.lineage, set()).add(ln.session)
+        runs = await _lineage_runs(org, namespace, sessions)
         now = naive_utc_now()
         ended = sorted(lin for lin, held in runs.items() if _ended_at(held, now) is not None)
         pairs = {
@@ -278,19 +289,22 @@ async def ended_filter(
 
 
 async def scoped_ended(org: str, namespace: str, since: datetime) -> ScopedEnded | None:
-    """How many of the caller's session and branch rows of the request's repository ended
-    between `since` and now, newest first, with the keys of the first few. Zero with no
-    caller to name; None when a read failed (noted as partial), so the caller asks again."""
+    """How many of the caller's session and branch rows of the request's repository,
+    inside its read scope, ended between `since` and now, newest first, with the keys of
+    the first few. Zero with no caller to name; None when a read failed (noted as
+    partial), so the caller asks again."""
     try:
         actors = sorted({a for a in (session_owner(), writer_actor()) if a})
         if not actors:
             return ScopedEnded()
-        rows = await store.own_scoped_rows(org, namespace, actors, current_request_repo())
+        rows = await store.own_scoped_rows(
+            org, namespace, actors, current_request_repo(), request_scope()
+        )
         lineages: dict[str, set[str]] = {}
         pairs: set[tuple[str, str]] = set()
         for r in rows:
             if fact_scope.fact_scope_of(r.tags) == "session":
-                lineages.setdefault(r.lineage, set()).add(r.sid)
+                lineages.setdefault(r.lineage, set()).add(r.session)
             else:
                 pairs.add(_branch_pair(r.tags))
         runs = await _lineage_runs(org, namespace, lineages)

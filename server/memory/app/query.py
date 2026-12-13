@@ -445,72 +445,74 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
         input, identity, tag_filter, _served, scope, namespace_version, ids
     )
     preview_chars = _preview_chars(input)
-    out = MemoryListOutput(
-        total=total,
-        today=today,
-        namespace_version=namespace_version,
-        **await _hidden_under_prefix(input, identity, tag_filter, _served, total, ids),
-        entries=[
-            _MemoryListEntry(
-                memory_key=r.memory_key,
-                memory_type=r.memory_type,
-                confidence=r.confidence,
-                version=r.version,
-                created_at=r.created_at,
-                updated_at=r.updated_at or r.created_at,
-                expires_at=r.expires_at,
-                valid_at=r.valid_at,
-                tombstoned_at=r.tombstoned_at,
-                status=r.status or "active",
-                pinned=r.pinned,
-                verified_by=r.verified_by,
-                verification=_trust.verification_state(
-                    r.verified_by,
-                    r.verified_sha256,
-                    _trust.row_content_sha256(r),
-                ),
-                evidence_count=r.evidence_count,
-                recall_count=r.recall_count,
-                last_recalled_at=r.last_recalled_at,
-                sensitivity=r.sensitivity,
-                tags=list(r.tags or []),
-                # A row labelled high after the extractor ran keeps entities mined from
-                # its value.
-                entities=[] if r.sensitivity == "high" else public_entities(r.entities),
-                agent=r.agent or "",
-                user_id=r.user_id or "",
-                session_id=r.session_id or "",
-                source_trace=r.source_trace,
-                value=pv,
-                value_truncated=pcut,
-                # A short secret's hash can be guessed; a high row's comes with the value.
-                content_sha256="" if r.sensitivity == "high" else _trust.row_content_sha256(r),
-                char_limit=r.char_limit,
-                instruction_refs=refs.get(str(r.memory_id), []),
-                fact_scope_label=person_label(input.org, r.tags, r.actor),
-            )
-            for r, (pv, pcut) in ((r, _preview_for_list(r, preview_chars)) for r in rows)
-        ],
-        truncated=truncated,
-        rows_read=rows_read,
+    return _project_entries(
+        MemoryListOutput(
+            total=total,
+            today=today,
+            namespace_version=namespace_version,
+            **await _hidden_under_prefix(input, identity, tag_filter, _served, total, ids),
+            entries=[
+                _MemoryListEntry(
+                    memory_key=r.memory_key,
+                    memory_type=r.memory_type,
+                    confidence=r.confidence,
+                    version=r.version,
+                    created_at=r.created_at,
+                    updated_at=r.updated_at or r.created_at,
+                    expires_at=r.expires_at,
+                    valid_at=r.valid_at,
+                    tombstoned_at=r.tombstoned_at,
+                    status=r.status or "active",
+                    pinned=r.pinned,
+                    verified_by=r.verified_by,
+                    verification=_trust.verification_state(
+                        r.verified_by,
+                        r.verified_sha256,
+                        _trust.row_content_sha256(r),
+                    ),
+                    evidence_count=r.evidence_count,
+                    recall_count=r.recall_count,
+                    last_recalled_at=r.last_recalled_at,
+                    sensitivity=r.sensitivity,
+                    tags=list(r.tags or []),
+                    # A row labelled high after the extractor ran keeps entities mined from
+                    # its value.
+                    entities=[] if r.sensitivity == "high" else public_entities(r.entities),
+                    agent=r.agent or "",
+                    user_id=r.user_id or "",
+                    session_id=r.session_id or "",
+                    source_trace=r.source_trace,
+                    value=pv,
+                    value_truncated=pcut,
+                    # A short secret's hash can be guessed; a high row's comes with the value.
+                    content_sha256="" if r.sensitivity == "high" else _trust.row_content_sha256(r),
+                    char_limit=r.char_limit,
+                    instruction_refs=refs.get(str(r.memory_id), []),
+                    fact_scope_label=person_label(input.org, r.tags, r.actor),
+                )
+                for r, (pv, pcut) in ((r, _preview_for_list(r, preview_chars)) for r in rows)
+            ],
+            truncated=truncated,
+            rows_read=rows_read,
+        ),
+        keep,
     )
-    return _project_entries(out, keep)
 
 
 async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
     """The memory.list op: `handle_memory_list`, with today's session and branch entries
-    off the request's line marked as ended when they are. Only the op marks them:
-    procedure.list lists through `handle_memory_list` and serves no such mark."""
-    return await _ended_marked(input, await handle_memory_list(input))
-
-
-async def _ended_marked(input: MemoryListInput, out: MemoryListOutput) -> MemoryListOutput:
-    """`out` with its session and branch entries off the request's line marked as ended
-    when they are (`scope_ended.mark_ended`). An entry of a list at another time keeps
-    the state it had then."""
+    off the request's line marked as ended when they are (`scope_ended.mark_ended`). Under
+    `applies="ended"` every entry is: the filter listed only those. Only the op marks
+    them: procedure.list lists through `handle_memory_list` and serves no such mark. An
+    entry of a list at another time keeps the state it had then."""
+    out = await handle_memory_list(input)
     today = [e for e in out.entries if e.verdict is None]
-    line = await current_serve_line(input.org, input.namespace)
-    await scope_ended.mark_ended(input.org, input.namespace, today, line, op="memory.list")
+    if input.applies == "ended":
+        for e in today:
+            e.fact_scope_ended = True
+    else:
+        line = await current_serve_line(input.org, input.namespace)
+        await scope_ended.mark_ended(input.org, input.namespace, today, line, op="memory.list")
     return out
 
 
