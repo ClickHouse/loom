@@ -196,7 +196,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.calibrate`](operations/code.md#codecalibrate) | Derive this namespace's calibration from the authored probe corpus and persist it: the code-specific abstention thresholds and the confident-hit cosine at the top of the `retrieval_confidence` scale. | admin | write | hidden | yes |
 | [`code.callees`](operations/code.md#codecallees) | What does this symbol call — forward call edges (depth<=3), tier-marked like code.callers. | viewer | read | no |  |
 | [`code.callers`](operations/code.md#codecallers) | Find callers before editing shared code; code.diagram kind=calls draws them as a Mermaid diagram. | viewer | read | yes |  |
-| [`code.changed_paths`](operations/code.md#codechanged_paths) | The paths that differ between a commit the caller's checkout holds and the namespace's indexed commit, read from this host's mirror of the repository. | viewer | read | hidden |  |
+| [`code.changed_paths`](operations/code.md#codechanged_paths) | Paths that differ between a commit the checkout holds and the indexed commit. | viewer | read | hidden |  |
 | [`code.context_pack`](operations/code.md#codecontext_pack) | Briefing at the START of a task, instead of exploring file by file. | viewer | read | yes |  |
 | [`code.context_packs`](operations/code.md#codecontext_packs) | List the stored per-PR context packs of a repository, optionally for one PR. | viewer | read | hidden |  |
 | [`code.conventions`](operations/code.md#codeconventions) | The repository's recurring maintainer checks as facts over one PR's diff: a setting added or re-defaulted without a SettingsChangesHistory entry; the same setting's docs mention; a new… | viewer | read | no |  |

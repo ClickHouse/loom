@@ -138,8 +138,8 @@ async def default_branch(cfg: Any) -> str:
     """The remote's default branch as this host's mirror records it: `git clone` names
     it in the bare clone's HEAD, and a fetch leaves HEAD as it is, so a remote that
     changes its default branch keeps the old name until the mirror is cloned again. ''
-    without a mirror here, or with a HEAD that names no branch. Cached ten minutes per
-    mirror."""
+    without a mirror here, or with a HEAD that names no branch or is not UTF-8. Cached ten
+    minutes per mirror."""
     git_dir = await present_dir(cfg)
     if not git_dir:
         return ""
@@ -151,8 +151,8 @@ async def default_branch(cfg: Any) -> str:
 
 def _head_branch(git_dir: str) -> str:
     try:
-        text = Path(git_dir, "HEAD").read_text(encoding="utf-8", errors="replace")
-    except OSError:
+        text = Path(git_dir, "HEAD").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
         return ""
     m = _HEAD_REF.fullmatch(text.strip())
     return m.group(1) if m else ""

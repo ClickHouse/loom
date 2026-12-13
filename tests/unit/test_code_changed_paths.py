@@ -164,6 +164,18 @@ async def test_the_paths_between_two_commits_are_sorted_with_a_rename_under_both
     assert git.timeouts == [1.2, 1.2]
 
 
+async def test_each_git_call_is_bounded_by_the_time_left_when_it_starts(
+    store, git, mirror, monkeypatch
+):
+    git_dir, base, head = mirror
+    _on_mirror(monkeypatch, git_dir)
+    left = iter([1.4, 0.5])
+    monkeypatch.setattr(cp, "request_time_left_s", lambda op: next(left))
+    assert (await _ask(base, head)).known
+    # The diff gets what the cat-file left of the budget, not the cat-file's own bound.
+    assert git.timeouts == [1.2, 0.4]
+
+
 async def test_a_base_at_the_indexed_commit_is_known_with_no_git_call(store, git, monkeypatch):
     asked = _on_mirror(monkeypatch, "/nowhere")
     out = await _ask("a" * 40, "a" * 40)

@@ -63,10 +63,13 @@ async def handle_code_repos(input: CodeReposInput) -> CodeReposOutput:
             out = await _resolve_candidates(input, slugs, out)
     await _stamp_groups(out)
     set_code_span_attributes(results=len(out), consumer=input.consumer)
-    # tier_health and groups always: a caller asking for one by name would get a 422 from
-    # a replica of the build before it during a rolling upgrade
+    # tier_health, groups and default_branch always: a caller asking for one by name would
+    # get a 422 from a replica of the build before it during a rolling upgrade
     project_rows(
-        out, CodeRepoSummary, input.fields, always=frozenset({"namespace", "tier_health", "groups"})
+        out,
+        CodeRepoSummary,
+        input.fields,
+        always=frozenset({"namespace", "tier_health", "groups", "default_branch"}),
     )
     return CodeReposOutput(repos=out)
 

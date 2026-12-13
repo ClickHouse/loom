@@ -532,6 +532,7 @@ OPERATIONS: list[Operation] = [
         handler=handle_code_changed_paths,
         idempotent=True,
         required_role=Role.VIEWER,
+        maturity="experimental",
     ),
     # Org-level: the listing that says what a person may join cannot itself be
     # gated on the first code namespace — without org-readable widening that

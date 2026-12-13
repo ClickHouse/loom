@@ -1230,7 +1230,7 @@ OPS: dict[str, OpSpec] = {
         "CodeChangedPathsOutput",
         True,
         "viewer",
-        "stable",
+        "experimental",
         1500,
         False,
         True,
@@ -7787,7 +7787,7 @@ class CodeCandidateSiteWire(TypedDict, total=False):
 
 
 class CodeChangedPathsInput(TypedDict, total=False):
-    "The paths that differ between a commit the caller's checkout holds and the"
+    "Paths that differ between a commit the checkout holds and the indexed commit."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -7799,7 +7799,7 @@ class CodeChangedPathsInput(TypedDict, total=False):
 
 
 class CodeChangedPathsBody(TypedDict, total=False):
-    "The paths that differ between a commit the caller's checkout holds and the"
+    "Paths that differ between a commit the checkout holds and the indexed commit."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

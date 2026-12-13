@@ -27,8 +27,9 @@ from server.observability.budgets import request_time_left_s
 logger = logging.getLogger(__name__)
 
 OP = "code.changed_paths"
-# A complete list is fixed by its two commits, so every replica serves it from
-# `loom.code_commit_cache`.
+# A complete list is fixed by its two commits, so it is shared through
+# `loom.code_commit_cache`; one over `code_search_memo_max_payload_bytes` stays in this
+# process.
 _KNOWN_L1: TtlCache[tuple[str, str, str, str], str] = TtlCache(
     600, name="code.commit.changed_paths", maxsize=1024, weigh=len, maxweight=8 << 20
 )
@@ -61,18 +62,17 @@ async def _changed(org: str, ns: str, base: str, as_of: str) -> CodeChangedPaths
     if (cached := await _KNOWN.get(org, ns, parts, commit=as_of)) is not None:
         return CodeChangedPathsOutput.model_validate(cached)
     # A mirror that lacks `as_of` starts fetching it here; this answer says as_of_unknown.
-    git_dir = (await history_dir(repo_for_namespace(org, ns), head=as_of, clone=False))[0]
+    git_dir, _gap = await history_dir(repo_for_namespace(org, ns), head=as_of, clone=False)
     if not git_dir:
         return _remember(key, _not_known(base, as_of, "no_mirror"))
-    timeout_s = max(0.2, min(1.2, request_time_left_s(OP) - 0.1))
     try:
-        missing = await gitrepo.missing_commits(git_dir, [base, as_of], timeout_s=timeout_s)
+        missing = await gitrepo.missing_commits(git_dir, [base, as_of], timeout_s=_git_time_s())
         if as_of in missing:
             return _remember(key, _not_known(base, as_of, "as_of_unknown"))
         if base in missing:
             return _remember(key, _not_known(base, as_of, "base_unknown"))
         paths = await gitrepo.diff_name_only(
-            git_dir, base, as_of, limit=CHANGED_PATHS_CAP + 1, timeout_s=timeout_s
+            git_dir, base, as_of, limit=CHANGED_PATHS_CAP + 1, timeout_s=_git_time_s()
         )
     except gitrepo.GitError as e:
         logger.info("code.changed_paths %s/%s: git failed: %s", org, ns, e)
@@ -87,6 +87,12 @@ async def _changed(org: str, ns: str, base: str, as_of: str) -> CodeChangedPaths
     )
     await _KNOWN.put(org, ns, parts, commit=as_of, payload=out.model_dump())
     return out
+
+
+def _git_time_s() -> float:
+    """One git call's bound: the request's time left less 0.1 s, between 0.2 s and 1.2 s.
+    Read before each call, so the diff gets what the cat-file left."""
+    return max(0.2, min(1.2, request_time_left_s(OP) - 0.1))
 
 
 def _not_known(base: str, as_of: str, reason: ChangedPathsReason) -> CodeChangedPathsOutput:

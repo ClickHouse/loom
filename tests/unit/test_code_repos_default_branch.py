@@ -26,10 +26,10 @@ from tests.unit.code_fixtures import repo_config
 ORG = "o"  # repo_config's org
 
 
-def _mirror(root: Path, head: str) -> str:
+def _mirror(root: Path, head: bytes) -> str:
     """A directory standing for a bare clone whose HEAD file holds `head`."""
     root.mkdir(parents=True, exist_ok=True)
-    (root / "HEAD").write_text(head)
+    (root / "HEAD").write_bytes(head)
     return str(root)
 
 
@@ -41,16 +41,19 @@ def _history_on(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ("head", "branch"),
     [
-        ("ref: refs/heads/develop\n", "develop"),
-        ("ref: refs/heads/release/26.3\n", "release/26.3"),
-        ("0123456789abcdef0123456789abcdef01234567\n", ""),  # detached
-        ("ref: refs/tags/v1\n", ""),
-        ("\x00\xff garbage", ""),
-        ("", ""),
+        (b"ref: refs/heads/develop\n", "develop"),
+        (b"ref: refs/heads/release/26.3\n", "release/26.3"),
+        (b"ref: refs/heads/caf\xc3\xa9\n", "caf\u00e9"),
+        (b"0123456789abcdef0123456789abcdef01234567\n", ""),  # detached
+        (b"ref: refs/tags/v1\n", ""),
+        # not UTF-8: names no branch rather than raising
+        (b"ref: refs/heads/caf\xe9\n", ""),
+        (b"\x00\xff garbage", ""),
+        (b"", ""),
     ],
 )
 async def test_the_default_branch_is_the_branch_the_mirrors_head_names(
-    tmp_path: Path, head: str, branch: str
+    tmp_path: Path, head: bytes, branch: str
 ) -> None:
     git_dir = _mirror(tmp_path / "app.git", head)
     assert await mirrors.default_branch(repo_config(git_dir=git_dir)) == branch
@@ -58,7 +61,7 @@ async def test_the_default_branch_is_the_branch_the_mirrors_head_names(
 
 async def test_no_mirror_here_names_no_branch(tmp_path: Path, monkeypatch) -> None:
     assert await mirrors.default_branch(repo_config(git_dir=str(tmp_path / "absent.git"))) == ""
-    git_dir = _mirror(tmp_path / "app.git", "ref: refs/heads/main\n")
+    git_dir = _mirror(tmp_path / "app.git", b"ref: refs/heads/main\n")
     # another Loom instance indexes it: a directory left at its path is not read
     assert await mirrors.default_branch(repo_config(git_dir=git_dir, indexer="external")) == ""
     # a host that keeps no mirrors reads none
@@ -72,8 +75,8 @@ def listing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[dict[st
     whose HEAD names `develop`, and a repository the caller may not read."""
     import server.code.domain.index.repos as index_repos
 
-    git_dir = _mirror(tmp_path / "app.git", "ref: refs/heads/develop\n")
-    secret_dir = _mirror(tmp_path / "secret.git", "ref: refs/heads/trunk\n")
+    git_dir = _mirror(tmp_path / "app.git", b"ref: refs/heads/develop\n")
+    secret_dir = _mirror(tmp_path / "secret.git", b"ref: refs/heads/trunk\n")
     entries = [
         repo_config(namespace="code-app", repo="acme/app", git_branch="develop", git_dir=git_dir),
         repo_config(namespace="code-app-26-3", repo="acme/app", git_branch="26.3", git_dir=git_dir),
@@ -164,6 +167,9 @@ async def test_every_branch_row_names_the_repositorys_default_branch_from_one_re
     assert len(listing["reads"]) == 1, "cached per mirror"
 
 
-async def test_the_field_can_be_asked_for_alone(listing: dict[str, Any]) -> None:
-    out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG, fields=["default_branch"]))
-    assert [r.default_branch for r in out.repos] == ["develop", "develop", ""]
+async def test_a_field_list_that_does_not_name_it_still_gets_it(listing: dict[str, Any]) -> None:
+    """A client does not name `default_branch`: a replica of a build before the field
+    would refuse it during a rolling upgrade."""
+    out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG, fields=["namespace"]))
+    rows = [r.model_dump() for r in out.repos]
+    assert [r["default_branch"] for r in rows] == ["develop", "develop", ""]

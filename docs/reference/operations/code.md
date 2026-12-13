@@ -371,7 +371,7 @@ Find callers before editing shared code; code.diagram kind=calls draws them as a
 
 ## `code.changed_paths`
 
-The paths that differ between a commit the caller's checkout holds and the namespace's indexed commit, read from this host's mirror of the repository.
+Paths that differ between a commit the checkout holds and the indexed commit.
 
 `POST /v1/code.changed_paths` · not served over MCP · role `viewer` · read
 

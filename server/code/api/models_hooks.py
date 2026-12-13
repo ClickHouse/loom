@@ -15,8 +15,8 @@ ChangedPathsReason = Literal["", "base_unknown", "no_mirror", "capped", "as_of_u
 
 
 class CodeChangedPathsInput(_CodeIdentity):
-    """The paths that differ between a commit the caller's checkout holds and the
-    namespace's indexed commit, read from this host's mirror of the repository."""
+    """Paths that differ between a commit the checkout holds and the indexed commit.
+    Read from this host's mirror of the repository."""
 
     base_commit: str = Field(
         pattern=r"^[0-9a-f]{40}$",
