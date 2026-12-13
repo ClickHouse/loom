@@ -3457,9 +3457,10 @@ write, rather than send it again. A write that sent no `expected_revision` raise
 [TypeScript](../reference/typescript-sdk.md#errors)).
 
 A read-modify-write loop redoes its edit on whatever landed first, and stops when that was
-a delete. An upsert replaces the title, tags and metadata whole, so it sends the ones it
-read. A document at revision 0 has no number yet, so the loop writes it once without
-`expected_revision`:
+a delete. An upsert replaces the title, description, tags and metadata whole, so the loop
+sends the title, tags and metadata it read. `knowledge.get` does not answer the
+description, so the loop clears it. A document at revision 0 has no number yet, so the
+loop writes it once without `expected_revision`:
 
 ```python
 from loom import Agent
