@@ -26,7 +26,7 @@ needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse bin
 
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_id, memory_key, value, value_json, "
-    "status, requires_review, actor, content_sha256, version"
+    "status, requires_review, actor, content_sha256, version, tombstoned_at"
 )
 _REVIEWER = "human:t"
 
@@ -45,17 +45,18 @@ def _row(
     actor: str = "process:author",
     version: int = 1,
     sha: str | None = None,
+    deleted: bool = False,
 ) -> str:
     """One `loom.memory` row as a write stores it: the hash of the value as written
     (`sha` stores another), a string as raw text and an object in the JSON column, which
-    drops a null field."""
+    drops a null field. `deleted` makes it the tombstone a deletion writes."""
     text = value if isinstance(value, str) else json.dumps(value)
     stored = "{}" if isinstance(value, str) else text
     review = int(status in ("proposed", "rejected"))
     return (
         f"('o', 'n', 'a', '{user}', '-', '{_id(n)}', '{key}', '{text}', '{stored}', "
         f"'{status}', {review}, '{actor}', '{sha256_value(value) if sha is None else sha}', "
-        f"{version})"
+        f"{version}, {'now()' if deleted else 'NULL'})"
     )
 
 
@@ -428,6 +429,114 @@ async def test_a_moved_head_writes_no_row_of_the_batch(
         await bench.decide("reject", hashes)
     assert await bench.table() == {**before, ("p2", _id(2)): ("proposed", 7)}
     assert len(bench.audits) == 1 and bench.mirrored == ["sentinel"]
+
+
+def _replaced_before_the_whole_read(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch, newer: str
+) -> None:
+    """Another write lands between a decision's two reads: the `newer` version is stored
+    after the heads are located, and a merge drops the version it replaces before the
+    picked rows are read whole."""
+    from server.memory import store as memory_repo
+
+    whole_read = memory_repo.whole_rows
+
+    async def after_a_merged_write(*args: Any, **kwargs: Any) -> Any:
+        await bench.seed(newer)
+        await bench.ch.execute("OPTIMIZE TABLE loom.memory FINAL")
+        return await whole_read(*args, **kwargs)
+
+    monkeypatch.setattr(memory_repo, "whole_rows", after_a_merged_write)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("decision", "held", "newer", "answer"),
+    [
+        # Another reviewer rejected it, or accepted it.
+        ("reject", "proposed", {"status": "rejected"}, ("not_proposed", "rejected", _id(1))),
+        ("accept", "proposed", {"status": "active"}, ("not_proposed", "active", _id(1))),
+        # Its writer proposed other text, which still waits, or deleted it.
+        ("reject", "proposed", {"value": "other text"}, ("changed", "proposed", _id(1))),
+        ("reject", "proposed", {"deleted": True}, ("not_found", "", "")),
+        # Another reopen put it back in the queue.
+        ("reopen", "rejected", {"status": "proposed"}, ("not_rejected", "proposed", _id(1))),
+    ],
+)
+async def test_a_row_replaced_between_the_two_reads_answers_what_it_holds_now(
+    bench: _Bench,
+    monkeypatch: pytest.MonkeyPatch,
+    decision: str,
+    held: str,
+    newer: dict[str, Any],
+    answer: tuple[str, str, str],
+) -> None:
+    """The picked row gets a newer version after the heads were located, and the located
+    version is merged away before the whole read. Fails when the key answers the status
+    the call looked for and no row instead of the row it holds now, or the call writes."""
+    text = "a fact that waits"
+    await bench.seed(_row(1, "p1", text, status=held))
+    before = await bench.landed()
+    replaced = {"value": text, "status": held, **newer}
+    _replaced_before_the_whole_read(bench, monkeypatch, _row(1, "p1", version=7, **replaced))
+    [out] = await bench.decide(decision, {"p1": sha256_value(text)})
+    assert (out.decided, out.code, out.status, out.memory_id) == (False, *answer)
+    # The table is as the other write left it: its version, or no live row once deleted.
+    del before[("p1", _id(1))]
+    left = {("p1", _id(1)): (answer[1], 7)} if answer[2] else {}
+    assert await bench.table() == {**before, **left}
+    assert len(bench.audits) == 1 and bench.mirrored == ["sentinel"]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("newer", "answer"),
+    [
+        # Another reviewer accepted the named row, which is now the key's newest.
+        ({"status": "active"}, ("not_proposed", "active", _id(1))),
+        # The named row was deleted: the other identity's row of the key still waits.
+        ({"deleted": True}, ("changed", "proposed", _id(2))),
+    ],
+)
+async def test_a_replaced_row_of_a_shared_key_is_answered_in_the_one_newest_row_read(
+    bench: _Bench,
+    monkeypatch: pytest.MonkeyPatch,
+    newer: dict[str, Any],
+    answer: tuple[str, str, str],
+) -> None:
+    """Two identities hold `twin` as pending proposals, and the row the hash names is
+    replaced between the two reads, in a batch with a key that is decided and a key no
+    row holds. Fails when `twin` names no row, `other` is not decided and audited alone,
+    or the newest rows of `twin` and `absent` are read in two calls."""
+    from server.memory import store as memory_repo
+
+    await bench.seed(
+        _row(1, "twin", "the named text", user="u1", version=1),
+        _row(2, "twin", "the other text", user="u2", version=2),
+        _row(3, "other", "a fact to reject"),
+    )
+    await bench.landed()
+    _replaced_before_the_whole_read(
+        bench, monkeypatch, _row(1, "twin", "the named text", user="u1", version=7, **newer)
+    )
+    newest_rows = memory_repo.get_many_by_keys
+    read: list[list[str]] = []
+
+    async def recorded(identity: Any, keys: list[str], **kwargs: Any) -> Any:
+        read.append(list(keys))
+        return await newest_rows(identity, keys, **kwargs)
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", recorded)
+    hashes = {"twin": sha256_value("the named text"), "other": sha256_value("a fact to reject")}
+    out = await bench.decide("reject", hashes, "twin", "other", "absent")
+    assert [(r.memory_key, r.decided, r.code, r.status, r.memory_id) for r in out] == [
+        ("twin", False, *answer),
+        ("other", True, "", "rejected", _id(3)),
+        ("absent", False, "not_found", "", ""),
+    ]
+    assert read == [["twin", "absent"]]
+    assert [[s["memory_key"] for s in batch] for batch in bench.audits] == [["sentinel"], ["other"]]
+    assert bench.mirrored == ["sentinel", "other"]
 
 
 @needs_clickhouse
