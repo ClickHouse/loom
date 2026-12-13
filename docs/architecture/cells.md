@@ -2264,7 +2264,10 @@ leases, health and readiness (a pod's readiness is its cell's), erasure and its 
 audit checkpoints, backups and restores. A cell's restore is a single deployment's
 ([backup and recovery](../operations/backup-and-recovery.md)), with the same limits:
 what the backup holds (its keys, revocations, sessions, bots and SCIM rows) comes back
-as it was. A cell adds one step after the store restore and before anything else that
+as it was. The ClickHouse backup must carry the marks of document sections
+(`document_open_marks`, `document_marks`, `document_mark_events`) with the documents: they
+are user state under either authority, and a re-parse does not raise them again. A cell
+adds one step after the store restore and before anything else that
 page runs: `loom cell restore`, with the cell stopped, run where the operator runs
 `loom cell place` and attach, with the router's operator credential, which no cell's
 configuration holds (a CLI command declared org-free: it writes the cell's own rows),

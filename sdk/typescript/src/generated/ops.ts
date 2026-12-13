@@ -5830,6 +5830,7 @@ export interface KnowledgeGetOutput {
   found: boolean;
   source_uri: string;
   title?: string | null;
+  description?: string | null;
   content?: string | null;
   line_count?: number | null;
   tags?: string[] | null;

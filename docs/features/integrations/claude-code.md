@@ -399,6 +399,7 @@ plugin, not the server.
 | `capture_review`   | `false`                                                                                                                          | `true` holds the memories Loom learns from your sessions until you keep them, in a namespace that is yours alone ([capture review](#capture-review))                                                                                                                                           |
 | `user_corrections` | `true`                                                                                                                           | `false` stops counting [user corrections](../memory/user-corrections.md) on this machine: the session start asks for no offer and shows no counting notice, and the session capture declares none (same as `LOOM_USER_CORRECTIONS=off`)                                                        |
 | `test_report`      | `true`                                                                                                                           | `false` stops the result-file option in `PYTEST_ADDOPTS`, the failure digest, the test cost note, command conventions, command cost and the timeout given to a whole run's shell call (as `LOOM_TEST_REPORT=off`; [the test report](#the-test-report))                                         |
+| `code_repo`        | empty                                                                                                                            | the repository whose code index a session uses outside any git checkout, or in a checkout with no index (same as `LOOM_CODE_REPO`, which outranks the option; [the MCP entry and its header helper](#the-mcp-entry-and-its-header-helper))                                                     |
 
 The endpoint query chooses the listing, for example `?toolset=coding+tracker`, and
 [mode](#modes). Without a recognized toolset the server chooses its configured default.
@@ -1532,7 +1533,8 @@ an older one replaces the older one. The agent relays one line of what was kept,
 and dropped, which quotes each kept memory that the assistant alone said or nobody
 decided as now recorded as your decision; say "undo" to bring the dropped ones back. Ask
 for another round whenever you like. A sensitive memory is never listed in the session:
-the line names its key for `loom proposals show` or the dashboard.
+the line names the command that shows it, `loom proposals show <key> --namespace <namespace>`,
+or the dashboard.
 
 **Waiting and dropping.** A memory that was offered to you and has waited 14 days is
 dropped, with one last offer 3 days before. The session start counts what waits with one

@@ -12,7 +12,6 @@ Advice is not a decision: nothing here changes what `memory.proposal_decide` all
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Literal, NamedTuple
 
@@ -52,7 +51,7 @@ def advise(
     ready: str,
     graded_passes: int,
     graded_fails: int,
-    conflict_with: Sequence[str],
+    conflicted: bool,
     harm_count: int,
     used_count: int,
     sensitivity: str,
@@ -68,7 +67,8 @@ def advise(
     counts are of the runs that started after the row's current text was written, so
     `untested` says that no graded run relied on this text. `set_aside` is the row's
     `graded_set_aside`, the graded runs that relied on the key under earlier text; above
-    0 it informs and blocks nothing. `usage_read` is false when the usage counters could
+    0 it informs and blocks nothing. `conflicted` is true when accepting the row flags a
+    recorded conflict beside it. `usage_read` is false when the usage counters could
     not be read: their zeros then say nothing, so the row is neither advised `accept` nor
     called unused. `checks_held` is true when the row's `checks` say the suite is
     required and the state is not `satisfied`.
@@ -81,7 +81,7 @@ def advise(
     holds = {
         "policy_ready": ready == "accept",
         "policy_reject": ready == "reject",
-        "contradicts_fact": bool(conflict_with),
+        "contradicts_fact": conflicted,
         "harm_reported": harm_count > 0,
         "usage_unread": not usage_read,
         "sensitive": sensitivity == "high",

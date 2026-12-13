@@ -1,9 +1,10 @@
 // How the dashboard words out-of-date memories: a memory that names a PR or issue as
 // unfinished when it has since merged or closed. The Memory inspector's Events row and its
 // Still true action, and the Memories page's "Out of date" chip and its tooltip.
-import type { EventRef, MemoryDetail } from "../api";
+import type { MemoryDetail } from "../api";
 import type { EventCoverage, MemoryHealth } from "../api/maintenance";
 import { parseChTime } from "./chTime";
+import { eventPhrase, utcDate } from "./eventPhrase";
 import { actorName } from "./tasks";
 
 // ===== The Memory inspector =====
@@ -15,26 +16,6 @@ export const STILL_TRUE_DONE = "Marked still true; the out-of-date label is clea
 export const NO_PERSON_HERE =
   "Sign-in is off on this deployment, so no one attests here as a person. Ask your coding agent to mark it still true.";
 export const PERSON_ONLY = "Still true is a person's attestation, and this session is a service account.";
-
-/** The UTC day of a time, "2026-12-09": the day the server's phrases print. */
-function utcDate(time: Date): string {
-  return time.toISOString().slice(0, 10);
-}
-
-/** What happened to the item, as the server's label prints it: "PR #4127 merged
- *  2026-12-09", "issue #4090 closed as not planned 2026-12-08", "branch feat/x merged in
- *  PR #41 2026-12-05". */
-export function eventPhrase(event: EventRef): string {
-  const at = parseChTime(event.at);
-  const day = at ? ` ${utcDate(at)}` : "";
-  if (event.kind === "branch") return `branch ${event.ref} merged${event.pr ? ` in PR #${event.pr}` : ""}${day}`;
-  if (event.kind === "issue") {
-    const how = event.state_reason === "not_planned" ? "closed as not planned" : "closed";
-    return `issue ${event.ref} ${how}${day}`;
-  }
-  const how = event.state === "merged" ? "merged" : "closed without merging";
-  return `PR ${event.ref} ${how}${day}`;
-}
 
 /** The Events row's lines: one per event that makes the memory out of date, and, when the
  *  memory's current attestation is older than such an event, who verified it and when, so

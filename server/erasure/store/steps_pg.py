@@ -41,6 +41,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core import org_quota, pg, usage_counts
+from server.knowledge.domain.suites import PG_TABLES
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -715,6 +716,8 @@ async def delete_pg_idempotency(org: str) -> int:
     return int(n or 0)
 
 
+# A namespace's regression suites: no user axis, as their ClickHouse tables have none.
+_PG_SUITES = tuple(PG_TABLES.values())
 # The census of the Postgres tables that can hold memory content: what a saga
 # must leave at zero in its scope, and the step that owns each.
 PG_CENSUS: dict[str, str] = {
@@ -729,9 +732,10 @@ PG_CENSUS: dict[str, str] = {
     "pg:loom.mcp_worker_approvals": "pg_knowledge.delete",
     "pg:loom.mcp_worker_source_readers": "pg_knowledge.delete",
     "pg:loom.knowledge_datasets": "pg_knowledge.delete",
+    **{f"pg:{table}": "knowledge_suites.delete" for table in _PG_SUITES},
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
-PG_NAMESPACE_ONLY = frozenset("pg:" + t for t in _PG_WORKER_METADATA)
+PG_NAMESPACE_ONLY = frozenset("pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES))
 
 
 def pg_census(scope_type: str) -> dict[str, str]:
@@ -803,6 +807,15 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "deleted at the projection's end, or by the namespace's next begin once stale."
     ),
     "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
+    "loom.suites_backfill": (
+        "the suites backfill's last walk, the walk in progress with the last (org, "
+        "namespace) it copied, and when a Postgres-only build first booted; no content."
+    ),
+    "loom.suite_sends": (
+        "a random token and a deadline per regression suite insert that may still land in "
+        "ClickHouse; no content; deleted by the write's commit, the namespace's erasure, or "
+        "the namespace's next send once expired."
+    ),
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "
         "content; deleted by erasure (`_erase_once`) and, when a racing fold adds one "
@@ -846,6 +859,7 @@ PG_IN_USE_TABLES = (
     "loom.knowledge_jobs",
     *_PG_WORKER_METADATA,
     "loom.knowledge_datasets",
+    *_PG_SUITES,
 )
 
 

@@ -86,16 +86,23 @@ one request can hold at once.
 
 Sessions outside the pool take a place of their class first, waiting as above:
 
-| Class | Cap                                   | Sessions                                                                                                                                 |
-| ----- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| short | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, the capacity read, a CLI command's sessions                                                              |
-| long  | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps, an erasure's or redaction's removal from a pre-copy and its census count, the boot migration, a pre-copy pass's lock |
-| proof | 1                                     | the participant retirement proof, at shutdown and for a stopped process                                                                  |
+| Class | Cap                                   | Sessions                                                                                                                                                                        |
+| ----- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| short | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, a regression suite write (publish, submit_results, add_draft, dismiss_drafts), the capacity read, a CLI command's sessions                      |
+| long  | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps (the regression suites' step included), an erasure's or redaction's removal from a pre-copy and its census count, the boot migration, a pre-copy pass's lock |
+| proof | 1                                     | the participant retirement proof, at shutdown and for a stopped process                                                                                                         |
 
 Work with no statement timeout takes the long class, except in a CLI process: nothing
 else in it competes for its short places, so the reads and copies of a `loom authority
 migrate` pre-copy take short ones. The pass holds its lock on a long place, so they
 still open under a short cap of 1.
+
+A regression suite write holds its short place for its namespace lock's wait (2 s at
+most), its ClickHouse reads and one ClickHouse insert, so a slow ClickHouse holds it
+longer. Suite writes and document source writes share the short places, and nothing
+reserves one for either: the chart's three are sized for a source write beside two suite
+writes, and a request that finds all of them in use waits `pg_acquire_wait_ms` and
+answers 503 `OVERLOADED`. A suite write refused this way sends nothing.
 
 `loom.pg.overloaded_total` counts each wait that ran out by `kind`: `pool` and a class
 name for requests and background work, and `proof` for a retirement proof that waited
@@ -135,7 +142,7 @@ The chart sets every size and counts what the release can open:
 
 | Value                                                                           | Default | For                                                                     |
 | ------------------------------------------------------------------------------- | ------- | ----------------------------------------------------------------------- |
-| `postgres.poolMaxSize`, `postgres.dedicatedMax`, `postgres.dedicatedLongMax`    | 4, 2, 1 | each web process and the chart's Job pods: 8 connections                |
+| `postgres.poolMaxSize`, `postgres.dedicatedMax`, `postgres.dedicatedLongMax`    | 4, 3, 1 | each web process and the chart's Job pods: 9 connections                |
 | `workers.pgPoolMaxSize`, `workers.pgDedicatedMax`, `workers.pgDedicatedLongMax` | 8, 2, 2 | each workers process, a workers pod's or the web leader's child: 13     |
 | `postgres.connectionBudget`                                                     | unset   | the connections the release may open; set, the render checks it         |
 | `postgres.operatorReserve`                                                      | 16      | `kubectl exec` commands, each at its pod's values                       |
@@ -178,8 +185,8 @@ connection and is not counted. The chart reads them with `lookup`, which needs t
 list the namespace's Deployments, ReplicaSets, StatefulSets and Pods.
 
 With `webWorkers: 8` and the other defaults (3 pods, the workers child, one hook Job and
-the reserve) the release opens 3 x 8 x 8 + 13 = 205, and needs 2 x 205 + 8 + 16 = 434. A
-budget of 900 holds 6 such pods. With nothing changed, the two totals are equal.
+the reserve) the release opens 3 x 8 x 9 + 13 = 229, and needs 2 x 229 + 9 + 16 = 483. A
+budget of 900 holds 5 such pods. With nothing changed, the two totals are equal.
 
 With a set budget the chart also refuses `LOOM_WEB_WORKERS`, `LOOM_BACKGROUND_WORKERS`
 and `LOOM_WORKERS_PROCESS` in `env`, `extraEnv`, `secrets.extra` and `settingsFile`,
@@ -344,6 +351,11 @@ A publisher that sends another session's commit reads it again in a transaction 
 commits a transactional logical message with the prefix `loom.durable`, so a
 change-data-capture consumer of the database receives one per such read; the boot
 refuses a role that may not write one.
+
+Every Loom connection to this database also turns `jit` off. Its statements are index
+lookups that run in milliseconds, and one that binds a page's worth of users or
+fingerprints is estimated past `jit_above_cost`: compiling it would take longer than
+running it.
 
 `GET /v1/health` reports `storage_authority` and, under Postgres, `pg_ok`; with
 `?include=postgres` also a `postgres` block of `standby`, `parked_deliveries`,

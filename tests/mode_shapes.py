@@ -502,8 +502,10 @@ P_KEPT: tuple[Kept, ...] = (
             ),
             *_seq("erasure.store.steps_ledgers.usage_label_namespaces", "memory_usage_events"),
             *_seq(
-                "erasure.store.steps_living_documents.delete_by_user",
+                "erasure.store.steps_living_documents._user_keys",
                 "document_anchors",
+                "document_marks",
+                "document_open_marks",
                 "document_parses",
             ),
             *_seq("erasure.store.steps_memory._delete_user_spend", "agent_spend_hourly"),

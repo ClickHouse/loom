@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, TypedDict, cast
 
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.anchor_rows import version_after
 from server.knowledge.domain.sections import SectionCol
 
@@ -185,6 +185,70 @@ def _record(row: dict[str, Any]) -> ParseRow:
     row["sections"] = [SectionCol(**s) for s in row["sections"]]
     row["fm_links"] = [(str(link["kind"]), str(link["address"])) for link in row["fm_links"]]
     return cast(ParseRow, row)
+
+
+async def sections_of_many(
+    org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], list[SectionCol]]:
+    """(namespace, source_uri) -> the sections of each live record of `keys`, over
+    documents of any namespaces, the keys bound a slice at a time."""
+    wanted = sorted(set(keys))
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""
+        SELECT namespace, source_uri, sections FROM {TABLE} FINAL
+        WHERE org = {{org:String}}
+          AND (namespace, source_uri) IN {{keys:Array(Tuple(String, String))}}
+          AND tombstoned_at IS NULL
+        LIMIT {{n:UInt32}}
+        """,
+        {"org": org, "keys": wanted, "n": len(wanted)},
+        "keys",
+    )
+    return {
+        (str(r["namespace"]), str(r["source_uri"])): [SectionCol(**c) for c in r["sections"]]
+        for r in rows
+    }
+
+
+class Currency(TypedDict):
+    """What decides whether a record is behind its document, read narrowly."""
+
+    namespace: str
+    source_uri: str
+    content_sha256: str
+    doc_version: int
+    revision: int
+    parse_version: int
+    rules_digest: str
+    inputs_sha256: str
+    repo_ids: list[str]
+    scope_via: str
+    scope_ref: str
+    tombstoned_at: datetime | None
+
+
+async def currency(
+    org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], Currency]:
+    """(namespace, source_uri) -> the currency of each record of `keys` that has one,
+    tombstones included: no sections, properties or warnings. The keys are bound a slice
+    at a time: a reconcile page of them is wider than one form field."""
+    wanted = sorted(set(keys))
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""
+        SELECT namespace, source_uri, content_sha256, doc_version, revision, parse_version,
+               rules_digest, inputs_sha256, repo_ids, scope_via, scope_ref, tombstoned_at
+        FROM {TABLE} FINAL
+        WHERE org = {{org:String}}
+          AND (namespace, source_uri) IN {{keys:Array(Tuple(String, String))}}
+        LIMIT {{n:UInt32}}
+        """,
+        {"org": org, "keys": wanted, "n": len(wanted)},
+        "keys",
+    )
+    return {(str(r["namespace"]), str(r["source_uri"])): cast(Currency, r) for r in rows}
 
 
 def tombstone(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:

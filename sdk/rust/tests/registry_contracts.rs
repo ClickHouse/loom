@@ -4293,6 +4293,11 @@ fn knowledge_get() {
         "knowledge.get:title"
     );
     assert_eq!(
+        encoded["description"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:description"
+    );
+    assert_eq!(
         encoded["content"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:content"

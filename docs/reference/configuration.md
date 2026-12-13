@@ -631,6 +631,18 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` | `int` | `200` |  | Live paths re-chunked per ingest pass while the stamp differs. |
 | `LOOM_CODE_EXTRACTOR_RECHUNK_CONCURRENCY` | `int` | `4` |  | Files a re-chunk re-derives at once. A re-derive is mostly CPU work in one interpreter, so raising this barely shortens a heal (32 at once healed at about the rate 4 does) and adds that much concurrent load on the cluster. |
 
+### Document anchors (the code_doc_anchors worker)
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_CODE_DOC_ANCHORS_ENABLED` | `bool` | `True` |  | Follow the code that documents' anchors name and mark the sections it changed. Off stops both anchor passes; document writes still close and open the marks they cause. |
+| `LOOM_CODE_DOC_ANCHORS_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between anchor passes (the follow pass and, separately, the reconcile pass). |
+| `LOOM_CODE_DOC_ANCHORS_MAX_PASS_SECONDS` | `float` | `120.0` |  | Seconds a follow pass may run: following every repository with a new commit or new anchors, then their owed baselines and catch-up. |
+| `LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY` | `int` | `4` |  | Repositories the follow pass checks at once, in the deployment's one worker process; raise it when workers.status shows repositories trailing for lack of time. |
+| `LOOM_CODE_DOC_ANCHORS_RECONCILE_CONCURRENCY` | `int` | `8` |  | Documents the reconcile pass re-parses at once (index reads overlap; parsing shares one core with the follow pass). |
+| `LOOM_CODE_DOC_ANCHORS_RECONCILE_BATCH` | `int` | `2000` |  | Documents one reconcile page reads (re-parsing only those whose parse is behind). |
+| `LOOM_CODE_DOC_ANCHORS_RECONCILE_CYCLE_SECONDS` | `int` | `21600` |  | Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a crash-repair probe still runs every 10 minutes while it rests. |
+
 ### Dependents, closure repair and call guards
 
 | Variable | Type | Default | Live | Meaning |
@@ -2123,7 +2135,7 @@ Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/r
 | `LOOM_PG_POOL_MAX_SIZE` | `int` | `20` |  | Most connections the Postgres pool opens per process; at least 2, what one request holds at once (a search's validation reads two side by side). |
 | `LOOM_PG_STATEMENT_TIMEOUT_MS` | `int` | `5000` |  | Milliseconds a Postgres statement may run, and a background task may wait for a pooled connection or a dedicated session, before it fails. |
 | `LOOM_PG_ACQUIRE_WAIT_MS` | `int` | `250` | live | Milliseconds a request waits for a pooled Postgres connection or a dedicated session when every one is in use, before it answers 503 OVERLOADED. |
-| `LOOM_PG_DEDICATED_MAX_SESSIONS` | `int` | `4` |  | Postgres sessions a process opens outside the pool for request-bounded work (a document source write's lock, the capacity read) and a CLI command's work at once; more wait. |
+| `LOOM_PG_DEDICATED_MAX_SESSIONS` | `int` | `4` |  | Postgres sessions a process opens outside the pool for request-bounded work (a document source write's lock, a regression suite write, the capacity read) and a CLI command's work at once; more wait. |
 | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | `int` | `1` |  | Postgres sessions a process opens outside the pool for work with no statement timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy and its census count, the boot migration, a pre-copy pass's lock) at once; more wait. |
 | `LOOM_WORKERS_CHILD_PG_POOL_MAX_SIZE` | `int` | `0` |  | pg_pool_max_size of the workers child this process starts (server/workers/child.py): 0 = this process's own, else at least 2. |
 | `LOOM_WORKERS_CHILD_PG_DEDICATED_MAX_SESSIONS` | `int` | `0` |  | pg_dedicated_max_sessions of the workers child this process starts; 0 = this process's own. |
@@ -2149,6 +2161,7 @@ Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/r
 | `LOOM_PG_SWEEP_RESCAN_SECONDS` | `int` | `600` | live | Seconds between a retention sweep's walks from the head of its index, which find the rows left below its cursor (one a concurrent sweep skipped, a job saved with an older time, a delivery settled after its lease). |
 | `LOOM_PG_PAYLOAD_CLEAR_ENABLED` | `bool` | `False` |  | The pg_payload_clear worker: clears a revision's payload once every usable ClickHouse backup holds it. Turn it off before a ClickHouse restore (backup-and-recovery.md). |
 | `LOOM_PG_PAYLOAD_CLEAR_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between payload clearing passes. |
+| `LOOM_SUITES_BACKFILL_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between passes of the suites_backfill worker, which copies the regression suite rows a ClickHouse-only build wrote into Postgres; idle under ClickHouse. |
 | `LOOM_CH_BACKUP_INTERVAL_MINUTES` | `int` | `1440` | live | Minutes between the starts of scheduled ClickHouse backups. The clearing horizon is never under it plus 60. |
 | `LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES` | `int` | `0` | live | Minutes a delivered revision keeps its payload: 0 is twice the backup interval plus 60; under the interval plus 60 or the insert bound plus 60, it is raised to the larger. |
 | `LOOM_PG_RESTORE_BATCH_ROWS` | `int` | `500` |  | Memories one Postgres commit of a `namespace.restore` writes; each batch commits within a request's lease (`pg_request_lease_seconds`). |

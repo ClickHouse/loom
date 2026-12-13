@@ -180,6 +180,26 @@ def test_claude_list_filter_select_and_idempotent_reimport(
     assert hashlib.sha256(src.read_bytes()).hexdigest() == before_hash
 
 
+def test_an_export_import_names_the_turns_whose_embed_failed_and_the_rerun(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an export import hides the turns it stored without a search vector, or
+    does not say that the same command embeds them."""
+    src = tmp_path / "claude_export.zip"
+    _make_zip(src, _claude_export())
+    server = _Server()
+    server.not_indexed = {"assistant": "embed_failed"}
+    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
+    out = capsys.readouterr().out.splitlines()
+    done = next(i for i, x in enumerate(out) if x.startswith("✓ ingested 3 turns"))
+    assert out[done + 1] == (
+        "1 turn(s) not searchable by meaning (embed failed), only by words: "
+        "run the same command again, within the namespace's retention, to embed them"
+    )
+    assert out[done + 2].startswith("undo: ")
+
+
 def test_chatgpt_active_branch_and_dry_run(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

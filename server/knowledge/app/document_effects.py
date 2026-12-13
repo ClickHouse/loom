@@ -6,9 +6,9 @@ right after the insert: the document's sections and anchors are recorded
 a few at a time over one read of their parse records, and inserted in waves, one insert
 per table a wave.
 
-The effects never fail a write that was stored: a failure is logged, counted and listed
-in the answer's `degraded` (`knowledge: anchors_deferred`), the document answers no
-anchor warnings, and its parse record stays behind its text until the next parse.
+The effects never fail a write that was stored: a failure is logged and counted, the
+document answers no anchor warnings, and its parse record stays behind its text until
+the next parse.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import batched
@@ -29,8 +29,8 @@ from server.knowledge.app import anchoring
 from server.knowledge.app.anchoring import AnchorOutcome, RevisionPlan, WaveReads, WriterReads
 from server.knowledge.app.code_readers import CodeReaders
 from server.knowledge.app.source_claims import ClaimNested
+from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, row_of
-from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.observability.metrics import record_document_anchoring
 from server.settings import settings
@@ -87,8 +87,20 @@ async def _plan(
     ctx: WriteContext, at: datetime, writer_reads: WriterReads | None, wave: WaveReads
 ) -> RevisionPlan:
     if ctx.row is None:
+        prior = ctx.prior
+        identity = (
+            DocIdentity(prior.agent, prior.user_id, prior.session_id)
+            if prior is not None
+            else DocIdentity("-", "-", "-")
+        )
         return await anchoring.delete_plan(
-            ctx.org, ctx.namespace, ctx.source_uri, writer=ctx.actor, at=at, wave=wave
+            ctx.org,
+            ctx.namespace,
+            ctx.source_uri,
+            writer=ctx.actor,
+            identity=identity,
+            at=at,
+            wave=wave,
         )
     return await anchoring.plan_revision(
         ctx.row,
@@ -112,8 +124,6 @@ def _log_deferred(failed: Sequence[tuple[WriteContext, BaseException]]) -> None:
 
 def _deferred(ms: float) -> AnchorOutcome:
     record_document_anchoring(outcome="deferred", ms=ms, rows_written=0)
-    # no warnings is also what a document with nothing wrong answers
-    degradations.partial("knowledge", "anchors_deferred")
     return AnchorOutcome()
 
 
@@ -170,6 +180,18 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
     pairs = list(zip(ctxs, plans, strict=True))
     _log_deferred([(c, p) for c, p in pairs if isinstance(p, BaseException)])
     return [_recorded(c, p, ms) if isinstance(p, RevisionPlan) else _deferred(ms) for c, p in pairs]
+
+
+async def guarded(step: Awaitable[None], ctx: WriteContext) -> None:
+    """Await a move's or a restore's carry of code state (`step`) for the document `ctx`
+    stored, before its effects: a failure is logged and counted deferred, as the effects'
+    own are, and the effects then anchor the document afresh."""
+    started = time.perf_counter()
+    try:
+        await step
+    except Exception as e:  # noqa: BLE001 — a published move or restore must not fail on the code state it carries; its effects anchor afresh
+        _log_deferred([(ctx, e)])
+        _deferred(_ms_since(started))
 
 
 async def after_publish_many(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
