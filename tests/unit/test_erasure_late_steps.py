@@ -42,31 +42,34 @@ class _StubCH:
 
 
 def _tables(ch: _StubCH) -> list[str]:
-    return [
-        sql.split("ALTER TABLE")[1].split()[0] for sql, _ in ch.commands if "ALTER TABLE" in sql
-    ]
+    """The table each `ALTER TABLE` or lightweight `DELETE FROM` names, in order."""
+    words = [" ".join(sql.split()).split() for sql, _ in ch.commands]
+    return [w[2] for w in words if w[:2] in (["ALTER", "TABLE"], ["DELETE", "FROM"])]
 
 
-def test_conversations_step_tombstones_three_tables() -> None:
+def test_conversations_step_deletes_three_tables() -> None:
     ch = _StubCH()
-    n = asyncio.run(ledger_steps.tombstone_conversations_by_namespace("o", ["a", "b"], ch=ch))
+    n = asyncio.run(ledger_steps.delete_conversations_by_namespace("o", ["a", "b"], ch=ch))
     assert n == 3
     assert _tables(ch) == [
         "loom.conversations",
         "loom.conversation_threads",
         "loom.conversation_embeddings",
     ]
-    by_table = {sql.split("FROM ")[1].split()[0]: sql for sql, _ in ch.counts}
-    assert " FINAL" not in by_table["loom.conversations"]  # plain MergeTree: FINAL is code 181
-    assert " FINAL" in by_table["loom.conversation_threads"]
+    # the messages and their vectors take a lightweight delete, the narrow threads table
+    # the mutation
+    kinds = [" ".join(sql.split()).split()[0] for sql, _ in ch.commands]
+    assert kinds == ["DELETE", "ALTER", "DELETE"]
+    # every row, a tombstoned one too, counted without FINAL
+    assert all(" FINAL" not in sql and "tombstoned_at" not in sql for sql, _ in ch.counts)
     for sql, params in ch.commands:
         assert "namespace IN {ns:Array(String)}" in sql and params["ns"] == ["a", "b"]
-    assert all("UPDATE tombstoned_at" in sql for sql, _ in ch.commands)
+        assert "DELETE" in sql and "tombstoned_at" not in sql
 
 
 def test_conversations_user_scope_uses_the_user_column() -> None:
     ch = _StubCH()
-    asyncio.run(ledger_steps.tombstone_conversations_by_user("o", "alice", ch=ch))
+    asyncio.run(ledger_steps.delete_conversations_by_user("o", "alice", ch=ch))
     assert len(ch.commands) == 3
     for sql, params in ch.commands:
         assert "user_id = {uid:String}" in sql and params["uid"] == "alice"
@@ -173,21 +176,22 @@ def test_the_agent_runs_step_drops_the_runs_claims_too() -> None:
     assert all("user_id = {uid:String}" in sql for sql, _ in ch.commands)
 
 
-def test_curation_step_tombstones_three_tables() -> None:
+def test_curation_step_deletes_three_tables() -> None:
     ch = _StubCH()
-    asyncio.run(ledger_steps.tombstone_curation_by_namespace("o", "ns", ch=ch))
+    asyncio.run(ledger_steps.delete_curation_by_namespace("o", "ns", ch=ch))
     assert _tables(ch) == [
         "loom.operator_edges",
         "loom.conflict_allowlist",
         "loom.memory_categories",
     ]
-    assert all("UPDATE tombstoned_at" in sql for sql, _ in ch.commands)
+    # narrow tables: the mutation, whose bytes leave when it finishes
+    assert all(sql.lstrip().startswith("ALTER TABLE") for sql, _ in ch.commands)
 
 
-def test_context_blobs_are_tombstoned_in_both_scopes() -> None:
+def test_context_blobs_are_deleted_in_both_scopes() -> None:
     ch = _StubCH()
-    asyncio.run(ledger_steps.tombstone_context_blobs_by_namespace("o", "ns", ch=ch))
-    asyncio.run(ledger_steps.tombstone_context_blobs_by_user("o", "alice", ch=ch))
+    asyncio.run(ledger_steps.delete_context_blobs_by_namespace("o", "ns", ch=ch))
+    asyncio.run(ledger_steps.delete_context_blobs_by_user("o", "alice", ch=ch))
     assert _tables(ch) == ["loom.context_blobs", "loom.context_blobs"]
     assert (
         "namespace = {ns:String}" in ch.commands[0][0]
@@ -547,17 +551,6 @@ def test_a_namespaces_read_receipts_leave_by_a_lightweight_delete_in_every_mode(
     assert (params["org"], params["ns"]) == ("o", ["a", "b"])
     assert all(" FINAL" not in count for count, _ in ch.counts)  # a plain MergeTree
     assert "loom.read_receipts" in erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
-
-
-def test_a_purge_turns_the_conversation_tombstones_into_deletes() -> None:
-    ch = _StubCH()
-    with erasure_mutations.purge_scope(True):
-        asyncio.run(ledger_steps.tombstone_conversations_by_namespace("o", ["a"], ch=ch))
-    assert all("DELETE" in sql and "tombstoned_at IS NULL" not in sql for sql, _ in ch.commands)
-    # conversations and conversation_embeddings are on the lightweight list: DELETE FROM,
-    # not ALTER
-    lw = [sql.split()[2] for sql, _ in ch.commands if sql.lstrip().startswith("DELETE FROM")]
-    assert sorted(lw) == ["loom.conversation_embeddings", "loom.conversations"]
 
 
 def test_the_sagas_run_every_late_step_in_the_scope_that_owns_it() -> None:

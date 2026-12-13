@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Mapping
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -48,8 +47,10 @@ from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.document_access import public_tags
+from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.domain.list_order import Position
 from server.knowledge.domain.sources import json_object
+from server.knowledge.store import document_parses
 from server.memory.app.read_receipts import note_document
 from server.operations.read_projection import resolve as _resolve_projection
 
@@ -58,10 +59,11 @@ if TYPE_CHECKING:
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
-# A link, a date or anchor warnings the document has come with its list row whatever
+# A link, a date, anchor warnings and the properties come with a list row whatever
 # `fields` names: a reader that asked for one by name would get a 422 from a replica still
-# on a build without it. A projected row of a document without one carries no key for it.
-_LIST_WHEN_SET = ("source_link", "source_modified_at", "anchor_warnings")
+# on a build without it. A projected row carries no key for one that is None or a count of
+# 0; `properties` is `{}`, not None, for a document parsed with no property.
+_LIST_WHEN_SET = ("source_link", "source_modified_at", "anchor_warnings", "properties")
 
 
 async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
@@ -136,13 +138,12 @@ async def resolve_list(input: KnowledgeListInput) -> ListRequest:
 @dataclass(frozen=True)
 class _ListRenderer:
     request: ListRequest
-    # (namespace, source_uri) -> the anchor warnings of an ordinary row's current parse
-    anchor_warnings: Mapping[tuple[str, str], int] = field(default_factory=dict)
+    parsed: document_parses.PageParses = field(default_factory=document_parses.PageParses)
 
     def render(
         self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
     ) -> KnowledgeListOutput:
-        return _list_output(self.selected(ordinary, mirrored), self.request, self.anchor_warnings)
+        return _list_output(self.selected(ordinary, mirrored), self.request, self.parsed)
 
     def selected(
         self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
@@ -270,8 +271,9 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
                 cursor=request.cursor,
                 limit=input.limit + 1,
                 exclude=withheld.sql,
+                property_equals=input.property_equals,
             )
-            warnings = await anchor_warning_counts(input.org, ordinary)
+            parsed = await list_parses(input.org, ordinary)
         proofs = None
         mirrored = []
         if plan.marked:
@@ -280,7 +282,7 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
             )
             mirrored = listing.rows
             proofs = listing.proofs if listing.proofs.mirrored else None
-        renderer = _ListRenderer(request, warnings)
+        renderer = _ListRenderer(request, parsed)
         if proofs is not None:
             mirrored_rows = {id(row) for row in mirrored}
             proofs = proofs.selected(
@@ -303,21 +305,16 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
         return CheckedList(output, proofs, plan.marked, renderer, ordinary, lost=lost)
 
 
-async def anchor_warning_counts(
-    org: str, ordinary: list[DocumentListRow]
-) -> dict[tuple[str, str], int]:
-    """The anchor warning count of each live row of `ordinary`, read whatever `fields`
-    names (`_LIST_WHEN_SET`)."""
-    from server.knowledge.store import document_parses
-
-    keys = [(r["namespace"], r["source_uri"]) for r in ordinary if r["superseded_at"] is None]
-    return await document_parses.warning_counts(org, keys)
+async def list_parses(org: str, rows: list[DocumentListRow]) -> document_parses.PageParses:
+    """What the parse records of the live rows of `rows` add to them, read whatever
+    `fields` names (`_LIST_WHEN_SET`): the anchor warning counts and the properties."""
+    live = [r for r in rows if r["superseded_at"] is None]
+    heads = {(r["namespace"], r["source_uri"]): (r["content_sha256"], r["version"]) for r in live}
+    return await document_parses.page_parses(org, heads, warnings=True)
 
 
 def _list_output(
-    raw_rows: list[DocumentListRow],
-    request: ListRequest,
-    anchor_warnings: Mapping[tuple[str, str], int],
+    raw_rows: list[DocumentListRow], request: ListRequest, parsed: document_parses.PageParses
 ) -> KnowledgeListOutput:
     input = request.input
     page = raw_rows[: input.limit]
@@ -326,18 +323,14 @@ def _list_output(
         if page and len(raw_rows) > input.limit
         else None
     )
-    return KnowledgeListOutput(
-        rows=list_entries(page, input, anchor_warnings), next_cursor=next_cursor
-    )
+    return KnowledgeListOutput(rows=list_entries(page, input, parsed), next_cursor=next_cursor)
 
 
 def list_entries(
-    page: list[DocumentListRow],
-    input: KnowledgeListInput,
-    anchor_warnings: Mapping[tuple[str, str], int],
+    page: list[DocumentListRow], input: KnowledgeListInput, parsed: document_parses.PageParses
 ) -> list[_KnowledgeListEntry]:
-    """The answer rows of `page`, in its order, each kept to the fields `input` names;
-    `anchor_warnings` (`anchor_warning_counts`) by (namespace, source_uri)."""
+    """The answer rows of `page`, in its order, each kept to the fields `input` names,
+    with what `parsed` (`list_parses`) adds to them."""
     served = [source_fields.served(r.get("source_link"), r.get("source_modified_at")) for r in page]
     rows = [
         _KnowledgeListEntry(
@@ -356,7 +349,8 @@ def list_entries(
             content_preview=(r.get("content_preview") or "").strip(),
             source_link=link,
             source_modified_at=date,
-            anchor_warnings=anchor_warnings.get((r["namespace"], r["source_uri"]), 0),
+            anchor_warnings=parsed.anchor_warnings.get((r["namespace"], r["source_uri"]), 0),
+            properties=parsed.properties.get((r["namespace"], r["source_uri"])),
         )
         for r, (link, date) in zip(page, served, strict=True)
     ]
@@ -364,7 +358,7 @@ def list_entries(
     keep = _resolve_projection(_KnowledgeListEntry, input.fields, always=_LIST_ALWAYS)
     if keep is not None:
         for e in rows:
-            e._projection = keep | {f for f in _LIST_WHEN_SET if getattr(e, f)}
+            e._projection = keep | {f for f in _LIST_WHEN_SET if getattr(e, f) not in (None, 0)}
     return rows
 
 
@@ -680,8 +674,10 @@ def _get_output(
         found=True,
         source_uri=source_uri,
         title=row.title,
+        description=row.description,
         content=content,
         line_count=line_count,
+        properties=None if mirrored else dict(read_frontmatter(row.content).properties),
         tags=public_tags(row.tags) if mirrored else row.tags,
         metadata=metadata,
         ingested_at=row.ingested_at,

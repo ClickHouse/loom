@@ -46,7 +46,7 @@ Any new write path sets the server-stamped `actor` and `source_class` (`server.m
 
 ## 3. Classify the table for erasure
 
-Erasure is a saga (`server/erasure/app/saga.py`). Its last step is a residue census over every table the read paths touch; any live row in scope fails the saga closed. `tests/unit/test_every_table_is_classified.py` fails for any `CREATE TABLE` in `schema.sql` that is not in exactly one of three lists in `server/erasure/store/census.py`:
+Erasure is a saga (`server/erasure/app/saga.py`). Its last step is a residue census over every table the read paths touch; any row in scope, a tombstoned one too, fails the saga closed. `tests/unit/test_every_table_is_classified.py` fails for any `CREATE TABLE` in `schema.sql` that is not in exactly one of three lists in `server/erasure/store/census.py`:
 
 | List                | Put the table here when                                                                                                               | You also add                                                                                                                          |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |

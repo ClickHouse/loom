@@ -555,16 +555,16 @@ async def test_list_user_erasure_then_read_before_it(
     assert own == await _list(client, me, user_id=f"never-{uuid.uuid4().hex[:6]}", known_as_of=k)
 
 
-@pytest.mark.parametrize("purge", [False, True])
+@pytest.mark.parametrize("listed", [False, True])
 async def test_list_namespace_erasure_then_read_before_it(
     client,
     admin,  # noqa: F811 — the imported fixture
     me,
     ch_client,
-    purge: bool,
+    listed: bool,
 ) -> None:
-    """After a namespace erasure, a list at a time before it is empty, whichever way
-    the erasure removed the rows, and names no gap."""
+    """After a namespace erasure, a list at a time before it is empty, as a single
+    namespace or a list, and names no gap."""
     now = _now()
     k = now - timedelta(hours=2)
     _put(ch_client, me, "k", "erased with the namespace", now - timedelta(hours=3))
@@ -574,14 +574,12 @@ async def test_list_namespace_erasure_then_read_before_it(
         "erasure.request",
         {
             "org": me["org"],
-            "scope_type": "namespace_list" if purge else "namespace",
+            "scope_type": "namespace_list" if listed else "namespace",
             "scope_value": (
-                f'{{"namespaces": ["{me["namespace"]}"], "purge": true}}'
-                if purge
-                else me["namespace"]
+                f'{{"namespaces": ["{me["namespace"]}"]}}' if listed else me["namespace"]
             ),
             "requester": "ops@loom.test",
-            **({"external": False} if purge else {}),
+            **({"external": False} if listed else {}),
         },
     )
     assert r.status_code == 200, r.text

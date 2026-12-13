@@ -88,12 +88,13 @@ class _Recording:
 async def test_the_steps_own_statements_retire_the_users_summary_and_its_links() -> None:
     """The statements `tombstone_consolidated_dependents_by_user` issues, run as they are
     on clickhouse-local: the user's summary, its code link and its event ref go, the
-    other namespace's stay."""
+    other namespace's stay. The summary's embeddings are deleted, its memory row stamped
+    (`memory.retire` deletes it)."""
     from server.erasure.store.steps_graph import tombstone_consolidated_dependents_by_user
 
     ch = _Recording()
     await tombstone_consolidated_dependents_by_user("o", "u1", ch=ch)  # type: ignore[arg-type]
-    # the embeddings and memory tombstones, then the code links and event refs deletes
+    # the embeddings delete and the memory stamp, then the code links and event refs deletes
     assert len(ch.statements) == 4
     params: dict[str, object] = {}
     for _, p in ch.statements:

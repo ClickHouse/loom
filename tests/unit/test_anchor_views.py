@@ -305,6 +305,8 @@ def _list_row(uri: str) -> DocumentListRow:
         "ingested_at": T0,
         "superseded_at": None,
         "chunk_count": 1,
+        "version": 1,
+        "content_sha256": f"h-{uri}",
     }
     return cast(DocumentListRow, row)
 
@@ -315,25 +317,26 @@ async def test_a_list_row_carries_a_warning_count_whatever_fields_names(
     """Fails when a projected list row leaves out a count above 0 its `fields` do not
     name (a reader who named it would get a 422 from a build without it), when a row
     with none grows the key nobody named, or when the counts go unread for a projection."""
-    asked: list[list[tuple[str, str]]] = []
+    asked: list[tuple[dict[tuple[str, str], tuple[str, int]], bool]] = []
 
-    async def counts(org: str, keys: list[tuple[str, str]]) -> dict[tuple[str, str], int]:
-        asked.append(keys)
-        return {("docs", "warned"): 2}
+    async def page_parses(org: str, heads: Any, *, warnings: bool) -> document_parses.PageParses:
+        asked.append((dict(heads), warnings))
+        return document_parses.PageParses(anchor_warnings={("docs", "warned"): 2})
 
-    monkeypatch.setattr(document_parses, "warning_counts", counts)
+    monkeypatch.setattr(document_parses, "page_parses", page_parses)
     page = [_list_row("warned"), _list_row("clean")]
 
     async def listed(fields: list[str]) -> list[dict[str, Any]]:
         input = KnowledgeListInput(org="acme", namespace="docs", fields=fields)
-        warnings = await document_reads.anchor_warning_counts(input.org, page)
-        return [r.model_dump() for r in document_reads.list_entries(page, input, warnings)]
+        parsed = await document_reads.list_parses(input.org, page)
+        return [r.model_dump() for r in document_reads.list_entries(page, input, parsed)]
 
     bare = {"namespace": "docs", "title": "T"}
     assert await listed(["title"]) == [
         {**bare, "source_uri": "warned", "anchor_warnings": 2},
         {**bare, "source_uri": "clean"},
     ]
-    assert asked == [[("docs", "warned"), ("docs", "clean")]]
+    heads = {("docs", "warned"): ("h-warned", 1), ("docs", "clean"): ("h-clean", 1)}
+    assert asked == [(heads, True)]
     named = await listed(["title", "anchor_warnings"])
     assert [r["anchor_warnings"] for r in named] == [2, 0]

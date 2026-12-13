@@ -2784,7 +2784,7 @@ class _EraseBeforeInsert:
             from server.erasure.app.namespace_purge import erase_namespaces
 
             self.erased = await erase_namespaces(
-                ORG, [MEM], requester="it@example.com", purge=True, external=False
+                ORG, [MEM], requester="it@example.com", external=False
             )
         return await self.real.insert(table, rows, **kw)
 

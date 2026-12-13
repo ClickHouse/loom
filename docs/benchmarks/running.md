@@ -1061,13 +1061,8 @@ export LOOM_API_KEY=$(loom mint-token --subject bench-raw-vs-extracted --org dev
 
 The run erases each namespace it wrote with an `erasure.request` of its own (scope
 `namespace`), which admin on that namespace may request: that is why the token carries
-`--roles admin`. An erasure of one namespace tombstones its rows instead of purging them.
-Neither the idle collector nor a prefix `loom namespaces-gc` scan sees a tombstoned
-namespace, so the bytes stay until you purge the run's namespaces by name:
-`loom namespaces-gc --org <org> --include-registered --idle-hours 0 --erase --namespace <ns> …`.
-The run's last line prints that command with every namespace it erased. The preflight
-erases its probe namespace the same way before any paid call, and a token that cannot is
-refused with the mint command above.
+`--roles admin`. The preflight erases its probe namespace the same way before any paid
+call, and a token that cannot is refused with the mint command above.
 
 **The data.** LongMemEval-S reads `bench/datasets/longmemeval_s_cleaned.json`
 ([datasets](#third-party-datasets)). BEAM reads its chats from `<OUT>/beam-data`, so a

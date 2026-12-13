@@ -1,17 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  addKnowledge,
   checkQuote,
+  deleteKnowledge,
   downloadKnowledge,
   fetchKnowledgePreview,
   ingestKnowledge,
   knowledgeFormats,
   listKnowledge,
+  liveRevision,
   MOVE_MAX,
   moveKnowledge,
   PREVIEW_TEXT_BYTES,
   previewKind,
   searchKnowledge,
   searchKnowledgeLive,
+  updateKnowledgeMetadata,
   uploadKnowledgeFile,
   vectorSearchSet,
   vectorSearchStatus,
@@ -277,6 +281,42 @@ describe("uploading a file", () => {
   it("reads a server that predates knowledge.formats as listing nothing", async () => {
     stubFetch(404, '{"detail":{"code":"NOT_FOUND"}}');
     await expect(knowledgeFormats(id)).resolves.toBeNull();
+  });
+});
+
+describe("guarded writes", () => {
+  it("name expected_revision only when it is set, 0 included", async () => {
+    const fetchMock = stubFetch(200, '{"outcome":"published"}');
+    await addKnowledge(id, { source_uri: "a", content: "x" });
+    await addKnowledge(id, { source_uri: "a", content: "x", expected_revision: 0 });
+    await updateKnowledgeMetadata(id, "a", { title: "A", expected_revision: 4 });
+    await deleteKnowledge(id, "a");
+    await deleteKnowledge(id, "a", { expected_revision: 4 });
+    const sent = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).expected_revision);
+    expect(sent).toEqual([undefined, 0, 4, undefined, 4]);
+  });
+
+  it("reads the live revision, its write time, title and tags with one line of the text, null when nothing is live", async () => {
+    const fetchMock = stubFetch(
+      200,
+      '{"found":true,"source_uri":"a","title":"A","tags":["x"],"revision":6,"ingested_at":"2026-12-12T10:04:00","content":"# A"}',
+    );
+    await expect(liveRevision(id, "a")).resolves.toEqual({
+      revision: 6,
+      ingested_at: "2026-12-12T10:04:00",
+      title: "A",
+      tags: ["x"],
+    });
+    // As the dashboard: no agent read is counted.
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      consumer: "loom-ui",
+      org: "dev",
+      namespace: "team",
+      source_uri: "a",
+      lines: { start: 1, end: 1 },
+    });
+    stubFetch(200, '{"found":false,"source_uri":"a"}');
+    await expect(liveRevision(id, "a")).resolves.toBeNull();
   });
 });
 

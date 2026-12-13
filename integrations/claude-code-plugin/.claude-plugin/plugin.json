@@ -1,7 +1,7 @@
 {
   "name": "clickhouse-loom",
   "displayName": "ClickHouse Loom",
-  "version": "1.2.321",
+  "version": "1.2.369",
   "description": "ClickHouse Loom: memory for coding agents, linked to your code. Shared long-term memory and a code index for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
   "author": {
     "name": "ClickHouse"
@@ -91,6 +91,12 @@
       "title": "Native memory",
       "description": "both: keep Claude Code auto memory beside Loom; session start then says nothing about it except once when it is newly turned on or written while settings say off.",
       "default": ""
+    },
+    "user_corrections": {
+      "type": "boolean",
+      "title": "Count user corrections",
+      "description": "Note the turns where you correct the agent and offer to pin a repeated correction; teammates see totals only.",
+      "default": true
     },
     "code_repo": {
       "type": "string",

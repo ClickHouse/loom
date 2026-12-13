@@ -27,17 +27,15 @@ def test_no_server_code_updates_loom_chunks_in_place() -> None:
 
 
 def test_liveness_is_decided_in_one_place() -> None:
-    """Erasure's `doc_superseded_at` column alone is not liveness; only the
-    predicate (and erasure's own ALTER mutation, which writes that column)
-    names it. One more statement does: a restore's fill of the index table copies
-    retired ingestions that no erasure stamped, which the liveness predicate cannot
-    select. So do the reads of a document's revisions, for the same reason: a retired
+    """The `doc_superseded_at` column an older erasure stamped alone is not liveness;
+    only the predicate names it. One more statement does: a restore's fill of the index
+    table copies retired ingestions that no erasure stamped, which the liveness predicate
+    cannot select. So do the reads of a document's revisions, for the same reason: a retired
     ingestion is one of them unless an erasure stamped it. So does the select of the
     postings view: it leaves out only a chunk an erasure stamped, so an ingestion
     retired later keeps its postings and a restore writes none."""
     allowed = {
         "server/knowledge/domain/live_chunks.py",
-        "server/erasure/store/steps_memory.py",
         "server/knowledge/store/vector_index.py",
         "server/knowledge/store/past_time.py",
         "server/knowledge/domain/chunk_terms.py",
@@ -50,9 +48,6 @@ def test_liveness_is_decided_in_one_place() -> None:
         if "doc_superseded_at IS NULL" in p.read_text():
             hits.append(rel)
     assert not hits, hits
-    src = (ROOT / "server/erasure/store/steps_memory.py").read_text()
-    # erasure's mutation_where may use the column; its count must use the predicate
-    assert src.count("doc_superseded_at IS NULL") == 1
 
 
 def test_predicate_shape() -> None:

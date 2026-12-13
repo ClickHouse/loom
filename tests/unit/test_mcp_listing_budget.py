@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from server.code.domain.bundle import MCP_EFFECTIVE_MAX, MCP_MAX
 from server.code.domain.scope import reset_code_scope, set_code_scope
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.toolsets import (
@@ -159,6 +160,21 @@ def test_code_read_line_pair_schema_enforces_line_bounds(profile):
         "integer",
         "string",
     ]
+
+
+@pytest.mark.parametrize("profile", [*SCHEMA_PROFILES, "plugin", "plugin-code"])
+def test_code_read_describes_its_directory_bundle_on_every_profile(profile):
+    """The compact and plugin profiles keep a description's first paragraph and each
+    field's first sentence: the bundle, its budget over MCP and the count are in both."""
+    tool = next(t for t in _listing("coding", False, profile) if t["name"] == "loom_code_read")
+    assert tool["description"] == " ".join(TOOL_DESCRIPTIONS["code.read"].split())
+    for name in ("path:start-end", "`prefix`", "one bundle", "`token_budget`", "`count_only`"):
+        assert name in tool["description"], (profile, name)
+    properties = tool["inputSchema"]["properties"]
+    assert "one bundle" in properties["prefix"]["description"]
+    assert f"over MCP at most {MCP_MAX}" in properties["token_budget"]["description"]
+    assert f"never over {MCP_EFFECTIVE_MAX}" in properties["token_budget"]["description"]
+    assert "child directory" in properties["count_only"]["description"]
 
 
 # ---------------------------------------------------------------- reference lint
@@ -531,6 +547,32 @@ def test_only_the_full_size_listings_advertise_repo_group_on_callers_and_impact(
         assert "repo_group" in OPS[op].input_model.model_fields
 
 
+@pytest.mark.parametrize("toolset", ["all", "readonly"])
+def test_code_coverage_names_each_tier_and_the_languages_searched_only_as_text(toolset: str):
+    """The listings that carry code.coverage describe what it answers, and `loom_op`'s
+    catalog gives it a purpose."""
+    tool = next(t for t in _listing(toolset, True) if t["name"] == "loom_code_coverage")
+    text = tool["description"]
+    for name in ("`compiler`", "`fast`", "`text_search_only`", "`text_languages`", "`next_step`"):
+        assert name in text, (toolset, name)
+    assert 'A name ending in "(not re-read yet)"' in text
+    assert "loom_code_search and loom_code_grep find them" in text
+    assert mcp_op._purpose(OPS["code.coverage"]) == (
+        "What the index holds per language and how far it reads each: a language's `tier` "
+        "is `compiler`, `fast` or `text_search_only`."
+    )
+
+
+@pytest.mark.parametrize("toolset", ["coding", "coding+tracker"])
+def test_search_grep_and_symbol_say_where_repo_group_names_come_from(toolset: str):
+    """A `repo_group` value names a group code.repo_group.list lists. That op is in no
+    curated roster, so the clause names it with loom_op's marker."""
+    tools = {t["name"]: t for t in _listing(toolset, False)}
+    for op in ("code.search", "code.grep", "code.symbol"):
+        text = tools[OPS[op].mcp_tool_name]["description"]
+        assert "a `repo_group` from code.repo_group.list (via loom_op)" in text, (toolset, op)
+
+
 def test_compact_coding_grep_context_bounds_apply_to_the_advertised_type():
     def radius(profile):
         tool = next(t for t in _listing("coding", True, profile) if t["name"] == "loom_code_grep")
@@ -608,8 +650,8 @@ def test_roster_sizes_derive_from_the_registry():
 # code.diagram and the 16 of code.impact's count inside the 600.
 CODING_CEILING_END = 10_400
 COMPACT_CEILING_END = 3_900
-CODING_CEILING = 10_096
-COMPACT_CEILING = 3_737
+CODING_CEILING = 10_208
+COMPACT_CEILING = 3_862
 
 
 def test_the_working_ceilings_stay_within_the_end_state():
@@ -632,11 +674,11 @@ def test_listing_budget_chars_over_four():
     # The first sentence of `loom_code_callers` names code.diagram (18 tokens), here and
     # on the coding listing: no curated listing carries the diagram op.
     # `repo_group` on code.search, code.grep and code.symbol, with the code.search
-    # sentence that names it (30 tokens).
+    # sentence that names it and the op its names come from (40 tokens).
     # `repo_group` on code.callers, with the clause on its `cross_repo` block (40 tokens).
     # `loom_search`'s last sentence names knowledge.grep (23 tokens), on every listing
     # here: no curated listing carries the op an exact string or a regex in documents needs.
-    assert _tok({"tools": _listing("core", True)}) <= 10_191
+    assert _tok({"tools": _listing("core", True)}) <= 10_201
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
@@ -644,12 +686,14 @@ def test_listing_budget_chars_over_four():
     # tokens each where listed): a capped reply with its note must reach the model inline.
     assert _tok({"tools": _listing("core", False)}) <= 6_733
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
-    # coding text that says which mode takes it (51 tokens).
+    # coding text that says which mode takes it and the op its names come from
+    # (82 tokens).
     # `repo_group` on code.callers and code.impact, with the clause in each text on the
     # `cross_repo` block it adds (66 tokens).
-    # `loom_code_read`'s scope bundle (`prefix`, `token_budget`, `count_only` and the
-    # paragraph that names them) costs 83 tokens here and 37 in the compact listing,
-    # which keeps the first paragraph only.
+    # `loom_code_read`'s scope bundle (`prefix`, `token_budget`, `count_only`, their
+    # descriptions and the sentence that names them) costs 163 tokens here and 162 in the
+    # compact listing: the description is one paragraph and each field's description one
+    # sentence, so the compact and plugin listings carry them whole.
     assert _tok({"tools": _listing("coding", False)}) <= CODING_CEILING
     assert _tok({"tools": _listing("atomic", False)}) <= 5_099
     # every listed tool on every listing: a text's length depends on the listing,
@@ -980,8 +1024,9 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # `repo_group` on code.callers and code.impact, with the clause in each text on the
     # `cross_repo` block it adds (66 tokens).
     # code.impact's pointer at code.diagram kind=change (15 tokens).
-    # `loom_code_read`'s scope bundle costs the union the 83 tokens it costs coding.
-    assert _tok({"tools": union}) <= 12_161
+    # `loom_code_read`'s scope bundle costs the union the 163 tokens it costs coding, and
+    # the clause naming code.repo_group.list 31 tokens.
+    assert _tok({"tools": union}) <= 12_272
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 

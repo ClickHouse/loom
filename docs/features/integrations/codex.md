@@ -222,9 +222,9 @@ codex exec --json \
   "summarise what we decided about retries"
 ```
 
-Codex cuts a long `loom_code_read`, `loom_code_rename_plan` or `loom_op` reply to its
-default output limit unless the run also passes
-`-c 'mcp_servers.loom.tools.<tool>.output_token_limit=25000'` for each of them.
+Codex cuts a long `loom_code_read` or `loom_op` reply to its default output limit unless
+the run also passes `-c 'mcp_servers.loom.tools.<tool>.output_token_limit=25000'` for each
+of them.
 
 Normal coding work needs only `?toolset=coding`; add `&schema_profile=compact` for a
 smaller tool listing. An entry with only `url` and `bearer_token_env_var`, like the one
@@ -248,6 +248,10 @@ line about memories waiting for review, which costs the run one more model reque
   is on for the namespace), `run.get` on `cx-<session_id>` shows the run's observations,
   and the next primer starts from the working-memory note, unless a new session's
   checkout is on another branch than the note names.
+- In an indexed checkout, the code shunt's decisions show under the client `codex` on the
+  repository's **Agent use** tab on the dashboard's **Repositories** page and in
+  `loom agent-use --client codex`
+  ([agent use and session timelines](../code-index/agent-use.md)).
 - Nothing arrives: run the `loom-status` skill. It checks the Node runtime and runs
   `bin/loom-client-status.mjs` from the plugin, with no Loom checkout or Python needed.
   `loom doctor --client` (operator CLI) adds the wiring checks.

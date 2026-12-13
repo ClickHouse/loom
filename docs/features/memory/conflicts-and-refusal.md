@@ -605,7 +605,9 @@ out still moves `next_cursor`. `memory.statuses` reads which retirements still s
 #### The Auto-resolved tab
 
 The Review queue's **Auto-resolved** tab lists the last 30 days through
-`memory.auto_retirements`, 50 retired memories a page. A row the re-read could not
+`memory.auto_retirements`, 50 retired memories a page. Each row says why in words: a row a
+keep in review retired reads "Replaced by a session memory kept in review", and the Audit
+log's line for its record says the same. A row the re-read could not
 confirm is marked "may not have taken effect". To mark rows already restored, the tab
 reads up to 2,500 `memory.unsupersede` records (5 pages of 500) back to the oldest
 retirement it shows. Past that, an older row still offers Undo: undoing a row an Undo

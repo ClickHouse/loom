@@ -869,7 +869,7 @@ def _namespaces_search(
             captured[:] = [legs]
             return legs.ranked()
 
-        hits, gone = await pg_serving.served_search(input.org, fetch, page_k)
+        hits, gone = await pg_serving.served_search(input.org, fetch, page_k, by_date=recent)
         dropped.count += gone
         if recent:
             hits = await _unanswered(input.org, captured[0], hits)
