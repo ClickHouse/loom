@@ -2816,11 +2816,15 @@
         ],
         "delete": [
           "thread_id",
+          "ref",
           "confirm_thread_id",
           "agent_id"
         ],
         "get": [
           "thread_id",
+          "ref",
+          "window",
+          "max_chars",
           "include_messages",
           "limit",
           "offset",
@@ -2836,6 +2840,14 @@
         ],
         "search": [
           "query",
+          "phrase",
+          "search_mode",
+          "order",
+          "since",
+          "until",
+          "repo",
+          "mine",
+          "namespace_scope",
           "thread_id",
           "role",
           "run_id",
