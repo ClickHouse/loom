@@ -456,7 +456,7 @@ def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
         .on("length(content) AS text_bytes", [_DOCUMENT])
         .on(re.compile(r"revision, content\s+FROM loom\.documents FINAL"), [_DOCUMENT])
         .on("toUnixTimestamp64Milli(now64(3))", [{"cutoff_ms": 1_767_225_600_000}])
-        .on("HAVING n >= 2 AND accepted = 0", _OFFERS)
+        .on(user_corrections._OPEN_OFFERS_HAVING, _OFFERS)
         .on(user_corrections._REWRITE_TAILS["key"], [_EVENT])
         .on(user_corrections._REWRITE_TAILS["decline"], [_DECLINE])
     )
