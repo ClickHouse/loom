@@ -862,6 +862,11 @@ def test_codex_wiring_is_read_from_config_toml_and_the_plugin_cache(tmp_path: Pa
     assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").endswith(
         "Fix: `codex plugin add loom@loom`, or configure [mcp_servers.loom] for https://loom.test."
     )
+    # A local clone as the source: its plugin's URL is unknown, so the add is offered.
+    config.write_text('[marketplaces.loom]\nsource_type = "local"\nsource = "/src/loom"\n')
+    assert "Fix: `codex plugin add loom@loom`, or" in _detail(
+        dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp"
+    )
     # A name that only contains ClickHouse/loom is another marketplace.
     config.write_text(
         '[marketplaces.loom]\nsource = "https://github.com/ClickHouse/loom-deploy.git"\n'
@@ -1071,6 +1076,16 @@ def test_codex_registration_env_var_is_checked_and_probed(tmp_path: Path) -> Non
     )
     none = dc.codex_checks(tmp_path, "https://loom.test", env={}, post_json=accepted, now=NOW)
     assert "client:codex:mcp-token" not in _grades(none)
+    # Another server's entry first: the one that reaches this server is read,
+    # with its own bearer variable.
+    (tmp_path / ".codex" / "config.toml").write_text(
+        '[mcp_servers.github]\nurl = "https://api.github.test/mcp"\n'
+        'bearer_token_env_var = "GITHUB_PAT"\n'
+        '[mcp_servers.loom]\nurl = "https://loom.test/mcp"\nbearer_token_env_var = "LOOM_API_KEY"\n'
+    )
+    both = dc.codex_checks(tmp_path, "https://loom.test", env={}, post_json=accepted, now=NOW)
+    assert _grades(both)["client:codex:mcp"] == "PASS"
+    assert "$LOOM_API_KEY" in _detail(both, "client:codex:mcp-token")
 
 
 def test_stranded_flush_jobs_are_a_warning_with_the_cause(tmp_path: Path) -> None:

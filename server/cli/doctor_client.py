@@ -785,9 +785,18 @@ def codex_checks(
     )
     env = dict(os.environ if env is None else env)
     plugin_url = codex_plugin_mcp_url(home, config)
-    if re.search(r"^\[mcp_servers\.[^\]]+\]", text, re.M) and _same_server(
-        _toml_url(text), base_url
-    ):
+    # Codex reads each [mcp_servers.*] entry on its own, so any that reaches this
+    # server serves it, with its own bearer variable.
+    servers = config.get("mcp_servers")
+    entry = next(
+        (
+            e
+            for e in (servers.values() if isinstance(servers, dict) else ())
+            if isinstance(e, dict) and _same_server(str(e.get("url") or ""), base_url)
+        ),
+        None,
+    )
+    if entry is not None:
         out.append(
             (
                 "client:codex:mcp",
@@ -797,8 +806,8 @@ def codex_checks(
         )
         # Codex reads the bearer from the variable the entry NAMES, in the
         # shell Codex starts from.
-        var = _toml_str(text, "bearer_token_env_var")
-        if var:
+        var = entry.get("bearer_token_env_var")
+        if isinstance(var, str) and var:
             value = env.get(var, "").strip()
             if not value:
                 out.append(
@@ -882,7 +891,8 @@ def _codex_has_loom(config: dict[str, Any], table: str) -> bool:
 def _codex_marketplace_is_ours(config: dict[str, Any]) -> bool:
     """Whether the added `loom` marketplace comes from ClickHouse/loom: the
     `owner/name` given, or the git URL Codex records for it."""
-    entry = config["marketplaces"]["loom"]
+    marketplaces = config.get("marketplaces")
+    entry = marketplaces.get("loom") if isinstance(marketplaces, dict) else None
     source = entry.get("source") if isinstance(entry, dict) else None
     if not isinstance(source, str):
         return False
@@ -991,11 +1001,6 @@ def _bearer_from_headers(headers: Any) -> str:
             m = re.match(r"^\s*Bearer\s+(\S+)\s*$", v, re.I)
             return m.group(1) if m else ""
     return ""
-
-
-def _toml_str(text: str, key: str) -> str:
-    m = re.search(rf'^\s*{re.escape(key)}\s*=\s*"([^"]*)"', text, re.M)
-    return m.group(1) if m else ""
 
 
 # The hook bounds derive from a measured round trip; these env values
@@ -1685,11 +1690,6 @@ def _read(p: Path) -> str:
 def _mentions(p: Path, *needles: str) -> bool:
     text = _read(p)
     return any(n in text for n in needles)
-
-
-def _toml_url(text: str) -> str:
-    m = re.search(r'^\s*url\s*=\s*"([^"]+)"', text, re.M)
-    return m.group(1) if m else ""
 
 
 def _same_server(url: str, base_url: str) -> bool:
