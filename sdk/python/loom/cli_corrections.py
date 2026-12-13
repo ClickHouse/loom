@@ -23,11 +23,11 @@ last line names the `--cursor` that lists the next page.
 `show` prints one correction as `knowledge.corrections.get` reads it: its state, result
 and reason, who opened it and which attempt it is, its limits, each input with its kind,
 reference and the revision read (an input you cannot read prints as its kind and "not
-readable by you"), one line a stage, who cancelled it, and each review call with whether
-you may make it now or the reason you may not. A stage's line holds its position and
-name, its outcome, how many references it read and how many are gaps (missing or not
-readable), how many external sources it names, its cost with who measured it (`$0.42
-reported`), and its reason.
+readable by you"), one line a stage, who cancelled it, for a rejected plan who rejected
+it and the reason, and each review call with whether you may make it now or the reason
+you may not. A stage's line holds its position and name, its outcome, how many
+references it read and how many are gaps (missing or not readable), how many external
+sources it names, its cost with who measured it (`$0.42 reported`), and its reason.
 
 For a correction that ends in a change plan, `show` then prints each change: its name,
 its action, the key and version it changes and who reads that row; a unified diff of the
