@@ -204,12 +204,13 @@ Audit rows older than four hours are not verified yet, for 30 minutes. The runbo
 
 ## LoomIntegrityInvariantBroken
 
-A `loom.integrity.*` gauge that reads 0 on sound data reads above 0: the integrity census,
-which walks every org on the workers-lease holder, found stored data that breaks an
+One of the `loom.integrity.*` gauges that read 0 on sound data is above 0: the integrity
+census, which walks every org on the workers-lease holder, found stored data that breaks an
 invariant. The defect already happened and will not drain; the gauge holds until a repair
 clears it, and drops within two walks of the repair. `graph_facts_unlinked`,
-`tombstone_status_drift` and `active_past_valid_to` are left out: they read above 0 on
-ordinary data ([integrity invariants](monitoring.md#integrity-invariants)).
+`tombstone_status_drift`, `active_past_valid_to` and `orphan_graph_namespaces` are left out:
+they read above 0 on ordinary data ([integrity
+invariants](monitoring.md#integrity-invariants)).
 
 First step: the gauge that reads above 0, then its repair in the
 [integrity table](monitoring.md#integrity-invariants).

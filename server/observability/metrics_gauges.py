@@ -670,13 +670,14 @@ def _register_integrity_gauges(meter: Any, _reading: Callable[[str], Callable[[A
         "return a hit that resolves to nothing. Should be 0.",
         unit="1",
     )
-    # Erasure residue: what a saga that stopped before its census leaves readable.
+    # Erasure residue, and the edges deletes keep: only erasure removes entity edges.
     meter.create_observable_gauge(
         name="loom.integrity.orphan_graph_namespaces",
         callbacks=[_reading("orphan_graph_namespaces")],
         description="Namespaces holding entity edges with no live memory and "
         "no live knowledge chunk — an erasure that stopped before its graph "
-        "step. Should be 0.",
+        "step, or a namespace whose memories and documents were all deleted "
+        "(deletes keep edges). Should be 0 where no namespace lost all of them.",
         unit="1",
     )
     # Registry census: live memory with no owner row.

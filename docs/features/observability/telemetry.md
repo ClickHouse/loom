@@ -695,26 +695,27 @@ backlog: aggregate these gauges with `max`, not `sum`.
 
 ### Integrity invariants
 
-Each should read 0 forever, except three, and a non-zero value of any other is a defect that
+Each should read 0 forever, except four, and a non-zero value of any other is a defect that
 has already happened and will not drain. `loom.integrity.graph_facts_unlinked` is what the
 last `graph_relink` pass linked and keyed, and reads 0 on the pass after; a link the pass
 left without a key is a line of the worker's log, not a count of the gauge.
-`tombstone_status_drift` and `active_past_valid_to` read above 0 on ordinary data: an
-expired memory's tombstone keeps its status, and nothing retires a row past its `valid_to`.
+`tombstone_status_drift`, `active_past_valid_to` and `orphan_graph_namespaces` read above 0
+on ordinary data: an expired memory's tombstone keeps its status, nothing retires a row past
+its `valid_to`, and deleted memories and documents keep their entity edges.
 `loom.integrity.census_walk_seconds` (unit `s`) is how long the census's last walk over
 every org took ([monitoring](../../operations/monitoring.md#integrity-invariants)).
 
-| Metric                                                          | A non-zero value means                                                                                                                                                              | Repair                                          |
-| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `loom.integrity.divergent_entities`                             | entities differ between `loom.memory` and `loom.memory_embeddings` for a memory                                                                                                     | investigate the write path                      |
-| `loom.integrity.orphan_vectors`                                 | embedded vectors whose memory row is gone                                                                                                                                           | `orphan_vector_reconcile` worker                |
-| `loom.integrity.orphan_graph_namespaces`                        | namespaces with entity edges but no live memory or knowledge                                                                                                                        | `loom erasure-re-verify --orphan-graph --erase` |
-| `loom.integrity.live_ns_unregistered`, `live_rows_unregistered` | live memory in namespaces with no `loom.namespaces` row                                                                                                                             | register the namespace                          |
-| `loom.integrity.dim0_with_vector`                               | rows with a vector but `embedding_dim = 0`, invisible to search                                                                                                                     | `loom integrity-repair --apply`                 |
-| `loom.integrity.tombstone_status_drift`                         | rows with `tombstoned_at` set and another status                                                                                                                                    | none: `loom integrity-repair` lists the rows    |
-| `loom.integrity.active_past_valid_to`                           | active rows past their own `valid_to`                                                                                                                                               | none: `loom integrity-repair` lists the rows    |
-| `loom.integrity.high_with_embedding`                            | high-sensitivity rows that still have a live embedding row                                                                                                                          | `loom sensitivity-sweep --apply`                |
-| `loom.integrity.graph_facts_unlinked`                           | graph facts the last `graph_relink` pass found with no row link at their memory's current value, and linked, plus the row links it found without their memory's sort key, and keyed | none: the next pass reads 0                     |
+| Metric                                                          | A non-zero value means                                                                                                                                                              | Repair                                                   |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `loom.integrity.divergent_entities`                             | entities differ between `loom.memory` and `loom.memory_embeddings` for a memory                                                                                                     | investigate the write path                               |
+| `loom.integrity.orphan_vectors`                                 | embedded vectors whose memory row is gone                                                                                                                                           | `orphan_vector_reconcile` worker                         |
+| `loom.integrity.orphan_graph_namespaces`                        | namespaces with entity edges but no live memory or knowledge                                                                                                                        | none: `loom erasure-re-verify --orphan-graph` lists them |
+| `loom.integrity.live_ns_unregistered`, `live_rows_unregistered` | live memory in namespaces with no `loom.namespaces` row                                                                                                                             | register the namespace                                   |
+| `loom.integrity.dim0_with_vector`                               | rows with a vector but `embedding_dim = 0`, invisible to search                                                                                                                     | `loom integrity-repair --apply`                          |
+| `loom.integrity.tombstone_status_drift`                         | rows with `tombstoned_at` set and another status                                                                                                                                    | none: `loom integrity-repair` lists the rows             |
+| `loom.integrity.active_past_valid_to`                           | active rows past their own `valid_to`                                                                                                                                               | none: `loom integrity-repair` lists the rows             |
+| `loom.integrity.high_with_embedding`                            | high-sensitivity rows that still have a live embedding row                                                                                                                          | `loom sensitivity-sweep --apply`                         |
+| `loom.integrity.graph_facts_unlinked`                           | graph facts the last `graph_relink` pass found with no row link at their memory's current value, and linked, plus the row links it found without their memory's sort key, and keyed | none: the next pass reads 0                              |
 
 ### Code plane
 

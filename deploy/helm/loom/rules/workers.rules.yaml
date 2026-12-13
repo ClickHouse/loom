@@ -45,14 +45,14 @@ groups:
           runbook_url: __RUNBOOK_URL__#loomauditverifybehind
       # The census walks every org on the workers-lease holder, and each gauge here holds
       # what it found until a repair clears it. graph_facts_unlinked counts what the last
-      # relink pass fixed, not a defect. tombstone_status_drift and active_past_valid_to
-      # read above 0 on ordinary data with no repair: an expired memory's tombstone keeps
-      # its status, and nothing retires a row past its valid_to. All three stay out.
+      # relink pass fixed, not a defect. The others read above 0 on ordinary data with no
+      # repair: an expired memory's tombstone keeps its status, nothing retires a row past
+      # its valid_to, and deleted memories and documents keep their entity edges, so a
+      # namespace whose memories are all gone counts as an orphan graph. All four stay out.
       - alert: LoomIntegrityInvariantBroken
         expr: |
           max(loom_integrity_divergent_entities_ratio{job="__JOB__"}) > 0
           or max(loom_integrity_orphan_vectors_ratio{job="__JOB__"}) > 0
-          or max(loom_integrity_orphan_graph_namespaces_ratio{job="__JOB__"}) > 0
           or max(loom_integrity_live_ns_unregistered_ratio{job="__JOB__"}) > 0
           or max(loom_integrity_live_rows_unregistered_ratio{job="__JOB__"}) > 0
           or max(loom_integrity_dim0_with_vector_ratio{job="__JOB__"}) > 0
@@ -62,5 +62,5 @@ groups:
           job: __JOB__
         annotations:
           summary: "The integrity census found stored data that breaks an invariant"
-          description: "A loom.integrity gauge that reads 0 on sound data reads above 0: a defect that already happened and will not drain. The gauge's row in the integrity table names its repair."
+          description: "One of the integrity gauges that read 0 on sound data is above 0: a defect that already happened and will not drain. The gauge's row in the integrity table names its repair."
           runbook_url: __RUNBOOK_URL__#loomintegrityinvariantbroken
