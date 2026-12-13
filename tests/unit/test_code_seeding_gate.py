@@ -314,3 +314,156 @@ async def test_the_gate_checks_only_the_fan_out_namespaces_the_caller_reads(
     assert repo.reads == ["get_states"]  # the one namespace the caller reads
     _unreadable(monkeypatch, {"code-main", "code-feat"})
     await gates.refuse_unpublished(_op("code.search"), inp)
+
+
+# ---- a read given `repo_group`: the members the gate does not see ------------------
+
+_PUBLISHED: dict[str, dict[str, Any]] = {
+    "code-main": {"git_head": {"value": "a" * 40}},
+    "code-feat": {"git_head": {"value": "b" * 40}},
+}
+
+
+def _group_world(monkeypatch: pytest.MonkeyPatch, unreadable: set[str]) -> None:
+    """The group `g` of `code-main` and `code-feat`; the caller reads every member but
+    `unreadable`, as the directory gate answers."""
+    from datetime import datetime
+
+    from server.code.app import groups, repos
+    from server.code.domain.repo_groups import GroupRecord
+
+    at = datetime(2026, 1, 1)
+    record = GroupRecord(
+        org="o",
+        repo_group="g",
+        members=("code-main", "code-feat"),
+        description="",
+        created_at=at,
+        updated_at=at,
+        is_deleted=False,
+        version=1,
+    )
+
+    async def org_groups(org: str) -> tuple[Any, ...]:
+        return (record,)
+
+    async def listing_gates(auth: Any, org: str, namespaces: Any = None) -> dict[str, Any]:
+        return {ns: None if ns in unreadable else True for ns in namespaces}
+
+    async def scope_refusal(
+        message: str, required_role: Any, org: str, *namespaces: str
+    ) -> AuthInsufficientError:
+        return AuthInsufficientError(message)
+
+    monkeypatch.setattr(groups, "org_groups", org_groups)
+    monkeypatch.setattr(repos, "listing_gates", listing_gates)
+    monkeypatch.setattr(groups, "scope_refusal", scope_refusal)
+
+
+def _group_search(ran: list[Any]) -> tuple[Any, Any]:
+    """The real `code.search` operation, its handler replaced by the group's own
+    authorization (`groups.scope_of`) followed by a recording of the members it returns, and
+    a call that names `code-main` and the group."""
+    from server.code.app import groups
+    from server.operations.registry import ALL_OPERATIONS
+
+    op = next(o for o in ALL_OPERATIONS if o.name == "code.search")
+
+    async def handler(inp: Any) -> Any:
+        ran.append((await groups.scope_of(inp, op=op.name))[1])
+        return op.output_model.model_construct()
+
+    payload = op.input_model(query="q", org="o", namespace="code-main", repo_group="g")
+    return dataclasses.replace(op, handler=handler), payload
+
+
+# (the member the caller cannot read, the refusal, its HTTP status): a caller that cannot
+# read a member is refused as for any group; one that reads them all is told the member being
+# seeded is not published, though the request named another namespace.
+_GROUP_REFUSALS = [
+    ({"code-feat"}, AuthInsufficientError, 403),
+    (set(), BackendUnavailableError, 503),
+]
+
+
+@pytest.mark.parametrize(("unreadable", "status"), [(u, s) for u, _, s in _GROUP_REFUSALS])
+async def test_the_http_transport_refuses_a_group_with_a_seeding_member(
+    monkeypatch: pytest.MonkeyPatch, unreadable: set[str], status: int
+) -> None:
+    from fastapi import HTTPException
+
+    from server.transport import http
+
+    _world(monkeypatch, by_ns=_BY_NS)
+    _group_world(monkeypatch, unreadable)
+    monkeypatch.setattr(http, "_emit_event", lambda *a, **k: None)
+    ran: list[Any] = []
+    op, payload = _group_search(ran)
+    with pytest.raises(HTTPException) as refused:
+        await http._run_handler(op, payload, http._HttpCall(request_id="r"))
+    assert refused.value.status_code == status
+    assert ran == []
+
+
+@pytest.mark.parametrize(("unreadable", "refusal"), [(u, r) for u, r, _ in _GROUP_REFUSALS])
+async def test_the_mcp_transport_refuses_a_group_with_a_seeding_member(
+    monkeypatch: pytest.MonkeyPatch, unreadable: set[str], refusal: type[Exception]
+) -> None:
+    from server.transport import mcp_call
+
+    _world(monkeypatch, by_ns=_BY_NS)
+    _group_world(monkeypatch, unreadable)
+    ran: list[Any] = []
+    op, payload = _group_search(ran)
+    with pytest.raises(refusal):
+        await mcp_call._handle(op, payload)
+    assert ran == []
+
+
+async def test_the_http_transport_serves_a_group_whose_members_are_all_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.transport import http
+
+    _world(monkeypatch, by_ns=_PUBLISHED)
+    _group_world(monkeypatch, set())
+    monkeypatch.setattr(http, "_emit_event", lambda *a, **k: None)
+    ran: list[Any] = []
+    op, payload = _group_search(ran)
+    await http._run_handler(op, payload, http._HttpCall(request_id="r"))
+    assert ran == [["code-main", "code-feat"]]
+
+
+async def test_the_mcp_transport_serves_a_group_whose_members_are_all_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.transport import mcp_call
+
+    _world(monkeypatch, by_ns=_PUBLISHED)
+    _group_world(monkeypatch, set())
+    ran: list[Any] = []
+    op, payload = _group_search(ran)
+    await mcp_call._handle(op, payload)
+    assert ran == [["code-main", "code-feat"]]
+
+
+@pytest.mark.parametrize("op_name", ["code.callers", "code.impact"])
+async def test_a_cross_repository_read_checks_each_group_member_for_publication(
+    monkeypatch: pytest.MonkeyPatch, op_name: str
+) -> None:
+    """`code.callers` and `code.impact` reach the group's members through `side_for`, which
+    no transport gate precedes for the members: a seeding one is refused, an unreadable one
+    is refused as before, and published members are the side's."""
+    from server.code.app import cross_repo
+
+    _world(monkeypatch, by_ns=_BY_NS)
+    _group_world(monkeypatch, set())
+    with pytest.raises(BackendUnavailableError, match="code-feat"):
+        await cross_repo.side_for("g", "o", "code-main", op=op_name)
+    _group_world(monkeypatch, {"code-feat"})
+    with pytest.raises(AuthInsufficientError):
+        await cross_repo.side_for("g", "o", "code-main", op=op_name)
+    _world(monkeypatch, by_ns=_PUBLISHED)
+    _group_world(monkeypatch, set())
+    side = await cross_repo.side_for("g", "o", "code-main", op=op_name)
+    assert list(side.members) == ["code-main", "code-feat"]
