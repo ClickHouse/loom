@@ -118,14 +118,13 @@ describe("formatMcpConfig — Codex", () => {
         loom: {
           url: `${URL}?toolset=coding`,
           bearer_token_env_var: "LOOM_API_KEY",
-          tools: { loom_code_read: limit, loom_code_rename_plan: limit, loom_op: limit },
+          tools: { loom_code_read: limit, loom_op: limit },
         },
       },
     });
     expect(cfg.fileText).toBe(
       `[mcp_servers.loom]\nurl = "${URL}?toolset=coding"\nbearer_token_env_var = "LOOM_API_KEY"\n` +
         "\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n" +
-        "\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n" +
         "\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
     );
     expect(configPreviewText(cfg)).toBe(cfg.fileText);
@@ -137,7 +136,6 @@ describe("formatMcpConfig — Codex", () => {
   it("the tables to append after codex mcp add are the output limits the TOML ends with", () => {
     expect(codexToolTables()).toBe(
       "\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n" +
-        "\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n" +
         "\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
     );
     expect(cfg.fileText?.endsWith(codexToolTables())).toBe(true);

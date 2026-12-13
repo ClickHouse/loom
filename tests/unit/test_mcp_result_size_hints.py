@@ -180,7 +180,7 @@ def test_the_append_keeps_a_users_own_table(tmp_path: Path):
     parsed = tomllib.loads(path.read_text())
     tools = parsed["mcp_servers"]["loom"]["tools"]
     assert tools["loom_op"] == {"output_token_limit": 9000, "enabled": True}
-    assert tools["loom_code_read"] == LIMIT and tools["loom_code_rename_plan"] == LIMIT
+    assert tools["loom_code_read"] == LIMIT
     assert path.read_text().count("[mcp_servers.loom.tools.loom_op]") == 1
 
 
