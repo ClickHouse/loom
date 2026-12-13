@@ -1,6 +1,7 @@
 """Every ClickHouse read of `loom.memory`'s usage counters takes them as the usage fold
 used to leave them, from the row and the usage totals, on clickhouse-local: the fold no
-longer writes `loom.memory`."""
+longer writes `loom.memory`. Under Postgres the score list takes its heads' counter rows
+instead."""
 
 from __future__ import annotations
 
@@ -298,6 +299,58 @@ async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
     )
     # Served at its totals, ranked at its write's counts.
     assert [(e.memory_key, e.recall_count) for e in out.entries] == [("j", 1), ("k", 2)]
+
+
+async def test_under_postgres_the_score_list_serves_and_ranks_the_heads_counters(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under Postgres each row takes the counters its head read carries and the page is
+    ordered by them: `unused`, ranked last by the fold's table, has the most recalls in
+    its counter row. A row whose head moved on leaves the page. No ClickHouse usage
+    totals are read."""
+    from server.core import pg
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app import query
+    from server.memory.store import pg_memory
+
+    counters = {"seeded": (7, 9, RECALLED), "unused": (1, 30, RECALLED)}
+
+    async def heads_by_keys(keys: list[tuple[str, ...]], **_: Any) -> dict[Any, Any]:
+        heads = {}
+        for key in keys:
+            evidence, recall, recalled = counters.get(key[-1], (1, 0, None))
+            heads[key] = {
+                # `used` was rewritten, and ClickHouse holds the version before.
+                "version": 2 if key[-1] == "used" else 1,
+                "redacted_at": None,
+                "evidence_count": evidence,
+                "recall_count": recall,
+                "last_recalled_at": recalled,
+            }
+        return heads
+
+    sent: list[str] = []
+    query_all = kept.query_all
+
+    async def recorded(sql: str, params: Any = None, **kwargs: Any) -> list[Any]:
+        sent.append(sql)
+        return await query_all(sql, params, **kwargs)
+
+    monkeypatch.setattr(kept, "query_all", recorded)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
+    monkeypatch.setattr(query, "get_client", lambda: kept)
+    out = await query._list_by_score(
+        MemoryListInput(org=ORG, namespace=NS, agent="x", sort_by="score"),
+        None,
+        {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
+        {"ref_states": None, "id_prefix": ""},
+    )
+    assert [e.memory_key for e in out.entries] == ["unused", "seeded"]
+    assert {
+        e.memory_key: (e.evidence_count, e.recall_count, e.last_recalled_at) for e in out.entries
+    } == counters
+    assert sent and not [sql for sql in sent if "memory_usage_totals" in sql]
 
 
 async def test_the_stacks_pinned_rows_serve_their_raised_counters(

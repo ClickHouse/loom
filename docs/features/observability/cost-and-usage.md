@@ -268,11 +268,11 @@ Every read of them (`memory.get` under the ClickHouse authority, `memory.list`,
 retention census) takes each as the greater of the row's and its totals': evidence is 1
 for the first write plus each evidence event, recall the recall credits, and the last
 recall the later time (`server/core/usage_counters.py`). Nothing rewrites the row for them.
-Under the Postgres authority, `memory.get` and `memory.bulk_get` serve the counter row the
-usage fold last wrote, up to one fold pass behind the totals; a row a replica showed later
-than the fold's visibility lag is raised by the daily `usage_reconcile` walk. With
-`LOOM_USAGE_FOLD_ENABLED` off both stop and the rows stay at the last fold
-([usage counters](../../architecture/storage-authority.md#usage-counters)).
+Under the Postgres authority, `memory.get`, `memory.bulk_get` and `memory.list` by score
+serve the counter row the usage fold last wrote, up to one fold pass behind the totals; a
+row a replica showed later than the fold's visibility lag is raised by the daily
+`usage_reconcile` walk. With `LOOM_USAGE_FOLD_ENABLED` off both stop and the rows stay at
+the last fold ([usage counters](../../architecture/storage-authority.md#usage-counters)).
 
 The `usage_fold` worker (every 300 s, `LOOM_USAGE_FOLD_ENABLED`, on) folds the totals onto
 `loom.memory_reinforcement.reinforcement_count` and `last_reinforced_at`, which the search

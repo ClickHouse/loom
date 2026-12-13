@@ -13,7 +13,7 @@ from typing import Any, Literal, TypedDict
 from fastapi import HTTPException
 
 from server.auth.context import current_auth
-from server.core import usage_counters
+from server.core import pg, usage_counters
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
@@ -690,7 +690,8 @@ async def _list_by_score(
     # Cap value preview at 2 KB so long documents-as-memories don't bloat
     # the response; callers needing full value round-trip via memory.get.
     # The ORDER BY reads the counters as last folded, from the writer's rows of the fold's
-    # table; the rows served are raised to their usage totals.
+    # table; the rows served are raised to their usage totals, or under Postgres take
+    # their heads' counter rows.
     score = f"{usage_counters.EVIDENCE_COUNT} + {usage_counters.RECALL_COUNT} * 0.5"
     sql = f"""
         SELECT
@@ -713,20 +714,9 @@ async def _list_by_score(
         rows_dict = _within_quotas(rows_dict, input.quotas, input.limit + 1)
     truncated = len(rows_dict) > input.limit
     rows_read = min(len(rows_dict), input.limit)
-    rows_dict = rows_dict[: input.limit]
-    totals = await memory_repo.usage_totals_by_id(
-        input.org, input.namespace, [str(r["memory_id"]) for r in rows_dict], ch=get_client()
-    )
-    rows_dict = await memory_repo.served_rows(
-        [
-            {
-                **r,
-                **usage_counters.raised(r, totals.get(str(r["memory_id"]))),
-                "org": input.org,
-                "namespace": input.namespace,
-            }
-            for r in rows_dict
-        ]
+    page = rows_dict[: input.limit]
+    rows_dict = await _counted_page(
+        input, [{**r, "org": input.org, "namespace": input.namespace} for r in page]
     )
     # Total in scope (pre-limit, pre-quota) so callers can show "N of TOTAL".
     _total_row = await get_client().query_one(
@@ -743,6 +733,26 @@ async def _list_by_score(
         truncated=truncated,
         rows_read=rows_read,
     )
+
+
+async def _counted_page(input: MemoryListInput, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The score list's page with the usage counters it serves. Under Postgres the head
+    read that checks each row is still served carries the counter row the same fold
+    wrote, so the page serves those counts, in their order. On ClickHouse each row is
+    raised to its usage totals."""
+    import server.memory.store as memory_repo
+
+    if pg.enabled():
+        return sorted(await memory_repo.served_rows_counted(rows), key=_score, reverse=True)
+    totals = await memory_repo.usage_totals_by_id(
+        input.org, input.namespace, [str(r["memory_id"]) for r in rows], ch=get_client()
+    )
+    return [{**r, **usage_counters.raised(r, totals.get(str(r["memory_id"])))} for r in rows]
+
+
+def _score(r: dict[str, Any]) -> float:
+    """A row's rank in the score list, as its statement orders it."""
+    return int(r["evidence_count"]) + int(r["recall_count"]) * 0.5
 
 
 def _within_quotas(
