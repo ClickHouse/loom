@@ -22652,7 +22652,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "The code hook of cursor, copilot, gemini and opencode. A client named with --client gets it unless --no-hook; auto-detect asks on a terminal, and --hook installs it for every detected client without asking.",
+       "help": "The code hook of copilot, gemini and opencode; cursor's waits on a recorded allow-output fixture, so --hook --client cursor exits 2. A client named with --client gets it unless --no-hook; auto-detect asks on a terminal, and --hook installs it for every detected client without asking.",
        "metavar": null
       },
       {
@@ -24802,7 +24802,7 @@
     },
     {
      "dest": "install",
-     "help": "Wire Loom into a local AI client's config. Writes the MCP server block into the client's config file (Claude Desktop, Cursor (Grok Build), VS Code, Gemini CLI, GitHub Copilot CLI, OpenCode and others), atomically, merging with anything already there; for Claude Code it runs (or prints) `claude mcp add` and for Codex `codex mcp add`. For Cursor (Grok Build), GitHub Copilot CLI, Gemini CLI and OpenCode it also installs the code hook (macOS and Linux, Node 18 or newer), which answers whole-file reads and one-file symbol searches from the code index; `--remove` takes out what it added. Restart the client afterwards.",
+     "help": "Wire Loom into a local AI client's config. Writes the MCP server block into the client's config file (Claude Desktop, Cursor (Grok Build), VS Code, Gemini CLI, GitHub Copilot CLI, OpenCode and others), atomically, merging with anything already there; for Claude Code it runs (or prints) `claude mcp add` and for Codex `codex mcp add`. For GitHub Copilot CLI, Gemini CLI and OpenCode it also installs the code hook (macOS and Linux, Node 18 or newer), which answers whole-file reads and one-file symbol searches from the code index; Cursor (Grok Build)'s code hook waits on a recorded allow-output fixture. `--remove` takes out what it added. Restart the client afterwards.",
      "metavar": "install"
     },
     {

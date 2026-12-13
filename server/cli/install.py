@@ -50,7 +50,7 @@ _KIRO_CONFIG = {
     "win32": "%USERPROFILE%\\.kiro\\settings\\mcp.json",
 }
 # GitHub Copilot CLI's user MCP file; $COPILOT_HOME moves the whole directory
-# (_resolve_install_path). The token mint's table has no row for it either.
+# (resolve_install_path). The token mint's table has no row for it either.
 _COPILOT_CONFIG = {
     "darwin": "~/.copilot/mcp-config.json",
     "linux": "~/.copilot/mcp-config.json",
@@ -67,19 +67,29 @@ _INSTALL_CLIENTS: dict[str, dict[str, str]] = {
 # The coding agents, which mount the `coding` toolset: the token mint's, and Copilot CLI.
 _CODING_INSTALL_CLIENTS = CODING_CLIENTS | {"copilot"}
 
+_RECORD_SESSIONS_SCOPE = (
+    "Applies only to a namespace that is yours alone; a shared namespace's recording is its "
+    "admin's switch. Turn it off any time on the Conversations page, or ask your agent to "
+    "stop recording."
+)
 # The one install question, `record_sessions`: the Claude Code plugin's option shows the
 # same words (`test_cli_install.py` holds them equal).
 RECORD_SESSIONS_COPY = (
     "Off: Loom still keeps the prompts and replies it learns memories from (secrets removed, "
     "no tool output), and you and your agent can search them by words. On: Loom also keeps "
     "every turn as it happens, with titles, on the Conversations page, searchable by meaning. "
-    "Applies only to a namespace that is yours alone; a shared namespace's recording is its "
-    "admin's switch. Turn it off any time on the Conversations page, or ask your agent to "
-    "stop recording."
+    + _RECORD_SESSIONS_SCOPE
+)
+# The same question for Cursor, whose plugin has no capture hooks: off, Loom keeps nothing of
+# its conversations.
+CURSOR_RECORD_SESSIONS_COPY = (
+    "Off: Loom keeps nothing of Cursor's conversations. On: Loom keeps each conversation's "
+    "turns when its session ends, with titles, on the Conversations page, searchable by "
+    "meaning. " + _RECORD_SESSIONS_SCOPE
 )
 
 
-def _resolve_install_path(client: str) -> Path:
+def resolve_install_path(client: str) -> Path:
     """Map (client, current OS) → expanded config file path."""
     if client == "opencode":
         return _opencode_config_path()
@@ -140,9 +150,9 @@ def _detect_installed_clients() -> list[str]:
             if client == "gemini":
                 # Google Antigravity also creates ~/.gemini/, so the directory alone does
                 # not mean Gemini CLI is installed: ask for its settings file or its binary.
-                if _resolve_install_path(client).exists() or shutil.which("gemini"):
+                if resolve_install_path(client).exists() or shutil.which("gemini"):
                     found.append(client)
-            elif _resolve_install_path(client).parent.exists():
+            elif resolve_install_path(client).parent.exists():
                 found.append(client)
         except Exception:  # noqa: BLE001 — detection must never crash install
             continue
@@ -403,25 +413,31 @@ def _install_codex_mcp(*, server_url: str, name: str, dry_run: bool, toolset: st
     return ok
 
 
-def _record_sessions_answer(
-    flag: bool | None, *, dry_run: bool, stored: object = None
-) -> bool | None:
-    """The `record_sessions` answer: the flag, else the person's answer on a terminal; None
-    (nothing written) with neither, or when an answer is already stored (`stored`), which a
-    re-run to refresh the token keeps without asking. Codex has no plugin options and
-    Cursor no plugin hooks, so for them this is where the question is asked, once."""
-    if flag is not None:
-        return flag
-    if isinstance(stored, bool) or dry_run or not sys.stdin.isatty():
-        return None
-    print(
-        f"\nKeep full session transcripts (record_sessions, off by default)\n{RECORD_SESSIONS_COPY}"
-    )
-    try:
-        reply = input("Keep full session transcripts? [y/N] ")
-    except EOFError:
-        return None
-    return reply.strip().lower() in {"y", "yes"}
+class RecordSessions:
+    """One `loom install` run's `record_sessions` answer: the flag, else the person's answer
+    on a terminal. Codex has no plugin options and Cursor no plugin hooks, so for them this
+    is where the question is asked, once a run: the first answer is every client's."""
+
+    def __init__(self, flag: bool | None) -> None:
+        self.flag = flag
+
+    def answer(
+        self, stored: object = None, *, dry_run: bool, copy: str = RECORD_SESSIONS_COPY
+    ) -> bool | None:
+        """The answer, asked after `copy` when nothing gave one yet; None (nothing written)
+        with no flag and no terminal, or when an answer is already stored (`stored`), which
+        a re-run to refresh the token keeps without asking."""
+        if self.flag is not None:
+            return self.flag
+        if isinstance(stored, bool) or dry_run or not sys.stdin.isatty():
+            return None
+        print(f"\nKeep full session transcripts (record_sessions, off by default)\n{copy}")
+        try:
+            reply = input("Keep full session transcripts? [y/N] ")
+        except EOFError:
+            return None
+        self.flag = reply.strip().lower() in {"y", "yes"}
+        return self.flag
 
 
 def loom_config_path() -> Path:
@@ -481,20 +497,18 @@ def write_loom_config(
 
 
 def _install_codex_capture(
-    server_url: str, token: str, *, dry_run: bool, record_sessions: bool | None = None
+    server_url: str, token: str, *, dry_run: bool, record_sessions: RecordSessions
 ) -> bool:
     """The Codex capture plugin (hooks + skills) reads its server URL and token from
     ~/.loom/config.json (`write_loom_config`), with `record_sessions` when the flag or the
-    person answered it (`_record_sessions_answer`); then print the two plugin commands,
-    since this CLI cannot run `codex plugin add` itself."""
+    person answered it; then print the two plugin commands, since this CLI cannot run
+    `codex plugin add` itself."""
     if not write_loom_config(
         server_url,
         token,
         label="codex capture",
         dry_run=dry_run,
-        record_sessions=lambda stored: _record_sessions_answer(
-            record_sessions, dry_run=dry_run, stored=stored
-        ),
+        record_sessions=lambda stored: record_sessions.answer(stored, dry_run=dry_run),
     ):
         return False
     print("  then install the capture plugin (hooks + skills):")
@@ -608,7 +622,7 @@ def _install_jsonc(
     return True
 
 
-def _has_json_comments(text: str) -> bool:
+def has_json_comments(text: str) -> bool:
     """True when `text` holds a `//` or `/* */` comment outside a string: JSON with
     comments, which some clients (Gemini CLI) read and `json` refuses."""
     in_string = escaped = False
@@ -659,7 +673,7 @@ def _install_one(
             server_url=server_url, name=name, dry_run=dry_run, toolset=toolset
         )
     section = config_key(client)
-    cfg_path = _resolve_install_path(client)
+    cfg_path = resolve_install_path(client)
     mcp_url = _install_mcp_url(server_url, toolset)
     entry = _install_entry(client, mcp_url, token)
     if client in ("zed", "opencode"):
@@ -680,7 +694,7 @@ def _install_one(
                 )
                 return False
         except _json.JSONDecodeError as e:
-            if _has_json_comments(text):
+            if has_json_comments(text):
                 # Rewriting would drop the comments, so write nothing and hand the entry over.
                 print(
                     f"ERROR ({client}): {cfg_path} holds comments, which `loom install` "
@@ -788,10 +802,10 @@ _INSTALL_HELP = (
     "into the client's config file (Claude Desktop, Cursor (Grok Build), VS Code, Gemini CLI, "
     "GitHub Copilot CLI, OpenCode and others), atomically, merging with anything already "
     "there; for Claude Code it runs (or prints) `claude mcp add` and for Codex `codex mcp "
-    "add`. For Cursor (Grok Build), GitHub Copilot CLI, Gemini CLI and OpenCode it also "
-    "installs the code hook (macOS and Linux, Node 18 or newer), which answers whole-file "
-    "reads and one-file symbol searches from the code index; `--remove` takes out what it "
-    "added. Restart the client afterwards."
+    "add`. For GitHub Copilot CLI, Gemini CLI and OpenCode it also installs the code hook "
+    "(macOS and Linux, Node 18 or newer), which answers whole-file reads and one-file symbol "
+    "searches from the code index; Cursor (Grok Build)'s code hook waits on a recorded "
+    "allow-output fixture. `--remove` takes out what it added. Restart the client afterwards."
 )
 
 # How to remove Loom from a client `loom install --remove` does not cover.
@@ -817,7 +831,8 @@ def _add_install_flags(p_install: argparse.ArgumentParser) -> None:
         "--hook",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="The code hook of cursor, copilot, gemini and opencode. A client named with "
+        help="The code hook of copilot, gemini and opencode; cursor's waits on a recorded "
+        "allow-output fixture, so --hook --client cursor exits 2. A client named with "
         "--client gets it unless --no-hook; auto-detect asks on a terminal, and --hook "
         "installs it for every detected client without asking.",
     )
@@ -901,8 +916,11 @@ def _cmd_install(args: argparse.Namespace) -> int:
     from server.cli import install_hooks
 
     hook = getattr(args, "hook", None)
-    waiting = [c for c in args.client or () if c in HOOK_INSTALL_CLIENTS]
-    waiting = [c for c in waiting if not HOOK_CLIENTS[c].allow_verified]
+    waiting = [
+        c
+        for c in args.client or ()
+        if c in HOOK_INSTALL_CLIENTS and not HOOK_CLIENTS[c].allow_verified
+    ]
     if hook and waiting:
         for client in waiting:
             print(f"ERROR: {install_hooks.not_verified_line(client)}", file=sys.stderr)
@@ -949,10 +967,12 @@ def _cmd_install(args: argparse.Namespace) -> int:
         _install_claude_code_capture(
             args.server_url, token, dry_run=args.dry_run, record_sessions=record_sessions
         )
+    # Codex and Cursor capture ask the question once between them.
+    sessions = RecordSessions(record_sessions)
     # Codex's capture plugin reads ~/.loom/config.json.
     if "codex" in clients:
         _install_codex_capture(
-            args.server_url, token, dry_run=args.dry_run, record_sessions=record_sessions
+            args.server_url, token, dry_run=args.dry_run, record_sessions=sessions
         )
     chosen = install_hooks.chosen_clients(
         clients, named=bool(args.client), hook=hook, dry_run=args.dry_run
@@ -964,7 +984,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
                 server_url=args.server_url,
                 token=token,
                 dry_run=args.dry_run,
-                record_sessions=record_sessions,
+                record_sessions=sessions,
             )
         )
     return _install_summary(clients, failed, server_url=args.server_url, dry_run=args.dry_run)
@@ -1003,7 +1023,7 @@ def _cmd_remove(args: argparse.Namespace) -> int:
     others = [c for c in args.client if c not in HOOK_INSTALL_CLIENTS]
     for client in others:
         how = _REMOVE_BY_HAND.get(client, "").format(name=args.name) or (
-            f"delete '{args.name}' from {_resolve_install_path(client)} by hand"
+            f"delete '{args.name}' from {resolve_install_path(client)} by hand"
         )
         print(
             f"ERROR: {client}: `loom install --remove` removes only what it installs for "

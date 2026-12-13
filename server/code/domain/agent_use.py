@@ -19,6 +19,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from server.code.domain.clients import (
+    ALLOW_UNVERIFIED,
     CLIENT_IDS,
     CLIENT_LABELS,
     HOOK_CLIENTS,
@@ -501,13 +502,16 @@ def _listed(words: Sequence[str]) -> str:
 
 
 def _no_hook_events_text() -> str:
-    plugin = [c.label for c in HOOK_CLIENTS.values() if c.id in PLUGIN_HOOK_CLIENTS]
-    others = [c for c in HOOK_CLIENTS.values() if c.id not in PLUGIN_HOOK_CLIENTS]
-    install = "|".join(c.id for c in others)
-    return (
+    hooks = HOOK_CLIENTS.values()
+    plugin = [c.label for c in hooks if c.id in PLUGIN_HOOK_CLIENTS]
+    install = [c for c in hooks if c.id not in PLUGIN_HOOK_CLIENTS and c.allow_verified]
+    waiting = [c.label for c in hooks if not c.allow_verified]
+    text = (
         f"No code hook events in this window. {_listed(plugin)}: install or enable the Loom "
-        f"plugin; {_listed([c.label for c in others])}: loom install --client {install}."
+        f"plugin; {_listed([c.label for c in install])}: loom install --client "
+        + "|".join(c.id for c in install)
     )
+    return f"{text}; {_listed(waiting)}: {ALLOW_UNVERIFIED}." if waiting else f"{text}."
 
 
 @dataclass(frozen=True, slots=True)

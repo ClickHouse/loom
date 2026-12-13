@@ -66,7 +66,9 @@ def test_the_id_rule_is_the_declared_value_rule():
 def test_the_plugin_clients_get_their_hook_from_the_plugin():
     assert clients.PLUGIN_HOOK_CLIENTS == {"claude-code", "codex"}
     assert "Loom plugin" in clients.HOOK_CLIENTS["codex"].install_hint
-    assert clients.HOOK_CLIENTS["cursor"].install_hint == "loom install --client cursor"
+    assert clients.HOOK_CLIENTS["gemini"].install_hint == "loom install --client gemini"
+    # `loom install --client cursor` writes no code hook while its allow output waits.
+    assert clients.HOOK_CLIENTS["cursor"].install_hint == clients.ALLOW_UNVERIFIED
 
 
 def test_loom_install_installs_the_hook_of_the_clients_without_a_plugin():

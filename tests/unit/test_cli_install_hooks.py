@@ -17,7 +17,7 @@ import pytest
 import server.cli.install as cli
 import server.cli.install_hooks as hooks
 from server.cli.jsonc_edit import JsoncEditError, remove_nested_key, upsert_nested_key
-from server.code.domain.clients import HOOK_CLIENTS
+from server.code.domain.clients import ALLOW_UNVERIFIED, HOOK_CLIENTS
 
 REAL_NODE = shutil.which("node")
 VERSION = hooks.bundle_version()
@@ -243,7 +243,7 @@ def test_cursor_without_a_verified_allow_output_gets_mcp_and_no_code_hook(
     assert not HOOK_CLIENTS["cursor"].allow_verified
     assert _install("--client", "cursor") == 0
     out = capsys.readouterr().out
-    assert "cursor: the code hook was not installed: no recorded Cursor (Grok Build)" in out
+    assert f"cursor: {ALLOW_UNVERIFIED}, so it was not installed" in out
     assert not (home / ".cursor" / "hooks.json").exists()
     mcp = json.loads((home / ".cursor" / "mcp.json").read_text())
     assert mcp["mcpServers"]["loom"]["headers"]["X-Loom-Client"] == "cursor"
@@ -253,8 +253,34 @@ def test_hook_flag_on_cursor_without_a_verified_allow_output_exits_2(
     home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert _install("--client", "cursor", "--hook") == 2
-    assert "no recorded Cursor (Grok Build) session" in capsys.readouterr().err
+    assert f"ERROR: cursor: {ALLOW_UNVERIFIED}, so it was not installed" in capsys.readouterr().err
     assert not (home / ".cursor").exists()
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['{"version": 1, "hooks": {"stop": [{"command": "x"}]}}\n', '// mine\n{"hooks": {}}\n'],
+    ids=["json", "comments"],
+)
+def test_cursor_without_a_verified_allow_output_leaves_the_users_hooks_json_alone(
+    home: Path, text: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Loom writes nothing to it, so it is neither parsed nor rewritten: its bytes, inode,
+    mode and mtime stay, and comments in it fail nothing."""
+    path = home / ".cursor" / "hooks.json"
+    path.parent.mkdir()
+    path.write_text(text)
+    before = path.stat()
+    assert _install("--client", "cursor") == 0
+    assert _remove("cursor") == 0
+    after = path.stat()
+    assert path.read_text() == text
+    assert (after.st_ino, after.st_mode, after.st_mtime_ns) == (
+        before.st_ino,
+        before.st_mode,
+        before.st_mtime_ns,
+    )
+    assert "ERROR" not in capsys.readouterr().err
 
 
 # ---- reruns, upgrades and removal ----------------------------------------------------
@@ -349,6 +375,36 @@ def test_a_newer_bundle_moves_the_entries_and_prunes_the_old_version(
     assert "✓ removed code-hook bundle 1.2.250 (no client names it)" in out
     assert not old.exists()
     assert "/1.2.250/" not in path.read_text()
+
+
+def test_an_unreadable_hook_config_keeps_every_bundle(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """It may name any bundle version, so pruning one could break that client's hook."""
+    old = _bundle(home, "1.2.250")
+    old.mkdir(parents=True)
+    (home / ".gemini").mkdir()
+    (home / ".gemini" / "settings.json").write_bytes(b'{"hooks": "\xff"}')
+    hooks.prune_bundles()
+    assert old.is_dir()
+    assert capsys.readouterr().out.startswith(
+        "code-hook bundles kept: could not read ~/.gemini/settings.json ("
+    )
+
+
+def test_a_bundle_that_cannot_be_removed_is_named_and_the_run_goes_on(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _bundle(home, "1.2.250").mkdir(parents=True)
+
+    def refuse(path: Path) -> None:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(hooks.shutil, "rmtree", refuse)
+    assert _remove("gemini") == 0
+    out = capsys.readouterr()
+    assert out.out == "gemini: nothing to remove\n"
+    assert "could not remove code-hook bundle 1.2.250 ([Errno 13] Permission denied" in out.err
 
 
 # ---- output and choices --------------------------------------------------------------
@@ -478,7 +534,9 @@ def test_cursor_capture_asks_the_record_sessions_question_and_writes_its_wrapper
     monkeypatch.setattr("builtins.input", lambda prompt: "y")
     assert _install("--client", "cursor") == 0
     out = capsys.readouterr().out
-    assert cli.RECORD_SESSIONS_COPY in out
+    # The Cursor plugin has no capture hooks: off, Loom keeps nothing of its conversations.
+    assert cli.CURSOR_RECORD_SESSIONS_COPY in out
+    assert cli.RECORD_SESSIONS_COPY not in out
     assert "turns are stored once namespace team-a has Record conversations on" in out
     wrapper = _bundle(home) / "cursor" / "loom-session-hook.sh"
     assert wrapper.stat().st_mode & 0o777 == 0o700
@@ -508,6 +566,52 @@ def test_cursor_capture_is_kept_on_a_rerun_and_goes_with_no_record_sessions(
     assert _install("--client", "cursor", "--no-record-sessions") == 0
     assert not hooks_json.exists()
     assert not (_bundle(home) / "cursor" / "loom-session-hook.sh").exists()
+
+
+def test_a_users_own_session_hook_is_not_taken_for_loom_capture(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a path into an installed bundle marks Loom's capture as installed, so the
+    question is still asked, and a no leaves the user's entry and file as they were."""
+    path = home / ".cursor" / "hooks.json"
+    path.parent.mkdir()
+    text = json.dumps(
+        {"version": 1, "hooks": {"sessionEnd": [{"command": "~/.cursor/loom-session-hook.sh"}]}}
+    )
+    path.write_text(text)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    asked: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or "n")
+    assert _install("--client", "cursor") == 0
+    assert asked == ["Keep full session transcripts? [y/N] "]
+    assert path.read_text() == text
+
+
+def test_a_dry_run_says_capture_would_be_installed(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _install("--client", "cursor", "--record-sessions", "--dry-run") == 0
+    out = capsys.readouterr().out
+    wrapper = f"~/.loom/code-hook/{VERSION}/cursor/loom-session-hook.sh"
+    assert (
+        f"would install transcript capture → ~/.cursor/hooks.json (sessionEnd runs {wrapper})"
+        in out
+    )
+    assert "✓" not in out and "Record conversations" not in out
+    assert not any(p.is_file() for p in home.rglob("*"))
+
+
+def test_codex_and_cursor_ask_the_record_sessions_question_once(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "_install_codex_mcp", lambda **kwargs: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    asked: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or "y")
+    assert _install("--client", "codex", "cursor") == 0
+    assert asked == ["Keep full session transcripts? [y/N] "]
+    assert json.loads((home / ".loom" / "config.json").read_text())["record_sessions"] is True
+    assert "sessionEnd" in json.loads((home / ".cursor" / "hooks.json").read_text())["hooks"]
 
 
 def test_cursor_capture_needs_a_token_with_one_namespace(
@@ -593,7 +697,11 @@ def test_a_config_with_comments_is_refused_with_the_entries_to_add(
     text = '{\n  // mine\n  "ui": {}\n}\n'
     settings.write_text(text)
     failed = hooks.install_hooks(
-        ["gemini"], server_url="https://loom.test", token=TOKEN, dry_run=False, record_sessions=None
+        ["gemini"],
+        server_url="https://loom.test",
+        token=TOKEN,
+        dry_run=False,
+        record_sessions=cli.RecordSessions(None),
     )
     assert failed == ["gemini"]
     err = capsys.readouterr().err
@@ -606,7 +714,7 @@ def test_windows_writes_mcp_only(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     mcp = tmp_path / "gemini.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda client: mcp)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda client: mcp)
     monkeypatch.setattr(sys, "platform", "win32")
     assert _install("--client", "gemini") == 0
     assert "gemini: the code hook supports macOS and Linux in this build" in capsys.readouterr().out

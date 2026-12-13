@@ -5,10 +5,11 @@ the code index, to the match line; it needs Node 18 or later, a viewer token and
 repository in the [code index](../code-index/overview.md). It is for agents that only use
 shell grep, or run where hooks do not (`claude --bare` skips the
 [Claude Code plugin's](./claude-code.md) code shunt). The agent, its prompt and its
-harness stay unchanged. For Claude Code, Codex, Cursor (Grok Build), GitHub Copilot CLI,
-Gemini CLI and OpenCode, the code hook is the supported path: the plugin or
+harness stay unchanged. For Claude Code, Codex, GitHub Copilot CLI, Gemini CLI and
+OpenCode, the code hook is the supported path: the plugin or
 `loom install --client <client>` installs it
-([code hook in other clients](../../guides/code-hook-in-other-clients.md)).
+([code hook in other clients](../../guides/code-hook-in-other-clients.md)); Cursor (Grok
+Build)'s waits on a recorded allow-output fixture.
 
 ```text
 $ grep -rn "getSettingsRef().max_threads" src/Processors

@@ -14,6 +14,8 @@ ID_RE = r"^[a-zA-Z0-9_.:-]{1,128}$"
 # The Claude Code and Codex code hooks ship with the Loom plugin; the others are installed
 # by `loom install --client <id>`.
 PLUGIN_HOOK_CLIENTS: frozenset[str] = frozenset({"claude-code", "codex"})
+# Why `loom install` writes no code hook for a client with `allow_verified` False.
+ALLOW_UNVERIFIED = "the code hook waits on a recorded allow-output fixture"
 
 
 @dataclass(frozen=True)
@@ -41,9 +43,12 @@ class HookClient:
     @property
     def install_hint(self) -> str:
         """How this client gets its code hook: the Claude Code and Codex hooks ship with the
-        plugin, so `loom install` (MCP only for them) is the wrong advice."""
+        plugin, so `loom install` (MCP only for them) is the wrong advice, and `loom install`
+        writes none for a client whose allow output is not verified."""
         if self.id in PLUGIN_HOOK_CLIENTS:
             return "install or enable the Loom plugin; LOOM_SHUNT_REPORT=off also stops hook events"
+        if not self.allow_verified:
+            return ALLOW_UNVERIFIED
         return f"loom install --client {self.id}"
 
 

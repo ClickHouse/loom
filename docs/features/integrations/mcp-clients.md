@@ -140,8 +140,9 @@ that only reads can use a `viewer` token; see
 For `cursor`, `copilot`, `gemini` and `opencode`, `headers` also carries
 `X-Loom-Client: <client>`, which names the client to the server, so the
 [adoption report](../code-index/agent-use.md#clients-with-a-code-hook) counts its MCP
-calls under it, and the command installs the client's
-[code hook](../../guides/code-hook-in-other-clients.md) unless you pass `--no-hook`.
+calls under it. For `copilot`, `gemini` and `opencode` the command also installs the
+client's [code hook](../../guides/code-hook-in-other-clients.md) unless you pass
+`--no-hook`; Cursor's waits on a recorded allow-output fixture.
 
 The file is replaced atomically with mode 0600; every other key is kept. A file that is
 not a valid JSON object is refused, not overwritten. A file that holds `//` or `/* */`

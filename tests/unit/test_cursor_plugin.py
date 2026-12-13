@@ -51,7 +51,7 @@ def test_the_default_url_is_the_one_loom_install_writes_for_cursor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = tmp_path / "mcp.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda client: config)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda client: config)
     assert cli._install_one(
         "cursor", token="", server_url=DEFAULT_BASE_URL, name="loom", dry_run=False
     )

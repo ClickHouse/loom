@@ -1,12 +1,13 @@
 ---
 title: Make the agent use the code index in Cursor, Copilot CLI, Gemini CLI and OpenCode
-description: Install Loom's code hook in Cursor (Grok Build), GitHub Copilot CLI, Gemini CLI or OpenCode with loom install, see what it answers and records, and remove it.
+description: Install Loom's code hook in GitHub Copilot CLI, Gemini CLI or OpenCode with loom install, see what it answers and records, why Cursor (Grok Build)'s waits, and remove it.
 ---
 
 # Make the agent use the code index in Cursor, Copilot CLI, Gemini CLI and OpenCode
 
-`loom install --client <client>` installs Loom's code hook in Cursor (Grok Build), GitHub
-Copilot CLI, Gemini CLI or OpenCode, with the client's MCP entry. It needs macOS or Linux,
+`loom install --client <client>` installs Loom's code hook in GitHub Copilot CLI, Gemini
+CLI or OpenCode, with the client's MCP entry; Cursor (Grok Build)'s waits on a recorded
+allow-output fixture ([below](#cursor-grok-build)). It needs macOS or Linux,
 Node 18 or newer on `PATH` (OpenCode runs the hook in its own process and needs none), and
 a repository the [code index](../features/code-index/overview.md) holds. Before the agent
 reads, searches or runs a shell command, the hook checks the call, and answers a whole-file
@@ -35,7 +36,7 @@ Name one or more of `cursor`, `copilot`, `gemini` and `opencode`. For each, the 
 
 | Client              | Hook configuration                                                                                    | MCP entry                          |
 | ------------------- | ----------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| Cursor (Grok Build) | entries merged into `~/.cursor/hooks.json`                                                            | `~/.cursor/mcp.json`               |
+| Cursor (Grok Build) | none yet ([below](#cursor-grok-build)); transcript capture's entry goes in `~/.cursor/hooks.json`     | `~/.cursor/mcp.json`               |
 | GitHub Copilot CLI  | `~/.copilot/hooks/loom-code-hook.json`, a file of its own (`$COPILOT_HOME` replaces `~/.copilot`)     | `~/.copilot/mcp-config.json`       |
 | Gemini CLI          | entries merged under `hooks` in `~/.gemini/settings.json`                                             | `~/.gemini/settings.json`          |
 | OpenCode            | `~/.config/opencode/plugins/loom-code-hook/server.js`, a directory of its own, which loads the bundle | `~/.config/opencode/opencode.json` |

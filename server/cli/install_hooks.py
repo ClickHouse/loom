@@ -31,14 +31,20 @@ from typing import Any
 from server.cli._client import jwt_claims
 from server.cli._paths import write_private
 from server.cli.install import (
-    _has_json_comments,
-    _record_sessions_answer,
-    _resolve_install_path,
+    CURSOR_RECORD_SESSIONS_COPY,
+    RecordSessions,
+    has_json_comments,
     opencode_config_dir,
+    resolve_install_path,
     write_loom_config,
 )
 from server.cli.jsonc_edit import JsoncEditError, remove_nested_key
-from server.code.domain.clients import HOOK_CLIENTS, HOOK_INSTALL_CLIENTS, PLUGIN_HOOK_CLIENTS
+from server.code.domain.clients import (
+    ALLOW_UNVERIFIED,
+    HOOK_CLIENTS,
+    HOOK_INSTALL_CLIENTS,
+    PLUGIN_HOOK_CLIENTS,
+)
 from server.core.paths import SHIPPED_ROOT
 from server.identity.app.token_clients import config_path_keys
 
@@ -46,12 +52,8 @@ BUNDLE = SHIPPED_ROOT / "integrations" / "code-hook"
 MIN_NODE = (18, 0, 0)
 # not a setting: how long `node --version` and the Cursor self-test may take
 NODE_TIMEOUT_S = 5
-# The timeout each client's entry carries: the hook prints its allow output at its own
-# deadline (HOOK_DEADLINE_MS in lib/code-contract.mjs), before it.
-HOOK_TIMEOUT_S = 5  # not a setting: above the hook's fixed deadline
-# Cursor's capture runs `loom ingest-transcript` for up to its 120 s LOOM_INGEST_TIMEOUT
-# (integrations/cursor/README.md).
-CAPTURE_TIMEOUT_S = 150  # not a setting: above the capture's own timeout
+HOOK_TIMEOUT_S = 5  # not a setting: above the hook's own HOOK_DEADLINE_MS (lib/code-contract.mjs)
+CAPTURE_TIMEOUT_S = 150  # not a setting: above the capture's 120 s LOOM_INGEST_TIMEOUT
 
 _SHUNT = "hooks/loom-code-shunt.mjs"
 _WRAPPER = "cursor/loom-session-hook.sh"
@@ -118,11 +120,11 @@ def hook_config(client: str) -> Path:
     mcp.json, a file Loom owns in Copilot CLI's hooks directory, Gemini CLI's
     settings.json, and the entry of the OpenCode plugin directory Loom owns."""
     if client == "cursor":
-        return _resolve_install_path("cursor").with_name("hooks.json")
+        return resolve_install_path("cursor").with_name("hooks.json")
     if client == "copilot":
-        return _resolve_install_path("copilot").parent / "hooks" / "loom-code-hook.json"
+        return resolve_install_path("copilot").parent / "hooks" / "loom-code-hook.json"
     if client == "gemini":
-        return _resolve_install_path("gemini")
+        return resolve_install_path("gemini")
     return opencode_config_dir() / "plugins" / "loom-code-hook" / "server.js"
 
 
@@ -221,20 +223,25 @@ def install_bundle(*, dry_run: bool) -> tuple[Path, bool]:
 
 def prune_bundles(*, keep: str = "") -> None:
     """Remove each installed bundle version but `keep` that no client's hook configuration
-    names."""
+    names. A configuration that cannot be read may name any of them, so then none goes."""
     root = bundles_dir()
     if not root.is_dir():
         return
     named = {keep}
     for client in HOOK_INSTALL_CLIENTS:
         try:
-            named.update(_OURS.findall(hook_config(client).read_text(encoding="utf-8")))
-        except (OSError, UnicodeDecodeError):
-            continue
+            named.update(_OURS.findall(_read(hook_config(client))))
+        except HookInstallError as e:
+            print(f"code-hook bundles kept: {e}")
+            return
     for version in sorted(root.iterdir()):
         if version.name.startswith(".") or not version.is_dir() or version.name in named:
             continue
-        shutil.rmtree(version)
+        try:
+            shutil.rmtree(version)
+        except OSError as e:
+            print(f"could not remove code-hook bundle {version.name} ({e})", file=sys.stderr)
+            continue
         print(f"✓ removed code-hook bundle {version.name} (no client names it)")
 
 
@@ -378,18 +385,24 @@ def _swap(doc: dict[str, Any], ours: dict[str, list[dict[str, Any]]], path: Path
     return found
 
 
-def _load(path: Path, hint: str) -> tuple[dict[str, Any], str]:
-    """(the JSON object in `path`, its text); ({}, "") when there is no file."""
+def _read(path: Path) -> str:
+    """The text of `path`; "" when there is no file."""
     try:
-        text = path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return {}, ""
+        return ""
     except (OSError, UnicodeDecodeError) as e:
         raise HookInstallError(f"could not read {_tilde(path)} ({e})") from e
+
+
+def _load(path: Path, text: str, hint: str) -> dict[str, Any]:
+    """The JSON object `text`, read from `path`, holds; {} for no file."""
+    if not text:
+        return {}
     try:
         doc = json.loads(text)
     except json.JSONDecodeError as e:
-        if _has_json_comments(text):
+        if has_json_comments(text):
             raise HookInstallError(
                 f"{_tilde(path)} holds comments, which `loom install` cannot keep when it "
                 f"rewrites the file; the file was not changed. {hint}"
@@ -401,7 +414,7 @@ def _load(path: Path, hint: str) -> tuple[dict[str, Any], str]:
         raise HookInstallError(
             f"{_tilde(path)} top level is not a JSON object; the file was not changed"
         )
-    return doc, text
+    return doc
 
 
 def _dump(doc: dict[str, Any]) -> str:
@@ -410,16 +423,19 @@ def _dump(doc: dict[str, Any]) -> str:
 
 def _render(client: str, path: Path, ours: dict[str, list[dict[str, Any]]]) -> tuple[str, str]:
     """(the hook configuration's text now, its text with `ours` in place of Loom's entries);
-    "" for no file. Copilot CLI's file is Loom's whole: it holds `ours` or goes."""
+    "" for no file. Copilot CLI's file is Loom's whole: it holds `ours` or goes. A file that
+    names no path of Loom's and gets none is not parsed."""
+    before = _read(path)
     if client == "copilot":
-        before = path.read_text(encoding="utf-8") if path.is_file() else ""
         return before, _dump({"version": 1, "hooks": ours}) if ours else ""
+    if not ours and not _OURS.search(before):
+        return before, before
     hint = (
         'Add this under "hooks" yourself:\n' + json.dumps(ours, indent=2)
         if ours
         else "Delete the entries that name ~/.loom/code-hook yourself."
     )
-    doc, before = _load(path, hint)
+    doc = _load(path, before, hint)
     if not _swap(doc, ours, path) and not ours:
         return before, before
     if client == "cursor" and ours and "version" not in doc:
@@ -458,10 +474,7 @@ def checked_clause(client: str) -> str:
 
 def not_verified_line(client: str) -> str:
     """The line for a client whose allow output no recorded session has confirmed."""
-    return (
-        f"{client}: the code hook was not installed: no recorded {HOOK_CLIENTS[client].label} "
-        "session has confirmed the hook output that lets a call run"
-    )
+    return f"{client}: {ALLOW_UNVERIFIED}, so it was not installed"
 
 
 def _only_namespace(token: str) -> str:
@@ -477,7 +490,7 @@ class _Install:
     settled once, for the first client that needs them."""
 
     def __init__(
-        self, server_url: str, token: str, *, dry_run: bool, record_sessions: bool | None
+        self, server_url: str, token: str, *, dry_run: bool, record_sessions: RecordSessions
     ) -> None:
         self.server_url = server_url
         self.token = token
@@ -523,19 +536,22 @@ class _Install:
             if capture:
                 ours.setdefault(_EVENTS["cursor"][1], []).append(capture)
         if client == "opencode":
-            before = path.read_text(encoding="utf-8") if path.is_file() else ""
+            before = _read(path)
             after = _opencode_plugin(bundle) if bundle else before
         else:
             before, after = _render(client, path, ours)
-        _put(path, after, dry_run=self.dry_run)
-        if not self.dry_run:
-            # A capture wrapper the file no longer names (capture turned off) goes.
-            for wrapper in set(_wrappers(before)) - set(_wrappers(after)):
-                wrapper.unlink(missing_ok=True)
-        if self.dry_run and after != before:
-            print(
-                f"would write {_tilde(path)}:\n{after}" if after else f"would remove {_tilde(path)}"
-            )
+        if after != before:
+            _put(path, after, dry_run=self.dry_run)
+            if self.dry_run:
+                print(
+                    f"would write {_tilde(path)}:\n{after}"
+                    if after
+                    else f"would remove {_tilde(path)}"
+                )
+            else:
+                # A capture wrapper the file no longer names (capture turned off) goes.
+                for wrapper in set(_wrappers(before)) - set(_wrappers(after)):
+                    wrapper.unlink(missing_ok=True)
         if bundle is None:
             print(not_verified_line(client))
         elif not self.dry_run:
@@ -546,9 +562,9 @@ class _Install:
         record-sessions question (a stored entry is kept without asking): its wrapper,
         written into the bundle, exports the server, the token's namespace and the `loom`
         CLI's directory, then runs the shipped capture script."""
-        had = path.is_file() and _WRAPPER in path.read_text(encoding="utf-8")
-        answer = _record_sessions_answer(
-            self.record_sessions, dry_run=self.dry_run, stored=True if had else None
+        had = bool(_wrappers(_read(path)))
+        answer = self.record_sessions.answer(
+            True if had else None, dry_run=self.dry_run, copy=CURSOR_RECORD_SESSIONS_COPY
         )
         if not (had if answer is None else answer):
             return None
@@ -572,17 +588,21 @@ class _Install:
             f'export PATH={_sq(str(loom.parent))}:"$PATH"\n'
             f'exec {_sq(str(bundle / "cursor" / "cursor-session-hook.sh"))} "$@"\n'
         )
+        entry = {"command": _sq(str(wrapper)), "timeout": CAPTURE_TIMEOUT_S}
+        where = f"{_tilde(path)} (sessionEnd runs {_tilde(wrapper)})"
         if wrapper.is_file() and wrapper.read_text(encoding="utf-8") == text:
-            return {"command": _sq(str(wrapper)), "timeout": CAPTURE_TIMEOUT_S}
-        if not self.dry_run:
-            _put(wrapper, text, dry_run=False)
-            wrapper.chmod(0o700)
-        print(f"✓ cursor: transcript capture → {_tilde(path)} (sessionEnd runs {_tilde(wrapper)})")
+            return entry
+        if self.dry_run:
+            print(f"would install transcript capture → {where}")
+            return entry
+        _put(wrapper, text, dry_run=False)
+        wrapper.chmod(0o700)
+        print(f"✓ cursor: transcript capture → {where}")
         print(
             f"  turns are stored once namespace {namespace} has Record conversations on (the "
             "dashboard's Conversations page, or conversation.set_logging)"
         )
-        return {"command": _sq(str(wrapper)), "timeout": CAPTURE_TIMEOUT_S}
+        return entry
 
 
 def _cursor_self_test(node: str, bundle: Path) -> None:
@@ -710,7 +730,7 @@ def install_hooks(
     server_url: str,
     token: str,
     dry_run: bool,
-    record_sessions: bool | None,
+    record_sessions: RecordSessions,
 ) -> list[str]:
     """Install each client's code hook, printing what each got; the clients that failed.
     One failing client does not stop the others."""
@@ -761,7 +781,7 @@ def _remove(client: str, *, name: str, dry_run: bool) -> tuple[list[str], str]:
     path = hook_config(client)
     before = ""
     if client == "opencode":
-        if path.is_file() and _OURS.search(path.read_text(encoding="utf-8")):
+        if _OURS.search(_read(path)):
             if not dry_run:
                 shutil.rmtree(path.parent)
             done.append(f"✓ {client}: {verb} the code hook plugin {_tilde(path.parent)}")
@@ -771,7 +791,7 @@ def _remove(client: str, *, name: str, dry_run: bool) -> tuple[list[str], str]:
             _put(path, after, dry_run=dry_run)
             done.append(f"✓ {client}: {verb} the code hook entries from {_tilde(path)}")
     left = ""
-    mcp = _resolve_install_path(client)
+    mcp = resolve_install_path(client)
     if mcp.is_file():
         text = mcp.read_text(encoding="utf-8")
         try:
