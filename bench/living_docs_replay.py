@@ -35,7 +35,7 @@ Writes to --out, appending one unit at a time:
     per_unit.csv      a row per unit: the marks it opened (one per section, as Loom counts
                       them), those with a part of each channel, and the parts it opened
                       and closed
-    corpus.jsonl      at the end: each replayed document with an anchored section, its
+    corpus.jsonl      at the end: each replayed document that holds a live anchor, its
                       headings and the symbol names its anchors name (the top-3 replay's
                       corpus queries)
     repos.json        the replayed repositories' LOOM_CODE_REPOS_JSON, which the top-3
@@ -218,11 +218,12 @@ def remote_of(url: str) -> str:
 def diff_fields(url: str, base: str, tip: str) -> dict[str, str]:
     """Where a labeller reads `tip`'s changes since `base`, or the commit's own when `base`
     is '': `diff_url`, its GitHub page ('' on another host), and `revs`, what `git diff`
-    takes in the clone (`tip^!`: the commit against its first parent)."""
+    takes in the clone (`tip^..tip`: the commit against its first parent, which a merge's
+    `tip^!` is not: that is its combined diff, empty for a clean merge)."""
     m = _GITHUB.search(url.removesuffix(".git"))
     page = f"https://github.com/{m.group(1)}/{m.group(2)}" if m else ""
     if not base:
-        return {"diff_url": page and f"{page}/commit/{tip}", "revs": f"{tip}^!"}
+        return {"diff_url": page and f"{page}/commit/{tip}", "revs": f"{tip}^..{tip}"}
     return {"diff_url": page and f"{page}/compare/{base}...{tip}", "revs": f"{base}..{tip}"}
 
 
@@ -315,19 +316,24 @@ def part_row(
 
 
 async def open_parts(org: str, repo_id: str) -> dict[str, tuple[Any, Any]]:
-    """part id -> (mark, part) for each open part of the repository's open marks."""
+    """part id -> (mark, part) for each open part of the repository's open marks, read in
+    chunks of documents one bound parameter carries: no mark is confirmed in a replay, so
+    the documents with an open mark only grow."""
+    from server.core import ch_params
     from server.knowledge.domain import marks
     from server.knowledge.store import document_marks
 
-    docs = await document_marks.open_keys_for_repo(org, repo_id)
-    found = await document_marks.open_of_documents(org, docs)
-    return {
-        part_id(m, p): (m, p)
-        for held in found.values()
-        for m in held
-        for p in marks.open_parts(m)
-        if p["repo_id"] == repo_id
-    }
+    out: dict[str, tuple[Any, Any]] = {}
+    for docs in ch_params.chunks(await document_marks.open_keys_for_repo(org, repo_id)):
+        found = await document_marks.open_of_documents(org, docs)
+        out |= {
+            part_id(m, p): (m, p)
+            for of_doc in found.values()
+            for m in of_doc
+            for p in marks.open_parts(m)
+            if p["repo_id"] == repo_id
+        }
+    return out
 
 
 async def closed_parts(org: str, gone: Mapping[str, Sequence[str]]) -> list[tuple[Any, Any]]:
@@ -365,12 +371,14 @@ def quiet_rules_watched(notes: Notes) -> Iterator[None]:
     `notes`: the rules themselves run unchanged."""
     from server.knowledge.app.anchor_subject import DocumentAnchors
     from server.knowledge.domain import marks
-    from server.knowledge.domain.anchor_rows import is_companion
+    from server.knowledge.domain.anchor_rows import full_key, is_companion
 
     quiet, change = DocumentAnchors._quiet_change, DocumentAnchors.part_change
 
     def note(subject: Any, r: Any, path: str, name: str, rule: str) -> None:
-        digest = hashlib.sha256(f"{r['anchor_key']}\x00{subject.head}".encode()).hexdigest()
+        # the row's whole key: documents that declare one anchor share its anchor key
+        seed = "\x00".join((*full_key(r), subject.head))
+        digest = hashlib.sha256(seed.encode()).hexdigest()
         notes.add(
             {
                 "change_id": digest[:16],
@@ -520,7 +528,7 @@ def save_state(path: Path, state: Mapping[str, Any]) -> None:
     os.replace(tmp, path)
 
 
-def held(now: Mapping[str, tuple[Any, Any]]) -> dict[str, list[str]]:
+def open_part_documents(now: Mapping[str, tuple[Any, Any]]) -> dict[str, list[str]]:
     """What state.json keeps of the open parts: part id -> [namespace, source_uri]."""
     return {pid: [m.namespace, m.source_uri] for pid, (m, _) in now.items()}
 
@@ -569,7 +577,7 @@ async def replay_repository(
     if rs["done"] < 0:
         set_query_tag(f"living-docs-replay {spec.name} baseline")
         await baseline(spec, rs, org, work)
-        rs["open"], rs["done"] = held(await open_parts(org, rid)), 0
+        rs["open"], rs["done"] = open_part_documents(await open_parts(org, rid)), 0
         save_state(out / "state.json", state)
     units = [Unit(**u) for u in rs["units"]]
     for i in range(rs["done"], len(units)):
@@ -587,7 +595,7 @@ async def replay_repository(
             suppressed_rows(spec, unit, noted),
             unit_row(spec.name, unit, rows, rs["open"]),
         )
-        rs["open"], rs["done"] = held(now), i + 1
+        rs["open"], rs["done"] = open_part_documents(now), i + 1
         state["sizes"] = {name: (out / name).stat().st_size for name in OUTPUTS}
         save_state(out / "state.json", state)
         notes.path.unlink(missing_ok=True)
@@ -595,8 +603,8 @@ async def replay_repository(
 
 
 async def corpus_rows(org: str, spec: Spec) -> list[dict[str, Any]]:
-    """Each replayed document with an anchored section: its headings and the symbol names
-    its anchors name."""
+    """Each replayed document that holds a live anchor (one at the document level covers
+    every section): its headings and the symbol names its anchors name."""
     from server.code.domain.index.repo_documents import repo_id
     from server.knowledge.store import document_anchors, document_parses
 
@@ -611,7 +619,7 @@ async def corpus_rows(org: str, spec: Spec) -> list[dict[str, Any]]:
         )
         for ns, uri in keys:
             held = anchors.get((ns, uri), [])
-            if not any(a["section_key"] for a in held):
+            if not held:
                 continue
             # a symbol's name without its module: `Invoice.total` of `billing::Invoice.total`
             names = {a["qualified_name"].rpartition("::")[2] for a in held if a["kind"] == "symbol"}

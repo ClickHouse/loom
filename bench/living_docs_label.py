@@ -24,10 +24,11 @@ The decision rule (`decide`), in order:
   1. Body first. When the `body` marginal fails, BODY_MARKS_DEFAULT becomes `label` and the
      release notes say so; the channels are then scored without labelled body marks,
      which no longer demote, so one noisy kind is not counted twice.
-  2. The overall figure and every other marginal. The release needs the overall figure to
-     pass; a channel or change kind that fails has its rule fixed (its top noise reasons
-     name what) and the replay is run again before the release.
-A figure fails when its point estimate is under 70 % with at least FLOOR labels, or its
+  2. The overall figure and every other marginal. The release needs the overall point
+     estimate at 70 % or more, at any count; a channel or change kind that fails has its
+     rule fixed (its top noise reasons name what) and the replay is run again before the
+     release.
+A marginal fails when its point estimate is under 70 % with at least FLOOR labels, or its
 Wilson upper bound is under 70 % at any count: a small marginal never fails on its point
 estimate alone. Definition kind and the crossed channel x change kind cells are printed as
 diagnostics, never decided on.
@@ -64,6 +65,7 @@ BAR = 0.70  # the release gate: at least 70 % of marks are real drift
 FLOOR = 30  # labels a marginal needs before its point estimate decides
 Z90 = NormalDist().inv_cdf(0.95)  # a two-sided 90 % interval
 P95_UNIT_MARKS_MAX = 1.0  # marks per merged pull request at p95 past which a repository is named
+MERGED = frozenset({"merge", "squash"})  # the per_unit.csv kinds of a merged pull request
 
 CHANNELS = ("frontmatter", "inline", "automatic")
 CHANGE_KINDS = ("signature", "body", "moved", "missing")
@@ -293,10 +295,12 @@ def spread(values: Sequence[float]) -> dict[str, float]:
 
 
 def unit_summary(units: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, dict[str, float]]]:
-    """repository -> marks per unit (all, and each channel) -> mean, p50, p95."""
+    """repository -> marks per merged pull request (all, and each channel) -> mean, p50,
+    p95, over its merge and squash units: a pushed series is no pull request."""
     by_repo: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for u in units:
-        by_repo[str(u["repository"])].append(u)
+        if u["kind"] in MERGED:
+            by_repo[str(u["repository"])].append(u)
     return {
         repo: {col: spread([float(u[col]) for u in rows]) for col in ("marks", *CHANNELS)}
         for repo, rows in sorted(by_repo.items())
@@ -311,7 +315,7 @@ def score(replay: Path) -> dict[str, Any]:
     report["diagnostics"] = diagnostics([r for r in labels if r["label"]])
     report["unlabelled"] = sum(1 for r in labels if not r["label"])
     units = unit_summary(_read_csv(replay / "per_unit.csv"))
-    report["marks_per_unit"] = units
+    report["marks_per_pull_request"] = units
     report["busy_repositories"] = {
         repo: top_reasons(r for r in labels if r["repository"] == repo)
         for repo, cols in units.items()
@@ -376,7 +380,7 @@ def render(report: Mapping[str, Any]) -> str:
         + ("." if report["complete"] else f" ({report['unlabelled']} rows unlabelled)."),
     ]
     for repo, reasons in report["busy_repositories"].items():
-        p95 = report["marks_per_unit"][repo]["marks"]["p95"]
+        p95 = report["marks_per_pull_request"][repo]["marks"]["p95"]
         noise = ", ".join(reasons) or "none labelled"
         lines.append(f"- {repo}: {p95:.1f} marks per merged pull request at p95; noise {noise}.")
     lines += [

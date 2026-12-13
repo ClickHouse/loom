@@ -5,17 +5,17 @@ ranks lower, with marks ignored and with marks served, on the history replay's f
 Two query sets:
 
     corpus    generated from the replay's corpus.jsonl with --seed: for each replayed
-              document with an anchored section, each section heading and each symbol
-              name its anchors name, one query each, at most QUERIES_MAX per repository.
+              document that holds an anchor, each section heading and each symbol name
+              its anchors name, one query each, at most QUERIES_MAX per repository.
     captured  the operator's own searches (--captured: JSONL rows with `query`, never
-              committed), kept only when their top 10 with marks ignored holds a corpus
-              document: the hits of other queries cannot carry marks and would dilute the
-              figure. `loom.agent_events` keeps a digest of a query, not its text, so the
-              text comes from the operator's own log.
+              committed). `loom.agent_events` keeps a digest of a query, not its text, so
+              the text comes from the operator's own log.
 
-Each query runs through knowledge.search twice, top 10 over every replayed code namespace:
-with marks ignored (the step that moves a marked hit below its fresh peers replaced by the
-identity, in this process only: no setting changes) and with marks served. A set's figure
+Each query runs through knowledge.search twice, top 10 over every replayed code namespace
+(repos.json): with marks ignored (the step that moves a marked hit below its fresh peers
+replaced by the identity, in this process only: no setting changes) and with marks served.
+A query counts only when its top 10 with marks ignored holds a hit: every document of
+those namespaces is a replayed one, and a query with none measures nothing. A set's figure
 is the share of its top-3 hits whose section an open mark demotes, before and after, each
 with its Wilson 90 % interval, and the number of queries. The corpus set passes at a 30 %
 reduction; a captured set under SMALL queries is reported as `small`.
@@ -108,19 +108,14 @@ async def search(query: str, org: str, namespaces: Sequence[str], *, served: boo
 
 
 async def measure(
-    queries: Sequence[str],
-    org: str,
-    namespaces: Sequence[str],
-    corpus: frozenset[tuple[str, str]] | None,
+    queries: Sequence[str], org: str, namespaces: Sequence[str]
 ) -> tuple[int, Rate, Rate]:
-    """(queries kept, top-3 marked before, after). With `corpus`, a query is kept only when
-    its top 10 with marks ignored holds one of those documents."""
-    from server.knowledge.app.hit_documents import stored_at
-
+    """(queries kept, top-3 marked before, after): a query is kept when its top 10 with
+    marks ignored holds a hit."""
     kept, before, after = 0, Rate(0, 0), Rate(0, 0)
     for query in queries:
         ignored = await search(query, org, namespaces, served=False)
-        if corpus is not None and not any(stored_at(h) in corpus for h in ignored):
+        if not ignored:
             continue
         served = await search(query, org, namespaces, served=True)
         b, a = marked(ignored), marked(served)
@@ -138,10 +133,8 @@ async def replay(args: argparse.Namespace) -> dict[str, Any]:
     from server.wiring import wire
 
     wire()  # the insert stampers and observers the handlers' writes need
-    docs = read_jsonl(args.replay / "corpus.jsonl")
-    namespaces = sorted({d["namespace"] for d in docs})
-    if not namespaces:
-        raise SystemExit("corpus.jsonl holds no document with an anchored section")
+    repos = json.loads((args.replay / "repos.json").read_text())
+    namespaces = sorted({r["namespace"] for r in repos})
     set_current_auth(
         AuthInfo(
             subject="living-docs-search-replay",
@@ -156,16 +149,14 @@ async def replay(args: argparse.Namespace) -> dict[str, Any]:
     report: dict[str, Any] = {}
     try:
         set_query_tag("living-docs-search-replay corpus")
-        n, before, after = await measure(
-            corpus_queries(docs, args.seed), args.org, namespaces, None
-        )
+        docs = read_jsonl(args.replay / "corpus.jsonl")
+        n, before, after = await measure(corpus_queries(docs, args.seed), args.org, namespaces)
         report["corpus"] = figure(n, before, after, small=False)
         report["corpus"]["passes"] = (report["corpus"]["reduction"] or 0.0) >= REDUCTION_BAR
         if args.captured:
             set_query_tag("living-docs-search-replay captured")
             queries = [str(r["query"]) for r in read_jsonl(args.captured) if r.get("query")]
-            keys = frozenset((d["namespace"], d["source_uri"]) for d in docs)
-            n, before, after = await measure(queries, args.org, namespaces, keys)
+            n, before, after = await measure(queries, args.org, namespaces)
             report["captured"] = figure(n, before, after, small=n < SMALL)
     finally:
         await get_client().disconnect()

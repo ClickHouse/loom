@@ -38,6 +38,7 @@ from bench.living_docs_replay import (
     diff_fields,
     part_id,
     plan_units,
+    quiet_rules_watched,
     suppressed_rows,
     unit_row,
 )
@@ -60,7 +61,7 @@ def mark(i: int, channel: str, change_kind: str, repository: str = "lib") -> dic
         "change_kind": change_kind,
         "def_kind": "leaf",
         "diff_url": "",
-        "revs": "c1^!",
+        "revs": "c1^..c1",
     }
 
 
@@ -233,14 +234,16 @@ def test_a_repository_past_one_mark_per_pull_request_at_p95_is_named_with_its_no
     with (tmp_path / "per_unit.csv").open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=UNIT_COLUMNS, restval=0)
         w.writeheader()
-        # (marks, parts): mono's busy units open 3 and 4 marks; lib's 5 parts are one mark
-        units = [("mono", 0, 0)] * 18 + [("mono", 3, 9), ("mono", 4, 12), ("lib", 0, 0)]
-        for repo, marks, parts in [*units, ("lib", 1, 5)]:
-            w.writerow({"repository": repo, "marks": marks, "parts": parts})
+        # (marks, parts): mono's busy units open 3 and 4 marks; lib's 5 parts are one mark,
+        # and its pushed series is no pull request
+        units = [("mono", 0, 0, "squash")] * 18 + [("mono", 3, 9, "merge")]
+        units += [("mono", 4, 12, "squash"), ("lib", 0, 0, "merge"), ("lib", 1, 5, "squash")]
+        for repo, marks, parts, kind in [*units, ("lib", 9, 9, "push")]:
+            w.writerow({"repository": repo, "kind": kind, "marks": marks, "parts": parts})
     report = score(tmp_path)
     assert report["busy_repositories"] == {"mono": ["formatting"]}
-    assert report["marks_per_unit"]["mono"]["marks"]["p95"] == 3.0
-    assert report["marks_per_unit"]["lib"]["marks"]["p95"] == 1.0
+    assert report["marks_per_pull_request"]["mono"]["marks"]["p95"] == 3.0
+    assert report["marks_per_pull_request"]["lib"]["marks"]["p95"] == 1.0
     text = render(report)
     assert "- mono: 3.0 marks per merged pull request at p95; noise formatting." in text
     assert "| def_kind=leaf | 111/130 = 85.4% (" in text  # a diagnostic, with its interval
@@ -315,6 +318,45 @@ def test_a_restarted_unit_keeps_the_quiet_rule_changes_its_first_attempt_noted(
     assert rows[0]["diff_url"] == "https://github.com/o/n/compare/base...tip"
 
 
+async def test_two_documents_declaring_one_anchor_note_a_quiet_change_each(
+    tmp_path: Path,
+) -> None:
+    """A frontmatter declaration has one anchor key in every document that makes it."""
+    from server.knowledge.app.anchor_subject import DocumentAnchors
+    from server.knowledge.domain.anchor_grammar import anchor_key
+    from server.knowledge.domain.sections import DOCUMENT_KEY
+
+    key = anchor_key(DOCUMENT_KEY, "frontmatter", "Invoice")
+    row: Any = {
+        "org": "o",
+        "code_namespace": "code-lib",
+        "path": "billing.py",
+        "qualified_name": "billing::Invoice",
+        "namespace": "code-lib",
+        "anchor_key": key,
+        "declared": "Invoice",
+        "section_key": DOCUMENT_KEY,
+        "doc_blind_hash": "h1",
+    }
+    link: Any = SimpleNamespace(
+        path="billing.py", qualified_name="billing::Invoice", checked_doc_blind_hash="h1"
+    )
+    engine: Any = SimpleNamespace(
+        counts=SimpleNamespace(doc_only=0, member_only=0), cns="code-lib", head="tip"
+    )
+    notes = Notes()
+    notes.path = tmp_path / "suppressed.lib.0.jsonl"
+    with quiet_rules_watched(notes):
+        for uri in ("repo-doc:r:docs/a.md", "repo-doc:r:docs/b.md"):
+            assert await DocumentAnchors._quiet_change(engine, row | {"source_uri": uri}, link)
+    spec = Spec("lib", "https://github.com/o/n", "")
+    rows = suppressed_rows(spec, Unit("tip", "base", "push", 1, ""), read_jsonl(notes.path))
+    assert sorted((r["document"], r["rule"]) for r in rows) == [
+        ("repo-doc:r:docs/a.md", "doc_only"),
+        ("repo-doc:r:docs/b.md", "doc_only"),
+    ]
+
+
 @pytest.mark.parametrize(
     "url",
     ["https://github.com/o/n.git", "git@github.com:o/n.git", "ssh://git@github.com/o/n"],
@@ -322,7 +364,7 @@ def test_a_restarted_unit_keeps_the_quiet_rule_changes_its_first_attempt_noted(
 def test_a_github_remote_in_any_form_links_its_diffs(url: str) -> None:
     assert diff_fields(url, "", "c1") == {
         "diff_url": "https://github.com/o/n/commit/c1",
-        "revs": "c1^!",
+        "revs": "c1^..c1",
     }
 
 

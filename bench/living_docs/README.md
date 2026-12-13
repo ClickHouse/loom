@@ -54,8 +54,9 @@ the unit it was in, with the quiet-rule changes that unit had already made.
 
 A mark part is one anchor's reason on a section's mark: it is what a person labels. A
 section has one open mark however many of its anchors changed, so `per_unit.csv` counts
-the marks each unit opened, and the parts apart. A part opened and closed within one unit
-is not seen.
+the marks each unit opened, and the parts apart. Marks per merged pull request are read
+over the merge and squash units; a pushed series is no pull request. A part opened and
+closed within one unit is not seen.
 
 ## 2. Labels and the decision
 
@@ -106,13 +107,14 @@ each with its interval.
 ```
 
 It runs on the replay's final state. The corpus set is generated from `corpus.jsonl`: the
-section headings and anchored symbol names of each replayed document with an anchored
-section, at most 500 per repository. The captured set is the operator's own searches, one
-JSON row with a `query` each. `loom.agent_events` keeps a digest of a query, not its text,
-so they come from the operator's own log. A captured query counts only when its top 10 with
-marks ignored holds a corpus document. Each query runs twice through `knowledge.search`,
-with marks ignored and with marks served. The ranking change is undone in the harness, not
-through a setting.
+section headings and anchored symbol names of each replayed document that holds an anchor
+(one at the document level covers every section), at most 500 per repository. The
+captured set is the operator's own searches, one JSON row with a `query` each.
+`loom.agent_events` keeps a digest of a query, not its text, so they come from the
+operator's own log. Each query runs twice through `knowledge.search` over every replayed
+repository's namespace, with marks ignored and with marks served; every document there is
+a replayed one, so a query counts when its top 10 with marks ignored holds a hit. The
+ranking change is undone in the harness, not through a setting.
 
 ## 4. Hidden-text corpus
 
