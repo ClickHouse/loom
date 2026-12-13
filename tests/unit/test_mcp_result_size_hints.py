@@ -59,9 +59,33 @@ def test_only_the_long_reply_tools_carry_the_size_hint(
     assert all(t["_meta"][HINT] == RESULT_SIZE_HINT_CHARS for t in tools if t["name"] in hinted)
 
 
-def test_the_coding_listings_hint_code_read_and_loom_op():
+def test_the_coding_listing_hints_every_long_reply_tool():
     names = {t["name"] for t in _listing("coding") if HINT in t.get("_meta", {})}
-    assert {"loom_code_read", "loom_op"} <= names
+    assert set(LARGE_REPLY_TOOLS) <= names
+
+
+# The listed code tools left at the client's default output limit. A code tool the coding
+# listing adds joins this set or LARGE_REPLY_TOOLS, so a reply paged to
+# MCP_REPLY_MAX_CHARS is never cut to that default unnoticed.
+DEFAULT_LIMIT_CODE_TOOLS = {
+    "loom_code_ask",
+    "loom_code_bisect_candidates",
+    "loom_code_callers",
+    "loom_code_context_pack",
+    "loom_code_edit_context",
+    "loom_code_enclosing",
+    "loom_code_grep",
+    "loom_code_impact",
+    "loom_code_outline",
+    "loom_code_pr_check",
+    "loom_code_search",
+    "loom_code_symbol",
+}
+
+
+def test_each_code_tool_the_coding_listing_adds_is_sized_one_way_or_the_other():
+    code = {t["name"] for t in _listing("coding") if t["name"].startswith("loom_code_")}
+    assert code - set(LARGE_REPLY_TOOLS) == DEFAULT_LIMIT_CODE_TOOLS
 
 
 def test_the_listing_of_code_tools_alone_hints_code_read():

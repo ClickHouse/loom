@@ -113,9 +113,9 @@ MCP_REPLY_MAX_CHARS = 48_000  # not a setting: it follows that client's 50,000 l
 # not a setting: the `_meta["anthropic/maxResultSizeChars"]` value tools/list declares for
 # LARGE_REPLY_TOOLS; a margin over MCP_REPLY_MAX_CHARS, never a second budget.
 RESULT_SIZE_HINT_CHARS = 100_000
-# The MCP tools whose replies run to MCP_REPLY_MAX_CHARS: loom_code_read and loom_op (which
-# runs the ops no listing names). tools/list hints the ones it lists, and a Codex install
-# gives each its own output token limit.
+# The MCP tools whose replies run to MCP_REPLY_MAX_CHARS (loom_op runs the ops no listing
+# names): tools/list hints the ones it lists, and every Codex setup gives each its own output
+# token limit.
 LARGE_REPLY_TOOLS: tuple[str, ...] = ("loom_code_read", "loom_op")
 
 
