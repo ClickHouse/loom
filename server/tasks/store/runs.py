@@ -452,6 +452,20 @@ async def run_tally(
     return (int(row["n"]), row["latest"]) if row else (0, None)
 
 
+async def run_goals(ch: Any, org: str, ns: str, run_ids: list[str]) -> dict[str, str]:
+    """The goal of each of `run_ids` the namespace's ledger holds; a run it does not hold
+    has no entry. The caller binds a list that fits one parameter."""
+    if not run_ids:
+        return {}
+    rows = await ch.query_all(
+        "SELECT run_id, goal FROM loom.agent_runs FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND run_id IN {ids:Array(String)}"
+        " LIMIT {n:UInt32}",
+        params={"org": org, "ns": ns, "ids": run_ids, "n": len(run_ids)},
+    )
+    return {str(r["run_id"]): str(r["goal"] or "") for r in rows}
+
+
 async def recent_run_heads(
     ch: Any, org: str, ns: str, *, where: list[str], params: dict[str, Any], limit: int
 ) -> list[dict[str, Any]]:

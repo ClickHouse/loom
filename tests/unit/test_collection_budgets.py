@@ -17,6 +17,7 @@ from server.identity.app.namespace import handle_namespace_register
 from server.observability import budget
 from server.operations.base import Role
 from server.operations.registry import ALL_OPERATIONS
+from tests.unit.budget_fake import spend_rows
 
 
 def test_a_collection_has_an_audited_admin_budget_operation() -> None:
@@ -59,12 +60,12 @@ class Store:
         self.writes.append(dict(row))
         self.row = dict(row)
 
-    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
-        assert params["org"] == "o" and params["ns"] == "col-a"
-        if "FROM loom.namespaces" in sql:
-            return dict(self.row or {})
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         # Offline cost rows prove the existing guard consumes the new stored cap.
-        return {"spent": 0.5, "own": 0, "user_spent": 0.2}
+        assert params["pairs"] == [("o", "col-a")]
+        return spend_rows(
+            ("o", "col-a"), params, policy=self.row, ops={"": 0.5}, users={"named": 0.2}
+        )
 
 
 @pytest.fixture
@@ -97,6 +98,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Store:
     monkeypatch.setattr(h.collections_repo, "fetch", live)
     monkeypatch.setattr(h, "inbox_owned_by", inbox)
     monkeypatch.setattr(h, "get_client", lambda: s)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: s)
     monkeypatch.setattr(h, "naive_utc_now_seconds", lambda: datetime(2026, 1, 1))
     return s
 
@@ -210,12 +212,14 @@ def test_caps_are_finite_nonnegative_dollar_values(field: str, value: float) -> 
 async def test_zero_restores_existing_default_semantics_and_positive_caps_reach_the_guard(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The change reaches the next check in this process at once: the write drops the
+    process's entry for the collection."""
     from server.settings import settings
 
     monkeypatch.setattr(settings, "default_daily_cost_cap_usd", 3)
     monkeypatch.setattr(settings, "default_daily_user_cost_cap_usd", 2)
     await h.handle_collection_budget_set(request(daily_cost_cap_usd=0, daily_user_cost_cap_usd=0))
-    snapshot = await budget.budget_snapshot("o", "col-a", user_id="named", ch=store)
+    snapshot = await budget.budget_snapshot("o", "col-a", user_id="named")
     assert (snapshot.cap, snapshot.cap_source, snapshot.user_cap, snapshot.user_cap_source) == (
         3,
         "global",
@@ -226,7 +230,7 @@ async def test_zero_restores_existing_default_semantics_and_positive_caps_reach_
     await h.handle_collection_budget_set(
         request(daily_cost_cap_usd=0.25, daily_user_cost_cap_usd=0.125)
     )
-    snapshot = await budget.budget_snapshot("o", "col-a", user_id="named", ch=store)
+    snapshot = await budget.budget_snapshot("o", "col-a", user_id="named")
     assert snapshot.over("named", "", 1)
     assert (snapshot.cap_source, snapshot.user_cap_source) == ("namespace", "namespace_user")
 

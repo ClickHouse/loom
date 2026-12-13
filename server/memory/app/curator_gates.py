@@ -120,8 +120,9 @@ async def cap_left(org: str, namespace: str) -> float | None:
     cost cap less its own spend, and never more than the whole cap leaves; 0 when
     nothing is left. None for a namespace with no cap. No entry of `GATES`: it sizes
     the limit of a prepared correction and stops nothing by itself. A cap or a spend
-    that cannot be read raises, and its caller prepares nothing."""
-    snapshot = await budget_snapshot(org, namespace, operation=OPERATION)
+    that cannot be read raises, and its caller prepares nothing. Read uncached, as
+    `under_cap` is: the curator's own spend counts at once."""
+    snapshot = await budget_snapshot(org, namespace, operation=OPERATION, serve="uncached")
     if snapshot.cap <= 0:
         return None
     share = codes.curator_cap(snapshot.cap, float(settings.curator_cap_share))

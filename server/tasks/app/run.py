@@ -1680,6 +1680,14 @@ async def sessions_with_runs(org: str, namespace: str, session_ids: list[str]) -
     return await runs_store.sessions_with_runs(get_client(), org, namespace, session_ids)
 
 
+async def run_goals(org: str, namespace: str, run_ids: list[str]) -> dict[str, str]:
+    """The goals of the namespace's runs among `run_ids`, for a reader outside the ledger
+    that names its own sessions' runs. It authorizes nothing: the caller reads only runs
+    it may see."""
+    ids = sorted({r for r in run_ids if named(r)})
+    return await runs_store.run_goals(get_client(), org, namespace, ids)
+
+
 # ---------------------------------------------------------------- curator passes
 
 

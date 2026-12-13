@@ -174,6 +174,10 @@ def _scope_arguments(
     # for whichever repository wrote them. Unnamed, none is served ("-").
     if op_name == "context.pack" and not arguments.get("session_block"):
         arguments["session_block"] = "-"
+    # Only a session-start hook prints the attention slot: an MCP pack, whose lean
+    # result carries no `out_of_date`, keeps every memory in its sections.
+    if op_name == "context.pack":
+        arguments["attention_slot"] = False
     # An MCP task.list reads like a person scanning the inbox
     # — the lean row, newest first — not the full payload in queue order (a
     # piled-up test inbox cost ~2.8K tokens and hid the task just posted).

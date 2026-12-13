@@ -416,6 +416,7 @@ async def health(
     opts in to per-subsystem checks, each reported independently: only `clickhouse` makes
     the whole response degraded. `capacity` answers only an unscoped platform admin.
     """
+    from server.core import pg
     from server.core.provider_process import process_identity
     from server.observability import instance as _instance
 
@@ -449,11 +450,9 @@ async def health(
         "ch_ok": ch_ok,
         "mode": _mode(),
         # Which store holds live memory; under postgres, whether it answers.
-        "storage_authority": settings.storage_authority,
+        "storage_authority": pg.authority(),
         **prov,
     }
-    from server.core import pg
-
     if pg.enabled():
         out["pg_ok"] = await _pg_ok()
         # The detail is opt-in: the default answer stays one ping for a liveness probe.

@@ -994,8 +994,10 @@ async def test_a_replays_stored_row_is_spend_of_its_namespace_and_its_user(
     del row["args"]  # empty, the column's default: the local insert cannot type an empty map
     await ch.insert("loom.agent_events", [row])
 
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+
     async def spent(user_id: str) -> tuple[float, float]:
-        read = await budget_snapshot("org-a", "one", user_id=user_id, read_uncapped=True, ch=ch)
+        read = await budget_snapshot("org-a", "one", user_id=user_id, for_status=True)
         return read.spent, read.user_spent
 
     assert await spent("user-s1") == (0.0015, 0.0015)

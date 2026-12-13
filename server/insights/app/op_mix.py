@@ -112,6 +112,8 @@ _ANNOTATE = {
     "memory.unlock",
     # Records which memories a repository's instruction files carry; writes no memory row
     "memory.instructions_sync",
+    # Pins a correction the user gave in two sessions, writing its row when none states it
+    "memory.user_corrections.accept",
 }
 _DELETE = {
     "memory.delete",
@@ -137,6 +139,9 @@ _MAINTAIN = {
     "memory.extraction_status_mine",
     "memory.extraction_retry_mine",
     "memory.user_corrections.list",
+    "memory.user_corrections.dismiss",
+    "memory.user_corrections.decline",
+    "memory.user_corrections.undecline",
     "memory.search_trace",
     "memory.search_trace_log",
     "memory.agents_list",

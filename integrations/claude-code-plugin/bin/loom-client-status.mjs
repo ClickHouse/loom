@@ -51,6 +51,7 @@ import { pointersStatus } from "../lib/pointers-status.mjs";
 import { lastSyncOutcome, syncGapLine } from "../lib/instructions.mjs";
 import { lastLookup } from "../lib/repo-scope.mjs";
 import { nativeMarkPath, nativeMemoryMode, nativeState, nativeStatusLine } from "../lib/native-memory.mjs";
+import { outOfDateCheck } from "../lib/out-of-date.mjs";
 import { readJsonFile } from "../lib/tmp-state.mjs";
 import { serverVersionMessage } from "../lib/server-version.mjs";
 
@@ -118,6 +119,10 @@ export async function clientStatus({
   // (lib/capture-review.mjs), where the memory plane runs; unset, the check
   // is left out.
   captureReview,
+  // Whether out-of-date checks run for the checkout's repository
+  // (`outOfDateCheck`, from the lookup the hooks cached); unset or null, the
+  // check is left out.
+  outOfDate,
   fetchImpl,
   now = Date.now(),
   tempDirectory = tmpdir(),
@@ -186,6 +191,7 @@ export async function clientStatus({
       } else {
         add("namespace", "FAIL", `${scope.namespace} has no listed writer grant`);
       }
+      if (outOfDate) add("out-of-date checks", outOfDate.grade, outOfDate.detail);
       if (captureReview) {
         // The hooks' server: it keys the entry these answers are cached in.
         const ask = async (op, body) => {
@@ -350,6 +356,9 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
       captureReview: planeEnabled("memory", { LOOM_MODE: mode })
         ? { key: entryKey(exchangeUrl, scope.org, scope.namespace), env: captureReviewEnv(), config }
         : undefined,
+      outOfDate: planeEnabled("memory", { LOOM_MODE: mode })
+        ? outOfDateCheck(lastLookup(root, undefined, asked), scope.repo?.canonical || "")
+        : null,
     });
   } catch (error) {
     if (!(error instanceof EndpointError)) throw error;

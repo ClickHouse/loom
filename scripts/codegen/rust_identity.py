@@ -18,6 +18,7 @@ AUTHORED_MEMORY = {
     "profile.set",
     "working_memory.set",
     "session.brief_save",
+    "memory.user_corrections.accept",
 }
 
 # The tuple selects a row, a query, or the inputs to a composed read. Explicit

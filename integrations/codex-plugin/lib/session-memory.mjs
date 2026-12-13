@@ -416,7 +416,9 @@ export function stopHandsOff(turns, { everyTurns, idleMinutes, since, now = Date
  *  lib/line-of-work.mjs), so a fact the user tied to this branch or session is
  *  stored with the branch and lineage it applies to. `opts.review` holds
  *  capture review's fields (`captureFields` in lib/capture-review.mjs), sent
- *  as they are. */
+ *  as they are. `opts.declaration` (`captureDeclaration`) asks the server to
+ *  count the user's corrections, and only with it go `opts.servedKeys`, the
+ *  keys the session was served. */
 export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   const maxTurns = opts.maxTurns || MAX_TURNS;
   const maxTotal = opts.maxTotalChars || MAX_TOTAL_CHARS;
@@ -468,5 +470,18 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
     // The text this session's Loom calls carried: restating it is an echo.
     ...(opts.echoes && opts.echoes.values && opts.echoes.values.length ? { session_values: opts.echoes.values } : {}),
     ...opts.review,
+    // `count_user_corrections` (lib/user-corrections.mjs), and with it the keys
+    // the session was served, first served first: what a correction may name.
+    ...declared(opts),
   };
+}
+
+const MAX_SERVED_KEYS = 200;
+const MAX_KEY_CHARS = 200;
+
+/** The capture's declaration with the served keys it reads; {} for none. */
+function declared({ declaration, servedKeys } = {}) {
+  if (!declaration || declaration.count_user_corrections !== true) return {};
+  const keys = (servedKeys || []).map(String).filter((k) => k && k.length <= MAX_KEY_CHARS);
+  return { ...declaration, ...(keys.length ? { served_keys: keys.slice(0, MAX_SERVED_KEYS) } : {}) };
 }

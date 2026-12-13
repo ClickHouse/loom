@@ -381,7 +381,11 @@ OpName = Literal[
     "memory.unpin",
     "memory.update",
     "memory.update_by_id",
+    "memory.user_corrections.accept",
+    "memory.user_corrections.decline",
+    "memory.user_corrections.dismiss",
     "memory.user_corrections.list",
+    "memory.user_corrections.undecline",
     "memory.verify",
     "memory_schema.approve",
     "memory_schema.list",
@@ -876,7 +880,11 @@ OP_NAMES: tuple[str, ...] = (
     "memory.unpin",
     "memory.update",
     "memory.update_by_id",
+    "memory.user_corrections.accept",
+    "memory.user_corrections.decline",
+    "memory.user_corrections.dismiss",
     "memory.user_corrections.list",
+    "memory.user_corrections.undecline",
     "memory.verify",
     "memory_schema.approve",
     "memory_schema.list",
@@ -5086,6 +5094,42 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "memory.user_corrections.accept": OpSpec(
+        "memory.user_corrections.accept",
+        "MemoryUserCorrectionsAcceptInput",
+        "MemoryUserCorrectionsAcceptBody",
+        "MemoryUserCorrectionsAcceptOutput",
+        True,
+        "writer",
+        "experimental",
+        400,
+        True,
+        False,
+    ),
+    "memory.user_corrections.decline": OpSpec(
+        "memory.user_corrections.decline",
+        "MemoryUserCorrectionsDeclineInput",
+        "MemoryUserCorrectionsDeclineBody",
+        "MemoryUserCorrectionsDeclineOutput",
+        True,
+        "writer",
+        "experimental",
+        200,
+        True,
+        False,
+    ),
+    "memory.user_corrections.dismiss": OpSpec(
+        "memory.user_corrections.dismiss",
+        "MemoryUserCorrectionsDismissInput",
+        "MemoryUserCorrectionsDismissBody",
+        "MemoryUserCorrectionsDismissOutput",
+        True,
+        "writer",
+        "experimental",
+        200,
+        True,
+        False,
+    ),
     "memory.user_corrections.list": OpSpec(
         "memory.user_corrections.list",
         "MemoryUserCorrectionsListInput",
@@ -5097,6 +5141,18 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         True,
+    ),
+    "memory.user_corrections.undecline": OpSpec(
+        "memory.user_corrections.undecline",
+        "MemoryUserCorrectionsUndeclineInput",
+        "MemoryUserCorrectionsUndeclineBody",
+        "MemoryUserCorrectionsUndeclineOutput",
+        True,
+        "writer",
+        "experimental",
+        200,
+        True,
+        False,
     ),
     "memory.verify": OpSpec(
         "memory.verify",
@@ -11428,6 +11484,7 @@ class ContextPackInput(TypedDict, total=False):
     reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
     scoped_ended_since: NotRequired[Optional[str]]
+    attention_slot: NotRequired[bool]
 
 
 class ContextPackBody(TypedDict, total=False):
@@ -11479,6 +11536,7 @@ class ContextPackBody(TypedDict, total=False):
     reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
     scoped_ended_since: NotRequired[Optional[str]]
+    attention_slot: NotRequired[bool]
 
 
 class ContextPackOutput(TypedDict, total=False):
@@ -11501,6 +11559,7 @@ class ContextPackOutput(TypedDict, total=False):
     partial: NotRequired[bool]
     partial_reason: NotRequired[str]
     scoped_ended: NotRequired[Optional["ScopedEnded"]]
+    out_of_date: NotRequired[Optional["OutOfDateSlot"]]
 
 
 class ContextBlock(TypedDict, total=False):
@@ -11524,6 +11583,49 @@ class ContextUseGuidance(TypedDict, total=False):
 class ScopedEnded(TypedDict, total=False):
     count: NotRequired[int]
     keys: NotRequired[list[str]]
+
+
+class OutOfDateSlot(TypedDict, total=False):
+    "Slot 1 of the plugins' \"Loom: needs attention\" section: the caller's own memories of"
+
+    items: NotRequired[list["OutOfDateItem"]]
+    total: NotRequired[int]
+    instruction: NotRequired[str]
+    gap: NotRequired[Optional["OutOfDateGap"]]
+    coverage: Required["EventCoverage"]
+
+
+class OutOfDateItem(TypedDict, total=False):
+    "One of the caller's own out-of-date memories, as slot 1 prints it."
+
+    memory_key: Required[str]
+    memory_id: Required[str]
+    line: Required[str]
+    event: Required["EventFlag"]
+
+
+class EventFlag(TypedDict, total=False):
+    "The event that makes a served memory out of date."
+
+    ref: Required[str]
+    kind: Required[Literal["pr", "issue", "branch"]]
+    state: Required[Literal["merged", "closed"]]
+    state_reason: NotRequired[str]
+    at: Required[str]  # date-time as ISO-8601 text
+    title: NotRequired[str]
+    cue: Required[str]
+    pr: NotRequired[int]
+    writer: NotRequired[str]
+
+
+class OutOfDateGap(TypedDict, total=False):
+    "The startup gap line: why out-of-date checks are off or partial here, and who fixes"
+
+    state: Required[Literal["off", "partial"]]
+    feature: Required[str]
+    cause: Required[str]
+    fix: Required[str]
+    once: NotRequired[bool]
 
 
 class ConversationAppendInput(TypedDict, total=False):
@@ -19318,6 +19420,7 @@ class MemorySearchHit(TypedDict, total=False):
     speaker: NotRequired[str]
     about_other: NotRequired[bool]
     said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
+    contradicted_by_user: NotRequired[str]
     stage: NotRequired[Literal["", "decided", "undecided"]]
     fact_scope: NotRequired[Literal["everywhere", "session", "branch", "person"]]
     fact_branch: NotRequired[str]
@@ -19341,20 +19444,6 @@ class CodeLink(TypedDict, total=False):
     suggestion: NotRequired[str]
     was_path: NotRequired[str]
     was_symbol: NotRequired[str]
-
-
-class EventFlag(TypedDict, total=False):
-    "The event that makes a served memory out of date."
-
-    ref: Required[str]
-    kind: Required[Literal["pr", "issue", "branch"]]
-    state: Required[Literal["merged", "closed"]]
-    state_reason: NotRequired[str]
-    at: Required[str]  # date-time as ISO-8601 text
-    title: NotRequired[str]
-    cue: Required[str]
-    pr: NotRequired[int]
-    writer: NotRequired[str]
 
 
 class MemoryAssignCategoryInput(TypedDict, total=False):
@@ -21061,6 +21150,7 @@ class MemoryHealthInput(TypedDict, total=False):
     silent_after_days: NotRequired[int]
     top_k: NotRequired[int]
     events_only: NotRequired[bool]
+    correction_weeks: NotRequired[int]
 
 
 class MemoryHealthBody(TypedDict, total=False):
@@ -21075,6 +21165,7 @@ class MemoryHealthBody(TypedDict, total=False):
     silent_after_days: NotRequired[int]
     top_k: NotRequired[int]
     events_only: NotRequired[bool]
+    correction_weeks: NotRequired[int]
 
 
 class MemoryHealthOutput(TypedDict, total=False):
@@ -21092,6 +21183,7 @@ class MemoryHealthOutput(TypedDict, total=False):
     footprint: NotRequired["MemoryHealthFootprint"]
     conflicted: NotRequired[Optional[int]]
     store_writes: NotRequired[Optional["MemoryHealthStoreWrites"]]
+    user_corrections: NotRequired[Optional["UserCorrectionRate"]]
 
 
 class MemoryHealthTypeRow(TypedDict, total=False):
@@ -21157,6 +21249,25 @@ class MemoryHealthStoreWrites(TypedDict, total=False):
     native: NotRequired[Optional[int]]
     harness: NotRequired[Optional[int]]
     native_share: NotRequired[Optional[float]]
+
+
+class UserCorrectionRate(TypedDict, total=False):
+    "How often users corrected their coding agents in the namespace, by ISO week."
+
+    counting: Required[bool]
+    weeks: NotRequired[list["UserCorrectionWeek"]]
+
+
+class UserCorrectionWeek(TypedDict, total=False):
+    "One ISO week of the namespace's user corrections."
+
+    week: Required[str]
+    start: Required[str]  # date as ISO-8601 text
+    turns: Required[int]
+    sessions: Required[int]
+    corrections: Required[int]
+    per_100_turns: NotRequired[Optional[float]]
+    per_session: NotRequired[Optional[float]]
 
 
 class MemoryHistoryInput(TypedDict, total=False):
@@ -24056,6 +24167,84 @@ class MemoryUpdateByIdOutput(TypedDict, total=False):
     duplicate_of: NotRequired[str]
 
 
+class MemoryUserCorrectionsAcceptInput(TypedDict, total=False):
+    "Accept one of the caller's offers, on the user's yes: pin the correction as a memory"
+
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    offer_id: Required[str]
+    apply_to: NotRequired[Literal["me", "team"]]
+
+
+class MemoryUserCorrectionsAcceptBody(TypedDict, total=False):
+    "Accept one of the caller's offers, on the user's yes: pin the correction as a memory"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    offer_id: Required[str]
+    apply_to: NotRequired[Literal["me", "team"]]
+
+
+class MemoryUserCorrectionsAcceptOutput(TypedDict, total=False):
+    memory_key: NotRequired[str]
+    status: NotRequired[str]
+    applied_to: NotRequired[Literal["me", "team", ""]]
+    says: NotRequired[str]
+    reason: NotRequired[str]
+
+
+class MemoryUserCorrectionsDeclineInput(TypedDict, total=False):
+    "Decline one of the caller's offers, on the user's no: it is not offered again until"
+
+    org: Required[str]
+    namespace: Required[str]
+    offer_id: Required[str]
+
+
+class MemoryUserCorrectionsDeclineBody(TypedDict, total=False):
+    "Decline one of the caller's offers, on the user's no: it is not offered again until"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    offer_id: Required[str]
+
+
+class MemoryUserCorrectionsDeclineOutput(TypedDict, total=False):
+    declined: Required[bool]
+    reason: NotRequired[str]
+
+
+class MemoryUserCorrectionsDismissInput(TypedDict, total=False):
+    "Dismiss user corrections: one event, or the corrections of a served memory that"
+
+    org: Required[str]
+    namespace: Required[str]
+    event_id: NotRequired[str]
+    memory_key: NotRequired[str]
+
+
+class MemoryUserCorrectionsDismissBody(TypedDict, total=False):
+    "Dismiss user corrections: one event, or the corrections of a served memory that"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    event_id: NotRequired[str]
+    memory_key: NotRequired[str]
+
+
+class MemoryUserCorrectionsDismissOutput(TypedDict, total=False):
+    dismissed: Required[int]
+    reason: NotRequired[str]
+
+
 class MemoryUserCorrectionsListInput(TypedDict, total=False):
     "List the user corrections session captures recorded in a namespace, with the"
 
@@ -24065,6 +24254,7 @@ class MemoryUserCorrectionsListInput(TypedDict, total=False):
     weeks: NotRequired[int]
     include_dismissed: NotRequired[bool]
     limit: NotRequired[int]
+    offers_only: NotRequired[bool]
 
 
 class MemoryUserCorrectionsListBody(TypedDict, total=False):
@@ -24076,6 +24266,7 @@ class MemoryUserCorrectionsListBody(TypedDict, total=False):
     weeks: NotRequired[int]
     include_dismissed: NotRequired[bool]
     limit: NotRequired[int]
+    offers_only: NotRequired[bool]
 
 
 class MemoryUserCorrectionsListOutput(TypedDict, total=False):
@@ -24086,6 +24277,7 @@ class MemoryUserCorrectionsListOutput(TypedDict, total=False):
     corrections: Required[int]
     turns: Required[int]
     events: NotRequired[list["UserCorrectionEvent"]]
+    offers: NotRequired[list["UserCorrectionOffer"]]
 
 
 class UserCorrectionEvent(TypedDict, total=False):
@@ -24105,6 +24297,47 @@ class UserCorrectionEvent(TypedDict, total=False):
     msg_id: NotRequired[str]
     dismissed: NotRequired[bool]
     offer_id: Required[str]
+
+
+class UserCorrectionOffer(TypedDict, total=False):
+    "A correction the caller gave in two or more sessions, offered to pin as a memory."
+
+    offer_id: Required[str]
+    n: Required[int]
+    subject: Required[str]
+    claim: Required[str]
+    instruction: Required[str]
+    stated_key: NotRequired[str]
+    sessions: NotRequired[list["UserCorrectionSession"]]
+    reopened_at: NotRequired[Optional[str]]
+
+
+class UserCorrectionSession(TypedDict, total=False):
+    "One session in which the caller gave an offer's correction."
+
+    session_id: Required[str]
+    at: Required[str]  # date as ISO-8601 text
+    goal: NotRequired[str]
+
+
+class MemoryUserCorrectionsUndeclineInput(TypedDict, total=False):
+    "Undo the caller's declines of an offer, so it is offered again while it is open."
+
+    org: Required[str]
+    namespace: Required[str]
+    subject: Required[str]
+
+
+class MemoryUserCorrectionsUndeclineBody(TypedDict, total=False):
+    "Undo the caller's declines of an offer, so it is offered again while it is open."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    subject: Required[str]
+
+
+class MemoryUserCorrectionsUndeclineOutput(TypedDict, total=False):
+    undeclined: Required[int]
 
 
 class MemoryVerifyInput(TypedDict, total=False):

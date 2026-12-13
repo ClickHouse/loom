@@ -54,7 +54,7 @@ REASONS = {
     "offline": "an operator's command with no caller",
     "count": "it answers a number or a flag over stored rows and names no document",
     "mirror": "it reads a mirror namespace, which holds no assigned source",
-    "inner": "it is called only by listed functions that applied the bound",
+    "inner": "it is reached only through listed functions that applied the bound",
 }
 
 # The functions of a store module that return documents, chunks, their addresses,
@@ -230,6 +230,7 @@ APPLIES = frozenset(
         "knowledge.app.document_reads.run_checked_list",
         "knowledge.app.document_state.head_states",
         "knowledge.app.download_routes._download",
+        "knowledge.app.grep.run_grep",
         "knowledge.app.hit_documents.fill",
         "knowledge.app.inspect._Inspect.extraction",
         "knowledge.app.inspect._Inspect.findings",
@@ -256,7 +257,8 @@ APPLIES = frozenset(
     }
 )
 
-# Readers that do not: name -> reason, and for `inner` the listed callers.
+# Readers that do not: name -> reason, and for `inner` the listed functions every chain
+# of calls that reaches it ends at (`chain_ends`).
 EXEMPT: dict[str, str | tuple[str, ...]] = {
     "cli.instance_export.refuse_unpublished_documents": "offline",
     "cli.instance_import._held_uri": "offline",
@@ -271,6 +273,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_reads.document_counts": "count",
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
+    "knowledge.app.grep.served": ("inner", "knowledge.app.grep.run_grep"),
     "knowledge.app.ingest.handle_knowledge_ingest": "writer",
     "knowledge.app.ingest_run._finish_published": "writer",
     "knowledge.app.ingest_run._overtaken": "writer",
@@ -373,12 +376,18 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/domain/chunk_terms.py": "text",
     "server/knowledge/domain/list_order.py": "text",
     "server/knowledge/domain/live_chunks.py": "text",
+    # Pure: `serves_document` says whether a head serves a `loom.documents` row of a
+    # given revision, and its text names the table for that row.
+    "server/knowledge/domain/serving.py": "text",
     "server/knowledge/domain/vector_index.py": "text",
     "server/knowledge/store/blobs.py": "writer",
     # The lexical leg's key set and its tie group are read under a search's scope.
     "server/knowledge/store/chunk_terms.py": "retirement and sync, count, "
     "through: knowledge.app.search._where",
     "server/knowledge/store/chunks.py": "store",
+    # A page's keys and sizes are read under its withhold term, and its text for the
+    # keys the sizes' statement returned.
+    "server/knowledge/store/document_grep.py": "through: knowledge.app.grep.run_grep",
     "server/knowledge/store/documents.py": "store",
     "server/knowledge/store/inspect.py": "store",
     "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
@@ -450,11 +459,13 @@ def public_functions() -> dict[str, frozenset[str]]:
 
 @dataclass
 class Found:
-    """What one function references: reads of the store, the bound, and other functions."""
+    """What one function references: reads of the store, the bound, and other functions;
+    and the module it is in, as a dotted name under `server`."""
 
     reads: set[str] = field(default_factory=set)
     bound: bool = False
     calls: set[str] = field(default_factory=set)
+    module: str = ""
 
 
 def walk_module(module: str, source: str, reads: dict[str, frozenset[str]]) -> dict[str, Found]:
@@ -501,7 +512,7 @@ def walk_module(module: str, source: str, reads: dict[str, frozenset[str]]) -> d
     out: dict[str, Found] = {}
 
     def visit(owner: str, body: list[ast.AST], cls: str) -> None:
-        found = out.setdefault(owner, Found())
+        found = out.setdefault(owner, Found(module=module.removeprefix("server.")))
         for stmt in body:
             for node in ast.walk(stmt):
                 if not isinstance(node, (ast.Attribute, ast.Name)):
@@ -557,6 +568,27 @@ def readers() -> dict[str, set[str]]:
 def applies_bound(found: Found) -> bool:
     """Whether the function references the bound or a function listed in APPLIES."""
     return found.bound or bool(found.calls & APPLIES)
+
+
+def chain_ends(name: str, found: dict[str, Found], applies: frozenset[str] = APPLIES) -> set[str]:
+    """Where the chains of calls that reach `name` end. A caller in `applies` ends its
+    chain. A caller in the module of `name` that is not in `applies` is followed to its
+    own callers. Any other function ends its chain unlisted: one of another module, or
+    one that nothing calls."""
+    ends: set[str] = set()
+    seen, todo = {name}, [name]
+    while todo:
+        callee = todo.pop()
+        callers = {caller for caller, refs in found.items() if callee in refs.calls}
+        if not callers and callee != name:
+            ends.add(callee)
+        for caller in callers - seen:
+            if caller in applies or found[caller].module != found[name].module:
+                ends.add(caller)
+            else:
+                seen.add(caller)
+                todo.append(caller)
+    return ends
 
 
 def table_modules() -> set[str]:
@@ -615,14 +647,14 @@ def test_every_exemption_has_a_reason() -> None:
         if reason != "inner":
             assert callers == (), f"{name}: only an `inner` entry names callers"
             continue
-        assert callers, f"{name}: an `inner` entry names the listed functions that call it"
-        calling = {caller for caller, refs in found.items() if name in refs.calls}
-        assert calling == set(callers), (
-            f"{name}: `inner` holds only while every function that calls it is named in "
-            f"the entry; called by {sorted(calling)}"
+        assert callers, f"{name}: an `inner` entry names the listed functions that reach it"
+        ends = chain_ends(name, found)
+        assert ends == set(callers), (
+            f"{name}: `inner` holds only while every chain of calls that reaches it ends "
+            f"at a function named in the entry; the chains end at {sorted(ends)}"
         )
         for caller in callers:
-            assert caller in APPLIES, f"{name}: its caller {caller} must be in APPLIES"
+            assert caller in APPLIES, f"{name}: {caller}, which reaches it, must be in APPLIES"
 
 
 def test_every_module_that_names_the_document_tables_is_known() -> None:
@@ -723,3 +755,58 @@ def test_the_walk_sees_each_kind_of_call() -> None:
     assert not found["fixture.app.sample.Reader.method"].bound
     assert "fixture.app.sample.Reader.checked" in found["fixture.app.sample.Reader.method"].calls
     assert not found["fixture.app.sample.direct"].bound
+
+
+_CHAIN = """
+from server.knowledge.app import copy_freshness
+from server.knowledge.store import pg_documents
+
+
+async def page(org, namespaces, keys):
+    held = await copy_freshness.withheld(org, namespaces)
+    return await _batch(org, [key for key in keys if not held.hides(*key)])
+
+
+async def _batch(org, keys):
+    return await _heads(org, keys)
+
+
+async def _heads(org, keys):
+    return await pg_documents.serving(org, keys)
+"""
+
+_UNBOUND = """
+
+async def unbound(org, keys):
+    return await _batch(org, keys)
+"""
+
+_ELSEWHERE = """
+from server.fixture.app import sample
+from server.knowledge.app import copy_freshness
+
+
+async def bound(org, namespaces, keys):
+    await copy_freshness.withheld(org, namespaces)
+    return await relay(org, keys)
+
+
+async def relay(org, keys):
+    return await sample._batch(org, keys)
+"""
+
+
+def test_an_inner_chain_ends_at_a_listed_function_or_names_what_breaks_it() -> None:
+    """A reader two calls below the function that applied the bound is reached through
+    that function alone. A function of its module that reaches it without the bound ends
+    a chain unlisted, and so does a caller in another module, whose own callers are not
+    followed: an `inner` entry that names only listed functions then fails."""
+    heads, page = "fixture.app.sample._heads", "fixture.app.sample.page"
+    listed = frozenset({page, "fixture.app.other.bound"})
+    found = walk_module("server.fixture.app.sample", _CHAIN, READS)
+    assert chain_ends(heads, found, listed) == {page}
+    found = walk_module("server.fixture.app.sample", _CHAIN + _UNBOUND, READS)
+    assert chain_ends(heads, found, listed) == {page, "fixture.app.sample.unbound"}
+    found = walk_module("server.fixture.app.sample", _CHAIN, READS)
+    found |= walk_module("server.fixture.app.other", _ELSEWHERE, READS)
+    assert chain_ends(heads, found, listed) == {page, "fixture.app.other.relay"}

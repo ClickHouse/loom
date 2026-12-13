@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Final
 
 from server.core.datetimes import naive_utc_now, parse_iso_dt
+from server.memory.domain.fact_scope import PERSON_PREFIX, person_tag
 from server.memory.domain.prompt_fence import FENCE_NOTE
 
 # The number of schemas/migrations/216_memory_user_corrections.sql: no row is written, and
@@ -45,6 +46,11 @@ OFFER_PREFIX: Final = "uc_"
 # The `loom.memory.drops` stage of a reported correction that does not hold, or of text
 # blanked out of one.
 DROP_STAGE: Final = "user_corrections"
+# The tag and key prefix of a memory an accepted offer wrote.
+TAG: Final = "user-correction"
+KEY_PREFIX: Final = "user_correction_"
+# An offer's goal of a session (the session run's goal) is clipped to this.
+GOAL_CHARS: Final = 80
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
 
@@ -303,6 +309,28 @@ def offer_id(group: str) -> str:
     return OFFER_PREFIX + group
 
 
+def offer_group(offer: str) -> str:
+    """The group key an offer id names: the id without its prefix."""
+    return offer.removeprefix(OFFER_PREFIX)
+
+
+def team_key(group: str) -> str:
+    """The key a `team` accept writes: one per group, never ending in a person's hex."""
+    return KEY_PREFIX + group
+
+
+def me_key(group: str, org: str, owner: str) -> str:
+    """The key a `me` accept writes: the group and the 16 hex of the owner's person tag,
+    so two authors' rows never share a key and none is a team key."""
+    return f"{KEY_PREFIX}{group}_{person_tag(org, owner).removeprefix(PERSON_PREFIX)}"
+
+
+def decision_id(org: str, namespace: str, author: str, group: str, kind: str, *salt: str) -> str:
+    """The event id of an offer decision row: one accept per author and group; a decline
+    salted with its time, so each decline is a row of its own."""
+    return _digest(org, namespace, author, group, kind, *salt)[:32]
+
+
 def repo_tag(tags: Iterable[str]) -> str:
     """The capture's first `repo:` tag, else its first `project:` tag, else ''."""
     listed = [str(t) for t in tags]
@@ -315,3 +343,9 @@ def repo_tag(tags: Iterable[str]) -> str:
 def week_start(d: date) -> date:
     """The Monday of `d`'s ISO week."""
     return d - timedelta(days=d.weekday())
+
+
+def iso_week(d: date) -> str:
+    """`d`'s ISO week as `2026-W07`."""
+    year, week, _ = d.isocalendar()
+    return f"{year}-W{week:02d}"
