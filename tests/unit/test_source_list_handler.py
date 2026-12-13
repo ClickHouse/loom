@@ -30,6 +30,8 @@ def world(monkeypatch):
             "ingested_at": datetime(2025, 1, 1, tzinfo=UTC) + timedelta(seconds=stamp),
             "superseded_at": None,
             "chunk_count": stamp,
+            "version": stamp,
+            "content_sha256": "",
             "content_preview": "Preview",
             "blob_path": "",
             "blob_size": 0,

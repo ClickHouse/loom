@@ -1,6 +1,6 @@
 """The erasure receipt: the census of a saga's latest run, every substrate with its
 count, carried on the ledger row and returned by erasure.status;
-the purge a saga applies; and the ledger reads that act on a saga's rows. CH-free."""
+the delete every saga records; and the ledger reads that act on a saga's rows. CH-free."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ from typing import Any
 
 import pytest
 
+from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import saga
-from server.erasure.domain.scopes import applied_purge
 from server.erasure.store import ledger, provider_copies
 from server.erasure.store.provider_copies import REBUILD_COPIES, fold_census
 from server.erasure.store.rows import LedgerRow, VerifyColumns
@@ -22,20 +22,26 @@ _AT = datetime(2026, 1, 2, tzinfo=UTC).replace(tzinfo=None)
 
 
 @pytest.mark.parametrize(
-    ("scope_type", "scope_value", "requested", "applied"),
+    ("scope_type", "scope_value", "requested"),
     [
-        ("user_id", "alice", True, True),
-        ("user_id", "alice", False, False),
-        ("namespace", "ns", True, False),  # a single namespace never purges
-        ("namespace_list", '{"namespaces": ["a"], "purge": true}', False, True),
-        ("namespace_list", '{"namespaces": ["a"], "purge": false}', True, False),
-        ("namespace_list", '["a"]', True, True),
+        ("user_id", "alice", False),
+        ("namespace", "ns", False),
+        ("namespace_list", '{"namespaces": ["a"], "purge": false}', False),
+        ("namespace_list", '["a"]', True),
     ],
 )
-def test_the_purge_a_saga_applies(
-    scope_type: str, scope_value: str, requested: bool, applied: bool
+def test_every_saga_records_that_it_deletes(
+    scope_type: Any, scope_value: str, requested: bool
 ) -> None:
-    assert applied_purge(scope_type, scope_value, requested) is applied
+    """Whatever `purge` the request sent: the column tells this build's sagas from an
+    older build's, which may have tombstoned."""
+    input = ErasureRequestInput(
+        org="o", scope_type=scope_type, scope_value=scope_value, requester="r", purge=requested
+    )
+    row = saga.request_row_template(
+        erasure_id="e", input=input, actor="a", requested_at=_AT, attempts=1
+    )
+    assert row["purge"] is True
 
 
 async def test_the_rebuild_copies_fold_into_one_key() -> None:
@@ -166,16 +172,19 @@ async def test_a_row_an_older_build_wrote_has_no_receipt(monkeypatch: pytest.Mon
     assert out.census is None
 
 
-async def test_an_older_single_namespace_row_that_asked_to_purge_reads_as_not_purged(
+async def test_the_status_answers_the_delete_the_row_records(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An older build stored the requested flag; the saga never purged a single namespace."""
-    out = await _status(monkeypatch, _status_row(purge=True))
-    assert out.purge is False
-    user = await _status(
-        monkeypatch, _status_row(scope_type="user_id", scope_value="a", purge=True)
-    )
-    assert user.purge is True
+    """This build's sagas record it; a row an older build wrote may not."""
+    assert (await _status(monkeypatch, _status_row(purge=True))).purge is True
+    assert (await _status(monkeypatch, _status_row(purge=False))).purge is False
+    # a single namespace an older build completed with no census: it recorded the delete
+    # asked for and tombstoned
+    old = _status_row(purge=True, census="")
+    assert (await _status(monkeypatch, old)).purge is False
+    # a census this build took, or a saga not completed yet, which this build deletes
+    assert (await _status(monkeypatch, {**old, "census": "{}"})).purge is True
+    assert (await _status(monkeypatch, {**old, "status": "in_progress"})).purge is True
 
 
 async def test_the_status_read_stops_at_89_days() -> None:
@@ -190,15 +199,34 @@ async def test_the_status_read_stops_at_89_days() -> None:
     assert "WHERE id = {id:UUID} AND requested_at > now() - INTERVAL 89 DAY" in sent[0]
 
 
-@pytest.mark.parametrize(("stored", "applied"), [(True, True), (False, False)])
-def test_the_re_verify_of_an_older_namespace_list_row_takes_the_purge_it_ran(
-    stored: bool, applied: bool
-) -> None:
-    """A bare-array scope (an older row) names no purge; the column holds the one the saga ran."""
+def test_the_re_verify_reads_an_older_bare_array_namespace_list() -> None:
     from server.cli import hygiene
 
-    row = {"scope_type": "namespace_list", "scope_value": '["a", "b"]', "purge": stored}
-    assert hygiene._re_verify_scope(row) == ("namespace", ["a", "b"], applied, True)
+    row = {"scope_type": "namespace_list", "scope_value": '["a", "b"]', "purge": False}
+    assert hygiene._re_verify_scope(row) == ("namespace", ["a", "b"], True)
+
+
+@pytest.mark.parametrize(
+    ("scope_type", "purge", "census", "completed", "may_have"),
+    [
+        ("user_id", False, "{}", True, True),
+        ("user_id", True, "", True, False),
+        ("namespace_list", True, "", True, False),
+        # an older build recorded the purge asked for, and tombstoned a single namespace;
+        # only it wrote no census
+        ("namespace", True, "", True, True),
+        ("namespace", True, '{"loom.memory": 0}', True, False),
+        # a saga not completed yet, resumed by this build, deletes
+        ("namespace", True, "", False, False),
+    ],
+)
+def test_the_purge_re_verify_takes_the_sagas_an_older_build_may_have_tombstoned(
+    scope_type: str, purge: bool, census: str, completed: bool, may_have: bool
+) -> None:
+    from server.erasure.store.stamped import may_have_tombstoned
+
+    row = {"scope_type": scope_type, "purge": purge, "census": census}
+    assert may_have_tombstoned(row, completed=completed) is may_have
 
 
 def test_the_read_window_ends_a_day_before_the_ledger_ttl() -> None:

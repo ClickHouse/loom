@@ -2660,7 +2660,8 @@ further read ([the value per kind of document](memory/history-and-provenance.md#
 `not_syncing` means the source waits for a person, its last turn failed, or nothing
 verified the copy for more than a day; the hit's `next_step` is `recheck_source`. Before
 relying on such a copy, open the hit's `source_link` or pass `document_id` to the host's
-own read tool.
+own read tool. A knowledge item of `context.pack` and a knowledge entry of `memory.stack`
+carry the same value, read with the copies' documents and their sources' sync state.
 
 `loom_search` prints a knowledge hit as
 `- [<source_uri>] <title> (<source_link>, <date>) <passage>`, the date as the source's
@@ -2959,10 +2960,12 @@ With the documents `docs/adr/0001.md`, `docs/adr/0002.md`, `docs/adr/drafts/a.md
 `docs/adr/` sorts before `docs/adr0.md` because `/` is the byte below `0`.
 
 - **Filters.** The tag, date, namespace and `include_superseded` filters combine with
-  `delimiter`, and narrow the counts too. A filter that orders the list another way does
-  not: `delimiter` with `order: "recent"` answers 422 `VALIDATION_FAILED` with
-  `reason: "filter_combination"` and `fields: ["delimiter", "order"]`, and two or more
-  prefixes answer the same with `fields: ["delimiter", "uri_prefix"]`. An `order` sent as
+  `delimiter`, and narrow the counts too. A filter that orders the list another way or
+  selects documents by their [properties](#frontmatter-properties) does not: `delimiter`
+  with `order: "recent"` answers 422 `VALIDATION_FAILED` with
+  `reason: "filter_combination"` and `fields: ["delimiter", "order"]`, with
+  `property_equals` the same with `fields: ["delimiter", "property_equals"]`, and two or
+  more prefixes the same with `fields: ["delimiter", "uri_prefix"]`. An `order` sent as
   its default combines.
 - **The cursor** holds for the same prefix and namespaces. The `next_cursor` of a list by
   time sent with `delimiter` answers 422 `CURSOR_ORDER_CHANGED`: start again without a
@@ -3131,6 +3134,7 @@ document's first heading starts after it.
 | `loom-repo`                                               | a repository      | The repository the anchors name code in, when nothing before it in the order applies. |
 | `loom-auto-anchors`, `loom-check`                         | `true` or `false` | Recorded with the document.                                                           |
 | `replaces`, `supersedes`                                  | addresses         | Recorded as the document's links.                                                     |
+| any other key                                             | a single value    | A [property](#frontmatter-properties) of the document.                                |
 
 A frontmatter over 8,192 bytes, or one the YAML loader refuses (a YAML alias or
 anchor, an explicit tag, a merge key, a key written twice, deep nesting), declares
@@ -3203,6 +3207,52 @@ or a followed symbol whose definition is gone) or `unresolved`, with `reason`
 or `file_no_names`). The repository, path, name, lines and commits go only to a caller
 who reads the repository (`code_details`); anyone else is served them empty, and a
 warning's commit likewise.
+
+## Frontmatter properties
+
+Every top-level key of a document's frontmatter that the
+[code anchors](#code-anchors) table does not name is a property: a status, an owner, a
+date, served as text by key.
+
+```markdown
+---
+status: accepted
+owner: payments
+decided: 2026-03-02
+---
+```
+
+`knowledge.get` answers `properties`, here
+`{"status": "accepted", "owner": "payments", "decided": "2026-03-02"}`, and each
+`knowledge.list` row answers the same field whatever `fields` names. A string is served
+as written, `true` and `false` as those words, a number in decimal digits without an
+exponent (`1.5e+3` as `1500`) and a date, or a date and time, in ISO 8601. The
+frontmatter is read as YAML 1.1, so an unquoted `12:30` is the number 750, `01234` the
+octal number 668 and `no` the value `false`: quote a value to keep its text. A document
+holds at most 32 properties, each key at most 64 characters and each value at most 256.
+A list, a mapping, a null and a key or value past a bound is not served: `knowledge.add`,
+`knowledge.upsert` and each written `knowledge.bulk_add` entry name it in
+`properties_skipped`, as `key: why`, and store the document as written.
+
+`property_equals` on `knowledge.list` keeps the documents whose properties equal every
+pair it names, at most 4, each value not empty and compared exactly as text. A document
+without the key never matches. The filter reads the recorded properties, never
+a document's text, so it costs the same for long documents as for short ones; it filters
+a [mirrored source's](#who-reads-a-sources-copies) copies too, and a page fills from the
+documents that match. It does not combine with `delimiter`, which lists a whole folder.
+
+```bash
+loom call knowledge.list namespace=decisions property_equals:='{"status": "accepted", "owner": "payments"}'
+```
+
+A list row serves `properties: null`, and the filter does not match the document, while
+the document's text has no record: a document written by an older server, until it is
+written again, or one whose record failed to write, until its next write. Changing a
+document's tags or other metadata keeps its properties and its place in the filter.
+`knowledge.get` reads the properties from the text it returns, a deleted document's
+included. A deleted document's list row and a copy of a source answer `null`, and so does
+a read at a past time answered with passages (`as_recorded: identified`), which returns
+no text.
 
 ## Checking a quote
 
@@ -3829,6 +3879,10 @@ guarded write answers `conflict` instead. The checks above for a write a delete 
 cover such a write. How the claim is held and the guard checked:
 [living documents](../architecture/living-documents.md#concurrent-writes).
 
+The Library sends the guard on every write of one document: an add creates only, and a
+replace, an edit of details or a delete names the revision the person opened
+([the dashboard](dashboard.md#library-writes-and-the-revision-you-opened)).
+
 The Python and TypeScript SDKs check every answer: a write that sent `expected_revision`
 answered without `outcome`, or a `knowledge.bulk_add` whose entry sent it answered without
 `outcomes`, raises `OlderReplicaError`, a `NotAppliedError` with code
@@ -3840,9 +3894,8 @@ write, rather than send it again. A write that sent no `expected_revision` raise
 
 A read-modify-write loop redoes its edit on whatever landed first, and stops when that was
 a delete. An upsert replaces the title, description, tags and metadata whole, so the loop
-sends the title, tags and metadata it read. `knowledge.get` does not answer the
-description, so the loop clears it. A document at revision 0 has no number yet, so the
-loop writes it once without `expected_revision`:
+sends the title, description, tags and metadata `knowledge.get` answered. A document at
+revision 0 has no number yet, so the loop writes it once without `expected_revision`:
 
 ```python
 from loom import Agent
@@ -3858,6 +3911,7 @@ async def append_line(bot: Agent, source_uri: str, line: str) -> int:
             f"{doc['content']}{line}\n",
             source_uri=source_uri,
             title=doc["title"],
+            description=doc.get("description"),
             tags=doc["tags"],
             metadata=doc["metadata"],
             expected_revision=doc["revision"] or None,
@@ -3883,6 +3937,7 @@ async function appendLine(
       source_uri,
       content: `${doc.content}${line}\n`,
       title: doc.title ?? "",
+      description: doc.description ?? "",
       tags: doc.tags ?? [],
       metadata: doc.metadata ?? {},
       expected_revision: doc.revision || undefined,
@@ -3989,13 +4044,13 @@ are live again. `restored: true` comes with `chunks_restored`, the chunks search
 and `original`: `kept` (the stored original downloads again), `gone` (the sweep had
 removed it, so the restored document has none) or `none`. Otherwise `reason` says why:
 
-| `reason`            | Meaning                                                                                                                                    |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `not_found`         | The namespace holds no document at this `source_uri` (never written, or removed by a purge or a retention TTL).                            |
-| `live`              | Nothing to restore. `doc_id` and `revision` name the live version, which may be a later write.                                             |
-| `revision_mismatch` | The deleted document is not at `if_revision`.                                                                                              |
-| `not_restorable`    | A delete did not retire it (an erasure superseded it, or it has no chunks), an erasure reached it or its original, or one still covers it. |
-| `expired`           | The delete is more than 89 days old.                                                                                                       |
+| `reason`            | Meaning                                                                                                            |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `not_found`         | The namespace holds no document at this `source_uri` (never written, or removed by an erasure or a retention TTL). |
+| `live`              | Nothing to restore. `doc_id` and `revision` name the live version, which may be a later write.                     |
+| `revision_mismatch` | The deleted document is not at `if_revision`.                                                                      |
+| `not_restorable`    | A delete did not retire it (it has no chunks), an erasure reached its original, or one still covers it.            |
+| `expired`           | The delete is more than 89 days old.                                                                               |
 
 Restore asks for the signature a delete leaves (chunks of the document's revision,
 listed as retired at the row's own `superseded_at`) and reads the erasure ledger
@@ -4049,11 +4104,12 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN"
   answer is today's read. It is `identified` when it has: the full text of an earlier
   ingestion is not stored, so `content` is null and `passages` holds the chunks of the
   ingestion that was live then, in order, each with its `section_path`, `doc_version`
-  and `revision`; `title`, `tags` and `metadata` are today's. `doc_version` and
-  `recorded_at` name that ingestion, `since` is `current`, `changed` or `deleted`, and
-  `superseded_at` is when it was retired. A document deleted since is returned by its
-  address with `since: "deleted"` and without title, tags or metadata. A document not
-  yet written, or deleted at the time asked, answers `found: false`.
+  and `revision`; `title`, `description`, `tags` and `metadata` are today's.
+  `doc_version` and `recorded_at` name that ingestion, `since` is `current`, `changed`
+  or `deleted`, and `superseded_at` is when it was retired. A document deleted since is
+  returned by its address with `since: "deleted"` and without title, description, tags
+  or metadata. A document not yet written, or deleted at the time asked, answers
+  `found: false`.
 - **`knowledge.get` with `revision`** answers the passages of the ingestion that
   recorded that revision, with the same fields. It is not combined with `known_as_of`.
   The block names that ingestion's record time and lists `pending` while it is inside
@@ -4072,9 +4128,10 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN"
 - **The block.** `knowledge.get` answers it as `history_coverage` (`coverage` on that op
   says how much of a file's text was extracted) and `knowledge.search` as `coverage`.
   It names `documents` at `identified` with `retained_from`, the oldest stored
-  ingestion of the namespace, and what in the answer is today's: the access check, and
-  for passages the title and tags, and for a search the ranking and the vectors. The
-  gaps and what each means: [past-time reads](memory/past-time-reads.md#documents).
+  ingestion of the namespace, and what in the answer is today's: the access check, for
+  the passages of a `knowledge.get` the title, description and tags, and for a search
+  the title, tags, ranking and vectors. The gaps and what each means:
+  [past-time reads](memory/past-time-reads.md#documents).
 - **What is never returned.** A chunk an erasure stamped, a document an unfinished
   erasure may cover, a mirrored copy (it keeps no history and answers at level `none`),
   and the original file. Access is the caller's access now.

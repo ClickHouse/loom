@@ -254,6 +254,26 @@ def test_canonical_hedge_leaves_other_text(value: str) -> None:
     assert memory_stage.canonical_hedge(value) == value
 
 
+@pytest.mark.parametrize(
+    ("text", "hedge"),
+    [
+        ("floated by the assistant; no user reply", True),
+        ("Suggested by the user", True),
+        ("— floated by the assistant", False),  # a separator before it
+        ("candidates dump, export; floated by the user", False),  # words before it
+        ("floated by the platform team", False),
+        ("", False),
+    ],
+)
+def test_is_hedge(text: str, hedge: bool) -> None:
+    assert memory_stage.is_hedge(text) is hedge
+
+
+def test_has_hedge() -> None:
+    assert memory_stage.has_hedge("Redis sidecar (floated by the assistant)")
+    assert not memory_stage.has_hedge("Redis sidecar for CI")
+
+
 def test_decided_value_matches_prompt_form() -> None:
     """The value form the coding prompt asks for a floated idea (the option, then the
     hedge), read from the prompt: `decided_value` cuts its hedge and `canonical_hedge`

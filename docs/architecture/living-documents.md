@@ -15,20 +15,22 @@ reader lists documents as folders, reads a range of a document's lines and greps
 document's original can also hide text from its reader; [hidden text](#hidden-text)
 describes how the extractor marks it. [Sections and section keys](#sections-and-section-keys)
 and [anchors](#anchors-channels-forms-repository-scope) describe how a write records the
-document's sections and the code its text says it describes.
+document's sections and the code its text says it describes, and [properties](#properties)
+how its frontmatter's values are served and filtered.
 
-| Term         | Meaning                                                                                                                               |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Document     | One `loom.documents` source, addressed by `(org, namespace, source_uri)`.                                                             |
-| Head         | The source's newest `loom.documents` row, a deleted one included; it is live when it is not deleted.                                  |
-| Claim        | The deployment-wide lease on one source, which every write of the source holds from its read of the head to its last insert.          |
-| Guard        | A write's `expected_revision`: `0` stores only when no document is live, `N` only when the live revision is `N`.                      |
-| Outcome      | What one write did: `published`, `unchanged`, `conflict`, `deleted` or `updated`; a `knowledge.bulk_add` entry may also be `refused`. |
-| Folder       | The documents whose `source_uri` starts with a prefix; `knowledge.list` with `delimiter` lists one.                                   |
-| Line         | One part of a document's text split at each line feed (`doc_lines.split_lines`), counted from 1.                                      |
-| Section key  | A section's identity inside its document, kept across a heading rename, a move and a level change.                                    |
-| Parse record | The document's `loom.document_parses` row: its sections, repository scope and anchor warnings, for one revision of its text.          |
-| Anchor       | One declaration of the code a section describes, stored as `loom.document_anchors` rows.                                              |
+| Term         | Meaning                                                                                                                                  |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Document     | One `loom.documents` source, addressed by `(org, namespace, source_uri)`.                                                                |
+| Head         | The source's newest `loom.documents` row, a deleted one included; it is live when it is not deleted.                                     |
+| Claim        | The deployment-wide lease on one source, which every write of the source holds from its read of the head to its last insert.             |
+| Guard        | A write's `expected_revision`: `0` stores only when no document is live, `N` only when the live revision is `N`.                         |
+| Outcome      | What one write did: `published`, `unchanged`, `conflict`, `deleted` or `updated`; a `knowledge.bulk_add` entry may also be `refused`.    |
+| Folder       | The documents whose `source_uri` starts with a prefix; `knowledge.list` with `delimiter` lists one.                                      |
+| Line         | One part of a document's text split at each line feed (`doc_lines.split_lines`), counted from 1.                                         |
+| Section key  | A section's identity inside its document, kept across a heading rename, a move and a level change.                                       |
+| Parse record | The document's `loom.document_parses` row: its sections, repository scope, properties and anchor warnings, for one revision of its text. |
+| Anchor       | One declaration of the code a section describes, stored as `loom.document_anchors` rows.                                                 |
+| Property     | A scalar value of the document's frontmatter, served by key as text and filtered on exactly.                                             |
 
 ## Sections and section keys
 
@@ -164,6 +166,37 @@ order of their sections, then by channel and declaration, never in the store's k
 order, which would differ between an unreadable repository and none. Erasure deletes a
 namespace's rows with it, and a user's rows by whole key, so FINAL never serves an older
 version of a key whose newest one was the user's.
+
+## Properties
+
+Every top-level key of a document's YAML frontmatter other than the anchor keys, the link
+keys (`replaces`, `supersedes`) and the `loom-repo`, `loom-auto-anchors` and `loom-check`
+switches is a property: its scalar value as text, keyed as written, at most 32 keys of 64
+characters with values of up to 256 (`frontmatter.read_frontmatter`). A list, a mapping,
+a null and anything past a bound is left out and named in the write's
+`properties_skipped`; nothing about properties refuses a write or edits its text.
+
+`knowledge.get` reads the properties from the text it returns. A `knowledge.list` row and
+the `property_equals` filter read them from the parse record, and only from a record
+that is current for the live document, by one rule: the record's `content_sha256` equals
+the document's, or, for a document stored without a hash, its `doc_version` equals the
+document's version (`document_parses.is_current`, and `current_semi_join` as its SQL
+form). Text identity, not the version: a metadata-only write moves the document's version
+but leaves its text and hash, so the record stays current (most such writes write none),
+and the document keeps its properties and stays in the filter. A document whose text no
+record holds yet lists `properties: null` and matches no filter.
+
+`property_equals` (up to 4 pairs) is a semi-join inside the list's statement over
+`loom.documents`: the `(namespace, source_uri, content_sha256)` keys of the listed
+namespaces' current records that hold every pair (`mapContains` first, so a key the
+record lacks never matches). It reads the records' key ranges and their
+`content_sha256`, `doc_version` and `properties` columns, never a document's text. A
+source's mirrored copies are kept by their own records, read in the selection's batches
+(`source_listing`). It selects rather than lists a folder, so it does not combine with
+`delimiter` (`list_filters.DELIMITER_EXCLUSIVE`). The properties and anchor warning counts
+of a page's rows, by time or in a folder, are one point read of the page's records
+(`document_parses.page_parses`), and a row's `properties` ride whatever its `fields` name,
+as its `anchor_warnings` do, so a reader never names a field an older build would refuse.
 
 ## Following code
 
@@ -368,6 +401,10 @@ conflicting entry answers `conflict` in `outcomes`, and the others are written; 
 Postgres authority a refused commit is sent again without the guarded entry whose head
 moved.
 
+`knowledge.get` answers what a guarded edit sends back: the revision, and the title,
+description, tags and metadata, which a text write replaces whole, so an edit that left one
+out would clear it.
+
 ### What a write answers
 
 Every answer carries `outcome`, `revision` (the live revision after the call, 0 when none
@@ -382,6 +419,39 @@ to null on the wire, so an SDK decodes the answer of a build that predates them:
 | `knowledge.update_metadata`         | `updated` when the title, description or tags changed or `reindex` rewrote the chunks; else `unchanged`; with a guard, `conflict`                                       |
 | each `knowledge.bulk_add` entry     | `published`; `unchanged` for an entry `replace` skipped or a guarded one the document holds; `conflict`; `refused` (with `refused.code`) for one a required suite holds |
 
+### From the Library
+
+The dashboard guards every Library write of one document through one helper,
+`frontend/src/lib/guardedWrite.ts`, and shows every conflict with one component,
+`frontend/src/components/WriteConflictNotice.tsx`:
+
+- **The guard.** An add sends `expected_revision: 0`. A replace, an edit of details and a
+  delete send the revision the view loaded: the preview's `knowledge.get`, or else one
+  read as the dialog opens or as the delete is confirmed (`liveRevision`, a
+  `knowledge.get` of the first line, so only that line is sent). A delete that finds
+  nothing live sends `0`. A document at revision 0 is written without the field, as
+  [the guard](#the-guard) asks.
+- **The list row.** A row's dialog is filled from its `knowledge.list` row, which serves
+  no revision and can be older than the revision read. `changedSinceListed` compares the
+  row's `ingested_at`, title and tags with the read's: a write of the text renews
+  `ingested_at`, and an edit of details keeps it but can change the title or tags, so a
+  difference means the document changed since the list was read, and the dialog or the
+  delete sends nothing. The check does not compare the description, so it does not see
+  an edit of the description alone, and the guard sees no edit of details, which keeps
+  the revision.
+- **A file.** An ingest meets its guard only when its job publishes, after the
+  extraction, so the dialog compares the live revision with the guard before it uploads,
+  and reads it again when the job fails `revision_conflict`; that read gives the
+  revision but no writer.
+- **The answer.** `conflictOf` reads `outcome: "conflict"` and `current`; the notice
+  prints the live revision, its writer and write time, and the served `note` as it is,
+  and keeps the form as typed. An answer without `outcome` comes from a build a release
+  behind, which stored the write, and is read as stored.
+
+A batch upload sends no guard for the documents it replaces, since `knowledge.list`
+serves no revision, and `expected_revision: 0` for its new files.
+`knowledge.bulk_delete` and `knowledge.move` take no `expected_revision`.
+
 ### During a rolling upgrade
 
 A build a release behind takes the same key only for its ingests, restores, moves,
@@ -395,7 +465,9 @@ a write stored after its first retirement. Under the Postgres authority such a w
 refused with 409 `PRECONDITION_FAILED`, or answered as a `conflict` when it is guarded. A
 build a release behind answers without `outcome` or `outcomes`, which every SDK reads as
 null, and ignores `expected_revision`: it names the field in `ignored_args`, except in a
-`knowledge.bulk_add` entry, which it drops ([rolling upgrades](rolling-upgrades.md)).
+`knowledge.bulk_add` entry, which it drops ([rolling upgrades](rolling-upgrades.md)). Its
+`knowledge.get` answers no `description`, so an edit that read there sends none back and
+stores the document without one.
 
 The SDKs tell such an answer by the field only a build that applied the guard sends.
 `server/operations/applied_fields.py` names, per op, the request fields a client checks
@@ -600,7 +672,8 @@ text says, and no model reads it.
 - `server/knowledge/app/document_effects.py`: `after_publish`, `after_publish_many`,
   `after_delete`.
 - `server/knowledge/app/anchor_views.py`: `read`, `outline`.
-- `server/knowledge/store/document_parses.py`, `server/knowledge/store/document_anchors.py`.
+- `server/knowledge/store/document_parses.py`: `is_current`, `current_semi_join`,
+  `page_parses`; `server/knowledge/store/document_anchors.py`.
 - `server/code/app/anchor_follow.py`: `follow_to`, `follow`, `retry_unparsed`,
   `recheck_rows`, `catch_up`, `AnchorSubject`.
 - `server/code/app/anchor_reads.py`: `RepoReads`, `MirrorLimits`, `Cursor`.
@@ -612,6 +685,9 @@ text says, and no model reads it.
 - `server/knowledge/app/writes.py`: `prepare_text`, `commit_text`,
   `_store_bulk_under_claim`; `server/knowledge/domain/write_outcome.py`: `Outcome`,
   `live_of`.
+- `frontend/src/lib/guardedWrite.ts`: `CREATE_ONLY`, `overRevision`, `conflictOf`,
+  `liveConflict`, `changedSinceListed`, `useOpenedRevision`;
+  `frontend/src/components/WriteConflictNotice.tsx`.
 - `server/knowledge/app/list_directory.py`: `list_directory`, the folder listing and its
   cursor; `server/knowledge/store/documents.py`: `directory_entries`, `list_rows_at`.
 - `server/knowledge/domain/list_filters.py`: `DELIMITER_EXCLUSIVE`, the filters that refuse

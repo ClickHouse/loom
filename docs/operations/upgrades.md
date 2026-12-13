@@ -259,8 +259,8 @@ nothing and is recorded.
 ## The refresh grant at boot
 
 Every Loom process refuses to boot when its ClickHouse user lacks `SYSTEM REFRESH VIEW` on
-the Loom database ([deployment](./deployment.md)): an erasure waits on the spend rollup's
-refresh and refreshes the spelling roll-up with it. Before the upgrade, check the grant as
+the Loom database ([deployment](./deployment.md)): an erasure waits on the refresh of the
+spend rollup and of the spelling roll-up. Before the upgrade, check the grant as
 that user: `CHECK GRANT SYSTEM REFRESH VIEW ON loom.*` must answer 1 (name the database
 `LOOM_CH_DATABASE` sets), or run `loom doctor` from the new image with the deployment's
 settings, whose `clickhouse_preflight` line fails with the `GRANT` to run. A
@@ -718,6 +718,14 @@ Upgrading to the first release after 1.4 does not roll: it is
     build serves: a row an older build stores after it has no hint
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 185). From v1.4.1 or
     older, upgrade to v1.4.2 first, except by [the full stop](#the-full-stop-from-14).
+23. Moving to a build whose every erasure deletes its scope's rows: once the newer build
+    serves alone, a roll forward after a rollback included, run
+    `loom erasure-re-verify --purge` and then `loom erasure-re-verify --purge --resume`
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 249). An older build
+    tombstoned the rows of an erasure that did not ask for `purge`, and of every
+    single-namespace erasure, so the rows' content stayed in the tables. The run counts
+    the rows each such saga stamped and deletes them, and nothing written since
+    ([maintenance](./maintenance.md#erasure)).
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in

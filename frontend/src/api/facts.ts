@@ -168,6 +168,10 @@ export interface FactRow {
   source_keys: string[];
   sources: FactSourceRef[];
   stale: boolean;
+  // The accepted entity type of each end, "" when it has none; absent from a server a
+  // release behind.
+  subject_type?: string;
+  object_type?: string;
 }
 
 export async function listFacts(

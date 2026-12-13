@@ -5,8 +5,8 @@ deleted leave at the check that follows its beat, two processes that sweep one n
 at once leave each posting once, and a process stopped between a reset's delete and its
 sweep fills the namespace again.
 
-A defect these fail on: a fill that reads a chunk an erasure stamped or deleted, an
-erasure step that deletes before a running fill's rows land, a check that never runs
+A defect these fail on: a fill that writes the postings of a chunk an erasure deleted,
+an erasure step that deletes before a running fill's rows land, a check that never runs
 because the last one is recent, an orphan removed without its second read, postings
 stored twice under two keys, and a reset that leaves a namespace without postings.
 
@@ -28,7 +28,6 @@ from server.core.ch import CHClient
 from server.erasure.app import saga_steps
 from server.erasure.app.saga_steps import USER_STEPS
 from server.erasure.store import census, steps_memory
-from server.erasure.store.mutations import purge_scope
 from server.knowledge.domain import chunk_terms as terms
 from server.knowledge.store import chunk_terms as store
 from server.knowledge.store import chunks as chunks_repo
@@ -112,10 +111,9 @@ async def _stored_before_the_view(ch: CHClient, org: str) -> None:  # noqa: F811
     assert await _postings(ch, org) == Counter()
 
 
-async def _residue(ch: CHClient, org: str, purge: bool) -> tuple[int, int]:  # noqa: F811
+async def _residue(ch: CHClient, org: str) -> tuple[int, int]:  # noqa: F811
     """What the census counts for alice in the postings and in the chunks."""
-    with purge_scope(purge):
-        found = await census.table_residue(org, "user_id", "alice", ch=ch, spellings=["alice"])
+    found = await census.table_residue(org, "user_id", "alice", ch=ch, spellings=["alice"])
     return int(found["loom.chunk_terms"]), int(found["loom.chunks"])
 
 
@@ -134,20 +132,18 @@ async def _team(ch: CHClient, org: str) -> Counter[Posting]:  # noqa: F811
 
 
 @pytest.mark.destructive
-@pytest.mark.parametrize("purge", [False, True])
 async def test_erase_a_user_then_reset_and_refill_leaves_a_zero_census(
     ch: CHClient,  # noqa: F811
-    purge: bool,
 ) -> None:
     """After a user's erasure, a reset deletes the namespace's postings and the sweep
     writes them again from loom.chunks: the other writers' come back and the user's do
-    not, in a purge and outside one, and the census counts none. Fails when the fill
-    reads a chunk the erasure stamped (outside a purge the row is still stored), or
-    when a reset leaves the namespace without the postings of the chunks that stay."""
+    not, and the census counts none. Fails when the fill reads a chunk of the user the
+    erasure left stored, or when a reset leaves the namespace without the postings of
+    the chunks that stay."""
     org = unique_org("fill-reset")
     kept = await _team(ch, org)
     assert await _step(ch, org) == "complete"
-    assert await _erase(USER_STEPS, org, "alice", purge) == 2
+    assert await _erase(USER_STEPS, org, "alice") == 2
     assert await _postings(ch, org) == kept
 
     await ch.execute(_RESET_ROW, params={"org": org, "ns": NS})
@@ -155,7 +151,7 @@ async def test_erase_a_user_then_reset_and_refill_leaves_a_zero_census(
     assert await _postings(ch, org) == kept  # the row says `filling`; nothing is deleted yet
     assert await _step(ch, org, later_s=terms.RESET_HOLD_SECONDS) == "filled"
     assert await _postings(ch, org) == kept
-    assert await _residue(ch, org, purge) == (0, 0)
+    assert await _residue(ch, org) == (0, 0)
     assert await _step(ch, org, later_s=terms.COMPLETE_HOLD_SECONDS) == "complete"
     state = await _state(ch, org)
     assert (state.value, state.detail["reset"]) == (terms.COMPLETE, state.reset)
@@ -179,10 +175,8 @@ class _FillHeld:
 
 
 @pytest.mark.destructive
-@pytest.mark.parametrize("purge", [False, True])
 async def test_an_erasure_during_a_fill_batch_leaves_no_posting(
     ch: CHClient,  # noqa: F811
-    purge: bool,
 ) -> None:
     """A fill statement reads the user's chunks, the chunk step of the user's erasure
     ends, and the statement's rows land after it. The postings step finds the fill's
@@ -207,15 +201,14 @@ async def test_an_erasure_during_a_fill_batch_leaves_no_posting(
     try:
         assert await _step(_Later(_FillHeld(ch, held)), org) == "filled"  # type: ignore[arg-type]
         assert await _postings(ch, org) == Counter()
-        with purge_scope(purge):
-            await dict(USER_STEPS)["chunks.supersede"](org, "alice")
-            erased = await saga_steps._step_erase_chunk_terms_by_user(org, "alice", sleep=sleep)
+        await dict(USER_STEPS)["chunks.supersede"](org, "alice")
+        erased = await saga_steps._step_erase_chunk_terms_by_user(org, "alice", sleep=sleep)
         if not slept:
             await land()  # a step that did not wait: the rows land after its delete
     finally:
         await ch.execute(f"DROP TABLE IF EXISTS {held}")
     assert await _postings(ch, org) == kept
-    assert await _residue(ch, org, purge) == (0, 0)
+    assert await _residue(ch, org) == (0, 0)
     assert erased == 2
     [waited] = slept
     assert terms.FENCE_SECONDS - 60 <= waited <= terms.FENCE_SECONDS

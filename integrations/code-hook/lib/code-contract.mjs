@@ -1,8 +1,9 @@
 // The code hook's closed sets and limits. Constants only, with no imports, so
-// an adapter reads them without loading the policy. lib/code-policy.mjs
-// re-exports them. Each but LOCAL_DIFF_CAP, the hook's own, equals the
-// server's (server/code/domain/clients.py, server/code/domain/hook_events.py
-// and server/code/api/models_hooks.py), which drops an event whose decision,
+// an adapter, the entry and the OpenCode plugin read them without loading the
+// policy. lib/code-policy.mjs re-exports them. Each but LOCAL_DIFF_CAP and
+// HOOK_DEADLINE_MS, the hook's own, equals the server's
+// (server/code/domain/clients.py, server/code/domain/hook_events.py and
+// server/code/api/models_hooks.py), which drops an event whose decision,
 // reason or follow it does not hold, or whose path, pattern or tokens exceed
 // what it takes; tests/unit/test_code_hook_contract.py checks that they agree.
 
@@ -104,3 +105,11 @@ export const CHANGED_PATHS_CAP = 5000;
 /** More files than this between the base and HEAD and asOf: nothing in the
  *  checkout is answered (base_diff_capped). */
 export const LOCAL_DIFF_CAP = 20_000;
+
+/** How long the hook holds one call, network included: the entry
+ *  (hooks/loom-code-shunt.mjs) ends within it, under the 5 s timeout
+ *  hooks.json gives each handler, and the OpenCode plugin (opencode/plugin.mjs)
+ *  waits no longer. A repository lookup the cache cannot answer can hold about
+ *  3 s of it (code.repos gets LOOKUP_BOUND_MS, 2 s, lib/code-policy.mjs), an
+ *  answer what is left. Past it the call runs unjudged. */
+export const HOOK_DEADLINE_MS = 4000;

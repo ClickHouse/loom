@@ -66,9 +66,9 @@ Change it in one loop:
 
 1. Read it: `knowledge.get` answers its `revision` and its text.
 2. Make your edit on that text.
-3. Write it with `knowledge.upsert`: your text with the `title`, `tags` and
-   `metadata` `knowledge.get` answered (an upsert replaces them whole, and
-   clears a description it is not sent), `expected_revision` set to that
+3. Write it with `knowledge.upsert`: your text with the `title`,
+   `description`, `tags` and `metadata` `knowledge.get` answered (an upsert
+   replaces them whole), `expected_revision` set to that
    `revision` (`0` creates only: it stores only when no document is live). A
    document read at `revision` 0 was stored before Loom numbered revisions, and
    no `expected_revision` names it: write it once without the field, which
@@ -112,6 +112,12 @@ what you meant to write.
   inference. `stale` means the content changed after the attestation — treat
   as unverified. Never call `memory.verify` on your own judgement; it is the
   user's act ("yes, that's right, mark it verified").
+- `abstain` and `below_threshold` are answers; `verified: false` or a stale
+  `valid_at` means say so; a moved key answers with `canonical_key`.
+- `code_state: changed` means the code the memory is about changed after it
+  was written: check the code before relying on it, then `memory.update` it.
+  `unresolved` means it was renamed or removed and not followed: find it again;
+  `missing` means it is gone.
 
 ## End-of-task review (before you report done)
 

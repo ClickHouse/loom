@@ -28,8 +28,10 @@ anchors of the refusal scope make candidates, and when an anchor lookup or a pas
 lookup follows, is the probe's own rule (`server.memory.store.refusals`): a long served
 text in a scope that holds deletions may send more statements. Under the Postgres
 memory authority the heads and the refusal probe are the authority's own statements:
-the heads are read apart from the bounds, the ledger alone, and the probe matches its
-candidates in Postgres.
+the heads are read apart from the bounds and the ledger alone; the probe reads the sizes
+of every served key's scopes in one statement and matches them in Postgres on one
+connection, one more statement per 2,000 pairs of user and fingerprint when a scope
+holds a deletion.
 
 `scope_coverage` states what such a read of a namespace would cover, at one instant or
 at the two ends of a period, from the same inputs and with no key, value or row read.
@@ -518,8 +520,10 @@ async def _refused[K](
     """The keys whose served text matches a refusal. The groups whose sizes were read
     with the ledger, for the keys each still holds, are matched against them in one
     statement, and none is sent when no scope holds anything; a group the fence took
-    a key from, every group under the Postgres authority, and each key of a group
-    that matched, is probed whole."""
+    a key from, and each key of a group that matched, is probed whole. Under the
+    Postgres authority every served key is probed in one batch (`_refused_postgres`)."""
+    if pg.enabled():
+        return await _refused_postgres(org, namespace, answers)
     ch = get_client()
     refused: set[K] = set()
 
@@ -551,6 +555,25 @@ async def _refused[K](
             if await matches(*group, [key]):
                 refused.add(key)
     return refused
+
+
+async def _refused_postgres[K](org: str, namespace: str, answers: dict[K, KeyAnswer]) -> set[K]:
+    """The keys whose served text matches a refusal under the Postgres authority: one
+    probe per served key, in the scope of its group (`_probe_groups`), all matched by
+    one `refused_values_many` on one connection."""
+    keys: list[K] = []
+    probes: list[ReadProbe] = []
+    for (user_id, erasure_only), group in _probe_groups(answers).items():
+        for key in group:
+            if (row := answers[key].row) is not None:
+                keys.append(key)
+                probes.append(
+                    refusal_store.read_probe(
+                        (org, namespace, user_id), [row.value], erasure_only=erasure_only
+                    )
+                )
+    matched = await refusal_store.refused_values_many(probes)
+    return {key for key, hit in zip(keys, matched, strict=True) if hit}
 
 
 def _coverage(

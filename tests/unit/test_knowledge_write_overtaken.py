@@ -49,10 +49,16 @@ class _Writes(_Store):
         monkeypatch.setattr(knowledge_repo, "count_matching_chunk_hashes", zero)
 
     async def get_one(
-        self, org: str, namespace: str, uri: str, *, include_superseded: bool = False
+        self,
+        org: str,
+        namespace: str,
+        uri: str,
+        *,
+        include_superseded: bool = False,
+        own_write: bool = False,
     ) -> documents_repo.DocumentRow | None:
         found = await documents_repo.get_many_by_uris(
-            org, namespace, [uri], include_superseded=include_superseded
+            org, namespace, [uri], include_superseded=include_superseded, own_write=own_write
         )
         return found[0] if found else None
 
@@ -75,12 +81,18 @@ class _Writes(_Store):
         )
 
     async def get_many_by_uris(
-        self, org: str, namespace: str, uris: list[str], *, include_superseded: bool = False
+        self,
+        org: str,
+        namespace: str,
+        uris: list[str],
+        *,
+        include_superseded: bool = False,
+        own_write: bool = False,
     ) -> list[documents_repo.DocumentRow]:
         if uris:  # the store reads nothing for no source
             self.log.append("rows read")
         return await super().get_many_by_uris(
-            org, namespace, uris, include_superseded=include_superseded
+            org, namespace, uris, include_superseded=include_superseded, own_write=own_write
         )
 
     async def document_versions(self, org: str, namespace: str, uris: list[str]) -> dict[str, int]:

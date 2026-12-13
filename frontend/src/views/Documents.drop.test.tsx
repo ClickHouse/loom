@@ -17,6 +17,8 @@ const api = vi.hoisted(() => ({
   ingestKnowledge: vi.fn(),
   knowledgeIngestStatus: vi.fn(),
   addKnowledge: vi.fn(),
+  // Nothing is live at the dropped file's address.
+  liveRevision: vi.fn(async () => null),
 }));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
 
@@ -138,7 +140,11 @@ describe("dropping into an empty collection", () => {
         await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
         expect(api.uploadKnowledgeFile.mock.calls[0][0]).toEqual({ org: "acme", namespace: "col-runbooks" });
         expect(api.uploadKnowledgeFile.mock.calls[0][1]).toBe(file);
-        expect(api.ingestKnowledge.mock.calls[0][1]).toMatchObject({ upload_id: "up-1", source_uri: "notes.txt" });
+        expect(api.ingestKnowledge.mock.calls[0][1]).toMatchObject({
+          upload_id: "up-1",
+          source_uri: "notes.txt",
+          expected_revision: 0,
+        });
         await userEvent.click(screen.getByRole("button", { name: "Add document" }));
         expect(screen.queryByDisplayValue("notes.txt")).not.toBeInTheDocument();
       }
