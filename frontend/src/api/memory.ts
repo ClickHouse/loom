@@ -260,8 +260,12 @@ const DECLARABLE_SOURCE_CLASSES = new Set(["derived", "external", "imported"]);
 
 /** The identity of a row read with `getMemory`, for a write back to that row:
  *  memory.get may answer with another agent's or session's row, and a write under
- *  the caller's identity would land on a second row beside it. */
-export function rowIdentity(id: Identity, row: MemoryDetail): Identity & { user_id: string; session_id: string } {
+ *  the caller's identity would land on a second row beside it. A list row that carries
+ *  its writer gives the identity its read by key takes. */
+export function rowIdentity(
+  id: Identity,
+  row: Pick<MemoryDetail, "agent" | "user_id" | "session_id">,
+): Identity & { user_id: string; session_id: string } {
   return {
     ...id,
     agent: row.agent || id.agent,

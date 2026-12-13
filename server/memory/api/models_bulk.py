@@ -272,6 +272,13 @@ class MemorySetFromMessagesInput(_Identity):
     # it. Needs session_id; applies only in a namespace that is the caller's own
     # (namespace.get own), elsewhere it is named in ignored_args. Default false.
     proposed: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Before writing, reject the caller's waiting session memories in this namespace last
+    # written before this instant and older than memory_capture_proposal_ttl_days
+    # (`expired`), then the oldest of those past memory_capture_proposal_cap (`backlog`).
+    # Applies only where `proposed` would; without `proposed` (review turned off while
+    # some still wait) the batch is served as usual. UTC; a later instant counts as now.
+    # Default none (with proposed, only the ceiling of three times the cap applies).
+    expire_offered_before: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # Per-call workflow override. Empty = default pipeline
     # (fetch_existing → llm_extract → hash_dedup → bulk_write). Each step ID names
     # a registered step (loom.fetch_existing_memories / loom.llm_extract /
@@ -296,8 +303,9 @@ class MemorySetFromMessagesInput(_Identity):
     def _capture_review(self) -> MemorySetFromMessagesInput:
         if self.proposed and self.session_id == SENTINEL:
             raise ValueError("proposed holds one session's memories: send session_id")
-        if self.proposed and self.record_schema is not None:
-            raise ValueError("proposed does not apply to record_schema")
+        reviewed = self.proposed or self.expire_offered_before is not None
+        if reviewed and self.record_schema is not None:
+            raise ValueError("proposed and expire_offered_before do not apply to record_schema")
         return self
 
     # Fallback valid_at for facts the extractor gave no start, or one on a later day than
@@ -383,7 +391,7 @@ class MemorySetFromMessagesOutput(BaseModel):
     adopted: int = 0
     # Request fields the server did not apply: unknown keys, `agent_learnings=true`
     # while the deployment setting memory_extract_agent_learnings is off, and
-    # `proposed` in a namespace that is not the caller's own.
+    # `proposed` and `expire_offered_before` in a namespace that is not the caller's own.
     ignored_args: list[str] = Field(default_factory=list)
     # Which planner cut them: whole | size. With `segments`
     # this makes the segmentation fire rate one GROUP BY on agent_events

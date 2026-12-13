@@ -3860,6 +3860,14 @@ class MemorySettings(BaseModel):
     # queue nobody is deciding, not a page. A decision whose keys hold more pending
     # proposals than this is refused with a 422.
     memory_proposals_scan_cap: Annotated[int, LIVE] = Field(default=2000, ge=1)
+    # Days a session memory waiting for its writer's review (capture review) is kept once it
+    # has been offered to them; older offered ones are rejected as `expired` at the writer's
+    # next capture. A deployment setting, not a namespace one.
+    memory_capture_proposal_ttl_days: Annotated[int, LIVE] = Field(default=14, ge=1, le=365)
+    # Offered session memories one writer keeps waiting in a namespace: past it the oldest
+    # are rejected as `backlog` at the next capture, and past three times it the oldest of
+    # all waiting ones. A deployment setting, not a namespace one.
+    memory_capture_proposal_cap: Annotated[int, LIVE] = Field(default=30, ge=1, le=1000)
     # Seconds the entity vocabulary of a namespace's summaries is cached for the summary
     # read leg.
     memory_summary_entity_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
@@ -5965,6 +5973,11 @@ class ProviderSettings(ModelSettings):
     embedding_worker_enabled: bool = True
     # Seconds between recovery worker passes while there is work.
     embedding_worker_interval_seconds: int = 5
+    # Stubs one recovery worker pass embeds, and the memories its orphan scans read.
+    embedding_worker_batch_size: Annotated[int, LIVE] = Field(default=100, ge=1, le=20_000)
+    # Embedding calls one recovery worker pass has in flight (1: one at a time), each for
+    # one org's stubs; an org with more than a pass's stubs over this value is split up.
+    embedding_worker_concurrency: Annotated[int, LIVE] = Field(default=1, ge=1, le=64)
     # Sleep after an idle embedding recovery pass (nothing to embed);
     # `embedding_worker_interval_seconds` resumes once a pass writes a row.
     embedding_worker_idle_interval_seconds: int = 30
@@ -7052,6 +7065,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.set_access": 5000,
     "code.repo.set_documents": 3000,
     "code.repo.set_source": 3000,
+    # One sequentially consistent read of the org's groups (at most 201 rows), one
+    # directory read and the admin checks of the members of the groups the caller reads
+    # whole.
+    "code.repo_group.list": 500,
+    # One fresh read, at most 32 admin checks, a gate read, one insert under a claim;
+    # a create adds the org's count read.
+    "code.repo_group.set": 1000,
+    "code.repo_group.delete": 1000,
     "code.repos": 800,
     # one FINAL point read on the brief's sort-key prefix; a miss builds
     # the brief (one impact read seeding ≤ 20 bounded op reads, gathered)

@@ -93,6 +93,9 @@ OpName = Literal[
     "code.repo.set_access",
     "code.repo.set_documents",
     "code.repo.set_source",
+    "code.repo_group.delete",
+    "code.repo_group.list",
+    "code.repo_group.set",
     "code.repos",
     "code.review_brief",
     "code.scip_ingest",
@@ -575,6 +578,9 @@ OP_NAMES: tuple[str, ...] = (
     "code.repo.set_access",
     "code.repo.set_documents",
     "code.repo.set_source",
+    "code.repo_group.delete",
+    "code.repo_group.list",
+    "code.repo_group.set",
     "code.repos",
     "code.review_brief",
     "code.scip_ingest",
@@ -1604,6 +1610,42 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         3000,
+        True,
+        False,
+    ),
+    "code.repo_group.delete": OpSpec(
+        "code.repo_group.delete",
+        "CodeRepoGroupDeleteInput",
+        "CodeRepoGroupDeleteBody",
+        "CodeRepoGroupDeleteOutput",
+        True,
+        "viewer",
+        "experimental",
+        1000,
+        True,
+        False,
+    ),
+    "code.repo_group.list": OpSpec(
+        "code.repo_group.list",
+        "CodeRepoGroupListInput",
+        "CodeRepoGroupListBody",
+        "CodeRepoGroupListOutput",
+        True,
+        "viewer",
+        "experimental",
+        500,
+        False,
+        True,
+    ),
+    "code.repo_group.set": OpSpec(
+        "code.repo_group.set",
+        "CodeRepoGroupSetInput",
+        "CodeRepoGroupSetBody",
+        "CodeRepoGroupSetOutput",
+        True,
+        "viewer",
+        "experimental",
+        1000,
         True,
         False,
     ),
@@ -8691,6 +8733,7 @@ class CodeIndexStatusOutput(TypedDict, total=False):
     chunks_embedded: NotRequired[int]
     embedding_coverage: NotRequired[float]
     event_coverage: NotRequired[Optional["EventCoverage"]]
+    groups: NotRequired[list[str]]
 
 
 class CodeCompilerTier(TypedDict, total=False):
@@ -9330,6 +9373,84 @@ class CodeRepoSetSourceOutput(TypedDict, total=False):
     warning: NotRequired[str]
 
 
+class CodeRepoGroupDeleteInput(TypedDict, total=False):
+    "A maintainer (admin) of every member deletes a repository group."
+
+    org: NotRequired[str]
+    repo_group: Required[str]
+
+
+class CodeRepoGroupDeleteBody(TypedDict, total=False):
+    "A maintainer (admin) of every member deletes a repository group."
+
+    org: NotRequired[str]
+    repo_group: Required[str]
+
+
+class CodeRepoGroupDeleteOutput(TypedDict, total=False):
+    repo_group: Required[str]
+    deleted: Required[bool]
+    members: NotRequired[list[str]]
+
+
+class CodeRepoGroupListInput(TypedDict, total=False):
+    "The repository groups the caller can see: those with a member the caller reads."
+
+    org: NotRequired[str]
+    member: NotRequired[str]
+
+
+class CodeRepoGroupListBody(TypedDict, total=False):
+    "The repository groups the caller can see: those with a member the caller reads."
+
+    org: NotRequired[str]
+    member: NotRequired[str]
+
+
+class CodeRepoGroupListOutput(TypedDict, total=False):
+    groups: Required[list["RepoGroup"]]
+
+
+class RepoGroup(TypedDict, total=False):
+    repo_group: Required[str]
+    members: Required[list[str]]
+    description: NotRequired[str]
+    readable: Required[bool]
+    maintainer: Required[bool]
+    unreadable: NotRequired[list[str]]
+    hidden_members: NotRequired[int]
+    not_indexed: NotRequired[int]
+    version: NotRequired[int]
+    updated_at: NotRequired[str]
+
+
+class CodeRepoGroupSetInput(TypedDict, total=False):
+    "A maintainer (admin) of every member, old and new, creates or replaces a repository"
+
+    org: NotRequired[str]
+    repo_group: Required[str]
+    members: Required[list[str]]
+    description: NotRequired[str]
+    if_version: NotRequired[Optional[int]]
+
+
+class CodeRepoGroupSetBody(TypedDict, total=False):
+    "A maintainer (admin) of every member, old and new, creates or replaces a repository"
+
+    org: NotRequired[str]
+    repo_group: Required[str]
+    members: Required[list[str]]
+    description: NotRequired[str]
+    if_version: NotRequired[Optional[int]]
+
+
+class CodeRepoGroupSetOutput(TypedDict, total=False):
+    group: Required["RepoGroup"]
+    created: Required[bool]
+    added: NotRequired[list[str]]
+    removed: NotRequired[list[str]]
+
+
 class CodeReposInput(TypedDict, total=False):
     "List readable repositories and permitted request-only or adoption metadata."
 
@@ -9383,6 +9504,7 @@ class CodeRepoSummary(TypedDict, total=False):
     classification: NotRequired[str]
     my_status: NotRequired[str]
     my_role: NotRequired[str]
+    groups: NotRequired[list[str]]
     source: NotRequired[str]
     stage: NotRequired[str]
     stage_detail: NotRequired[str]
@@ -10375,6 +10497,7 @@ class ConflictRow(TypedDict, total=False):
     pinned: Required[bool]
     created_at: Required[str]  # date-time as ISO-8601 text
     conflict_with: Required[list[str]]
+    conflict_with_hidden: NotRequired[bool]
     content_sha256: NotRequired[str]
     sensitivity: NotRequired[str]
     capture_origin: NotRequired[str]
@@ -20133,6 +20256,7 @@ class MemoryHealthOutput(TypedDict, total=False):
     top_recalled: NotRequired[list["MemoryHealthTopRow"]]
     staleness: NotRequired["MemoryHealthStaleness"]
     footprint: NotRequired["MemoryHealthFootprint"]
+    conflicted: NotRequired[Optional[int]]
 
 
 class MemoryHealthTypeRow(TypedDict, total=False):
@@ -21497,6 +21621,8 @@ class MemoryProposalsInput(TypedDict, total=False):
     cursor: NotRequired[str]
     count_only: NotRequired[bool]
     mine: NotRequired[bool]
+    offered_before: NotRequired[Optional[str]]
+    corrected: NotRequired[bool]
 
 
 class MemoryProposalsBody(TypedDict, total=False):
@@ -21511,6 +21637,8 @@ class MemoryProposalsBody(TypedDict, total=False):
     cursor: NotRequired[str]
     count_only: NotRequired[bool]
     mine: NotRequired[bool]
+    offered_before: NotRequired[Optional[str]]
+    corrected: NotRequired[bool]
 
 
 class MemoryProposalsOutput(TypedDict, total=False):
@@ -21518,6 +21646,9 @@ class MemoryProposalsOutput(TypedDict, total=False):
     total: NotRequired[int]
     next_cursor: NotRequired[str]
     policy: NotRequired["ProposalPolicy"]
+    expiring_3d: NotRequired[int]
+    corrected_7d: NotRequired[int]
+    capture_ttl_days: NotRequired[int]
 
 
 class MemoryProposal(TypedDict, total=False):
@@ -21550,6 +21681,7 @@ class MemoryProposal(TypedDict, total=False):
     same_text_keys: NotRequired[list[str]]
     same_text_total: NotRequired[int]
     kept_tags: NotRequired[list[str]]
+    expiring: NotRequired[bool]
 
 
 class ProposalAdviceReason(TypedDict, total=False):
@@ -22577,6 +22709,7 @@ class MemorySetFromMessagesInput(TypedDict, total=False):
     coverage_sweep: NotRequired[Optional[bool]]
     agent_learnings: NotRequired[Optional[bool]]
     proposed: NotRequired[bool]
+    expire_offered_before: NotRequired[Optional[str]]
     pipeline_steps: NotRequired[list[dict[str, Any]]]
     valid_at: NotRequired[Optional[str]]
     defer: NotRequired[bool]
@@ -22621,6 +22754,7 @@ class MemorySetFromMessagesBody(TypedDict, total=False):
     coverage_sweep: NotRequired[Optional[bool]]
     agent_learnings: NotRequired[Optional[bool]]
     proposed: NotRequired[bool]
+    expire_offered_before: NotRequired[Optional[str]]
     pipeline_steps: NotRequired[list[dict[str, Any]]]
     valid_at: NotRequired[Optional[str]]
     defer: NotRequired[bool]

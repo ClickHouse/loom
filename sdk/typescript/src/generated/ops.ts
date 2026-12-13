@@ -1371,6 +1371,7 @@ export interface CodeIndexStatusOutput {
   chunks_embedded?: number;
   embedding_coverage?: number;
   event_coverage?: EventCoverage | null;
+  groups?: string[];
 }
 
 export interface CodeMapInput {
@@ -1733,6 +1734,54 @@ export interface CodeRepoSetSourceOutput {
   warning?: string;
 }
 
+export interface CodeRepoGroupDeleteInput {
+  org?: string;
+  repo_group: string;
+}
+
+export interface CodeRepoGroupDeleteOutput {
+  repo_group: string;
+  deleted: boolean;
+  members?: string[];
+}
+
+export interface CodeRepoGroupListInput {
+  org?: string;
+  member?: string;
+}
+
+export interface RepoGroup {
+  repo_group: string;
+  members: string[];
+  description?: string;
+  readable: boolean;
+  maintainer: boolean;
+  unreadable?: string[];
+  hidden_members?: number;
+  not_indexed?: number;
+  version?: number;
+  updated_at?: string;
+}
+
+export interface CodeRepoGroupListOutput {
+  groups: RepoGroup[];
+}
+
+export interface CodeRepoGroupSetInput {
+  org?: string;
+  repo_group: string;
+  members: string[];
+  description?: string;
+  if_version?: number | null;
+}
+
+export interface CodeRepoGroupSetOutput {
+  group: RepoGroup;
+  created: boolean;
+  added?: string[];
+  removed?: string[];
+}
+
 export interface CodeReposInput {
   org?: string;
   namespace?: string;
@@ -1767,6 +1816,7 @@ export interface CodeRepoSummary {
   classification?: string;
   my_status?: string;
   my_role?: string;
+  groups?: string[];
   source?: string;
   stage?: string;
   stage_detail?: string;
@@ -2395,6 +2445,7 @@ export interface ConflictRow {
   pinned: boolean;
   created_at: string; // date-time
   conflict_with: string[];
+  conflict_with_hidden?: boolean;
   content_sha256?: string;
   sensitivity?: string;
   capture_origin?: string;
@@ -9568,6 +9619,7 @@ export interface MemoryHealthOutput {
   top_recalled?: MemoryHealthTopRow[];
   staleness?: MemoryHealthStaleness;
   footprint?: MemoryHealthFootprint;
+  conflicted?: number | null;
 }
 
 export interface MemoryHistoryInput {
@@ -10444,6 +10496,8 @@ export interface MemoryProposalsInput {
   cursor?: string;
   count_only?: boolean;
   mine?: boolean;
+  offered_before?: string | null;
+  corrected?: boolean;
 }
 
 export interface MemoryProposal {
@@ -10476,6 +10530,7 @@ export interface MemoryProposal {
   same_text_keys?: string[];
   same_text_total?: number;
   kept_tags?: string[];
+  expiring?: boolean;
 }
 
 export interface ProposalAdviceReason {
@@ -10512,6 +10567,9 @@ export interface MemoryProposalsOutput {
   total?: number;
   next_cursor?: string;
   policy?: ProposalPolicy;
+  expiring_3d?: number;
+  corrected_7d?: number;
+  capture_ttl_days?: number;
 }
 
 export interface MemoryProvenanceInput {
@@ -11133,6 +11191,7 @@ export interface MemorySetFromMessagesInput {
   coverage_sweep?: boolean | null;
   agent_learnings?: boolean | null;
   proposed?: boolean;
+  expire_offered_before?: string | null;
   pipeline_steps?: Array<Record<string, unknown>>;
   valid_at?: string | null;
   defer?: boolean;
@@ -15579,6 +15638,9 @@ export type OpName =
   | "code.repo.set_access"
   | "code.repo.set_documents"
   | "code.repo.set_source"
+  | "code.repo_group.delete"
+  | "code.repo_group.list"
+  | "code.repo_group.set"
   | "code.repos"
   | "code.review_brief"
   | "code.scip_ingest"
@@ -16061,6 +16123,9 @@ export interface OpMap {
   "code.repo.set_access": { input: CodeRepoSetAccessInput; output: CodeRepoSetAccessOutput };
   "code.repo.set_documents": { input: CodeRepoSetDocumentsInput; output: CodeRepoSetDocumentsOutput };
   "code.repo.set_source": { input: CodeRepoSetSourceInput; output: CodeRepoSetSourceOutput };
+  "code.repo_group.delete": { input: CodeRepoGroupDeleteInput; output: CodeRepoGroupDeleteOutput };
+  "code.repo_group.list": { input: CodeRepoGroupListInput; output: CodeRepoGroupListOutput };
+  "code.repo_group.set": { input: CodeRepoGroupSetInput; output: CodeRepoGroupSetOutput };
   "code.repos": { input: CodeReposInput; output: CodeReposOutput };
   "code.review_brief": { input: CodeReviewBriefInput; output: CodeReviewBriefOutput };
   "code.scip_ingest": { input: CodeScipIngestInput; output: CodeScipIngestOutput };
@@ -16543,6 +16608,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.repo.set_access", group: "code", method: "repoSetAccess", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "code.repo.set_documents", group: "code", method: "repoSetDocuments", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "code.repo.set_source", group: "code", method: "repoSetSource", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
+  { name: "code.repo_group.delete", group: "code", method: "repoGroupDelete", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
+  { name: "code.repo_group.list", group: "code", method: "repoGroupList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
+  { name: "code.repo_group.set", group: "code", method: "repoGroupSet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "code.repos", group: "code", method: "repos", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.review_brief", group: "code", method: "reviewBrief", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "code.scip_ingest", group: "code", method: "scipIngest", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false },

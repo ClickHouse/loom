@@ -129,7 +129,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    memory remains written. Under Postgres, the commit already includes the revision audit
    row.
 9. **Embed** (`_set_embed`) the value and, when the key carries words, the key, in one
-   batched call where the embedder supports it.
+   batched call where the embedder supports it. A write that replaces a live,
+   searchable value adds that value's text to the same call
+   (`restates.set_retired_text`), for the restate probe in step 13.
 10. **Conflict verdict** (`_set_conflict_verdict`, `memory/app/conflicts.py`
     `check_on_commit`). Peers are active rows of the same type under other keys whose
     cosine reaches the conflict threshold: the type's `dedup_threshold`, else the
@@ -230,6 +232,14 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     revision's entity projection, whose dropped facts they close. A long value is also split
     into `memory_chunks`, fail-open, while those steps run, since neither reads what the
     other writes; a failure of those steps is raised once the chunk write has ended.
+    The restate probe's reads run beside them, since they read rows of other keys only;
+    the flags it finds are written after the response.
+
+**Restatements of a replaced value** (`server/memory/app/restates.py`). A write that
+replaces a live value also probes the replaced text against the rows of other keys and
+flags, one-sided, the rows that still state it
+([a replaced value's restatements](../features/memory/conflicts-and-refusal.md#a-replaced-values-restatements);
+modules, reads and writes in [coding-session control](coding-session-control.md#restatements-of-a-replaced-value)).
 
 **Embedding purpose.** Stored values, key axes, conversation excerpts, summaries and
 chunks use document embeddings, including single-item writes and serial recovery after
@@ -2885,5 +2895,6 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
   [conflicts and refusal](../features/memory/conflicts-and-refusal.md),
   [retention and erasure](../features/memory/retention-and-erasure.md),
   [history and provenance](../features/memory/history-and-provenance.md).
-- [ClickHouse](clickhouse.md), [LLM architecture](llm-architecture.md).
+- [ClickHouse](clickhouse.md), [LLM architecture](llm-architecture.md),
+  [coding-session control](coding-session-control.md).
 - [Operations reference](../reference/operations.md#memory).
