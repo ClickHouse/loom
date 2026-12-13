@@ -112,6 +112,10 @@ what you meant to write.
   inference. `stale` means the content changed after the attestation — treat
   as unverified. Never call `memory.verify` on your own judgement; it is the
   user's act ("yes, that's right, mark it verified").
+- **`code_state`** on a memory about code. `changed` means the code changed
+  after the memory was written: check the code before relying on it, then
+  `memory.update` it. `unresolved` means the code was renamed or removed and
+  not followed: find it again. `missing` means it is gone.
 
 ## End-of-task review (before you report done)
 

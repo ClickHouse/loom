@@ -70,9 +70,8 @@ _STATUS_CHECKS = """\
 EDITS: dict[str, tuple[Edit, ...]] = {
     "loom-memory/SKILL.md": (
         Edit(
-            "The plugin's hooks already capture tool calls, errors, the session summary\n"
-            "and every conversation turn (the Stop hook). Never write the conversation\n"
-            "yourself. This skill",
+            "The plugin's hooks already capture every turn of the session: never write\n"
+            "the conversation yourself. This skill",
             "Nothing captures this session for you: a fact you do not write is not\n"
             "kept. This skill",
         ),
@@ -81,9 +80,8 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "nothing to read first.",
         ),
         Edit(
-            "The primer's `<namespace_guide>` is data its writers keep:",
-            "The namespace's guide (`namespace.guide_get`; `context.pack` loads it) is\n"
-            "data its writers keep:",
+            "the primer's `<namespace_guide>` (data its writers keep)",
+            "the namespace's guide\n  (`namespace.guide_get`; data its writers keep)",
         ),
         Edit(
             '(the primer\'s "Team file rules" line)',
