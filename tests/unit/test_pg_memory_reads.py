@@ -16,6 +16,7 @@ import pytest
 
 from server.core import pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.memory.domain.head_row import HEAD_COLUMNS
 from server.memory.domain.search_types import RowKey
 from server.memory.store import pg_memory
 
@@ -69,8 +70,11 @@ def _head(**over: Any) -> dict[str, Any]:
 def _record(
     row: dict[str, Any], evidence: Any = None, recall: Any = None, recalled_at: Any = None
 ) -> dict[str, Any]:
-    """A head read's record (`pg_memory._COUNTED_ROW`): the stored row and its counters."""
+    """A head read's record (`pg_memory._COUNTED_ROW`): the head's typed columns (the row's
+    own, else `_head`'s), the stored row and its counters."""
+    typed = {**_head(), **row}
     return {
+        **{col: typed.get(col, "") for col in HEAD_COLUMNS},
         "row": pg_memory.encode_row(row),
         "folded_evidence": evidence,
         "folded_recall": recall,
@@ -307,7 +311,7 @@ async def test_keys_by_ids_filter_every_namespace_before_the_pick(fake: _PG) -> 
     # The scope and the tombstone filter run before DISTINCT ON picks a copy of the id.
     assert sql == (
         "SELECT DISTINCT ON (namespace, memory_id) namespace, memory_id, memory_key "
-        "FROM loom.memory_current WHERE memory_id = ANY($1::uuid[]) AND org = $2 "
+        "FROM loom.memory_current c WHERE memory_id = ANY($1::uuid[]) AND org = $2 "
         "AND namespace = ANY($3::text[]) AND user_id = $4 AND session_id = $5 "
         "AND row->>'tombstoned_at' IS NULL ORDER BY namespace, memory_id, version DESC"
     )
@@ -316,12 +320,12 @@ async def test_keys_by_ids_filter_every_namespace_before_the_pick(fake: _PG) -> 
 @pytest.mark.asyncio
 async def test_active_heads_by_ids_pick_among_the_active_copies(fake: _PG) -> None:
     a = str(uuid.uuid4())
-    fake.rows = [{"row": pg_memory.encode_row(_whole_head(a))}]
+    fake.rows = [_record(_whole_head(a))]
     heads = await pg_memory.active_heads_by_ids("o", ["n"], [a], scope=WHOLE_NAMESPACE)
     assert [(h["memory_id"], h["created_at"]) for h in heads] == [(a, datetime(2026, 1, 1))]
     sql, args = fake.only()
     assert args == ([uuid.UUID(a)], "o", ["n"])
-    assert sql.startswith("SELECT DISTINCT ON (namespace, memory_id) row FROM")
+    assert sql.startswith(f"SELECT DISTINCT ON (namespace, memory_id) {pg_memory._HEAD} FROM")
     assert "IS NULL AND coalesce(row->>'status', 'active') = 'active' ORDER BY" in sql
     assert "JOIN" not in sql  # no usage counters: a canonical serves none
 

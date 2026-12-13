@@ -734,8 +734,8 @@ fails the job, so the rebuild starts again from its snapshot.
   index that reads `lease_until` (the deliveries', `jobs`') makes those updates not
   heap-only, which is the price of a partial claim index. `memory_current_newest_live`
   reads `row`, so a revision and a scrub of `memory_current` are not heap-only either,
-  the price of a usage pick that reads one entry per key
-  ([storage authority](storage-authority.md#search)). A queue or counter sets
+  though no statement reads it ([storage authority](storage-authority.md#search));
+  `memory_current` has `fillfactor` 80. A queue or counter sets
   `autovacuum_vacuum_scale_factor = 0` with an absolute threshold, so vacuum runs by
   dead rows, not by table size; a table that grows with content (`memory_current`) gets
   a small scale factor instead, in wave 3. `scope_generations` takes a `fillfactor` in

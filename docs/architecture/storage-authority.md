@@ -216,6 +216,12 @@ included. A commit stores each row without the fields at their default
 default, and every stored field repeats its name. A writer that changes a stored row in
 place (a redaction) merges fields into it, and may store a field at its default.
 
+A head's identity, id, version and content hash are its typed columns, and every head reader
+lays them over the stored row (`head_row`, `pg_memory.decode_head`), so it serves the same
+row whether `row` repeats them or not. `memory_current` leaves a fifth of each page free
+(`fillfactor` 80, `039_memory_current_fillfactor.sql`), room for the new version of a head's
+update on the head's own page.
+
 A stored row always carries `requires_review`, including false. When that field
 is absent, decoding treats a proposed or rejected row as requiring review. Keeping
 false explicit lets an ordinary rejected fact remain correctable without clearing
@@ -936,38 +942,36 @@ ClickHouse retrieves and ranks; Postgres says what is current
   in their `stale_dropped`.
 - **Usage credit.** The row a usage event or a served row lands on, the newest live copy of
   each read key, is picked from the heads (`pg_memory.newest_live_ids`) through
-  `memory_current_newest_live`, which holds the live heads by key, then `updated_at` and
-  commit, then user and session. A served row is picked inside the reader's scope; the
-  recall, cited-used, contradicted and acted credits are picked namespace-wide. A
-  namespace-wide pick reads one index entry and one head per asked key, however many copies
-  the key has. A scoped pick checks the reader's user and session on the index entries, so
-  the newer copies it passes cost index entries, not heads: an old session's pick of a key
-  with 10,000 copies reads about 100 buffers in 0.4 ms. A failed pick raises as any Postgres
-  read does, and the request's credit is not written. The pick can name a head whose
-  delivery is still owed. The usage fold raises the counters in
-  `loom.memory_usage_counters` at once, since they need only the live head the pick named.
-  Its ClickHouse writes, the counters in `loom.memory` and the boost in
+  `memory_current_by_key`: the key's copies inside the reader's scope, the live ones first,
+  then by `updated_at` and commit. A served row is picked inside the reader's scope; the
+  recall, cited-used, contradicted and acted credits are picked namespace-wide. The pick
+  reads each copy of the key with a heap fetch, and the text of a TOASTed row, with no upper
+  bound: a namespace-wide pick of a key with 10,000 copies of 4 kB reads about 77,000
+  buffers in about 59 ms, one with 100 copies about 530 buffers in 0.5 ms, one with a single
+  copy about 20 buffers. The index checks the reader's user on its entries, so a scoped pick
+  reads only its user's copies, and an own-session pick reads the text of its session's
+  copies alone. A failed pick raises as any Postgres read does, and the request's credit is
+  not written. The pick can name a head whose delivery is still owed. The usage fold raises
+  the counters in `loom.memory_usage_counters` at once, since they need only the live head
+  the pick named. Its ClickHouse writes, the counters in `loom.memory` and the boost in
   `loom.memory_reinforcement`, need the row in `loom.memory`, so a fold pass that runs
   before the delivery skips them. Each pass starts from the earliest total whose recall,
   evidence or last recall is ahead of its ClickHouse row, so a skipped recall or evidence
-  credit lands there on the first pass after the delivery. A skipped `used`, `used_cited`
-  or `harm` credit, which moves only the boost, lands the next time the row's totals move.
-- **The index's cost.** Its key and predicate read `row`, so every write that changes `row`
-  is not a heap-only update: a revision of an existing head and a redaction's scrub each
-  write new entries in `memory_current`'s indexes. The usage fold writes its counters in
-  `loom.memory_usage_counters` and never changes `row`. Without the index a pick reads every
-  copy of the key while it holds a pool connection, a cost that grows with the key's copies
-  and that commits queue behind; with it a pick reads one index entry per key. Keying on
-  stored generated columns, as `memory_current_consolidated` does on its flag, would keep
-  only the scrub heap-only, since it changes neither `updated_at` nor `tombstoned_at`; a
-  revision changes `updated_at`. It is not done because adding a stored generated column
-  rewrites `memory_current` under an `ACCESS EXCLUSIVE` lock that stops every read and write
-  of the heads, and a column the writers fill would stay empty in rows a build N-1 writes.
-- **After a rollback the index stays.** A build without the pick leaves the index unused,
-  but `021_memory_current_newest_live.sql` stays recorded, and a boot of a build that
-  carries it refuses a recorded index that is absent. An index dropped anyway is rebuilt
-  with that file's `CREATE INDEX CONCURRENTLY` statement before such a build boots: the
-  runner never rebuilds a recorded file's index.
+  credit lands there on the first pass after the delivery. A skipped `used`, `used_cited` or
+  `harm` credit, which moves only the boost, lands the next time the row's totals move.
+- **No index reads liveness.** An index whose key or predicate reads `row` makes every write
+  that changes `row` (a revision of an existing head, a redaction's scrub) an update that is
+  not heap-only, with new entries in each of `memory_current`'s indexes, so the pick pays
+  for a key's copies instead. `memory_current_newest_live`
+  (`021_memory_current_newest_live.sql`) is such an index, and no statement reads it: the
+  pick and the memories recount ([org quotas](org-quotas.md)) leave liveness out of their
+  filters, which would let the planner choose it. A stored generated column for liveness, as
+  `memory_current_consolidated` keys on its flag, would rewrite `memory_current` under an
+  `ACCESS EXCLUSIVE` lock that stops every read and write of the heads.
+- **A recorded index is rebuilt before boot.** `021_memory_current_newest_live.sql` stays
+  recorded, and a boot of a build that carries it refuses a recorded index that is absent.
+  An index dropped by hand is rebuilt with that file's `CREATE INDEX CONCURRENTLY` statement
+  before such a build boots: the runner never rebuilds a recorded file's index.
 
 ## Delivery
 
