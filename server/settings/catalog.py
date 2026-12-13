@@ -3475,12 +3475,13 @@ class MemorySettings(BaseModel):
     projection_repair_max_failures_per_pass: int = Field(default=25, ge=1)
 
     # Fold loom.memory_usage_totals onto the search reinforcement boost and, under
-    # the Postgres authority, the usage counter rows, which memory.get and
-    # memory.bulk_get serve; off, those freeze at their last fold. Other reads of
-    # the usage counters take the totals.
+    # the Postgres authority, the usage counter rows, which memory.get,
+    # memory.bulk_get and memory.list by score serve; off, those freeze at their last
+    # fold. Other reads of the usage counters take the totals.
     usage_fold_enabled: bool = True
-    # Seconds between usage-fold passes; under the Postgres authority, how far
-    # memory.get's and memory.bulk_get's usage counters can lag the totals.
+    # Seconds between usage-fold passes; under the Postgres authority, how far the
+    # usage counters of memory.get, memory.bulk_get and memory.list by score can lag
+    # the totals.
     usage_fold_interval_seconds: int = Field(default=300, ge=1)
     # Seconds between usage-fold passes while the last one stopped at its time budget
     # with rows left, instead of `usage_fold_interval_seconds`.

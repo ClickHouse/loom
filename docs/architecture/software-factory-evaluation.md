@@ -94,8 +94,11 @@ the same correction. A profile with a `conventions.json` (Flask) runs eight task
 base-commit order as one series per arm and repeat: No Loom, session memory (the
 plugin's default), recording only, and both. After each task the harness checks the
 agent's diff against the active conventions and resumes the session with a correction
-turn, at most twice. A ledger row counts the conventions corrected, the ones already
-corrected on an earlier task of the series, and what Loom put in front of the agent.
+turn, at most twice. The correction turn is a scripted user message sent with
+`claude --resume`; nothing forces a tool call. A ledger row counts the conventions
+corrected, the ones already corrected on an earlier task of the series, and what Loom put
+in front of the agent. The study is an internal decision tool: its numbers inform Loom's
+defaults and do not go to the [results ledger](../benchmarks/results.md).
 
 - **Attempts.** Every `claude -p` process writes its own stream file; cost and tokens
   are summed over them. Loom arms load the plugin with `--plugin-dir` on every process,
