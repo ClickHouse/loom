@@ -250,14 +250,14 @@ about one that has not run since its neighbours did. The tool hold runs only bef
 Loom tool call, so a PostToolUse hook that sees one marks it, and `loom-status` warns when
 the hold has not run since.
 
-The agent hears it too: the prompt hook answers every switch that reaches the agent with
-text starting `Loom:` or `Loom could not` in its context (under Codex after the lead that
-asks the agent to relay it), and the server's MCP primer on a plugin's memory connection
-(`server/transport/mcp_primer.py`) tells the agent that a switch with no such answer did
-not take effect, so it says so and names the likely causes: hooks the host has not
-trusted (`/hooks`) or a plugin older than the switches. An unanswered `off-record` may
-still turn the session off at the capture, as above; told that it did not apply, the
-person types it again once the hook is trusted.
+The agent hears it too: the prompt hook answers every `off-record`, `on-record` and
+`no-recall` switch that reaches the agent with text starting `Loom:` or `Loom could not`
+in its context (under Codex after the lead that asks the agent to relay it), and the
+server's MCP primer on a plugin's memory connection (`server/transport/mcp_primer.py`)
+tells the agent that a switch with no such answer did not take effect, so it says so and
+names the likely causes: hooks the host has not trusted (`/hooks`) or a plugin older than
+the switches. An unanswered `off-record` may still turn the session off at the capture, as
+above; told that it did not apply, the person types it again once the hook is trusted.
 
 ### The ledger mark
 
@@ -284,9 +284,10 @@ The server keeps the mark:
 The answers and notices the switches print start with the prefixes in
 `server/memory/domain/loom_output.py`, so a transcript chunk or search hit that quotes
 one back is never served as evidence. That includes the agent's reply to a switch typed
-with a prompt after it, always under Codex and in the skill form under Claude Code: the
-reply starts with the switch's answer, the plugin sends it as written, and search drops
-it, the answer to the prompt included.
+with a prompt after it that leaves the session on the record (`no-recall`, `on-record`, a
+refused switch), always under Codex and in the skill form under Claude Code: the reply
+starts with the switch's answer, the plugin sends it as written, and search drops it, the
+answer to the prompt included.
 
 ## Restatements of a replaced value
 
