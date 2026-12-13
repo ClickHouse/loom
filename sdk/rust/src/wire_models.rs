@@ -19822,6 +19822,12 @@ pub struct ConflictRow {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub conflict_with_hidden: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub content_sha256: Option<String>,
     #[serde(
         default,
@@ -49380,6 +49386,8 @@ pub struct MemoryHealthOutput {
     pub staleness: MemoryHealthStaleness,
     #[serde(default = "default_memory_health_output_footprint")]
     pub footprint: MemoryHealthFootprint,
+    #[serde(default = "default_memory_health_output_conflicted")]
+    pub conflicted: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54323,6 +54331,20 @@ pub struct ProposalSource {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ReplacedMemory {
+    pub memory_id: String,
+    #[serde(default = "default_replaced_memory_content_sha256")]
+    pub content_sha256: String,
+    #[serde(default = "default_replaced_memory_value_preview")]
+    pub value_preview: String,
+    #[serde(default = "default_replaced_memory_by_edit")]
+    pub by_edit: bool,
+    #[serde(default = "default_replaced_memory_kept_tags")]
+    pub kept_tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemoryProposal {
     pub memory_key: String,
     pub memory_id: String,
@@ -54380,6 +54402,12 @@ pub struct MemoryProposal {
     pub same_text_total: Integer,
     #[serde(default = "default_memory_proposal_kept_tags")]
     pub kept_tags: Vec<String>,
+    #[serde(default = "default_memory_proposal_replaces")]
+    pub replaces: Vec<ReplacedMemory>,
+    #[serde(default = "default_memory_proposal_replaces_total")]
+    pub replaces_total: Integer,
+    #[serde(default = "default_memory_proposal_flagged_total")]
+    pub flagged_total: Integer,
     #[serde(default = "default_memory_proposal_expiring")]
     pub expiring: bool,
 }
@@ -88637,6 +88665,9 @@ fn default_memory_health_output_footprint() -> MemoryHealthFootprint {
     serde_json::from_str("{\"value_chars\":0,\"value_tokens_est\":0,\"tokens_per_row_est\":0.0}")
         .expect("schema default")
 }
+fn default_memory_health_output_conflicted() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_history_row_version_text() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -89327,6 +89358,27 @@ fn default_memory_proposal_same_text_total() -> Integer {
 }
 fn default_memory_proposal_kept_tags() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_replaced_memory_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_replaced_memory_value_preview() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_replaced_memory_by_edit() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_replaced_memory_kept_tags() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_proposal_replaces() -> Vec<ReplacedMemory> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_proposal_replaces_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_proposal_flagged_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_proposal_expiring() -> bool {
     serde_json::from_str("false").expect("schema default")

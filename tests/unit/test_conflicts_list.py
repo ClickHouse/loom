@@ -76,6 +76,15 @@ async def test_conflicts_list_projects_persisted_capture_origin(
 
 
 @pytest.mark.asyncio
+async def test_a_row_says_when_the_read_scope_left_out_a_peer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hidden = {**_located(5, '"the build is red"'), "conflict_with_hidden": True}
+    output = await _listed(monkeypatch, [hidden, _located(4, '"the build is green"')], limit=5)
+    assert [r.conflict_with_hidden for r in output.rows] == [True, False]
+
+
+@pytest.mark.asyncio
 async def test_a_row_whose_value_was_not_read_is_left_out_and_the_rest_keep_their_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

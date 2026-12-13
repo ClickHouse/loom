@@ -196,7 +196,7 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 | `offset` | `int` | `0` | Runs to skip before the page (0-100,000); default 0, the first page. |
 | `order_by` | `Literal['started_desc', 'started_asc', 'duration_desc', 'duration_asc', 'relied_on_desc', 'relied_on_asc']` | `'started_desc'` | Sort by start time, duration (0 while active) or memories relied on; default newest first. |
 | `q` | `str` | `''` | Only runs whose goal, run id or agent holds this text, in any case; "" is no filter. |
-| `memory_activity` | `Literal['', 'with', 'without']` | `''` | The Runs page folds runs that neither relied on nor wrote a memory. |
+| `memory_activity` | `Literal['', 'with', 'without']` | `''` | The Runs page folds runs that neither relied on nor wrote a memory, unless they went off the record. |
 | `grade` | `Literal['', 'ungraded', 'graded', 'pass', 'fail']` | `''` | `ungraded` / `graded` / a verdict (`pass`, `fail`); "" = every run. |
 | `served_key` | `str` | `''` | Only the runs whose read receipts name this item: a memory key, a document's source URI or a skill's name, by `served_kind`. "" is no filter. |
 | `served_kind` | `Literal['memory', 'document', 'skill']` | `'memory'` | What `served_key` names; default `memory`. |

@@ -3674,6 +3674,9 @@ type RelatedEntity = wire.RelatedEntity
 // RelatedGrepEvidence is a model used by Loom operations.
 type RelatedGrepEvidence = wire.RelatedGrepEvidence
 
+// ReplacedMemory is a model used by Loom operations.
+type ReplacedMemory = wire.ReplacedMemory
+
 // RepoGroup is a model used by Loom operations.
 type RepoGroup = wire.RepoGroup
 

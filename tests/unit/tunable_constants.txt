@@ -273,7 +273,6 @@ server/core/web_workers.py::_UNLIMITED
 server/embedding/gemini.py::_GEMINI_BATCH_LIMIT
 server/embedding/gemini.py::_MAX_INPUT_TOKENS
 server/embedding/openai.py::_MAX_INPUT_TOKENS
-server/embedding/openai.py::_OPENAI_BATCH_LIMIT
 server/erasure/app/backends.py::LOG_ERROR_TEXT_LIMIT
 server/erasure/store/health.py::_OTEL_INDEX_TTL_S
 server/erasure/store/mutations.py::_MUTATION_FIRST_SEEN_GRACE_S
@@ -402,7 +401,6 @@ server/memory/domain/ask_timeline.py::_MAX_ROWS
 server/memory/domain/context_block.py::DEFAULT_BLOCK_TOKEN_BUDGET
 server/memory/domain/context_block.py::_MMR_CONTAINED_THRESHOLD
 server/memory/domain/excerpt.py::EXCERPT_LIMIT
-server/memory/domain/extracted_facts.py::_KEY_MAX_LEN
 server/memory/domain/files.py::MAX_FILES
 server/memory/domain/files.py::MAX_FILE_CHARS
 server/memory/domain/grounding.py::_MAX_QUOTE_CHARS

@@ -2976,6 +2976,20 @@
           "type": "boolean",
           "description": "Send the optional dimensions request parameter to a compatible endpoint. False uses its native output width; responses must still match embedding_dim."
         },
+        "embedding_worker_batch_size": {
+          "default": 100,
+          "maximum": 20000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Stubs one recovery worker pass embeds, and the memories its orphan scans read."
+        },
+        "embedding_worker_concurrency": {
+          "default": 1,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Embedding calls one recovery worker pass has in flight (1: one at a time), each for one org's stubs; an org with more than a pass's stubs over this value is split up."
+        },
         "embedding_worker_enabled": {
           "default": true,
           "type": "boolean",

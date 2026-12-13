@@ -22,12 +22,13 @@ from server.identity.domain.read_scope import (
     scope_where,
 )
 from server.memory.domain import fact_scope, memory_stage
+from server.memory.domain.capture_review import SIBLING_SUFFIX
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
-from server.memory.domain.temporal_sql import served_status_sql, served_statuses
+from server.memory.domain.temporal_sql import LIVE_STATUSES, served_status_sql, served_statuses
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL
 from server.memory.store import pg_memory
 from server.memory.store.instructions import REF_STATE_IDS_SQL
@@ -890,31 +891,68 @@ async def keys_holding_facts(
     org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
 ) -> set[str]:
     """The keys of `keys` that any identity of the namespace holds as a live, accepted
-    fact (active, conflicted or duplicate). Read with sequential consistency: it gates a
-    write; under Postgres, from the authority's heads. No key issues no statement."""
-    wanted = sorted(set(keys))
-    if not wanted:
-        return set()
+    fact (active, conflicted or duplicate), as `fact_ids_by_keys` reads them."""
+    return set(await fact_ids_by_keys(org, namespace, keys, ch=ch))
+
+
+# The sibling keys of one base key `fact_ids_by_keys` returns at most: a keep replaces
+# its writer's siblings, so a base key holds few live ones.
+_SIBLINGS_READ = 32
+# `fact_ids_by_keys`' leg for the sibling keys of the base keys it is given.
+_SIBLING_LEG = (
+    " OR (match(memory_key, {sibling:String})"
+    " AND replaceRegexpOne(memory_key, {sibling:String}, '') IN {bases:Array(String)})"
+)
+
+
+async def fact_ids_by_keys(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    bases: Sequence[str] = (),
+    ch: _CHClient | None = None,
+) -> dict[str, list[str]]:
+    """Each key of `keys`, and each sibling key of a base key of `bases` (the base, `_r`
+    and 6 hex digits, `capture_review.is_sibling`), that any identity of the namespace
+    holds as a live, accepted fact (active, conflicted or duplicate), with the ids of the
+    rows that hold it. Read with sequential consistency: it gates a write; under
+    Postgres, from the authority's heads. No key and no base issues no statement."""
+    wanted, families = sorted(set(keys)), sorted(set(bases))
+    if not wanted and not families:
+        return {}
     if pg.enabled():
-        heads = await pg_memory.live_key_heads(org, namespace, wanted, scope=WHOLE_NAMESPACE)
-        return {
-            str(h["memory_key"])
-            for h in heads
-            if h.get("status") in ("active", "conflicted", "duplicate")
-        }
+        heads = [
+            *await pg_memory.live_key_heads(org, namespace, wanted, scope=WHOLE_NAMESPACE),
+            *await pg_memory.live_sibling_heads(org, namespace, families, SIBLING_SUFFIX),
+        ]
+        held: dict[str, list[str]] = {}
+        for h in heads:
+            if h.get("status") in LIVE_STATUSES:
+                ids = held.setdefault(str(h["memory_key"]), [])
+                if str(h["memory_id"]) not in ids:
+                    ids.append(str(h["memory_id"]))
+        return held
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT DISTINCT memory_key
+        SELECT memory_key, groupArray(toString(memory_id)) AS ids
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
-          AND status IN ('active', 'conflicted', 'duplicate')
+          AND (memory_key IN {{keys:Array(String)}}{_SIBLING_LEG if families else ""})
+          AND tombstoned_at IS NULL AND status IN ('active', 'conflicted', 'duplicate')
+        GROUP BY memory_key
         LIMIT {{n:UInt32}}
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
         """,
-        params={"org": org, "ns": namespace, "keys": wanted, "n": len(wanted)},
+        params={
+            "org": org,
+            "ns": namespace,
+            "keys": wanted,
+            "n": len(wanted) + _SIBLINGS_READ * len(families),
+            **({"sibling": SIBLING_SUFFIX, "bases": families} if families else {}),
+        },
     )
-    return {str(r["memory_key"]) for r in rows}
+    return {str(r["memory_key"]): [str(i) for i in r["ids"]] for r in rows}
 
 
 async def rows_at_keys(
