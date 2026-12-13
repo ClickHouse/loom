@@ -155,44 +155,6 @@ async def test_a_current_pass_restamps_only_rows_its_target_holds(
         repo.set_state.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_a_current_pass_takes_the_file_rows_fence_before_it_reads_the_rows(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Every file row stamped before the pass's stamp has landed when it reads which rows
-    are newer than the watermark (`settle_file_rows`), so one indexed at another commit
-    is there to keep the stamp where it is."""
-    from contextlib import asynccontextmanager
-
-    from server.code.app.index import compiler_tier
-    from server.code.store.index import base as store_base
-
-    target, steps = "t" * 40, []
-    repo = _repo(target)
-    repo.get_state_entry.side_effect = None
-    repo.get_state_entry.return_value = {
-        "value": target,
-        "detail": "",
-        "updated_at": _STAMP - timedelta(minutes=10),
-    }
-
-    @asynccontextmanager
-    async def fence(namespaces: list[tuple[str, str]], **kw: Any) -> Any:
-        steps.append(f"fence {namespaces}")
-        yield lambda _: None
-
-    async def written_after(*a: Any, limit: int, other_than: str = "") -> list[str]:
-        steps.append(f"read {other_than[:1]}")
-        return ["a/x.go"]
-
-    monkeypatch.setattr(store_base, "file_rows_fence", fence)
-    repo.paths_written_after.side_effect = written_after
-    cfg = repo_config(org="org", namespace="code-go")
-    await compiler_tier.restamp_current(repo, cfg, "go", "scip_commit_go", target, _STAMP)
-    assert steps == ["fence [('org', 'code-go')]", "read ", "read t"]
-    repo.set_state.assert_not_awaited()  # a newer row of another commit
-
-
 def test_the_stamp_is_the_margin_before_this_second(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.code.app.index import compiler_tier
 
@@ -206,16 +168,33 @@ def test_the_stamp_is_the_margin_before_this_second(monkeypatch: pytest.MonkeyPa
     ("worker", "result"),
     [("scip_ts_delta", "CodeScipTsDeltaResult"), ("scip_go_delta", "CodeScipGoDeltaResult")],
 )
+@pytest.mark.parametrize("held", [False, True], ids=["settled", "fence-held"])
 async def test_a_native_pass_stamps_its_watermark_before_it_reads_its_target(
-    monkeypatch: pytest.MonkeyPatch, worker: str, result: str
+    monkeypatch: pytest.MonkeyPatch, worker: str, result: str, held: bool
 ) -> None:
     """A file row the fast tier writes while the build runs is newer than the watermark,
     so it reads stale against the build instead of current with its edges; a pass that
-    finds the tier current re-stamps it (`restamp_current`)."""
+    finds the tier current re-stamps it (`restamp_current`). Between the stamp and the
+    target it takes and gives up the file-rows fence, so every row stamped before the
+    stamp is there for those reads; a held fence holds the pass before it reads
+    anything (`FileRowsHeld`)."""
     import importlib
+    from contextlib import asynccontextmanager
+
+    from server.code.store.index import base as store_base
+    from server.core.lease_writes import FenceUnavailableError
 
     w = importlib.import_module(f"server.code.workers.{worker}")
     steps: list[str] = []
+
+    @asynccontextmanager
+    async def fence(namespaces: list[tuple[str, str]], **kw: Any) -> Any:
+        if held:
+            raise FenceUnavailableError("a previous leased write is still settling", kind="busy")
+        steps.append(f"fence {namespaces}")
+        yield lambda _: None
+
+    monkeypatch.setattr(store_base, "file_rows_fence", fence)
 
     def stamp() -> datetime:
         steps.append("stamp")
@@ -237,5 +216,16 @@ async def test_a_native_pass_stamps_its_watermark_before_it_reads_its_target(
         monkeypatch.setattr(w, "_unnamed_module_failure", AsyncMock(return_value=False))
         monkeypatch.setattr(w, "_kept_when_nothing_built", AsyncMock(return_value=False))
     repo = _repo("c" * 40, **{w.WATERMARK: "c" * 40})
-    await w._run_repo(repo, repo_config(org="org", namespace="n"), getattr(w, result)())
-    assert steps == ["stamp", "target", f"restamp {w.PRODUCER} {w.WATERMARK} c {_STAMP}"]
+    cfg = repo_config(org="org", namespace="n")
+    if held:
+        with pytest.raises(store_base.FileRowsHeld, match="the file-rows fence of org/n"):
+            await w._run_repo(repo, cfg, getattr(w, result)())
+        assert steps == ["stamp"]
+        return
+    await w._run_repo(repo, cfg, getattr(w, result)())
+    assert steps == [
+        "stamp",
+        "fence [('org', 'n')]",
+        "target",
+        f"restamp {w.PRODUCER} {w.WATERMARK} c {_STAMP}",
+    ]

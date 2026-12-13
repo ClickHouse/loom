@@ -15,7 +15,6 @@ from urllib.parse import quote
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.code.domain.index.compiler_tiers import tier_owns
 from server.code.domain.index.state import SCIP_STALE_PREFIX, IndexState, StateEntry
 from server.code.store.index.rows import (
     _TABLE_COLS,
@@ -60,7 +59,7 @@ def file_rows_fence(
     namespaces: list[tuple[str, str]], *, ch: Any = None
 ) -> AbstractAsyncContextManager[Callable[[bool], None]]:
     """The file-rows fence of each `(org, namespace)`: a `lease_writes` fence, so of the
-    fast tier's insert of a live row of a file a compiler tier owns, a watermark's move
+    fast tier's insert of a live file row, a watermark's move
     taking it before it reads the rows to mark (`settle_file_rows`), and a Go upload's
     batch between its watermark's stamp and its write (`code_scip_apply`), one runs at a
     time, and an insert the server has not answered keeps the others out until it can no
@@ -72,10 +71,10 @@ def file_rows_fence(
 
 
 def _is_fenced(row: dict[str, Any]) -> bool:
-    """A live row of a file a compiler tier owns (`tier_owns`), which reads current or
-    stale by its stamp (`scip_stale_paths`); a tombstone never reads current, so it needs
-    no fence."""
-    return row.get("tombstoned_at") is None and tier_owns(str(row.get("path") or ""))
+    """A live file row, which reads current or stale by its stamp against the watermark of
+    the tier that owns its path, the C++ one for a path no tier owns (`scip_stale_paths`);
+    a tombstone never reads current, so it needs no fence."""
+    return row.get("tombstoned_at") is None
 
 
 class CodeRepoBase:
@@ -121,9 +120,9 @@ class CodeRepoBase:
         await self._ch.insert(f"loom.{table}", rows)
 
     async def _insert_fenced_file_rows(self, rows: list[dict[str, Any]]) -> None:
-        """`rows` hold a live row of a file a compiler tier owns (`_is_fenced`): each such
-        row is stamped, and the rows inserted, inside the file-rows fence of each namespace
-        they name (`file_rows_fence`). A watermark's move takes and gives up the fence after
+        """`rows` hold a live file row (`_is_fenced`): each such row is stamped, and the
+        rows inserted, inside the file-rows fence of each namespace they name
+        (`file_rows_fence`). A watermark's move takes and gives up the fence after
         it chose its stamp, `CLOCK_MARGIN` before that second, and before it reads the rows
         to mark (`settle_file_rows`), and a Go upload's batch holds it until it moves the
         watermark (`scip_apply`). So a row lands before the move reads which files to mark,

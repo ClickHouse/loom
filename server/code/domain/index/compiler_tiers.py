@@ -97,11 +97,6 @@ def owns_path(producer: str, path: str) -> bool:
     return path.lower().endswith(SUFFIXES.get(normalize_producer(producer), ()))
 
 
-def tier_owns(path: str) -> bool:
-    """Whether some compiler tier could have emitted a compiler document for `path`."""
-    return any(owns_path(t.producer, path) for t in TIERS)
-
-
 def path_watermark_key(path: str) -> str:
     """The watermark of the tier that owns `path`: its compiler rows are as current as
     that tier's last run. A file no tier owns keeps the C++ key."""
@@ -185,6 +180,5 @@ __all__ = [
     "normalize_producer",
     "owns_path",
     "path_watermark_key",
-    "tier_owns",
     "primary_producer",
 ]

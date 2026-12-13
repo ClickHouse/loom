@@ -1744,16 +1744,15 @@ build's commit, the rows read by their age alone (`no mirror here holds` in the 
 info, or a warning with git's error when the mirror cannot be read).
 
 The fast tier builds a file's row long before it inserts it: a round's rows are written
-when the round ends. So it stamps the live row of a file a compiler tier owns (a C++,
-TypeScript, Go or Python file) as it inserts it, inside the namespace's file-rows fence,
-however long before that it built the row. Each watermark move chooses its stamp, then
-takes the same fence and gives it up at once, so every such row stamped before then has
-landed or can no longer land, before it reads the rows to check: a row the move does not
-read is stamped after the watermark, while the hosts' clocks agree within a second, and
-reads stale by its age. A native TypeScript or Go pass chooses its stamp before it reads
-its target and takes the fence before the reads that find the tier current; the C++ and
-Python passes, and a batch other than a Go one, choose theirs when they move. A Go batch
-holds the fence longer (below).
+when the round ends. So it stamps every live file row as it inserts it, inside the
+namespace's file-rows fence, however long before that it built the row. Each watermark
+move chooses its stamp, then takes the same fence and gives it up at once, so every row
+stamped before then has landed or can no longer land, before it reads the rows to check:
+a row the move does not read is stamped after the watermark, while the hosts' clocks agree
+within a second, and reads stale by its age. A native TypeScript or Go pass chooses its
+stamp and takes the fence before it reads its target; the C++ and Python passes, and a
+batch other than a Go one, choose theirs and take it when they move. A Go batch holds the
+fence longer (below).
 
 On an entry that both the native Go worker and Go uploads feed, a batch moves
 `scip_commit_go` for the modules it holds, and a file of another module that the fast tier
@@ -1802,18 +1801,20 @@ So a row the batch's reads miss reads newer than the watermark, while the hosts'
 agree within a second. ClickHouse still scans every file row of the namespace for the
 read in the fence, as no index prunes by `created_at` or suffix.
 
-The fence admits one holder at a time, so the fast tier's own inserts of a namespace's
-C++, TypeScript, Go and Python file rows take turns too, such as those of the workers of
-`loom code backfill --workers`; an insert of a round's other file rows takes no fence. A
-batch that cannot take the fence within 30 seconds, or whose work in it runs past the
+The fence admits one holder at a time, so the fast tier's own file-row inserts of a
+namespace take turns too, such as those of the workers of `loom code backfill --workers`.
+A batch that cannot take the fence within 30 seconds, or whose work in it runs past the
 fence's deadline, stays pending, with the namespace's later batches for its watermark, and
 the next pass applies them again (`batches_held` in the pass's outcome). A native pass
 that cannot take it skips the entry, its watermark unmoved and its tier's record as it was
-(`file-rows fence held; the watermark moves next pass` in the pass's skipped list); the
-C++ and Python passes take it after they applied their delta, which the next pass applies
-again. An insert that failed while the server had not answered it leaves the fence to
-expire (`lease_writes: fences left to expire` in the log), and for that lifetime the
-namespace's moves wait; one that landed on the client's retry releases it.
+(`file-rows fence held; the watermark moves next pass` in the pass's skipped list): a
+TypeScript or Go pass before it builds, a C++ or Python delta pass after it applied its
+delta, which the next pass applies again. A C++ full run's move waits for the fence five
+times, each up to 30 seconds, and then fails the run, which runs again after
+`code_scip_full_retry_s`. An insert that failed while the server had not answered it
+leaves the fence to expire (`lease_writes: fences left to expire` in the log), and for
+that lifetime the namespace's moves wait; one that landed on the client's retry releases
+it.
 
 The fast tier holds the entry for the pass, as it does for a held model call, with its
 watermark unmoved and no tier failure (`loom code backfill` stops at the batch, its cursor

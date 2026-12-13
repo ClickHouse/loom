@@ -110,6 +110,11 @@ def _resolve_paths(cfg: RepoConfig) -> tuple[Path, Path, str | None]:
 
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResult) -> None:
     stamp = target_stamp()  # before the target: a file row written while it builds is stale
+    from server.code.app.index.scip_delta import apply_delta, move_watermark, settle_file_rows
+
+    # every file row stamped before `stamp` has landed or can no longer land: the rows its
+    # moves read are all there (a held fence raises `FileRowsHeld`; `run_tier` skips)
+    await settle_file_rows(cfg.org, cfg.namespace)
     target = await compiler_target(repo, cfg)
     if not target:
         result.skipped.append(f"{cfg.namespace}: git_head not seeded")
@@ -151,8 +156,6 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
 
     env = await asyncio.to_thread(_harness_env, Path("unused"), (), paths, cfg)
     await prepare_dependencies(checkout, cfg.scip_ts_projects, env, force=lockfile_changed)
-
-    from server.code.app.index.scip_delta import apply_delta, move_watermark
 
     with tempfile.TemporaryDirectory(prefix="scip_ts_delta_") as tmp:
         delta_path = Path(tmp) / "delta.json"

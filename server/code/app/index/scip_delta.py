@@ -530,13 +530,15 @@ async def move_watermark(
 ) -> None:
     """Move `tier`'s watermark to `commit`, stamped `stamp`, or two seconds before this
     call when it is None, after marking the rows the move reads current that hold bytes
-    `commit` lacks (`mark_uncovered`). The file rows stamped before `stamp` have all
-    landed before that read (`settle_file_rows`); a held fence raises `FileRowsHeld`, the
-    watermark unmoved."""
+    `commit` lacks (`mark_uncovered`). The file rows stamped before the stamp have all
+    landed before that read: a caller that passes `stamp` took and gave up the file-rows
+    fence after it chose it, and this call does so for the stamp it chooses
+    (`settle_file_rows`; a held fence raises `FileRowsHeld`, the watermark unmoved)."""
     from server.core.datetimes import naive_utc_now_seconds
 
-    stamp = stamp or naive_utc_now_seconds() - CLOCK_MARGIN
-    await settle_file_rows(org, ns)
+    if stamp is None:
+        stamp = naive_utc_now_seconds() - CLOCK_MARGIN
+        await settle_file_rows(org, ns)
     await mark_uncovered(repo, org, ns, tier, commit, until=stamp)
     check_held()
     await repo.set_state(org, ns, _WATERMARKS[tier], commit, updated_at=stamp)

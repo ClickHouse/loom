@@ -691,3 +691,33 @@ async def test_caller_cancellation_during_disk_teardown_waits_for_cleanup(
         if not job.done():
             job.cancel()
         await asyncio.gather(job, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", [2, full_index_app.FULL_MOVE_ATTEMPTS], ids=["freed", "held"])
+async def test_a_full_runs_move_waits_out_a_held_fence_before_it_fails(
+    monkeypatch: pytest.MonkeyPatch, held: int
+) -> None:
+    """The run has applied the whole index, so its move tries again while the file-rows
+    fence is held; one still held fails the run instead of skipping it, as the next run
+    builds the index again."""
+    from server.code.app.index import scip_delta
+    from server.code.store.index.base import FileRowsHeld
+
+    tries: list[str] = []
+
+    async def move(repo: Any, org: str, ns: str, tier: str, commit: str) -> None:
+        tries.append(tier)
+        if len(tries) <= held:
+            raise FileRowsHeld("the file-rows fence of o/n is held: busy")
+
+    monkeypatch.setattr(scip_delta, "move_watermark", move)
+    repo = AsyncMock()
+    if held == full_index_app.FULL_MOVE_ATTEMPTS:
+        with pytest.raises(full_index_app.FullMoveHeld, match="the full index at cccccccccccc"):
+            await full_index_app.mark_done(repo, "o", "n", "c" * 40)
+        repo.set_state.assert_not_awaited()  # no weekly clock: the run did not land
+    else:
+        await full_index_app.mark_done(repo, "o", "n", "c" * 40)
+        assert repo.set_state.await_args.args[2] == full_index_app.FULL_DONE_AT
+    assert tries == ["clang"] * min(held + 1, full_index_app.FULL_MOVE_ATTEMPTS)

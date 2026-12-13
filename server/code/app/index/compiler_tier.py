@@ -53,10 +53,10 @@ logger = logging.getLogger("loom.code_index.compiler_tier")
 
 # The line the converter (scripts/scip_harness/scip_to_delta.py) writes for each
 # document it skipped; a harness run logs the first few of them and the count.
-# what a pass notes for an entry whose file-rows fence is held (`settle_file_rows`)
-FILE_ROWS_HELD = "file-rows fence held; the watermark moves next pass"
 SKIPPED_WARNING = "scip_to_delta: warning: skipped document"
 _SKIPPED_LOGGED = 5
+# what a pass notes for an entry whose file-rows fence is held (`settle_file_rows`)
+FILE_ROWS_HELD = "file-rows fence held; the watermark moves next pass"
 
 # The exit code every tier harness gives when the window's base commit is
 # not in the checkout (history rewritten, a squashed or force-pushed branch):
@@ -645,15 +645,12 @@ async def restamp_current(
     last build ran reads current one pass later. A newer row of another commit, from a
     fast tier on another host whose mirror is ahead of this one, keeps them all stale.
     A watermark that moved since the pass read it, or whose stamp is not before `stamp`,
-    stays as it is. The rows stamped before `stamp` have all landed before the reads
-    (`settle_file_rows`)."""
-    from server.code.app.index.scip_delta import settle_file_rows
-
+    stays as it is. The caller took and gave up the file-rows fence after it chose `stamp`
+    (`settle_file_rows`), so the rows stamped before it are there to read."""
     entry = await repo.get_state_entry(cfg.org, cfg.namespace, watermark)
     stamped = entry.get("updated_at") if entry else None
     if not entry or entry.get("value") != target or stamped is None or stamped >= stamp:
         return
-    await settle_file_rows(cfg.org, cfg.namespace)
     key = (cfg.org, cfg.namespace, watermark, SUFFIXES[producer])
     if not await repo.paths_written_after(*key, limit=1):
         return

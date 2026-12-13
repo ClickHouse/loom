@@ -4945,8 +4945,8 @@ full stop covers it.
      move, an uploaded batch's or a native worker's of any tier, marks such a row newer
      than the watermark it replaces and no newer than the stamp it writes. An apply that
      finds the row covered ends the mark, and so does a later N move that finds the row
-     holding the bytes of the mark's commit. N's fast tier stamps the live row of a file
-     a compiler tier owns, and inserts it, inside the namespace's file-rows fence
+     holding the bytes of the mark's commit. N's fast tier stamps every live file row,
+     and inserts it, inside the namespace's file-rows fence
      (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no migration), and each N
      move takes and gives up that fence after it chose its stamp and before it reads the
      rows. N-1's fast tier takes no fence and stamps a row when it builds it, and N-1's

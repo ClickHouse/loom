@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -76,39 +76,38 @@ def ch(monkeypatch: pytest.MonkeyPatch) -> _CH:
 
 
 @pytest.mark.asyncio
-async def test_a_compiler_tier_files_row_is_stamped_and_inserted_inside_its_namespaces_fence(
+async def test_a_live_file_row_is_stamped_and_inserted_inside_its_namespaces_fence(
     ch: _CH,
 ) -> None:
-    """Every tier's file reads current or stale by its row's stamp (`scip_stale_paths`); a
-    file no tier owns does not."""
-    paths = ["a/x.GO", "lib/run.py", "lib/api.pyi", "web/app.TSX", "src/core.cc", "docs/a.md"]
-    rows = [_row(p) for p in paths]
+    """Every file reads current or stale by its row's stamp against the watermark of the
+    tier that owns it, the C++ one for a file no tier owns (`scip_stale_paths`)."""
+    paths = ["a/x.GO", "lib/run.py", "lib/api.pyi", "web/app.TSX", "src/core.cc", "src/k.cu"]
+    gone = CodeRepo.tombstone_of("code_files", _row("a/gone.go"))
+    rows = [*(_row(p) for p in paths), gone]
     await CodeRepo(ch).insert_rows("code_files", rows)  # type: ignore[arg-type]
     assert ch.fences == [[("o", "n")]]
     [(table, sent, state)] = ch.inserts
     assert (table, state) == ("loom.code_files", (True, True))  # a claimed send
-    assert [r["created_at"] for r in sent] == [NOW] * 5 + [BUILT]
+    assert [r["created_at"] for r in sent] == [NOW] * 6 + [BUILT]  # not the tombstone
     assert rows[0]["created_at"] == BUILT  # the caller's row is left as it was
     assert not ch.uncertain  # the server answered
 
 
 @pytest.mark.asyncio
-async def test_rows_of_two_namespaces_take_the_fence_of_each_with_a_fenced_row(ch: _CH) -> None:
-    rows = [_row("a/x.go"), _row("b/y.py", ns="m"), _row("docs/a.md", ns="p")]
+async def test_rows_of_two_namespaces_take_the_fence_of_each_with_a_live_row(ch: _CH) -> None:
+    gone = CodeRepo.tombstone_of("code_files", _row("docs/a.md", ns="p"))
+    rows = [_row("a/x.go"), _row("b/y.md", ns="m"), gone]
     await CodeRepo(ch).insert_rows("code_files", rows)  # type: ignore[arg-type]
     assert ch.fences == [[("o", "m"), ("o", "n")]]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("table", ["code_files", "code_symbols"])
-async def test_rows_without_a_live_compiler_tier_file_row_take_no_fence(
-    ch: _CH, table: str
-) -> None:
-    """A tombstone never reads current, so its insert needs no fence, nor a new stamp, and
-    neither does the row of a file no tier owns."""
-    rows = [build_row(table, org="o", namespace="n", path=p) for p in ("a.md", "b.go")]
+async def test_rows_without_a_live_file_row_take_no_fence(ch: _CH, table: str) -> None:
+    """A tombstone never reads current, so its insert needs no fence, nor a new stamp."""
+    rows = [build_row(table, org="o", namespace="n", path=p) for p in ("a.py", "b.go")]
     if table == "code_files":
-        rows[1] = CodeRepo.tombstone_of("code_files", {**rows[1], "created_at": BUILT})
+        rows = [CodeRepo.tombstone_of("code_files", {**r, "created_at": BUILT}) for r in rows]
     await CodeRepo(ch).insert_rows(table, rows)  # type: ignore[arg-type]
     assert ch.fences == []
     assert [state for *_, state in ch.inserts] == [(False, False)]
@@ -581,9 +580,8 @@ class _Moves:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tier", ["clang", "python", "typescript"])
-@pytest.mark.parametrize("given", [False, True], ids=["stamped-now", "stamp-given"])
-async def test_a_move_takes_the_fence_after_its_stamp_and_before_its_reads(
-    monkeypatch: pytest.MonkeyPatch, tier: str, given: bool
+async def test_a_move_takes_the_fence_after_it_chose_its_stamp_and_before_its_reads(
+    monkeypatch: pytest.MonkeyPatch, tier: str
 ) -> None:
     """Every file row stamped before the move's stamp has landed when it reads the rows to
     tie (`settle_file_rows`), and one inserted after is stamped after the watermark."""
@@ -591,25 +589,46 @@ async def test_a_move_takes_the_fence_after_its_stamp_and_before_its_reads(
     from server.code.domain.index.compiler_tiers import CLOCK_MARGIN
     from server.core import datetimes
 
-    repo = _Moves()
+    repo, now = _Moves(), [NOW]
+
+    def clock() -> datetime:
+        repo.calls.append(("clock", now[0]))
+        return now[0]
+
+    async def read(*args: Any, until: datetime, **kw: Any) -> None:
+        now[0] += timedelta(seconds=5)  # the reads take a while
+        repo.calls.append(("read", until))
+
     monkeypatch.setattr(store_base, "file_rows_fence", repo.fence)
-    monkeypatch.setattr(datetimes, "naive_utc_now_seconds", lambda: NOW)
+    monkeypatch.setattr(datetimes, "naive_utc_now_seconds", clock)
+    monkeypatch.setattr(scip_delta, "mark_uncovered", read)
+    await scip_delta.move_watermark(repo, "o", "n", tier, "c" * 40)  # type: ignore[arg-type]
+    key, stamp = scip_delta._WATERMARKS[tier], NOW - CLOCK_MARGIN
+    assert repo.calls == [
+        ("clock", NOW),
+        ("fence", [("o", "n")]),
+        ("read", stamp),
+        (f"write {key}", stamp),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_move_given_its_stamp_leaves_the_fence_to_the_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A native TypeScript pass chose its stamp and took the fence before it read its
+    target, so its move reads the rows at once."""
+    from server.code.app.index import scip_delta
+
+    repo = _Moves()
 
     async def read(*args: Any, until: datetime, **kw: Any) -> None:
         repo.calls.append(("read", until))
 
+    monkeypatch.setattr(store_base, "file_rows_fence", repo.fence)
     monkeypatch.setattr(scip_delta, "mark_uncovered", read)
-    stamp = BUILT if given else NOW - CLOCK_MARGIN
-    await scip_delta.move_watermark(
-        repo,  # type: ignore[arg-type]
-        "o",
-        "n",
-        tier,
-        "c" * 40,
-        stamp=BUILT if given else None,
-    )
-    key = scip_delta._WATERMARKS[tier]
-    assert repo.calls == [("fence", [("o", "n")]), ("read", stamp), (f"write {key}", stamp)]
+    await scip_delta.move_watermark(repo, "o", "n", "typescript", "c" * 40, stamp=BUILT)  # type: ignore[arg-type]
+    assert repo.calls == [("read", BUILT), ("write scip_commit_ts", BUILT)]
 
 
 @pytest.mark.asyncio

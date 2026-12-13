@@ -40,6 +40,10 @@ WATERMARK = "scip_commit"
 FULL_AT = "scip_full_at"
 FULL_DONE_AT = "scip_full_done_at"
 PRODUCER = "clang"
+# How many times a full run's watermark move waits for a held file-rows fence, each up to
+# `FILE_ROWS_FENCE_WAIT_S`: five outlast a fence an unanswered insert left to expire.
+# not a setting: a run that gives up has to build the whole index again
+FULL_MOVE_ATTEMPTS = 5
 
 
 # A run's directory left this long is a crashed run's: past the longest a full run
@@ -69,6 +73,12 @@ class FullIndexFailed(ToolOutputError):
         super().__init__(f"harness exit {returncode}: {tail[-2000:]}", kind=kind)
         self.returncode = returncode
         self.tail = tail
+
+
+class FullMoveHeld(RuntimeError):
+    """The full index is applied, and its watermark's move found the file-rows fence held
+    `FULL_MOVE_ATTEMPTS` times (`mark_done`): a failure, not a hold, as the next run
+    builds the index again."""
 
 
 async def move_checkout(checkout: Path, bare: Path, target: str, cfg: RepoConfig) -> None:
@@ -231,8 +241,18 @@ def _keep(delta_path: Path, keep_delta: str) -> None:
 
 async def mark_done(repo: CodeRepo, org: str, ns: str, commit: str) -> None:
     """A full index applied at `commit`: the watermark (`move_watermark`) and the weekly
-    clock."""
+    clock. The move waits out a held file-rows fence `FULL_MOVE_ATTEMPTS` times, as the
+    run has applied the whole index and the next one would build it again; one still
+    held then fails the run, retried after `code_scip_full_retry_s`."""
     from server.code.app.index.scip_delta import move_watermark
+    from server.code.store.index.base import FileRowsHeld
 
-    await move_watermark(repo, org, ns, "clang", commit)
+    for attempt in range(1, FULL_MOVE_ATTEMPTS + 1):
+        try:
+            await move_watermark(repo, org, ns, "clang", commit)
+            break
+        except FileRowsHeld as e:
+            if attempt == FULL_MOVE_ATTEMPTS:
+                raise FullMoveHeld(f"the full index at {commit[:12]} is applied: {e}") from e
+            logger.warning("scip-full %s: the watermark waits for its fence: %s", ns, e)
     await repo.set_state(org, ns, FULL_DONE_AT, str(int(time.time())))
