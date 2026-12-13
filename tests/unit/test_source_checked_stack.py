@@ -248,6 +248,32 @@ async def test_suppressed_mixed_widening_uses_saved_complete_ordinary_wider_pass
     assert world.state.queries == [2, 8]
 
 
+async def test_a_copy_only_the_mixed_selection_holds_is_served_with_its_source_state(
+    world, monkeypatch
+):
+    """The one read of a marked stack covers its mixed selection. Another agent's rule
+    sends the ordinary selection to the wider pass, which holds no copy, so the worker's
+    copy ranked ahead of the rule is in the mixed selection alone. Fails when the read
+    covers the ordinary selection alone: no document is read and the served copy reads
+    `unknown`."""
+    copy = replace(hit(_address("page-1"), distance=0.2), source_class="imported")
+    world.state.first = [copy, hit("rule", tags=("source-kind:assistant_turn", "agent:other"))]
+    store = _Store([_copy("docs", "page-1")], {"docs": {"notes": _state(status="blocked")}})
+    monkeypatch.setattr(hit_documents.documents, "page_documents", store.page_documents)
+    monkeypatch.setattr(synced_from.store, "read_states", store.read_states)
+    reads = ([("acme", [("docs", copy.source_uri)])], [("acme", "docs", ["notes"])])
+    checked = await stack.run_checked_stack(request(), world.plan)
+    served = checked.output.entries[-1]
+    assert [e.value for e in checked.output.entries] == ["prefix", "private", copy.source_uri]
+    assert served.use_guidance.freshness.source == "not_syncing"
+    assert (store.document_reads, store.state_reads) == reads
+    # The ordinary selection, served once the proof is lost, holds no copy.
+    world.state.revoked = True
+    output = await checked.current()
+    assert [entry.value for entry in output.entries] == ["prefix", "wide-a", "wide-b"]
+    assert (store.document_reads, store.state_reads) == reads
+
+
 async def test_optional_wider_failure_keeps_the_first_ordinary_pass_without_retry(world, caplog):
     world.state.first = [
         hit("rule", tags=("source-kind:assistant_turn", "agent:other")),
