@@ -1007,7 +1007,7 @@ Raised in `server/memory/app/extract/handler.py`.
 
 #### `SCOPE_TOO_LARGE`
 
-HTTP 422, raised as `server.core.errors.ScopeTooLargeError`. 422 — a memory.search or memory.search_trace reads the whole namespace and the namespace holds more vector rows than `search_scope_ceiling_rows`. Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.ScopeTooLargeError`. 422 — the scope is too large: a memory.search or memory.search_trace over a namespace with more vector rows than `search_scope_ceiling_rows`, or a `code.agent_use` report past its latency budget. Category `input`, retryable: no.
 
 #### `SECTION_NOT_FOUND`
 

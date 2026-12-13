@@ -196,7 +196,9 @@ class ComparedRuns(NamedTuple):
     holds, for each run field compared, its most frequent values with the runs of each,
     the most frequent first and ties by value, and `other` the runs with any value past
     them. `differing` names the fields whose sets of values are not equal between the
-    runs of sets 1 and 2; every row of one read holds the same."""
+    runs of sets 1 and 2; every row of one read holds the same. `runs_digest` is an XOR
+    of a hash of each label of `runs`, 0 for none: two reads that held the same labels
+    return the same value."""
 
     served: int
     labels: int
@@ -213,6 +215,7 @@ class ComparedRuns(NamedTuple):
     untimed: int
     duration_p50: int
     duration_p90: int
+    runs_digest: int
     top: dict[str, tuple[tuple[str, int], ...]]
     other: dict[str, int]
     differing: tuple[str, ...]
@@ -222,9 +225,12 @@ class RunsCost(NamedTuple):
     """The agent execution cost of the runs of one side of two compared groups of an
     item's pairs (`served` 1 or 2, as `ComparedRuns` numbers them): `runs` of the side's
     runs have a known cost, `turns` is their recorded turns and `cost` what those turns
-    cost in USD. The side's other runs have no known cost."""
+    cost in USD. The side's other runs have no known cost. `side_digest` is an XOR of a
+    hash of each label of every run the read held on the side, with or without a known
+    cost: it equals `ComparedRuns.runs_digest` when both reads held the same labels."""
 
     served: int
     runs: int
     turns: int
     cost: float
+    side_digest: int

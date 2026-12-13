@@ -266,6 +266,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ARGS: `content` (the extracted text — text-only via MCP), "
         "`source_uri` (a unique key for de-dup; URL if available, else "
         "any descriptive slug), optional `title`/`description`/`tags`. "
+        "`expected_revision: 0` stores only when no document is live at `source_uri`. "
         "To attach the original binary file: tell the user to open the "
         "Library page, find the row at the returned `source_uri`, and "
         "click 'Attach file'."
@@ -309,7 +310,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN NOT: For a brand-new document use knowledge.add; for a "
         "small in-place fix consider whether memory.set captures the "
         "change better (one fact vs a whole doc).\n"
-        "ARGS: Same as knowledge.add. `source_uri` is the dedup key."
+        "ARGS: Same as knowledge.add. `source_uri` is the dedup key. Send "
+        "`expected_revision`: the `revision` your knowledge.get returned (0 creates "
+        "only). A document someone changed since answers `outcome: conflict` and stores "
+        "nothing: read it again and redo your edit on it. Read `outcome` in every answer."
     ),
     "knowledge.restore": (
         "WHAT: Undo a knowledge.delete or knowledge.bulk_delete: the deleted revision "
@@ -327,7 +331,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN NOT: Never as cleanup, never on inferred intent. For "
         "erasing a user's data, use erasure.request — that cascades "
         "across external systems too.\n"
-        "ARGS: Just `source_uri`."
+        "ARGS: `source_uri`; `expected_revision` deletes only that live revision."
     ),
     "erasure.request": (
         "Erase the rows about a user or namespace (the audit trail is kept). "
@@ -1930,6 +1934,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.hook_events": (
         "Record what a code hook decided about local reads and searches in one session: "
         "up to 200 events, each kept or dropped on its own; the reply counts both."
+    ),
+    "code.agent_use": (
+        "How coding agents used the code index, per repository, client and week: the "
+        "reads and searches their hooks checked and answered, what they did next, and "
+        "their own code calls; aggregates only, for one repository, a group or all."
     ),
     "code.examples": (
         "Real call sites of a symbol, ranked test-covered-first — a "

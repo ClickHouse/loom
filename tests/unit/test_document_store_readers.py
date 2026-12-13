@@ -311,6 +311,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._retire_leftovers": "writer",
     "knowledge.app.writes._retire_orphans": "writer",
     "knowledge.app.writes._retire_overtaken": "writer",
+    "knowledge.app.writes._settled_after_head_moved": "writer",
     "knowledge.app.writes._unchanged": "writer",
     "knowledge.app.writes.handle_knowledge_bulk_add": "writer",
     "knowledge.app.writes.handle_knowledge_update_metadata": "writer",

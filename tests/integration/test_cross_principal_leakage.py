@@ -202,6 +202,8 @@ _SKIP_OPS = {
 # list of ops that are not reads (test_read_ops_never_5xx walks these).
 _CODE_PLANE_UNPROBED = {
     "code.scip_status",
+    # Seeded and probed by the agent-use tests below.
+    "code.agent_use",
     "code.ask",
     "code.callers",
     "code.callees",
@@ -2150,6 +2152,44 @@ def test_writes_addressed_by_id_do_not_cross_the_namespace(control_plane_url, se
     assert after.get("value") == before.get("value") and after.get("version") == before.get(
         "version"
     )
+
+
+def test_guarded_write_names_nothing_across_namespaces(control_plane_url, seed, tokens) -> None:
+    """A guarded knowledge write's `conflict` names the live revision, its hash, its
+    writer and its time: a caller without the role on namespace A gets a refusal with
+    none of them, A's document stays as it was, and a conflict in the caller's own
+    namespace at the same address names that namespace's document only."""
+    a_doc = {"org": seed.org, "namespace": seed.ns_a, "source_uri": seed.document_uri}
+    before = _post(control_plane_url, tokens["a_writer"], "knowledge.get", a_doc).json()
+    assert before.get("found") is True and before.get("revision") == 1, before
+    writes = [
+        ("knowledge.upsert", {"content": "overwritten by tenant B", "expected_revision": 1}),
+        ("knowledge.upsert", {"content": "created by tenant B", "expected_revision": 0}),
+        ("knowledge.update_metadata", {"title": "tenant B", "expected_revision": 7}),
+        ("knowledge.delete", {"expected_revision": 7}),
+    ]
+    for who in ("b_writer", "other_org"):
+        for op, body in writes:
+            r = _post(control_plane_url, tokens[who], op, {**a_doc, **body})
+            assert r.status_code in (403, 404), (who, op, r.status_code, r.text[:200])
+            assert '"current"' not in r.text and before["content_sha256"] not in r.text
+            assert not seed.leaked(r.text), (who, op)
+    after = _post(control_plane_url, tokens["a_writer"], "knowledge.get", a_doc).json()
+    assert {k: after.get(k) for k in ("revision", "doc_id", "content", "title")} == {
+        k: before.get(k) for k in ("revision", "doc_id", "content", "title")
+    }
+    own = {**a_doc, "namespace": seed.ns_b, "content": "tenant B's", "expected_revision": 1}
+    r = _post(control_plane_url, tokens["b_writer"], "knowledge.upsert", own)
+    assert r.status_code == 200, r.text[:200]
+    out = r.json()
+    assert (out["outcome"], out["revision"], out["written"]) == ("conflict", 0, False)
+    assert out["current"] == {
+        "revision": 0,
+        "content_sha256": "",
+        "actor": "",
+        "written_at": None,
+    }
+    assert not seed.leaked(r.text) and before["content_sha256"] not in r.text
 
 
 def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(
@@ -9646,3 +9686,84 @@ def test_an_import_undo_by_another_writer_removes_nothing(
     removed = ok(importer, "conversation.undo_import", {"batch_id": batch})
     assert (removed["turns_removed"], removed["more"]) == (3, False), removed
     assert live() == 0
+
+
+# ---- code.agent_use: aggregates to every reader, no session or person ----
+
+
+def _hook_batch(
+    base: str, token: str, org: str, ns: str, session: str, events: list[dict[str, Any]]
+) -> None:
+    body = {"org": org, "namespace": ns, "session_id": session, "client": "claude-code"}
+    r = _post(base, token, "code.hook_events", {**body, "events": events})
+    assert r.status_code == 200, r.text
+    assert r.json()["recorded"] == len(events), r.text
+
+
+def _hook_event(ts_ms: int, **kw: Any) -> dict[str, Any]:
+    event = {
+        "event_id": f"{ts_ms:012x}{uuid.uuid4().hex[:8]}",
+        "ts_ms": ts_ms,
+        "tool": "Read",
+        "path": "src/app.py",
+        "decision": "answered",
+        "tokens": 400,
+        "answer_tokens": 40,
+    }
+    return event | kw
+
+
+def test_agent_use_shows_aggregates_and_only_own_sessions(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A maintainer's and a viewer's hook events reach the viewer's report as counts,
+    never as the maintainer's session, pattern or the path of a local read; the
+    maintainer sees every session of the scope, the viewer its own, and a token of
+    another org reads no repository of this one."""
+    org = os.environ.get("LOOM_CODE_ORG") or pytest.skip("LOOM_CODE_ORG unset: no code repo")
+    ns = os.environ.get("LOOM_CODE_NAMESPACE") or pytest.skip("LOOM_CODE_NAMESPACE unset")
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["admin"], subject="leak-code-admin")
+    listed = _post(control_plane_url, admin, "code.repos", {"org": org})
+    if listed.status_code != 200 or ns not in listed.text:
+        pytest.skip(f"the server lists no code namespace {ns!r}")
+    canary = _canary()
+    alice = mint_test_token(
+        org=org, namespaces=[ns], roles=["admin", "writer"], subject=f"alice-{canary}"
+    )
+    bob = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="leak-code-bob")
+    # Before the current minute: a report's window ends at the minute it is asked in.
+    now = int(time.time() * 1000) - 120_000
+    alice_events = [
+        _hook_event(now - 3000),
+        _hook_event(
+            now - 2000,
+            tool="Grep",
+            path=f"src/{canary}",
+            pattern=canary,
+            decision="ran_locally",
+            reason="modified",
+        ),
+    ]
+    _hook_batch(control_plane_url, alice, org, ns, f"sess-{canary}", alice_events)
+    _hook_batch(control_plane_url, bob, org, ns, f"bob-{uuid.uuid4().hex[:8]}", [_hook_event(now)])
+
+    def report(token: str, **kw: Any) -> httpx.Response:
+        return _post(control_plane_url, token, "code.agent_use", {"since_days": 1, **kw})
+
+    r = report(bob, org=org, namespace=ns)
+    assert r.status_code == 200, r.text
+    assert canary not in r.text, f"the viewer's report shows the maintainer's call: {r.text}"
+    out = r.json()
+    assert out["scope"] == "repository" and out["sessions_visible"] == "own"
+    claude = next(t for t in out["totals"] if t["client"] == "claude-code")
+    assert claude["checked"] >= 3 and claude["answered"] >= 2, out["totals"]
+    assert report(alice, org=org, namespace=ns).json()["sessions_visible"] == "all"
+    carol = mint_test_token(
+        org=unique_org("leak-agent-use"), namespaces=["*"], roles=["admin"], subject="carol"
+    )
+    for body in ({"org": org, "namespace": ns}, {}):
+        r = report(carol, **body)
+        assert r.status_code in (200, 403), r.text
+        assert canary not in r.text
+        if r.status_code == 200:
+            assert (r.json()["rows"], r.json()["empty_reason"]) == ([], "no_readable_repositories")

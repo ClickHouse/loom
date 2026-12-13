@@ -3918,6 +3918,16 @@ fn knowledge_add() {
         "knowledge.add:conflict"
     );
     assert_eq!(
+        encoded["current"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.add:current"
+    );
+    assert_eq!(
+        encoded["note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.add:note"
+    );
+    assert_eq!(
         encoded["namespace"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.add:namespace"
@@ -3971,6 +3981,16 @@ fn knowledge_upsert() {
         encoded["conflict"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.upsert:conflict"
+    );
+    assert_eq!(
+        encoded["current"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.upsert:current"
+    );
+    assert_eq!(
+        encoded["note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.upsert:note"
     );
     assert_eq!(
         encoded["duplicate_of_uri"],
@@ -4077,6 +4097,11 @@ fn knowledge_delete() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.delete:conflict"
     );
+    assert_eq!(
+        encoded["current"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.delete:current"
+    );
 }
 #[test]
 fn knowledge_restore() {
@@ -4167,6 +4192,11 @@ fn knowledge_update_metadata() {
         encoded["conflict"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.update_metadata:conflict"
+    );
+    assert_eq!(
+        encoded["current"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.update_metadata:current"
     );
     assert_eq!(
         encoded["title"],
@@ -14843,6 +14873,25 @@ fn code_hook_events() {
         encoded["dropped_reasons"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "code.hook_events:dropped_reasons"
+    );
+}
+#[test]
+fn code_agent_use() {
+    let value: clickhouse_loom::CodeAgentUseInput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeAgentUseOutput = serde_json::from_str("{\"summary\":\"sample\",\"scope\":\"repository\",\"since\":\"sample\",\"first_event\":\"sample\",\"rows\":[],\"totals\":[],\"top_paths\":[],\"sessions_visible\":\"all\",\"method\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["empty_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.agent_use:empty_reason"
+    );
+    assert_eq!(
+        encoded["notes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.agent_use:notes"
     );
 }
 #[test]
