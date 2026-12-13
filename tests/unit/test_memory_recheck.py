@@ -926,25 +926,42 @@ def test_the_rollout_gate_names_the_migration_that_adds_the_columns() -> None:
     assert (migrations / f"{recheck.MIGRATION:03d}_memory_recheck.sql").exists()
 
 
-@pytest.mark.asyncio
-async def test_a_recheck_time_waits_under_postgres_for_every_replica_to_keep_it(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+class _Fleet:
+    """`instances.read_live` over a fleet a test sets: the calls it got, and `down` to fail."""
+
+    def __init__(self, *versions: int) -> None:
+        self.rows = [{"schema_version": v} for v in versions]
+        self.calls: list[tuple[Any, bool]] = []
+        self.down = False
+
+    async def read_live(self, ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
+        self.calls.append((ch, all_deployments))
+        if self.down:
+            raise ConnectionError("ClickHouse is down")
+        return list(self.rows)
+
+
+@pytest.fixture
+def _fleet(monkeypatch: pytest.MonkeyPatch) -> _Fleet:
     from server.core import instances
+    from server.memory.store import pg_publish
+
+    fleet = _Fleet(recheck.MIGRATION, recheck.MIGRATION - 1)
+    monkeypatch.setattr(pg_publish, "_recheck_kept_everywhere", False)
+    monkeypatch.setattr(pg_publish, "_default_client", lambda: "ch")
+    monkeypatch.setattr(instances, "read_live", fleet.read_live)
+    # A heartbeat cache of this process's deployment alone is never what decides.
+    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": recheck.MIGRATION}])
+    return fleet
+
+
+@pytest.mark.asyncio
+async def test_a_recheck_time_waits_under_postgres_for_every_process_to_keep_it(
+    _fleet: _Fleet,
+) -> None:
     from server.core.errors import OverloadedError
     from server.memory.store import pg_publish
 
-    at = [{"schema_version": recheck.MIGRATION}]
-    older = [*at, {"schema_version": recheck.MIGRATION - 1}]
-    reads: list[Any] = []
-
-    async def read_live(ch: Any, **kw: Any) -> list[dict[str, Any]]:
-        reads.append(ch)
-        return []
-
-    monkeypatch.setattr(pg_publish, "_recheck_kept_everywhere", False)
-    monkeypatch.setattr(pg_publish, "_default_client", lambda: "ch")
-    monkeypatch.setattr(instances, "read_live", read_live)
     untimed = _timed(recheck_at=None, recheck_after_seconds=0)
     # Content no build serves on: a delete and a redaction never wait.
     removed = [_timed(tombstoned_at=_NOW), _timed(redacted_at=_NOW)]
@@ -956,57 +973,36 @@ async def test_a_recheck_time_waits_under_postgres_for_every_replica_to_keep_it(
         _timed(status="duplicate"),
         _timed(status="superseded"),
     ]
-    for fleet in (older, []):  # a fleet read as empty counts as an older one
-        monkeypatch.setattr(instances, "live_rows", lambda fleet=fleet: fleet)
+    for rows, down in (
+        ([recheck.MIGRATION, recheck.MIGRATION - 1], False),
+        ([], False),
+        ([recheck.MIGRATION], True),
+    ):
+        _fleet.rows = [{"schema_version": v} for v in rows]
+        _fleet.down = down
         for row in timed:
             with pytest.raises(OverloadedError) as ei:
                 await pg_publish.refuse_recheck_before_rollout([untimed, row])
             assert ei.value.extra["retry_after_s"] == 30
+            # An empty or unread fleet says so, not that a rollout runs.
+            assert ("rollout" in ei.value.message) is bool(rows and not down)
         await pg_publish.refuse_recheck_before_rollout([untimed, *removed])
-    # A process with no heartbeat read reads the fleet before it refuses.
-    assert reads and set(reads) == {"ch"}
-
-    async def unreachable(ch: Any, **kw: Any) -> list[dict[str, Any]]:
-        raise ConnectionError("ClickHouse is down")
-
-    monkeypatch.setattr(instances, "read_live", unreachable)
-    with pytest.raises(OverloadedError):
-        await pg_publish.refuse_recheck_before_rollout([_timed()])
-    monkeypatch.setattr(instances, "live_rows", lambda: at)
+    # Every deployment sharing the store is read, whatever this process's own.
+    assert {all_deployments for _, all_deployments in _fleet.calls} == {True}
+    _fleet.rows, _fleet.down = [{"schema_version": recheck.MIGRATION}], False
     await pg_publish.refuse_recheck_before_rollout([_timed()])
-    # Once seen kept everywhere, a later older replica is a rollback: nothing more is read.
-    monkeypatch.setattr(instances, "live_rows", lambda: older)
+    # Once seen kept everywhere, a later older process is a rollback: nothing more is read.
+    calls = len(_fleet.calls)
+    _fleet.rows.append({"schema_version": recheck.MIGRATION - 1})
     await pg_publish.refuse_recheck_before_rollout([_timed()])
-
-
-@pytest.mark.asyncio
-async def test_a_process_that_runs_no_heartbeat_commits_a_recheck_time_once_it_reads_the_fleet(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The workers child and a CLI run no heartbeat loop: their first such commit reads the
-    live replicas, and with every one at the migration it commits."""
-    from server.core import instances
-    from server.memory.store import pg_publish
-
-    fleet: list[dict[str, Any]] = []
-
-    async def read_live(ch: Any, **kw: Any) -> list[dict[str, Any]]:
-        fleet.append({"schema_version": recheck.MIGRATION})
-        return fleet
-
-    monkeypatch.setattr(pg_publish, "_recheck_kept_everywhere", False)
-    monkeypatch.setattr(pg_publish, "_default_client", lambda: "ch")
-    monkeypatch.setattr(instances, "live_rows", lambda: fleet)
-    monkeypatch.setattr(instances, "read_live", read_live)
-    await pg_publish.refuse_recheck_before_rollout([_timed()])
-    assert fleet and pg_publish._recheck_kept_everywhere
+    assert len(_fleet.calls) == calls
 
 
 @pytest.mark.asyncio
 async def test_every_postgres_commit_a_restore_included_waits_for_the_rollout(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, _fleet: _Fleet
 ) -> None:
-    from server.core import instances, pg
+    from server.core import pg
     from server.core.errors import OverloadedError
     from server.memory.app import blacklist_guard, snapshot_rows
     from server.memory.store import pg_publish
@@ -1015,9 +1011,7 @@ async def test_every_postgres_commit_a_restore_included_waits_for_the_rollout(
         return {}
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_publish, "_recheck_kept_everywhere", False)
     monkeypatch.setattr(blacklist_guard, "enforce_rows", _no_policy)
-    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": 1}])
     with pytest.raises(OverloadedError):
         await pg_publish.commit([_timed()])
     with pytest.raises(OverloadedError):

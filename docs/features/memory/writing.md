@@ -557,10 +557,11 @@ writer keeping its own capture attests nothing and keeps the time, as a reopen d
 the copy, and a confirmation of a cadence never brings the date the writer set forward. A
 `memory.set` whose value the store already holds under another key writes nothing there
 (`merged_into_key`, `noop`), so it sets no recheck time either: set it on the key that
-holds the value. Under the Postgres authority, while a replica of a build without recheck
-times still serves during a rolling upgrade, a write that stores a recheck time on a
-current row (a set, an update, a restore, an import or a copy) answers 503 with a
-30-second retry: that build would drop the time on its next version of the row
+holds the value. Under the Postgres authority, while a process of a build without recheck
+times still serves during a rolling upgrade, a write that stores a row with a recheck
+time (a set, an update, a restore, an import, a copy, or a worker's version of such a
+row) answers 503 with a 30-second retry: that build would drop the time on its next
+version of the row. A delete and a redaction are served
 ([rolling upgrades](../../architecture/rolling-upgrades.md)).
 
 ## Importing from another memory system

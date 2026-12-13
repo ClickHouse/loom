@@ -95,7 +95,7 @@ def _request_id() -> str:
     return request_id_var.get() or ""
 
 
-# Set once this process read every live replica keeping recheck times; one below that
+# Set once this process read every live process keeping recheck times; one below that
 # afterwards is a rollback, which rule 230 says loses the times.
 _recheck_kept_everywhere = False
 
@@ -110,24 +110,31 @@ def _holds_recheck_time(row: Mapping[str, Any]) -> bool:
 async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> None:
     """A build without the recheck columns stores a head as it builds it, so its next
     version of a row drops the row's recheck time, and its delivery worker cannot publish
-    a head that holds one. While a live replica runs such a build, a commit of a row with
-    a recheck time is refused (503, retry in 30 s), whichever write it is: a set, an
-    update, a restore, an import, a copy, a worker's version (docs/architecture/
-    rolling-upgrades.md, rule 230). A process that runs no heartbeat loop (the workers
-    child, a CLI) reads which builds serve here; one that cannot read them refuses too.
-    Once a process has seen every replica keep the columns it checks no more."""
+    a head that holds one. While a live process of any deployment sharing this ClickHouse
+    runs such a build, a commit of a row with a recheck time is refused (503, retry in
+    30 s), whichever write it is: a set, an update, a restore, an import, a copy, a
+    worker's version (docs/architecture/rolling-upgrades.md, rule 230). The live processes
+    are read here, whatever this process's own `LOOM_DEPLOYMENT` (a CLI run from a host
+    `.env` has none); a read that fails or finds no live process refuses too. Once a
+    process has seen every live process keep the columns it checks no more."""
     global _recheck_kept_everywhere
     if _recheck_kept_everywhere or not any(_holds_recheck_time(r) for r in rows):
         return
-    if not instances.live_rows():
-        try:
-            await instances.read_live(_default_client())
-        except Exception as e:  # noqa: BLE001 — an unread fleet refuses what it gates
-            log.warning("recheck rollout check: the live replicas were not read: %s", e)
-    if not instances.every_live_replica_at(recheck.MIGRATION):
+    try:
+        live = await instances.read_live(_default_client(), all_deployments=True)
+    except Exception as e:  # noqa: BLE001 — an unread fleet refuses what it gates
+        log.warning("recheck rollout check: the live processes were not read: %s", e)
+        live = []
+    if not live:
         raise OverloadedError(
-            "a replica that does not keep recheck times may still serve, or the live "
-            "replicas could not be read; retry once the rollout is done",
+            "no live Loom process could be read, so whether every one keeps recheck "
+            "times is unknown; retry once ClickHouse answers",
+            retry_after_s=30,
+        )
+    if any(int(r["schema_version"] or 0) < recheck.MIGRATION for r in live):
+        raise OverloadedError(
+            "a live process of a build that does not keep recheck times still serves; "
+            "retry once the rollout is done",
             retry_after_s=30,
         )
     _recheck_kept_everywhere = True

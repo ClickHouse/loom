@@ -4478,14 +4478,15 @@ full stop covers it.
      a `memory.verify` N-1 serves confirms nothing, and a due row stays due until N
      confirms it. Under the Postgres authority a head is stored as the build that writes
      it builds it, so N-1's next version of a row would drop both columns, and an N-1
-     delivery worker cannot publish a head that holds them: while a live replica runs a
-     build without this migration (`instances.every_live_replica_at`), N refuses a
+     delivery worker cannot publish a head that holds them: while a live process of any
+     deployment sharing the ClickHouse runs a build without this migration, N refuses a
      commit of a row with a recheck time with a 503 and a 30-second retry, whichever
      write it is (a set, an update, a restore, an import, a copy, a worker's version),
-     and commits one that only clears a time, a delete and a redaction. A process that
-     runs no heartbeat loop (the workers child, a CLI) reads the live replicas before
-     such a commit and refuses it when it cannot read them; once a process has seen
-     every replica keep the columns it checks no more. On a rollout no head holds a time
+     and commits one that only clears a time, a delete and a redaction. N reads the live
+     processes before such a commit (`instances.read_live` over every deployment, so a
+     CLI or the workers child reads them as a replica does) and refuses it when the read
+     fails or finds none; once a process has seen every one keep the columns it checks
+     no more. On a rollout no head holds a time
      while N-1 serves, so N-1 drops none, and its delivery workers never meet a head
      with the two columns. N-1 stores
      and reuses a `memory.ask` precedent over a row that carries a recheck time, which N
