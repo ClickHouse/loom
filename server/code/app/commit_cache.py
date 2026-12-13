@@ -30,9 +30,9 @@ _KIND = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 # (org, namespace, key, commit): one entry of one kind
 type _Entry = tuple[str, str, str, str]
-# What a fill answers: the payload's canonical JSON and the degradation notes its build
-# took, none for a payload read from the table.
-type _Filled = tuple[str, list[degradations.Entry]]
+# What a fill answers: the payload's canonical JSON, the degradation notes its build took
+# (none for a payload read from the table), and whether it was built.
+type _Filled = tuple[str, list[degradations.Entry], bool]
 # The fill (a table read, then a build on a miss) of each entry in flight in this process
 _RUNNING: dict[_Entry, asyncio.Task[_Filled]] = {}
 # The table writes of built payloads, which their callers do not wait for
@@ -138,42 +138,46 @@ class CommitCache:
         *,
         commit: str,
         build: Callable[[], Awaitable[dict[str, Any]]],
-    ) -> dict[str, Any]:
-        """The stored payload, else `build()`'s, as a fresh object parsed from its canonical
-        JSON on either path, so a built answer has the shape a stored one has. Past the
-        process cache, concurrent calls for one entry in this process share one fill: one
-        table read and, on a miss, one build, which a caller's cancellation does not stop.
-        A failed build raises in each of them, and the next call builds again. The build is
-        stored only when it noted no degradation and called no `degradations.unkeepable()`
-        (as a build whose graph stamp moved does), each caller's response lists its notes,
-        and its table write runs in the background."""
+    ) -> tuple[dict[str, Any], bool]:
+        """(payload, built): the stored payload, else `build()`'s, as a fresh object parsed
+        from its canonical JSON on either path, so a built answer has the shape a stored
+        one has, and whether this call waited on a build. Past the process cache,
+        concurrent calls for one entry in this process share one fill: one table read and,
+        on a miss, one build, which a caller's cancellation does not stop. A failed build
+        raises in each of them, and the next call builds again. The build is stored only
+        when it noted no degradation and called no `degradations.unkeepable()` (as a build
+        whose graph stamp moved does), each caller's response lists its notes, and its
+        table write runs in the background."""
         entry = (org, ns, self.key(parts), commit)
+        built = False
         if (text := self._l1.get(entry)) is None:
-            text = await self._join(entry, build)
+            text, built = await self._join(entry, build)
         payload: dict[str, Any] = json.loads(text)
-        return payload
+        return payload, built
 
-    async def _join(self, entry: _Entry, build: Callable[[], Awaitable[dict[str, Any]]]) -> str:
-        """The text of the entry's fill in flight, else of one this call starts. It is
-        registered before the first await, so a concurrent call joins it instead of
-        starting a fill of its own."""
+    async def _join(
+        self, entry: _Entry, build: Callable[[], Awaitable[dict[str, Any]]]
+    ) -> tuple[str, bool]:
+        """The text of the entry's fill in flight, else of one this call starts, and
+        whether the fill built it. The fill is registered before the first await, so a
+        concurrent call joins it instead of starting a fill of its own."""
         if (task := _RUNNING.get(entry)) is None:
             task = asyncio.create_task(self._fill(entry, build), name=f"code.commit.{self.kind}")
             _RUNNING[entry] = task
             task.add_done_callback(partial(_finished, entry))
-        text, noted = await asyncio.shield(task)
+        text, noted, built = await asyncio.shield(task)
         degradations.restore(noted)
-        return text
+        return text, built
 
     async def _fill(self, entry: _Entry, build: Callable[[], Awaitable[dict[str, Any]]]) -> _Filled:
         if (text := await self._read(entry)) is not None:
-            return text, []
+            return text, [], False
         with degradations.scoped() as noted:
             text = canonical_json(await build())
             kept = degradations.keepable()
         if kept and self._keep(entry, text):
             _TASKS.spawn(self._write(entry, text), name=f"code.commit.{self.kind}.put")
-        return text, noted
+        return text, noted, True
 
 
 def _finished(entry: _Entry, task: asyncio.Task[_Filled]) -> None:

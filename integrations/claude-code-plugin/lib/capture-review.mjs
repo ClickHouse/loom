@@ -24,13 +24,13 @@ import { join } from "node:path";
 import { countLabel, gapLine } from "./attention.mjs";
 import {
   agentMode,
-  decodeTokenClaims,
   envSwitch,
   git,
   loomConfig,
   planeEnabled,
   postBounded,
   readConfigFile,
+  tokenId,
   writePrivateFile,
 } from "./loom-client.mjs";
 import { lastAssistantText } from "./run-hook.mjs";
@@ -108,13 +108,6 @@ export function updateEntry(key, patch, file = reviewFile()) {
 /** Another namespace this machine once found own, any token (`off`'s last sentence). */
 export const otherOwn = (key, file = reviewFile()) =>
   Object.entries(readConfigFile(file)).some(([k, e]) => k !== key && e && e.own === true);
-
-/** The token's `jti`, the id it is revoked by: nothing derived from its secret is
- *  stored. "" without one, and then no answer is cached for it. */
-export const tokenId = (token) => {
-  const { jti } = decodeTokenClaims(token);
-  return typeof jti === "string" ? jti : "";
-};
 
 /** The cached `own`: true, false, or null (unknown). Only `namespace.get`'s
  *  answer to this token within a day counts: own is per credential, so after

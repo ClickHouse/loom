@@ -12188,6 +12188,8 @@ pub struct CodeDiagramOutput {
     pub omitted_edges: Integer,
     #[serde(default = "default_code_diagram_output_node_index")]
     pub node_index: Vec<DiagramNode>,
+    #[serde(default = "default_code_diagram_output_unplaced")]
+    pub unplaced: Vec<String>,
     #[serde(default = "default_code_diagram_output_cached")]
     pub cached: bool,
     #[serde(default = "default_code_diagram_output_trace_run_id")]
@@ -12203,6 +12205,8 @@ pub enum CodeDiagramInputKind {
     Calls,
     #[serde(rename = "service")]
     Service,
+    #[serde(rename = "change")]
+    Change,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -12291,6 +12295,18 @@ pub struct CodeDiagramInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub pr_number: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub diff: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub max_nodes: Option<Integer>,
     #[serde(
         default,
@@ -12314,6 +12330,8 @@ impl CodeDiagramInput {
             symbol_id: None,
             direction: None,
             repo_group: None,
+            pr_number: None,
+            diff: None,
             max_nodes: None,
             max_edges: None,
         }
@@ -12364,6 +12382,14 @@ impl CodeDiagramInput {
     }
     pub fn repo_group(mut self, repo_group: impl Into<String>) -> Self {
         self.repo_group = Some(repo_group.into());
+        self
+    }
+    pub fn pr_number(mut self, pr_number: impl Into<Integer>) -> Self {
+        self.pr_number = Some(pr_number.into());
+        self
+    }
+    pub fn diff(mut self, diff: impl Into<String>) -> Self {
+        self.diff = Some(diff.into());
         self
     }
     pub fn max_nodes(mut self, max_nodes: impl Into<Integer>) -> Self {
@@ -15727,6 +15753,82 @@ pub struct CodeReadRange {
     pub windows: Vec<CodeReadWindow>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum BundleFileMode {
+    #[serde(rename = "full")]
+    Full,
+    #[serde(rename = "outline")]
+    Outline,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BundleFile {
+    pub path: String,
+    pub blob: String,
+    pub mode: BundleFileMode,
+    pub tokens: Integer,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum BundleLeftOutReason {
+    #[serde(rename = "budget")]
+    Budget,
+    #[serde(rename = "unreadable")]
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BundleLeftOut {
+    pub path: String,
+    pub tokens: Integer,
+    #[serde(default = "default_bundle_left_out_reason")]
+    pub reason: BundleLeftOutReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BundleBlock {
+    pub summary: String,
+    pub files: Vec<BundleFile>,
+    #[serde(default = "default_bundle_block_left_out")]
+    pub left_out: Vec<BundleLeftOut>,
+    #[serde(default = "default_bundle_block_left_out_count")]
+    pub left_out_count: Integer,
+    pub total_tokens: Integer,
+    pub budget: Integer,
+    pub fill: f64,
+    #[serde(default = "default_bundle_block_tokenizer")]
+    pub tokenizer: String,
+    #[serde(default = "default_bundle_block_local_note")]
+    pub local_note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CountChild {
+    pub dir: String,
+    pub files: Integer,
+    pub tokens: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CountBlock {
+    pub total_tokens: Integer,
+    pub files: Integer,
+    #[serde(default = "default_count_block_children")]
+    pub children: Vec<CountChild>,
+    #[serde(default = "default_count_block_children_more")]
+    pub children_more: Integer,
+    pub budget: Integer,
+    pub fits: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeReadOutput {
@@ -15738,6 +15840,10 @@ pub struct CodeReadOutput {
     pub as_of: std::collections::HashMap<String, Value>,
     #[serde(default = "default_code_read_output_trace_run_id")]
     pub trace_run_id: String,
+    #[serde(default = "default_code_read_output_bundle")]
+    pub bundle: Option<BundleBlock>,
+    #[serde(default = "default_code_read_output_counts")]
+    pub counts: Option<CountBlock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -15885,6 +15991,24 @@ pub struct CodeReadInput {
         deserialize_with = "present_nullable"
     )]
     pub end_line: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub prefix: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub token_budget: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub count_only: Option<bool>,
 }
 impl Default for CodeReadInput {
     fn default() -> Self {
@@ -15905,6 +16029,9 @@ impl CodeReadInput {
             path: None,
             start_line: None,
             end_line: None,
+            prefix: None,
+            token_budget: None,
+            count_only: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -15964,6 +16091,26 @@ impl CodeReadInput {
     }
     pub fn end_line_null(mut self) -> Self {
         self.end_line = Some(None);
+        self
+    }
+    pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = Some(Some(prefix.into()));
+        self
+    }
+    pub fn prefix_null(mut self) -> Self {
+        self.prefix = Some(None);
+        self
+    }
+    pub fn token_budget(mut self, token_budget: impl Into<Integer>) -> Self {
+        self.token_budget = Some(Some(token_budget.into()));
+        self
+    }
+    pub fn token_budget_null(mut self) -> Self {
+        self.token_budget = Some(None);
+        self
+    }
+    pub fn count_only(mut self, count_only: bool) -> Self {
+        self.count_only = Some(count_only);
         self
     }
     pub async fn send(
@@ -85020,6 +85167,9 @@ fn default_diagram_node_touched() -> bool {
 fn default_code_diagram_output_node_index() -> Vec<DiagramNode> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_code_diagram_output_unplaced() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_code_diagram_output_cached() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -85863,6 +86013,34 @@ fn default_code_read_range_windows() -> Vec<CodeReadWindow> {
 }
 fn default_code_read_output_trace_run_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_bundle_left_out_reason() -> BundleLeftOutReason {
+    serde_json::from_str("\"budget\"").expect("schema default")
+}
+fn default_bundle_block_left_out() -> Vec<BundleLeftOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_bundle_block_left_out_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_bundle_block_tokenizer() -> String {
+    serde_json::from_str("\"Token counts are estimates: characters divided by 4 (3.4 for SQL, 3.7 for shell and XML, 2.8 for YAML), measured against o200k_base; current Claude models can count up to about 35 % more tokens for the same text, and other tokenizers differ too.\"").expect("schema default")
+}
+fn default_bundle_block_local_note() -> String {
+    serde_json::from_str("\"Files that differ locally from as_of must be read locally.\"")
+        .expect("schema default")
+}
+fn default_code_read_output_bundle() -> Option<BundleBlock> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_count_block_children() -> Vec<CountChild> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_count_block_children_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_read_output_counts() -> Option<CountBlock> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_code_recent_commit_row_subject() -> String {
     serde_json::from_str("\"\"").expect("schema default")

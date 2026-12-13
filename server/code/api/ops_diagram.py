@@ -10,6 +10,8 @@ OPERATIONS: list[Operation] = [
     Operation(
         name="code.diagram",
         maturity="experimental",
+        # a change's `diff` is the caller's working tree
+        session_content=True,
         input_model=CodeDiagramInput,
         output_model=CodeDiagramOutput,
         handler=handle_code_diagram,

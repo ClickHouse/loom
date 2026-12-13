@@ -16,6 +16,9 @@ import { tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv } from "./host-env.mjs";
 
+/** A JWT-shaped token whose one claim is `jti: "t"`, the id its spool lines carry. */
+const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
+
 const BUNDLE = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "code-hook");
 const BIG = Array.from({ length: 900 }, (_, i) => `int f${i}() { return ${i}; }`).join("\n") + "\n";
 
@@ -115,8 +118,8 @@ test("a copy of the bundle judges a Codex shell read, keeps its event and posts 
       prefixes: [],
       asOf: head,
     });
-    placeCache(tmp, server.url, "t");
-    const env = { PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp, LOOM_BASE_URL: server.url, LOOM_API_KEY: "t" };
+    placeCache(tmp, server.url, TOKEN);
+    const env = { PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp, LOOM_BASE_URL: server.url, LOOM_API_KEY: TOKEN };
     const entry = path.join(root, "hooks", "loom-code-shunt.mjs");
     const shell = (command) => ({
       tool_name: "shell",
@@ -183,14 +186,14 @@ test("the bundle's flusher posts to the hook's server, whatever install a Claude
       prefixes: [],
       asOf: head,
     });
-    placeCache(tmp, server.url, "t");
+    placeCache(tmp, server.url, TOKEN);
     // What a Claude Code session start saves for the agent's shell, keyed by the scripts' root.
     writeJsonFile(tmpStatePath("install", `${root}${path.sep}`, { tmp }), {
       url: other.url,
       mode: "memory",
       plugin: true,
     });
-    const env = { PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp, LOOM_BASE_URL: server.url, LOOM_API_KEY: "t" };
+    const env = { PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp, LOOM_BASE_URL: server.url, LOOM_API_KEY: TOKEN };
     const read = {
       hook_event_name: "PreToolUse",
       tool_name: "Read",

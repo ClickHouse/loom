@@ -918,6 +918,60 @@ statements.
   `code_index: contract_edges_capped`, and the reply is served but not kept. Every edge
   is dotted and the reply is a lower bound, with tier `contract` when an edge is drawn
   and `""` for a group with none.
+- **Change.** `server/code/app/diagram/change.py` draws a pull request or a diff.
+  - The source is resolved before the cache is read and without a graph read: a pull
+    request the PR ledger, else the mirror, holds as merged inside the indexed head
+    (`merged_pr_facts`), else an open one named by its head and its merge base with the
+    branch tip as the mirror holds them (`pr_overlay.open_pr_tips`), else a 404. A merged
+    pull request's diff is the one the review brief maps (`review_brief_build.merged_diff`
+    and `reversed_on_index`): reversed, so its old side is the merge commit the index
+    holds, with each file that changed since the merge moved to where its lines are on the
+    indexed head, a test file included (`merged_diff(tests=True)`), since the diagram
+    draws test functions, which the brief does not read as subjects. A file whose lines
+    cannot be moved is left out of the touch, so its lines land on no other code, and is
+    listed in `unplaced` with `drifted_since_merge`. An open pull request is read through
+    its overlay, whose post-image edges carry the head's line numbers.
+  - Either diff is cut to `code.impact`'s 200,000 characters at a file boundary
+    (`pr_overlay.cut_diff`), or inside a first file longer than that before the hunk that
+    crosses the cap: a hunk header without its lines reads as changing its whole old
+    range, and with no hunk of that file under the cap nothing is read, since its header
+    alone reads as changing every definition in it. The source files inside the indexed
+    prefixes that the cut leaves out in whole or in part are found as the review brief
+    finds them (`review_brief_build.cut_paths`); the summary counts them and `causes`
+    holds `diff_cut`.
+  - On a miss the touched symbols are `code.impact`'s for the same diff
+    (`impact.diff_touch`). The first 40 seed one hop of callers and callees (the walk is
+    `_walk_edges`, both directions together); a later touched symbol is drawn, as touched,
+    only where a walk reaches it, and the ones none reaches are counted in the `more`
+    node. An edge is drawn thick when its call line is among the old-side lines the diff
+    rewrites or, for a post-image edge, among the lines it adds; the neighbours on a thick
+    edge rank first, so a lower `max_nodes` folds the changed call sites last.
+  - `unplaced` names each run of changed lines (a hunk's run of removed and added lines,
+    or a hunk sent without its lines) that holds a line `place_lines` placed on no
+    definition, once (`diff.unplaced_runs`): a run that replaces lines by its first old
+    line, and one that only adds lines by its first new line. A pull request's file whose
+    new side `_new_side` read and parsed (`DiffTouch.new_side`, at most 50 files) has its
+    added lines placed there. A function whose name the file holds a different number of
+    times on each side pairs with no row (`paired_extents`), so a run added in it is named
+    even when its removed lines touch it.
+  - A `diff` has no new side, nor has a pull request's file past those 50 or not parsed,
+    so `place_lines` places none of the lines added there, and a run is left off the list
+    when the touched definitions' old extents hold it (`_held`, over the extents
+    `_FileSpans` reads): a run that replaces lines when one holds its first old line, so a
+    rewritten `def` line is its function's; a run that only adds lines when one holds the
+    old line it follows, or ends above it with only blank lines between them as the hunks
+    show, unless the first of its lines that is neither blank nor a comment starts at
+    column 0 and is no closing bracket (`_new_statement`), a new top-level statement. A
+    row carries no column, so this approximates: a column-0 line added inside a multi-line
+    string is listed, and a method added after a touched method's last line is held.
+    `causes` still name `code.impact`'s `unmapped_changes`: without a new side the touched
+    symbols stay a floor.
+  - The summary's 300 characters cannot hold every count and lever when every cap is hit
+    at once: the counts no other field carries come first (the touched symbols drawn of
+    all, the files cut from the diff, the unplaced runs and drifted files, the changed
+    files not indexed) and fit together, the levers go in a closing sentence that yields
+    first, and a clause past the line yields whole, so only the counts `unplaced`,
+    `omitted_nodes`, `omitted_edges` and `truncated` also carry can be left out.
 - **Reply size.** `fit_to_reply` measures the whole reply as the transport writes it
   (`units.reply_chars`), with the 32-character `trace_run_id` the handler adds, and the
   text in UTF-16 units. It drops nodes and edges from the end of their keep order by the
@@ -929,7 +983,15 @@ statements.
   the index state and at most one cache row, and draws nothing. The handler reads the
   cache before it builds at a stable head and stores the reply only when the build noted
   no degradation and the stamp read after it is unchanged; a stored reply this build
-  cannot validate is drawn again.
+  cannot validate is drawn again. A change diagram's key adds the merge commit, or an
+  open pull request's head and merge base, so a push is a miss and a hit loads no
+  overlay; a source named while a read degraded (a mirror lookup that failed names a
+  merged pull request as an open one) is drawn and not stored. A change drawn from a
+  caller's `diff` is session content and never enters the shared cache: it is kept in the
+  process cache `code.diagram_diff` for five minutes, keyed by the caller (`label_actor`)
+  with a digest of the key, in the web process that drew it: another caller draws it
+  again, and so may the same caller when a replica's several web processes serve the
+  repeat from another one.
 - **Service cache.** A service diagram spans namespaces, so it stays out of
   `CommitCache`, whose rows are keyed by one namespace: a member's erasure would leave its
   edges stored under another member's key. The process cache `code.diagram_service`
@@ -938,6 +1000,133 @@ statements.
   on every call before the lookup, so a member that becomes unreadable refuses at once,
   and a reply is stored only when the build noted no degradation and no member's stamp,
   read again after it, moved. Another replica draws the diagram again.
+
+## Scope bundles
+
+`code.read` with `prefix` (`server/code/app/read_bundle.py`) answers with every indexed
+file under a directory as one reply within a token budget. `server/code/domain/bundle.py`
+plans and fits it without I/O; `server/code/store/index/bundle.py` holds its statements.
+`server/code/domain/dir_scope.py` normalizes `prefix` for it and for the module diagram,
+so one spelling names the same scope in both ops.
+
+- **Reads.** The live files under the prefix in path order (`code_files FINAL`, at most
+  2,001 rows; a larger scope answers with its counts), the declarations of the files in
+  one statement per 200 paths, the live call sites of up to 4,000 units in batches of at
+  most 800 ids whose ids and definitions (`path:line`) each render within one form field
+  (`ch_params.FIELD_BYTES`), a unit's ids in one batch (`caller_counts`, four at a time),
+  and the source of the files the plan carries in one `git cat-file --batch`
+  (`gitrepo.read_blobs`), at most 8 MB a request. A bundle that fits whole by the
+  estimate reads call sites only when the exact pass demotes one of its files: fan-in
+  only ranks outlines and bodies.
+  The declarations stop at two rows (one per tier) for every outline line the effective
+  budget could carry, at 11 characters a line and 4 characters a token: 46,544 rows at
+  64,000 tokens. The read grows with the budget, not with the scope. The hand-written
+  files' declarations are read first, then those of the files declared without their
+  text from the rows left, each in path order, so a generated file never takes a
+  hand-written file's rows. The summary names the file the read stopped at; the files
+  read after it have no outline: every later file, or, when it stopped in a generated
+  file, the generated files after that one. Outlines and units are
+  built from the rows in a worker thread, as the plan and the exact pass are. A file
+  larger than `code_ingest_max_file_bytes`, and any past 8 MB, is never read whole: the
+  read stops at the first blob past that cap, so the plan gives such a file its outline.
+  A notebook is not read either: its lines in the index are those of its code cells, not
+  of its bytes. Nor is a generated file the index declares without its text
+  (`bundle.declared_only`): its row has no chunks, yet has declarations and at least the
+  40 characters the chunker keeps a run for. The bundle carries its outline only, in the
+  room the other files leave, and reads no fan-in for its units, which hand-written code
+  calls from everywhere.
+  Every other file with a blob id is read, whatever its chunks: an empty `__init__.py`
+  has none and no declarations, and an `x = 1` module is under 40 characters. A
+  hand-written file of short declarations between blank lines can have no chunk at 40
+  characters or more too, and comes back as its outline. Without a mirror, the bundle
+  holds outlines only.
+- **Budget.** The default is 16,000 estimated tokens; HTTP, the SDK and the primer take up
+  to 64,000, filled whole. Over MCP the budget is capped at 20,000 and filled to 85 %, and
+  the effective budget is at most 12,000, so the reply stays under the 48,000 characters
+  past which an MCP client may save a result to a file.
+- **Cost model.** A whole file costs
+  `ceil(size_bytes × 1.08 / rate) + (len(path) + 120) // 4 + 1`, where `rate` is the
+  characters per token of the file's extension (`units.CHARS_PER_TOKEN`), 1.08 covers
+  JSON escaping and the last term the block's other fields. Count mode sums the same
+  formula per child directory in SQL, its extension table and constants passed as
+  parameters. A count's `fits` and the bundle's all-whole check reserve the same room for
+  the summary, the longest the summary of every file whole runs for the prefix (at least
+  450 characters), so they agree on the estimate. The room a bundle keeps for its own
+  fields is costed from what a count reads too: the longest summary a scope of that many
+  files and tokens can carry with its longest JSON-escaped path, each number at the
+  transport's largest budget, and the note a bundle built on that server records first
+  (`git_mirror: source_unread` without a mirror), which the count does not carry. So a
+  count's `fits` is false whenever a bundle at that budget on that server would be
+  refused. The statement also counts the files a bundle does not read whole (no blob id,
+  past the cap, a notebook, declared without its text); any one of them makes `fits`
+  false, as the bundle is then never every file whole. The count measures the longest
+  path in SQL from three RE2 classes over its code points (`bundle.ESCAPES_TO_TWO_RE`,
+  `ESCAPES_SHORT_RE`, `ASTRAL_RE`). The exact
+  pass measures the escaped text, in which a tab, newline, quote or backslash takes 2
+  characters and a non-ASCII character 6, so a file that escapes past 1.08 can still come
+  back as an outline when `fits` is true.
+- **Plan.** When every readable file fits whole beside the outlines of the files the
+  bundle does not read whole, each readable file is `full` and each other file is its
+  outline (left out as `unreadable` without one). That check reserves the summary of
+  every file whole when every file is readable, else the longest summary the bundle can
+  write, and runs before fan-in is read. Otherwise fan-in is read and files are ranked
+  by the fan-in of their units: outlines are kept in
+  that order, then unit bodies by fan-in, then a file whose whole text costs no more than
+  its outline and bodies becomes `full`, and the bodies that still fit are added. Then
+  the readable files without an outline (no declarations, as in Markdown, configuration
+  or an empty `__init__.py`, or past the outline rows' cap) become `full` while they fit
+  the room left, smallest first: such a file is whole or left out. A file declared
+  without its text has no units and is planned last: its outline, in path order, while
+  it fits the room left, so a generated module takes no room from hand-written outlines
+  or bodies. A unit is an outermost function, method or fixture, so a nested body is
+  never paid twice. Its fan-in is the live call sites of every symbol id of its
+  definition, both tiers. The summary names as the next call only a file the range read
+  serves: one with chunks (the range read's
+  gate) whose blob was read when the plan asked for it, and none without a mirror. The
+  child directory it names has the most tokens left out for the budget; files left out
+  as unreadable do not count. It is always narrower than the scope: for a prefix without
+  its `/`, such as `lib`, a file under `lib/` counts toward its child of `lib/`.
+- **Exact pass.** Once the sources are read, every line's JSON-escaped length (as
+  `json.dumps` writes it, ASCII-escaped) is measured once. Escaping is per character, so
+  a block's length is a sum of its lines' and no block is serialized while fitting. A
+  file block costs its escaped text at the file's rate plus its other fields. Until the
+  reply fits its effective tokens and, over MCP, its 48,000 characters, the outline of a
+  file declared without its text is left out, else the weakest body goes, else the
+  lowest-ranked whole file becomes an outline (left out without one), else the last
+  outline is left out. Then the bodies that still fit are added at their exact cost. When
+  the pass demotes a file of a bundle planned every file whole, whose escaped text ran
+  past the estimate, fan-in is read then, and the plan and the pass run again over the
+  texts already read, so the least-called file goes first and its outline carries its
+  most-called bodies. The
+  rest of the reply is costed with the numbers of the transport's largest budget: the
+  longest summary the scope can carry, the `degraded` notes the
+  build recorded, what the request adds (its as_of block and the notes recorded before
+  the build, rounded up to 250 characters), and 50 tokens for the fields the transport
+  adds (`namespace_resolved`, a default-namespace note). A note recorded after the
+  refusal check, from a failed fan-in or source read, comes out of the room kept for
+  left-out rows. A budget
+  without room for those fields is refused, a scope of more than 2,000 files included,
+  with the least and the largest `token_budget` of the transport that have room: room in
+  tokens grows with the budget, and over MCP room in characters shrinks with it, since
+  the left-out rows' room grows. The fields cost the same at every budget of the
+  transport, so a budget named is served when it is sent. When no budget of the
+  transport has room, the refusal says so and names no budget. A refused request reads
+  no declarations. The serialized reply, its `degraded` notes included, is checked
+  inside the build, with what the request adds costed at its reserve, so a miss is never
+  cached, and again before it is sent; a miss is logged and answers 500, never an
+  oversized reply.
+- **Cache.** Bundles and counts are `CommitCache` kinds `read_bundle` and `read_count`,
+  keyed by the prefix, budget, fill, the request's reserve, the per-file read cap, the
+  repository's indexed path prefixes and graph stamp, a count also by whether the server
+  holds a mirror, and built at a stable head. The read cap sets which files a bundle
+  reads whole, and so a count's `fits`; the indexed prefixes set which files the scope
+  holds. A request that ran or waited on a build is traced as built. A bundle request
+  that did is held to the `prefix_bundle` latency budget; a count, and any hit, keeps
+  `code.read`'s base budget. A bundle without a mirror, with a blob the mirror does not
+  hold or with a failed fan-in read is served and not kept, and so is a count without a
+  mirror, since the note it costs names the mirror's state, which a clone changes. A
+  blob that is not UTF-8 gives its file an outline, and the bundle is kept, since the
+  blob id addresses its content.
 
 ## Query patterns
 
@@ -1689,6 +1878,8 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 | `server/code/app/search/`, `server/code/store/index/`                                                                              | Reads and writes.                                                                             |
 | `server/code/app/commit_cache.py`, `stable_head.py`; `server/code/domain/index/graph_stamp.py`                                     | Per-commit caches, the head-stable build, the graph stamp.                                    |
 | `server/code/app/diagram/`; `server/code/domain/diagram.py`, `mermaid.py`; `server/code/store/index/diagram.py`                    | `code.diagram`: the handler and kinds, the graphs, the Mermaid text, the module reads.        |
+| `server/code/app/read_bundle.py`; `server/code/domain/bundle.py`; `server/code/store/index/bundle.py`                              | Scope bundles.                                                                                |
+| `server/code/domain/dir_scope.py`                                                                                                  | The `prefix` normalizer that scope bundles and module diagrams share.                         |
 
 ## Related
 
