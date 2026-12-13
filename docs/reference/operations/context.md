@@ -108,6 +108,7 @@ Retrieve task context by passing the task as `query`.
 | `include_decisions` | `bool` | `True` | Decision-typed hits leave the memories block and render as their own tagged <decisions> section carrying the structured record (scenario, outcome, realized outcome). |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `deadline_ms` | `int` | `0` | How long the caller waits for the answer, in ms (0 = no deadline): a section still running after three quarters of it is left out, and the answer says `partial`. |
+| `scoped_ended_since` | `datetime \| None` | `None` | A startup pack also counts the caller's memories kept for one session or branch of this repository (`x-loom-repo`) that ended since this time (`scoped_ended`): the plugin sends when it last had that count answered, at most once a week. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -129,5 +130,6 @@ Retrieve task context by passing the task as `query`.
 | `procedure_keys_withheld` | `list[str]` | Procedures the pack matched and deliberately withheld: the "not shown" side of the same ledger. |
 | `partial` | `bool` | True when `deadline_ms` stopped a section: the pack holds the sections that finished by then. |
 | `partial_reason` | `str` | The deadline and the sections it left out (`deadline 3000 ms: procedures not finished`); empty when `partial` is false. |
+| `scoped_ended` | `ScopedEnded \| None` | The caller's session and branch memories that ended since `scoped_ended_since`; None when the request sent no such time, is not a startup pack, or the count was not read in time. |
 
 <!-- prettier-ignore-end -->

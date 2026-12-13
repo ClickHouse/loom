@@ -3908,6 +3908,9 @@ type SchemaFieldInput = wire.SchemaFieldInput
 // SchemaFieldOutput is a model used by Loom operations.
 type SchemaFieldOutput = wire.SchemaFieldOutput
 
+// ScopedEnded is a model used by Loom operations.
+type ScopedEnded = wire.ScopedEnded
+
 // WireSearchHit is a model used by Loom operations.
 type WireSearchHit = wire.SearchHit
 

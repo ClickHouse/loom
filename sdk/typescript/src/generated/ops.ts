@@ -2798,6 +2798,7 @@ export interface ContextPackInput {
   include_decisions?: boolean;
   reviewed_only?: boolean;
   deadline_ms?: number;
+  scoped_ended_since?: string | null;
 }
 
 export interface ContextBlock {
@@ -2817,6 +2818,11 @@ export interface ContextUseGuidance {
   /** Zero-based item index within the rendered section. */
   item_index: number;
   use_guidance: UseGuidance;
+}
+
+export interface ScopedEnded {
+  count?: number;
+  keys?: string[];
 }
 
 export interface ContextPackOutput {
@@ -2839,6 +2845,7 @@ export interface ContextPackOutput {
   procedure_keys_withheld?: string[];
   partial?: boolean;
   partial_reason?: string;
+  scoped_ended?: ScopedEnded | null;
 }
 
 export interface ConversationAppendInput {
@@ -8421,6 +8428,7 @@ export interface MemorySearchHit {
   fact_scope?: "everywhere" | "session" | "branch" | "person";
   fact_branch?: string;
   fact_scope_label?: string;
+  fact_scope_ended?: boolean;
   derived_from?: string[];
   score_components?: Record<string, number>;
   resolved_from?: string | null;
@@ -10286,7 +10294,7 @@ export interface MemoryListInput {
   contains?: string | null;
   marker?: string;
   instruction_state?: "" | "present" | "declined";
-  applies?: "" | "session" | "branch" | "person";
+  applies?: "" | "session" | "branch" | "person" | "ended";
   pinned_only?: boolean;
   conflicted_only?: boolean;
   undecided_only?: boolean;
@@ -10325,6 +10333,7 @@ export interface MemoryListEntry {
   fact_scope?: "everywhere" | "session" | "branch" | "person";
   fact_branch?: string;
   fact_scope_label?: string;
+  fact_scope_ended?: boolean;
   evidence_count?: number;
   recall_count?: number;
   last_recalled_at?: string | null;

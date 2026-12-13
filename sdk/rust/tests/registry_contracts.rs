@@ -6706,6 +6706,11 @@ fn context_pack() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "context.pack:partial_reason"
     );
+    assert_eq!(
+        encoded["scoped_ended"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "context.pack:scoped_ended"
+    );
 }
 #[test]
 fn context_offload() {

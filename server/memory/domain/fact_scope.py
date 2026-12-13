@@ -27,6 +27,7 @@ import re
 import string
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Final, Literal
 
 FactScope = Literal["everywhere", "session", "branch", "person"]
@@ -71,6 +72,9 @@ class ServeLine:
     repo: str = ""  # the 10 hex digits of the repository tag
     branch: str = ""
     person: str = ""  # the 16 hex digits of the session owner's person tag
+    # When the branch's pull request merged: its rows written by then have ended. None =
+    # not merged, or not known.
+    branch_merged_at: datetime | None = None
 
 
 def person_tag(org: str, owner: str) -> str:
@@ -120,19 +124,24 @@ def ascii_lower(s: str) -> str:
     return s.translate(_ASCII_LOWER)
 
 
-def in_line(tags: Sequence[str], row_session: str, line: ServeLine) -> bool:
-    """Whether an automatic surface serves a row with `tags`, written in `row_session`,
-    to a request on `line`. `in_line_sql` is its twin."""
+def in_line(
+    tags: Sequence[str], row_session: str, line: ServeLine, *, created_at: datetime | None = None
+) -> bool:
+    """Whether an automatic surface serves a row with `tags`, written in `row_session` at
+    `created_at` (None = not known), to a request on `line`. A branch row written by the
+    time its branch merged has ended. `in_line_sql` is its twin."""
     scope = fact_scope_of(tags)
     if scope == "session":
         return bool(line.lineage) and (
             ascii_lower(row_session) == line.lineage or LINEAGE_PREFIX + line.lineage in tags
         )
     if scope == "branch":
+        merged = line.branch_merged_at
         return (
             bool(line.branch and line.repo)
             and REPO_PREFIX + line.repo in tags
             and BRANCH_PREFIX + line.branch in tags
+            and not (merged and created_at and created_at <= merged)
         )
     if scope == "person":
         return bool(line.person) and PERSON_PREFIX + line.person in tags
@@ -155,13 +164,18 @@ def in_line_sql(alias: str = "") -> str:
         f" OR has({a}tags, {{fs_lineage_tag:String}})))"
         f" OR (NOT has({a}tags, 'scope:session') AND has({a}tags, 'scope:branch')"
         f" AND {{fs_branch:String}} != ''"
-        f" AND has({a}tags, {{fs_repo_tag:String}}) AND has({a}tags, {{fs_branch_tag:String}}))"
+        f" AND has({a}tags, {{fs_repo_tag:String}}) AND has({a}tags, {{fs_branch_tag:String}})"
+        f" AND {a}created_at > {{fs_merged_at:DateTime}})"
         f" OR (NOT hasAny({a}tags, {_array(SCOPE_TAGS[:2])}) AND has({a}tags, 'scope:person')"
         f" AND {{fs_person:String}} != '' AND has({a}tags, {{fs_person_tag:String}})))"
     )
 
 
-def in_line_params(line: ServeLine) -> dict[str, str]:
+# What `fs_merged_at` holds for a branch that has not merged: every row is after it.
+_NEVER_MERGED: Final = datetime(1970, 1, 1)
+
+
+def in_line_params(line: ServeLine) -> dict[str, Any]:
     """The parameters of `in_line_sql`. An empty value disables its term; a branch
     without a repository is none."""
     branch = line.branch if line.repo else ""
@@ -171,6 +185,7 @@ def in_line_params(line: ServeLine) -> dict[str, str]:
         "fs_repo_tag": REPO_PREFIX + line.repo,
         "fs_branch": branch,
         "fs_branch_tag": BRANCH_PREFIX + branch,
+        "fs_merged_at": line.branch_merged_at or _NEVER_MERGED,
         "fs_person": line.person,
         "fs_person_tag": PERSON_PREFIX + line.person,
     }
@@ -186,12 +201,35 @@ def scoped_sql(alias: str = "") -> str:
 # result differ by session.
 SCOPED_SQL: Final = scoped_sql()
 
+
+def _tag_rest_sql(alias: str, prefix: str) -> str:
+    """The rest of a row's first tag with `prefix`; '' when none has it (`arrayFirst`)."""
+    return f"substring(arrayFirst(t -> startsWith(t, '{prefix}'), {alias}tags), {len(prefix) + 1})"
+
+
+def lineage_sql(alias: str = "") -> str:
+    """`lineage_of` as a ClickHouse expression."""
+    a = alias
+    return (
+        f"if(arrayExists(t -> startsWith(t, '{LINEAGE_PREFIX}'), {a}tags),"
+        f" {_tag_rest_sql(a, LINEAGE_PREFIX)}, lower({a}session_id))"
+    )
+
+
 # memory.list's `applies` filter: the rows of one scope, by precedence. Positive `has`
-# terms let the `tags_skip` index prune granules.
+# terms let the `tags_skip` index prune granules. `ended` takes the session lineages that
+# ended (`fs_ended_lineages`) and the merged branches as (repo tag, branch tag, merged at)
+# (`fs_merged`), both resolved before the list reads.
 _APPLIES_SQL: Final[dict[str, str]] = {
     "session": "has(tags, 'scope:session')",
     "branch": "has(tags, 'scope:branch') AND NOT has(tags, 'scope:session')",
     "person": f"has(tags, 'scope:person') AND NOT hasAny(tags, {_array(SCOPE_TAGS[:2])})",
+    "ended": (
+        f"(has(tags, 'scope:session') AND {lineage_sql()} IN {{fs_ended_lineages:Array(String)}})"
+        " OR (has(tags, 'scope:branch') AND NOT has(tags, 'scope:session')"
+        " AND arrayExists(m -> has(tags, m.1) AND has(tags, m.2) AND created_at <= m.3,"
+        " {fs_merged:Array(Tuple(String, String, DateTime))}))"
+    ),
 }
 
 
@@ -219,13 +257,19 @@ def scope_mark(kind: str) -> str:
     return SCOPE_MARK.get(kind, "")
 
 
+def lineage_of(tags: Iterable[str], session: str) -> str:
+    """The session lineage of a row with `tags` written in `session`: its `lineage:` tag,
+    else its session id as ClickHouse `lower` folds it. `lineage_sql` is its twin."""
+    return tag_value(tags, LINEAGE_PREFIX, ascii_lower(session))
+
+
 def scope_key(tags: Iterable[str], session: str) -> tuple[str, ...]:
     """Which rows a row with `tags`, written in `session`, is one scope with: its session
     lineage (its `lineage:` tag, else its session id as ClickHouse `lower` folds it), its
     repository and branch, its person, or everywhere. `scope_id_sql` is its twin."""
     held = [str(t) for t in tags]
     if "scope:session" in held:
-        return ("session", tag_value(held, LINEAGE_PREFIX, ascii_lower(session)))
+        return ("session", lineage_of(held, session))
     if "scope:branch" in held:
         return ("branch", tag_value(held, REPO_PREFIX), tag_value(held, BRANCH_PREFIX))
     if "scope:person" in held:
@@ -268,20 +312,11 @@ def scope_tags_sql(alias: str = "") -> str:
     return f"arrayFilter(t -> {starts}, {alias}tags)"
 
 
-def _tag_rest_sql(alias: str, prefix: str) -> str:
-    """The rest of a row's first tag with `prefix`; '' when none has it (`arrayFirst`)."""
-    return f"substring(arrayFirst(t -> startsWith(t, '{prefix}'), {alias}tags), {len(prefix) + 1})"
-
-
 def scope_id_sql(alias: str = "") -> str:
     """`scope_id` as a ClickHouse expression."""
     a = alias
-    lineage = (
-        f"if(arrayExists(t -> startsWith(t, '{LINEAGE_PREFIX}'), {a}tags),"
-        f" {_tag_rest_sql(a, LINEAGE_PREFIX)}, lower({a}session_id))"
-    )
     return (
-        f"multiIf(has({a}tags, 'scope:session'), concat('session|', {lineage}),"
+        f"multiIf(has({a}tags, 'scope:session'), concat('session|', {lineage_sql(a)}),"
         f" has({a}tags, 'scope:branch'), concat('branch|', {_tag_rest_sql(a, REPO_PREFIX)},"
         f" '|', {_tag_rest_sql(a, BRANCH_PREFIX)}),"
         f" has({a}tags, 'scope:person'), concat('person|', {_tag_rest_sql(a, PERSON_PREFIX)}),"

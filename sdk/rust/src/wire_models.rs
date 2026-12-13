@@ -2816,6 +2816,15 @@ pub struct ContextUseGuidance {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ScopedEnded {
+    #[serde(default = "default_scoped_ended_count")]
+    pub count: Integer,
+    #[serde(default = "default_scoped_ended_keys")]
+    pub keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ContextPackOutput {
     pub rendered: String,
     pub sections: std::collections::HashMap<String, String>,
@@ -2849,6 +2858,8 @@ pub struct ContextPackOutput {
     pub partial: bool,
     #[serde(default = "default_context_pack_output_partial_reason")]
     pub partial_reason: String,
+    #[serde(default = "default_context_pack_output_scoped_ended")]
+    pub scoped_ended: Option<ScopedEnded>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3086,6 +3097,12 @@ pub struct ContextPackInput {
         deserialize_with = "present_value"
     )]
     pub deadline_ms: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub scoped_ended_since: Option<Option<String>>,
 }
 impl Default for ContextPackInput {
     fn default() -> Self {
@@ -3123,6 +3140,7 @@ impl ContextPackInput {
             include_decisions: None,
             reviewed_only: None,
             deadline_ms: None,
+            scoped_ended_since: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -3249,6 +3267,14 @@ impl ContextPackInput {
     }
     pub fn deadline_ms(mut self, deadline_ms: impl Into<Integer>) -> Self {
         self.deadline_ms = Some(deadline_ms.into());
+        self
+    }
+    pub fn scoped_ended_since(mut self, scoped_ended_since: impl Into<String>) -> Self {
+        self.scoped_ended_since = Some(Some(scoped_ended_since.into()));
+        self
+    }
+    pub fn scoped_ended_since_null(mut self) -> Self {
+        self.scoped_ended_since = Some(None);
         self
     }
     pub async fn send(
@@ -5583,6 +5609,8 @@ pub struct MemorySearchHit {
     pub fact_branch: String,
     #[serde(default = "default_memory_search_hit_fact_scope_label")]
     pub fact_scope_label: String,
+    #[serde(default = "default_memory_search_hit_fact_scope_ended")]
+    pub fact_scope_ended: bool,
     #[serde(default = "default_memory_search_hit_derived_from")]
     pub derived_from: Vec<String>,
     #[serde(default = "default_memory_search_hit_score_components")]
@@ -52774,6 +52802,12 @@ pub struct MemoryListEntry {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub fact_scope_ended: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub evidence_count: Option<Integer>,
     #[serde(
         default,
@@ -52929,6 +52963,8 @@ pub enum MemoryListInputApplies {
     Branch,
     #[serde(rename = "person")]
     Person,
+    #[serde(rename = "ended")]
+    Ended,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -82150,6 +82186,15 @@ fn default_context_pack_output_partial() -> bool {
 fn default_context_pack_output_partial_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_scoped_ended_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_scoped_ended_keys() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_context_pack_output_scoped_ended() -> Option<ScopedEnded> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_add_output_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -82644,6 +82689,9 @@ fn default_memory_search_hit_fact_branch() -> String {
 }
 fn default_memory_search_hit_fact_scope_label() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_search_hit_fact_scope_ended() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_memory_search_hit_derived_from() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

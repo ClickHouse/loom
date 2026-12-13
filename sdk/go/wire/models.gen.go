@@ -3638,6 +3638,7 @@ type ContextPackInput struct {
 	IncludeDecisions     *bool             `json:"include_decisions,omitempty"`
 	ReviewedOnly         *bool             `json:"reviewed_only,omitempty"`
 	DeadlineMs           *int64            `json:"deadline_ms,omitempty"`
+	ScopedEndedSince     Optional[string]  `json:"scoped_ended_since,omitempty"`
 }
 
 // ContextPackOutput is the response from context.pack.
@@ -3664,6 +3665,7 @@ type ContextPackOutput struct {
 	ProcedureKeysWithheld *[]string                              `json:"procedure_keys_withheld,omitempty"`
 	Partial               *bool                                  `json:"partial,omitempty"`
 	PartialReason         *string                                `json:"partial_reason,omitempty"`
+	ScopedEnded           Optional[ScopedEnded]                  `json:"scoped_ended,omitempty"`
 }
 
 // ContextUseGuidance is a model used by Loom operations.
@@ -10795,6 +10797,7 @@ type MemoryListEntry struct {
 	FactScope       *string           `json:"fact_scope,omitempty"`
 	FactBranch      *string           `json:"fact_branch,omitempty"`
 	FactScopeLabel  *string           `json:"fact_scope_label,omitempty"`
+	FactScopeEnded  *bool             `json:"fact_scope_ended,omitempty"`
 	EvidenceCount   *int64            `json:"evidence_count,omitempty"`
 	RecallCount     *int64            `json:"recall_count,omitempty"`
 	LastRecalledAt  Optional[string]  `json:"last_recalled_at,omitempty"`
@@ -11674,6 +11677,7 @@ type MemorySearchHit struct {
 	FactScope          *string               `json:"fact_scope,omitempty"`
 	FactBranch         *string               `json:"fact_branch,omitempty"`
 	FactScopeLabel     *string               `json:"fact_scope_label,omitempty"`
+	FactScopeEnded     *bool                 `json:"fact_scope_ended,omitempty"`
 	DerivedFrom        *[]string             `json:"derived_from,omitempty"`
 	ScoreComponents    *map[string]float64   `json:"score_components,omitempty"`
 	ResolvedFrom       Optional[string]      `json:"resolved_from,omitempty"`
@@ -15739,6 +15743,12 @@ type SchemaFieldOutput struct {
 	EnumValues  *[]string                   `json:"enum_values,omitempty"`
 	Constraints *map[string]json.RawMessage `json:"constraints,omitempty"`
 	Description *string                     `json:"description,omitempty"`
+}
+
+// ScopedEnded is a model used by Loom operations.
+type ScopedEnded struct {
+	Count *int64    `json:"count,omitempty"`
+	Keys  *[]string `json:"keys,omitempty"`
 }
 
 // SearchHit is a model used by Loom operations.

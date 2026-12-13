@@ -3738,6 +3738,13 @@ settings:
   # which print whole outside token_budget; a row past it is left out and named. [live]
   # memory_for_file_whole_tokens: 1500
 
+  # --- scoped memories ---
+
+  # Seconds with no run open in a session lineage after which its session-only memories
+  # have ended (labelled, listed by applies="ended", counted weekly); at least an hour.
+  # [restart]
+  # memory_session_scope_idle_seconds: 86400
+
   # --- instruction files ---
 
   # Rows of loom.memory one locate statement of memory.instructions_sync may read; past
