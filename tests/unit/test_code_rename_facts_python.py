@@ -649,7 +649,7 @@ def test_star_specs_fixture_names_and_line_text() -> None:
         "try:\n    pass\nexcept* OSError:\n    from compat import *\n",
     ],
 )
-def test_a_star_import_in_a_module_level_loop_or_match_is_a_star_spec(block: str) -> None:
+def test_a_star_import_in_any_module_level_block_is_a_star_spec(block: str) -> None:
     assert _facts(f"class Foo: ...\n{block}", "Foo").star_specs == ("compat",)
 
 

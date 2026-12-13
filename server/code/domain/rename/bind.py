@@ -1040,9 +1040,13 @@ def _fixture_request(f: _File, param: Variable) -> Verdict:
     """A parameter named like a fixture target is a request of it as the index's edges
     from its function say; with no edge, one of a test, or of a fixture in a test path,
     is left to check. A fixture declared with `name=` is requested by that name instead."""
+    fn = f.ff.scopes[param.scope]
+    # `def db(db)` overrides a fixture and requests the one it overrides, which pytest
+    # resolves above it, while the index's nearest-first edge names the function itself
+    if fn.fixture and param.name in (fn.owner, fn.fixture_name):
+        return SITE, "weak_binding"
     if f.plan.place.fixture_name:
         return _OTHER
-    fn = f.ff.scopes[param.scope]
     by_edges = _fixture_edges(f, fn.line)
     if by_edges is not None:
         return by_edges

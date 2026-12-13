@@ -74,6 +74,7 @@ class Scope:
     dynamic: bool
     bases: tuple[str, ...]  # class scopes: the bases as written
     fixture: bool  # Python: a function a pytest fixture decorator marks
+    fixture_name: str = ""  # its decorator's `name=`, '' without one
 
 
 class Import(NamedTuple):
@@ -175,6 +176,7 @@ class ScopeInfo(NamedTuple):
     dynamic: bool = False  # as `Scope.dynamic`
     bases: tuple[str, ...] = ()  # a class's bases as written
     fixture: bool = False  # Python: a function a pytest fixture decorator marks
+    fixture_name: str = ""  # its decorator's `name=`
 
 
 class TextMatch(NamedTuple):
@@ -458,6 +460,7 @@ class _Walk:
             dynamic=info.dynamic,
             bases=info.bases,
             fixture=info.fixture,
+            fixture_name=info.fixture_name,
         )
 
     def _bindings(

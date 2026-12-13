@@ -63,8 +63,9 @@ class ModuleSet:
     # (path, variable id): imports of the name whose module is unbound (`Resolved`), is
     # not read yet (in `follow`), was not read or parsed, or is lost (it exports the name
     # from what cannot be traced); whose imports disagree (a try/except fallback from
-    # another module); or that are bound other than by imports, or sit at module scope
-    # beside a star import of a module outside the set
+    # another module); or that are bound other than by imports, sit at module scope
+    # beside a star import of a module outside the set, or are bound in a class body,
+    # whose reads go through `self` or the class
     unbound_vars: frozenset[tuple[str, int]]
     # (path, occ index): an aliased import or a module's member of the name whose module
     # is not read yet, was not read or parsed, or is lost
@@ -448,7 +449,8 @@ def _pending(
     follow cap, to a lost file, or to a file that may hand out the name only from a
     module `__getattr__` (`_getattr_only`) is unbound too, and so is a variable that
     only some of its imports bind to the target, or that `_grow` left unmarked: beside a
-    star import of a module outside the set, or bound other than by imports. A file
+    star import of a module outside the set, bound other than by imports, or bound in a
+    class body, whose reads go through `self` or the class. A file
     outside the set is lost when what it exports under the name cannot be traced: it is
     a definition file the set cannot trace (`untraced`), a star import of it reaches the
     set, its own module-level import of the name is unbound, or a star import of it

@@ -836,6 +836,33 @@ def test_a_fixtures_requests_follow_its_edges(
     assert {k[1]: v for k, v in labels.items() if k[0] == "tests/test_a.py"} == expected
 
 
+SUB_DB = Def("tests.sub.conftest::db", "db", "fixture", "tests/sub/conftest.py", 2, 3, ("sdb",))
+
+
+@pytest.mark.parametrize(
+    ("override", "target"),
+    [
+        ("@pytest.fixture\ndef db(db):\n    return wrap(db)\n", SUB_DB),
+        ("@pytest.fixture\ndef db(db):\n    return wrap(db)\n", FIXTURE),
+        ('@pytest.fixture(name="db")\ndef wrapped(db):\n    return wrap(db)\n', FIXTURE),
+    ],
+)
+def test_a_fixture_that_requests_the_fixture_it_overrides_is_left_to_check(
+    override: str, target: Def
+) -> None:
+    # pytest gives the parameter the `db` above the override, never the override itself,
+    # which the index's nearest-first edge names
+    files = {"tests/conftest.py": CONFTEST, "tests/sub/conftest.py": override}
+    hit = EdgeHit("sdb", "t", "fixture_use", "treesitter", 1.0)
+    edges = {("tests/sub/conftest.py", 2): (hit,)}
+    labels, _ = _run(files, _ix(target, edges_at=edges, same_name=(FIXTURE, SUB_DB)))
+    # the override's own name is renamed when it is the target, never its parameter
+    own = "edit+" if target is SUB_DB else ""
+    sub = {k[1]: v for k, v in labels.items() if k[0] == "tests/sub/conftest.py"}
+    assert sub.pop(1, "mention") == "mention"  # the decorator's `name="db"`
+    assert sub == {2: f"{own}weak_binding", 3: "weak_binding"}
+
+
 def test_a_parameter_with_no_edge_is_left_to_check_in_a_test_or_a_test_paths_fixture() -> None:
     files = {
         "tests/conftest.py": f"{CONFTEST}@pytest.fixture\ndef user(db):\n    return db\n",

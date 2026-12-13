@@ -240,6 +240,7 @@ def scope_info(node: Any, source: bytes) -> ScopeInfo:
             owner=node.child_by_field_name("name"),
             receiver=_method_receiver(node, source),
             fixture=_fixture(node, source) is not None,
+            fixture_name=_fixture_name(node, source),
         )
     # a def's or class's `type_parameters`, the one scope node SCOPE_KINDS does not hold
     return ScopeInfo("annotation" if node.type == "type_parameter" else SCOPE_KINDS[node.type])
