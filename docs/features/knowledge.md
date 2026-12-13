@@ -2179,6 +2179,14 @@ document's format. A chunk of an [ingested file](#ingesting-files) also carries 
 `block_type` and its `locator` (its lines, a key path, a PDF's pages or a deck's slides,
 a sheet and its rows), so a caller opens the passage in the source.
 
+In hybrid mode each leg ranks three times the page, and at least 20 hits. The vector
+leg and the exact-key leg return their hits with their text. The BM25 leg returns keys
+and scores: the text of a passage only that leg found is read once fusion has put it
+on the page, so a hybrid search reads stored text for the hits it can return and not
+for the whole of the BM25 leg's list
+([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)). The page
+and every field of its hits are the same either way.
+
 ### How the vector leg was ranked
 
 The vector leg ranks a namespace's chunks by brute force: an exact scan of the

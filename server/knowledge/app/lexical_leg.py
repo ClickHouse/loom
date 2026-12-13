@@ -18,14 +18,20 @@ Two statements rank, and a namespace takes one of them (`bm25.postings_namespace
   (`store.lexical.ranked`).
 
 Both score a chunk by the same expression over the same counts and length, so a request
-that reads namespaces of both kinds merges the two pages in the leg's order."""
+that reads namespaces of both kinds merges the two pages in the leg's order.
+
+A fused search (`q.rows_after_fusion`) takes the leg's order and no row: the hits are
+keys and scores, and the only vectors read are those of hits that share a score, whose
+distances order them. The rows of the hits the fused page keeps are read afterwards
+(`read`)."""
 
 from __future__ import annotations
 
 import asyncio
 import contextvars
 import dataclasses
-from collections.abc import Awaitable, Callable, Iterator
+from collections import Counter
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -49,6 +55,11 @@ _WINDOWS = 5  # not a setting: bounds the statements of one search
 _FIELDS = (
     source_candidates.HIT_FIELDS + ", cosineDistance(embedding, {q:Array(Float32)}) AS distance"
 )
+
+# What the read of a tie group's distances returns beside the keys: no text.
+_DISTANCE = "cosineDistance(embedding, {q:Array(Float32)}) AS distance"
+# The distance of a hit ranked without its row, until a tie or the page needs the exact one.
+_UNREAD_DISTANCE = float("inf")
 
 # A ranked chunk of the postings: its version id and its position in the version.
 _Id = tuple[int, int]
@@ -102,6 +113,11 @@ def _key(row: dict[str, Any]) -> source_candidates.VersionKey:
     return (row["namespace"], row["source_uri"], int(row["chunk_idx"]), int(row["doc_version"]))
 
 
+def key_of(hit: search.ChunkHit) -> source_candidates.VersionKey:
+    """The key a hit's row is read at."""
+    return (hit.namespace, hit.source_uri, hit.chunk_idx, hit.doc_version)
+
+
 def _order(hit: search.ChunkHit) -> tuple[float, float, str, str, int, int]:
     """The leg's order: score descending, then distance, then key."""
     return (
@@ -124,7 +140,11 @@ async def rank(q: search.HybridSearchQuery, *, ch: search._CHClient | None = Non
     their text; with both kinds, each gives its page and the two merge in the leg's
     order. A search at a past record time ranks from text alone: the postings name the
     versions retired now. The page says what ranked it (`methods`) and, inside
-    `reporting()`, is recorded for the answer."""
+    `reporting()`, is recorded for the answer.
+
+    With `q.rows_after_fusion` the page is in the same order and no row is read: each
+    hit is its key and score (`ChunkHit.unread`), and a hit that shares its score with
+    another carries the exact distance that orders the two (`_tie_ordered`)."""
     if not q.tokens or not q.idfs or len(q.idfs) != len(q.tokens) or q.avgdl <= 0:
         return LexicalPage([])
     scored = [
@@ -148,15 +168,23 @@ async def rank(q: search.HybridSearchQuery, *, ch: search._CHClient | None = Non
     _count_ranked("postings", len(from_postings))
     _count_ranked("text", len(from_text))
     if not from_postings:
-        page = await _text_page(q, ch)
+        parts = [await _text_page(q, ch)]
     elif not from_text:
-        page = await _postings_page(q, ch)
+        parts = [await _postings_page(q, ch)]
     else:
-        parts = await asyncio.gather(
-            _postings_page(dataclasses.replace(q, namespaces=from_postings), ch),
-            _text_page(dataclasses.replace(q, namespaces=from_text), ch),
+        parts = list(
+            await asyncio.gather(
+                _postings_page(dataclasses.replace(q, namespaces=from_postings), ch),
+                _text_page(dataclasses.replace(q, namespaces=from_text), ch),
+            )
         )
-        hits = sorted([hit for part in parts for hit in part.hits], key=_order)[: q.top_k]
+    if len(parts) == 1 and not q.rows_after_fusion:
+        (page,) = parts
+    else:
+        hits = [hit for part in parts for hit in part.hits]
+        if q.rows_after_fusion:
+            hits = await _tie_ordered(q, ch, hits)
+        hits = sorted(hits, key=_order)[: q.top_k]
         page = LexicalPage(
             hits,
             shortlisted=any(_group_served(part, hits) for part in parts),
@@ -175,8 +203,67 @@ def _group_served(part: LexicalPage, served: list[search.ChunkHit]) -> bool:
     if not part.shortlisted or not part.hits:
         return False
     tied = part.hits[-1].lexical_score
-    group = {id(hit) for hit in part.hits if hit.lexical_score == tied}
-    return any(id(hit) in group for hit in served)
+    group = {key_of(hit) for hit in part.hits if hit.lexical_score == tied}
+    return any(key_of(hit) in group for hit in served)
+
+
+async def _tie_ordered(
+    q: search.HybridSearchQuery, ch: search._CHClient, hits: list[search.ChunkHit]
+) -> list[search.ChunkHit]:
+    """`hits` ranked without rows, each one that shares its score with another carrying
+    its exact distance, which orders the two: one read of the distances alone, at the
+    keys of those hits. A hit of such a group whose row the scope no longer holds is
+    left out. A hit whose score no other has is ordered by the score and reads nothing."""
+    shared = Counter(hit.lexical_score for hit in hits)
+    tied = [hit for hit in hits if shared[hit.lexical_score] > 1]
+    if not tied:
+        return hits
+    near = await distances(q, tied, ch=ch)
+    ordered = []
+    for hit in hits:
+        if shared[hit.lexical_score] == 1:
+            ordered.append(hit)
+        elif (distance := near.get(key_of(hit))) is not None:
+            ordered.append(dataclasses.replace(hit, distance=distance))
+    return ordered
+
+
+async def distances(
+    q: search.HybridSearchQuery,
+    hits: Sequence[search.ChunkHit],
+    *,
+    ch: search._CHClient | None = None,
+) -> dict[source_candidates.VersionKey, float]:
+    """The exact distance of each of `hits` whose row the request's scope holds
+    (`search._where`), read at the hits' keys: the vector is read and no text."""
+    ch = ch or _default_client()
+    where, common = await search._where(q, ch)
+    rows = await _rows(ch, [key_of(hit) for hit in hits], where, common, _DISTANCE)
+    return {key: float(row["distance"]) for key, row in rows.items()}
+
+
+async def read(
+    q: search.HybridSearchQuery,
+    hits: Sequence[search.ChunkHit],
+    *,
+    ch: search._CHClient | None = None,
+) -> dict[source_candidates.VersionKey, search.ChunkHit]:
+    """Each of `hits`, ranked without its row, as the hit its row makes: the hit columns
+    and the exact distance at its key under the request's scope (`search._where`), with
+    the scores the hit has. A hit whose row the scope does not hold (a chunk retired
+    since the ranking) has no entry, and no other version stands in. A hit that a tie
+    gave its distance keeps it: its vector is not read a second time."""
+    ch = ch or _default_client()
+    where, common = await search._where(q, ch)
+    near = {key_of(hit): hit.distance for hit in hits if hit.distance != _UNREAD_DISTANCE}
+    rows = await _rows(ch, [key for hit in hits if (key := key_of(hit)) not in near], where, common)
+    text = await _rows(ch, list(near), where, common, source_candidates.HIT_FIELDS)
+    rows |= {key: {**row, "distance": near[key]} for key, row in text.items()}
+    return {
+        key: dataclasses.replace(_hit(key, rows[key], hit.lexical_score), score=hit.score)
+        for hit in hits
+        if (key := key_of(hit)) in rows
+    }
 
 
 async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> LexicalPage:
@@ -219,6 +306,7 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
         group=group,
         rows={},
         scope=(where, common),
+        unread=q.rows_after_fusion,
     )
 
 
@@ -274,7 +362,9 @@ class _Postings:
         found = await chunk_terms.keys(self.ch, self.q.org, self.q.namespaces, ids)
         # An id with no chunk row is asked once.
         self.keys |= dict.fromkeys(ids, ("", "", 0, 0)) | found
-        self.rows |= await _rows(self.ch, list(found.values()), self.where, self.common)
+        # A fused search asks which keys the scope holds, and for no column of them.
+        fields = "" if self.q.rows_after_fusion else _FIELDS
+        self.rows |= await _rows(self.ch, list(found.values()), self.where, self.common, fields)
 
     def live(self, ranked: dict[str, Any]) -> bool:
         """Whether the request's scope holds the row of a ranked id that was read."""
@@ -378,6 +468,7 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
         group=tie_group,
         rows=reads.rows,
         scope=(where, common),
+        unread=q.rows_after_fusion,
     )
 
 
@@ -393,14 +484,25 @@ async def _page(
     group: Callable[[], Awaitable[list[dict[str, Any]]]],
     rows: dict[source_candidates.VersionKey, dict[str, Any]],
     scope: tuple[list[str], dict[str, Any]],
+    unread: bool,
 ) -> LexicalPage:
     """The hits of a page `method` ranked: the keys of `head`, and the tie group's places
     filled from `tied` (the group's ranked keys) by exact distance, or from the rows
     the `group` statement returns when the group ran past the ranked keys. `rows` are
-    the rows already read; the others are read at their keys under `scope`."""
+    the rows already read; the others are read at their keys under `scope`.
+
+    `unread` reads none: the hits are the keys of `head` and of the whole tie group with
+    their scores, and the caller, which reads the distances of the hits that share a
+    score, cuts the page (`rank`)."""
     if plan.resolution == "shortlist":
         tied = [_key(r) for r in await group()]
         scores = dict.fromkeys(tied, group_score) | scores
+    if unread:
+        return LexicalPage(
+            [_unread_hit(key, scores[key]) for key in dict.fromkeys([*head, *tied])],
+            shortlisted=plan.resolution == "shortlist",
+            methods=(method,),
+        )
     wanted = [key for key in dict.fromkeys([*head, *tied]) if key not in rows]
     rows = rows | await _rows(ch, wanted, *scope)
     if plan.resolution == "rows":
@@ -419,16 +521,35 @@ async def _rows(
     keys: list[source_candidates.VersionKey],
     where: list[str],
     common: dict[str, Any],
+    fields: str = _FIELDS,
 ) -> dict[source_candidates.VersionKey, dict[str, Any]]:
-    """The hit columns and the exact distance of each of `keys` the leg's scope still
-    holds, 64 keys a statement."""
-    params = {name: value for name, value in common.items() if name != "top_k"}
+    """`fields` of each of `keys` the leg's scope still holds, 64 keys a statement: the
+    hit columns and the exact distance unless the caller names others. The query's
+    vector is sent only with a read that names it."""
+    unnamed = ("top_k",) if "{q:" in fields else ("top_k", "q")
+    params = {name: value for name, value in common.items() if name not in unnamed}
     rows: dict[source_candidates.VersionKey, dict[str, Any]] = {}
     for at in range(0, len(keys), 64):
         batch = keys[at : at + 64]
-        for row in await source_candidates.chunks_at(batch, _FIELDS, where, params, ch=ch):
+        for row in await source_candidates.chunks_at(batch, fields, where, params, ch=ch):
             rows.setdefault(_key(row), row)
     return rows
+
+
+def _unread_hit(key: source_candidates.VersionKey, score: float) -> search.ChunkHit:
+    """A ranked key as a hit without its row."""
+    return search.ChunkHit(
+        namespace=key[0],
+        source_uri=key[1],
+        chunk_idx=key[2],
+        doc_version=key[3],
+        content="",
+        tags=[],
+        distance=_UNREAD_DISTANCE,
+        lexical_score=score,
+        score=score,
+        unread=True,
+    )
 
 
 def _hit(key: source_candidates.VersionKey, row: dict[str, Any], score: float) -> search.ChunkHit:

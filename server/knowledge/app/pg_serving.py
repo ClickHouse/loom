@@ -1,10 +1,11 @@
 """Which of the chunks ClickHouse ranked a knowledge read serves, under either authority
 (`server.knowledge.domain.serving`). Under the Postgres authority the heads say: one
-Postgres read per fetch (two when a full page is fetched again). Under the ClickHouse
-authority an address serves the newest version among the chunks ranked, and no
-statement is sent: a write stores its chunks before it retires the older version's, and
-both read as live between the two. A search ordered by date is outside that rule
-(`served_search`).
+Postgres read per fetch (two when a full page is fetched again), and one more once a
+fused search has read the rows of its lexical hits, which hold their revisions
+(`search_legs.LegPools.read`). Under the ClickHouse authority an address serves the
+newest version among the chunks ranked, and no statement is sent: a write stores its
+chunks before it retires the older version's, and both read as live between the two. A
+search ordered by date is outside that rule (`served_search`).
 """
 
 from __future__ import annotations
