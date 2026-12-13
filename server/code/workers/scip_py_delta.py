@@ -116,7 +116,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResu
         target,
         timeout_s=fetch_s,
     )
-    from server.code.app.index.scip_delta import apply_delta, move_watermark
+    from server.code.app.index.scip_delta import apply_delta, move_after_full_run, move_watermark
 
     with tempfile.TemporaryDirectory(prefix="scip_py_delta_") as tmp:
         delta_path = Path(tmp) / "delta.json"
@@ -138,7 +138,9 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResu
                 PRODUCER,
             )
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
-    await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target)
+    # a full run waits out a held fence: the next pass would index the whole tree again
+    move = move_watermark if scip_commit else move_after_full_run
+    await move(repo, cfg.org, cfg.namespace, PRODUCER, target)
     result.deltas_applied += 1
     logger.info(
         "code_scip_py_delta: %s %s..%s applied %s",

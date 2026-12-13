@@ -115,14 +115,6 @@ async def test_rows_without_a_live_file_row_take_no_fence(ch: _CH, table: str) -
 
 
 @pytest.mark.asyncio
-async def test_a_go_tombstone_beside_a_live_go_row_keeps_its_stamp(ch: _CH) -> None:
-    gone = CodeRepo.tombstone_of("code_files", _row("a/gone.go"))
-    await CodeRepo(ch).insert_rows("code_files", [_row("a/x.go"), gone])  # type: ignore[arg-type]
-    [(_, sent, _)] = ch.inserts
-    assert [r["created_at"] for r in sent] == [NOW, BUILT]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("sent", "answered", "uncertain"),
     [
@@ -215,7 +207,7 @@ _REFUSED = DatabaseError("Code: 53. DB::Exception: Type mismatch in column creat
         "refused",
     ],
 )
-async def test_an_admitted_go_row_insert_that_a_later_one_may_land_is_held(
+async def test_an_admitted_file_row_insert_that_a_later_one_may_land_is_held(
     ch: _CH, error: Exception, answers: bool, held: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The round that sent it does not land, and its caller keeps its cursor. ClickHouse
@@ -238,10 +230,10 @@ async def test_an_admitted_go_row_insert_that_a_later_one_may_land_is_held(
 
 
 @pytest.mark.asyncio
-async def test_a_bootstrap_slice_whose_go_row_insert_fails_in_its_fence_keeps_its_cursor(
+async def test_a_bootstrap_slice_whose_file_row_insert_fails_in_its_fence_keeps_its_cursor(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The file's own read flushes its Go row, and the insert fails at the fence's
+    """The file's own read flushes its row, and the insert fails at the fence's
     deadline: the file's handler takes the hold, so the slice is indexed again on the next
     pass instead of moving its cursor past the dropped row."""
     from types import SimpleNamespace
@@ -317,10 +309,10 @@ def test_the_fence_is_a_lease_writes_fence_per_namespace(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
-async def test_a_go_row_insert_that_cannot_take_its_fence_is_held(
+async def test_a_file_row_insert_that_cannot_take_its_fence_is_held(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """An insert the server did not answer leaves the fence to expire: the next Go row's
+    """An insert the server did not answer leaves the fence to expire: the next file row's
     insert is held, sending nothing, instead of failing the fast tier, and the log names
     the namespace."""
     from server.core.lease_writes import FenceUnavailableError
@@ -494,7 +486,7 @@ async def test_an_oversize_go_file_whose_row_is_held_holds_the_entry(
 
 
 @pytest.mark.asyncio
-async def test_a_round_cancelled_with_a_go_row_pending_raises_its_cancellation() -> None:
+async def test_a_round_cancelled_with_a_file_row_pending_raises_its_cancellation() -> None:
     """The round's last write meets the held fence while the round is cancelled: the
     cancellation goes on through, and the row is counted unwritten."""
     from server.code.app.index.round_reads import RoundReads

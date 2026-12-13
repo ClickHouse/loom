@@ -694,53 +694,40 @@ async def test_caller_cancellation_during_disk_teardown_waits_for_cleanup(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("held", "tries"), [(2, 3), (99, 4)], ids=["freed", "held"])
-async def test_a_full_runs_move_waits_out_a_held_fence_before_it_fails(
-    monkeypatch: pytest.MonkeyPatch, held: int, tries: int
+@pytest.mark.parametrize("expires", [True, False], ids=["fence-expires", "still-held"])
+async def test_a_full_runs_move_waits_out_a_fence_left_to_expire(
+    monkeypatch: pytest.MonkeyPatch, expires: bool
 ) -> None:
     """The run has applied the whole index, so its move takes the file-rows fence again
-    while it is held, for as long as a fence can live; one still held then fails the run
-    instead of skipping it, as the next run builds the index again."""
+    while it is held, here until a fence an unanswered insert left expires after the
+    lease's lifetime; one held longer fails the run instead of skipping it, as the next
+    run builds the index again."""
     from server.code.app.index import scip_delta
-    from server.code.store.index.base import FileRowsHeld
+    from server.code.store.index.base import FILE_ROWS_FENCE_WAIT_S, FileRowsHeld
+    from server.core import lease_writes, rmt_carry
+    from tests.unit.clock_fake import ManualClock
 
-    now, moves = [0.0], []
+    clock = ManualClock(t=1000.0)
+    ttl = lease_writes.lease_ttl_s(rmt_carry.send_bound_s())
+    freed_at = clock.t + ttl if expires else float("inf")
+    takes: list[float] = []
 
     async def move(repo: Any, org: str, ns: str, tier: str, commit: str) -> None:
-        moves.append(now[0])
-        if len(moves) <= held:
+        takes.append(clock.t)
+        if clock.t < freed_at:
+            clock.advance(FILE_ROWS_FENCE_WAIT_S)  # each take waits for the fence first
             raise FileRowsHeld("the file-rows fence of o/n is held: busy")
 
-    async def pause(seconds: float) -> None:
-        now[0] += seconds
-
     monkeypatch.setattr(scip_delta, "move_watermark", move)
-    monkeypatch.setattr(full_index_app, "_move_deadline", lambda: 12.0)
-    monkeypatch.setattr(
-        full_index_app, "time", SimpleNamespace(monotonic=lambda: now[0], time=time.time)
-    )
-    monkeypatch.setattr(full_index_app, "asyncio", SimpleNamespace(sleep=pause))
+    monkeypatch.setattr(scip_delta, "time", clock)
+    monkeypatch.setattr(scip_delta, "asyncio", SimpleNamespace(sleep=clock.async_sleep))
     repo = AsyncMock()
-    if held > tries:
-        with pytest.raises(full_index_app.FullMoveHeld, match="the full index at cccccccccccc"):
+    if not expires:
+        with pytest.raises(scip_delta.FullMoveHeld, match="the full index at cccccccccccc"):
             await full_index_app.mark_done(repo, "o", "n", "c" * 40)
         repo.set_state.assert_not_awaited()  # no weekly clock: the run did not land
     else:
         await full_index_app.mark_done(repo, "o", "n", "c" * 40)
         assert repo.set_state.await_args.args[2] == full_index_app.FULL_DONE_AT
-    pause_s = full_index_app.FULL_MOVE_PAUSE_S
-    assert moves == [i * pause_s for i in range(tries)]
-
-
-def test_a_full_runs_move_waits_as_long_as_a_fence_can_live(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A longer write timeout lets a send, and the fence it leaves, live longer."""
-    from server.code.store.index.base import FILE_ROWS_FENCE_WAIT_S
-    from server.core import lease_writes, rmt_carry
-
-    for timeout_s in (60, 120):
-        monkeypatch.setattr(settings, "ch_timeout_write_s", timeout_s)
-        ttl = lease_writes.lease_ttl_s(rmt_carry.send_bound_s())
-        assert full_index_app._move_deadline() == ttl + FILE_ROWS_FENCE_WAIT_S
-    assert ttl > 200  # at 120 s, past the 30 s waits of five takes
+        assert takes[-1] >= freed_at
+    assert set(clock.sleeps) == {scip_delta.FULL_MOVE_PAUSE_S}

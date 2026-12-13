@@ -329,3 +329,41 @@ def test_harness_env_passes_only_the_named_variables(monkeypatch, tmp_path: Path
     env = w._harness_env(tmp_path / "delta.json", _Cfg())
     assert env["PIP_TOKEN"] == "t0k" and "OTHER_TOKEN" not in env
     assert "PIP_TOKEN" not in w._harness_env(tmp_path / "delta.json", _Cfg(source="registry"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("base", "move"), [("", "full"), ("a" * 40, "delta")])
+async def test_a_full_run_waits_out_a_held_fence_and_a_delta_run_does_not(
+    monkeypatch, tmp_path: Path, base: str, move: str
+):
+    """A first run indexed the whole tree, which the next pass would index again, so its
+    move waits out a held file-rows fence (`move_after_full_run`); a window's delta is
+    cheap to apply again, so its move does not wait (`move_watermark`)."""
+    from server.code.app.index import scip_delta
+    from server.code.app.index.scip_delta import ScipApplyStats
+
+    for name in ("checkout", "repo.git"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(w.settings, "code_scip_checkout_dir", str(tmp_path / "checkout"))
+    monkeypatch.setattr(w.settings, "code_git_dir", str(tmp_path / "repo.git"))
+    monkeypatch.setattr(w.settings, "code_scip_python_path", sys.executable)
+
+    async def fake_harness(co, base, head, delta_path, **_):
+        delta_path.write_text(json.dumps({"delta_version": 1, "commit": head, "files": []}))
+
+    moves: list[str] = []
+
+    async def moved(kind: str, *args: Any) -> None:
+        moves.append(f"{kind} {args[3]} {args[4][:1]}")
+
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(scip_delta, "apply_delta", AsyncMock(return_value=ScipApplyStats()))
+    monkeypatch.setattr(scip_delta, "move_after_full_run", lambda *a: moved("full", *a))
+    monkeypatch.setattr(scip_delta, "move_watermark", lambda *a: moved("delta", *a))
+    repo = _repo("b" * 40, base)
+    p1, p2 = _patched(repo, [_Cfg()])
+    with p1, p2:
+        res = await w.run_pass()
+    assert res.deltas_applied == 1 and not res.errors, res.errors
+    assert moves == [f"{move} python b"]

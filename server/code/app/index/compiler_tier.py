@@ -120,19 +120,19 @@ async def run_tier[R: TierResult](
     from server.code.store.index import CodeRepo
 
     tier = health_tier or producer
-    # What an entry this tier does not own drops: the weekly C++ full run goes with it.
-    not_run = (tier, "clang_full") if tier == "clang" else (tier,)
 
     async def run_entry(repo: CodeRepo, cfg: RepoConfig) -> None:
         # The watermark reset is one of the entry's writes: under its lock too.
         skips = len(result.skipped)
         try:
-            ran = await _unless_held(run_repo(repo, cfg, result), cfg, result) is not False
+            ran = await run_repo(repo, cfg, result) is not False  # False: leave the record
         except BaseUnknown as e:
             # Not a failure to report: the next run indexes in full.
             await restart_full(repo, cfg, watermark, e, result.errors)
         except TierDegraded as e:
             await tier_health.record(repo, cfg.org, cfg.namespace, tier, e)
+        except FileRowsHeld:  # held, not failed: the record stays, the next pass moves it
+            result.skipped.append(f"{cfg.namespace}: {FILE_ROWS_HELD}")
         else:
             await _record_success(repo, cfg, tier, ran=ran, skipped=len(result.skipped) > skips)
         if gc_checkout:
@@ -147,7 +147,14 @@ async def run_tier[R: TierResult](
             configured_repos(), await org_registry.work_refused(), lambda c: c.org
         ):
             if externally_indexed(cfg) or not await worker_owns(repo, cfg, producer):
-                await tier_health.forget(repo, cfg.org, cfg.namespace, not_run)
+                # What an entry this tier does not own drops: the weekly C++ full run goes
+                # with it.
+                await tier_health.forget(
+                    repo,
+                    cfg.org,
+                    cfg.namespace,
+                    (tier, "clang_full") if tier == "clang" else (tier,),
+                )
                 continue
             erased = await erasing.being_erased(cfg.org, cfg.namespace)
             if (
@@ -179,19 +186,6 @@ async def run_tier[R: TierResult](
         log_pass_errors(logger, worker, result.errors)
         rec.outcome = tier_outcome(result, **(extras(result) if extras else {}))
     return result
-
-
-async def _unless_held(
-    run: Awaitable[bool | None], cfg: RepoConfig, result: TierResult
-) -> bool | None:
-    """What an entry's run returns (False: leave the record), or False with the entry
-    skipped when its file-rows fence is held (`settle_file_rows`): held, not failed, so
-    its record stays as it was and the next pass moves the watermark."""
-    try:
-        return await run
-    except FileRowsHeld:
-        result.skipped.append(f"{cfg.namespace}: {FILE_ROWS_HELD}")
-        return False
 
 
 async def _record_success(

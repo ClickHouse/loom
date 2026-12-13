@@ -544,6 +544,49 @@ async def move_watermark(
     await repo.set_state(org, ns, _WATERMARKS[tier], commit, updated_at=stamp)
 
 
+# How long a full run's watermark move waits after a take of a held file-rows fence: a
+# fence an unanswered insert left to expire, or a lease store that did not answer.
+# not a setting: the pause between retries of one statement
+FULL_MOVE_PAUSE_S = 5.0
+
+
+class FullMoveHeld(RuntimeError):
+    """A full run's index is applied, and its watermark's move found the file-rows fence
+    held for longer than a fence lives (`move_after_full_run`): a failure, not a hold, as
+    the next pass builds the whole tree again."""
+
+
+def _full_move_deadline() -> float:
+    """Seconds a full run's move takes the file-rows fence again: the lifetime of a fence a
+    send left to expire (`lease_writes.lease_ttl_s`), and one wait for it."""
+    from server.code.store.index.base import FILE_ROWS_FENCE_WAIT_S
+    from server.core import lease_writes, rmt_carry
+
+    return lease_writes.lease_ttl_s(rmt_carry.send_bound_s()) + FILE_ROWS_FENCE_WAIT_S
+
+
+async def move_after_full_run(repo: CodeRepo, org: str, ns: str, tier: str, commit: str) -> None:
+    """`move_watermark` for a pass that applied the whole tree's index (a C++ full run, a
+    Python first run): the next pass would build it again, so the move takes a held
+    file-rows fence again, `FULL_MOVE_PAUSE_S` after each take, until the lifetime of a
+    fence an unanswered insert left, and one wait more, have passed (`_full_move_deadline`).
+    One still held then fails the pass (`FullMoveHeld`) instead of holding it."""
+    from server.code.store.index.base import FileRowsHeld
+
+    deadline = time.monotonic() + _full_move_deadline()
+    while True:
+        try:
+            await move_watermark(repo, org, ns, tier, commit)
+            return
+        except FileRowsHeld as e:
+            if time.monotonic() >= deadline:
+                raise FullMoveHeld(
+                    f"the full index at {commit[:12]} is applied: {caller_text(e)}"
+                ) from e
+            logger.warning("compiler tier: %s: the watermark waits for its fence: %s", ns, e)
+            await asyncio.sleep(FULL_MOVE_PAUSE_S)
+
+
 async def _mark_stale(
     repo: Any,
     org: str,

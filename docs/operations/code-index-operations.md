@@ -1809,20 +1809,21 @@ the next pass applies them again (`batches_held` in the pass's outcome). A nativ
 that cannot take it skips the entry, its watermark unmoved and its tier's record as it was
 (`file-rows fence held; the watermark moves next pass` in the pass's skipped list): a
 TypeScript or Go pass before it builds, a C++ or Python delta pass after it applied its
-delta, which the next pass applies again. A C++ full run's move takes the fence again
-every five seconds for as long as a fence an unanswered insert left can live, and one wait
-more (about three minutes with the default `ch_timeout_write_s`), and then fails the run,
-which runs again after `code_scip_full_retry_s`. An insert that failed while the server had not answered it
-leaves the fence to expire (`lease_writes: fences left to expire` in the log), and for
-that lifetime the namespace's moves wait; one that landed on the client's retry releases
-it.
+delta, which the next pass applies again. A full run's move, the C++ tier's or a Python
+pass with no watermark yet, takes the fence again five seconds after each wait of up to 30
+seconds, for as long as a fence an unanswered insert left can live and one wait more
+(about three minutes with the default `ch_timeout_write_s`), and then fails the pass: a
+C++ full run runs again after `code_scip_full_retry_s`, a Python one at the next pass. An
+insert that failed while the server had not answered it leaves the fence to expire
+(`lease_writes: fences left to expire` in the log), and for that lifetime the namespace's
+moves wait; one that landed on the client's retry releases it.
 
 The fast tier holds the entry for the pass, as it does for a held model call, with its
 watermark unmoved and no tier failure (`loom code backfill` stops at the batch, its cursor
 kept, and `loom code reconcile --heal` at its batch, its record kept), when its file-row
-insert cannot take the fence within 30 seconds (it logs `code_files: the file-rows fence of
-<org>/<namespace> is held`), or when an insert the fence admitted fails as a later one may
-not: past the fence's or the statement's deadline, with no answer from ClickHouse (a
+insert cannot take the fence within 30 seconds (it logs `code_files: the file-rows fence
+of <org>/<namespace> is held`), or when an insert the fence admitted fails as a later one
+may not: past the fence's or the statement's deadline, with no answer from ClickHouse (a
 dropped connection, the client giving up on one after its reconnect, or a proxy's own
 status counts only while ClickHouse does not answer a probe), or on a server state that
 clears by itself (it logs `code_files: the file-row insert of <org>/<namespace> is held`).
