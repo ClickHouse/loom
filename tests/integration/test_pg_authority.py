@@ -4166,7 +4166,9 @@ async def test_a_search_document_is_judged_by_its_own_keys_revision(
 ) -> None:
     """The same id under two keys (a namespace restored into itself under another agent),
     the first written again: the copy's document, its version lifted above that write,
-    is judged by its own key's revision and stays live."""
+    is judged by its own key's revision and stays live, with the head's content hash or
+    with none. One that carries the rewrite's hash, which the copy's head does not hold,
+    is not."""
     from server.core import pg
     from server.memory.store import pg_memory, rows
     from server.memory.store.pg_publish import audit_row_for
@@ -4182,10 +4184,13 @@ async def test_a_search_document_is_judged_by_its_own_keys_revision(
         rewritten = (await call("memory.set", _set(ns, "k", "the badge was reissued"))).json()
         lifted = int(rewritten["version"]) + 1
         doc = (ns, "b", "-", "-", "k", str(head["memory_type"]), lifted)
-        live = await pg_memory.live_versions(org, [doc])
+        unhashed, hashed = (*doc, ""), (*doc, str(head["content_sha256"]))
+        other = (*doc, str(rewritten["content_sha256"]))
+        live = await pg_memory.live_versions(org, [unhashed, hashed, other])
     finally:
         await pg.close_pool()
-    assert live == {doc}
+    assert other[7] != hashed[7] and len(other[7]) == 64
+    assert live == {unhashed, hashed}
 
 
 async def test_a_delete_not_yet_in_clickhouse_is_restored(
