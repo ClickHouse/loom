@@ -635,16 +635,17 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   patterns, the completed erasures of the ledger's last 89 days and the grant
   revocations, each with its time. A session's erasure is read from the audit row of its
   completion once the ledger, which keeps a session saga's rows for 6 days, no longer
-  holds it, as long as the audit log keeps the row (`LOOM_RETENTION_AUDIT_LOG_DAYS`, for
-  good at 0): a session saga writes that row before its completed row, and fails when the
+  holds it, as long as the audit log keeps the row (`LOOM_RETENTION_AUDIT_LOG_DAYS` as the
+  server installed it, for good at 0): a session saga writes that row before its completed row, and fails when the
   write fails ([one session](../features/memory/retention-and-erasure.md#one-session)). The
   export also refuses while the ledger no longer holds a session saga that wrote its
   `erasure.started` row and no `erasure.completed` row of its session follows: one whose
   receipt failed until the recovery worker abandoned it, one the ledger dropped
   unfinished, or a request that failed after the row, from 7 days before the audit log's
-  retention on. It names each, with its org's state when the org is suspended: start the
-  deployment, resume a suspended org, send `erasure.request` for the session until it
-  completes, then stop the deployment and export again. A deleted org's are left out: its
+  retention on: one older than the retention may be named after its receipt left, and a
+  request for it again erases nothing more. It names each, with its org's state when the
+  org is suspended: start the deployment, resume a suspended org, send `erasure.request`
+  for the session until it completes, then stop the deployment and export again. A deleted org's are left out: its
   deletion erased the sessions, and an org a restore brings back is deleted again (the
   table above). Any
   other erasure requested before those 89 days is not in it: restore a backup younger

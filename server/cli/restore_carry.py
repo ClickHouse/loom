@@ -263,8 +263,11 @@ _SESSION_ERASURES = (
 # the session follows: a saga that never completed, or a receipt that was lost. A session
 # is its parsed namespace and id, however its scope was spelled; one with no completion
 # row reads as completed at 1970 (`join_use_nulls = 0`). Starts from `since` on: the
-# audit log's TTL drops a part at a time, so a receipt past it can go before its start.
+# audit log's TTL drops a part at a time, so a receipt past it can go before its start,
+# and a start between `since` and the TTL's bound may be named after its receipt left.
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+# The orgs of the deployment's own directory that are not active (no router).
+_ORG_STATES = "SELECT org, state FROM loom.org_directory FINAL WHERE state != 'active'"
 _SESSION_OF = (
     "JSONExtractString(JSONExtractString(subject, 'scope_value'), 'namespace') AS ns, "
     "JSONExtractString(JSONExtractString(subject, 'scope_value'), 'session_id') AS sid"
@@ -627,12 +630,13 @@ async def _open_sessions(
     it, or that the ledger dropped unfinished, has no `erasure.completed` row. Each names
     its org's `state` when the org is not active."""
     from server.cli.instance_export import stream_rows
-    from server.core import org_names, org_registry
+    from server.core import org_names
 
     read = {str(r["id"]) for r in held}
     # A deleted org's sessions go with its deletion, which an operator runs again after a
-    # restore from before it, and no request may name the org to close one.
-    states = await org_registry.local_states() if org_registry.gates_locally() else {}
+    # restore from before it, and no request may name the org to close one. Read from the
+    # store, whatever this process's auth settings.
+    states = {str(r["org"]): str(r["state"]) for r in await ch.query_all(_ORG_STATES)}
     params = {"since": to_naive_utc(since)}
     return [
         {**r, "state": states.get(str(r["org"]))}
@@ -643,8 +647,22 @@ async def _open_sessions(
     ]
 
 
-def _open_session(r: dict[str, Any]) -> str:
-    """An open session start as the export's refusal names it, its org's state with it."""
+async def _audit_days(ch: Any) -> int:
+    """The audit log's retention in days as the server installed it, 0 for good: its TTL
+    decides which rows the store holds, whatever this process's setting. The setting
+    stands only for a store whose server recorded none."""
+    from server.core.retention_stamps import FOREVER_DAYS
+    from server.settings import settings
+    from server.storage.retention_state import table_states
+
+    recorded = (await table_states(ch)).get("loom.audit_log")
+    if recorded is None or not recorded.default_days:
+        return max(0, int(settings.retention_audit_log_days))
+    return 0 if recorded.default_days == FOREVER_DAYS else recorded.default_days
+
+
+def _start_line(r: dict[str, Any]) -> str:
+    """The export's refusal's line for one open session start, its org's state with it."""
     org = f"{r['org']} {r['state']}" if r["state"] else r["org"]
     return f"{r['id']} ({org} {r['scope_value']}, started {_when(r['started_at'])})"
 
@@ -663,7 +681,6 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
     from server.core.shielded import in_thread
     from server.erasure.domain.ledger_sql import SESSION_ROW_DAYS
     from server.erasure.store.ledger import LIVE_LEDGER, LIVE_LEDGER_DAYS
-    from server.settings import settings
 
     def kept(org: str) -> bool:
         return orgs is None or org in orgs
@@ -691,17 +708,19 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             )
             return 2
         now = datetime.now(UTC)
-        audited = int(settings.retention_audit_log_days)  # 0 keeps the audit log for good
-        # A session saga runs until the ledger's TTL drops its rows, 7 days after its
+        audited = await _audit_days(ch)  # 0 keeps the audit log for good
+        # A session saga may run until the ledger's TTL drops its rows, 7 days after its
         # request: a start that much before the audit log's bound may have deleted since.
         since = now - timedelta(days=audited + SESSION_ROW_DAYS + 1) if audited else _EPOCH
         if open_ := await _open_sessions(ch, erasures, kept, since):
-            listed = ", ".join(_open_session(r) for r in open_)
+            listed = ", ".join(_start_line(r) for r in open_)
             print(
                 "loom restore-carry: refused: session erasures have no erasure.completed "
-                f"audit row, and the ledger no longer holds them: {listed}. Start the "
-                "deployment, resume a suspended org, send `erasure.request` for each "
-                "session again until it completes, then stop the deployment and export again",
+                f"audit row, and the ledger no longer holds them: {listed}. One older than "
+                "the audit log's retention may have completed, its row since dropped. "
+                "Start the deployment, resume a suspended org, send `erasure.request` for "
+                "each session again until it completes (one completed already erases "
+                "nothing more), then stop the deployment and export again",
                 file=sys.stderr,
             )
             return 2

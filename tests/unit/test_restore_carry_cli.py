@@ -49,18 +49,36 @@ def _clickhouse_authority(monkeypatch: pytest.MonkeyPatch) -> None:
 # --------------------------------------------------------------------------- export
 
 
+_RETENTION_TIMES = (
+    "default_lowered_at",
+    "recalc_lowered_at",
+    "recalc_issued_lowered_at",
+    "recalc_issued_at",
+    "daily_at",
+    "hold_at",
+    "fold_at",
+)
+
+
 def _store(
     *,
     patterns: bool = True,
     tombstone: dict[str, Any] | None = None,
     sessions: list[dict[str, Any]] | None = None,
     started: list[dict[str, Any]] | None = None,
+    states: dict[str, str] | None = None,
+    audit_days: int = 0,
 ) -> RecordingCH:
     """A current store holding one removal of each kind and no running erasure; with
     `patterns` false, its blacklist read fails. `tombstone` overrides columns of the
     delete's; `sessions` are the audit rows of session erasures the ledger no longer
-    holds, `started` those of sessions no receipt follows."""
+    holds, `started` those of sessions no receipt follows; `states` the directory's orgs
+    that are not active; `audit_days` the audit log's retention the server recorded."""
     ch = _authority(RecordingCH())
+    ch.on("FROM loom.org_directory", [{"org": o, "state": st} for o, st in (states or {}).items()])
+    recorded = {"table_name": "loom.audit_log", "default_days": audit_days}
+    recorded |= dict.fromkeys(_RETENTION_TIMES)
+    ch.on("FROM loom.retention_tables", [recorded] if audit_days else [])
     ch.on("event_type = 'erasure.started'", started or [])
     ch.on("event_type = 'erasure.completed'", sessions or [])
     ch.on(
@@ -934,6 +952,7 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
 
     monkeypatch.setattr(restore_carry, "_UNHASHED_PAGE", 2)
     ch = _authority(RecordingCH())
+    ch.on("FROM loom.org_directory", []).on("FROM loom.retention_tables", [])
     ch.on("toString(digest) AS digest FROM loom.memory_refusals", held)
     ch.on("FROM loom.erasure_requests", [])
     ch.on("SELECT DISTINCT org FROM (", [{"org": "o"}])
@@ -1665,14 +1684,13 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
 
 
 def test_the_export_refuses_a_session_erasure_no_receipt_follows(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A session saga whose receipt failed until it was abandoned, or that the ledger
     dropped unfinished, may have deleted turns the record would not name: its started row
     outlives the ledger's, and the export refuses until a request completes for it. One
     the ledger still holds is the ledger's, another org's is not this export's, and a
     deleted org's goes with its deletion."""
-    from server.core import org_registry
 
     scope = json.dumps({"namespace": "n", "session_id": "s1"})
 
@@ -1696,19 +1714,13 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     (read,) = ch.statements("event_type = 'erasure.started'")
     assert read.kind == "raw_stream" and read.params["since"] == datetime(1970, 1, 1)
 
-    state = ["suspended"]
-
-    async def states() -> dict[str, str]:
-        return {"o": state[0]}
-
-    monkeypatch.setattr(org_registry, "gates_locally", lambda: True)
-    monkeypatch.setattr(org_registry, "local_states", states)
     # A suspended org's request is refused: the line says so.
-    assert asyncio.run(restore_carry.export(_store(started=[row("e-s", "o")]), out)) == 2
+    suspended = _store(started=[row("e-s", "o")], states={"o": "suspended"})
+    assert asyncio.run(restore_carry.export(suspended, out)) == 2
     err = capsys.readouterr().err
     assert f"e-s (o suspended {scope}, started " in err and "resume a suspended org" in err
-    for state[0] in ("deleting", "deleted"):
-        deleted = _store(started=[row("e-s", "o")])
+    for state in ("deleting", "deleted"):
+        deleted = _store(started=[row("e-s", "o")], states={"o": state})
         assert asyncio.run(restore_carry.export(deleted, out, orgs={"o"})) == 0
         out.unlink()
 
@@ -1718,11 +1730,18 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
 ) -> None:
     """The audit log's retention bounds the session erasures the record holds: a session's
     erasure records no refusal, so one erased since an older point is named by no line."""
+    from server.core.retention_stamps import FOREVER_DAYS
     from server.settings import settings
 
-    monkeypatch.setattr(settings, "retention_audit_log_days", 30)
+    # The retention the server installed, not this process's setting.
+    monkeypatch.setattr(settings, "retention_audit_log_days", 0)
+    for name, recorded in (("forever.jsonl", FOREVER_DAYS), ("unset.jsonl", 0)):
+        kept = tmp_path / name
+        assert asyncio.run(restore_carry.export(_store(audit_days=recorded), kept)) == 0
+        assert json.loads(kept.read_text().splitlines()[0])["sessions_from"] is None
+    monkeypatch.setattr(settings, "retention_audit_log_days", 7)
     out = tmp_path / "later.jsonl"
-    store = _store()
+    store = _store(audit_days=30)
     assert asyncio.run(restore_carry.export(store, out)) == 0
     header = json.loads(out.read_text().splitlines()[0])
     exported = datetime.fromisoformat(header["exported_at"])
@@ -1732,6 +1751,12 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
     (started,) = store.statements("event_type = 'erasure.started'")
     since = started.params["since"].replace(tzinfo=UTC)
     assert exported - since == timedelta(days=37)
+    # A store whose server recorded none: this process's setting stands.
+    unrecorded = tmp_path / "unrecorded.jsonl"
+    assert asyncio.run(restore_carry.export(_store(), unrecorded)) == 0
+    header = json.loads(unrecorded.read_text().splitlines()[0])
+    exported = datetime.fromisoformat(header["exported_at"])
+    assert exported - datetime.fromisoformat(header["sessions_from"]) == timedelta(days=7)
     copy = _Copy(monkeypatch, _copy())
     old = NOW - timedelta(days=40)
     assert _run(out, apply=False, ch=copy.ch, point=old) == 2
@@ -1887,7 +1912,7 @@ def test_a_carried_session_erasure_runs_again(
     async def started(**kwargs: Any) -> str:
         if down[0]:
             raise RuntimeError("audit log unavailable")
-        copy.issued.append((kwargs["event_type"], kwargs["subject"]))
+        copy.issued.append((kwargs["event_type"], kwargs))
         return ""
 
     monkeypatch.setattr(audit, "emit_strict", started)
@@ -1900,7 +1925,15 @@ def test_a_carried_session_erasure_runs_again(
     down[0] = False
     assert _run(path, apply=True, ch=copy.ch) == 0
     (_, start), (name, saga) = copy.issued
-    assert start["erasure_id"] == entry["id"] and start["scope_type"] == "session"
+    # As a request writes it: the scope, the requester, the run's actor.
+    assert start["actor"] == saga["row"]["actor"] and start["request_id"] == entry["id"]
+    assert start["actor"].startswith(f"{restore_carry.ACTOR}/")
+    assert start["subject"] == {
+        "erasure_id": entry["id"],
+        "scope_type": "session",
+        "scope_value": _SESSION["scope_value"],
+        "requester": entry["requester"],
+    }
     assert name == "erasure" and saga["requested_at"] >= NOW.replace(tzinfo=None)
     assert saga["row"]["requested_at"] == saga["requested_at"]
 
@@ -2416,11 +2449,15 @@ def _insert(table: str, row: str) -> str:
     __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
     reason="clickhouse binary not installed",
 )
-def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows() -> None:
+def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """On clickhouse-local, against audit_log as schema.sql has it. A session's receipt
     written since its start closes it, its own or a later request's, however the request
     spelled the scope; an earlier one, or another org's, does not, and another scope's
-    start is no session's."""
+    start is no session's. A start row as a request writes it is read the same way."""
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import saga
     from server.observability.audit import audit_row
     from tests.unit import clickhouse_local
 
@@ -2470,6 +2507,20 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
         ),
     ]
     setup.append(audit("erasure.started", "e-11", "2025-12-01 00:00:00", "s8"))
+    # Written by the request's own writer, in another spelling; closed by a receipt.
+    written: dict[str, Any] = {}
+
+    async def emit(**kwargs: Any) -> str:
+        written.update(kwargs)
+        return ""
+
+    monkeypatch.setattr(saga.audit, "emit_strict", emit)
+    value = '{"session_id":"s9","namespace":"n"}'
+    request = ErasureRequestInput(org="o", scope_type="session", scope_value=value, requester="r")
+    asyncio.run(saga.audit_started(request, {"actor": "human:a"}, "e-12", strict=True))  # type: ignore[arg-type]
+    row = audit_row("erasure.started", "o", written["namespace"], "human:a", written["subject"])
+    setup.append(_insert("audit_log", json.dumps(row | {"ts": "2026-01-01 00:07:00"}, default=str)))
+    setup.append(audit("erasure.completed", "e-13", "2026-01-01 00:07:30", "s9"))
     since = {"since": datetime(2025, 12, 2)}  # e-11 is older: its receipt may have left
     rows = clickhouse_local.run(setup, restore_carry._SESSIONS_OPEN, since)
     got = [(r["id"], r["org"], r["scope_value"], r["started_at"][:19]) for r in rows]
