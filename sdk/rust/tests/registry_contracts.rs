@@ -3396,6 +3396,11 @@ fn memory_proposals() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.proposals:capture_ttl_days"
     );
+    assert_eq!(
+        encoded["legend"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.proposals:legend"
+    );
 }
 #[test]
 fn memory_proposal_decide() {

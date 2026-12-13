@@ -1107,8 +1107,9 @@ the one model-written part, and they follow the policy). Pair it with the
 
 ## Stage and speaker
 
-Every memory read (`memory.get`, `memory.list`, `memory.search`, `memory.brief`) carries
-two fields derived from the row's tags, type, pin and attestation. Nothing new is stored.
+Every memory read (`memory.get`, `memory.list`, `memory.search`, `memory.brief`,
+`memory.proposals`) carries two fields derived from the row's tags, type, pin and
+attestation. Nothing new is stored.
 
 - `said_by` names who said it, from the `source_role:` tags a capture writes: `user`,
   `assistant`, `mixed` (both) or `""` for a row with no role tag, such as a direct
