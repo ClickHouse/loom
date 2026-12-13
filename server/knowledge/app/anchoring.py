@@ -25,7 +25,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, 
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cached_property
-from typing import Any, cast
+from typing import Any, TypeGuard, cast
 
 from server.code.app import memory_links
 from server.code.app.repo_scope import (
@@ -52,6 +52,7 @@ from server.knowledge.domain.anchor_grammar import (
 from server.knowledge.domain.anchor_plan import AnchorRowIn, PlanInput, Wanted, plan, to_resolve
 from server.knowledge.domain.anchor_rows import AnchorRow, tombstones, version_after
 from server.knowledge.domain.frontmatter import Frontmatter, read_frontmatter
+from server.knowledge.domain.section_split import frontmatter_block
 from server.knowledge.domain.sections import DOCUMENT_KEY, SectionLookup, from_record
 from server.knowledge.domain.sections import to_record as sections_to_record
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR, SYNC_WORKER_ACTOR
@@ -61,6 +62,9 @@ from server.knowledge.store.documents import DocumentRow
 
 # not a setting: above this many characters a parse runs off the event loop
 _PARSE_IN_THREAD_CHARS = 16_384
+# not a setting: above this many characters a frontmatter is read off the event loop; the
+# pure-Python YAML loader takes about as long for these as a parse for the bound above
+_FRONTMATTER_IN_THREAD_CHARS = 2_048
 
 WriterReads = Callable[[str], Awaitable[bool]]
 
@@ -263,7 +267,7 @@ async def plan_revision(
     org, ns, uri = row.org, row.namespace, row.source_uri
     wave = wave or await WaveReads.read([(org, ns, uri)])
     rec = wave.record(org, ns, uri)
-    fm = read_frontmatter(row.content)
+    fm = await _frontmatter(row.content)
     inputs = _ScopeInputs.of(org, ns, fm)
     scope = inputs.scope(row, fm)
     targets = await wave.targets(org, scope.repo_ids)
@@ -281,6 +285,13 @@ async def plan_revision(
     )
 
 
+async def _frontmatter(text: str) -> Frontmatter:
+    yaml_start, yaml_end, _ = frontmatter_block(text)
+    if yaml_end - yaml_start > _FRONTMATTER_IN_THREAD_CHARS:
+        return await asyncio.to_thread(read_frontmatter, text)
+    return read_frontmatter(text)
+
+
 async def _parsed_and_stored(
     row: DocumentRow,
     fm: Frontmatter,
@@ -293,10 +304,16 @@ async def _parsed_and_stored(
     when the record holds anchors, else only once the text declares some (a tombstone of
     an earlier one may hold its key): a document without anchors costs no read."""
     parse = _parse(row, fm, inputs, rec, prior)
-    if rec is not None and rec["explicit_anchors"]:
+    if _holds_anchors(rec):
         return await asyncio.gather(parse, _stored(row, rec, scope))
     parsed = await parse
     return parsed, (await _stored(row, rec, scope) if parsed.explicit else [])
+
+
+def _holds_anchors(rec: ParseRow | None) -> TypeGuard[ParseRow]:
+    """Whether `rec` counts anchor rows of its document: every row a parse writes is one
+    of its `explicit_anchors`."""
+    return rec is not None and rec["explicit_anchors"] > 0
 
 
 async def _parse(
@@ -864,19 +881,23 @@ async def delete_plan(
     wave: WaveReads | None = None,
 ) -> RevisionPlan:
     """Tombstones of a deleted document's live anchor rows and of its parse record, each
-    written by `writer`, the deleter. `wave`: as `plan_revision`'s."""
+    written by `writer`, the deleter; a record that holds no anchors costs no anchor read,
+    as on the write path. `wave`: as `plan_revision`'s."""
     wave = wave or await WaveReads.read([(org, namespace, source_uri)])
     rec = wave.record(org, namespace, source_uri)
-    cns = _code_namespaces(org, rec["repo_ids"] if rec is not None else []) | {""}
-    with sequential_reads():
-        stored = await document_anchors.for_documents(
-            org, namespace, [source_uri], code_namespaces=sorted(cns), with_tombstones=False
-        )
+    stored: list[AnchorRow] = []
+    if _holds_anchors(rec):
+        cns = _code_namespaces(org, rec["repo_ids"]) | {""}
+        with sequential_reads():
+            found = await document_anchors.for_documents(
+                org, namespace, [source_uri], code_namespaces=sorted(cns), with_tombstones=False
+            )
+        stored = found.get(source_uri, [])
     live = rec if rec is not None and rec["tombstoned_at"] is None else None
     return RevisionPlan(
         namespace,
         source_uri,
-        anchors=tombstones(stored.get(source_uri, []), at, actor=writer),
+        anchors=tombstones(stored, at, actor=writer),
         parse=document_parses.tombstone(live, at, actor=writer) if live is not None else None,
         outcome=AnchorOutcome(),
     )

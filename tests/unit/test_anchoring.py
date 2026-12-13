@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -568,8 +568,9 @@ async def test_every_row_a_write_plans_carries_the_writers_actor(world: _World) 
 async def test_a_document_without_anchors_reads_no_stored_rows(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Its record says it holds none and its text declares none; once the text declares
-    one, the stored rows are read, since a tombstone may hold the key."""
+    """Its record says it holds none and its text declares none, and neither its write nor
+    its delete reads; once the text declares one, the stored rows are read, since a
+    tombstone may hold the key."""
     reads: list[Sequence[str]] = []
     for_documents = document_anchors.for_documents
 
@@ -583,11 +584,35 @@ async def test_a_document_without_anchors_reads_no_stored_rows(
     plain = _doc("# Guide\n\nStill plain.\n", version=2)
     plan = await _plan(plain, prior=first, at=T0 + timedelta(minutes=1))
     assert plan.parse is not None and plan.anchors == []
-    assert reads == []
     world.store(plan)
+    at = T0 + timedelta(minutes=2)
+    gone = await anchoring.delete_plan(ORG, plain.namespace, plain.source_uri, writer="ada", at=at)
+    assert gone.anchors == [] and gone.parse is not None
+    assert reads == []
     anchored = _doc("# Guide\n\n<!-- loom:covers src/billing.py -->\n", version=3)
-    plan = await _plan(anchored, prior=plain, at=T0 + timedelta(minutes=2))
+    plan = await _plan(anchored, prior=plain, at=at)
     assert len(reads) == 1 and len(plan.anchors) == 1
+
+
+async def test_only_a_large_frontmatter_is_read_off_the_event_loop(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The YAML loader is pure Python: past a couple of KiB a frontmatter holds the loop
+    longer than the largest parse kept on it."""
+    threaded: list[str] = []
+    to_thread = asyncio.to_thread
+
+    async def recorded(fn: Callable[..., Any], /, *args: Any) -> Any:
+        threaded.append(fn.__name__)
+        return await to_thread(fn, *args)
+
+    monkeypatch.setattr(asyncio, "to_thread", recorded)
+    await _plan(_doc("---\ntitle: Guide\n---\n# Guide\n"))
+    assert threaded == []
+    keys = "\n".join(f"k{i}: {'v' * 40}" for i in range(60))
+    plan = await _plan(_doc(f"---\n{keys}\n---\n# Guide\n", version=2))
+    assert threaded == ["read_frontmatter"]
+    assert plan.parse is not None and plan.parse["properties"]["k0"] == "v" * 40
 
 
 async def test_warnings_are_bounded(world: _World) -> None:
