@@ -580,6 +580,61 @@ def test_a_config_a_tsconfig_still_extends_after_it_was_deleted_counts(
     assert out.returncode == 0, out.stderr
 
 
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+@pytest.mark.parametrize(
+    ("spec", "links", "retarget"),
+    [
+        # the extended config is a link; the commit points it at another file
+        (
+            "./config/aliases.json",
+            {"config/aliases.json": "real.json"},
+            ("config/aliases.json", "other.json"),
+        ),
+        # a link to a link; the commit retargets the second
+        (
+            "./config/aliases.json",
+            {"config/aliases.json": "hop.json", "config/hop.json": "real.json"},
+            ("config/hop.json", "other.json"),
+        ),
+        # a directory on the way is a link; the commit points it at another directory
+        ("./shared/real.json", {"shared": "config"}, ("shared", "config-b")),
+    ],
+)
+def test_a_commit_that_only_retargets_a_link_an_extends_passes_changes_a_config(
+    tmp_path: Path, spec: str, links: dict[str, str], retarget: tuple[str, str]
+) -> None:
+    """Git reports a retargeted link under the link's own name, not the file it resolves
+    to: each link the extends chain passes counts as a config, so the window that only
+    retargets one rebuilds every member, as a change to the config does."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": spec}))
+    for directory in ("config", "config-b"):
+        for name in ("real.json", "other.json"):
+            _write(tmp_path, f"{directory}/{name}", "{}")
+    for name, target in links.items():
+        (tmp_path / name).symlink_to(target)
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    name, target = retarget
+    (tmp_path / name).unlink()
+    (tmp_path / name).symlink_to(target)
+    _git(tmp_path, "commit", "-qam", "retarget")
+    changed = [p for p in _git(tmp_path, "diff", "--name-only", "HEAD~1", "HEAD").split("\n") if p]
+    assert changed == [name]
+    extended = frozenset(_MOD.extended_configs(tmp_path))
+    projects = ["packages/a", "packages/b"]
+    assert select_projects_for_delta(projects, changed, extended) == projects
+    assert select_projects_for_delta(projects, changed) == []
+
+
 def test_a_config_check_that_cannot_list_the_tsconfigs_exits_2_not_1(tmp_path: Path) -> None:
     """1 answers "no config changed", so a check that cannot answer says otherwise."""
     changed = tmp_path / "changed.txt"

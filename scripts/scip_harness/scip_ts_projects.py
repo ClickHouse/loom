@@ -552,11 +552,39 @@ def extended_configs(checkout: Path) -> set[str]:
             candidates = _extends_candidates(config, spec)
             base = next((path for path in candidates if path.is_file()), None)
             for path in candidates if base is None else [base]:
-                if path.resolve().is_relative_to(root):
-                    found.add(path.resolve().relative_to(root).as_posix())
+                found |= _reported_names(path, checkout, root)
             if base is not None:
                 todo.append(base)
     return found
+
+
+def _reported_names(path: Path, checkout: Path, root: Path) -> set[str]:
+    """The `root`-relative names git can report a change of the config at `path` under
+    (`path` lexical, under `checkout`): its own, each symlink its resolution passes (a
+    directory's on the way, its own, one a link names), and the file it resolves to. A
+    commit that only retargets a link changes the link's name alone. Names outside the
+    checkout add nothing."""
+    try:
+        todo = [root / Path(os.path.abspath(path)).relative_to(os.path.abspath(checkout))]
+    except ValueError:
+        todo = []
+    names: set[str] = set()
+    for _ in range(40):  # the hops the kernel follows before ELOOP
+        if not todo:
+            break
+        current = todo.pop()
+        if not current.is_relative_to(root):
+            continue
+        names.add(current.relative_to(root).as_posix())
+        for link in [*reversed(current.parents), current]:
+            if link.is_relative_to(root) and link != root and link.is_symlink():
+                names.add(link.relative_to(root).as_posix())
+                target = Path(os.path.normpath(link.parent / os.readlink(link)))
+                todo.append(target / current.relative_to(link))
+                break
+    if (resolved := path.resolve()).is_relative_to(root):
+        names.add(resolved.relative_to(root).as_posix())
+    return names
 
 
 def is_index_trigger(relpath: str) -> bool:
