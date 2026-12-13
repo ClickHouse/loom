@@ -13,6 +13,7 @@ import pytest
 from server.code.app import cross_repo
 from server.code.domain import contracts
 from server.code.domain.contracts import ContractEdge
+from server.code.store.index import CodeRepo
 from server.observability import degradations
 
 ORG = "acme"
@@ -47,7 +48,7 @@ def test_routes_idl_and_packages_fold_into_edges_with_their_shown_keys() -> None
         _consumed("web", "http_call", 3, "^GET /v1/orders/{}"),
         _consumed("web", "http_call", 1, "~GET /v1/orders/{}"),
         _consumed("billing", "idl_ref", 2, "~proto:v1.OrderRequest"),
-        # an import of a package's symbol matches by the package before `#`
+        # an import of a package's symbol matches by the package its module is in
         _consumed("web", "pkg_import", 5, "npm:@acme/sdk#OrdersClient"),
         _consumed("web", "pkg_import", 9, "npm:@acme/other#X"),
     ]
@@ -150,6 +151,51 @@ def test_the_package_read_asks_for_the_most_published_packages_first() -> None:
     packages["npm:zz"] = ["a", "b"]
     asked, cut = contracts.edge_packages(packages)
     assert asked[0] == "npm:zz" and len(asked) == contracts.MAX_EDGE_PACKAGES and cut
+
+
+_GO_APIS = "go:github.com/acme/apis"
+
+
+@pytest.mark.parametrize(
+    ("imported", "edge"),
+    [
+        ("go:github.com/acme/apis/gen/v1#OrderRequest", ("apis", _GO_APIS)),
+        ("go:github.com/acme/apis#Client", ("apis", _GO_APIS)),
+        ("pypi:acme_sdk.client#Foo", ("pysdk", "pypi:acme_sdk")),
+        # a module nested in another is its own package: the longest one holds it
+        ("go:github.com/acme/apis/tools/cmd#Run", ("tools", f"{_GO_APIS}/tools")),
+        # a longer name that shares the prefix is another package
+        ("pypi:acme_sdk_extra.client#Foo", None),
+        (f"{_GO_APIS}2/gen#X", None),
+    ],
+)
+def test_an_import_goes_to_the_package_its_module_is_in(
+    imported: str, edge: tuple[str, str] | None
+) -> None:
+    provider = [
+        _provided("apis", "pkg_export", _GO_APIS, "go.mod"),
+        _provided("tools", "pkg_export", f"{_GO_APIS}/tools", "tools/go.mod"),
+        _provided("pysdk", "pkg_export", "pypi:acme_sdk", "pyproject.toml"),
+    ]
+    owners, packages, _ = contracts.edge_owners(provider)
+    edges = contracts.fold_edges(
+        [_consumed("web", "pkg_import", 2, imported)], owners, packages, {}, limit=10
+    )
+    assert edges == ([ContractEdge("web", edge[0], "package_export", edge[1], 2)] if edge else [])
+
+
+async def test_the_import_read_takes_each_package_as_a_bare_prefix() -> None:
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class _Client:
+        async def query_all(self, sql: str, params: dict[str, Any], **kw: Any) -> list[Any]:
+            sent.append((sql, params))
+            return []
+
+    await CodeRepo(_Client()).consumer_counts(ORG, ["web"], [], ["pypi:acme_sdk", _GO_APIS])
+    ((sql, params),) = sent
+    assert "startsWith(name, {p0:String}) OR startsWith(name, {p1:String})" in sql
+    assert (params["p0"], params["p1"]) == ("pypi:acme_sdk", _GO_APIS)
 
 
 class _Repo:

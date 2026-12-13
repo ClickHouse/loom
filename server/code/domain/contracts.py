@@ -30,6 +30,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
+from server.code.domain.index.test_gate import is_test_path
+
 HTTP_CALL = "http_call"
 IDL_DEF = "idl_def"
 IDL_REF = "idl_ref"
@@ -281,7 +283,7 @@ def target_keys_at(
     start_line, end_line), each list in first-seen order: the `route_query_keys` of every
     `http_route` facet inside a target's span, the `idl_def` names stored at a target's
     first line (the exact and `~` rows are the provider's keys), and the `package_keys`
-    of each target under `exports`."""
+    of each target under `exports` outside a test file, which no repository imports."""
     by_path: dict[str, list[Mapping[str, Any]]] = {}
     for f in facets:
         by_path.setdefault(str(f["path"]), []).append(f)
@@ -298,7 +300,8 @@ def target_keys_at(
                 routes += route_query_keys(name)
             elif f["facet_kind"] == IDL_DEF and line == start:
                 idl.append(name)
-        packages += package_keys(path, *symbol_and_owner(t), exports)
+        if not is_test_path(path):
+            packages += package_keys(path, *symbol_and_owner(t), exports)
     return routes, idl, packages
 
 
@@ -394,6 +397,19 @@ def edge_packages(packages: Mapping[str, list[str]]) -> tuple[list[str], bool]:
     return ranked[:MAX_EDGE_PACKAGES], len(ranked) > MAX_EDGE_PACKAGES
 
 
+def _publisher(imported: str, packages: Mapping[str, list[str]]) -> str | None:
+    """The longest of `packages` that `imported` (`<eco>:<module>`, a `pkg_import` name
+    before its `#`) is in: itself, or one it extends at a module boundary, `.` for pypi
+    and `/` otherwise, so `pypi:acme_sdk.client` is in `pypi:acme_sdk` and
+    `go:github.com/acme/apis/gen/v1` in `go:github.com/acme/apis`; None when none holds it."""
+    sep = "." if imported.startswith("pypi:") else "/"
+    while imported not in packages:
+        imported, cut, _ = imported.rpartition(sep)
+        if not cut:
+            return None
+    return imported
+
+
 def fold_edges(
     consumer: Iterable[Mapping[str, Any]],
     owners: Owners,
@@ -404,19 +420,21 @@ def fold_edges(
 ) -> list[ContractEdge]:
     """The edges from consumer site counts (namespace, facet_kind, names, sites), `names`
     the matched names its sites hold: a call or a reference goes to each owner of any of
-    its names, an import to each member publishing the package before a name's `#`, and
-    a site counts once on an edge however many of its names lead there. A member's edge to
-    itself, or to a member indexing the same repository (`repo_keys`), is dropped. Sorted
-    by sites, then (src, dst, key); the first `limit`."""
+    its names, an import to each member publishing the package its module is in
+    (`_publisher`), and a site counts once on an edge however many of its names lead there.
+    A member's edge to itself, or to a member indexing the same repository (`repo_keys`),
+    is dropped. Sorted by sites, then (src, dst, key); the first `limit`."""
     sites: Counter[tuple[str, str, Match, str]] = Counter()
     for r in consumer:
         src, names, n = str(r["namespace"]), [str(x) for x in r["names"]], int(r["sites"])
         to: set[tuple[str, Match, str]]
         if r["facet_kind"] == PKG_IMPORT:
+            held = {_publisher(x.split("#", 1)[0], packages) for x in names}
             to = {
                 (dst, MATCH_PACKAGE, package)
-                for package in {x.split("#", 1)[0] for x in names}
-                for dst in packages.get(package, ())
+                for package in held
+                if package is not None
+                for dst in packages[package]
             }
         else:
             to = {owner for x in names for owner in owners.get(x, ())}

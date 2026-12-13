@@ -146,9 +146,11 @@ class CrossRepoBlock(BaseModel):
     epistemic: Literal["lower_bound"] = "lower_bound"
     # contract_match (rows matched), deployment_unknown (gateways and rewrites are not
     # seen), truncated, calls_not_extracted:<namespace> (a member with no contract fact:
-    # run `loom code backfill --contract-facets` there), deadline (the leg ran past its
-    # 1.5 s), cross_repo_not_searched:<group> (a call without repo_group whose namespace
-    # the group holds).
+    # `loom code backfill --contract-facets` repairs one indexed before contract facts
+    # were extracted; one with no code in a contract language, or that calls no route,
+    # IDL type or package, stays named), deadline (the leg ran past its 1.5 s),
+    # cross_repo_not_searched:<group> (a call without repo_group whose namespace the
+    # group holds).
     causes: list[str]
     # The contract keys the targets carry; 0 = the targets serve no route, define no IDL
     # type or method and are in no published package, so nothing could match.

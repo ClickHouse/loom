@@ -334,11 +334,12 @@ class ContractsMixin(CodeRepoBase):
     ) -> list[dict[str, Any]]:
         """The consumer sites in `members`, a site one (path, line), counted per
         (namespace, facet_kind, names), `names` the sorted names a site holds of those
-        asked for: calls and references whose name is one of `keys`, and imports of a
-        symbol of one of `packages` (`<eco>:<package>`, each a key range of the
-        `pkg_import` names). A site holding several of them (an IDL reference's exact and
-        `~` spellings, an import of two symbols) counts once. At most 5,000 counts each,
-        the two reads side by side."""
+        asked for: calls and references whose name is one of `keys`, and imports whose
+        name starts with one of `packages` (`<eco>:<package>`, each a key range of the
+        `pkg_import` names), so a submodule's import is read too and a longer package
+        name sharing the prefix is dropped by the fold (`contracts.fold_edges`). A site
+        holding several of them (an IDL reference's exact and `~` spellings, an import of
+        two symbols) counts once. At most 5,000 counts each, the two reads side by side."""
         params: dict[str, Any] = {
             "org": org,
             "members": list(members),
@@ -363,7 +364,7 @@ class ContractsMixin(CodeRepoBase):
             reads.append(
                 self._ch.query_all(
                     _site_counts(f"facet_kind = '{PKG_IMPORT}' AND ({terms})"),
-                    {**params, **{f"p{i}": f"{p}#" for i, p in enumerate(packages)}},
+                    {**params, **{f"p{i}": p for i, p in enumerate(packages)}},
                 )
             )
         return [r for rows in await asyncio.gather(*reads) for r in rows]

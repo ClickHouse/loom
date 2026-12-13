@@ -111,7 +111,8 @@ class Side:
     """The cross-repository leg of one call, run as a task beside the in-repo walk:
     `start` once the targets are known, `merge` once the envelope is final (code.impact
     resets it for some verdicts), `cancel` on every exit. `members` is the group's when
-    the call named one; an inactive side (code.callees without a group) does nothing."""
+    the call named one; an inactive side (code.callees, or a reader that runs no
+    not-searched check) does nothing."""
 
     __slots__ = ("_task", "active", "members")
 
@@ -554,9 +555,13 @@ def _matched_note(rows: Sequence[CrossRepoRow], keys: int, others: int, missing:
         )
     head += "; a lower bound: gateways, rewrites and dynamic URLs are not seen"
     if missing:
+        # the languages are those of `contracts.CONTRACT_LANGS`
         head += (
             f"; {', '.join(missing)} {'holds' if len(missing) == 1 else 'hold'} no extracted "
-            "call, reference or import: run `loom code backfill --contract-facets` there"
+            "call, reference or import: run `loom code backfill --contract-facets` on a "
+            "repository indexed before contract facts were extracted; one with no "
+            "TypeScript, JavaScript, Python, Go, protobuf, Thrift or GraphQL code, or that "
+            "calls no route, IDL type or package, stays named"
         )
     return head
 

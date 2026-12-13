@@ -376,6 +376,30 @@ async def test_a_method_is_keyed_under_its_class_in_a_published_package(
     assert keys == {"npm:@acme/sdk#OrdersClient": "package_export"}
 
 
+TEST_GET_ORDER = {
+    **GET_ORDER,
+    "qualified_name": "tests.test_orders::test_get_order",
+    "name": "test_get_order",
+    "path": "tests/test_orders.py",
+}
+_PYPI_APP = [("pyproject.toml", "pypi:app")]
+
+
+async def test_a_function_of_a_published_package_is_keyed_and_a_test_function_is_not() -> None:
+    repo = _Repo(exports=_PYPI_APP)
+    keyed = await cross_repo.target_keys(repo, ORG, API, [GET_ORDER], registration=False)
+    assert keyed == {
+        "pypi:app.orders#get_order": "package_export",
+        "pypi:app#get_order": "package_export",
+    }
+    assert await cross_repo.target_keys(repo, ORG, API, [TEST_GET_ORDER], registration=False) == {}
+
+
+async def test_a_test_function_in_a_namespace_a_group_holds_is_not_a_missed_search() -> None:
+    block, env = await _merged(_Repo(exports=_PYPI_APP), [], [TEST_GET_ORDER])
+    assert block is None and env.epistemic == "exact" and env.causes == []
+
+
 def test_a_top_level_function_has_no_owner() -> None:
     assert contracts.symbol_and_owner(GET_ORDER) == ("get_order", "")
 
@@ -562,6 +586,9 @@ async def test_the_leg_lists_each_site_with_its_line_and_counts_every_member() -
         contracts.route_query_keys("GET /v1/orders/{order_id}")
     )
     assert "docs-site holds no extracted call" in block.note
+    # the backfill helps only a repository indexed before contract facts were extracted
+    assert "on a repository indexed before contract facts were extracted" in block.note
+    assert block.note.endswith("or that calls no route, IDL type or package, stays named")
     # contract_match turns the in-repo answer into a lower bound
     assert env.epistemic == "lower_bound" and env.causes == ["contract_match"]
     # the match reads the other repositories only
