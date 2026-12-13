@@ -17,9 +17,9 @@ from typing import Any, Final
 
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 
-# The number of schemas/migrations/212_memory_user_corrections.sql: no row is written, and
+# The number of schemas/migrations/215_memory_user_corrections.sql: no row is written, and
 # `namespace.register` takes no `user_corrections`, until every live replica runs it.
-MIGRATION: Final = 212
+MIGRATION: Final = 215
 # The version of a row a capture writes; a rewrite (dismiss, decision) takes `time_ns()`,
 # so a replayed capture never revives a dismissed row.
 CAPTURE_VERSION: Final = 1
