@@ -64,6 +64,9 @@ UNPROJECTED: dict[str, str] = {
     "ProjectionFailureListInput": "an ops list read whole",
     "SearchTraceLogInput": "a diagnostic list read whole",
     "SkillListInput": "four short fields per skill; a page is read whole",
+    "UserCorrectionsListInput": (
+        "at most 200 events of short fields, the longest an excerpt of at most 400 characters"
+    ),
 }
 
 PROJECTED = {
