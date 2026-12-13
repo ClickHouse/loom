@@ -55,3 +55,25 @@ def test_check_range_refuses_reversed_and_over_2000(start: int, end: int, messag
         doc_lines.check_range(start, end)
     assert raised.value.extra == {"reason": "bad_lines"}
     doc_lines.check_range(7, 7 + doc_lines.LINES_MAX - 1)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "a", "a\n", "\n", "\r", "a\r\nb\r\n", "a\rb\n\nc", "x\r\n\r\ny\r", "доки\n中文\r\n終"],
+)
+def test_a_line_index_reads_the_lines_split_lines_counts(text: str) -> None:
+    data = text.encode()
+    index = doc_lines.LineIndex(data)
+    assert [index[i] for i in range(len(index))] == doc_lines.split_lines(text)
+    with pytest.raises(IndexError):
+        index[len(index)]
+
+
+def test_a_line_index_names_the_line_of_a_byte_and_where_each_line_ends() -> None:
+    data = "ab\r\nцd\n\ne".encode()
+    index = doc_lines.LineIndex(data)
+    # Each byte belongs to its line, the line feed to the line it ends.
+    lines_of = [index.line_of(i) for i in range(len(data))]
+    assert lines_of == [1, 1, 1, 1, 2, 2, 2, 2, 3, 4]
+    # The last line has no line feed: it ends with the text.
+    assert [index.end_of(n) for n in (1, 2, 3, 4)] == [3, 7, 8, len(data)]

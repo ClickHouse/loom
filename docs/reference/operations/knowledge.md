@@ -450,6 +450,32 @@ Fetch a single document by source_uri.
 | `restored_since` | `bool \| None` | With `known_as_of`: true when a restore recorded without the delete's time followed the time asked, so the document may have been deleted then. |
 | `history_coverage` | `Coverage \| None` | With `known_as_of` or `revision`: what the answer covers and what it may leave out. |
 
+## `knowledge.grep`
+
+Every line of the namespace's documents that matches a pattern, in path and line order.
+
+`POST /v1/knowledge.grep` · MCP `loom_knowledge_grep` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `pattern` | `str` | required | The text to find in a line: a literal string, or an RE2 regular expression with `mode: "regex"`; a line never holds its line break. |
+| `mode` | `Literal['literal', 'regex']` | `'literal'` | `literal` (the default) matches `pattern` as written; `regex` reads it as RE2, which has no backreferences or lookaround. |
+| `uri_prefix` | `list[str]` | *(computed)* | Only documents whose source_uri starts with one of these prefixes (up to 8); empty greps every document. |
+| `namespaces` | `list[str]` | *(computed)* | Also grep these readable namespaces (or `@me`), each checked as a read; empty greps `namespace` alone. |
+| `ignore_case` | `bool` | `False` | Match regardless of case, as RE2's (?i) folds it; default false. |
+| `context` | `int` | `0` | Lines to return before and after each matching line, 0 to 3; default 0. |
+| `limit` | `int` | `100` | At most this many matching lines a call (1-1,000, default 100); `next_cursor` continues. |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the call before, sent with the same pattern, mode, ignore_case, uri_prefix and namespaces. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `lines` | `list[GrepLine]` | Matching lines in path order (namespace, then source_uri), then line order. |
+| `truncated` | `bool` | True when the call stopped before the end (its `limit`, or the time and bytes one call may spend): send `next_cursor` as `cursor` to go on; an empty page can be truncated. |
+| `scanned_documents` | `int` | Documents whose text this call examined; a document the caller cannot read is never counted. |
+| `next_cursor` | `str \| None` | The cursor of the next page; null when the scan reached the end. |
+
 ## `knowledge.ingest`
 
 Extract an uploaded file (the extractor service parses it, the server checks what it returns) and publish it as a document revision, asynchronously: the answer names the job, and…

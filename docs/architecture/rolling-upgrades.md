@@ -4693,6 +4693,58 @@ full stop covers it.
      `tests/unit/test_hidden_reasons_contract.py` checks the capability and the reasons;
      the mixed-version gate does not check this rule.
 
+240. **An org is deleted** (router migration 009, ClickHouse migration 215 and Postgres
+     migration 033): `org.delete` takes an org to `deleting`, and the `org_delete` worker
+     to `deleted`. On a cell this is rule 3: the build before this one refuses every org
+     state but `active` in its gate and its workers' check, and drops a `deleted` row from
+     its map, which a required registry refuses. A router replica of the build before it
+     has no delete route, which the first cell answers as 503, and the worker posts its
+     close again at the next pass. With no router, the build before this one has no
+     worker and does not keep `deleting_at` or `deleted_at` when it rewrites the org's
+     `loom.org_directory` row, so `org.delete` answers 503 while a live replica runs a
+     build before migration 215 (`instances.every_live_replica_at`). After a rollback
+     below this build a deleting org stays refused and its deletion waits; its rows are
+     erased once this build runs again. The build before this one lets `org.update` make a
+     deleting org active again, so this build's worker erases only an org still deleting
+     or deleted: it cancels the deletion of one that is not, with a log line, and starts a
+     new one, stop wait included, if the org is deleted again. An org made active that way
+     comes back without what its deletion already erased.
+     `tests/unit/test_org_deletion.py` checks the wait and the cancel, and the
+     mixed-version gate does not check this rule.
+
+241. **`knowledge.grep`** (no migration): N-1 answers it as an unknown operation, 404 on
+     `/v1/knowledge.grep` and the unknown-operation catalog through `loom_op`, and its
+     assistant listing lacks the tool. The Python SDK raises `NotFound`, and
+     `loom docs grep` exits 2 saying the server does not support the op. Its cursor is
+     new in N, so no N-1 reader of it exists. It stores nothing, so a rollback leaves
+     nothing behind.
+
+242. **User correction events wait for the whole fleet** (migration
+     `216_memory_user_corrections.sql`): N-1 names `count_user_corrections` and
+     `served_keys` on `memory.set_from_messages` in `ignored_args`, records no user
+     correction and makes no corrections call; a queued N request it replays drops both
+     fields. Both builds send the same extraction call, so a capture's facts do not
+     depend on which build serves it. N-1's erasure saga and census do not know
+     `loom.memory_user_corrections`, so N writes no row to it until every live replica runs
+     the migration (`every_live_replica_at`, from the instance heartbeats); until then a
+     declared capture makes no corrections call and notes the degradation
+     `user_corrections_unrecorded`. N-1's
+     `namespace.register` rewrites a registry row without the `user_corrections` column,
+     which resets a stored `false` to `NULL` (counting on), so N refuses turning the switch
+     off with 503 `OVERLOADED` until `fleet_at` says every replica runs the migration; a
+     `true` it takes at once, as such a reset keeps counting on.
+     N-1 serves no `memory.user_corrections.list` (unknown op) and no `user_corrections` on
+     `namespace.get` or `namespace.list`. A rollback to N-1 once rows exist leaves them in
+     place: N-1 never reads them, and a user, session or namespace erasure N-1 runs
+     leaves them behind, as rule 203 describes for another table; file the erasure
+     again once N serves alone. A `namespace.register` N-1 serves during the rollback
+     resets a stored `false` to `NULL`: after rolling forward, check `namespace.get`'s
+     `user_corrections` on the namespaces that turned counting off and set it again.
+     `tests/unit/test_user_corrections_record.py` and
+     `tests/unit/test_namespace_user_corrections.py` check N's side, and the mixed-version
+     gate does not check this rule
+     ([user corrections](memory-architecture.md#user-corrections)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

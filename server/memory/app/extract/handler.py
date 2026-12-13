@@ -33,6 +33,7 @@ from server.memory.api.models_bulk import (
     _RefusedFact,
     refused_facts,
 )
+from server.memory.app import user_corrections
 from server.memory.app.agent_rules import request_rule_agent
 from server.memory.app.bulk_set import (
     detect_updates_override,
@@ -463,8 +464,8 @@ async def _project_extraction(
     evidence_ids: list[str],
 ) -> int:
     """The projections of a pipeline write — evidence links, verbatim chunks,
-    the session summary — run together; returns the belief-source links
-    made. A memory the capture adopted is linked to the turns that decided it."""
+    the session summary, user corrections — run together; returns the belief-source
+    links made. A memory the capture adopted is linked to the turns that decided it."""
     # An adopted memory keeps its key: its fact's refs are filed under it.
     adopted_facts = [dict(f, key=k) for k, _, f in state.adopted_links]
     linked_facts = [*state.extracted_facts, *adopted_facts]
@@ -561,13 +562,14 @@ async def _project_extraction(
                 payload={"message_count": len(msgs)},
             )
 
-    # The three projections read the pipeline result and write three different tables; none
-    # reads another's output, so they run together (each handles its own failure, so one
-    # cannot cancel the rest; run back to back they took ~2.1 s of an ~8.4 s p50 ingest).
-    links, _, _ = await asyncio.gather(
+    # The projections read the pipeline result and write different tables; none reads
+    # another's output, so they run together (each handles its own failure, so one cannot
+    # cancel the rest; run back to back they took ~2.1 s of an ~8.4 s p50 ingest).
+    links, _, _, _ = await asyncio.gather(
         _project_evidence_links(),
         _project_chunks(),
         _project_session_summary(),
+        user_corrections.record(state, msgs, evidence_ids),
     )
     return int(links)
 
@@ -840,8 +842,11 @@ __all__ = [
 
 
 def _extract_request_pins(input: Any) -> dict[str, Any]:
-    """The per-call A/B pins the pipeline state carries: the coverage sweep and the
-    extractor's response cache; None = the namespace's or the deployment's setting."""
+    """The per-call request fields the pipeline state carries: the A/B pins of the coverage
+    sweep and the extractor's response cache (None = the namespace's or the deployment's
+    setting), what the session's Loom calls carried, its changed files, and whether it
+    counts user corrections with the keys it was served."""
+    declared = bool(getattr(input, "count_user_corrections", False))
     return {
         "coverage_sweep": getattr(input, "coverage_sweep", None),
         "llm_cache": getattr(input, "llm_cache", None),
@@ -850,6 +855,9 @@ def _extract_request_pins(input: Any) -> dict[str, Any]:
             str(v)[:8000] for v in (getattr(input, "session_values", None) or []) if v
         ][:100],
         "changed_files": _changed_files(input),
+        # The served keys only for a capture that counts user corrections.
+        "count_user_corrections": declared,
+        "served_keys": list(getattr(input, "served_keys", [])) if declared else [],
     }
 
 

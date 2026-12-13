@@ -40,6 +40,7 @@ STEP_TEXT: dict[str, str] = {
     "knowledge.search": "Searched documents",
     "knowledge.get": "Read a document",
     "knowledge.list": "Listed documents",
+    "knowledge.grep": "Searched document lines",
     "code.search": "Searched code",
     "code.symbol": "Looked up a symbol",
     "insights.catalog": "Read the SQL catalog",

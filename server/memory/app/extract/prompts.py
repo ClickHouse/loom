@@ -112,6 +112,27 @@ def _retry_addendum(coding_session: bool) -> str:
     return _CODING_SESSION_RETRY_ADDENDUM if coding_session else _RETRY_PROMPT_ADDENDUM
 
 
+def existing_memory_lines(memories: list[dict[str, str]]) -> list[str]:
+    """Each memory as a model is shown it: `  [i] <scope mark><fenced value>`.
+
+    The existing memories are agent-written text read by the model that
+    writes the next rows, a write-side injection channel. Each body sits
+    between nonce-carrying markers the body cannot forge; the index label
+    stays outside so `linked_keys` is unchanged. A session or branch memory
+    (its `scope` id) is marked outside the fence too, so a body can neither forge
+    nor hide the mark."""
+    from server.memory.domain.fact_scope import scope_mark
+    from server.memory.domain.prompt_fence import fence, new_nonce
+
+    values = [str(m.get("value", "") or "") for m in memories]
+    nonce = new_nonce("extract", *values)
+    return [
+        f"  [{idx}] {scope_mark(str(m.get('scope') or '').partition('|')[0])}"
+        f"{fence(str(idx), v, nonce)}"
+        for idx, (m, v) in enumerate(zip(memories, values, strict=True))
+    ]
+
+
 def _build_extraction_user_prompt(
     messages: list[dict[str, object]],
     observation_date: str | None,
@@ -135,26 +156,10 @@ def _build_extraction_user_prompt(
         # back to the real memory_key. This stops the LLM from
         # inventing or misspelling memory_keys when linking (a typo
         # like "user_dog_nam", or a wholesale fabricated key).
-        # The existing memories are agent-written text read by the model that
-        # writes the next rows, a write-side injection channel. Each body sits
-        # between nonce-carrying markers the body cannot forge; the index label
-        # stays outside so `linked_keys` is unchanged. A session or branch memory
-        # (its `scope` id) is marked outside the fence too, so a body can neither forge
-        # nor hide the mark.
-        from server.memory.domain.fact_scope import scope_mark
-        from server.memory.domain.prompt_fence import fence, new_nonce
-
-        values = [str(m.get("value", "") or "") for m in existing_memories]
-        nonce = new_nonce("extract", *values)
-        memory_lines = [
-            f"  [{idx}] {scope_mark(str(m.get('scope') or '').partition('|')[0])}"
-            f"{fence(str(idx), v, nonce)}"
-            for idx, (m, v) in enumerate(zip(existing_memories, values, strict=True))
-        ]
         parts.append(
             "existing_memories (refer to these by integer index when "
             "linking — e.g. `linked_keys: [3]` means the existing "
-            "memory at index 3):\n" + "\n".join(memory_lines),
+            "memory at index 3):\n" + "\n".join(existing_memory_lines(existing_memories)),
         )
     if last_messages:
         parts.append(

@@ -219,6 +219,7 @@ OpName = Literal[
     "knowledge.gaps.draft",
     "knowledge.gaps.list",
     "knowledge.get",
+    "knowledge.grep",
     "knowledge.ingest",
     "knowledge.ingest_cancel",
     "knowledge.ingest_status",
@@ -378,6 +379,7 @@ OpName = Literal[
     "memory.unpin",
     "memory.update",
     "memory.update_by_id",
+    "memory.user_corrections.list",
     "memory.verify",
     "memory_schema.approve",
     "memory_schema.list",
@@ -425,6 +427,7 @@ OpName = Literal[
     "ops.projection_failures.resolve",
     "ops.projection_failures.retry",
     "org.create",
+    "org.delete",
     "org.get",
     "org.list",
     "org.model_calls",
@@ -709,6 +712,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.gaps.draft",
     "knowledge.gaps.list",
     "knowledge.get",
+    "knowledge.grep",
     "knowledge.ingest",
     "knowledge.ingest_cancel",
     "knowledge.ingest_status",
@@ -868,6 +872,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.unpin",
     "memory.update",
     "memory.update_by_id",
+    "memory.user_corrections.list",
     "memory.verify",
     "memory_schema.approve",
     "memory_schema.list",
@@ -915,6 +920,7 @@ OP_NAMES: tuple[str, ...] = (
     "ops.projection_failures.resolve",
     "ops.projection_failures.retry",
     "org.create",
+    "org.delete",
     "org.get",
     "org.list",
     "org.model_calls",
@@ -3127,6 +3133,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "knowledge.grep": OpSpec(
+        "knowledge.grep",
+        "KnowledgeGrepInput",
+        "KnowledgeGrepBody",
+        "KnowledgeGrepOutput",
+        True,
+        "viewer",
+        "experimental",
+        3000,
+        False,
+        True,
+    ),
     "knowledge.ingest": OpSpec(
         "knowledge.ingest",
         "KnowledgeIngestInput",
@@ -5040,6 +5058,18 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "memory.user_corrections.list": OpSpec(
+        "memory.user_corrections.list",
+        "MemoryUserCorrectionsListInput",
+        "MemoryUserCorrectionsListBody",
+        "MemoryUserCorrectionsListOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
+    ),
     "memory.verify": OpSpec(
         "memory.verify",
         "MemoryVerifyInput",
@@ -5604,11 +5634,23 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "org.delete": OpSpec(
+        "org.delete",
+        "OrgDeleteInput",
+        "OrgDeleteBody",
+        "Org",
+        True,
+        "platform_admin",
+        "experimental",
+        300,
+        True,
+        False,
+    ),
     "org.get": OpSpec(
         "org.get",
         "OrgGetInput",
         "OrgGetBody",
-        "OrgGetOutput",
+        "Org",
         True,
         "platform_admin",
         "experimental",
@@ -14187,6 +14229,7 @@ class Correction(TypedDict, total=False):
     result: NotRequired[str]
     reason: NotRequired[str]
     decided_by: NotRequired[str]
+    decision_reason: NotRequired[str]
     plan: NotRequired[list["CorrectionPlanItemServed"]]
     plan_sha256: NotRequired[str]
     plan_state: NotRequired[str]
@@ -14943,6 +14986,52 @@ class DocumentPassage(TypedDict, total=False):
     section_path: NotRequired[list[str]]
     doc_version: Required[int]
     revision: NotRequired[int]
+
+
+class KnowledgeGrepInput(TypedDict, total=False):
+    "Every line of the namespace's documents that matches a pattern, in path and line order."
+
+    org: Required[str]
+    namespace: Required[str]
+    pattern: Required[str]
+    mode: NotRequired[Literal["literal", "regex"]]
+    uri_prefix: NotRequired[list[str]]
+    namespaces: NotRequired[list[str]]
+    ignore_case: NotRequired[bool]
+    context: NotRequired[int]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeGrepBody(TypedDict, total=False):
+    "Every line of the namespace's documents that matches a pattern, in path and line order."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    pattern: Required[str]
+    mode: NotRequired[Literal["literal", "regex"]]
+    uri_prefix: NotRequired[list[str]]
+    namespaces: NotRequired[list[str]]
+    ignore_case: NotRequired[bool]
+    context: NotRequired[int]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeGrepOutput(TypedDict, total=False):
+    lines: Required[list["GrepLine"]]
+    truncated: Required[bool]
+    scanned_documents: Required[int]
+    next_cursor: NotRequired[Optional[str]]
+
+
+class GrepLine(TypedDict, total=False):
+    namespace: Required[str]
+    source_uri: Required[str]
+    line: Required[int]
+    text: Required[str]
+    context_before: NotRequired[list[str]]
+    context_after: NotRequired[list[str]]
 
 
 class KnowledgeIngestInput(TypedDict, total=False):
@@ -23253,6 +23342,8 @@ class MemorySetFromMessagesInput(TypedDict, total=False):
     extra_tags: NotRequired[list[str]]
     session_values: NotRequired[list[str]]
     changed_files: NotRequired[Optional[list["ChangedFile"]]]
+    count_user_corrections: NotRequired[bool]
+    served_keys: NotRequired[list[str]]
     max_tokens: NotRequired[int]
     judge_extraction: NotRequired[bool]
     record_schema: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
@@ -23298,6 +23389,8 @@ class MemorySetFromMessagesBody(TypedDict, total=False):
     extra_tags: NotRequired[list[str]]
     session_values: NotRequired[list[str]]
     changed_files: NotRequired[Optional[list["ChangedFile"]]]
+    count_user_corrections: NotRequired[bool]
+    served_keys: NotRequired[list[str]]
     max_tokens: NotRequired[int]
     judge_extraction: NotRequired[bool]
     record_schema: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
@@ -23745,6 +23838,57 @@ class MemoryUpdateByIdOutput(TypedDict, total=False):
     conflict_verdict: NotRequired[str]
     conflict_peers: NotRequired[int]
     duplicate_of: NotRequired[str]
+
+
+class MemoryUserCorrectionsListInput(TypedDict, total=False):
+    "List the user corrections session captures recorded in a namespace, with the"
+
+    org: Required[str]
+    namespace: Required[str]
+    scope: NotRequired[Literal["mine", "all"]]
+    weeks: NotRequired[int]
+    include_dismissed: NotRequired[bool]
+    limit: NotRequired[int]
+
+
+class MemoryUserCorrectionsListBody(TypedDict, total=False):
+    "List the user corrections session captures recorded in a namespace, with the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    scope: NotRequired[Literal["mine", "all"]]
+    weeks: NotRequired[int]
+    include_dismissed: NotRequired[bool]
+    limit: NotRequired[int]
+
+
+class MemoryUserCorrectionsListOutput(TypedDict, total=False):
+    "A namespace's correction totals and the events the caller may read."
+
+    counting: Required[bool]
+    shown: Required[Literal["own", "all", "totals"]]
+    corrections: Required[int]
+    turns: Required[int]
+    events: NotRequired[list["UserCorrectionEvent"]]
+
+
+class UserCorrectionEvent(TypedDict, total=False):
+    "One user correction a session capture recorded."
+
+    event_id: Required[str]
+    observed_at: Required[str]  # date-time as ISO-8601 text
+    session_id: Required[str]
+    author: Required[str]
+    subject: Required[str]
+    claim: Required[str]
+    instruction: Required[str]
+    excerpt: NotRequired[str]
+    memory_key: NotRequired[str]
+    served: NotRequired[bool]
+    stated_key: NotRequired[str]
+    msg_id: NotRequired[str]
+    dismissed: NotRequired[bool]
+    offer_id: Required[str]
 
 
 class MemoryVerifyInput(TypedDict, total=False):
@@ -24217,6 +24361,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     own_with_personal_token: NotRequired[bool]
     capture_generation_io: NotRequired[Optional[bool]]
     coverage_sweep: NotRequired[Optional[bool]]
+    user_corrections: NotRequired[Optional[bool]]
     consolidation_enabled: NotRequired[Optional[bool]]
     daily_cost_cap_usd: NotRequired[Optional[float]]
     daily_user_cost_cap_usd: NotRequired[Optional[float]]
@@ -24503,6 +24648,7 @@ class NamespaceEntry(TypedDict, total=False):
     visibility: NotRequired[Literal["private", "public"]]
     curator_mode: NotRequired[str]
     review_policy: NotRequired[str]
+    user_corrections: NotRequired[Optional[bool]]
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
 
@@ -24618,6 +24764,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     conversation_logging_enabled: NotRequired[Optional[bool]]
     capture_generation_io: NotRequired[Optional[bool]]
     coverage_sweep: NotRequired[Optional[bool]]
+    user_corrections: NotRequired[Optional[bool]]
     consolidation_enabled: NotRequired[Optional[bool]]
     daily_cost_cap_usd: NotRequired[Optional[float]]
     daily_user_cost_cap_usd: NotRequired[Optional[float]]
@@ -24698,6 +24845,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     conversation_logging_enabled: NotRequired[Optional[bool]]
     capture_generation_io: NotRequired[Optional[bool]]
     coverage_sweep: NotRequired[Optional[bool]]
+    user_corrections: NotRequired[Optional[bool]]
     consolidation_enabled: NotRequired[Optional[bool]]
     daily_cost_cap_usd: NotRequired[Optional[float]]
     daily_user_cost_cap_usd: NotRequired[Optional[float]]
@@ -25749,19 +25897,25 @@ class OrgClaimed(TypedDict, total=False):
     owner_claim_expires_at: Required[Optional[str]]
     claimed_at: Required[Optional[str]]
     suspended_at: NotRequired[Optional[str]]
+    deleting_at: NotRequired[Optional[str]]
+    deleted_at: NotRequired[Optional[str]]
     owner_claim: Required[str]
     claim_url: Required[str]
 
 
-class OrgGetInput(TypedDict, total=False):
+class OrgDeleteInput(TypedDict, total=False):
     name: Required[str]
+    immediate: NotRequired[bool]
+    reason: NotRequired[str]
 
 
-class OrgGetBody(TypedDict, total=False):
+class OrgDeleteBody(TypedDict, total=False):
     name: Required[str]
+    immediate: NotRequired[bool]
+    reason: NotRequired[str]
 
 
-class OrgGetOutput(TypedDict, total=False):
+class Org(TypedDict, total=False):
     name: Required[str]
     state: Required[str]
     display_name: Required[str]
@@ -25775,6 +25929,16 @@ class OrgGetOutput(TypedDict, total=False):
     owner_claim_expires_at: Required[Optional[str]]
     claimed_at: Required[Optional[str]]
     suspended_at: NotRequired[Optional[str]]
+    deleting_at: NotRequired[Optional[str]]
+    deleted_at: NotRequired[Optional[str]]
+
+
+class OrgGetInput(TypedDict, total=False):
+    name: Required[str]
+
+
+class OrgGetBody(TypedDict, total=False):
+    name: Required[str]
 
 
 class OrgListInput(TypedDict, total=False):
@@ -25796,7 +25960,7 @@ class OrgListBody(TypedDict, total=False):
 
 
 class OrgListOutput(TypedDict, total=False):
-    orgs: Required[list["OrgGetOutput"]]
+    orgs: Required[list["Org"]]
     next_cursor: Required[str]
 
 

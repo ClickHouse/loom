@@ -11,9 +11,9 @@ A knowledge document is written by people, agents, document sources, ingests and
 own workers, often at once. [Concurrent writes](#concurrent-writes) describes how those
 writes are kept in order, how a write stores only over the revision its writer read, and
 how each one says what it did. [Browsing documents](#browsing-documents) describes how a
-reader lists documents as folders and reads a range of a document's lines. A document's
-original can also hide text from its reader; [hidden text](#hidden-text) describes how
-the extractor marks it.
+reader lists documents as folders, reads a range of a document's lines and greps them. A
+document's original can also hide text from its reader; [hidden text](#hidden-text)
+describes how the extractor marks it.
 
 | Term     | Meaning                                                                                                                               |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
@@ -280,9 +280,9 @@ than all of it.
 
 ## Browsing documents
 
-`knowledge.list` with `delimiter` lists one folder, and `knowledge.get` with `lines` reads a
-range of a document's lines ([browsing documents like
-files](../features/knowledge.md#browsing-documents-like-files)).
+`knowledge.list` with `delimiter` lists one folder, `knowledge.get` with `lines` reads a
+range of a document's lines, and `knowledge.grep` finds the lines that match a pattern
+([browsing documents like files](../features/knowledge.md#browsing-documents-like-files)).
 
 ### The folder statement
 
@@ -334,6 +334,61 @@ form feed, the file, group and record separators, next line and the Unicode line
 paragraph separators. A range is cut from the whole text after one split, about 1.5 ms
 for 1 MiB of 60-character lines (4.4 ms with carriage returns to strip), and `revision`
 and `content_sha256` stay the whole document's.
+
+### Grep
+
+`knowledge.grep` reads the documents in path order, a batch at a time, in three
+statements (`server/knowledge/store/document_grep.py`):
+
+1. The next keys after the cursor (`grep_keys`): `namespace` and `source_uri` only, under
+   the prefixes, live and not withheld; at most 5,000.
+2. The batch's sizes and whether each text satisfies the condition (`grep_rows`): every
+   live document after the cursor up to the batch's last key, with `length(content)` and
+   the condition over `content`, and no text. The closed key range makes the primary key
+   select the batch's granules alone.
+3. The text of the hits (`grep_texts`), read by key in sub-batches of at most 8 MiB, each
+   scanned before the next is read. A sub-batch's keys also fit one bound parameter
+   (`server/core/ch_params.py`): ClickHouse refuses a longer form field.
+
+The condition is written from the pattern by the code plane's planner
+(`server/code/domain/index/grep_plan.py`): a case-sensitive literal is
+`position(content, needle) > 0`, anything else the literals every match must hold as
+`lower(content) LIKE` terms (`lower` folds ASCII only, and so does the plan), and a pattern
+with no such literal keeps every document. The condition only widens: every text that
+holds a matching line satisfies it, since a line is a substring of the text. RE2 then
+decides line by line in Python, on the lines that hold one of the plan's literals (found
+in the UTF-8 bytes, lowered a 1 MiB window at a time): `^`, `$`, `\A` and `\z` mean a
+line's ends, which a regex over the whole text in SQL would not, and `$` would stop
+before a carriage return. Grep reads no chunk: chunk text leaves out headings, empty
+sections, Loom's marker lines and words split across windows, and merged parts carry no
+text index to prune with.
+
+The statements that read a batch's sizes and its hit text read at most 64 MiB each
+(`max_bytes_to_read`, overflow mode `throw`). A sizes statement past it shrinks the batch
+to a quarter, down to one document, whose statements have no ceiling. The statement that
+reads the next keys carries the call's 512 MiB instead, and a read past it fails the call.
+A call starts no batch once it has read 512 MiB of text or scanned 64 MiB of hit text, nor
+a batch or a read of hit text after 2 seconds. After the first batch, the statement that
+reads a batch's sizes has a 1 second limit, and one past it ends the call. The first batch
+runs whatever the clock says, so every call moves past its cursor. A call stops between
+documents, or at its `limit + 1`th matching line, and its cursor names that place:
+`(namespace, source_uri, line)`, line 0 meaning past the document. The cursor is bound by
+its MAC to the org, the pattern, its mode and case, the prefixes and the namespaces.
+
+Each document is encoded once and scanned as bytes with an index of its line feeds
+(`doc_lines.LineIndex`), so a call holds one sub-batch of text and one document's
+encoding: about 3 × 8 MiB at its peak (`tests/unit/test_grep_memory.py`). A process runs
+4 grep calls at once, a semaphore per event loop (`server/core/slots.py`), and 2 for one
+organization; the next call answers 503 or 429. A batch with more than 64 KiB of hit text
+is scanned off the event loop.
+
+Under the Postgres authority a hit row is scanned only when its source's head serves the
+revision the text read holds (`serving.serves_document`): a deleted head serves nothing,
+and a head of a newer revision no older row. A row dropped so still moves the call's
+position but is not counted in `scanned_documents`. Grep reads the namespaces' own
+documents, as a folder does: withheld copies are left out in SQL, and the copies of a
+source that admits each reader separately are not read, since only the checked mirror
+leg, which pages by time with each reader's proofs, reaches them.
 
 ## Hidden text
 
@@ -389,6 +444,8 @@ text says, and no model reads it.
   build: a rolling upgrade's previous build takes the same key where it takes one.
 - `documents.directory_entries` cuts addresses in UTF-8 bytes, and `doc_lines.split_lines`
   is the only definition of a line.
+- Grep's condition, its candidate lines and RE2 come from one `GrepMatcher`
+  (`grep_match.build`), and a call stops only between documents or at a matching line.
 
 ## Source entry points
 
@@ -406,7 +463,12 @@ text says, and no model reads it.
 - `server/knowledge/app/list_directory.py`: `list_directory`, the folder listing and its
   cursor; `server/knowledge/store/documents.py`: `directory_entries`, `list_rows_at`.
 - `server/knowledge/domain/list_filters.py`: `DELIMITER_EXCLUSIVE`, the filters that refuse
-  `delimiter`; `server/knowledge/domain/doc_lines.py`: `split_lines`, `select_lines`.
+  `delimiter`; `server/knowledge/domain/doc_lines.py`: `split_lines`, `select_lines`,
+  `LineIndex`.
+- `server/knowledge/app/grep.py`: `handle_knowledge_grep`, the page and its bounds;
+  `server/knowledge/domain/grep_match.py`: `build`, `candidate_lines`, `scan_rows`;
+  `server/knowledge/store/document_grep.py`: `grep_keys`, `grep_rows`, `grep_texts`.
+- `sdk/python/loom/cli_docs.py`, `cli_docs_files.py`: `loom docs ls | cat | grep`.
 - `server/operations/applied_fields.py`: `APPLIED_FIELDS`, checked against the registry
   by `scripts/codegen/common.py::applied_fields`; `sdk/python/loom/_not_applied.py` and
   `sdk/typescript/src/not-applied.ts` raise on an answer that did not apply a field.

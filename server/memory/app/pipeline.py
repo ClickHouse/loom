@@ -13,8 +13,9 @@ import logging
 import time
 from collections import Counter
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
+from server.core.background import gather_or_cancel
 from server.core.datetimes import parse_iso_dt
 from server.core.errors import caller_text
 from server.core.hashing import hash_text
@@ -28,7 +29,7 @@ from server.memory.api.models_bulk import (
     refused_facts,
 )
 from server.memory.api.models_crud import MemoryDeleteInput
-from server.memory.app import capture_review
+from server.memory.app import capture_review, user_corrections
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.extract import line_isolation
 from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
@@ -247,6 +248,10 @@ async def _step_fetch_existing_memories(
         state.existing_memories = []
         # `memory.set_from_messages` returns these as `pipeline_errors`: the kind.
         state.errors.append(f"fetch_existing_failed:{caller_text(e)}")
+    # Whether the capture is asked for user corrections, and what one may name: the served
+    # memories, which only the corrections call is shown.
+    state.ask_user_corrections = await user_corrections.should_ask(state)
+    state.served_keys, state.served_heads = await user_corrections.served_context(state)
     return state
 
 
@@ -340,14 +345,12 @@ async def _step_llm_extract(
             fix_record=activity is not None,
         )
 
-    if len(segments) == 1:
-        parts = [(0, await _one(state.messages, state.last_messages or None))]
-    else:
+    async def _facts() -> list[tuple[int, Any]]:
+        if len(segments) == 1:
+            return [(0, await _one(state.messages, state.last_messages or None))]
         # One extraction per segment, concurrently (bounded). Each
         # segment after the first sees the tail of the previous one as
         # `last_messages` so a reference across the boundary still resolves.
-        import asyncio
-
         sem = asyncio.Semaphore(4)
 
         async def _run(k: int, seg: Any) -> tuple[int, Any]:
@@ -360,20 +363,23 @@ async def _step_llm_extract(
             async with sem:
                 return seg.start, await _one(msgs, last)
 
-        parts = list(await asyncio.gather(*[_run(k, s) for k, s in enumerate(segments)]))
+        return list(await asyncio.gather(*[_run(k, s) for k, s in enumerate(segments)]))
+
+    # User corrections are asked for in a call of their own, beside the fact call, so the
+    # fact call's prompt and input are the same whether or not the capture counts them. A
+    # call that raises (a hold, a failed extraction) stops the other: the capture is
+    # replayed or refused whole, so nothing spends on it meanwhile.
+    facts, asked = await gather_or_cancel(_facts(), user_corrections.find_corrections(state))
+    parts = cast(list[tuple[int, Any]], facts)
+    found = cast(user_corrections.Found, asked)
+    state.user_corrections = found.items
     extraction = _merge_extractions(parts)
     state.extract_prompt_keys = [
         str(getattr(ex, "prompt_key", "") or "")
         for _, ex in sorted(parts, key=lambda p: p[0])
         if getattr(ex, "prompt_key", "")
     ]
-    state.llm_cache_hits = sum(int(getattr(ex, "llm_cache_hits", 0) or 0) for _, ex in parts)
-    state.llm_cache_misses = sum(int(getattr(ex, "llm_cache_misses", 0) or 0) for _, ex in parts)
-    state.tokens_in = extraction.llm_result.tokens_in
-    state.tokens_out = extraction.llm_result.tokens_out
-    state.cached_tokens_in = int(getattr(extraction.llm_result, "cached_input_tokens", 0) or 0)
-    state.llm_provider = extraction.llm_result.provider
-    state.llm_model = extraction.llm_result.model
+    _note_spend(state, parts, found, extraction.llm_result)
     state.dropped_parse = int(getattr(extraction, "dropped_parse", 0) or 0)
     state.dropped_judge_wrong = int(getattr(extraction, "dropped_judge_wrong", 0) or 0)
     from server.memory.app.drops import record_drop
@@ -435,6 +441,27 @@ async def _step_llm_extract(
     if _is_session_capture(state):
         await fix_records.settle(state, activity, _repository_tags(state))
     return state
+
+
+def _note_spend(
+    state: WorkflowState,
+    parts: list[tuple[int, Any]],
+    found: user_corrections.Found,
+    facts_usage: Any,
+) -> None:
+    """The capture's spend over every model call it made, the corrections call's too: the
+    cache hits and misses, the tokens, and the provider that answered."""
+    from server.memory.app.extract.client import _merge_llm_results
+
+    calls = [*(ex for _, ex in parts), found]
+    state.llm_cache_hits = sum(int(getattr(ex, "llm_cache_hits", 0) or 0) for ex in calls)
+    state.llm_cache_misses = sum(int(getattr(ex, "llm_cache_misses", 0) or 0) for ex in calls)
+    llm = facts_usage if found.usage is None else _merge_llm_results(found.usage, facts_usage)
+    state.tokens_in = llm.tokens_in
+    state.tokens_out = llm.tokens_out
+    state.cached_tokens_in = int(getattr(llm, "cached_input_tokens", 0) or 0)
+    state.llm_provider = llm.provider
+    state.llm_model = llm.model
 
 
 async def _session_capture_unread(state: WorkflowState) -> WorkflowState:

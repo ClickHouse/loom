@@ -20,6 +20,21 @@ from server.memory.domain import memory_stage
 from server.memory.domain import temporal_confidence as _temporal_confidence
 
 
+def reply_payload(text: str) -> dict[str, Any]:
+    """The JSON object of a model reply: the first `{` to the last `}`, the most
+    permissive reading. Raises `ExtractionError` when there is none."""
+    candidate = strip_code_fence(text)
+    start = candidate.find("{")
+    end = candidate.rfind("}")
+    if start == -1 or end == -1 or end <= start:
+        raise ExtractionError(f"no JSON object in LLM response: {text[:200]!r}")
+    try:
+        payload: dict[str, Any] = json.loads(candidate[start : end + 1])
+    except json.JSONDecodeError as e:
+        raise ExtractionError(f"invalid JSON in LLM response: {e}") from e
+    return payload
+
+
 def _parse_fact_list(
     text: str,
     *,
@@ -32,16 +47,7 @@ def _parse_fact_list(
     parser dropped (non-dict, or missing key/value) — the caller counts
     them as `dropped_parse` instead of losing them silently.
     """
-    candidate = strip_code_fence(text)
-    # First { to last } — most permissive JSON extraction.
-    start = candidate.find("{")
-    end = candidate.rfind("}")
-    if start == -1 or end == -1 or end <= start:
-        raise ExtractionError(f"no JSON object in LLM response: {text[:200]!r}")
-    try:
-        payload = json.loads(candidate[start : end + 1])
-    except json.JSONDecodeError as e:
-        raise ExtractionError(f"invalid JSON in LLM response: {e}") from e
+    payload = reply_payload(text)
     raw_facts = payload.get("facts", [])
     if not isinstance(raw_facts, list):
         raise ExtractionError(

@@ -21,7 +21,8 @@ from server.auth.jwt import AuthInfo
 from server.code.app.groups import listed_members
 from server.core import ch, pg
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
-from server.core.errors import AuthInsufficientError, OverloadedError
+from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
+from server.core.hashing import valid_unicode
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.principals import COLLECTION_PREFIX, personal_name
 from server.erasure.api.erasure import (
@@ -46,6 +47,7 @@ from server.erasure.domain.scopes import (
     applied_purge,
     names_reserved,
     only_reserved,
+    parse_namespace_list,
     parse_session_scope,
     shown_scope,
 )
@@ -108,7 +110,28 @@ async def require_session_rollout() -> None:
         )
 
 
+def _require_encodable_names(input: ErasureRequestInput) -> None:
+    """Refuse a request whose `session` or `namespace_list` scope spells, inside its own
+    JSON, a name holding a lone surrogate: no stored row holds one and no statement can
+    bind it, so its saga could not finish. The request is checked, not the scope parsers:
+    they also read a stored saga's scope, which stays readable so its saga can end."""
+    if input.scope_type == "session":
+        session = parse_session_scope(input.scope_value)
+        names = [session.namespace, session.session_id]
+    elif input.scope_type == "namespace_list":
+        names = parse_namespace_list(input.scope_value)
+    else:
+        return  # the scope value is the name itself, which the model refuses
+    if not all(valid_unicode(name) for name in names):
+        raise ValidationError(
+            "`scope_value` names a namespace or session id holding a lone surrogate (half "
+            "of a UTF-16 pair), which UTF-8 cannot encode",
+            field="scope_value",
+        )
+
+
 async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOutput:
+    _require_encodable_names(input)
     # Scope-specific authz beyond the wire-level WRITER check: erasure needs
     # admin on the target. namespace and session scopes → ADMIN on the namespace;
     # user_id and namespace_list span namespaces → the org-wide view.

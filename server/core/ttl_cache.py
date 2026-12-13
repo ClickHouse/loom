@@ -134,6 +134,7 @@ CACHE_NAMES = frozenset(
         "identity.retention_stamps",
         "identity.taxonomy",
         "identity.traffic_class",
+        "identity.user_corrections",
         "identity.visibility",
         "insights.agents_connected",
         "insights.incident_locks",

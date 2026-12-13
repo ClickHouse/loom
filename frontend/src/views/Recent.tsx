@@ -877,18 +877,21 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
       ))}
     </Select>
   );
+  // The wrapper takes the display classes: the chip's own `inline-flex` would win over a
+  // `hidden` passed to it, and the phone's toolbar would lose the search's room to it.
   const outOfDateToggle = (className: string) =>
     outOfDate && (
-      <OutOfDateChip
-        view={outOfDate.view}
-        on={outOfDateShown}
-        onToggle={() => {
-          setOutOfDateOn(!outOfDateShown);
-          // The ticked rows leave the screen with the browse.
-          selection.clear();
-        }}
-        className={className}
-      />
+      <span className={className}>
+        <OutOfDateChip
+          view={outOfDate.view}
+          on={outOfDateShown}
+          onToggle={() => {
+            setOutOfDateOn(!outOfDateShown);
+            // The ticked rows leave the screen with the browse.
+            selection.clear();
+          }}
+        />
+      </span>
     );
   const agentSelect = (className: string) =>
     (seenAgents.length > 1 || agentFilter != null) && (
@@ -1033,8 +1036,9 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
             ref={searchInputRef}
             value={query}
             onChange={(value) => setQuery(value)}
-            // A phone's field holds the short form only; the desktop one fits a 1400 px window.
-            placeholder={phone ? "Search, or tag:work" : "Search by keyword, tag:work, agent:name, or a loom: marker"}
+            // A phone's field holds the short form only; the desktop one fits a 1400 px window
+            // beside the filters.
+            placeholder={phone ? "Search, or tag:work" : "Keyword, tag:work, agent:name, or a loom: marker"}
             aria-label="Search memories"
           />
         </ListToolbarSearch>
@@ -1065,7 +1069,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         <div className="-mt-1 mb-3 flex flex-col items-start gap-2 sm:hidden">
           <div className="flex w-full items-center gap-2">
             {statusSelect("min-w-0 flex-1")}
-            {outOfDateToggle("shrink-0")}
+            {outOfDateToggle("inline-flex shrink-0")}
             {agentSelect("min-w-0 flex-1")}
             {filtering && (
               <Button type="empty" htmlType="button" onClick={clearFilters} aria-label="Clear filters">

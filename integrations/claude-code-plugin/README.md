@@ -129,9 +129,10 @@ space on the server that your token writes to. The hooks and scripts send:
 - the symbol name from a grep that the plugin redirects to Loom's code index,
   and the search text of a `gh issue list --search` or `gh search issues`
   command it redirects to Loom, with the repository that command names;
-- for each bulk file read or grep in an indexed repository that the plugin
-  redirects or lets through, the tool name, file path and line range, and an
-  estimate of the tokens it kept out of the context or let in
+- for each file read or search in an indexed repository that the plugin's
+  code hook checks, the tool name, file path, line range and search pattern
+  (secrets redacted), what the hook did and why, an estimate of the tokens the
+  call let into the context or its answer did, and the session it belongs to
   (`LOOM_SHUNT_REPORT=off` stops it);
 - chat turns and session briefs (the compaction summary and a log of asks and
   replies, commands, files and web addresses), stored only when the namespace
@@ -217,13 +218,13 @@ yet redacted, until the process that records it has finished. A queued write or
 event whose process stopped before sending it stays until you replay or delete
 it; `loom-status` counts these and names the directory. A write the server
 refuses, or that cannot reach the server, is
-discarded. A batch of the per-file read and grep records above that fails to
-send is discarded too. Chat turns that fail are sent again at the end of the
+discarded. Chat turns that fail are sent again at the end of the
 next reply, and a brief's events at the next brief save. At session start the
 plugin tries to remove other state files untouched for a day. They can remain
-longer, especially when no new session starts. The log of which tool calls the plugin redirected
-or let through (no prompt or file content) stays until you remove it
-(`LOOM_SHUNT_LOG=off` stops it).
+longer, especially when no new session starts. The code hook's record of the
+reads and searches it checked (paths, line ranges and search patterns, no
+prompt or file content) stays until the server has stored it, at most seven
+days (`LOOM_SHUNT_REPORT=off` keeps none).
 
 In a checkout that configures pytest, one more file in that directory, mode
 0600, holds the result of the session's last pytest run as pytest writes it
@@ -800,8 +801,7 @@ path.
 | `LOOM_SHUNT_GREP` / `LOOM_SHUNT_BASH` | `on`                                                                                        | Judge the `Grep` tool / shell reads and greps (`cat`, `bat`, `less`, `more`, `nl`, `tac`, `rg`, `grep`); a `sed -n 'A,Bp'`, `head -n N`, `tail -n +A` or `awk 'NR>=A && NR<=B'` slice of one file is a ranged read under the read-window cap.                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `LOOM_TRACKER_SHUNT`                  | `on`                                                                                        | `off` lets `gh issue list --search` / `gh search issues` run without the tracker record answering first. `LOOM_TRACKER_SHUNT_TIMEOUT_MS` (default `3000`) bounds the one tracker.duplicate_check call.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `LOOM_CODE_REPO`                      | _(the checkout's remotes)_                                                                  | The fallback repository for the code index (`owner/name`, or a bare name one readable repository has; also the `code_repo` option or `code_repo` in `~/.loom/config.json`): tried after the checkout's remotes, so it serves a session outside any git checkout or a checkout with no index (a local mirror); an indexed checkout keeps its own index. Unset, every hook tries the checkout's remotes in order: `origin`, then `upstream`, then the rest. A fork with no indexed remote resolves to its GitHub parent's index when the caller can read it and the fork's URL (a remote's, or this value given as a URL) names github.com; the primer then says `… is a fork of … → <namespace>`. |
-| `LOOM_SHUNT_LOG`                      | `on`                                                                                        | Append one TSV line per **decision** (hit and pass: ts, decision, tool, tokens saved, reason head) to `$TMPDIR/loom-shunt-log-<hash of the uid>.log`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `LOOM_SHUNT_REPORT`                   | `on`                                                                                        | Report batched decisions to loom as `code.outcome` `shunt_hit` / `shunt_pass` rows (see below). `off` keeps the local log only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `LOOM_SHUNT_REPORT`                   | `on`                                                                                        | Record each read or search the code hook checks as an event of the session (decision, reason, tool, path, lines, the answer it follows), kept in `$TMPDIR` and sent to `code.hook_events` (see below), and name the session on the MCP connection's code calls. `off` records none and names no session on the MCP connection.                                                                                                                                                                                                                                                                                                                                                                   |
 | `LOOM_FILE_CONTEXT`                   | `on`                                                                                        | `off` disables the file-context injection, after a read and before an edit.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `LOOM_FILE_CONTEXT_TOKENS`            | `300`                                                                                       | Budget per file for the block's rows other than decisions and constraints, which print whole.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `LOOM_FILE_CONTEXT_TTL_MIN`           | `30`                                                                                        | Before an edit, re-inject for the same file after this many minutes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -902,9 +902,8 @@ declaration list ends with the `code.outline` call for the rest.
 **Off switches.** `LOOM_CODE_SHUNT=off`, `local_first` /
 `LOOM_CODE_LOCAL_FIRST=on`, and `git config loom.codeShunt off` (or
 `local_first`) in one repository stand the shunt down: every read and search
-runs and the index is not asked. The calls are counted as `shunt_off` while
-the checkout's repository lookup is cached, on the server too (`code.outcome`)
-unless `LOOM_SHUNT_REPORT=off`.
+runs and the index is not asked. The calls are recorded as `shunt_off` while
+the checkout's repository lookup is cached, unless `LOOM_SHUNT_REPORT=off`.
 
 **Which index.** A checkout reads the index of its own branch; on a branch the
 server does not index, the repository's default branch (the server's
@@ -965,25 +964,28 @@ file the checkout changed is never capped. The bench harness's arm D should
 set `LOOM_SHUNT_READ_CAP=200` so the measured arm is this product rule rather
 than its own clamp.
 
-**Production counters.** Every decision the hook makes for a bulk-read-shaped
-call inside an indexed repo — a _hit_ (denied) or a _pass_ (allowed) — is one
-line in `$TMPDIR/loom-shunt-log-<hash of the uid>.log` and in the session's
-unflushed batch file next to it. A hook that flushes takes every batch of its
-server, token and repository: its own, those ended sessions left and those of
-sessions still running, each posted once. The
-batch is reported to loom as two `code.outcome` rows (`action=shunt_hit` with
-`tokens_saved` = bytes of the avoided file ÷ 4 — or of the avoided span, for a
-read-cap denial — less the deny text's own characters ÷ 4, and `action=shunt_pass`; `targets`
-holds one tool name per decision, so `length(targets)` is the count) —
-posted before the hook replies, with a 300 ms ceiling, and **only** on a deny
-(which already paid a server round trip) or once 50 lines are pending, so most
-pass-throughs never wait on the network. A GitHub issue search writes no line.
-On the server the rows land in
-`loom.code_search_outcome` (`tokens_saved` column) and tick the
-`loom.code.shunt` / `loom.code.shunt_tokens_saved` OTel counters. The
-measured-saving series from `bench/code_shunt_tokens.py --post` uses the same
-row shape (`source=bench-shunt-tokens`), so bench and live numbers sit in one
-table.
+**Hook events.** Every read or search the hook judges inside an indexed
+repository is one event: `answered` (refused with the index's answer),
+`ran_locally` with its reason, `no_full_answer` with why the index gave none
+(`index_timeout`, `index_empty`, `index_partial`, `index_ambiguous`,
+`index_error`), or `observed`. It names the tool, path, line range and search
+pattern (redacted, at most 256 characters), the tokens the call let into the
+context (the file's bytes ÷ 4, or the span's share, cut to what Claude Code
+shows of one call: 25,000 tokens for a `Read`, 100 for a whole `Read` of a file
+over 256 KB, which Claude Code refuses, and 30,000 characters of a `Bash`
+output), the answer's tokens, op and trace, and what the call follows: a call
+after an answer is `re_ran` (the identical call), `worked_around` (the same
+file or symbol), `followed` (a ranged read inside the answer's lines, or a read
+of a path a Loom code tool returned) or, for a grep after an MCP answer that
+abstained or came back empty, `fell_back`. The hook writes the event to the
+session's spool in `$TMPDIR` before it replies, and a detached
+`loom-code-events-flush` posts the spool to `code.hook_events` at 20 lines, a
+minute after its last post, at the session's end and once it has been idle ten
+minutes. A line leaves the spool only once the server stored or refused it: a
+server without `code.hook_events` (404) gets nothing for an hour, a chunk that
+got no answer, a 408, 429 or 5xx is posted again unchanged, a 401 or 403 waits
+for the token that judged it, and a line older than seven days is dropped. A
+GitHub issue search records no event.
 
 Outcome labels: when any `loom_code_*` MCP tool that returns a `trace_run_id`
 (search, symbol, ask, trace, callers, callees, impact, verify, grep,
