@@ -11748,6 +11748,13 @@ class CuratorProposals(TypedDict, total=False):
     with_opinion: NotRequired[int]
     opinion_withheld: NotRequired[int]
     unavailable: NotRequired[str]
+    accepted_7d: NotRequired[int]
+    rejected_7d: NotRequired[int]
+    accepted_30d: NotRequired[int]
+    rejected_30d: NotRequired[int]
+    overridden_30d: NotRequired[int]
+    overridden_since: NotRequired[Optional[str]]
+    overridden_unavailable: NotRequired[str]
 
 
 class CuratorFlagged(TypedDict, total=False):
@@ -11913,6 +11920,9 @@ class CuratorDrafts(TypedDict, total=False):
     cap: NotRequired[int]
     items: NotRequired[list["CuratorDraft"]]
     unavailable: NotRequired[str]
+    accepted_30d: NotRequired[int]
+    rejected_30d: NotRequired[int]
+    rewritten_30d: NotRequired[int]
 
 
 class CuratorDraft(TypedDict, total=False):

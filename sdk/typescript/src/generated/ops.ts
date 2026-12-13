@@ -3222,6 +3222,13 @@ export interface CuratorProposals {
   with_opinion?: number;
   opinion_withheld?: number;
   unavailable?: string;
+  accepted_7d?: number;
+  rejected_7d?: number;
+  accepted_30d?: number;
+  rejected_30d?: number;
+  overridden_30d?: number;
+  overridden_since?: string | null;
+  overridden_unavailable?: string;
 }
 
 export interface CuratorFlagged {
@@ -3355,6 +3362,9 @@ export interface CuratorDrafts {
   cap?: number;
   items?: CuratorDraft[];
   unavailable?: string;
+  accepted_30d?: number;
+  rejected_30d?: number;
+  rewritten_30d?: number;
 }
 
 export interface CuratorDraft {

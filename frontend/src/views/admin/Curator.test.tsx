@@ -15,6 +15,7 @@ import {
   type CuratorFinding,
   type CuratorFlagged,
   type CuratorLastPass,
+  type CuratorProposals,
   type CuratorReports,
   type CuratorSetup,
   type CuratorStatus,
@@ -249,6 +250,78 @@ describe("CuratorPanel", () => {
     );
     expect(budget.getByText("Over budget")).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // The `proposals` section of a server that counts decisions: 2 and 3 in a week, 8 and 30 in
+  // the 30 days, one of them a person's decision against the model's opinion.
+  const DECIDED = {
+    ...FULL.proposals,
+    pending: 3,
+    oldest_days: 12,
+    filed_7d: 5,
+    decided_7d: 5,
+    accepted_7d: 2,
+    rejected_7d: 3,
+    accepted_30d: 8,
+    rejected_30d: 30,
+    overridden_30d: 1,
+    overridden_since: "2026-01-05T09:00:00.000Z",
+    overridden_unavailable: "",
+  };
+  const COUNTS = "Last 7 days: 2 accepted, 3 rejected. Last 30 days: 8 accepted, 30 rejected.";
+  /** The card's line at 14 Feb 2026, 40 days after the stored opinions begin. */
+  async function decidedLine(over: Partial<CuratorProposals> = {}) {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-02-14T09:00:00Z") });
+    try {
+      await showNext({ proposals: { ...DECIDED, ...over } });
+      return must(within(card("Proposals")).getByText(/^Last 7 days/), "the decided line").textContent;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  // Fails when the line is missing under the four figures, when a 7-day count is shown for
+  // 30 days or accepted for rejected, when the decisions against the model's opinion are
+  // left out, shown for a namespace with no stored opinion, or shown as 0 when they were
+  // not counted.
+  it("shows what was accepted and rejected over 7 and 30 days", async () => {
+    expect(await decidedLine()).toBe(`${COUNTS} People decided against the model's opinion 1 time.`);
+    expect(within(card("Proposals")).getByText("Decided in 7 days").parentElement).toHaveTextContent("5");
+    expect(await axeViolations(document.body)).toEqual([]);
+    expect(await decidedLine({ overridden_30d: 4 })).toBe(
+      `${COUNTS} People decided against the model's opinion 4 times.`,
+    );
+    expect(await decidedLine({ overridden_30d: 0 })).toBe(
+      `${COUNTS} People decided against the model's opinion 0 times.`,
+    );
+    expect(await decidedLine({ overridden_30d: 0, overridden_since: null })).toBe(COUNTS);
+    expect(await decidedLine({ overridden_30d: 0, overridden_since: null, overridden_unavailable: "too_large" })).toBe(
+      `${COUNTS} Decisions against the model's opinion are not counted: there are too many to read.`,
+    );
+    expect(await decidedLine({ overridden_30d: 0, overridden_since: null, overridden_unavailable: "later" })).toBe(
+      `${COUNTS} Decisions against the model's opinion are not available.`,
+    );
+  });
+
+  // Fails when a count that covers less than the 30 days reads as the whole period's, or
+  // when a time 30 days back or earlier is shown as a limit.
+  it("says since when decisions against the opinion are counted", async () => {
+    expect(await decidedLine({ overridden_since: "2026-02-02T09:00:00.000Z" })).toBe(
+      `${COUNTS} People decided against the model's opinion 1 time since Feb 2, as far back as the stored opinions reach.`,
+    );
+    // Exactly 30 days back: the count covers the whole period.
+    expect(await decidedLine({ overridden_since: "2026-01-15T09:00:00.000Z" })).toBe(
+      `${COUNTS} People decided against the model's opinion 1 time.`,
+    );
+  });
+
+  // Fails when a server one build behind, whose answer holds `decided_7d` alone, gets a line
+  // of zeros.
+  it("shows no decision line for a server that sends none", async () => {
+    await show(FULL);
+    expect(within(card("Proposals")).getByText("Decided in 7 days")).toBeInTheDocument();
+    expect(within(card("Proposals")).queryByText(/Last 7 days/)).toBeNull();
+    expect(within(card("Proposals")).queryByText(/model's opinion/)).toBeNull();
   });
 
   it("asks for no findings below admin and shows the shared role line", async () => {
@@ -1323,6 +1396,43 @@ describe("CuratorPanel's Drafted answers card", () => {
     vi.mocked(curatorStatus).mockClear();
     await show(FULL);
     expect(screen.queryByRole("region", { name: "Drafted answers" })).toBeNull();
+  });
+
+  // Fails when the line is missing, names a count under another word, is drawn for drafts
+  // that could not be read and none decided, or is lost when the open drafts were not read.
+  it("shows drafts accepted, rejected and rewritten over 30 days", async () => {
+    const decided = { accepted_30d: 1, rejected_30d: 1, rewritten_30d: 1 };
+    const line = "Last 30 days: 1 accepted, 1 rejected, 1 rewritten.";
+    const { container } = await show({
+      drafts: { open: 1, cap: 20, items: [draft(1)], unavailable: "", ...decided },
+    });
+    expect(draftsCard().getByText(line)).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+    cleanup();
+    vi.mocked(curatorStatus).mockClear();
+    // No draft waits: what became of the decided ones is still shown.
+    await show({ drafts: { open: 0, cap: 20, items: [], unavailable: "", ...decided, rejected_30d: 4 } });
+    expect(draftsCard().getByText("No drafts waiting")).toBeInTheDocument();
+    expect(draftsCard().getByText("Last 30 days: 1 accepted, 4 rejected, 1 rewritten.")).toBeInTheDocument();
+    cleanup();
+    vi.mocked(curatorStatus).mockClear();
+    // The counts are served beside open drafts that could not be read.
+    await show({ drafts: { open: 0, cap: 20, items: [], unavailable: "unreadable", ...decided } });
+    expect(draftsCard().getByText("The drafted answers could not be read just now.")).toBeInTheDocument();
+    expect(draftsCard().getByText(line)).toBeInTheDocument();
+    cleanup();
+    vi.mocked(curatorStatus).mockClear();
+    // A section whose reads failed sends zeros: they are not shown as nothing decided.
+    const zeros = { accepted_30d: 0, rejected_30d: 0, rewritten_30d: 0 };
+    await show({ drafts: { open: 0, cap: 20, items: [], unavailable: "unreadable", ...zeros } });
+    expect(draftsCard().queryByText(/Last 30 days/)).toBeNull();
+  });
+
+  // Fails when a server one build behind gets a line of zeros with its drafts.
+  it("shows no draft decision line for a server that sends none", async () => {
+    await show({ drafts: { open: 1, cap: 20, items: [draft(1)], unavailable: "" } });
+    expect(draftsCard().getByText(/^1 of 20 waiting for review\./)).toBeInTheDocument();
+    expect(draftsCard().queryByText(/Last 30 days/)).toBeNull();
   });
 
   // The words the server sends for a namespace with a mirrored source.

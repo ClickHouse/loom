@@ -74,6 +74,24 @@ class CuratorProposals(BaseModel):
     opinion_withheld: int = 0
     # Why the section could not be computed, or "".
     unavailable: str = ""
+    # Proposals accepted, and rejected, in the last 7 days: one for each decision the
+    # audit log holds, whoever made it. `decided_7d` is their sum.
+    accepted_7d: int = 0
+    rejected_7d: int = 0
+    # The same over the last 30 days.
+    accepted_30d: int = 0
+    rejected_30d: int = 0
+    # Decisions a person made against the model's stored opinion, in the last 30 days
+    # or since `overridden_since` when that is later: an acceptance of a proposal the
+    # model said does not fit the guide, or a rejection of one it said fits.
+    overridden_30d: int = 0
+    # How far back the stored opinions behind `overridden_30d` reach, UTC to the
+    # millisecond: a decision before it is not counted. Null when no stored opinion
+    # was read.
+    overridden_since: str | None = None
+    # `too_large` when `overridden_30d` was not computed: it is then 0, and
+    # `overridden_since` null.
+    overridden_unavailable: str = ""
 
 
 class CuratorPrimer(BaseModel):
@@ -524,6 +542,12 @@ class CuratorDrafts(BaseModel):
     # 0, not computed, and the answer says so in `degraded`. "" when the section was
     # computed.
     unavailable: str = ""
+    # The namespace's drafts decided in the last 30 days: accepted as written,
+    # rejected, and rewritten by the reviewer, which stores the draft as rejected with
+    # the fact that replaced it. Each decided draft is in one of the three.
+    accepted_30d: int = 0
+    rejected_30d: int = 0
+    rewritten_30d: int = 0
 
 
 class CuratorQuestionCount(BaseModel):

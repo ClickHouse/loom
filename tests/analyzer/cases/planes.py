@@ -2010,7 +2010,9 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await store.proposal_queue(ORG, NS, ch=ch)
     await store.proposals_filed(ORG, NS, ch=ch)
-    await store.proposals_decided(ORG, NS, ch=ch)
+    await store.proposal_decisions(ORG, NS, ch=ch)
+    # The decisions people made on the proposals a stored opinion names.
+    await store.decisions_by_people(ORG, NS, [_UUID], since_s=0, limit=5000, ch=ch)
     await store.harmed(ORG, NS, limit=20, ch=ch)
     await store.failed_keys(ORG, NS, limit=20, ch=ch)
     await store.rows_by_key(ORG, NS, ["k1"], statuses=("active",), limit=20, ch=ch)
@@ -2185,6 +2187,8 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await gaps.gap_heads(ORG, NS, ["gap"])
     await learnings.pending_curator_drafts(ORG, NS, limit=20, ch=ch)
     await learnings.pending_curator_drafts(ORG, NS, limit=20, candidate_ids=[_UUID], ch=ch)
+    # The drafts decided in the last 30 days, in counts.
+    await learnings.curator_draft_decisions(ORG, NS, ch=ch)
     # The worklist's drafts that wait: their count, then the oldest of them without text.
     await learnings.open_curator_drafts(ORG, NS, limit=20, ch=ch)
     await learnings.open_curator_draft_rows(ORG, NS, limit=20, ch=ch)

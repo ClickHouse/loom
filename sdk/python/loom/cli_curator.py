@@ -29,7 +29,10 @@ namespace's newest request for opinions, in any mode: its id, its state, how man
 the proposals it names were answered and what its calls cost; and one line per
 drafted answer that waits for review: its key, whether
 its question is still kept, or the id of the missing-knowledge report it answers, and
-whether its quotes stand in the document it cites. The
+whether its quotes stand in the document it cites. Under the proposals line it prints
+the proposals accepted and rejected in the last 7 and 30 days and how many decisions
+people made against the model's opinion; with the drafts, those accepted, rejected and
+rewritten in the last 30 days. The
 last lines count the items under stewardship that wait, by state,
 and say which task inbox receives the weekly reminder, or that reminders are off or not
 posted, with the week and the status of the newest reminder. No fact's value, no
@@ -61,7 +64,7 @@ import json
 import math
 import sys
 from collections.abc import AsyncIterator, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from loom.cli_apply import APPLY_HINT, add_apply_flags
@@ -85,6 +88,9 @@ _SECTIONS = (
 )
 # The days a pin candidate's days and readers are counted over: the server's window.
 PIN_WINDOW_DAYS = 7
+# The days the decided proposals and drafts are counted over, and the decisions against
+# the model's opinion: the server's window.
+DECISION_WINDOW_DAYS = 30
 # The stewardship states that wait for a person, in the order the server lists them; a
 # state this build does not know is printed after them.
 _WAITING_STATES = (
@@ -699,17 +705,38 @@ def _request(section: Mapping[str, Any]) -> list[str]:
     return [said]
 
 
+def _drafts_decided(section: Mapping[str, Any], *, zeros: bool = True) -> list[str]:
+    """The line of the drafts decided in the last 30 days: accepted, rejected and
+    rewritten by their reviewer. No line from a server that sends no such counts, and
+    without `zeros` none when no draft was decided."""
+    if "accepted_30d" not in section:
+        return []
+    accepted, rejected, rewritten = (
+        _count(section.get(name)) for name in ("accepted_30d", "rejected_30d", "rewritten_30d")
+    )
+    if not (zeros or accepted or rejected or rewritten):
+        return []
+    return [
+        f"  decided: {accepted} accepted, {rejected} rejected, {rewritten} rewritten "
+        f"in the last {DECISION_WINDOW_DAYS} days"
+    ]
+
+
 def _drafts(section: Mapping[str, Any]) -> list[str]:
-    """The drafted answers that wait for review, against the most that may: one line a
+    """The drafted answers that wait for review, against the most that may, then the
+    drafts decided in the last 30 days, then one line a
     draft with its key, whether its question is still kept, or the report it answers,
     and the verdict of the quote check, with the reason of one that is not `found`. A
-    namespace with none prints no line. The question and the passage are left to
-    `--json`."""
+    namespace with none that waits and none decided prints no line. The question and
+    the passage are left to `--json`."""
     items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
     waiting = _count(section.get("open"))
-    if not waiting and not items:
+    if not waiting and not items and not _drafts_decided(section, zeros=False):
         return []
-    out = [f"drafts: {waiting} of {_count(section.get('cap'))} waiting for review"]
+    out = [
+        f"drafts: {waiting} of {_count(section.get('cap'))} waiting for review",
+        *_drafts_decided(section),
+    ]
     for item in items:
         evidence = item.get("evidence")
         checked = evidence if isinstance(evidence, Mapping) else {}
@@ -726,12 +753,40 @@ def _drafts(section: Mapping[str, Any]) -> list[str]:
     return out
 
 
-def _proposals(section: Mapping[str, Any]) -> list[str]:
+def _decided(section: Mapping[str, Any], now: datetime) -> list[str]:
+    """The line under the proposals line: the proposals accepted and rejected in the
+    last 7 and the last 30 days, then the decisions people made against the model's
+    opinion, with the time they are counted from when the stored opinions reach back
+    less than 30 days before `now`, or why they were not counted. A namespace with no
+    stored opinion gets no clause on them, and a server that sends no such counts no
+    line."""
+    if "accepted_30d" not in section:
+        return []
+    said = (
+        f"  decided: {_count(section.get('accepted_7d'))} accepted, "
+        f"{_count(section.get('rejected_7d'))} rejected in the last 7 days; "
+        f"{_count(section.get('accepted_30d'))} accepted, "
+        f"{_count(section.get('rejected_30d'))} rejected in the last {DECISION_WINDOW_DAYS} days"
+    )
+    code, since = section.get("overridden_unavailable"), section.get("overridden_since")
+    against = _count(section.get("overridden_30d"))
+    if code:
+        said += f"; decisions against the model's opinion not computed ({_line(code)})"
+    elif since or against > 0:
+        said += f"; {against} against the model's opinion"
+        counted_from = _time(since)
+        if counted_from and counted_from > now - timedelta(days=DECISION_WINDOW_DAYS):
+            said += f" since {_line(since)}"
+    return [said]
+
+
+def _proposals(section: Mapping[str, Any], now: datetime) -> list[str]:
     out = [
         f"proposals: {section.get('pending', 0)} pending, oldest "
         f"{section.get('oldest_days', 0)} days; {section.get('filed_7d', 0)} filed and "
         f"{section.get('decided_7d', 0)} decided in the last 7 days"
     ]
+    out += _decided(section, now)
     if section.get("over_scan_cap"):
         out.append("  more are pending than memory.proposals lists at once")
     return out
@@ -767,18 +822,23 @@ def _finding(item: Mapping[str, Any]) -> str:
     )
 
 
-def _age_days(at: object, now: datetime) -> int | None:
-    """The whole days from `at`, a time in UTC as the server sends it, to `now`; None for
-    no time and for text that is no time."""
+def _time(at: object) -> datetime | None:
+    """`at`, a time in UTC as the server sends it; None for no time and for text that
+    is no time."""
     if not isinstance(at, str) or not at:
         return None
     try:
-        filed = datetime.fromisoformat(at.replace("Z", "+00:00"))
+        sent = datetime.fromisoformat(at.replace("Z", "+00:00"))
     except ValueError:
         return None
-    if filed.tzinfo is None:
-        filed = filed.replace(tzinfo=UTC)
-    return max((now - filed).days, 0)
+    return sent if sent.tzinfo is not None else sent.replace(tzinfo=UTC)
+
+
+def _age_days(at: object, now: datetime) -> int | None:
+    """The whole days from `at`, a time in UTC as the server sends it, to `now`; None for
+    no time and for text that is no time."""
+    filed = _time(at)
+    return None if filed is None else max((now - filed).days, 0)
 
 
 def _reports(reports: object, now: datetime) -> list[str]:
@@ -875,7 +935,8 @@ def render(
 ) -> str:
     """The report as lines: the state and the newest pass, then each section the
     answer holds with its findings. `now` is the time the oldest open report's age is
-    counted to: this machine's clock in UTC unless given."""
+    counted to, and the one the reach of the stored opinions is compared with: this
+    machine's clock in UTC unless given."""
     out = _state(answer)
     at = now or datetime.now(UTC)
     listed = 0
@@ -895,9 +956,12 @@ def render(
             # the newest request with opinions that were not computed.
             out += _reports(section.get("reports"), at) if name == "flagged" else []
             out += _request(section) if name == "opinions" else []
+            # The decided drafts are counted apart from the drafts that wait. Counts
+            # of 0 are not printed here: a failed read of them sends zeros too.
+            out += _drafts_decided(section, zeros=False) if name == "drafts" else []
             continue
         if name == "proposals":
-            out += _proposals(section)
+            out += _proposals(section, at)
             continue
         if name == "drafts":
             out += _drafts(section)

@@ -21,7 +21,7 @@ import { UnmetSetup, unmetSetup } from "../../components/CuratorSetup";
 import { ListTime, Loading, Panel, SectionHeading, Stat } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { errorLine } from "../../lib/errorWords";
-import { fmtInt, listTimeTitle, relativeTime } from "../../lib/format";
+import { fmtInt, listTimeTitle, relativeTime, utcDay } from "../../lib/format";
 import { parseChTime } from "../../lib/chTime";
 import { isModifiedClick } from "../../lib/graphLink";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -261,6 +261,40 @@ function ScheduledPass({ status }: { status: CuratorStatus }) {
   );
 }
 
+/** The days the decided proposals and drafts are counted over, and the decisions against
+ *  the model's opinion: the server's window. */
+const DECISION_WINDOW_DAYS = 30;
+
+/** What the Proposals card says of the decisions people made against the model's opinion:
+ *  how many, and since when if the stored opinions reach back less than the window before
+ *  `now`; why they were not counted; "" for a namespace with no stored opinion. */
+function overriddenLine(proposals: CuratorProposals, now: number): string {
+  if (proposals.overridden_unavailable)
+    return proposals.overridden_unavailable === "too_large"
+      ? "Decisions against the model's opinion are not counted: there are too many to read."
+      : "Decisions against the model's opinion are not available.";
+  const against = proposals.overridden_30d ?? 0;
+  if (!proposals.overridden_since && against <= 0) return "";
+  const said = `People decided against the model's opinion ${fmtInt(against)} ${against === 1 ? "time" : "times"}`;
+  const since = parseChTime(proposals.overridden_since);
+  if (!since || since.getTime() <= now - DECISION_WINDOW_DAYS * 86_400_000) return `${said}.`;
+  return `${said} since ${utcDay(proposals.overridden_since ?? "")}, as far back as the stored opinions reach.`;
+}
+
+/** Under the queue's figures: what was accepted and rejected over 7 and 30 days, then the
+ *  decisions against the model's opinion. Nothing for a server that sends no such counts. */
+function DecidedLine({ proposals }: { proposals: CuratorProposals }) {
+  if (typeof proposals.accepted_30d !== "number") return null;
+  const against = overriddenLine(proposals, Date.now());
+  return (
+    <Line>
+      Last 7 days: {fmtInt(proposals.accepted_7d)} accepted, {fmtInt(proposals.rejected_7d)} rejected. Last{" "}
+      {DECISION_WINDOW_DAYS} days: {fmtInt(proposals.accepted_30d)} accepted, {fmtInt(proposals.rejected_30d)} rejected.
+      {against && ` ${against}`}
+    </Line>
+  );
+}
+
 /** The proposal queue in counts, with the way to the tab that decides them. */
 function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
   const navigate = useStore((s) => s.navigate);
@@ -281,14 +315,32 @@ function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
       {proposals.unavailable ? (
         <Line>{reasonOf(proposals.unavailable)}</Line>
       ) : (
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <Stat label="Pending" value={fmtInt(proposals.pending)} />
-          <Stat label="Oldest waiting" value={proposals.pending > 0 ? days(proposals.oldest_days) : "—"} />
-          <Stat label="Filed in 7 days" value={fmtInt(proposals.filed_7d)} />
-          <Stat label="Decided in 7 days" value={fmtInt(proposals.decided_7d)} />
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <Stat label="Pending" value={fmtInt(proposals.pending)} />
+            <Stat label="Oldest waiting" value={proposals.pending > 0 ? days(proposals.oldest_days) : "—"} />
+            <Stat label="Filed in 7 days" value={fmtInt(proposals.filed_7d)} />
+            <Stat label="Decided in 7 days" value={fmtInt(proposals.decided_7d)} />
+          </div>
+          <DecidedLine proposals={proposals} />
         </div>
       )}
     </Card>
+  );
+}
+
+/** Under what the Drafted answers card shows: the drafts decided in the window. Nothing for
+ *  a server that sends no such counts, and nothing beside drafts that could not be read
+ *  unless a draft was decided: the counts of a failed read are zeros. */
+function DraftsDecidedLine({ drafts }: { drafts: CuratorDrafts }) {
+  if (typeof drafts.accepted_30d !== "number") return null;
+  const [accepted, rejected, rewritten] = [drafts.accepted_30d, drafts.rejected_30d ?? 0, drafts.rewritten_30d ?? 0];
+  if (drafts.unavailable && accepted + rejected + rewritten === 0) return null;
+  return (
+    <Line>
+      Last {DECISION_WINDOW_DAYS} days: {fmtInt(accepted)} accepted, {fmtInt(rejected)} rejected, {fmtInt(rewritten)}{" "}
+      rewritten.
+    </Line>
   );
 }
 
@@ -350,6 +402,7 @@ function DraftedAnswersCard({
             </ul>
           </div>
         )}
+        <DraftsDecidedLine drafts={drafts} />
         {mirrored && <Line>{mirrored.note}</Line>}
         {mirrored && mirrored.waiting > 0 && (
           <Line>

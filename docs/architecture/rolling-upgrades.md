@@ -4350,6 +4350,27 @@ full stop covers it.
      (`retire.code_tables_keyed_by_namespace`), so they delete the table's rows of the
      namespace as N does.
 
+223. **A rewritten draft and the count of them** (no migration; a `rejected` row of
+     `loom.learnings_queue` whose `decision_reason` is `rewritten:` and the id of the
+     reviewer's fact): nothing is gated. A build without the rewrite refuses the
+     decision `rewrite` at validation, with 422 `VALIDATION_FAILED`, and writes nothing.
+     It reads a rewritten draft as rejected, which is how it is stored: it refuses to
+     promote it, a repeated rejection changes nothing, and its answers carry no
+     `decision` and no `memory_id`. It stores a `reason` a person sends that begins with
+     `rewritten:` as any other reason, which N refuses with 422. So on N a draft
+     rejected that way reads as rewritten, and the `drafts` section of `curator.status`
+     counts it under `rewritten_30d` and not under `rejected_30d`. Nothing is
+     disclosed: the count names no fact, and the fact such a reason names is opened
+     under the caller's own token. After a rollback to a build without the rewrite, a
+     rewritten draft stays a rejected row with its reason, and the reviewer's fact
+     stays an ordinary memory row, which that build serves
+     ([drafted answers](curator.md#rolling-back)). A build without the counts answers
+     `curator.status` without them, and the command line and the dashboard then print
+     no line for them. `tests/unit/test_curator_status.py` checks that the count reads
+     a stored `rewritten:` reason with an id as rewritten whoever wrote it, and
+     `tests/integration/test_curator.py` that N refuses such a reason from a caller;
+     the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

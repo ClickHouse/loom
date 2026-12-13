@@ -296,6 +296,17 @@ OPINION_CALL_SECONDS = 15
 # provider is down, and the proposals wait for the next pass. An answer outside the
 # closed sets comes from a provider that is up, and starts the count again.
 OPINION_FAILURES_STOP = 3  # not a setting: the rule of the `unavailable` code
+# The verdict a person's decision overrides, by the decision's audit event: accepting
+# what the model said does not fit, rejecting what it said fits. `unclear` is on
+# neither side.
+OVERRIDDEN_BY: dict[str, str] = {
+    "memory.proposal_accept": "does_not_fit",
+    "memory.proposal_reject": "fits",
+}
+# The decision rows one count of overridden opinions reads; with more the count is
+# withheld.
+# not a setting: bounds one read of the audit log; the docs state it
+OVERRIDE_DECISION_ROWS = 5000
 
 
 # ---- the question walk of an `assist` pass (`server/memory/app/curator_questions.py`) --
