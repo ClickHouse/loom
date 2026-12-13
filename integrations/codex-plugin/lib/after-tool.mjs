@@ -8,18 +8,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { commandText, normalizeToolName, planeEnabled } from "./loom-client.mjs";
+import { planeEnabled } from "./loom-client.mjs";
+import { commandText, normalizeToolName } from "./shell-command.mjs";
 
 // A call to loom's own tools is not observed — its input IS a
 // memory (observing loom_memory_set copies the value outside the key the
 // user can delete), and the harness's meta tools say nothing about the task.
 // The server applies the same rule, and this list is its default (setting
 // observe_skip_tools): the tools of the server this plugin installs arrive as
-// `mcp__plugin_loom_loom__*`. Skipping here saves the request.
+// `mcp__plugin_clickhouse-loom_loom__*`, which `mcp__plugin_loom*` does not
+// match; the server keeps that glob for older clients. Skipping here saves the request.
 // LOOM_OBSERVE_SKIP_TOOLS overrides the list (comma-separated names; a
 // trailing * matches a prefix).
 const DEFAULT_SKIP_TOOLS =
-  "mcp__loom__*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*," +
+  "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*," +
   "loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool," +
   "ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode," +
   "EnterWorktree,ExitWorktree";
@@ -46,6 +48,15 @@ export const MEMORY_SERVED_TOOL_RE = /loom_(search|memory_get|memory_search)\b/;
 // handler writes a loom.code_search_trace row).
 export const CODE_TRACED_TOOL_RE =
   /loom_code_(search|symbol|ask|trace|callers|callees|impact|verify|grep|edit_context|context_pack|examples|history|map)\b/;
+
+/** Whether the call in `payload` failed: a PostToolUseFailure, or a
+ *  PostToolUse whose result carries an error flag (Claude Code may report a
+ *  failure that way). */
+export function isErrorEvent(event, payload) {
+  if (event === "PostToolUseFailure") return true;
+  const r = payload.tool_response || {};
+  return Boolean(r && typeof r === "object" && (r.is_error || r.isError || r.error));
+}
 
 /** The session's stash of code answers (trace id and returned paths), which
  *  the outcome of a later read or grep is reported against. */

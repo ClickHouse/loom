@@ -102,6 +102,7 @@ import {
   withoutHeld,
 } from "../lib/file-context.mjs";
 import { readCache, resolveIndexedRepo } from "../lib/repo-scope.mjs";
+import { noRecallNow, offView } from "../lib/session-switches.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 
 const EVENT = process.argv[2] || "";
@@ -207,10 +208,10 @@ function diskPath(abs) {
 }
 
 /** Renew the checkout's repository entry when it has lapsed, where the mode
- *  runs the code index it comes from. Under Claude Code nothing looks the
- *  checkout up before a shell command, so a session that reads through the
- *  shell lets the shared entry lapse, and with it the team namespace of this
- *  request. The lookup has READ_LOOKUP_TIMEOUT_MS for its first request and
+ *  runs the code index it comes from. Under Claude Code only a shell read,
+ *  search or issue search the code hook judges looks the checkout up before a
+ *  shell command, so a session that works through other shell commands lets
+ *  the shared entry lapse, and with it the team namespace of this request. The lookup has READ_LOOKUP_TIMEOUT_MS for its first request and
  *  what is left of it, half a second at least, for its second, ahead of the
  *  request's own bound: a read whose lookup and request together pass
  *  READ_EXIT_MS leaves its file unseen, and the next read asks with the
@@ -362,6 +363,9 @@ async function answer(wait) {
   const token = resolveToken();
   if (!token) return undefined;
   const payload = await readStdinJson();
+  // Off the record, or a tool call of a `loom: no-recall` prompt: no lookup.
+  const view = offView(payload);
+  if (view.off || (EVENT !== "PreCompact" && noRecallNow(payload, view, EVENT))) return undefined;
   if (EVENT === "PostToolUse") return afterRead(payload, token, wait);
   if (EVENT !== "PreCompact") return beforeEdit(payload, token);
   // The blocks and the prompt's records go with the compacted context: every

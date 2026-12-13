@@ -96,6 +96,21 @@ LANES: tuple[Lane, ...] = (
         "sources a target builds, across three directories",
     ),
     Lane(
+        "csharp/",
+        "csharp",
+        "a ledger: an abstract base, an interface, a class implementing both with a "
+        "constructor, a bodied property and a local function, a record, a record struct with "
+        "an operator, an enum, calls bound within the file and across it, `new` of a class, "
+        "a controller's attribute routes, and top-level statements bound from the file with "
+        "minimal-API routes under a group",
+        limits="a `using` names a namespace: no include edges; a partial class keeps one row "
+        "per file, so its members do not fold across files; a controller with no `[Route]` "
+        "of its own whose base class is not `Controller` or `ControllerBase` records only "
+        "its absolute route templates, since the `[Route]` it may inherit is not read; a "
+        "`Map*` call on a `RouteGroupBuilder` parameter records no route, since the prefix "
+        "its caller gives the group is not read",
+    ),
+    Lane(
         "fbs/",
         "flatbuffers",
         "namespaces, an include, tables, structs, an enum, a union, "
@@ -141,6 +156,25 @@ LANES: tuple[Lane, ...] = (
         "js/", "javascript", "CommonJS exports, prototype methods, an IIFE and function expressions"
     ),
     Lane(
+        "kotlin/",
+        "kotlin",
+        "an inventory module: a data class with a bodied property and a companion, a sealed "
+        "class, an interface, an object, extension functions, a `fun interface`, a class that "
+        "delegates an interface, calls and constructions bound within the file and across it "
+        "(a Java class's too), and imports resolved to Kotlin and Java files, through the Java "
+        "root beside the Kotlin one and from a file outside its package's directories",
+        limits="an import resolves under the file's own source root and the Java or Kotlin "
+        "root beside it, so a test's import of a main class names no file, and an import of a "
+        "top-level function names a file only when the file is named after it",
+        manifests=((".java", frozenset({"java"})),),
+        inert=(
+            (
+                "kotlin/inventory/build.gradle.kts",
+                "a Gradle script: code outside every definition calls from no unit",
+            ),
+        ),
+    ),
+    Lane(
         "lua/",
         "lua",
         "module functions, methods, a local function, calls across files and `require` "
@@ -151,6 +185,26 @@ LANES: tuple[Lane, ...] = (
         "doc",
         "sections, cross-document links, backticked references to the TLA+ spec's names, "
         "and fenced code whose names are not references",
+    ),
+    Lane(
+        "php/",
+        "php",
+        "a shop: an abstract base model, a trait, an enum with a method, an interface, a "
+        "class extending the base and using the trait, a function declared behind "
+        "`function_exists`, calls bound within the file and across it, `new` and static "
+        "calls, `use` and `require_once __DIR__` includes resolved to files, a script's "
+        "top-level calls bound from the file, a template's PHP blocks in HTML, Laravel route "
+        "registrations under a group prefix and `routes/api.php`'s, and Symfony route "
+        "attributes",
+        limits="names bind as written, though PHP resolves function and class names "
+        "whatever their case; a call on a class (`A::b()`) binds a method of any class: the "
+        "class it names is not read, as a receiver's type is not, so a facade call such as "
+        "`Auth::user()` binds the repository's only `user()` method; a `use` resolves by "
+        "guessing PSR-4's path, without the autoload map, so a class from a package the "
+        "repository does not hold resolves to nothing, unless a file at the end of its path "
+        "(`Eloquent/Model.php` or `Model.php` for `Illuminate\\Database\\Eloquent\\Model`) is "
+        "under the importing file's directory, an ancestor or the root; a resource route "
+        "expands to every action, whatever `only` or `except` keep",
     ),
     Lane("prisma/", "prisma", "models, relations, an enum and attributes of the vendored schema"),
     Lane("proto/", "proto", "a package, an import, messages, an enum, a service and its RPCs"),
@@ -178,6 +232,15 @@ LANES: tuple[Lane, ...] = (
         ),
     ),
     Lane(
+        "ruby/",
+        "ruby",
+        "a gem: nested modules and classes, a superclass and a mixin as inherits, singleton "
+        "methods, `new`, calls bound within the file and across it, `require` includes "
+        "resolved through `lib/`, a rake task and a gemspec, and the SQL ActiveRecord runs "
+        "(a heredoc, `find_by_sql`, `execute`) bound to a table",
+        manifests=(("structure.sql", frozenset({"sql"})),),
+    ),
+    Lane(
         "rust/",
         "rust",
         "modules, structs, enums, impl blocks, use paths and calls across files; a trait "
@@ -198,6 +261,18 @@ LANES: tuple[Lane, ...] = (
         "terminators; psql \\ir includes; ClickHouse DDL of the vendored schema; a "
         "materialized view into a rollup, a view and a CTE",
         limits="a psql `\\ir` include names the file as written",
+    ),
+    Lane(
+        "swift/",
+        "swift",
+        "a notes package: a protocol with bodyless requirements, an enum with a method, a "
+        "struct with an initializer and a computed property, an extension conforming it to "
+        "the protocol, a class with `init`, `deinit` and an override over a base class with "
+        "a subscript, a typealias, calls bound within the file and across it, constructions "
+        "of a struct and a class, a `main.swift` whose top-level code binds from the file, "
+        "and an XCTest case",
+        limits="an `import` names a module: no include edges; an extension in another file "
+        "keeps its own row, so its members do not fold into the type's",
     ),
     Lane(
         "tla/",
@@ -247,11 +322,11 @@ def summarize() -> dict[str, Any]:
 
 
 def _summarize() -> dict[str, Any]:
-    from server.code.app.index.ingest_parse import parse_file
+    from server.code.app.index.ingest_parse import LANE_UNIT_LANGS, _lane_module, parse_file
     from server.code.domain.extract import py_layouts as pl
     from server.code.domain.extract.chunker import chunk_file
     from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
-    from server.code.domain.extract.lane_units import bind_sites
+    from server.code.domain.extract.lane_units import bind_lane_sites
     from server.code.domain.extract.lang_gotemplate import (
         chart_dependency_candidates,
         is_chart_manifest,
@@ -308,7 +383,7 @@ def _summarize() -> dict[str, Any]:
     parsed: dict[str, Any] = {}
     files: dict[str, Any] = {}
     name_table: dict[str, list[tuple[str, str, str]]] = {}
-    scope_dialects: dict[str, str] = {}
+    symbol_dialects: dict[str, set[str]] = {}
     for rel in fixture_paths():
         # the corpus root stands for the repository root: `hosts/.github/…`
         # and `sql/dbt/models/…` keep the directory shape the lanes key on
@@ -347,8 +422,11 @@ def _summarize() -> dict[str, Any]:
                 facets.extend(pl.manifest_facets(rel, source.decode("utf-8", "replace")))
             if is_notebook_path(rel):
                 facets.extend(cell_facets(pf.source))
-        elif pf.lang in ("go", "java"):
+        elif pf.lang in ("go", "java", "ruby"):
             facets = _code_units(pf).facets
+        elif pf.lang in LANE_UNIT_LANGS and hasattr(_lane_module(pf.lang), "facets"):
+            # the routes of a C# or PHP file
+            facets = _lane_module(pf.lang).facets(pf)
         elif pf.lang in ts_langs:
             # The island statement symbols join the parse's,
             # as `ingest._chunks_for` makes them
@@ -373,7 +451,7 @@ def _summarize() -> dict[str, Any]:
             # The file-level dialect the island edges narrow by
             for fct in facets:
                 if fct.kind == "dialect" and fct.ordinal == 0:
-                    scope_dialects[module_scope(rel)] = fct.name
+                    symbol_dialects.update((s.id, {fct.name}) for s in pf.symbols)
         for s in pf.symbols:
             name_table.setdefault(s.name, []).append((s.id, s.qualified_name, s.kind))
         files[rel] = {
@@ -438,7 +516,7 @@ def _summarize() -> dict[str, Any]:
                         pf.includes.append(hit)
         elif pf.lang == "rust":
             pf.includes = resolve_uses(rel, pf.includes, present)
-        elif pf.lang in ("proto", "thrift", "gotemplate", "lua"):
+        elif _resolves_imports(pf.lang):
             # Import candidates settle against the corpus paths
             lane = _lane_module(pf.lang)
             pf.includes = lane.resolve_imports(rel, list(pf.includes), present)
@@ -561,14 +639,16 @@ def _summarize() -> dict[str, Any]:
                 # kinds; the corpus pins the extraction with `calls`
                 es = [
                     *es,
-                    *island_edges(pf, statements, scopes, sql_gated, scope_dialects=scope_dialects),
+                    *island_edges(
+                        pf, statements, scopes, sql_gated, symbol_dialects=symbol_dialects
+                    ),
                 ]
         if pf.lang == "prisma":
             es = [*es, *prisma_edges(pf)]
-        if pf.lang in ("proto", "thrift", "gotemplate", "lua", "graphql"):
-            # The reference sites over the lane's table
+        if pf.lang in LANE_UNIT_LANGS:
+            # The reference sites over the lane's table, as `ingest._lane_site_edges`
             lane = _lane_module(pf.lang)
-            es = [*es, *bind_sites(pf, lane.reference_sites(pf), gated, lane.SITE_RULES)]
+            es = [*es, *bind_lane_sites(pf, lane, lane.reference_sites(pf), gated)]
         if pf.lang in ("tla", "tla_config", "flatbuffers", "cmake", "doc"):
             # In-file edges plus the references bound
             # through the corpus's own name table, as `ingest._simple_lane_edges`
@@ -578,25 +658,23 @@ def _summarize() -> dict[str, Any]:
             es = [*es, *sql_edges(rel, module_scope(rel), statements, pf.symbols, gated)]
             if ju.dbt:
                 es.extend(jinja_edges(rel, ju, gated))
-            es.extend(_column_edges(rel, statements, pf, gated))
-        if pf.lang in ("python", "go", "java"):
+            es.extend(_column_edges(rel, module_scope(rel), statements, pf, gated))
+        if pf.lang in ("python", "go", "java", "ruby"):
             # The islands' table edges bind through the
             # SQL gate, as `ingest._py_island_edges` gates them — a Go caller
             # may reach a table, a Go call site may not
-            statements = (
-                py_sql_units(pf).statements if pf.lang == "python" else _code_units(pf).statements
-            )
+            if pf.lang == "python":
+                statements, mod = py_sql_units(pf).statements, module_scope(rel)
+            else:
+                units = _code_units(pf)
+                statements, mod = units.statements, units.scope
             sql_gated = gate_name_table(name_table, SQL_LANG)
-            es = [*es, *sql_edges(rel, module_scope(rel), statements, pf.symbols, sql_gated)]
-            es.extend(_column_edges(rel, statements, pf, sql_gated))
-        if pf.lang in ts_langs or pf.lang in (
-            "rust",
-            "proto",
-            "thrift",
-            "gotemplate",
-            "lua",
-            "config",
-            "python",
+            es = [*es, *sql_edges(rel, mod, statements, pf.symbols, sql_gated)]
+            es.extend(_column_edges(rel, mod, statements, pf, sql_gated))
+        if (
+            pf.lang in ts_langs
+            or pf.lang in ("rust", "config", "python")
+            or _resolves_imports(pf.lang)
         ):
             files[rel]["includes"] = list(pf.includes)
         for e in es:
@@ -607,23 +685,12 @@ def _summarize() -> dict[str, Any]:
     return {"files": files, "edges": dict(sorted(edges.items())), "misses": misses}
 
 
-def _lane_module(lang: str) -> Any:
-    """The tree-less lane modules, as `ingest._lane_module`."""
-    from server.code.domain.extract import (
-        lang_gotemplate,
-        lang_graphql,
-        lang_lua,
-        lang_proto,
-        lang_thrift,
-    )
+def _resolves_imports(lang: str) -> bool:
+    """A `LANE_UNIT_LANGS` lane whose imports name repository files (`resolve_imports`), as
+    `ingest._resolve_lane_includes` settles them."""
+    from server.code.app.index.ingest_parse import LANE_UNIT_LANGS, _lane_module
 
-    if lang == "lua":
-        return lang_lua
-    if lang == "thrift":
-        return lang_thrift
-    if lang == "graphql":
-        return lang_graphql
-    return lang_proto if lang == "proto" else lang_gotemplate
+    return lang in LANE_UNIT_LANGS and hasattr(_lane_module(lang), "resolve_imports")
 
 
 def _code_lane_includes(rel: str, pf: Any, present: set[str]) -> list[str]:
@@ -664,20 +731,25 @@ def _code_lane_includes(rel: str, pf: Any, present: set[str]) -> list[str]:
 
 
 def _code_units(pf: Any) -> Any:
-    """The SQL islands of a Go or Java file."""
+    """The SQL islands of a Go, Java or Ruby file."""
     if pf.lang == "go":
         from server.code.domain.extract.lang_go import go_sql_units
 
         return go_sql_units(pf)
+    if pf.lang == "ruby":
+        from server.code.domain.extract.lang_ruby import ruby_sql_units
+
+        return ruby_sql_units(pf)
     from server.code.domain.extract.lang_java import java_sql_units
 
     return java_sql_units(pf)
 
 
-def _column_edges(rel: str, statements: list[Any], pf: Any, gated: dict[str, Any]) -> list[Any]:
+def _column_edges(
+    rel: str, mod: str, statements: list[Any], pf: Any, gated: dict[str, Any]
+) -> list[Any]:
     """The column edges as `ingest._ColumnAsk` derives them: the file's own
     columns plus the corpus-confirmed hypotheses, then statement → column."""
-    from server.code.domain.extract.lang_python import module_scope
     from server.code.domain.extract.lang_sql_columns import (
         column_edges,
         column_hypotheses,
@@ -689,7 +761,7 @@ def _column_edges(rel: str, statements: list[Any], pf: Any, gated: dict[str, Any
     known = file_columns(statements)
     hyps = column_hypotheses(statements, known)
     known = merge_known(known, known_from_name_table(gated, hyps))
-    return column_edges(rel, module_scope(rel), statements, known, pf.symbols, gated)
+    return column_edges(rel, mod, statements, known, pf.symbols, gated)
 
 
 def main(argv: list[str] | None = None) -> int:

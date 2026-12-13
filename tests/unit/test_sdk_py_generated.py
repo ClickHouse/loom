@@ -49,6 +49,7 @@ def test_table_covers_every_operation_with_role_names() -> None:
         "writer",
         "admin",
         "org_admin",
+        "platform_admin",
         "user",
         "subject",
     }

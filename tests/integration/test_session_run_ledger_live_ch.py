@@ -311,7 +311,7 @@ async def test_deferred_extraction_after_run_complete_expire_sets_expiry(
         assert set(at_close) == {early} and at_close[early][0] is not None
 
         claimed = await queue.claim_batch(
-            limit=10, lease_seconds=120, org_filter=org, namespace_filter="ns"
+            limit=10, lease_seconds=120, org_filter=org, namespace_filter="ns", exclude_orgs=()
         )
         assert len(claimed) == 1, "the session's turns were queued once"
         assert await queue.replay_row(claimed[0]) == 1

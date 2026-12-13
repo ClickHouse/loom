@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,9 +35,12 @@ const DefaultBaseURL = "http://localhost:7777"
 type Config struct {
 	// BaseURL is the server; blank reads LOOM_BASE_URL, then DefaultBaseURL.
 	BaseURL string
-	// APIKey is the bearer token; blank reads LOOM_API_KEY. With neither, no
-	// Authorization header is sent, which a server with auth off accepts.
+	// APIKey is the bearer token; blank reads LOOM_API_KEY, then a matching
+	// loom login session. Legacy CLI tokens must be supplied explicitly.
 	APIKey string
+	// Profile uses a loom login session and its server. It cannot be combined
+	// with an explicit APIKey or a BaseURL for a different server.
+	Profile string
 
 	Org       string
 	Namespace string
@@ -56,6 +60,8 @@ type Config struct {
 type clientTransport struct {
 	baseURL       string
 	apiKey        string
+	auth          *storedSession
+	authErr       error
 	identity      identity
 	http          *http.Client
 	retry         RetryPolicy
@@ -78,6 +84,17 @@ type identity struct {
 // New returns a Client for cfg.
 func New(cfg Config) *Client {
 	baseURL := firstNonBlank(cfg.BaseURL, os.Getenv("LOOM_BASE_URL"), DefaultBaseURL)
+	home, homeErr := os.UserHomeDir()
+	apiKey := firstNonBlank(cfg.APIKey, os.Getenv("LOOM_API_KEY"))
+	var auth *storedSession
+	var authErr error
+	if homeErr != nil || !filepath.IsAbs(home) {
+		if strings.TrimSpace(cfg.Profile) != "" {
+			authErr = authInvalid("cannot locate credentials directory")
+		}
+	} else {
+		baseURL, apiKey, auth, authErr = resolveCredentials(cfg, baseURL, filepath.Join(home, ".loom", "credentials"))
+	}
 	httpClient := http.DefaultClient
 	if cfg.HTTPClient != nil {
 		httpClient = cfg.HTTPClient
@@ -106,6 +123,16 @@ func New(cfg Config) *Client {
 		transport = http.DefaultTransport
 	}
 	client.Transport = singleAttemptTransport{transport}
+	if auth != nil {
+		oauthClient := *httpClient
+		// Renewal has its own deadlines so an API timeout cannot lose a rotated token.
+		oauthClient.Timeout = 0
+		oauthClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		oauthClient.Transport = singleAttemptTransport{transport}
+		auth.http = &oauthClient
+		_, auth.standardTransport = transport.(*http.Transport)
+		client.Transport = sessionOriginTransport{base: client.Transport, server: auth.server}
+	}
 	retry := DefaultRetryPolicy()
 	if cfg.Retry != nil {
 		retry = cfg.Retry.clone()
@@ -113,7 +140,9 @@ func New(cfg Config) *Client {
 	c := &Client{
 		clientTransport: &clientTransport{
 			baseURL:       strings.TrimRight(baseURL, "/"),
-			apiKey:        firstNonBlank(cfg.APIKey, os.Getenv("LOOM_API_KEY")),
+			apiKey:        apiKey,
+			auth:          auth,
+			authErr:       authErr,
 			identity:      identity{Org: cfg.Org, Namespace: cfg.Namespace, Agent: cfg.Agent},
 			http:          &client,
 			retry:         retry,
@@ -259,6 +288,7 @@ func newRequestID() (string, error) {
 func (c *clientTransport) callWithRetry(
 	ctx context.Context, op string, body []byte, out any, policy operationPolicy, retry RetryPolicy, requestID, key string,
 ) (result error) {
+	ctx = context.WithValue(ctx, authAttemptsKey{}, &authAttempts{})
 	_, callerKey := ctx.Value(idempotencyKeyContextKey{}).(string)
 	mayHaveRun := false
 	defer func() {
@@ -282,6 +312,9 @@ func (c *clientTransport) callWithRetry(
 		}
 		e, ok := err.(*Error)
 		if !ok {
+			return err
+		}
+		if e.authTerminal {
 			return err
 		}
 		mayHaveRun = mayHaveRun || requestMayHaveRun(e)
@@ -330,6 +363,7 @@ func (c *clientTransport) callWithRetry(
 func (c *clientTransport) postOnce(
 	ctx context.Context, op string, body []byte, out any, requestID, key string, sent int,
 ) (result error) {
+	ctx, attempts := withAuthAttempts(ctx, sent)
 	redirects := &redirectState{}
 	defer func() {
 		if e, ok := result.(*Error); ok {
@@ -341,33 +375,13 @@ func (c *clientTransport) postOnce(
 	if err != nil {
 		return fmt.Errorf("%s: %w", op, err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", sdkIdent)
-	req.Header.Set("X-Loom-SDK", sdkIdent)
-	req.Header.Set("X-Request-Id", requestID)
-	req.Header.Set("X-Loom-Retry-Count", strconv.Itoa(sent))
-	if key != "" {
-		req.Header.Set("Idempotency-Key", key)
-	}
-	if c.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.apiKey)
-	}
-	if c.runID != "" {
-		req.Header.Set("X-Loom-Run-Id", c.runID)
-	}
+	c.setRequestHeaders(req, requestID, key, sent, "application/json", "application/json")
 
-	resp, err := c.http.Do(req)
+	resp, err := c.sendRequest(req, op, &requestID, redirects)
 	if err != nil {
-		if redirects.followed || redirects.rejected {
-			err = &redirectError{cause: err, rejected: redirects.rejected}
-		}
-		return networkError(op, requestID, err)
+		return err
 	}
 	defer resp.Body.Close()
-	if echoed := resp.Header.Get("X-Request-Id"); echoed != "" {
-		requestID = echoed
-	}
 	rate := c.recordRate(op, resp.Header)
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -390,14 +404,48 @@ func (c *clientTransport) postOnce(
 		// Most often a proxy's page. The call may have run, so it is not retryable.
 		return invalidResponse(op, resp.StatusCode, raw, requestID)
 	}
-	responseCapture(ctx).store(&ResponseMetadata{
+	responseCapture(ctx).store(responseMetadata(resp, requestID, rate, attempts.sent-1))
+	return nil
+}
+
+func (c *clientTransport) setRequestHeaders(
+	req *http.Request, requestID, key string, sent int, contentType, accept string,
+) {
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+	req.Header.Set("User-Agent", sdkIdent)
+	req.Header.Set("X-Loom-SDK", sdkIdent)
+	req.Header.Set("X-Request-Id", requestID)
+	req.Header.Set("X-Loom-Retry-Count", strconv.Itoa(sent))
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
+	if c.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	if c.runID != "" {
+		req.Header.Set("X-Loom-Run-Id", c.runID)
+	}
+}
+
+func (c *clientTransport) sendRequest(
+	req *http.Request, op string, requestID *string, redirects *redirectState,
+) (*http.Response, error) {
+	return c.sendAuthenticated(req, op, requestID, redirects)
+}
+
+func responseMetadata(resp *http.Response, requestID string, rate *RateLimit, sent int) *ResponseMetadata {
+	return &ResponseMetadata{
 		Status: resp.StatusCode, RequestID: requestID,
 		SchemaVersion:  resp.Header.Get("X-Schema-Version"),
 		ServerTimingMS: appDurationMS(resp.Header.Get("Server-Timing")),
 		RateLimit:      rate, Attempts: sent + 1,
 		Hint: resp.Header.Get("X-Loom-Hint"), HintCode: resp.Header.Get("X-Loom-Hint-Code"),
-	})
-	return nil
+	}
 }
 
 func invalidResponse(op string, status int, raw []byte, requestID string) *Error {

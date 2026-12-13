@@ -15,12 +15,13 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-import time
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, TypedDict
 
+from server.code.domain.index.repo_documents import KIND_TAG
 from server.core.background import gather_or_cancel
 from server.core.diagnostics import private_work
+from server.core.ttl_cache import TtlCache
 from server.knowledge.api.models_knowledge import (
     KnowledgeListInput,
     KnowledgeSearchInput,
@@ -329,7 +330,10 @@ class RepoDoc(TypedDict):
 
 DOCS_SECTION_MAX_TOKENS = 300
 DOCS_SECTION_MAX_DOCS = 12
-_LIST_CACHE: dict[tuple[str, str, int], tuple[float, list[RepoDoc]]] = {}
+# (org, code namespace, limit) -> the unmarked listing's documents.
+_LIST_CACHE: TtlCache[tuple[str, str, int], list[RepoDoc]] = TtlCache(
+    lambda: settings.knowledge_repo_docs_list_ttl_s, name="knowledge.repo_docs", maxsize=10_000
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -367,14 +371,17 @@ async def list_repo_docs(
                     namespace=ns,
                     limit=max(1, min(int(limit), 50)),
                     fields=["source_uri", "title", "description"],
+                    # The documents made from the repository's files are found by
+                    # search; this lists the ones people attached.
+                    tags_none=[KIND_TAG],
                 )
             )
             plan = await prepare(org, list(request.namespaces))
             marked = plan.marked
             if not plan.marked:
                 hit = _LIST_CACHE.get((org, ns, limit))
-                if hit is not None and hit[0] > time.monotonic():
-                    return RepoListing(ns, list(hit[1]))
+                if hit is not None:
+                    return RepoListing(ns, list(hit))
             checked = await run_checked_list(request, plan)
             await settle([checked])
         # Check retained deadlines after the timeout context has finished its cleanup.
@@ -389,10 +396,7 @@ async def list_repo_docs(
         for r in checked.output.rows
     ]
     if not plan.marked:
-        _LIST_CACHE[(org, ns, limit)] = (
-            time.monotonic() + settings.knowledge_repo_docs_list_ttl_s,
-            docs,
-        )
+        _LIST_CACHE.put((org, ns, limit), docs)
     proof = checked.proofs
     if proof is not None:
         # The docs section uses page rows/counts, never knowledge.list's cursor.

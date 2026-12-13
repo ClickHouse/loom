@@ -1,5 +1,7 @@
 """Preview a worker source: prove its selection through the caller's own linked
-account and say what the source will read and keep, writing nothing.
+account and say what the source will read and keep, writing nothing. A request that
+names the caller's own source in `replaces` previews a new selection for that source
+under its ID and the generation after the held one, and says what the change does.
 
 The caller check comes first, so only a collection writer learns that the deployment,
 its approval, the mode or team access cannot serve the source (`unavailable`)."""
@@ -8,6 +10,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from typing import Any
 
 from server.auth.context import current_auth
 from server.core.diagnostics import private_work
@@ -21,17 +24,23 @@ from server.knowledge.app.mcp_worker_read import WorkerReadRefused
 from server.knowledge.app.mcp_worker_runtime import current_routes
 from server.knowledge.app.mcp_worker_selection import SelectionAuthority, verify_worker_selection
 from server.knowledge.app.mcp_worker_setup_source import (
+    FIRST_SELECTION,
+    HeldRegistration,
     SetupRefused,
     caller_agent,
+    copies_outside,
     intent_of,
     recheck,
     require_registrable,
+    require_replaceable,
+    require_selection_only,
     resolve,
     seal_evidence,
     servable,
 )
 from server.knowledge.domain.mcp_worker_setup import (
     SetupRejection,
+    WorkerSetupPlan,
     WorkerSetupRejected,
     plan_worker_setup,
 )
@@ -94,14 +103,22 @@ async def handle_worker_preview(input: WorkerPreviewInput) -> WorkerPreviewOutpu
         if routes is None or channel is None or not servable(input):
             return WorkerPreviewOutput(status="unavailable")
         try:
-            await require_registrable(input.org, input.namespace, input.name, owner)
+            # A replacement keeps the held source's ID and takes the generation after its
+            # selection's; a new source gets a new ID and the first generation.
+            held = None
+            source_id, generation = uuid.uuid4(), FIRST_SELECTION
+            if input.replaces is None:
+                await require_registrable(input.org, input.namespace, input.name, owner)
+            else:
+                held = await require_replaceable(input, owner)
+                source_id, generation = input.replaces, held.config.selection_generation + 1
             authority = await resolve(input, owner, routes)
-            source_id = uuid.uuid4()
-            expected = authority.selection(source_id)
+            expected = authority.selection(source_id, generation)
 
             async def current() -> SelectionAuthority | None:
                 try:
-                    return (await recheck(input, auth, owner, routes)).selection(source_id)
+                    again = await recheck(input, auth, owner, routes, held=held)
+                    return again.selection(source_id, generation)
                 except SetupRefused:
                     return None
 
@@ -112,8 +129,16 @@ async def handle_worker_preview(input: WorkerPreviewInput) -> WorkerPreviewOutpu
                 channel=channel,
                 current=current,
             )
-            state = authority.state(caller_agent(auth), source_id, grant, int(time.time()))
+            state = authority.state(
+                caller_agent(auth),
+                source_id,
+                grant,
+                int(time.time()),
+                generation=generation,
+                paused=held is not None and held.config.paused,
+            )
             plan = plan_worker_setup(state, intent_of(input))
+            change = await _change(held, plan) if held is not None else {}
         except SetupRefused as refusal:
             return WorkerPreviewOutput(status=refusal.status)
         except WorkerReadRefused as refusal:
@@ -131,4 +156,23 @@ async def handle_worker_preview(input: WorkerPreviewInput) -> WorkerPreviewOutpu
         fingerprint=plan.fingerprint,
         evidence=seal_evidence(input.name, grant),
         expires_at=preview.expires_at,
+        **change,
     )
+
+
+async def _change(held: HeldRegistration, plan: WorkerSetupPlan) -> dict[str, Any]:
+    """What a replacement does, for its preview: how many resource ids the new selection
+    adds to, takes from and shares with the held one, whether the members' links end (a
+    link is bound to the selection generation) and how many stored copies the new
+    selection does not hold. `denied` when the plan changes more than the selection."""
+    require_selection_only(held, plan)
+    before = {item.id for item in held.selection}
+    after = {item.id for item in plan.selection}
+    _, retiring = await copies_outside(held, plan.selection)
+    return {
+        "adds": len(after - before),
+        "removes": len(before - after),
+        "keeps": len(after & before),
+        "team_links_end": plan.preview.reader_policy == "current_team_access",
+        "retiring": retiring,
+    }

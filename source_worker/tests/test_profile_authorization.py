@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 from fixture import prepare
 from loom_source_worker import main
+from loom_source_worker.authorization import AuthorizationService
 from loom_source_worker.direct_backend import ApprovedProfile, Authorization
 from loom_source_worker.main import (
     StartupError,
@@ -200,13 +201,23 @@ def test_a_missing_key_file_refuses_the_profile_at_start_up(
     with pytest.raises(StartupError, match="^invalid client secret file$"):
         _application(settings)
     _secret_file(credentials / "client-docs", _CLIENT_SECRET.encode() + b"\n")
+    refreshers: list[Any] = []
+    monkeypatch.setattr(
+        main.DirectBackend, "refresh_with", lambda _self, refresh: refreshers.append(refresh)
+    )
     routes = {route.path for route in _application(settings).routes}  # type: ignore[attr-defined]
+    # A worker with a block refreshes the tokens its backend loads.
+    assert [refresh.__func__ for refresh in refreshers] == [AuthorizationService.refresh]
     assert routes == {
         "/v1/live",
         "/v1/check-access",
+        "/v1/list",
+        "/v1/capabilities",
+        "/v1/watch",
         "/v1/enroll",
         "/v1/authorize/start",
         "/v1/authorize/finish",
+        "/v1/authorize/revoke",
     }
 
 

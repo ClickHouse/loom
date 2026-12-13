@@ -321,6 +321,7 @@ async def test_a_parse_past_its_window_is_a_failed_read(
     """The parent's files are parsed one at a time on the overlay's parse pool: a parse
     still running a parse deadline after the window, and every file whose parse cannot
     start in it, are unread and failed."""
+    import asyncio
     import threading
 
     from server.settings import settings
@@ -351,6 +352,12 @@ async def test_a_parse_past_its_window_is_a_failed_read(
         got = await impact._new_side(_Repo(rows), ORG, NS, changes, rows, None, parent)
     finally:
         release.set()
+        # The parse the window gave up on still runs, and stores its facts when it ends:
+        # the pool's one thread finishes it before a job sent after it, so no later test
+        # reads this test's parse from the cache.
+        await asyncio.wrap_future(po._PARSE_POOL.submit(lambda: None))
+        await asyncio.sleep(0)
+        po.reset_cache_for_tests()
     assert got == ({}, ["src/m.py", other], True)
 
 

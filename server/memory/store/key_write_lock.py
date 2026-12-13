@@ -1,10 +1,12 @@
-"""Per-key lock for conditional memory writes (`memory.set`'s `if_match_sha256`,
-`memory.delete_version`).
+"""Per-key lock for memory writes whose check runs before their insert.
 
 The check runs before the insert (for a set, before the embed too), so two writers could
 both pass it. Writers of one key are serialized per process, and across processes by a
 lease (`server.core.leases`); a Keeper that fails refuses the write (503) rather than lock
-this process alone. `lease` holds a lock of any name across hosts for as long as a job runs.
+this process alone. Under the Postgres authority these writers also commit only over the
+head they read, and still take the lock, which the build before this one relies on
+(rolling-upgrades rule 151). `lease` holds a lock of any name across hosts for as long as a
+job runs.
 """
 
 from __future__ import annotations
@@ -62,6 +64,11 @@ class KeyWriteLocks:
     def ch(self) -> _CHClient:
         return self._ch or _default_client()
 
+    @property
+    def wait_s(self) -> float:
+        """How long `hold` and `lease` wait for a lock unless told otherwise."""
+        return self._wait_s
+
     @asynccontextmanager
     async def hold(
         self,
@@ -71,9 +78,13 @@ class KeyWriteLocks:
         user_id: str,
         session_id: str,
         memory_key: str,
+        *,
+        wait_s: float | None = None,
     ) -> AsyncIterator[None]:
+        """Hold the key's lock while the body runs, waiting `wait_s` for it (the instance's
+        wait by default). KeyBusy when another holder keeps it past the wait."""
         name = lock_name(org, namespace, agent, user_id, session_id, memory_key)
-        until = time.monotonic() + self._wait_s
+        until = time.monotonic() + (self._wait_s if wait_s is None else wait_s)
         async with self._process_lock(name, until):
             lease = await self._take(name, until)
             try:

@@ -49,7 +49,10 @@
       "assignees": [],
       "base": {
         "ref": "next",
-        "sha": "b013e04e2d69a3ed94ab2889f06d07a00e173bad"
+        "sha": "b013e04e2d69a3ed94ab2889f06d07a00e173bad",
+        "repo": {
+          "id": 1
+        }
       },
       "body": "Following this [PR]( I think its useful to have an example of the path and an a description of the actual behavior.",
       "changed_files": 1,
@@ -59,7 +62,10 @@
       "draft": false,
       "head": {
         "ref": "feature/locale-loading",
-        "sha": "bb4a691912b2faece47c0a796a47b889bc00d139"
+        "sha": "bb4a691912b2faece47c0a796a47b889bc00d139",
+        "repo": {
+          "id": 1
+        }
       },
       "labels": [],
       "merge_base": "6b64d95baa0d775f46fb872e16d88e8aad8f9b13",
@@ -376,7 +382,10 @@
       "assignees": [],
       "base": {
         "ref": "next",
-        "sha": "b013e04e2d69a3ed94ab2889f06d07a00e173bad"
+        "sha": "b013e04e2d69a3ed94ab2889f06d07a00e173bad",
+        "repo": {
+          "id": 1
+        }
       },
       "body": "Following this [PR]( I think its useful to have an example of the path and an a description of the actual behavior.",
       "changed_files": 1,
@@ -386,7 +395,10 @@
       "draft": false,
       "head": {
         "ref": "feature/locale-loading",
-        "sha": "bb4a691912b2faece47c0a796a47b889bc00d139"
+        "sha": "bb4a691912b2faece47c0a796a47b889bc00d139",
+        "repo": {
+          "id": 1
+        }
       },
       "labels": [],
       "merge_base": "6b64d95baa0d775f46fb872e16d88e8aad8f9b13",

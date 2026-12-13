@@ -1,7 +1,7 @@
 import { Button } from "@clickhouse/click-ui/Button";
 import type { IconName } from "@clickhouse/click-ui/Icon";
 import { useEffect, useState, type ReactNode } from "react";
-import { errorRequestId } from "../../lib/format";
+import { errorRequestId } from "../../lib/errors";
 import { humanizeError } from "../../lib/errorWords";
 import { EmptyState } from "../EmptyState";
 import { ConnectAgentButton } from "../ConnectAgentButton";
@@ -150,7 +150,7 @@ function FilteredState({ things, filter, among, onClear }: ListFilteredProps) {
 }
 
 /** Focus `el`, else the page's heading (made focusable for it). */
-function focusInMain(el: HTMLElement | null): void {
+export function focusInMain(el: HTMLElement | null): void {
   const target = el ?? document.querySelector<HTMLElement>("main h1");
   if (!target) return;
   if (!el && !target.hasAttribute("tabindex")) target.tabIndex = -1;

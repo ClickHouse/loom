@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.core import tenant_slots
 from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import _MemorySearchHit
@@ -119,8 +120,11 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
             where_sql = " AND ".join(where_parts) + " AND (" + " OR ".join(anchor_preds) + ")"
             anchor_sql = anchor_pool_sql(where_sql)
             params["qv"] = ctx.query_vec
+            # A scan of the namespace's vectors, on the request's slot; a refusal drops the
+            # namespace's rows, as any error does.
             try:
-                return ns, await _ch_a.query_all(anchor_sql, params=params)
+                with tenant_slots.vector_scan(input.org):
+                    return ns, await _ch_a.query_all(anchor_sql, params=params)
             except Exception as e:  # noqa: BLE001 — one namespace's anchor pool failure must not fail search
                 degradations.partial("memory.search", "anchor_pool_dropped", e)
                 log.warning("anchor pool fetch failed for ns=%s (non-fatal): %s", ns, e)

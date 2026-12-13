@@ -121,7 +121,8 @@ async def orphan_graph_namespaces(
 
 
 async def integrity_counts(*, ch: _CHClient | None = None) -> dict[str, int]:
-    """The two erasure-invariant gauges as one read, for the CLI's closing line."""
+    """The two erasure-residue counts as one read, for the CLI's closing line. Only the
+    graph count is also a gauge: no census slice holds an entity vector's memory."""
     ch = ch or _default_client()
     row = await ch.query_one(
         f"SELECT (SELECT count() FROM ({ORPHAN_ENTITY_VECTORS_SQL})) AS orphan_entity_vectors, "

@@ -1,10 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../lib/state";
 import { HeaderSearch } from "./HeaderSearch";
 import { sharedMine } from "../lib/sharedReads";
 import { listKnowledge, listMemories, searchMemory } from "../api";
+import { ApiError } from "../lib/errors";
 
 // The header search is a WAI-ARIA combobox: focus stays in the input while ↑↓ move the
 // highlighted option, which the input names through aria-activedescendant.
@@ -51,6 +52,8 @@ vi.mock("../lib/sharedReads", async (importOriginal) => {
   return { ...actual, sharedMine: vi.fn(async () => []) };
 });
 
+afterEach(() => vi.unstubAllGlobals());
+
 beforeEach(() => {
   inspect.mockReset();
   inspectProfile.mockReset();
@@ -64,6 +67,9 @@ beforeEach(() => {
     view: "memories",
     inspect,
     inspectProfile,
+    whoami: null,
+    myNamespaces: null,
+    reachedNamespaces: [],
   });
 });
 
@@ -149,6 +155,85 @@ describe("HeaderSearch", () => {
     expect(option).not.toHaveAttribute("href");
   });
 
+  it("offers a namespace the platform admin role reached to jump to, though list_mine has no row, while whoami holds the role", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] },
+      reachedNamespaces: [
+        {
+          namespace: "coffee-ops",
+          role: "jwt",
+          kind: "memory",
+          visibility: "private",
+          description: "",
+          joined_at: null,
+          is_new: false,
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    const input = screen.getByRole("combobox", { name: "Search Loom" });
+    await user.click(input);
+    await user.type(input, "coffee");
+    const jump = await screen.findByRole("group", { name: "Jump to" });
+    expect(within(jump).getByText("coffee-ops")).toBeInTheDocument();
+    act(() => useStore.getState().setWhoami({ authenticated: true, subject: "ada", org: "dev", roles: ["ADMIN"] }));
+    expect(screen.queryByText("coffee-ops")).not.toBeInTheDocument();
+  });
+
+  it("saves a jump to a namespace only platform reach opened in this browser, never as the server default", async () => {
+    const listed = [
+      { namespace: "coffee-team", visibility: "private", description: "", role: "writer", status: "active" },
+    ] as never[];
+    const posted: string[] = [];
+    let reads = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("namespace.list_mine")) reads++;
+        if (url.includes("me/set-default-namespace")) posted.push(JSON.parse(String(init?.body)).namespace);
+        // A fresh list_mine decides whether a platform admin's pick is the server default.
+        return new Response(JSON.stringify({ rows: listed }), { headers: { "Content-Type": "application/json" } });
+      }),
+    );
+    vi.mocked(sharedMine).mockResolvedValueOnce(listed);
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] },
+      reachedNamespaces: [
+        {
+          namespace: "coffee-ops",
+          role: "jwt",
+          kind: "memory",
+          visibility: "private",
+          description: "",
+          joined_at: null,
+          is_new: false,
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    const jumpTo = async (ns: string) => {
+      const input = screen.getByRole("combobox", { name: "Search Loom" });
+      await user.click(input);
+      await user.type(input, "coffee");
+      const jump = await screen.findByRole("group", { name: "Jump to" });
+      const option = within(jump).getByText(ns).closest("button");
+      if (option) await user.click(option);
+    };
+    await jumpTo("coffee-ops");
+    expect(localStorage.getItem("loom_namespace_v1")).toBe("coffee-ops");
+    // Once its list_mine has answered, nothing was posted for it.
+    await waitFor(() => expect(reads).toBe(1));
+    await act(async () => {});
+    expect(posted).toEqual([]);
+    // A namespace list_mine names is the server default too.
+    await jumpTo("coffee-team");
+    expect(localStorage.getItem("loom_namespace_v1")).toBe("coffee-team");
+    await waitFor(() => expect(posted).toEqual(["coffee-team"]));
+  });
+
   it("offers no collection as a namespace to jump to", async () => {
     vi.mocked(sharedMine).mockResolvedValueOnce([
       { namespace: "coffee-team", visibility: "private", description: "", role: "writer", status: "active" },
@@ -189,6 +274,42 @@ describe("HeaderSearch", () => {
     expect(first).toBeInTheDocument();
   });
 
+  // Fails when the header search drops the dispute object on the way to the label, or
+  // puts a control inside the option.
+  it("renders the chip from the hit's guidance", async () => {
+    const use_guidance = {
+      next_step: "clarify_dispute",
+      reasons: ["dispute_unresolved"],
+      dispute: "unresolved",
+      definition_dispute: {
+        state: "suspected",
+        names: ["active user"],
+        applies_to: {},
+        others: [
+          {
+            memory_key: "definition/active-user-finance",
+            memory_id: "m-2",
+            content_sha256: "b".repeat(64),
+            actor: "human:dana@example.com",
+            term: "Active User",
+            applies_to: {},
+            body: "Signed in during the last 90 days.",
+          },
+        ],
+        incomplete: false,
+      },
+    };
+    catalog.hits = [{ ...written, memory_key: "definition/active-user", content_excerpt: "30 days", use_guidance }];
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    await user.type(screen.getByRole("combobox", { name: "Search Loom" }), "active");
+    await screen.findByRole("group", { name: "Best matches" });
+    const [first] = screen.getAllByRole("option");
+    expect(within(first).getByText("Disputed")).toBeInTheDocument();
+    expect(within(first).queryByRole("button")).toBeNull();
+    expect(first).not.toHaveTextContent("Signed in during the last 90 days.");
+  });
+
   it("names each best match's agent, so two agents' rows of one key tell apart", async () => {
     const user = userEvent.setup();
     render(<HeaderSearch />);
@@ -197,6 +318,45 @@ describe("HeaderSearch", () => {
     await user.type(input, "coffee");
     const best = await screen.findByRole("group", { name: "Best matches" });
     expect(within(best).getAllByText(/^a · /).length).toBeGreaterThan(0);
+  });
+
+  it("says what to narrow when the namespace is too large to search whole, until the next query", async () => {
+    const refusal = "The namespace holds more than 1,000,000 vector rows, too many to search whole.";
+    vi.mocked(searchMemory).mockRejectedValueOnce(
+      new ApiError({ status: 422, code: "SCOPE_TOO_LARGE", message: refusal, detail: { field: "read_scope" } }),
+    );
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    const input = screen.getByRole("combobox", { name: "Search Loom" });
+    await user.click(input);
+    await user.type(input, "coffee");
+    expect(
+      await screen.findByText("This namespace is too large to search whole; filter the Memories list by agent."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/No matches/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/read_scope|vector rows/)).not.toBeInTheDocument();
+    await user.type(input, "s");
+    expect(await screen.findByRole("group", { name: "Best matches" })).toBeInTheDocument();
+    expect(screen.queryByText(/too large to search whole/)).not.toBeInTheDocument();
+  });
+
+  it("shows why any other memory search failed, not an empty list", async () => {
+    vi.mocked(searchMemory).mockRejectedValueOnce(
+      new ApiError({
+        status: 422,
+        code: "VECTOR_INPUT_TOO_LARGE",
+        message: "entity_filter accepts at most 64 raw names",
+      }),
+    );
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    const input = screen.getByRole("combobox", { name: "Search Loom" });
+    await user.click(input);
+    await user.type(input, "coffee");
+    expect(
+      await screen.findByText(/^Memory search failed: .*entity_filter accepts at most 64 raw names/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/No matches/)).not.toBeInTheDocument();
   });
 
   it("highlights options with the arrow keys and opens the highlighted one on Enter", async () => {

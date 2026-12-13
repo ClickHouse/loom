@@ -88,10 +88,10 @@ def coerce_search_arguments(arguments: dict[str, Any]) -> None:
     """`loom_search`'s options clamped in place to values `search.query`
     accepts, where HTTP would refuse them: a model's `top_k: 500` reads 100,
     an unknown `recipe` the server's default, an unknown `bodies` an excerpt,
-    any scope but `this` the fan-out, a `tags` that is not a list none, and a
-    `page` handle trimmed to its bound. Bodies default to a 200-character
-    excerpt over MCP, a decision or constraint as stored (`memory.get` returns
-    a full body on demand)."""
+    any scope but `this` the fan-out, a `tags` that is not a list none, a
+    `page` handle trimmed to its bound, and a blank `phrase` none. Bodies
+    default to a 200-character excerpt over MCP, a decision or constraint as
+    stored (`memory.get` returns a full body on demand)."""
     from typing import get_args
 
     from server.memory.api.models_loom_search import SearchInput
@@ -102,8 +102,12 @@ def coerce_search_arguments(arguments: dict[str, Any]) -> None:
     except (TypeError, ValueError):
         top_k = 5
     arguments["top_k"] = max(1, min(100, top_k))
+    # A search at another time reads one namespace: with a time field an unset scope is
+    # `this`, and a scope the caller named is kept for the op to refuse.
+    timed = arguments.get("known_as_of") is not None or arguments.get("as_of") is not None
+    unset = "this" if timed else "all_mine"
     arguments["namespace_scope"] = (
-        "this" if arguments.get("namespace_scope", "all_mine") == "this" else "all_mine"
+        "this" if arguments.get("namespace_scope", unset) == "this" else "all_mine"
     )
     raw_tags = arguments.get("tags") or []
     arguments["tags"] = [str(t) for t in raw_tags if t] if isinstance(raw_tags, list) else []
@@ -113,3 +117,5 @@ def coerce_search_arguments(arguments: dict[str, Any]) -> None:
     arguments["bodies"] = bodies if bodies in get_args(fields["bodies"].annotation) else "excerpt"
     arguments["explain"] = bool(arguments.get("explain") or False)
     arguments["page"] = str(arguments.get("page") or "").strip()[:120]
+    if not str(arguments.get("phrase") or "").strip():
+        arguments.pop("phrase", None)

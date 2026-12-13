@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cache
@@ -22,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as mr
 from tests.unit.schema_ddl import ddl
 
@@ -296,7 +298,7 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
     monkeypatch.setattr(mr, "get_by_key", store.get_by_key)
     monkeypatch.setattr(mr, "get_by_id", store.get_by_id)
     monkeypatch.setattr(mr, "namespaces_of_id", store.namespaces_of_id)
-    monkeypatch.setattr(update_mod, "_live_rows_for_key", store.live_rows_for_key)
+    monkeypatch.setattr(update_mod, "live_rows_for_key", store.live_rows_for_key)
 
     async def _check(**kw: Any) -> ConflictResult:
         recorded.conflict_checks.append(kw)
@@ -329,6 +331,34 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
         monkeypatch.setattr(bl, name, value)
     monkeypatch.setattr(bl, "_pending_hits", {})
     return recorded
+
+
+def heads_from(
+    get_by_id: Callable[..., Awaitable[Any]],
+) -> Callable[..., Awaitable[dict[str, Any]]]:
+    """`heads_by_ids` answered by a per-id `get_by_id` fake: each id read alone over the
+    whole namespace, the ones found keyed by the id given. Ids are not parsed, so a test
+    of a caller may name rows `m1`; `test_heads_by_ids.py` pins that the real read
+    skips a string that is not a UUID."""
+
+    async def heads_by_ids(
+        org: str,
+        namespace: str,
+        memory_ids: Sequence[str],
+        *,
+        ch: Any = None,
+        strong: bool = False,
+    ) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for mid in memory_ids:
+            row = await get_by_id(
+                mid, org=org, namespace=namespace, ch=ch, scope=WHOLE_NAMESPACE, strong=strong
+            )
+            if row is not None:
+                out[mid] = row
+        return out
+
+    return heads_by_ids
 
 
 async def one_holder(*_: Any, **__: Any) -> list[str]:

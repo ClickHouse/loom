@@ -176,4 +176,86 @@ describe("Transport properties", () => {
       parameters,
     );
   });
+
+  it("cancels only the selected callers, before the token, before their response or after it", async () => {
+    const indices = [0, 1, 2, 3, 4, 5];
+    await fc.assert(
+      fc.asyncProperty(fc.scheduler(), fc.subarray(indices), async (scheduler, cancelled) => {
+        let releaseToken!: (token: string) => void;
+        const pending = new Promise<string>((resolve) => {
+          releaseToken = resolve;
+        });
+        const sent: Array<{ key: string; authorization: string }> = [];
+        const responded = new Set<string>();
+        // Like a real fetch, a pending request rejects once its signal aborts; the
+        // scheduler decides when its response arrives.
+        const fetch: FetchLike = (_url, init) => {
+          const headers = init.headers as Record<string, string>;
+          const key = JSON.parse(String(init.body)).memory_key;
+          sent.push({ key, authorization: headers.Authorization });
+          return new Promise((resolve, reject) => {
+            const abort = () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+            if (init.signal?.aborted) return abort();
+            init.signal?.addEventListener("abort", abort, { once: true });
+            void scheduler.schedule(Promise.resolve(), `response ${key}`).then(() => {
+              responded.add(key);
+              resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+            });
+          });
+        };
+        const transport = new Transport({
+          baseUrl: "https://loom.test",
+          tokenProvider: { token: () => pending, origin: "https://loom.test" },
+          fetch,
+          logLevel: "off",
+        });
+        const controllers = indices.map(() => new AbortController());
+        const outcomes = indices.map((index) =>
+          transport
+            .post("memory.get", { org: "o", memory_key: `key-${index}` }, { signal: controllers[index].signal })
+            .then(
+              (answer) => ({ answer, error: undefined }),
+              (error: unknown) => ({ answer: undefined, error }),
+            ),
+        );
+        // The token, each response and each cancel are separate tasks, so a cancel can
+        // land before the token, while that caller's response is pending, or after it.
+        let released = false;
+        const tokenTask = scheduler.schedule(Promise.resolve(), "token").then(() => {
+          released = true;
+          releaseToken("shared");
+        });
+        // A cancel before the token sends nothing; a cancel before the response must
+        // abort; after the response, the caller may answer or abort.
+        const early = new Set<number>();
+        const unanswered = new Set<number>();
+        const cancels = cancelled.map((index) =>
+          scheduler.schedule(Promise.resolve(), `cancel ${index}`).then(() => {
+            if (!released) early.add(index);
+            if (!responded.has(`key-${index}`)) unanswered.add(index);
+            controllers[index].abort();
+          }),
+        );
+        const results = await scheduler.waitFor(Promise.all(outcomes));
+        await scheduler.waitFor(Promise.all([tokenTask, ...cancels]));
+
+        const keys = sent.map(({ key }) => key);
+        expect(new Set(keys).size).toBe(keys.length);
+        for (const index of indices) {
+          const { answer, error } = results[index];
+          if (error !== undefined) expect(String(error)).toContain("aborted by caller");
+          else expect(answer).toEqual({ ok: true });
+          if (!cancelled.includes(index)) {
+            expect(error).toBeUndefined();
+            expect(keys).toContain(`key-${index}`);
+          } else if (unanswered.has(index)) {
+            expect(error).toBeDefined();
+            if (early.has(index)) expect(keys).not.toContain(`key-${index}`);
+          }
+        }
+        expect(sent.map(({ authorization }) => authorization)).toEqual(sent.map(() => "Bearer shared"));
+      }),
+      parameters,
+    );
+  });
 });

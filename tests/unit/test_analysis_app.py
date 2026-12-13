@@ -443,6 +443,31 @@ def test_guarded_apply_refusal_is_actionable_without_stdout(monkeypatch, capsys)
     assert out.err.strip() == "✗ row policies Loom did not write are on the analysis tables"
 
 
+def test_guarded_apply_prints_the_access_management_refusal_whole(monkeypatch, capsys):
+    import argparse
+
+    from server.cli import ch_setup
+
+    monkeypatch.setattr(ch_setup, "run_connected", lambda fn, **declared: asyncio.run(fn(None)))
+    monkeypatch.setattr(app, "lease", _NoLease)
+    monkeypatch.setattr(app.store, "secrets_table_exists", _returns(True))
+    monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
+    args = argparse.Namespace(print_analyst_sql=False, apply_analyst_sql=True, print_sql=False)
+    assert ch_setup._cmd_ch_setup(args) == 2
+    assert capsys.readouterr().err.rstrip().endswith("set to a user with access management")
+
+
+def test_ch_setups_analyst_line_prints_the_access_management_refusal_whole(monkeypatch, capsys):
+    from server.cli import ch_setup
+
+    monkeypatch.setattr(ch_setup, "run_connected", lambda fn, **declared: asyncio.run(fn(None)))
+    monkeypatch.setattr(app, "lease", _NoLease)
+    monkeypatch.setattr(app.store, "secrets_table_exists", _returns(True))
+    monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
+    ch_setup._write_analyst()
+    assert capsys.readouterr().out.rstrip().endswith("set to a user with access management)")
+
+
 def test_rewrite_before_the_first_boot_says_to_run_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -752,8 +777,8 @@ def test_a_finding_whose_repair_fails_is_kept(monkeypatch: pytest.MonkeyPatch, r
     monkeypatch.setattr(app.store, "can_manage_access", _returns(True))
     monkeypatch.setattr(app, "_write_under_lease", write)
     asyncio.run(app.reprobe())
-    ready_now, problem, _ = app.analysis_state()
-    assert ready_now is False and problem == "loom_analyst holds grants outside the allowlist"
+    # A server that writes the entities keeps health's default fix.
+    assert app.analysis_state() == (False, "loom_analyst holds grants outside the allowlist", "")
 
 
 def _clean_ran(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1213,16 +1238,38 @@ def test_the_canary_names_why_it_did_not_read(
     assert asyncio.run(app._probe()) == expected
 
 
-def test_a_refused_canary_login_logs_clickhouses_error_line(
+def test_a_finding_a_write_repairs_names_the_admin_fix_without_access_management(
     monkeypatch: pytest.MonkeyPatch, ready: None, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # /v1/health shows Loom's own text; ClickHouse's error line goes to the log only.
+    # The write the refused login's text names never comes from this server: an admin's
+    # does. /v1/health shows Loom's own text; ClickHouse's error line goes to the log only.
     monkeypatch.setattr(app.store, "sealed_secrets", _returns(None))
     monkeypatch.setattr(app.store, "run_statement", _failing(_REFUSED_LOGIN))
     monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
     asyncio.run(app.reprobe())
-    assert app.analysis_state() == (False, _REFUSED_LOGIN_PROBLEM, "")
+    assert app.analysis_state() == (
+        False,
+        f"{_REFUSED_LOGIN_PROBLEM}; LOOM_CH_USER cannot manage access entities, so this "
+        "server never writes the analyst user",
+        "Give LOOM_CH_USER access management (the bundled ClickHouse's loom user has it): "
+        "the next probe writes the analyst user, and later builds keep it current. Or run "
+        "`loom ch-setup --apply-analyst-sql` in a server's environment with LOOM_CH_USER "
+        "and LOOM_CH_PASSWORD set to a user with access management, now and again after "
+        "each upgrade and each change to the insights.query caps: the probe flags neither "
+        "an older stored version nor changed caps, so an upgrade or a caps change can need "
+        "it with no finding.",
+    )
     _named_in_the_log_only(caplog, app._problem, "Authentication failed")
+
+
+def test_a_finding_no_write_repairs_keeps_its_text_without_access_management(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    # Only a write's repair needs access management; this finding names its own cause.
+    _clean_ran(monkeypatch)
+    monkeypatch.setattr(app, "_probe", _returns(("loom_analyst was not refused a read", False, "")))
+    asyncio.run(app.reprobe())
+    assert app.analysis_state() == (False, "loom_analyst was not refused a read", "")
 
 
 @pytest.mark.parametrize("reads", [True, False])
@@ -1279,6 +1326,6 @@ def test_guarded_apply_cannot_draw_without_access_management(
     monkeypatch.setattr(app.store, "sealed_secrets", _returns(None))
     monkeypatch.setattr(app.store, "can_manage_access", _returns(False))
     monkeypatch.setattr(app, "load_secrets", load)
-    with pytest.raises(app.SetupRefused, match="access-management credentials"):
+    with pytest.raises(app.SetupRefused, match="set to a user with access management"):
         asyncio.run(app.rewrite())
     assert drew == []

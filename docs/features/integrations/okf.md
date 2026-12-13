@@ -128,6 +128,10 @@ edge the second time, except a concept with `sources:`, which is written on ever
 because the reads the import makes do not return its source, and a concept the target
 merges into another key, which is sent again on every run and reinforces that row (counted
 as merged). The last line counts the target rows written, unchanged, merged and failed.
+A concept the target refuses because a
+[required regression suite](../../architecture/regression-suites.md#a-batch-write) covers
+its key prints its path, the suite and the content hash to record results under; it is
+counted as failed, and the last line adds how many were "refused by a required suite".
 
 `source_trace` is `okf:<path inside the bundle>`, so where the bundle sits on disk does
 not change it: each run can export to a fresh directory.
@@ -202,6 +206,46 @@ The bundle carries the saved concept. This exercise skips raw chunks and session
 digests with `--no-evidence`. A bundle does not carry the source's grants, full version
 history or document originals. Use the [backup and recovery plan](../../operations/backup-and-recovery.md)
 to rehearse recovery of a deployment.
+
+## Review memory in pull requests
+
+Export the namespace into a directory in the repository that should review it. The
+export is read-only. A later export overwrites concept files whose text changed and
+leaves an unchanged file alone, so the pull request diff is the memory that changed.
+It does not remove the file of a key that left the namespace. Delete that file in the
+branch when the review should show the deletion. See [Import](#import).
+
+```console
+$ loom export-okf --namespace local --out memory-bundle
+```
+
+A concept file has YAML frontmatter (`type`, `loom.memory_key`) and the fact as the
+body. Edit or delete files in the branch, then import. A dry run writes nothing.
+`--no-evidence` skips raw chunks and session digests. The first import of one such
+bundle wrote every row; the next dry run wrote none:
+
+```console
+$ loom import-okf memory-bundle --namespace local --no-evidence
+8 rows from the bundle into dev/local: 8 written, 0 unchanged, 0 failed (0 flagged conflicted, 0 awaiting a conflict verdict, 0 re-attested as caller), 0 typed edges linked (0 unchanged)
+$ loom import-okf memory-bundle --namespace local --dry-run --no-evidence
+dry run: 0 of 8 rows (8 unchanged), 0 raw chunks and 0 session digests would be written to dev/local, 0 typed edges would be linked (0 unchanged)
+```
+
+`--prune` deletes rows an earlier import with the same `--agent` wrote whose key has
+left the bundle. It needs `--agent`, and a bundle whose root index is not marked
+complete is written and not pruned. The flag table is in
+[Import](#import). Run the bundle's lint in CI so a pull request fails when a concept
+file breaks the rules. The workflow is in [CI gate](#ci-gate).
+
+A row with `sensitivity` `high`, and a row whose sensitivity the export could not
+read, stays in the database. The export names the count:
+
+```text
+1 row(s) with sensitivity=high, or no known sensitivity, stayed in the database (--include-high exports them)
+```
+
+`--include-high` puts those rows in the bundle. Leave it off for a repository more
+people can read than the namespace's grants.
 
 ## CI gate
 

@@ -118,9 +118,12 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // xfwd: the proxy names its client in X-Forwarded-For, which uvicorn applies for a
+    // loopback peer, so a caller that reaches `vite --host` from another host is that host
+    // to the server, never a loopback peer and so never the single user.
     proxy: {
-      "/v1": "http://127.0.0.1:7777",
-      "/mcp": "http://127.0.0.1:7777",
+      "/v1": { target: "http://127.0.0.1:7777", xfwd: true },
+      "/mcp": { target: "http://127.0.0.1:7777", xfwd: true },
     },
   },
 });

@@ -5,14 +5,13 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { Popover } from "@clickhouse/click-ui/Popover";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { GuidanceLabel } from "./GuidanceLabel";
+import { SuggestedUse } from "./DisputeChip";
 import {
   listMemories,
   browseNamespaces,
   listKnowledge,
   listProfile,
   searchMemory,
-  setSavedNamespace,
   type Identity,
   type MemoryListEntry,
   type MyNamespaceEntry,
@@ -21,16 +20,18 @@ import {
   type ProfileEntry,
   type SearchHit,
 } from "../api";
-import { isCollectionName } from "../lib/namespace";
+import { isCollectionName, withReached } from "../lib/namespace";
 import { namesWriter, resolveSearchWriter, rowIdOf, type SearchWriter } from "../lib/memoriesSearch";
 import { sharedMine } from "../lib/sharedReads";
-import { useStore } from "../lib/state";
+import { savePick, useStore } from "../lib/state";
 import { useAbortableEffect } from "../lib/hooks";
 import { displayAgent, sentenceCase } from "../lib/format";
 import { Loading, TagList } from "./ui";
 import { toast, toastError } from "./Toast";
 import { openAssistantSoon, useDock } from "../lib/assistantDock";
 import { readsAsQuestion } from "../lib/readsAsQuestion";
+import { humanizeError } from "../lib/errorWords";
+import { ApiError } from "../lib/errors";
 import { ASK_PLACEHOLDER, SEARCH_PLACEHOLDER, offersAsk } from "../lib/searchAsk";
 import { MAX_MESSAGE_CHARS, pageContext, withContext } from "../views/assistant/pageContext";
 
@@ -44,6 +45,9 @@ const SearchAnswer = lazy(() => loadSearchAnswer().then((m) => ({ default: m.Sea
 const MEMORY_TOP_K = 8;
 const MEMORY_DEBOUNCE_MS = 200;
 const MEMORY_MIN_CHARS = 2;
+// The refusal names request fields the header has no control for; the Memories list's agent
+// filter is the narrowing an operator can make here.
+const SCOPE_TOO_LARGE_LINE = "This namespace is too large to search whole; filter the Memories list by agent.";
 
 type HeaderHit = SearchHit & { inspectWriter?: SearchWriter };
 
@@ -103,6 +107,9 @@ export function HeaderSearch({
   const [recent, setRecent] = useState<MemoryListEntry[]>([]);
   const [hits, setHits] = useState<HeaderHit[]>([]);
   const [searching, setSearching] = useState(false);
+  // The line saying why the memory search failed, shown in place of its hits; a new query
+  // clears it.
+  const [memoryError, setMemoryError] = useState<string | null>(null);
   const [docs, setDocs] = useState<KnowledgeEntry[]>([]);
   const [profileSections, setProfileSections] = useState<ProfileEntry[]>([]);
   // A row opens under the header's namespace, so the rows read in another are not this
@@ -117,7 +124,11 @@ export function HeaderSearch({
     setDocs([]);
     setProfileSections([]);
   }
-  const [nsRows, setNsRows] = useState<NsRow[]>([]);
+  const [nsLists, setNsLists] = useState<{ mine: MyNamespaceEntry[]; browse: BrowseEntry[] }>({
+    mine: [],
+    browse: [],
+  });
+  const reached = useStore((s) => s.reachedNamespaces);
   // Once asked, the card leads the popover, above the listbox (a listbox holds options
   // alone), and the results stay under it; other text is another question.
   const [asked, setAsked] = useState<CardAsk | null>(null);
@@ -140,6 +151,8 @@ export function HeaderSearch({
   useAbortableEffect(
     (signal, live) => {
       if (!open || !identity) return;
+      // No namespace picked: no documents, profile or memories to list (each op requires one).
+      if (!identity.namespace) return;
       const key = `${identity.org}/${identity.namespace}`;
       if (catalogFor.current === key) return;
       catalogFor.current = key;
@@ -183,40 +196,45 @@ export function HeaderSearch({
       Promise.all([
         sharedMine(identity.org).catch(() => [] as MyNamespaceEntry[]),
         browseNamespaces(identity.org, { limit: 100, signal }).catch(() => [] as BrowseEntry[]),
-      ]).then(([mineIn, browseIn]) => {
+      ]).then(([listed, browse]) => {
         if (!live()) {
           if (nsFor.current === key) nsFor.current = null;
           return;
         }
-        let mine = mineIn;
-        let browse = browseIn;
-        // Repositories (kind = code) are not memory identities: they live in
-        // the Repositories section and never appear as a namespace to switch
-        // into or join from here. Nor does a collection: the Library opens it.
-        mine = mine.filter((m) => m.kind !== "code" && !isCollectionName(m.namespace));
-        browse = browse.filter((b) => b.kind !== "code"); // the server lists no collection here
-        const mineSet = new Set(mine.map((m) => m.namespace));
-        const all: NsRow[] = mine.map((m) => ({
-          namespace: m.namespace,
-          visibility: m.visibility || "private",
-          description: m.description || "",
-          joined: true,
-        }));
-        for (const b of browse) {
-          if (mineSet.has(b.namespace)) continue;
-          all.push({
-            namespace: b.namespace,
-            visibility: "public",
-            description: b.description || "",
-            member_count: b.member_count,
-            joined: false,
-          });
-        }
-        setNsRows(all);
+        setNsLists({ mine: listed, browse });
       });
     },
     [open, identity?.org],
   );
+
+  // Merged at render, so a reached namespace leaves Jump to once whoami loses platform_admin.
+  const nsRows = useMemo(() => {
+    // Repositories (kind = code) are not memory identities: they live in
+    // the Repositories section and never appear as a namespace to switch
+    // into or join from here. Nor does a collection: the Library opens it.
+    const joined = withReached(nsLists.mine, reached).filter(
+      (m) => m.kind !== "code" && !isCollectionName(m.namespace),
+    );
+    const browse = nsLists.browse.filter((b) => b.kind !== "code"); // the server lists no collection here
+    const joinedSet = new Set(joined.map((m) => m.namespace));
+    const all: NsRow[] = joined.map((m) => ({
+      namespace: m.namespace,
+      visibility: m.visibility || "private",
+      description: m.description || "",
+      joined: true,
+    }));
+    for (const b of browse) {
+      if (joinedSet.has(b.namespace)) continue;
+      all.push({
+        namespace: b.namespace,
+        visibility: "public",
+        description: b.description || "",
+        member_count: b.member_count,
+        joined: false,
+      });
+    }
+    return all;
+  }, [nsLists, reached]);
 
   useEffect(() => {
     if (!autoFocus) return;
@@ -298,7 +316,8 @@ export function HeaderSearch({
   const memoryTags = parsed.tags.join("\u0000");
   useAbortableEffect(
     (signal, live) => {
-      if (!identity || memoryQuery.length < MEMORY_MIN_CHARS) {
+      setMemoryError(null);
+      if (!identity?.namespace || memoryQuery.length < MEMORY_MIN_CHARS) {
         setHits([]);
         setSearching(false);
         return;
@@ -328,8 +347,14 @@ export function HeaderSearch({
               }),
             );
           })
-          .catch(() => {
-            if (live()) setHits([]);
+          .catch((e) => {
+            if (!live()) return;
+            setHits([]);
+            setMemoryError(
+              e instanceof ApiError && e.code === "SCOPE_TOO_LARGE"
+                ? SCOPE_TOO_LARGE_LINE
+                : `Memory search failed: ${humanizeError(e, { bare: true, read: true })}`,
+            );
           })
           .finally(() => {
             if (live()) setSearching(false);
@@ -383,7 +408,7 @@ export function HeaderSearch({
     const next = { ...identity, namespace: ns };
     switchingTo.current = next;
     setIdentity(next);
-    setSavedNamespace(ns);
+    savePick(ns);
     setOpen(false);
     setQ("");
   };
@@ -616,8 +641,10 @@ export function HeaderSearch({
   const status = (
     <>
       {/* With Ask AI offered, a miss is no dead end: no "No matches" or filter tips. */}
+      {q.length > 0 && memoryError && <div className="pb-1.5 text-xs text-text-muted">{memoryError}</div>}
       {q.length > 0 &&
         !hasResults &&
+        !memoryError &&
         (memoryPending ? <Searching /> : !cardShown && !askRowShown && <NoResults q={q} />)}
 
       {hasResults && (
@@ -848,7 +875,7 @@ export function HeaderSearch({
                         {e.agent ? `${displayAgent(e.agent)} · ` : ""}
                         {e.content_excerpt || "(empty)"}
                       </div>
-                      <GuidanceLabel hit={e} />
+                      <SuggestedUse hit={e} />
                       {!e.inspectWriter && <div className="pl-6 text-xs text-text-muted">Preview only</div>}
                     </button>
                   );

@@ -240,7 +240,7 @@ async def _write_decision(
             pinned=pinned,
         )
     )
-    count_attribute_tags(namespace, added)
+    count_attribute_tags(added)
     await check_revised()
     rec_out = await handle_memory_record_write(
         MemoryRecordWriteInput(
@@ -279,11 +279,11 @@ async def _checked_statement(
         full_text = "\n".join(svc.blacklist_fields(payload))
         await enforce_on_insert(org=org, namespace=namespace, value=full_text)
     except HTTPException:
-        count_write(namespace, "blacklisted")
+        count_write("blacklisted")
         raise
     except Exception:
         # An accounting hook, as in memory.set: an outage counts as `error`, re-raised.
-        count_write(namespace, "error")
+        count_write("error")
         raise
     fields = svc.label_fields(payload)
     sensitivity = await resolve_level("", await decoded_text([*fields, statement]))

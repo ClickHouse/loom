@@ -128,7 +128,7 @@ def test_installed_http_boundaries_are_exact_and_restored(keeper_config_case):
     names = (
         "_begin_request",
         "_extract_auth",
-        "_read_body",
+        "_parse_body",
         "_authorize",
         "_bind_context_and_policy",
         "_stamp_admitted_tenant",

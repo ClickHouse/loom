@@ -138,8 +138,9 @@ def test_census_covers_every_substrate_and_uses_final_on_soft_deleted_tables() -
     ch = _StubCH([0] * 66)
     out = asyncio.run(erasure_census.residue_census("o", "namespace", "ns", ch=ch))
     assert set(out) == set(erasure_census.census_tables("namespace"))
-    # every namespace-scoped substrate, entity, cache, chunk-link and code table
-    assert len(out) == 83 and sum(out.values()) == 0
+    # every namespace-scoped substrate, entity, cache, chunk-link and code table, and the
+    # org's instance transfers
+    assert len(out) == 93 and sum(out.values()) == 0
     by_table = {sql.split("FROM ")[1].split()[0]: sql for sql, _ in ch.query_one_calls}
     assert (
         " FINAL" in by_table["loom.memory"] and "tombstoned_at IS NULL" in by_table["loom.memory"]
@@ -164,7 +165,8 @@ def test_census_covers_every_substrate_and_uses_final_on_soft_deleted_tables() -
     assert " FINAL" in by_table["loom.documents"]
     assert "blob_erased_at IS NULL" in by_table["loom.documents"]
     for sql, params in ch.query_one_calls:
-        if "FROM loom.idempotency" in sql:  # no namespace column: counted org-wide
+        # no namespace column: counted org-wide
+        if "FROM loom.idempotency" in sql or "FROM loom.instance_transfer_orgs" in sql:
             assert "namespace" not in sql
             continue
         assert "namespace = {ns:String}" in sql and params["ns"] == "ns"
@@ -218,9 +220,16 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
         "loom.llm_response_cache",
         "loom.code_answers",
         "loom.task_events",
+        "loom.instance_transfer_orgs",
+        # the reminder tasks whose brief names the user
+        "loom.tasks",
+        # the code calls made with the user's token, which name no user id
+        "loom.code_search_trace",
+        "loom.code_search_outcome",
+        "loom.code_hook_events",
     } <= set(out)
     assert "loom.memory_answers" not in out
-    assert len(out) == 60
+    assert len(out) == 72
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
     assert {"loom.learnings_queue", "loom.learnings_supporters"} <= set(out)
@@ -238,7 +247,9 @@ def test_census_propagates_a_read_error() -> None:
 
 def test_the_report_counts_read_every_acknowledged_report(monkeypatch) -> None:
     # A replica behind an acknowledged report counts zero: the step would send no
-    # mutation and the census would record no residue.
+    # mutation and the census would record no residue. The user census's count of the
+    # review queue reads the reports too, for the drafts that answer one: behind an
+    # acknowledged report it would count that report's draft as residue.
     from server.core import lease_writes
     from server.core.ch import sequential_reads_active
     from server.erasure.store import steps_ledgers
@@ -256,14 +267,50 @@ def test_the_report_counts_read_every_acknowledged_report(monkeypatch) -> None:
                 sequential.append(sequential_reads_active())
             return await super().query_one(sql, params)
 
+        async def query_all(self, sql, params=None):
+            # The read of the corrections that rest on the user decides what is deleted,
+            # and so does the read of the drafts whose report is gone.
+            if "FROM loom.corrections" in sql or "loom.knowledge_reports" in sql:
+                sequential.append(sequential_reads_active())
+            return await super().query_all(sql, params)
+
     ch = _CH([])
     asyncio.run(steps_ledgers.delete_knowledge_reports_by_namespace("o", "ns", ch=ch))
     asyncio.run(steps_ledgers.delete_knowledge_reports_by_user("o", ["alice"], ch=ch))
     asyncio.run(steps_ledgers.delete_corrections_by_namespace("o", "ns", ch=ch))
     asyncio.run(steps_ledgers.delete_corrections_by_user("o", ["alice"], ch=ch))
+    asyncio.run(steps_ledgers.delete_learnings_queue_by_user("o", "alice", ch=ch))
     asyncio.run(erasure_census.residue_census("o", "namespace", "ns", ch=ch))
     asyncio.run(erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"]))
-    assert sequential == [True] * 10
+    assert sequential == [True] * 12
+
+
+def test_the_schema_check_counts_read_every_acknowledged_row(monkeypatch) -> None:
+    # A replica behind an acknowledged definition counts zero: the step would send no
+    # mutation and the census would record no residue.
+    from server.core import lease_writes
+    from server.core.ch import sequential_reads_active
+    from server.erasure.store import steps_ledgers
+
+    @asynccontextmanager
+    async def fenced(name: str, **_: Any) -> AsyncIterator[Callable[[bool], None]]:
+        yield lambda _uncertain: None
+
+    monkeypatch.setattr(lease_writes, "fenced", fenced)
+    sequential: list[bool] = []
+
+    class _CH(_StubCH):
+        async def query_one(self, sql, params=None):
+            if "loom.knowledge_schema_checks" in sql:
+                sequential.append(sequential_reads_active())
+            return await super().query_one(sql, params)
+
+    ch = _CH([])
+    asyncio.run(steps_ledgers.delete_schema_checks_by_namespace("o", "ns", ch=ch))
+    asyncio.run(steps_ledgers.scrub_schema_checks_by_user("o", ["alice"], ch=ch))
+    asyncio.run(erasure_census.residue_census("o", "namespace", "ns", ch=ch))
+    asyncio.run(erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"]))
+    assert sequential == [True] * 4
 
 
 def test_verify_step_fails_closed_on_residue_and_fills_the_holder(monkeypatch) -> None:

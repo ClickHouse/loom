@@ -70,8 +70,6 @@ def _verified(
     *,
     org: str,
     namespace: str,
-    as_of: Any = None,
-    as_of_basis: str = "valid_time",
 ) -> list[dict[str, Any]]:
     now = naive_utc_now()
     result = []
@@ -81,11 +79,7 @@ def _verified(
         texts = []
         for key in row["derived_from"]:
             source = heads.get((org, namespace, *_identity(row), key))
-            text = (
-                source_text(source, now=now, as_of=as_of, as_of_basis=as_of_basis)
-                if source
-                else None
-            )
+            text = source_text(source, now=now) if source else None
             if text is None:
                 break
             texts.append(text)
@@ -100,16 +94,12 @@ async def current_summary_sources(
     *,
     org: str,
     namespace: str,
-    as_of: Any = None,
-    as_of_basis: str = "valid_time",
 ) -> list[dict[str, Any]]:
     """Withhold missing, unverifiable and rewritten lineage, including legacy digests."""
     if not rows:
         return []
     heads = await _source_heads(ch, rows, org=org, namespace=namespace)
-    verified = _verified(
-        rows, heads, org=org, namespace=namespace, as_of=as_of, as_of_basis=as_of_basis
-    )
+    verified = _verified(rows, heads, org=org, namespace=namespace)
     if not verified:
         return []
     policy = await blacklist_policy.current_policy().capture(org)

@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch import own_write_reads
+from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.repo_base import _CHClient, _default_client
 
 
@@ -141,6 +142,27 @@ async def holds_login_email(org: str, email: str, *, ch: _CHClient | None = None
     return row is not None
 
 
+async def login_emails(org: str, subjects: list[str], *, ch: _CHClient | None = None) -> list[str]:
+    """The email of each active account of `org` one of `subjects` names, in any case: by
+    its handle, or by its email where that is verified (a grant written under the address
+    before the person signed in). Only an account's row holds an email
+    (`self_signup.provision_account`), so an agent is left out; and an unverified email
+    names nobody, so a sign-up that typed another person's address gets none of their mail.
+    One email per address, in address order."""
+    rows = await (ch or _default_client()).query_all(
+        """
+        SELECT any(contact_email) AS email FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND active AND contact_email != ''
+          AND (lower(owner_email) IN {subs:Array(String)}
+               OR (lower(contact_email) IN {subs:Array(String)} AND {verified}))
+        GROUP BY lower(contact_email)
+        ORDER BY lower(contact_email)
+        """.replace("{verified}", VERIFIED_EMAIL_SQL),
+        params={"org": org, "subs": [s.lower() for s in subjects]},
+    )
+    return [str(r["email"]) for r in rows]
+
+
 async def labels(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, dict[str, str]]:
@@ -161,3 +183,24 @@ async def labels(
         str(r["namespace"]): {"title": str(r["title"]), "description": str(r["description"])}
         for r in rows
     }
+
+
+async def logging_ever_set(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether anybody ever set the namespace's Record conversations switch, by its audit
+    rows: a `conversation.set_logging`, or a `namespace.register` that sent
+    `conversation_logging_enabled` as true or false (a settings save that left it alone
+    sends null). Every build audits both ops, so a turn-off made before the switch's
+    change time was stored, or served by the previous build, still counts."""
+    row = await (ch or _default_client()).query_one(
+        """
+        SELECT 1 AS set FROM loom.audit_log
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND (event_type = 'conversation.set_logging'
+               OR (event_type = 'namespace.register'
+                   AND JSONExtractRaw(subject, 'conversation_logging_enabled')
+                       IN ('true', 'false')))
+        LIMIT 1
+        """,
+        params={"org": org, "ns": namespace},
+    )
+    return row is not None

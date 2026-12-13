@@ -232,6 +232,7 @@
 //! }
 //! ```
 
+mod assistant;
 mod auth;
 mod call;
 mod capabilities;
@@ -241,10 +242,12 @@ mod credentials_lock;
 mod error;
 mod knowledge_files;
 mod knowledge_path;
+mod machine;
 mod models;
 mod operations;
 mod retry;
 mod routes;
+mod run;
 mod token;
 mod wire_models;
 
@@ -253,6 +256,10 @@ pub mod blocking;
 #[cfg(feature = "blocking")]
 mod blocking_operations;
 
+pub use assistant::{
+    Assistant, AssistantAnswer, AssistantEvent, AssistantOptions, AssistantStep, AssistantStream,
+    AssistantStreamError, AssistantSupport,
+};
 pub use auth::{CredentialFuture, CredentialProvider};
 pub use call::{CallFailure, CallMetadata, CallOptions, CallResult, RateLimit};
 pub use capabilities::{Capabilities, ProbeReport, ProbeRequest};
@@ -263,8 +270,12 @@ pub use knowledge_files::{
     FileIngestOptions, IngestContext, IngestWaitOptions, KnowledgeUploadOptions,
     KnowledgeUploadOutput,
 };
+pub use machine::MachineLogin;
 pub use models::*;
 pub use retry::{RetryPolicy, RetryTimeouts};
 pub use routes::{Method, RouteRequest, RouteResponse};
+pub use run::{
+    RunCompletion, RunFinishError, RunFinishOptions, RunHandle, RunStartError, RunState,
+};
 pub use token::TokenClaims;
 pub use wire_models::*;

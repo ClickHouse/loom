@@ -1,7 +1,7 @@
 """A user erasure of corrections, run as real SQL on clickhouse-local: every version of a
-correction that rests on the user goes, and a correction the user only decided keeps its
-rows and loses their name and their words. `decided_by` holds the decider's person, not
-the `actor` of the token they used."""
+correction that rests on the user in any version goes, and a correction the user only
+decided keeps its rows and loses their name and their words. `decided_by` holds the
+decider's person, not the `actor` of the token they used."""
 
 from __future__ import annotations
 
@@ -44,10 +44,13 @@ def _version(
     decided_by: str = "",
     decision_reason: str = "",
     actor: str = "human:alice",
+    org: str = "o",
+    namespace: str = "ns",
 ) -> str:
     named = ", ".join(f"'{p}'" for p in people)
     return (
-        f"('o', 'ns', '{user_id}', '{correction_id}', {version}, 1, 'human:alice', [{named}],"
+        f"('{org}', '{namespace}', '{user_id}', '{correction_id}', {version}, 1, 'human:alice',"
+        f" [{named}],"
         f" '[]', '{{}}', 3600, '{state}', '{reason}', '{decided_by}', '{decision_reason}',"
         f" '{actor}', now64(3))"
     )
@@ -102,18 +105,35 @@ async def test_a_user_erasure_deletes_the_rows_that_rest_on_the_user_and_clears_
             ),
             # Nothing of erin's.
             _version("c5", 1, state="cancelled", reason="Stopped.", decided_by="mark"),
+            # Came to rest on erin at its second version, when a stage read her report:
+            # the version before it names nothing of hers and goes with the rest.
+            _version("c6", 1),
+            _version("c6", 2, people=("alice", "erin")),
+            _version("c6", 3, people=("alice", "erin"), state="closed", reason="Done."),
+            # The same id in another namespace and in another org is another correction.
+            _version("c6", 1, namespace="other"),
+            _version("c6", 1, org="p"),
         ),
     )
     erin = {"spellings": ["erin"]}
-    assert (await ch.query_one(NAMED, erin))["n"] == 5
+    assert (await ch.query_one(NAMED, erin))["n"] == 7
 
     await ledger_steps.delete_corrections_by_user("o", ["erin"], ch=ch)
 
     assert unfenced == ["corrections.writer/o"]
     assert (await ch.query_one(NAMED, erin))["n"] == 0
+    others = await ch.query_all(
+        "SELECT org, namespace, version FROM loom.corrections WHERE correction_id = 'c6'"
+        " ORDER BY org, namespace"
+    )
+    assert [(r["org"], r["namespace"], r["version"]) for r in others] == [
+        ("o", "other", 1),
+        ("p", "ns", 1),
+    ]
     rows = await ch.query_all(
         "SELECT correction_id, version, state, reason, decided_by, decision_reason, actor"
-        " FROM loom.corrections ORDER BY correction_id, version"
+        " FROM loom.corrections WHERE org = 'o' AND namespace = 'ns'"
+        " ORDER BY correction_id, version"
     )
     assert [
         (

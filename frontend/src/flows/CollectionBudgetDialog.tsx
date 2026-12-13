@@ -128,9 +128,9 @@ export function CollectionBudgetDialog({
           {stored && (
             <>
               <p id="collection-budget-help" className="text-sm text-text-muted">
-                Caps count spend over the last 24 hours. 0 inherits the server default. The collection cap still applies
-                to the collection as a whole. Reaching a cap pauses capped model work (questions over documents are
-                declined) until spend drops below it; writes are still accepted.
+                Caps count spend over the current hour and the 24 before it. 0 inherits the server default. The
+                collection cap still applies to the collection as a whole. Reaching a cap pauses capped model work
+                (questions over documents are declined) until spend drops below it; writes are still accepted.
               </p>
               <NumberField
                 id="collection-cost-cap"

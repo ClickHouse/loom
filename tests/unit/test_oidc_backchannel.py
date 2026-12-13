@@ -1,5 +1,6 @@
 """`LOOM_OIDC_BACKCHANNEL_BASE_URL`: Loom's own calls to the identity provider's
-host go to another base URL, the issuer's host kept in `Host`.
+host go to another base URL, the issuer's host kept in `Host` and its scheme and
+host sent as `X-Forwarded-Proto` and `X-Forwarded-Host`.
 
 The browser still goes to the issuer (the authorization endpoint is never
 rewritten), the discovery document must still name the configured issuer, a
@@ -106,6 +107,8 @@ async def test_discovery_goes_to_the_base_and_names_the_issuers_host(monkeypatch
     [request] = seen
     assert str(request.url) == f"{_BASE}/oauth/.well-known/openid-configuration"
     assert request.headers["host"] == "idp.example"
+    assert request.headers["x-forwarded-proto"] == "https"
+    assert request.headers["x-forwarded-host"] == "idp.example"
     # The browser still goes to the issuer.
     assert doc["authorization_endpoint"] == f"{_ISS}/authorize"
     url = await oidc.build_authorize_url(
@@ -116,6 +119,90 @@ async def test_discovery_goes_to_the_base_and_names_the_issuers_host(monkeypatch
         offline=False,
     )
     assert url.startswith(f"{_ISS}/authorize?")
+
+
+async def test_the_issuers_scheme_and_host_are_forwarded(monkeypatch) -> None:
+    """An IdP behind a TLS-terminating proxy builds its issuer and endpoint URLs
+    from the forwarded scheme and host: without them it answers `http://`."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json=_doc())
+        return httpx.Response(200, json={"access_token": "a", "token_type": "Bearer"})
+
+    seen = _serve(monkeypatch, respond)
+    await oidc.refresh("r")
+    await oidc.revoke("r")
+    assert len(seen) == 3
+    for request in seen:
+        assert request.headers["x-forwarded-proto"] == "https"
+        assert request.headers["x-forwarded-host"] == "idp.example"
+        assert "x-forwarded-port" not in request.headers
+
+
+async def test_a_provider_that_builds_its_issuer_from_forwarded_headers(monkeypatch) -> None:
+    """A provider behind a TLS-terminating proxy names itself from the forwarded
+    scheme and host. Without them it answers `http://` URLs and discovery rejects
+    the issuer; with them the discovery issuer matches and sign-in proceeds."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("openid-configuration"):
+            scheme = request.headers.get("x-forwarded-proto", request.url.scheme)
+            host = request.headers.get("x-forwarded-host", request.url.host)
+            return httpx.Response(200, json=_doc(issuer=f"{scheme}://{host}/oauth"))
+        return httpx.Response(200, json={"access_token": "a", "token_type": "Bearer"})
+
+    _serve(monkeypatch, respond)
+    doc = await oidc._discover()
+    assert doc["issuer"] == _ISS
+
+
+async def test_an_issuer_port_is_forwarded_once_inside_the_host(monkeypatch) -> None:
+    """The port rides in `X-Forwarded-Host`, the form Loom's own router sends, and
+    never also in `X-Forwarded-Port`, which a provider could append a second time."""
+    issuer = "https://idp.example:8443/oauth"
+    monkeypatch.setattr(settings, "oidc_issuer", issuer)
+    seen = _serve(monkeypatch, lambda request: httpx.Response(200, json=_doc(issuer=issuer)))
+    await oidc._discover()
+    [request] = seen
+    assert request.headers["host"] == "idp.example:8443"
+    assert request.headers["x-forwarded-host"] == "idp.example:8443"
+    assert request.headers["x-forwarded-proto"] == "https"
+    assert "x-forwarded-port" not in request.headers
+
+
+def _rebuilt_issuer(request: httpx.Request, *, appends_port: bool) -> str:
+    """The issuer a provider names from the forwarded headers it is sent.
+
+    `appends_port` is the naive reading, `<host>:<port>` whenever a port header is
+    present; the other reading takes the port from the host, and from
+    `X-Forwarded-Port` only when that header is sent.
+    """
+    host = request.headers["x-forwarded-host"]
+    port = request.headers.get("x-forwarded-port")
+    if port and appends_port:
+        host = f"{host}:{port}"
+    elif port:
+        host = f"{host.partition(':')[0]}:{port}"
+    return f"{request.headers['x-forwarded-proto']}://{host}/oauth"
+
+
+@pytest.mark.parametrize("appends_port", [False, True])
+@pytest.mark.parametrize("issuer_port", ["8443", "443"])
+async def test_a_provider_rebuilds_the_issuers_port_exactly_once(
+    monkeypatch, appends_port: bool, issuer_port: str
+) -> None:
+    issuer = f"https://idp.example:{issuer_port}/oauth"
+    monkeypatch.setattr(settings, "oidc_issuer", issuer)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json=_doc(issuer=_rebuilt_issuer(request, appends_port=appends_port))
+        )
+
+    _serve(monkeypatch, respond)
+    doc = await oidc._discover()
+    assert doc["issuer"] == issuer
 
 
 async def test_the_issuer_is_still_the_configured_one(monkeypatch) -> None:
@@ -136,7 +223,7 @@ async def test_the_token_and_revocation_calls_go_to_the_base(monkeypatch) -> Non
         )
 
     seen = _serve(monkeypatch, respond)
-    assert await oidc.refresh("idp-refresh") == oidc.Refreshed("idp-refresh", "idp-id")
+    assert await oidc.refresh("idp-refresh") == oidc.Refreshed("idp-refresh", "idp-id", "a")
     await oidc.revoke("idp-refresh")
     calls = [(str(r.url), r.headers["host"]) for r in seen[1:]]
     assert calls == [
@@ -144,6 +231,33 @@ async def test_the_token_and_revocation_calls_go_to_the_base(monkeypatch) -> Non
         (f"{_BASE}/oauth/revoke", "idp.example"),
     ]
     assert b"client_secret=shh" in seen[1].content  # the secret reaches the base alone
+
+
+@pytest.mark.parametrize(("status", "accepted"), [(200, True), (400, False), (503, False)])
+async def test_revoke_says_whether_the_identity_provider_accepted(
+    monkeypatch, status: int, accepted: bool
+) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json=_doc())
+        return httpx.Response(status)
+
+    _serve(monkeypatch, respond)
+    assert await oidc.revoke("idp-refresh") is accepted
+
+
+async def test_the_userinfo_read_goes_to_the_base(monkeypatch) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json=_doc(userinfo_endpoint=f"{_ISS}/userinfo"))
+        return httpx.Response(200, json={"sub": "u1", "email": "a@x.io", "email_verified": True})
+
+    seen = _serve(monkeypatch, respond)
+    claims = await oidc.with_userinfo({"sub": "u1", "email": "a@x.io"}, "at")
+    assert oidc.verified_email(claims) == "a@x.io"
+    request = seen[1]
+    assert (str(request.url), request.headers["host"]) == (f"{_BASE}/oauth/userinfo", "idp.example")
+    assert request.headers["authorization"] == "Bearer at"
 
 
 async def test_an_endpoint_on_another_host_goes_as_it_is(monkeypatch) -> None:
@@ -156,6 +270,7 @@ async def test_an_endpoint_on_another_host_goes_as_it_is(monkeypatch) -> None:
     await oidc.refresh("r")
     assert str(seen[1].url) == "https://tokens.example/t"
     assert seen[1].headers["host"] == "tokens.example"
+    assert not any(name.startswith("x-forwarded-") for name in seen[1].headers)
 
 
 async def test_no_call_follows_a_redirect(monkeypatch) -> None:
@@ -180,6 +295,7 @@ async def test_without_a_base_the_calls_go_to_the_issuer(monkeypatch) -> None:
     await oidc._discover()
     assert str(seen[0].url) == f"{_ISS}/.well-known/openid-configuration"
     assert seen[0].headers["host"] == "idp.example"
+    assert not any(name.startswith("x-forwarded-") for name in seen[0].headers)
 
 
 # ── the signing keys, fetched by PyJWT over a real socket ──────────────────
@@ -268,5 +384,12 @@ def test_a_bot_trusts_keys_never_go_through_the_base(monkeypatch) -> None:
     oidc.signing_key(f"{_ISS}/jwks.json", "t", sign_in=True)
     assert built == [
         (f"{_ISS}/jwks.json", {}),
-        (f"{_BASE}/oauth/jwks.json", {"Host": "idp.example"}),
+        (
+            f"{_BASE}/oauth/jwks.json",
+            {
+                "Host": "idp.example",
+                "X-Forwarded-Proto": "https",
+                "X-Forwarded-Host": "idp.example",
+            },
+        ),
     ]

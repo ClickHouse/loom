@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url";
 
 import { RECORDERS, WAITED, matchesTool, waitedScripts } from "../hooks/loom-record.mjs";
 import { READ_LOOKUP_TIMEOUT_MS } from "../lib/file-context.mjs";
+import { isLoomTool } from "../lib/mentor-hint.mjs";
 import { parsePayload } from "../lib/loom-client.mjs";
+import { ghIssueSearchInCommand, parseBashBulkSegments } from "../lib/shell-command.mjs";
 import { hostStarts } from "./hook-if.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -16,11 +18,15 @@ const manifest = JSON.parse(fs.readFileSync(path.join(here, "..", "hooks", "hook
 /** The script names hooks.json wires under `event`, for `tool` when it names
  *  one, and of those the ones the host starts for `input` when it is given. */
 function wired(event, tool, input) {
-  return manifest.hooks[event]
-    .filter((g) => tool === undefined || !g.matcher || g.matcher === "*" || matchesTool(g.matcher, tool))
-    .flatMap((g) => g.hooks)
-    .filter((h) => input === undefined || hostStarts(h, tool, input))
-    .map((h) => h.args[0].match(/hooks\/(loom-[a-z-]+)\.mjs$/)[1]);
+  return (
+    manifest.hooks[event]
+      .filter((g) => tool === undefined || !g.matcher || g.matcher === "*" || matchesTool(g.matcher, tool))
+      .flatMap((g) => g.hooks)
+      // With no input, the handlers every call starts: one with an `if` starts
+      // for the commands its rule takes.
+      .filter((h) => (input === undefined ? !h.if : hostStarts(h, tool, input)))
+      .map((h) => h.args[0].match(/hooks\/(loom-[a-z-]+)\.mjs$/)[1])
+  );
 }
 
 const TOOLS = [
@@ -35,58 +41,169 @@ const TOOLS = [
   "NotebookEdit",
   "Task",
   "WebFetch",
-  "mcp__plugin_loom_loom__loom_search",
+  "mcp__plugin_clickhouse-loom_loom__loom_search",
   "mcp__other__tool",
 ];
 
-test("the host starts at most one process per event, and per tool call before and after it", () => {
+test("the host starts at most one process per event", () => {
   // Hooks of one event run side by side, each a node process the host waits
-  // for: a second one costs a session a process start whatever it does.
+  // for: a second one costs a session a process start whatever it does. The
+  // person's SessionStart notice is the primer hook's systemMessage.
   for (const event of Object.keys(manifest.hooks)) {
     const perTool = /ToolUse/.test(event);
     for (const tool of perTool ? TOOLS : [undefined]) {
-      assert.ok(wired(event, tool).length <= 1, `${event} ${tool || ""}: ${wired(event, tool)}`);
+      // A handler with an `if` is counted by the next test.
+      const always = wired(event, tool);
+      assert.ok(always.length <= 1, `${event} ${tool || ""}: ${always}`);
     }
   }
+  assert.deepEqual(wired("SessionStart"), ["loom-session-start"]);
   for (const event of ["UserPromptSubmit", "PostToolUseFailure", "PreCompact", "Stop", "SessionEnd"]) {
     assert.deepEqual(wired(event), ["loom-record"], event);
   }
   for (const tool of TOOLS) assert.deepEqual(wired("PostToolUse", tool), ["loom-record"], tool);
 });
 
-test("before a shell command the host starts a process only for one that runs gh", () => {
-  // The shunt reads a shell command for one thing under Claude Code, a GitHub
-  // issue search the tracker record answers. Its reads and searches are the
-  // Read and Grep tools': a shell command the agent chose is never refused,
-  // and waits for no process.
+// The programs whose shell reads and searches the code hook judges under
+// Claude Code, one `if` handler each: a read (`cat` … `tac`, a `head`, `tail`
+// or `sed -n` slice), a search (`grep`, `rg`), an issue search (`gh`).
+const SHELL_PROGRAMS = ["cat", "bat", "less", "more", "nl", "tac", "head", "tail", "sed", "grep", "rg", "gh"];
+
+/** The handlers of the Bash group that start the code hook. */
+const shellShunts = () =>
+  manifest.hooks.PreToolUse.filter((g) => g.matcher === "Bash")
+    .flatMap((g) => g.hooks)
+    .filter((h) => h.args[0].endsWith("/hooks/loom-code-shunt.mjs"));
+
+test("the code hook has one Bash handler per program it judges, each the same command under a one-word if", () => {
+  const shunts = shellShunts();
+  // One program word per rule: a rule naming more than the command (`git grep *`)
+  // starts the hook for every command with `$()` or backticks.
+  assert.deepEqual(
+    shunts.map((h) => h.if),
+    SHELL_PROGRAMS.map((p) => `Bash(${p} *)`),
+  );
+  // Identical command, arguments and timeout: whichever starts, the same entry
+  // runs, ends by its 4 s deadline, and the host's 5 s stops a stuck one.
+  // Claude Code starts each handler whose `if` takes the call, identical or
+  // not: a pipe of two listed programs starts two (tests/e2e/agent-session.mjs).
+  const [{ if: _first, ...first }] = shunts;
+  assert.deepEqual(first, {
+    type: "command",
+    command: "node",
+    args: ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"],
+    timeout: 5,
+  });
+  for (const { if: _rule, ...rest } of shunts) assert.deepEqual(rest, first);
+  const readGrep = manifest.hooks.PreToolUse.find((g) => g.matcher === "Read|Grep").hooks;
+  assert.deepEqual(readGrep, [first]);
+  // Each program has a call the shell parser judges, so no handler is wired
+  // for a program the hook can never judge.
+  const reads = {
+    cat: "cat a.py",
+    bat: "bat a.py",
+    less: "less a.py",
+    more: "more a.py",
+    nl: "nl a.py",
+    tac: "tac a.py",
+    head: "head -n 40 a.py",
+    tail: "tail -n +40 a.py",
+    sed: "sed -n '1,40p' a.py",
+    grep: "grep -n renameTempPartAndAdd a.py",
+    rg: "rg renameTempPartAndAdd src",
+    gh: 'gh issue list --search "merge hangs"',
+  };
+  for (const program of SHELL_PROGRAMS) {
+    const command = reads[program];
+    assert.ok(
+      program === "gh" ? ghIssueSearchInCommand(command) : parseBashBulkSegments(command).length === 1,
+      command,
+    );
+  }
+});
+
+test("before a shell command the host starts the code hook only for a listed program, and the test limit for pytest", () => {
   const before = (command) => wired("PreToolUse", "Bash", { command });
-  for (const command of [
-    'grep -n "SerializedInstances" tests/db/test_writer.py',
-    "sed -n '120,160p' app/db/models/base.py",
-    "cat src/app.py",
+  // Thirty commands of a session that read no file through a listed program:
+  // none starts the code hook, so none waits for a process.
+  const quiet = [
+    "ls",
+    "ls -la src",
+    "git status",
+    "git status --short",
+    "git diff --stat",
+    "git log --oneline -20",
+    "git add -A",
+    'git commit -m "fix parser"',
+    "git checkout -b fix/parser",
+    "git grep -n renameTempPartAndAdd",
+    "npm test",
+    "npm run build",
+    "npm ci",
+    "make lint",
+    "make test-unit",
+    "cargo build",
+    "go test ./...",
+    "python -m mypy --no-incremental src/app.py",
+    "python3 scripts/check.py",
+    "node tests/run.mjs",
+    "pwd",
+    "echo done",
+    "mkdir -p build/out",
+    "rm -rf build",
+    "cp src/a.py /tmp/a.py",
+    "mv old.py new.py",
+    "find . -name '*.py'",
+    "wc -l src/app.py",
+    "awk 'NR>=1 && NR<=40' src/app.py",
     "cd /work/app && git diff --stat; ls",
-    "python -m pytest tests/test_app.py -q",
-    "sed -i s/a/b/ src/app.py",
-    "echo gh issue list",
+  ];
+  assert.equal(quiet.length, 30);
+  for (const command of quiet) assert.deepEqual(before(command), [], command);
+  // A listed program anywhere in the command starts its handler: once per
+  // program, so a command running two starts two, and the call's claim makes
+  // one of them judge it.
+  for (const [command, shunts] of [
+    ['grep -n "SerializedInstances" tests/db/test_writer.py', 1],
+    ["sed -n '120,160p' app/db/models/base.py", 1],
+    ["cat src/app.py", 1],
+    ["cd /work/app && head -40 src/app.py", 1],
+    ["FOO=1 rg needle src", 1],
+    ["sed -i s/a/b/ src/app.py", 1],
+    ['gh issue list --search "crash on startup"', 1],
+    ["cd /repo && gh search issues crash --repo acme/app", 1],
+    ["GH_PAGER=cat gh issue list --search crash | head", 2],
+    ["cat src/app.py | grep -n parse", 2],
   ]) {
+    assert.deepEqual(before(command), Array(shunts).fill("loom-code-shunt"), command);
+  }
+  // A program's name inside another word or an argument starts nothing.
+  for (const command of ["echo gh issue list", "catalog --list", "git log --grep fix", "less_is_more"]) {
     assert.deepEqual(before(command), [], command);
   }
-  for (const command of [
-    'gh issue list --search "crash on startup"',
-    "cd /repo && gh search issues crash --repo acme/app",
-    "GH_PAGER=cat gh issue list --search crash | head",
+  // A command that names pytest starts the test limit, and the code hook too
+  // for each listed program it runs (`tail`, `sed`).
+  for (const [command, scripts] of [
+    ["python -m pytest tests/test_app.py -q", ["loom-test-limit"]],
+    ["cd /work/app && TZ=UTC .venv/bin/pytest -q tests 2>&1 | tail -3", ["loom-code-shunt", "loom-test-limit"]],
+    [
+      "sed -i s/a/b/ src/app.py; python -m pytest -q -n8 tests/test_big.py tests/test_app.py",
+      ["loom-code-shunt", "loom-test-limit"],
+    ],
   ]) {
-    assert.deepEqual(before(command), ["loom-code-shunt"], command);
+    assert.deepEqual(before(command), scripts, command);
   }
+  // A command that does both starts both.
+  assert.deepEqual(before("gh pr checks; python -m pytest tests/test_app.py"), ["loom-code-shunt", "loom-test-limit"]);
   // The Read and Grep tools start it for every call: no `if` narrows them.
   assert.deepEqual(wired("PreToolUse", "Read", { file_path: "/repo/src/app.py" }), ["loom-code-shunt"]);
   assert.deepEqual(wired("PreToolUse", "Grep", { pattern: "x", path: "/repo" }), ["loom-code-shunt"]);
-  // The one `if` in the wiring, in the form the host reads: one permission rule.
+  // Every `if` in the wiring is one permission rule, of the two shapes the host reads.
   const narrowed = Object.values(manifest.hooks)
     .flat()
     .flatMap((g) => g.hooks.map((h) => [g.matcher, h.if]))
     .filter(([, rule]) => rule !== undefined);
-  assert.deepEqual(narrowed, [["Bash", "Bash(gh *)"]]);
+  assert.deepEqual(narrowed, [...SHELL_PROGRAMS.map((p) => ["Bash", `Bash(${p} *)`]), ["Bash", "Bash(*pytest*)"]]);
 });
 
 test("a script the launcher runs is never wired beside it", () => {
@@ -159,14 +276,14 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
   assert.deepEqual(waitedScripts("PostToolUseFailure", { tool_name: "Edit" }, { LOOM_MODE: "both" }), []);
   assert.deepEqual(after("Read", "both"), ["loom-file-context"]);
   assert.deepEqual(after("Grep", "both"), ["loom-file-context"]);
-  assert.deepEqual(after("mcp__plugin_loom_loom__loom_search", "both"), ["loom-mentor-hint"]);
+  assert.deepEqual(after("mcp__plugin_clickhouse-loom_loom__loom_search", "both"), ["loom-mentor-hint"]);
   assert.deepEqual(after("mcp__other__tool", "both"), []);
   assert.deepEqual(after("Glob", "both"), []);
   // A mode loads its own plane's scripts alone.
   assert.deepEqual(after("Bash", "code"), ["loom-test-gate"]);
   assert.deepEqual(after("Read", "code"), []);
   assert.deepEqual(after("Edit", "code"), ["loom-blast-radius"]);
-  assert.deepEqual(after("mcp__plugin_loom_loom__loom_code_grep", "code"), []);
+  assert.deepEqual(after("mcp__plugin_clickhouse-loom_loom__loom_code_grep", "code"), []);
   assert.deepEqual(after("Bash", "memory"), ["loom-file-context"]);
   assert.deepEqual(after("Edit", "memory"), []);
   const at = (event, mode, env = {}) => waitedScripts(event, {}, { LOOM_MODE: mode, ...env });
@@ -189,27 +306,39 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
   assert.deepEqual(at("SessionEnd", "both"), []);
 });
 
-test("at a prompt the launcher loads a lookup's script only where its option leaves the lookup on", () => {
+test("at a prompt the launcher loads a lookup's script, and loom-prompt-rows, only where its options leave it on", () => {
   const at = (env) => waitedScripts("UserPromptSubmit", {}, env);
   const PACK = { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" };
-  // The default install: the recall, and the code pointers' script, which sends
-  // them where the checkout is indexed, in a mode with the code plane.
-  assert.deepEqual(at({}), ["loom-prompt-pack", "loom-prompt-recall"]);
+  // The default install: the code pointers' script, which sends them where the
+  // checkout is indexed, in a mode with the code plane; loom-prompt-rows and
+  // the recall, in a mode with the memory plane.
+  assert.deepEqual(at({}), ["loom-prompt-pack", "loom-prompt-rows", "loom-prompt-recall"]);
   assert.deepEqual(at({ LOOM_MODE: "code" }), ["loom-prompt-pack"]);
-  assert.deepEqual(at({ LOOM_MODE: "memory" }), ["loom-prompt-recall"]);
+  assert.deepEqual(at({ LOOM_MODE: "memory" }), ["loom-prompt-rows", "loom-prompt-recall"]);
   // The pointers turned on, by the option or the variable.
-  assert.deepEqual(at(PACK), ["loom-prompt-pack", "loom-prompt-recall"]);
+  assert.deepEqual(at(PACK), ["loom-prompt-pack", "loom-prompt-rows", "loom-prompt-recall"]);
   assert.deepEqual(at({ LOOM_PROMPT_PACK: "on", LOOM_MODE: "code" }), ["loom-prompt-pack"]);
-  assert.deepEqual(at({ ...PACK, LOOM_MODE: "memory" }), ["loom-prompt-recall"]);
-  // Turned off, by the option, the variable or a value that names no setting.
-  assert.deepEqual(at({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }), ["loom-prompt-recall"]);
+  assert.deepEqual(at({ ...PACK, LOOM_MODE: "memory" }), ["loom-prompt-rows", "loom-prompt-recall"]);
+  // Turned off, by the option, the variable or a value that names no setting: loom-prompt-rows stays.
+  assert.deepEqual(at({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }), ["loom-prompt-rows", "loom-prompt-recall"]);
   assert.deepEqual(at({ LOOM_PROMPT_PACK: "off", LOOM_MODE: "code" }), []);
-  assert.deepEqual(at({ ...PACK, LOOM_PROMPT_PACK: "off" }), ["loom-prompt-recall"]);
-  assert.deepEqual(at({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "sometimes" }), ["loom-prompt-recall"]);
+  assert.deepEqual(at({ ...PACK, LOOM_PROMPT_PACK: "off" }), ["loom-prompt-rows", "loom-prompt-recall"]);
+  assert.deepEqual(at({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "sometimes" }), ["loom-prompt-rows", "loom-prompt-recall"]);
   // The recall turned off, or set to a value that names no mode.
-  assert.deepEqual(at({ LOOM_PROMPT_RECALL: "off" }), ["loom-prompt-pack"]);
-  assert.deepEqual(at({ CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always" }), ["loom-prompt-pack"]);
-  assert.deepEqual(at({ ...PACK, CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "off" }), ["loom-prompt-pack"]);
+  assert.deepEqual(at({ LOOM_PROMPT_RECALL: "off" }), ["loom-prompt-pack", "loom-prompt-rows"]);
+  assert.deepEqual(at({ CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always" }), ["loom-prompt-pack", "loom-prompt-rows"]);
+  assert.deepEqual(at({ ...PACK, CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "off" }), [
+    "loom-prompt-pack",
+    "loom-prompt-rows",
+  ]);
+  // The lines loom-prompt-rows prints are the test report's: its switch leaves the script unloaded, and the
+  // lookups as they are.
+  for (const off of [{ LOOM_TEST_REPORT: "off" }, { CLAUDE_PLUGIN_OPTION_TEST_REPORT: "false" }]) {
+    assert.deepEqual(at(off), ["loom-prompt-pack", "loom-prompt-recall"]);
+    assert.deepEqual(at({ ...off, LOOM_PROMPT_PACK: "off", LOOM_PROMPT_RECALL: "off" }), []);
+  }
+  // With both lookups off loom-prompt-rows is the one loaded.
+  assert.deepEqual(at({ LOOM_PROMPT_PACK: "off", LOOM_PROMPT_RECALL: "off" }), ["loom-prompt-rows"]);
   // Everything a prompt gets turned off: no script is loaded, whatever the others say.
   for (const silenced of [{ LOOM_PROMPT_CONTEXT: "off" }, { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }]) {
     assert.deepEqual(at({ ...PACK, LOOM_PROMPT_RECALL: "on", ...silenced }), []);
@@ -276,5 +405,34 @@ test("the Codex hooks.json carries only the fields Codex's strict parser accepts
         assert.match(h.command, / codex$/, "every Codex hook names its client as the third argument");
       }
     }
+  }
+});
+
+test("Loom MCP tools are matched by the hold", () => {
+  // Every server isLoomTool takes, also one registered under another name.
+  for (const tool of [
+    "mcp__plugin_clickhouse-loom_loom__loom_memory_set",
+    "mcp__loom__loom_search",
+    "mcp__loom-prod__loom_search",
+  ]) {
+    assert.ok(isLoomTool(tool), tool);
+    assert.deepEqual(wired("PreToolUse", tool), ["loom-tool-hold"], tool);
+  }
+  for (const tool of ["mcp__github__create_issue", "mcp__bloomy__get_quote", "mcp__heirloom__x", "Read", "Bash"]) {
+    assert.equal(isLoomTool(tool), false, tool);
+    assert.equal(wired("PreToolUse", tool).includes("loom-tool-hold"), false, tool);
+  }
+  // Codex runs PreToolUse for an MCP tool and honours its deny
+  // (e2e/agent-session.mjs --switch); its wiring holds the same tools.
+  const codex = JSON.parse(fs.readFileSync(path.join(here, "..", "..", "codex-plugin", "hooks", "hooks.json"), "utf8"));
+  const codexWired = (tool) =>
+    codex.hooks.PreToolUse.filter((g) => matchesTool(g.matcher, tool))
+      .flatMap((g) => g.hooks)
+      .map((h) => h.command.match(/hooks\/(loom-[a-z-]+)\.mjs/)[1]);
+  for (const tool of ["mcp__loom__loom_search", "mcp__loom-prod__loom_memory_set"]) {
+    assert.deepEqual(codexWired(tool), ["loom-tool-hold"], tool);
+  }
+  for (const tool of ["mcp__github__create_issue", "mcp__bloomy__get_quote", "shell", "apply_patch"]) {
+    assert.equal(codexWired(tool).includes("loom-tool-hold"), false, tool);
   }
 });

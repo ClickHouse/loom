@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ApiError } from "./errors";
+import { ApiError, errorRequestId } from "./errors";
 import { CONDITIONAL_SENTENCES, ERROR_CODE_PREFIXES, errorLine, humanizeError } from "./errorWords";
-import { errorRequestId } from "./format";
 
 // What the dashboard says for a failure (lib/errorWords.ts): one line that says what
 // happened and what to do, and names no cause it is not sure of.
@@ -38,6 +37,18 @@ describe("humanizeError", () => {
   it("swaps a known code prefix for its sentence and keeps the detail", () => {
     expect(humanizeError(new Error("AUTH_INVALID: token expired"))).toBe("Sign-in rejected: token expired.");
     expect(humanizeError("NOT_FOUND")).toBe("Not found; it may have been deleted, or be somewhere you can't read.");
+  });
+
+  // Fails if a form that sends a memory write shows a required suite's refusal as a bare
+  // code, or drops the server's sentence, which names the hash results are recorded under.
+  it("a suite's refusal reads as held by a required suite", () => {
+    expect(
+      humanizeError(
+        "CHECKS_REQUIRED: 'billing/refunds' is held by required regression suite 'finance' (revision 3, missing)",
+      ),
+    ).toBe(
+      "Held by a required regression suite: 'billing/refunds' is held by required regression suite 'finance' (revision 3, missing).",
+    );
   });
 
   it("passes an unknown code and the dashboard's own words through unchanged", () => {

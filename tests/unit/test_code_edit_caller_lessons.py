@@ -1,6 +1,8 @@
 """Edit lookups attach lessons for the forwarding source they return."""
 
+import asyncio
 import time
+import types
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -14,6 +16,7 @@ from server.code.domain.units import CodeUnit
 from server.memory.app import code_link_reads, code_plane_reads
 from server.memory.domain.use_guidance import guidance_for_row
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock
 
 REVISION = "a" * 40
 CONTENT_SHA = "b" * 64
@@ -249,3 +252,34 @@ async def test_verified_caller_requires_matching_fingerprint(
     direct = await code_plane_reads.lessons_for_symbol("org", "repo", **scope)
     assert [row["code_state"] for row in direct] == [ordinary]
     assert [row["code_state"] for row in verified] == (["fresh"] if confirmed else [])
+
+
+@pytest.mark.asyncio
+async def test_caller_lessons_are_read_eight_at_a_time_within_the_bound(monkeypatch):
+    """Twenty verified callers read their lessons at most eight at once; a read that waited
+    for its turn gets only the time left of the enrichment bound, and none once it ran out."""
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 1.0)
+    clock = ManualClock()  # the batch's clock: each round of reads takes 0.6 s of it
+    monkeypatch.setattr(edit_lessons, "time", types.SimpleNamespace(monotonic=clock.monotonic))
+    reading = peak = 0
+    given: list[float] = []
+
+    async def read(*_args: Any, seconds: float, **_kw: Any) -> list[dict[str, Any]]:
+        nonlocal reading, peak
+        start = clock.t
+        reading += 1
+        peak = max(peak, reading)
+        given.append(seconds)
+        await asyncio.sleep(0.01)
+        reading -= 1
+        clock.t = max(clock.t, start + 0.6)
+        return []
+
+    monkeypatch.setattr(enrich, "lessons_for_symbol", read)
+    definitions = [_unit(f"App.m{n}") for n in range(20)]
+    await edit_lessons.attach_verified_caller_lessons(
+        CodeEditContextInput(), "org", "repo", definitions, started=0.0
+    )
+    # the first round gets the whole second, the second what is left; the last four none
+    assert peak == 8
+    assert given == pytest.approx([1.0] * 8 + [0.4] * 8)

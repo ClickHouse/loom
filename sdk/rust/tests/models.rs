@@ -334,6 +334,22 @@ fn optional_search_disclosures_distinguish_absence_from_false_and_zero() {
 }
 
 #[test]
+fn category_register_answer_without_written_is_not_a_checked_write() {
+    use clickhouse_loom::NamespaceRegisterCategoryOutput;
+
+    // A server that does not check `if_match_sha256` answers without `written`.
+    let unchecked: NamespaceRegisterCategoryOutput =
+        serde_json::from_value(json!({"category_id": "c", "embedded": true})).unwrap();
+    assert_eq!(unchecked.written, None);
+    for wrote in [true, false] {
+        let checked: NamespaceRegisterCategoryOutput =
+            serde_json::from_value(json!({"category_id": "c", "embedded": true, "written": wrote}))
+                .unwrap();
+        assert_eq!(checked.written, Some(wrote));
+    }
+}
+
+#[test]
 fn code_lessons_preserve_map_field_access() {
     use clickhouse_loom::CodeCallersOutput;
 

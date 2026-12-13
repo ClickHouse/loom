@@ -583,6 +583,9 @@ async def test_a_reader_of_anothers_connected_source_gets_the_rule_and_no_select
 ) -> None:
     state, bag = world
     _reads(state, monkeypatch)
+    # A reader by the collection's grant as by the token: an administrator's grant would
+    # name the owner.
+    state.roles["operator"] = Role.VIEWER
     with request_work.bind(bag), acting_as(_operator(Role.VIEWER)):
         for answer in await _listed_and_inspected():
             assert not answer.owned_by_caller
@@ -609,6 +612,7 @@ async def test_sources_that_differ_only_in_hidden_fields_answer_one_rule_to_a_vi
         created_by="another-person",
     )
     _reads(state, monkeypatch, state.source, other)
+    state.roles["operator"] = Role.VIEWER
     with request_work.bind(bag), acting_as(_operator(Role.VIEWER)):
         one = await _listed_and_inspected("documents")
         two = await _listed_and_inspected("folders")
@@ -617,3 +621,51 @@ async def test_sources_that_differ_only_in_hidden_fields_answer_one_rule_to_a_vi
     # none of them reads the same rule for both.
     assert all(rule is not None and rule == rules[0] for rule in rules)
     assert rules[0] is not None and rules[0].later_matches is None
+
+
+async def test_an_administrator_reads_who_connected_a_source(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The collection's administrator, who is not the source's owner, is told whom to
+    ask to reconnect it and nothing the owner selected or synced."""
+    state, bag = world
+    _reads(state, monkeypatch)
+    with request_work.bind(bag), acting_as(_operator()):
+        for answer in await _listed_and_inspected():
+            assert answer.owner_subject == "person" and not answer.owned_by_caller
+            assert answer.items == answer.include == [] and answer.config == {}
+            assert answer.created_by == "" and answer.sync.status == ""
+            assert answer.access_rule is not None
+            assert answer.access_rule.model_dump() == _CHECKED | {"later_matches": None}
+            assert _FILE not in answer.model_dump_json()
+        assert bag.mirror_marked
+
+
+async def test_a_list_of_100_sources_checks_the_administrator_grant_once(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, bag = world
+    assert state.source is not None
+    listed = [
+        replace(
+            state.source,
+            name=f"documents-{n}",
+            source_id=f"{n:08d}-2222-4333-8444-555555555555",
+            owner_subject=f"person-{n}",
+        )
+        for n in range(100)
+    ]
+    _reads(state, monkeypatch, *listed)
+    checked: list[tuple[str, str, Role]] = []
+
+    async def administers(org: str, namespace: str, role: Role, **_kw: Any) -> bool:
+        checked.append((org, namespace, role))
+        return True
+
+    monkeypatch.setattr(sources.authz, "row_in_scope", administers)
+    with request_work.bind(bag), acting_as(_operator()):
+        listing = await sources.handle_knowledge_source_list(
+            KnowledgeSourceListInput(org="team", namespace="shared-space")
+        )
+    assert [e.owner_subject for e in listing.sources] == [f"person-{n}" for n in range(100)]
+    assert checked == [("team", "shared-space", Role.ADMIN)]

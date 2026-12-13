@@ -61,7 +61,7 @@ async def _rows_along_chains(
     for _ in range(hops + 1):
         rows = await ch.query_all(
             f"""
-            SELECT toString(memory_id) AS id, memory_key, value, user_id,
+            SELECT toString(memory_id) AS id, memory_key, value, agent, user_id, session_id,
                    toString(content_sha256) AS content_sha256, valid_at, updated_at,
                    status, superseded_by, tombstoned_at, {GRAPH_HOLDER_SQL} AS holds_facts
             FROM loom.memory FINAL
@@ -161,6 +161,21 @@ async def follow_row_supersessions(
     return FollowOutcome(closed, inserted, unfollowed)
 
 
+async def kept_links(
+    input: Any, pairs: list[tuple[str, str]], *, ch: Any, hops: int = _CHAIN_HOPS
+) -> list[tfr.RowLink]:
+    """The links `follow_row_supersessions` writes for the triples the winners of
+    `pairs` keep (`FollowPlan.links`), planned and merged as it plans and merges them,
+    for a caller that writes links and closes nothing."""
+    canonical_pairs = [(_canonical_id(lo), _canonical_id(wi)) for lo, wi in pairs]
+    followed = [(lo, wi) for lo, wi in canonical_pairs if lo and wi]
+    plans: list[tfr.FollowPlan] = []
+    for i in range(0, len(followed), _FOLLOW_CHUNK):
+        plan, _unread = await _plan_chunk(input, followed[i : i + _FOLLOW_CHUNK], ch=ch, hops=hops)
+        plans.append(plan)
+    return tfr.merge_plans(plans).links
+
+
 class _Held(NamedTuple):
     """A pair still retired behind its winner; `head` is the live end of the
     winner's chain, None when that end is deleted or erased."""
@@ -253,6 +268,8 @@ def _supersession(
         winner_id=head_id,
         winner_sha256=str(head.get("content_sha256") or ""),
         winner_user_id=str(head.get("user_id") or ""),
+        winner_agent=str(head.get("agent") or ""),
+        winner_session_id=str(head.get("session_id") or ""),
         loser_triples=stated.get(str(lo["id"]), frozenset()),
         winner_triples=stated.get(head_id, frozenset()),
         loser_inferred=frozenset(hashes.get(str(lo["id"]), {})),

@@ -15,10 +15,12 @@ from typing import Any
 
 import pytest
 
+from server.core import ttl_cache
 from server.identity.app import namespace_audit as na
 from server.memory.app import namespace_health as nh
 from server.observability import degradations
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock
 
 
 class _CH:
@@ -148,20 +150,26 @@ def test_full_audit_with_sample_limit_zero_keeps_totals_and_drops_samples(
     assert out.criticals >= 2 and not out.healthy
 
 
-def test_service_caches_by_ttl_with_an_injected_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    c = ManualClock(t=1000.0)
+    for mod in (ttl_cache, nh):
+        monkeypatch.setattr(mod, "time", c)
+    return c
+
+
+def test_service_caches_by_ttl(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     ch = _wire(monkeypatch, _SICK)
-    t = [1000.0]
-    clock = lambda: t[0]  # noqa: E731
-    first = asyncio.run(nh.namespace_health("o", "ns", clock=clock))
+    first = asyncio.run(nh.namespace_health("o", "ns"))
     n = len(ch.sqls)
-    t[0] += 3599.0
-    again = asyncio.run(nh.namespace_health("o", "ns", clock=clock))
+    clock.advance(3599.0)
+    again = asyncio.run(nh.namespace_health("o", "ns"))
     assert again is first and len(ch.sqls) == n  # served from the cache
-    t[0] += 2.0
-    third = asyncio.run(nh.namespace_health("o", "ns", clock=clock))
+    clock.advance(2.0)
+    third = asyncio.run(nh.namespace_health("o", "ns"))
     assert third is not first and len(ch.sqls) == 2 * n  # TTL passed: recomputed
     # Another namespace is its own entry.
-    asyncio.run(nh.namespace_health("o", "other", clock=clock))
+    asyncio.run(nh.namespace_health("o", "other"))
     assert len(ch.sqls) == 3 * n
 
 
@@ -173,23 +181,21 @@ def test_zero_ttl_disables_without_touching_the_store(monkeypatch: pytest.Monkey
 
 
 def test_lookup_failure_returns_none_never_raises_and_is_held_briefly(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
     ch = _wire(monkeypatch, {M_LIVE: RuntimeError("ch down")})
-    t = [0.0]
-    clock = lambda: t[0]  # noqa: E731
-    assert asyncio.run(nh.namespace_health("o", "ns", clock=clock)) is None
+    assert asyncio.run(nh.namespace_health("o", "ns")) is None
     n = len(ch.sqls)
-    t[0] += settings.memory_namespace_health_failure_ttl_s - 1
+    clock.advance(settings.memory_namespace_health_failure_ttl_s - 1)
     degradations.begin()
-    assert asyncio.run(nh.namespace_health("o", "ns", clock=clock)) is None
+    assert asyncio.run(nh.namespace_health("o", "ns")) is None
     assert len(ch.sqls) == n  # the failure is remembered, not retried on every pack
     # and every pack it answers says so
     assert [d.split(" (")[0] for d in degradations.current()] == [
         "context.pack: namespace_health_dropped"
     ]
-    t[0] += 2
-    asyncio.run(nh.namespace_health("o", "ns", clock=clock))
+    clock.advance(2)
+    asyncio.run(nh.namespace_health("o", "ns"))
     assert len(ch.sqls) > n
 
     # A client that cannot even be built is the same answer.
@@ -203,10 +209,10 @@ def test_lookup_failure_returns_none_never_raises_and_is_held_briefly(
 
 def test_cache_is_size_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     _wire(monkeypatch, _WELL)
-    monkeypatch.setattr(nh, "CACHE_MAX_ENTRIES", 3)
+    monkeypatch.setattr(nh._cache, "_maxsize", 3)
     for i in range(5):
         asyncio.run(nh.namespace_health("o", f"ns{i}"))
-    assert len(nh._cache) == 3
+    assert len(nh._cache) == 3 and ("o", "ns0") not in nh._cache
 
 
 def test_healthy_namespace_renders_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

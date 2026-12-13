@@ -37,16 +37,17 @@ export interface CodeRepoSummary {
   indexed_at: string;
   last_refresh_at: string;
   counts: Record<string, number>;
-  /** false only for admin-shaped callers without a grant: the entry is shown
-   *  so it can be adopted, but nothing can be read until then. */
+  /** Whether the caller may read code; a false row carries permitted request-only or
+   *  adoption metadata without populated index counts or watermarks. */
   readable?: boolean;
   /** How the namespace is joined and where the caller stands. `open` joins at once
    *  (read-only); `approval` pends on a maintainer; `closed` is not joinable. `my_status`
    *  is `member` with a live grant, `pending` with a request on file, else `none`. */
   join_policy?: "open" | "approval" | "closed";
   my_status?: "none" | "pending" | "member";
-  /** The caller's active role on the entry ("admin" = maintainer), where the entry came
-   *  from, and a self-service entry's first-index stage (queued → cloning → indexing →
+  /** The caller's active role on the entry ("admin" = maintainer; a delegated token's is
+   *  the role its gate admits it at, so its own grant alone may leave it ""), where the entry
+   *  came from, and a self-service entry's first-index stage (queued → cloning → indexing →
    *  ready | error) with a JSON detail. */
   my_role?: "" | "viewer" | "writer" | "admin";
   source?: "config" | "registry";
@@ -75,6 +76,22 @@ export interface CodeRepoSummary {
   /** The trackers this branch links, primary first ([] = none), on a row the caller
    *  maintains; null/absent for a reader. */
   bound_trackers?: string[] | null;
+  /** The repository's Markdown files as documents, the same on every branch row; absent on
+   *  a row the caller may not read and from a server without the option. */
+  documents?: CodeRepoDocuments | null;
+}
+
+/** The option (`code.repo.set_documents`) and what the last ingest pass that brought the
+ *  files over left: `count` documents at commit `head` ("" before the first such pass),
+ *  `left_out` selected files past the deployment's bound on one source's documents. */
+export interface CodeRepoDocuments {
+  enabled: boolean;
+  paths: string[];
+  link_template: string;
+  namespace: string;
+  count: number;
+  head: string;
+  left_out: number;
 }
 
 export interface CodeRepoAddResult {
@@ -94,7 +111,8 @@ export interface CodeRepoAddResult {
   skipped?: { branch: string; reason: string }[];
 }
 
-/** Any signed-in person adds a repository index and becomes its first maintainer; the worker clones and builds it. */
+/** Any signed-in person adds a repository index and becomes its first maintainer (through a delegated token,
+ *  the account that created it does); the worker clones and builds it. */
 export async function addCodeRepo(
   org: string,
   body: {
@@ -166,7 +184,7 @@ export async function removeCodeRepo(org: string, namespace: string): Promise<Co
 
 /** A maintainer sets a repository's access — classification and join policy. Opening a
  *  restricted index needs `confirm` = namespace (the page passes it after the person
- *  types it); a restricted index is never `open`. */
+ *  types it); this op never sets a restricted index `open`. */
 export interface CodeRepoSetAccessResult {
   org: string;
   namespace: string;
@@ -214,6 +232,25 @@ export async function setCodeRepoSource(
   tracker_namespaces: string[],
 ): Promise<CodeRepoSetSourceResult> {
   return post<CodeRepoSetSourceResult>("/v1/code.repo.set_source", { org, namespace, tracker_namespaces });
+}
+
+/** The option as stored: the server trims the globs, and stores its default glob (every
+ *  `.md` file) when none is sent. */
+export interface CodeRepoSetDocumentsResult {
+  org: string;
+  namespace: string;
+  enabled: boolean;
+  paths: string[];
+  link_template: string;
+}
+/** A maintainer turns the repository's Markdown files into documents, or off, on its trunk
+ *  code namespace; the ingest pass brings the files over, or retires the documents it wrote. */
+export async function setCodeRepoDocuments(
+  org: string,
+  namespace: string,
+  option: { enabled: boolean; paths: string[]; link_template: string },
+): Promise<CodeRepoSetDocumentsResult> {
+  return post<CodeRepoSetDocumentsResult>("/v1/code.repo.set_documents", { org, namespace, ...option });
 }
 
 /** A maintainer indexes another branch of a repository they maintain. */
@@ -374,6 +411,41 @@ export async function codeCallees(id: CodeId, name: string): Promise<CodeEdgesRe
     max_nodes: 100,
     include_lessons: false,
   });
+}
+
+export interface CodeDiagramNode {
+  id: string;
+  label: string;
+  path: string;
+  line: number;
+  symbol_id: string;
+  touched: boolean;
+}
+
+export interface CodeDiagram {
+  summary: string;
+  as_of: string;
+  tier: string;
+  epistemic: string;
+  causes: string[];
+  mermaid: string;
+  nodes: number;
+  edges: number;
+  truncated: boolean;
+  omitted_nodes: number;
+  omitted_edges: number;
+  node_index: CodeDiagramNode[];
+  cached: boolean;
+  trace_run_id: string;
+}
+
+// A definition's unit_id, or a name when the unit has no id (the code.symbol forms).
+export type CodeDiagramAsk = { kind: "calls"; symbol_id: string } | { kind: "calls"; name: string };
+
+// The dashboard sends no max_nodes, max_edges, depth or direction: the server's defaults are
+// the reviewer's view.
+export async function codeDiagram(id: CodeId, ask: CodeDiagramAsk, opts: RequestOpts = {}): Promise<CodeDiagram> {
+  return post<CodeDiagram>("/v1/code.diagram", { ...id, ...ask }, opts.signal);
 }
 
 export async function codeMap(

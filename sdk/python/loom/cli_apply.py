@@ -12,8 +12,14 @@ import argparse
 APPLY_HINT = "dry run: nothing was sent; re-run with --apply to send it"
 
 
-def add_apply_flags(p: argparse.ArgumentParser, *, sends: str) -> None:
-    """`--apply` (which `sends`) and `--dry-run` (the default), mutually exclusive."""
+def add_apply_flags(
+    p: argparse.ArgumentParser,
+    *,
+    sends: str,
+    dry_run: str = "print what --apply would send, send nothing",
+) -> None:
+    """`--apply` (which `sends`) and `--dry-run` (the default, which does what `dry_run`
+    says), mutually exclusive."""
     pair = p.add_mutually_exclusive_group()
     pair.add_argument(
         "--apply", dest="dry_run", action="store_false", help=f"{sends} (default: dry run)"
@@ -22,6 +28,6 @@ def add_apply_flags(p: argparse.ArgumentParser, *, sends: str) -> None:
         "--dry-run",
         dest="dry_run",
         action="store_true",
-        help="print what --apply would send, send nothing (the default)",
+        help=f"{dry_run} (the default)",
     )
     p.set_defaults(dry_run=True)

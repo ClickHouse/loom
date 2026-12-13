@@ -35,7 +35,7 @@ from server.observability import invocation
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
 from server.operations.toolsets import hidden_from_mcp, resolve_toolset
-from server.transport.arg_check import bounded_json_string_size
+from server.transport.arg_check import bounded_json_string_size, names_fit
 from server.transport.mcp_config import _ok
 from server.transport.mcp_ledger import emit_token_refusal
 
@@ -43,7 +43,19 @@ LOOM_OP_TOOL_NAME = "loom_op"
 # The code for a name no op (or tool) answers to, direct or through loom_op.
 UNKNOWN_OP = "UNKNOWN_OP"
 _HELP = {"", "help", "ops", "list", "catalog", "?"}
+# The keys each kind of `loom_op` call reads. Any other is an argument in the wrong place:
+# dropped, the op would run on its defaults and answer for a scope nobody named.
+_HELP_KEYS = frozenset({"op", "query"})
+_OP_KEYS = frozenset({"op", "arguments"})
+# Values that drop nothing: a client that sends every listed property sends the other
+# kind's key empty.
+_EMPTY: tuple[Any, ...] = (None, "", {})
 _CATALOG_LIMIT = 15
+
+
+def _stray(args: dict[str, Any], reads: frozenset[str]) -> list[str]:
+    """The keys of `args` its kind of call does not read and that hold a value."""
+    return sorted(k for k, v in args.items() if k not in reads and v not in _EMPTY)
 
 
 def _purpose(op: Any) -> str:
@@ -58,7 +70,7 @@ def _purpose(op: Any) -> str:
 def _required(op: Any) -> list[str]:
     from server.transport.arg_feedback import required_args
 
-    return required_args(op.input_model)
+    return required_args(op)
 
 
 def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
@@ -69,7 +81,7 @@ def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
 
     model = op.input_model
     row: dict[str, Any] = {"op": op.name, "required": [shaped(model, n) for n in _required(op)]}
-    optional = [shaped(model, n) for n in optional_args(model)]
+    optional = [shaped(model, n) for n in optional_args(op)]
     if optional:
         row["optional"] = optional
     row["purpose"] = _purpose(op) if purpose is None else purpose
@@ -102,6 +114,12 @@ def reachable(op: Operation, toolset: str | None) -> bool:
 def _routed(op: Operation, writes: bool) -> bool:
     """`reachable` for a connection whose `routes_writes` is already known."""
     return not is_hidden(op.name) and (op.read_only or writes)
+
+
+def callable_on_listing(op: Operation, listed: Set[str], *, writes: bool) -> bool:
+    """Whether a client of the listing whose tool names are ``listed`` can call ``op``:
+    the listing carries its tool, or carries `loom_op`, which routes it."""
+    return op.mcp_tool_name in listed or (LOOM_OP_TOOL_NAME in listed and _routed(op, writes))
 
 
 # Tool name → op: how a `tools/call` resolves its op, and how prose naming a
@@ -198,7 +216,7 @@ def loom_op_description(listed: Set[str], *, writes: bool) -> str:
         '{"op": "help", "query": "<words>"} finds ops and arguments; then '
         '{"op": "memory.related", "arguments": {"memory_key": "deploy_day"}}.\n'
         f'"(via loom_op)" routes here.{such_as} '
-        "Prefer a fitting listed tool; identity and namespace default as usual."
+        "Prefer a fitting listed tool; identity and a memory namespace default as usual."
     )
 
 
@@ -257,6 +275,11 @@ def catalog(
 _COPY_RULE_PERSON = (
     "only a person saves or deletes a copy rule: tell the user; memory.copy_rule.list reads them"
 )
+# One text for both group edits: a maintainer makes them outside the chat.
+_REPO_GROUP_EDIT = (
+    "a maintainer of every member edits repository groups on the Repositories page or "
+    "with loom repo-group set; list them with code.repo_group.list"
+)
 _INSTEAD: dict[str, str] = {
     "memory.append_batch": "a native session client appends its history; nothing to call",
     "memory.bulk_set": "call memory.set once per fact; a batch saves no round trip here",
@@ -273,7 +296,7 @@ _INSTEAD: dict[str, str] = {
     "memory.copy_rule.delete": _COPY_RULE_PERSON,
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "knowledge.search": "call loom_search",
-    "conversation.search": "call loom_search",
+    "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
     "namespace.list": "call namespace.list_mine",
     "run.list": "call run.get with a run id",
     "code.context_packs": "call code.context_pack with the pr_number you want",
@@ -287,6 +310,10 @@ _INSTEAD: dict[str, str] = {
     # Ops a client program calls, not a person: the agent's nearest op, or nothing to call.
     "ui.vitals": "the dashboard posts its own paint timings; nothing to call",
     "code.outcome": "the plugin's hooks report what was done with a code answer; nothing to call",
+    "code.changed_paths": (
+        "the code hook asks which files changed between two commits; nothing to call"
+    ),
+    "code.hook_events": "the code hook posts what it checked; nothing to call",
     "code.coverage.watch": (
         "a bot's watch on its own inbox; for the commit the index has reached, call "
         "code.index_status"
@@ -294,6 +321,8 @@ _INSTEAD: dict[str, str] = {
     "code.coverage.unwatch": "a bot's watch on its own inbox; nothing to call",
     "code.scip_ingest": "a CI job uploads the SCIP index; nothing to call",
     "code.scip_status": "a CI job uploads the SCIP index and polls its batch; nothing to call",
+    "code.repo_group.set": _REPO_GROUP_EDIT,
+    "code.repo_group.delete": _REPO_GROUP_EDIT,
     # The answers an agent is graded against stay out of its context.
     "knowledge.suites.publish": (
         "file the case with knowledge.suites.add_draft; a maintainer publishes it"
@@ -341,6 +370,19 @@ def hidden_refusal(
         "error": f"{name} exists but is not callable on this MCP connection",
         "code": "OP_NOT_ON_MCP",
         "instead": instead,
+    }
+
+
+def _envelope_refusal(keys: list[str], reads: str, hint: str) -> dict[str, Any]:
+    """The refusal of a `loom_op` call carrying `keys` beside the ones it `reads`. The keys
+    are named only when they can be echoed (`names_fit`), as a private op's are."""
+    body: dict[str, Any] = {"code": "UNKNOWN_ARGUMENT", "hint": hint}
+    if names_fit(keys):
+        named = ", ".join(repr(k) for k in keys)
+        return {"error": f"{reads}, not {named}; nothing ran", **body, "ignored_args": keys}
+    return {
+        "error": f"{reads}; a key beside them is too large or invalid to name; nothing ran",
+        **body,
     }
 
 
@@ -405,11 +447,36 @@ def invalid_private_request_id(req: dict[str, Any]) -> bool:
     return True
 
 
+def _named(name: str) -> Operation | None:
+    """The op `loom_op` names `name` (`memory_get` for `memory.get` too); never a hidden
+    op."""
+    for candidate in (name, name.replace("_", ".", 1)):
+        op = OPERATIONS_BY_NAME.get(candidate)
+        if op is not None and not is_hidden(op.name):
+            return op
+    return None
+
+
+def op_of(req: Any) -> tuple[Operation | None, Any]:
+    """The op a `tools/call` names and its arguments, read without a store: `loom_op`'s
+    `op` as `route` resolves it, else the tool's own op. (None, arguments) for a call
+    that names no op (`loom_op` help, an unknown name, `loom_activate`)."""
+    params = req.get("params") if isinstance(req, dict) else None
+    if not isinstance(params, dict):
+        return None, None
+    name, args = params.get("name"), params.get("arguments")
+    if name == LOOM_OP_TOOL_NAME and isinstance(args, dict):
+        return _named(str(args.get("op") or "").strip()), args.get("arguments")
+    return TOOLS_BY_NAME.get(str(name or "")), args
+
+
 def route(
     req: Any, *, toolset: str | None, auth: Any, schema_profile: str | None = None
 ) -> tuple[Any, dict[str, Any] | None]:
     """`(req, None)` unchanged unless it is a `loom_op` call; the rewritten
-    `tools/call` for a real op; or `(req, response)` for help / unknown ops.
+    `tools/call` for a real op; or `(req, response)` for help, and for the refusal of a
+    hidden, unknown or unrouted op, a key the call's kind does not read
+    (`_envelope_refusal`) or a non-object `arguments`.
     `auth` is the verified token (None in open mode) a refusal is ledgered as.
     ``toolset`` and ``schema_profile`` are the URL's selectors."""
     if not isinstance(req, dict) or req.get("method") != "tools/call":
@@ -426,11 +493,14 @@ def route(
         return req, None  # `_call_tool` refuses `loom_op` on the assistant toolset
     name = str(args.get("op") or "").strip()
     if name.lower() in _HELP:
+        if stray := _stray(args, _HELP_KEYS):
+            reads = "loom_op help reads only op and query"
+            body = _envelope_refusal(stray, reads, 'call {"op": "help", "query": "<words>"}')
+            return req, _result(req.get("id"), body, error=True)
         invocation.name_call("loom_op.help")
         return req, _result(req.get("id"), catalog(str(args.get("query") or ""), toolset=toolset))
     # a hidden op is not here, so its name gets hidden_refusal
-    by_name = {op.name: op for op in ALL_OPERATIONS if not is_hidden(op.name)}
-    op = by_name.get(name) or by_name.get(name.replace("_", ".", 1))
+    op = _named(name)
     writes = routes_writes(toolset)
     if op is None and (hidden := hidden_refusal(name, toolset, schema_profile)) is not None:
         emit_token_refusal(name, auth, error_code="OP_NOT_ON_MCP")
@@ -438,7 +508,7 @@ def route(
     if op is None or not _routed(op, writes):
         if op is not None:  # a write on a read-only connection
             emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP)
-        routed = [n for n, o in by_name.items() if _routed(o, writes)]
+        routed = [o.name for o in ALL_OPERATIONS if _routed(o, writes)]
         near = difflib.get_close_matches(name, routed, n=5, cutoff=0.6)
         body = {
             "error": f"no op {name!r} reachable here"
@@ -447,11 +517,25 @@ def route(
             "did_you_mean": near,
             # The near ops' args ride the refusal, so the retry needs no help
             # call.
-            "ops": [_row(by_name[n]) for n in near[:3]],
+            "ops": [_row(OPERATIONS_BY_NAME[n]) for n in near[:3]],
             "hint": 'loom_op {"op": "help", "query": "<words>"} lists ops',
         }
         return req, _result(req.get("id"), body, error=True)
-    raw = args.get("arguments")
-    inner: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
-    rewritten = {**req, "params": {**params, "name": op.mcp_tool_name, "arguments": inner}}
+    raw = args.get("arguments") or {}  # an empty value is no arguments, as for a listed tool
+    stray = _stray(args, _OP_KEYS)
+    if stray or not isinstance(raw, dict):
+        hint = f'send its arguments as an object: {{"op": "{op.name}", "arguments": {{...}}}}'
+        if stray:
+            code = "UNKNOWN_ARGUMENT"
+            body = _envelope_refusal(stray, "loom_op reads only op and arguments", hint)
+        else:
+            # A JSON string or a list the model wrote: a tool result, so it reads the hint.
+            code = "VALIDATION_FAILED"
+            error = "loom_op 'arguments' must be a JSON object; nothing ran"
+            body = {"error": error, "code": code, "hint": hint}
+        emit_token_refusal(op.name, auth, error_code=code)
+        # The op's arguments ride the refusal, so the retry needs no help call.
+        row = {k: v for k, v in _row(op).items() if k != "purpose"}
+        return req, _result(req.get("id"), {**body, **row}, error=True)
+    rewritten = {**req, "params": {**params, "name": op.mcp_tool_name, "arguments": dict(raw)}}
     return rewritten, None

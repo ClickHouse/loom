@@ -178,3 +178,12 @@ def test_a_proposed_decision_reads_as_proposed() -> None:
     assert (
         stmt.memory_value(payload) == "Spill the join? Decided spill by buckets because RAM caps."
     )
+
+
+def test_unproposed() -> None:
+    assert stmt.unproposed("Proposed postgres because it is there.") == (
+        "Postgres because it is there."
+    )
+    assert stmt.unproposed("Pick a store. Proposed postgres.") == "Pick a store. Postgres."
+    assert stmt.unproposed("Rejected: Proposed postgres.") == "Rejected: Proposed postgres."
+    assert stmt.unproposed("Decided postgres.") == "Decided postgres."

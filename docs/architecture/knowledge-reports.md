@@ -21,7 +21,11 @@ flowchart LR
 ## Filing a report
 
 A report has a kind (`missing`, `incorrect` or `outdated`), the problem in the reporter's
-words, an optional suggested correction and, except for missing knowledge, a target:
+words, an optional suggested correction and, except for missing knowledge, a target. A
+missing-knowledge report is filed in the namespace that should hold the knowledge: in a
+namespace whose curator mode is `assist`, a pass may draft an answer to it from that
+namespace's shared documents ([a report as a question](curator.md#a-report-as-a-question)).
+The target is one of:
 
 | Target     | `target_key`   | `target_version`   | `target_sha256`                             |
 | ---------- | -------------- | ------------------ | ------------------------------------------- |
@@ -48,13 +52,21 @@ edited row's hash. A
 memory version is a nanosecond timestamp above 2^53, which a JavaScript number rounds, so
 `target_version` also takes a decimal string and a report carries `target_version_text`,
 the same version as a string, as `memory.get` carries `version_text`.
-Evidence is references only, `gap:<id>`, `reflection:<id>` or `run:<id>`, at most 20
+Evidence is references only, `gap:<id>`, `reflection:<id>`, `run:<id>` or
+`schema_check:<result id>`, at most 20
 distinct ones, never copied text. Each reference, and the report's `run_id`, is checked as
 the caller would read what it points at (`server/knowledge/app/report_refs.py`): a run of
 the namespace, the reflection memory at that key under the report's identity tuple, and a
 gap of the latest build, which only namespace admins read, and only while
 `knowledge.gaps.list` shows them one (`listed` in `server/knowledge/app/gaps.py`): with
-gaps or query capture off, a build stored until its TTL ends is not read. A write that
+gaps or query capture off, a build stored until its TTL ends is not read. A
+`schema_check:` reference names a result of a [schema check](schema-checks.md) by the
+`result_id` `knowledge.schema_checks.run` and `knowledge.schema_checks.get` serve, a UUID
+in lower case with hyphens. It is read as a result of the report's own target in the
+report's namespace: the shared memory row or the namespace's own document the report is
+about. A report about one user's or one session's memory, about a mirrored copy of a
+document, or with no target cites none, and a result that erasure removed stops being
+served while the report still reads. A write that
 cites one the caller cannot read is refused as not found, and a read serves only those
 the caller can read then. A `run_id` of `-`, which the SDKs send on a call that names no
 run, means no run, as an empty one does: no run is checked and the report stores an empty
@@ -119,6 +131,64 @@ new row, so a repeat that names the version it read answers 409, and one that na
 none files a report on the new row. A retry with the same Idempotency-Key replays the
 first answer either way.
 
+### The search a report names
+
+A report with no target can name the search that found nothing usable, in `search`:
+
+| Field                                        | Holds                                                                                                                                |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `request_id`                                 | The `X-Request-Id` of the search's response: 1 to 64 letters, digits, `.`, `_` or `-`, the form the transport accepts                |
+| `op`                                         | `search.query`, `memory.search` or `knowledge.search`                                                                                |
+| `abstain_code`, `term_leg`, `retrieval_risk` | The verdict the caller read on the answer, each up to 40 lower-case letters and underscores, so a code a later build answers is kept |
+| `degraded`                                   | Up to 8 entries of the answer's `degraded`, each up to 200 characters                                                                |
+| `hits`                                       | Up to 20 of the items the search served: a `kind` (`memory` or `document`), a `key` and a `version`, a number or its decimal text    |
+
+Any other field in `search` or in a hit is a 422, and so is a `search` on a report that
+names a target. The reference holds no query and no text of an answer. It is the
+caller's account of the search: the server confirms no field of it, a request id that no
+search answered is stored as sent, and every read serves it with `client_reported: true`.
+A hit sent twice under one kind and key is stored once, and the stored form, compact
+JSON, is at most 16 KB (`check_search` and `search_text` in
+`server/knowledge/domain/reports.py`).
+
+A caller reads the request id where its transport shows it: the `X-Request-Id` header
+of an HTTP answer, the response object of an SDK, or `loom call --show-request-id`. An
+MCP client reads no header, so the MCP result of a `loom_search` that found nothing
+usable carries the id of its call, as the last line of its text (`Request id: <id>`)
+and as the key `request_id`. One function decides which results those are
+(`found_nothing_usable` in `server/transport/mcp_outcome.py`; the rule is on
+[MCP clients](../features/integrations/mcp-clients.md#a-search-that-found-nothing-usable)),
+and a result with a usable memory or knowledge hit carries neither.
+
+The reference is stored once, with the first filing. A repeat of the report returns it
+as it stands with the search it was filed with, whatever the repeat sends, and an update
+or added evidence carries the search to the next version unchanged. No op adds a search
+to a filed report or replaces one.
+
+As the report is filed, one statement reads the read record for its hits (`recorded` in
+`server/memory/app/read_receipts.py`), after every check of the filing and before the
+report's claim. A hit is stored `recorded: true` when a
+[receipt](read-receipts.md#reading-the-table) of the last day in the report's namespace
+holds its kind and key under the reference's request id and the subject of the token
+that files the report. The mark is a hint:
+
+- It is made once. A receipt is written after the search answers, so a report filed
+  before its receipts land marks none of them, and a later read does not look again.
+- It compares no version: a receipt holds the version of the row the answer's text came
+  from, which can differ from the one the search served.
+- A hit the search served from another namespace has its receipt there, and is not
+  marked in this one.
+- A passage hit is recorded under its parent row's key, so a passage sent by its own key
+  is not marked.
+- A search that read a mirrored source writes no receipt, so none of its hits is marked.
+- With authentication off every caller has the empty subject, so a receipt any caller
+  left under the request id marks the hit.
+- With `read_receipts_enabled` off no statement runs and nothing is marked. A read of
+  the record that fails marks nothing either: the report is filed, and the answer's
+  `degraded` lists `knowledge: search_hits_unmarked` with the kind of the failure.
+
+So `recorded: false` does not say that the search did not serve the hit.
+
 ## Reading reports
 
 `knowledge.reports.get` serves a report to its reporter and to the namespace's admins;
@@ -133,7 +203,25 @@ did not file it or whose person cannot be folded, true for every caller with aut
 `target_agent`, `target_user_id` and `target_session_id` are the identity tuple of the
 memory row the report is about, as this read found it, so a client can open that row
 with `memory.get`. They are empty for a document, for a report with no target and for a
-target the caller cannot read now, the reporter included.
+target the caller cannot read now, the reporter included. While an `incorrect` or
+`outdated` report is open, `curator.status` lists the accepted fact at that identity to
+the namespace's admins ([the `flagged` section](curator.md#flagged)).
+
+`memory.definitions.disputes` is one more reader
+(`server.knowledge.app.reports.open_requests_on_claims`). For the claims of the disputes
+it serves it lists the reports that are neither `resolved` nor `dismissed`, about the
+claim's key in the row saved for the whole namespace, at the claim's current
+`content_sha256`. It reads them under the rule above: every one for an admin of the
+namespace, and for anyone else the ones they filed. The filter by reporter is in the
+statement and is checked again on its rows, so the per-claim limit of twenty and
+`reports_incomplete` count only what the caller may read. It serves a report's
+`report_id`, `kind`, `state` and `updated_at` and nothing else: no words, no reporter
+and no assignee, which `knowledge.reports.get` serves under its own checks. One
+statement reads the reports of every served claim, on the `(org, namespace)` prefix of
+the table's sort key, and a read that serves no dispute issues none. A failure of the
+read, of the role check or of resolving the caller's person is caught: the disputes are
+served with no report and `reports_unread: true`
+([disputes on reads](../features/memory/conflicts-and-refusal.md#disputes-on-reads)).
 
 A resolved report with no target carries its reference: `resolution_kind` (`memory`,
 `shared` or `document`), `resolution_key`, for kind `memory` `resolution_agent`, and in
@@ -143,6 +231,26 @@ The three fields are empty on every other report and are served where
 served (below), so its address is not withheld. The get reads no referenced item: a
 reference says where the knowledge was when the report was resolved, and the item can
 change or be deleted after. The list's rows carry no reference.
+
+A report filed with a [search](#the-search-a-report-names) carries it in `search`, with
+`client_reported: true` and each hit's `recorded` mark as it was stored. Its request id,
+op, verdict and `degraded` entries are served to everyone who reads the report. Its hits
+depend on the reader (`_served_search` in `server/knowledge/app/reports.py`):
+
+| Reader       | Hits served                                                                                                                                                                                                                                     |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The reporter | Every hit they sent                                                                                                                                                                                                                             |
+| An admin     | A `memory` hit while the report's namespace holds a row at its key that is not deleted (`keys_held` in `server/memory/app/key_holders.py`), and a `document` hit while the namespace itself holds a document at its address (`known_documents`) |
+
+A search can serve its caller rows of other namespaces and mirrored copies, which an
+admin of the report's namespace may not read, so a hit of another namespace, a hit on a
+mirrored copy and a hit whose key the namespace no longer holds are left out. Nothing
+counts them: the answer is the one a report with fewer hits gives. Both checks run on
+every such read of a report with hits. Under the Postgres memory authority the memory
+check starts once ClickHouse holds every revision the namespace committed
+(`published_reads`). A check that fails fails the read, never serving the hits
+unchecked. A hit's key is an identifier, as `target_key` is, and the read serves no text
+of the item. The list's rows carry no search.
 
 A mirrored copy's access list can change with each revision its source publishes, and no
 copy keeps the list of an earlier revision, so reading the copy now does not prove the
@@ -169,6 +277,17 @@ is sent, as for `knowledge.get` and `knowledge.list`, so access that ends after 
 refuses the response. Submit and update read the target only to check it and answer
 nothing of it, so no proof goes with their answer: a version already written is never
 answered as refused.
+
+`run.revision_runs` reads a report under the same rule, through the one function that
+decides it for `knowledge.reports.get` (`report_for_reader` in
+`server/knowledge/app/reports.py`): a call that names a `report_id` opens the item the
+report is about for the report's reporter and the namespace's admins, and answers as
+for an id that does not exist to anyone else and to a caller who may not know the
+address of the report's document. For an admin it also counts the reports on the
+namespace's own item under the revision each names
+([problem reports on a revision](../features/runs.md#problem-reports-on-a-revision)),
+from a read that selects each report's id, state, version numbers and content hash, and
+none of its words. The answer serves no one's words and no content hash.
 
 `knowledge.reports.list` (viewer) serves the namespace's queue to an admin and their own
 reports to anyone else, newest change first, filtered by state, kind, target, assignee
@@ -220,6 +339,39 @@ does not route the list, and its service-level class is `write`. A 5xx from the 
 handler carries `retryable: false`, as from the handler of every op that is not
 idempotent ([errors](../reference/errors.md)); the list writes nothing, so sending it
 again, after `retry_after_s` when the error names one, is safe.
+
+With `group_by: ["target"]` the same call answers `targets` in place of `reports`: one
+row for each revision the matching reports are about, with the number of reports
+(`report_count`), of distinct reporters (`reporter_count`) and of distinct runs the
+reports name (`run_count`; a report with no `run_id` adds none), and the time the newest
+of them was filed (`last_reported_at`). The row reported last comes first. One statement
+groups, counts, orders and cuts (`fold_by_target` in
+`server/knowledge/store/reports.py`), under the filters and the reporter predicate of the
+list, which both statements take from one builder: a fold counts the reports the list
+serves under the same filters, and a caller below admin folds only their own. A report
+of missing knowledge names no target and is in no row. `limit` counts rows of the fold,
+and `truncated` says that more revisions match.
+
+A fold row is one revision of one item. A memory row is its key, its identity tuple and
+its version; a document is one copy at one revision, so two copies mirrored at one
+address are two rows with the same `target_key`. The identity tuple is the one stored
+with the reports and is served without a read of the memory: the list reads no target,
+and a token narrowed to an agent, a user or a session calls no `knowledge.reports` op,
+so every caller of the fold reads every memory row of the namespace. For a memory row
+deleted since, `knowledge.reports.get` serves no tuple and the fold still serves the
+stored one. A row about a copy the caller may not know of carries its counts and no
+address or revision, as a list row does, and the copies of the rows served are checked
+as the list checks its page.
+
+`target_version` keeps the reports about one revision, in the list and in the fold. It
+is refused with a 422 without `target_key`: a revision alone would match reports about
+a document whose address the caller is not served, and so confirm a revision the answer
+withholds. Beside the key, the copies at the address are filtered to the ones the caller
+may know of before any row is matched. The list sent a fold row's `target_kind`,
+`target_key` and `target_version_text` serves the reports that row counted, the 200
+changed most recently when it counted more. Two rows that share all three, two copies of
+a document at one address and revision number or two memory rows at one key written at
+one version, are served by the same list.
 
 ## Maintainers' actions
 
@@ -280,6 +432,14 @@ which is checked before the target is read, a stale `expected_version` is a 409 
 missing report a 404. This `reason` is not the op's `reason` field, which holds the
 maintainer's words.
 
+An accepted [correction plan](corrections.md#reports) resolves each report it names
+through this same update, as the reviewer who accepted it: a report about a memory row
+on the revision the plan's item published, and a report with no target by a reference to
+the row the plan added. Every rule above applies, so a resolution the rules refuse leaves
+the report open and the plan's line holds the refusal's code. A report someone resolved
+or dismissed meanwhile is left as it is. A plan resolves no report on a document: such a
+report is resolved or dismissed here, by a maintainer.
+
 Whether a resolve needs a revision or a reference is known only once the report is read,
 so these rules run under the report's claim, after the report is read and
 `expected_version` is checked. A resolve of a report id the namespace does not hold is a
@@ -304,6 +464,14 @@ stored under it; the empty string and `*` are not. A `memory` reference must als
 served as accepted, as the corrected revision of a memory report is (above): it answers
 `not_accepted` or `awaits_promotion` otherwise. Words a maintainer wants to add go in
 `reason`.
+
+A missing-knowledge report that an accepted [drafted answer](curator.md#drafted-answers)
+answers is resolved by a `memory` reference to the fact the acceptance wrote:
+`resolution_key` is the draft's `memory_key` and `resolution_agent` the draft's `agent`.
+Accepting the draft does not resolve the report. The draft's review in the dashboard
+offers the resolve as a second call, and `learnings.review` answers the report's id as
+`report_id` for a caller that sends the two calls itself
+([the review](curator.md#the-review)).
 
 The item is read in the report's namespace alone, and only where every reader of the
 namespace is served it. A memory row is read at exactly `(resolution_agent, '-', '-')`
@@ -371,6 +539,71 @@ both build on the same version; the second is told to retry (503). Each version 
 inserted synchronously and every read, the queue included, uses
 `select_sequential_consistency`, so the next read on any replica sees it.
 
+The [search](#the-search-a-report-names) a report names is one `String` column,
+`search`: the reference as compact JSON with each hit's `recorded` mark, and empty for a
+report with none. Every version of the report carries the text of version 1, and a text
+that does not parse reads as no search (`parse_search`). The column leaves with the
+report's row in its reporter's and its namespace's erasure; the scrub of a maintainer's
+words does not change it.
+
+Server code outside the report ops that needs a namespace's open reports reads them
+through two functions of `server/knowledge/app/report_counts.py` and issues no statement
+of its own. Erasure is the one other reader and writer of the table (below).
+`open_report_counts` answers a namespace's open reports by kind and when the oldest was
+filed, in one statement. `reported_targets` answers the memory rows and documents with an
+open `incorrect` or `outdated` report, most reported first, up to a cap, and says when
+more exist. A memory row is the agent, user, session and key the report stored. A
+document says whether the namespace itself holds one at the reported address, a deleted
+one included (`held`): the function reads that from the document store a slice of
+addresses at a time, after leaving out a copy of an assigned source nobody verified
+within the bound
+([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)).
+Open is `open`, `taken` or `needs_evidence` (`OPEN_STATES` in
+`server/knowledge/domain/reports.py`). Both read with `FINAL` and sequential consistency,
+answer no word of a report and no address of a mirrored copy, and raise when the read
+fails. Each reads the namespace's range of the sort key, closed reports included, so its
+cost follows the reports the namespace holds, not the reports that are open.
+
+[`curator.status`](curator.md#flagged) is one such reader: its `flagged` section lists
+the accepted fact at each reported memory row as a `problem_reported` finding, the
+reported documents the namespace holds, and the counts by kind. It shows an address only
+where `held` is true.
+
+The curator's pass is the one reader of a report's words outside the report's own
+operations. In a namespace whose mode is `assist`, `open_missing` reads the id, the
+`problem` and the filing time of at most 10 reports a pass: `missing` reports with no
+target, in the state `open` or `taken`, chosen by a hash of the report's id and the
+pass's UTC date and returned oldest filed first, in one statement with `FINAL` and
+sequential consistency. The pass may draft an answer to such a report from a shared
+document of the namespace, as a candidate its administrators review
+([a report as a question](curator.md#a-report-as-a-question)). The draft names the
+report by id and holds none of its words, and no pass reads a report in another mode.
+
+The pass's correction step is its other read of a report's words, in the same mode.
+`latest_many` reads, in one statement by id, the newest open `incorrect` or `outdated`
+report on each memory row among the namespace's first 20 reported targets, and the step
+keeps the reports that are still open. For a fact it takes up, the step sends the first
+600 characters of the report's words to the embedder with its search of the namespace's
+shared documents, and shows a model the words whole. Words that read as `high` are sent
+to neither ([prepared corrections](curator.md#prepared-corrections)). The plan the step
+prepares names the report by id, as its support and as the report it resolves, and holds
+none of its words.
+
+The namespace worklist is one such reader
+([reports in the worklist](../features/namespaces-and-sharing.md#reports-in-the-worklist)):
+its `report` kind, listed to an admin, takes its total from `open_report_counts` and its
+entries from the queue's list statement, with the three open states, ordered by filing
+time, oldest first (`list_reports` with `oldest_first`), bounded by the call's limit
+(`server/knowledge/app/worklist.py`). It then reads which of the listed reports'
+documents the namespace itself holds, deleted ones included, and names the address of
+those alone: it prepares no mirror plan, serves no proof and names no mirrored copy. A
+copy of an assigned source nobody verified within the bound is left out before the read
+([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),
+so its report lists with no address. An entry holds the report's id, kind, state and
+filing time and no word of the report. One read of the kind answers every call that
+asked for it while another ran, and each of those answers lists the `degraded` notes the
+read made, such as `knowledge: copy_stamps_unread`.
+
 A resolution is four columns, written together by a resolve and cleared together by a
 reopen. `resolution_revision` holds the target's corrected revision for a report about a
 target, and the revision the server read at the reference for a report with no target.
@@ -413,6 +646,12 @@ item and keeps the address. What a reference's author wrote beside it is the `re
 which is cleared. The reporter's words stay
 (`delete_knowledge_reports_by_user` in `server/erasure/store/steps_ledgers.py`). A
 namespace erasure deletes the namespace's reports. The residue census counts both scopes.
+A drafted answer to a report leaves with it: the review queue's step, which runs after
+the reports are deleted, deletes a draft that waits and blanks the text of a decided one
+whose report no longer exists, and the census counts one that stayed
+([redaction and erasure](curator.md#redaction-and-erasure)). Both read the reports for it
+with `select_sequential_consistency`: a replica behind an acknowledged report would take
+the draft that answers it for one whose report is gone.
 The steps and the census count reports with `select_sequential_consistency`: on a replica
 that has not fetched an acknowledged report, a count of zero would skip the step's
 mutation and record no residue.
@@ -438,7 +677,9 @@ sharing the database has a schema below the migration that adds the table, or no
 heartbeat can be read, submit, update and evidence answer 503
 (`every_replica_stores_reports` in `server/knowledge/app/reports.py`), as knowledge gaps
 do ([rolling upgrades](rolling-upgrades.md)). Before a rollback, the
-operator deletes the table's rows, and again after the first older replica serves.
+operator deletes the table's rows, and again once every process of this build has
+exited and the send bound has passed since the last one exited (`send_bound_s` in
+`server/core/rmt_carry.py`, 80 s by default).
 
 The list's person filters and the fields below store nothing, so they need no gate. A
 replica one release behind ignores `assigned_to_me` and `filed_by_me` and names them in
@@ -446,6 +687,12 @@ replica one release behind ignores `assigned_to_me` and `filed_by_me` and names 
 `truncated`, answers `knowledge.reports.get` without `filed_by_me` and the target's
 identity, and refuses a caller below admin with 403. A client that sends a person filter
 reads `ignored_args`, and reads an absent `filed_by_me` or `truncated` as not known.
+
+`group_by` and `target_version` store nothing either. A replica one release behind
+ignores both and names them in `ignored_args`: sent `group_by` it answers the flat list
+and no `targets`, and sent `target_version` it answers the reports about every revision
+of the item. A client that sends either reads `ignored_args` before it reads the answer
+as a fold or as the reports of one revision.
 
 The accepted check of a resolve stores nothing and reads no new field, so it needs no
 gate either. A replica one release behind resolves a memory report with any newer head
@@ -470,10 +717,89 @@ a worded resolution, and its erasure of the maintainer who wrote the report's re
 clears that revision
 ([rolling upgrades](rolling-upgrades.md#the-rules), rule 121).
 
+The [search](#the-search-a-report-names) a report names is the `search` column that
+migration `192_knowledge_report_search.sql` adds, and the same rule holds it. While any
+live replica of any deployment kind sharing the database is below that migration, or no
+heartbeat can be read, a submit that sends `search` answers 503 with `retry_after_s` 30,
+after the field rules and the check for a repeat and before the read record is read. A
+submit with no `search`, and a repeat of a report already filed, are not held. A replica
+one release behind has no field for the search: it files the report without it and names
+`search` in `ignored_args`, and a repeat that reaches a replica of this build then
+returns that report, with no search. Such a replica serves a report that holds a search
+without it, and its next write of that report, a take or added evidence, stores the
+version without the column, so the search is gone from then on. The same holds after a
+rollback.
+
+A `schema_check:` reference is a value in the stored evidence list and needs no gate:
+nothing a replica stores or erases depends on it. A replica one release behind refuses
+the reference on `knowledge.reports.submit` with a 422, serves a report that holds one
+without it, and refuses `knowledge.reports.evidence` on such a report with a 422, since
+it checks the stored list together with the added one. A retry that reaches a replica of
+this build is served. After a rollback an older build serves such a report without the
+reference, and the reporter cannot add evidence to it there (rule 145).
+
 ## Dashboard
 
-The dashboard files a report from one place: a correction request in the
-[stewardship](stewardship.md#reviewing) review dialog. It submits an `incorrect` report in
+The dashboard files a report from three controls: **Report a problem…**, on a memory, a
+document passage, a row of a run's read list and a definition on the Review queue's
+Definitions tab; **Report missing knowledge…**, under a search on the Recall page; and a
+correction request in the stewardship review dialog.
+
+**Report a problem…** opens one dialog wherever it is pressed. It takes the kind
+(`incorrect` or `outdated`), what is wrong and, optionally, what the item should say, and
+sends one `knowledge.reports.submit` and no other write. The report is filed in the
+namespace that holds the item, which is not always the namespace the page reads: a
+passage found in another place and an item a run read in another namespace are reported
+there, and the control is unavailable, with the role it needs, to a person who is not a
+writer of that namespace. What names the revision depends on where the dialog opens:
+
+| Opened from                               | The report names                                                                                                                                                                                                                    |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A memory's **More** menu                  | The row on screen under its identity tuple, with the `version_text` and `content_sha256` the drawer's `memory.get` served. The dialog reads nothing.                                                                                |
+| A hit of the Library's **Find a passage** | The revision the hit cites, and the `doc_id` the dialog reads with `knowledge.get` in the hit's namespace, since a hit carries none.                                                                                                |
+| A row of a run's **What this run read**   | The item as it reads now: the dialog reads it with `memory.get` (under every agent) or `knowledge.get` and sends that revision, with the run's id as `run_id` when the run's namespace holds the item.                              |
+| A definition on the **Definitions** tab   | The row saved for the whole namespace (agent, user and session `-`) at the text on screen: the dialog reads it with `memory.get`, files nothing when its `content_sha256` is not the claim's, and sends that read's `version_text`. |
+
+A memory's version is sent as the decimal text the read served and never passes through a
+number. A report names a run of its own namespace, and the server refuses another's as
+not found, so a report filed in a namespace other than the run's sends no `run_id`. From
+a run's read list the dialog says that the report is about the item as it reads now, and
+for a document that it changed since the run read it when the revision the dialog read is
+not among those the run was served. It says the first alone for a document with a read on
+record without its revision, since that read may be of the revision the document has now,
+and for every memory: a memory's recorded version can be its search document's or a
+shared copy's ([the version and the hash](read-receipts.md#the-version-and-the-hash)),
+which `memory.get` never serves, so it cannot show that the memory changed. The report
+names the item as it reads now for the same reason, and because the read record holds no
+`doc_id`: the record cannot name what a report is about. A row with no revision listed,
+and a row that is neither a memory nor a document, offers no report. An item that the
+read no longer finds shows that it is gone and files nothing.
+
+The dialog sends an `Idempotency-Key` that it keeps for as long as the words stay the
+same, so a second press and a retry after a failure file nothing more; other words take
+another key. It then says what the answer's `state` means. `open` reads "Problem report
+filed" and `taken` or `needs_evidence` reads "You already reported this", each with a
+link to the report on the Reports tab of the namespace it was filed in. `resolved` or
+`dismissed` says that nothing was filed, because a report in these words is closed, and
+keeps the form for other words. A 409 `PRECONDITION_FAILED` says that the item changed
+and files nothing: the dialog does not read the item again to send a newer revision, and
+the revision on screen cannot be sent again. Any other refusal is one alert under the
+form, which keeps what was typed. A server that does not serve the op answers 404 with no
+error code, and the dialog then says that reports are not available on the deployment.
+
+**Report missing knowledge…** is offered under a Recall search whose ranked answer
+abstained, or that found no row by meaning or by words. It opens the same dialog with no
+item: the dialog asks what is missing, reads nothing and sends one
+`knowledge.reports.submit` with `kind` `missing`, no target, and [`search`](#the-search-a-report-names)
+built from that answer: the `X-Request-Id` of the search's response, `op` `memory.search`,
+the answer's `abstain_code`, `term_leg`, `retrieval_risk` and up to 8 `degraded` entries,
+and up to 20 of the memories the answer served, each with the `version_text` the search
+read. The query is in no field. The report is filed in the namespace the search read. No
+entry is offered for a search at another time, for a ranked search that failed, or for an
+answer whose response carried no request id.
+
+A correction request in the [stewardship](stewardship.md#reviewing) review dialog
+submits an `incorrect` report in
 the reviewer's words, then records the review, so a refused report records no review. A
 memory's report names the `version_text` and `content_sha256` that `memory.get` served
 with the text on screen, under the shared row's identity tuple. A document's names the
@@ -505,6 +831,22 @@ shows the server's words beside the filters and reads the queue without it.
 reports about one item. A report that does not exist and one the caller may not read get
 one notice above the list and no dialog. A namespace switch drops both keys.
 
+A switch above the table chooses between **List** and **By revision**. By revision reads
+the fold (`group_by: ["target"]`) under the filters in force and draws the rows the
+server answers, in its order, 50 at a time: the item, the revision (a memory's as the
+time it was written), the counts of reports, reporters and runs, and the time of the
+last report. The tab asks for 200 revisions and says when more match. A row's item opens
+the list filtered to that revision, with the row's `target_kind`, `target_key` and
+`target_version_text` sent as `target_version`, under a chip that names the item and the
+revision and removes the filter. A row with no address shows its counts and opens
+nothing. A fold refused with 403 while the assignment filter is on turns that filter
+off, as the list does, and any other failed read shows a failure with Retry in the rows'
+place. The view is offered to every caller the list is, since the server folds a
+caller's own reports, and it loads with the Reports tab, outside the dashboard's entry
+chunk. In front of a replica one release behind, the view says it is not available until
+the upgrade finishes and draws no row, and an opened revision's filter is dropped with
+those words above the list.
+
 The report dialog shows the item, the revision reported (a memory's as the time it was
 written, read from `target_version_text`), who filed and who took the report, the
 evidence references and the related reports, each of which opens in the same dialog. A
@@ -512,10 +854,23 @@ banner says when the item changed after the report was filed, and another when i
 deleted or the caller cannot read it. A resolved report with no target shows what it was
 resolved with: the memory, shared memory or document the reference names, a memory row's
 agent, and the revision the server read there, a memory's as the time it was written.
+The reference's key opens the item: a `memory` reference the row under its agent and no
+user or session, a `document` reference the document in the Library. No op serves a
+shared copy by its key, so a `shared` reference opens the memory at the key under any
+agent, which its tooltip says.
 Where the server left out the reporter's words and
 the maintainer's reason, the dialog says why: the item cannot be read, or the document
 changed since the report was filed. A memory opens in the memory drawer under the
 identity tuple the read answered, and a document the caller reads opens in the Library.
+
+A report that names a [search](#the-search-a-report-names) shows it under the reporter's
+words, headed **What the search answered, as the caller reported it**: the operation,
+the request id with a button that copies it, the verdict codes and `degraded` entries
+that were sent, and the hits the server served this reader, each with its kind, key and
+revision. A hit stored `recorded: true` reads **In the read record**. A line under the
+list says why a hit can be unmarked and that hits the reader may not know are left out,
+and a report with no hit to show reads **No hits to show.**, which does not say that the
+caller named none. No control of the dashboard files a search with a report.
 
 In front of a replica one release behind, the tab turns the assignment filter off and
 says it is not available until the upgrade finishes, shows no line about a cut list, and
@@ -529,6 +884,7 @@ one open form:
 | Take                  | `open` or `needs_evidence`                                   | `knowledge.reports.update` with `action: "take"`                  |
 | Release               | `taken`                                                      | `action: "release"`                                               |
 | Ask for evidence      | `open`, `taken` or `needs_evidence`                          | `action: "request_evidence"` and the `reason` typed               |
+| Resolve               | `open`, `taken` or `needs_evidence`                          | `action: "resolve"` with the revision read, or a reference        |
 | Dismiss               | `open`, `taken` or `needs_evidence`                          | `action: "dismiss"` and the `reason` typed                        |
 | Reopen                | `resolved` or `dismissed`                                    | `action: "reopen"` and the `reason` typed                         |
 | Link a related report | any state                                                    | `related` with the one id typed and no `action`                   |
@@ -537,7 +893,7 @@ one open form:
 The server holds every rule: the dialog leaves out a button the state would refuse and
 decides nothing else. Take is not offered on a taken report, where it would write a
 version that changes nothing for its assignee: taking a report another admin holds is
-Release, then Take. The six maintainer controls take the role of
+Release, then Take. The seven maintainer controls take the role of
 `knowledge.reports.update`; for a caller below admin they stay in view, unavailable, with
 the role they need. Add evidence shows only for a report the server says the caller filed,
 and compares no name: in front of a replica one release behind, which does not answer
@@ -585,6 +941,46 @@ An answer that arrives after the dialog was closed, or after another report was 
 it, shows nothing: no toast and no refusal. After a write that was made the tab still
 reads its list again.
 
-Resolving a report is not in the dialog: it is done through the API, the SDKs and
-`loom call`, as every act above can be
+Resolve opens a second dialog over the report, in the form the report's target chooses.
+For a report about a memory or a document it reads the item once, as the caller: a memory
+with `memory.get` under the identity tuple the report serves (`target_agent`,
+`target_user_id`, `target_session_id`), a document with `knowledge.get` at its address.
+It shows the reported revision beside the one readers are served now and sends the served
+one as `resolution_revision`, a memory's as the `version_text` the read answered and a
+document's as its revision number, so nobody types a revision. The read is the caller's
+own: it is recorded as any read of the item is, a memory of sensitivity `high` writes its
+sensitive-read audit row, and the dialog shows no content of the item. The dialog sends
+nothing, and says why, when the read fails, answers no row, answers a row under another
+identity tuple (`memory.get` may answer the same user's row under another agent) or
+carries no exact revision; a failed read has a Retry. It compares the served revision
+with the reported one as text, for equality only, and sends nothing for an item that has
+not changed. Whether a revision is newer, served and accepted stays the server's rule.
+
+For a report with no target the dialog asks what now holds the knowledge: a memory, by
+its key and its agent, or a document, by its address. A memory with no agent is sent as
+`resolution_kind: "shared"`, one with an agent as `memory` with `resolution_agent`, and a
+document as `document`. The key is sent trimmed, an empty one is said under its field and
+not sent, and no `resolution_revision` is sent. The dialog reads nothing first, so it
+confirms no key: the server reads the item.
+
+Resolve is unavailable, with the reason as its description, on a report whose item the
+caller cannot read (`target_readable` is `false`, one answer for a deleted item and for
+one the caller may not read) and on a memory report served without `target_agent`, which
+is what a replica one release behind answers.
+
+A refused resolve is one alert in the resolve dialog, which stays open with what was
+typed. A 422 whose `reason` the dashboard has words for shows those words, from the one
+map every surface that sends a resolve reads (`frontend/src/lib/reportReasons.ts`); a
+test fails when the server declares a code the map does not list. Any other refusal shows
+the server's message. After `not_served_revision` the dialog reads the item again and
+sends nothing. A reference refused with `revision_missing` can only come from a replica
+one release behind, which drops the reference's fields, so the dialog says the deployment
+is being upgraded. 503 `OVERLOADED` and 409 `ERASURE_RUNNING` show the server's words and
+keep the fields. After 409 `PRECONDITION_FAILED` the report is read again: while it still
+offers Resolve the resolve dialog stays and its next press names the new version, and
+otherwise it closes and the line stands under the report's controls. A 404 closes the
+resolve dialog, and the report's read shows the notice. After a resolve the resolve
+dialog closes, a toast says "Resolved", and the report and the list are read again.
+
+Every act above can also be done through the API, the SDKs and `loom call`
 ([work the report queue](../guides/without-the-dashboard.md#work-the-report-queue)).

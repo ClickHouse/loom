@@ -23,6 +23,7 @@ export const PAGE_NAMES: Record<View, string> = {
   tasks: "Tasks",
   setup: "Settings",
   "connected-accounts": "Connected accounts",
+  "worker-connect": "Connect an account",
   "admin:review_queue": "Review queue",
   "admin:health": "Health",
   "admin:guardrails": "Guardrails",
@@ -33,6 +34,7 @@ export const PAGE_NAMES: Record<View, string> = {
   "admin:agents": "Agents",
   "admin:users": "Users",
   "admin:settings": "Deployment settings",
+  "admin:transfers": "Instance transfers",
 };
 
 /** What one question carries about the page: the chip's words and the line sent with it. */

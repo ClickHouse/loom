@@ -14,12 +14,10 @@ import pytest
 
 from server.core import pg, provider_process, retirement
 from server.insights.app import provider_barrier as barrier
-from tests.unit import test_pg_close_owned as close_tests
 from tests.unit import test_pg_retirement_settlement as settlement
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
 settlement_world = settlement.world
-pg_clock = close_tests.pg_clock
 TARGET = UUID(int=711)
 RAW_PROOF = "test-host|test-boot||test-pidns|711|10||"
 
@@ -36,6 +34,9 @@ class Backend:
         self.closed = self.aborted = False
 
     async def set_type_codec(self, *args, **kwargs):
+        pass
+
+    def add_query_logger(self, callback):
         pass
 
     async def fetchrow(self, sql, *args, **kwargs):
@@ -103,6 +104,8 @@ def ownership(settlement_world, monkeypatch):
     monkeypatch.setattr(barrier, "_default_client", lambda: world)
     monkeypatch.setattr(barrier, "_last_here", -float("inf"))
     monkeypatch.setattr(barrier, "_last_sweep", 0.0)
+    monkeypatch.setattr(barrier, "_sweep_after", None)
+    monkeypatch.setattr(barrier, "_sweep_stale", {})
     monkeypatch.setattr(barrier, "_last_prune", 1000.0)
     monkeypatch.setattr(barrier, "_STALE", None)
     monkeypatch.setattr(provider_process, "_boot_and_pidns", lambda: ("test-boot", "test-pidns"))

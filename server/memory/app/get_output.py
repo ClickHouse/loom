@@ -6,10 +6,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from server.core import pg
 from server.core.hashing import served_content_sha256
 from server.core.past_time import Coverage
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_crud import MemoryGetOutput
+from server.memory.app.serve_line import person_label
+from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
 from server.memory.domain.entity_sentinels import public_entities
@@ -27,6 +30,12 @@ _STATUS_VERDICT = {
     "rejected": "rejected",
     "tombstoned": "tombstoned",
 }
+
+
+def reads_usage_totals() -> bool:
+    """Whether a get lays the usage totals over the head it read. A Postgres head carries
+    its folded counters; serving them one fold pass late is accepted."""
+    return not pg.enabled()
 
 
 def verdict_from_status(status: Any, duplicate_of: Any = "") -> str:
@@ -50,6 +59,15 @@ def row_output(
 ) -> MemoryGetOutput:
     """`extra` carries what only memory.get computes (code links, `resolved_from`, recall
     breakdown, conflict verdict)."""
+    verification = _trust.verification_state(row.verified_by, row.verified_sha256, sha)
+    attested = verification == "human"
+    tags = list(row.tags)
+    # Read by its tags alone, so a pinned idea gets them too: its edit or a later unpin
+    # then keeps it decided.
+    undecided_by_tags = (
+        memory_stage.stage_of(row.memory_type, tags, person_attested=attested) == "undecided"
+    )
+    scope, branch = fact_scope.wire_of(tags)
     return MemoryGetOutput(
         found=True,
         canonical_key=canonical_key,
@@ -77,7 +95,7 @@ def row_output(
         superseded_by=superseded_by,
         duplicate_of=duplicate_of,
         content_sha256=sha,
-        tags=list(row.tags),
+        tags=tags,
         entities=public_entities(row.entities),
         recall_count=row.recall_count,
         last_recalled_at=row.last_recalled_at,
@@ -88,7 +106,15 @@ def row_output(
         source_resource_id=row.source_resource_id,
         **_lock.lock_state(row),
         verified_at=row.verified_at,
-        verification=_trust.verification_state(row.verified_by, row.verified_sha256, sha),
+        verification=verification,
+        said_by=memory_stage.said_by_of(tags),
+        stage=memory_stage.stage_of(
+            row.memory_type, tags, person_attested=attested, pinned=row.pinned
+        ),
+        kept_tags=memory_stage.adopted_tags(tags, ("user",)) if undecided_by_tags else [],
+        fact_scope=scope,
+        fact_branch=branch,
+        fact_scope_label=person_label(row.org, tags, row.actor),
         **extra,
     )
 

@@ -140,17 +140,10 @@ class _Writer:
                 self.wrote(key, session, out.version, ("value", value, False))
             elif op == "pin" and head is not None and head["tombstoned_at"] is None:
                 value = _text(head["value"])
-                from server.core.errors import ValidationError
-
-                try:
-                    out = await handle_memory_pin(
-                        MemorySetInput(**ident, session_id=session, memory_key=key, value=value)
-                    )
-                except ValidationError as error:
-                    if error.extra.get("reason") != "forgotten":
-                        raise
-                else:
-                    self.wrote(key, session, out.version, ("value", value, True))
+                out = await handle_memory_pin(
+                    MemorySetInput(**ident, session_id=session, memory_key=key, value=value)
+                )
+                self.wrote(key, session, out.version, ("value", value, True))
             elif op == "delete":
                 from server.memory.store.pg_memory import AdmissionContendedError
 
@@ -457,7 +450,17 @@ async def test_the_resolver_keeps_its_invariants_under_concurrent_writes(
 
     monkeypatch.setattr(write, "_set_embed", slow_embed)
     for old, new, axis in _PAIRS:
-        await _pair(ch, org, old, new, axis, gap=old != "budget")
+        # A deletion refuses its value, and any value holding it, under every key of the
+        # user's namespace: no pair's text may hold another's.
+        await _pair(
+            ch,
+            org,
+            old,
+            new,
+            axis,
+            gap=old != "budget",
+            values=(f"Earlier {old} fact", f"Current {new} fact"),
+        )
     # Another user's row, and another tenant's, right next to the first pair.
     await _set(org, "s9", "office_u2", _SECRET, user="u2")
     await _place(ch, org, "s9", "office_u2", _vec((100, 1.0), (101, 0.01)), owed=False, user="u2")

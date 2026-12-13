@@ -45,6 +45,11 @@ Codex records each approval as a `trusted_hash` under `[hooks.state]` in
 not run, including under `codex exec`. Approval permits execution; use
 [Checking it works](#checking-it-works) to verify that capture reaches the server.
 
+Until `loom-session-switch` is trusted, a `loom:` switch gets no answer, and until
+`loom-tool-hold` is trusted, the agent's Loom tools are not held while the session is
+[off the record](claude-code.md#off-the-record). The `hooks` row of the `loom-status`
+skill names a Loom hook Codex has not run.
+
 ### The token
 
 A single-user server on the same machine needs no token. Otherwise the helper and the
@@ -82,7 +87,19 @@ override replaces the plugin's entry whole, helper included), and put the same U
 [mcp_servers.loom]
 url = "https://loom.example.com/mcp?toolset=core,coding,tracker,tasks"
 http_headers_helper = '''node -e "const f=require('fs'),p=require('path');if(process.versions.node.split('.')[0]<18)process.exit(1);const d=p.join(require('os').homedir(),'.codex','plugins','cache','loom','loom');const k=v=>v.split(/[.-]/).map(x=>x.padStart(9,'0')).join('.');const v=f.readdirSync(d).filter(x=>f.existsSync(p.join(d,x,'bin','loom-node'))).sort((a,b)=>k(a)<k(b)?-1:1).pop();import(require('url').pathToFileURL(p.join(d,v,'bin','loom-mcp-headers.mjs')).href)" || { l="$(ls -d "$HOME"/.codex/plugins/cache/loom/loom/*/bin/loom-node 2>/dev/null | sort -V | tail -1)"; sh "$l" "${l%/*}/loom-mcp-headers.mjs"; }'''
+
+[mcp_servers.loom.tools.loom_code_read]
+output_token_limit = 25000
+
+[mcp_servers.loom.tools.loom_code_rename_plan]
+output_token_limit = 25000
+
+[mcp_servers.loom.tools.loom_op]
+output_token_limit = 25000
 ```
+
+Without the three `tools` tables, Codex cuts a long reply of those tools to its default
+output limit.
 
 Codex runs the helper through `sh -c` on macOS and Linux and through `cmd.exe` on
 Windows, with a reduced environment (`HOME` or `USERPROFILE`, `PATH`, the locale and a few
@@ -98,33 +115,44 @@ header helper ("returned a reserved header") also needs
 `bearer_token_env_var = "LOOM_API_KEY"`, with `LOOM_API_KEY` exported.
 
 `loom install --client codex --server-url https://loom.example.com --token <JWT>` writes
-such an override with `bearer_token_env_var` and `?toolset=coding`, and writes `url` and
-`token` to `~/.loom/config.json` for the hooks ([mcp-clients.md](mcp-clients.md#codex-without-the-plugin)).
+such an override with `bearer_token_env_var` and `?toolset=coding`, adds the
+`output_token_limit` of the tools whose replies run long, and writes `url` and `token` to
+`~/.loom/config.json` for the hooks ([mcp-clients.md](mcp-clients.md#codex-without-the-plugin)).
+On a terminal it also asks "Keep full session transcripts? [y/N]" and writes the answer as
+`record_sessions`, unless the file already holds one, which a later run keeps without
+asking; `--record-sessions` or `--no-record-sessions` answers it in a script, and with
+neither and no terminal nothing is written, so it stays off. With `record_sessions`
+on, the hooks turn recording on once in a namespace that is yours alone
+([`record_sessions`](claude-code.md#needs-attention-at-session-start)); `LOOM_RECORD_SESSIONS`
+outranks the file.
 
 ### Where things live
 
-| What        | Where                                                                                                                    |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------ |
-| MCP entry   | the plugin's `.mcp.json`; a `[mcp_servers.loom]` in `~/.codex/config.toml` overrides it whole                            |
-| Bearer      | `LOOM_API_KEY` → `~/.loom/config.json` `token` → `~/.loom/token`                                                         |
-| Hook config | `~/.loom/config.json` `{url, token, namespace?, org?}`; `LOOM_BASE_URL` overrides; with no `url`, `plugin-defaults.json` |
-| Plugin      | `~/.codex/plugins/cache/loom/loom/<version>/`                                                                            |
+| What        | Where                                                                                                                                      |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| MCP entry   | the plugin's `.mcp.json`; a `[mcp_servers.loom]` in `~/.codex/config.toml` overrides it whole                                              |
+| Bearer      | `LOOM_API_KEY` → `~/.loom/config.json` `token` → `~/.loom/token`                                                                           |
+| Hook config | `~/.loom/config.json` `{url, token, namespace?, org?, record_sessions?}`; `LOOM_BASE_URL` overrides; with no `url`, `plugin-defaults.json` |
+| Plugin      | `~/.codex/plugins/cache/loom/loom/<version>/`                                                                                              |
 
 ## What differs from Claude Code
 
 | Codex                                                            | Effect                                                                                                                                                                                                                                                                                                                                                                     |
 | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| no `Read` / `Grep` tools; files are read through the shell tool  | the code shunt watches the shell tool (`Bash`, `shell`, `exec_command`, `local_shell`) for `cat`, `rg`, `grep -r`; the command may be a string or an argv array                                                                                                                                                                                                            |
+| no `Read` / `Grep` tools; files are read through the shell tool  | the code shunt watches the shell tool (`Bash`, `shell`, `exec_command`, `local_shell`) for `cat`, `rg`, `grep -r`; the command may be a string or an argv array, and its paths are read from the call's `workdir` when it names one; it answers only for files unchanged since the indexed commit, with the [same refusal](claude-code.md#the-refusal)                     |
 | edits go through `apply_patch`                                   | file context and blast radius read the target paths out of the patch text (`*** Update File:` / `*** Add File:`)                                                                                                                                                                                                                                                           |
 | `transcript_path` may be missing or in Codex's own shape         | the hooks keep a turn journal: `loom-run` records each prompt, `loom-conversation` each reply (`last_assistant_message`) at Stop; the working-memory note, the run close, the conversation plane and session memory read it                                                                                                                                                |
 | no per-turn token counters in the payload                        | `loom-usage` is not wired                                                                                                                                                                                                                                                                                                                                                  |
-| `loom-record`, which reads a shell command's text, is not wired  | no [command conventions](claude-code.md#command-conventions): no run is noted, no row is read and no line is printed                                                                                                                                                                                                                                                       |
-| no file for the session's shell environment                      | no [test report](claude-code.md#the-test-report): no option is added to `PYTEST_ADDOPTS`, and `loom-test-report` is not wired                                                                                                                                                                                                                                              |
-| `SessionEnd` hooks get about one second                          | only fire-and-forget scripts run there (capture, run close, session memory, session brief); conversation turns are sent at Stop                                                                                                                                                                                                                                            |
+| `loom-record`, which reads a shell command's text, is not wired  | no [command conventions](claude-code.md#command-conventions) and no [command cost](claude-code.md#command-cost): no run or call is noted, no row is read and no line is printed                                                                                                                                                                                            |
+| no file for the session's shell environment                      | no [test report](claude-code.md#the-test-report): no option is added to `PYTEST_ADDOPTS`, and `loom-test-report`, `loom-prompt-rows` and `loom-test-limit` are not wired                                                                                                                                                                                                   |
+| `SessionEnd` hooks get about one second                          | only fire-and-forget scripts run there (capture, run close, session memory, session brief); conversation turns are sent at Stop, and the working-memory note is written at Stop and before a compaction only: at SessionEnd it is written for a session that ended inside a turn, read from a transcript in Claude Code's row shape, which a Codex transcript is not       |
 | no `PostToolUseFailure` event                                    | a `PostToolUse` result flagged as an error (`is_error`, `isError` or `error`) is observed as type `error`                                                                                                                                                                                                                                                                  |
 | the mentor-hint hook matches every tool                          | it ignores results without a Loom `hint` and makes no request of its own                                                                                                                                                                                                                                                                                                   |
 | hooks run through `$SHELL -lc`, and through `cmd.exe` on Windows | each command starts its script through `bin/loom-node`, which finds Node 18+ on `PATH`, under a version manager or in the usual install directories; on Windows `commandWindows` runs `node` from the system `PATH`. Codex reads it from 0.131; an earlier build on Windows runs the `sh` command through `cmd.exe`, where it fails, so Windows needs Codex 0.131 or later |
 | no install-time option                                           | `LOOM_MODE=memory` or `LOOM_MODE=code` runs one plane's hooks ([modes](claude-code.md#modes)); the bundled MCP entry lists the same tools in every mode; `LOOM_TEST_GATE=stop` turns on the [test gate](claude-code.md#the-test-gate)'s hold of a stop, which is off by default                                                                                            |
+| a hook's `systemMessage` is not shown                            | the session-start notice is the first line of the primer's needs-attention section, `Tell the user once: …`, for the agent to pass on ([needs attention at session start](claude-code.md#needs-attention-at-session-start))                                                                                                                                                |
+| Codex's own memories                                             | with `features.memories` on and rollout summaries in its memories folder, session start counts them and tells the user once how to switch them off; `LOOM_NATIVE_MEMORY=both` or `"native_memory": "both"` in `~/.loom/config.json` drops the line and keeps the notice for a new turn-on ([needs attention](claude-code.md#needs-attention-at-session-start))             |
+| no `capture_review` option                                       | [capture review](claude-code.md#capture-review) is turned on by `LOOM_CAPTURE_REVIEW=on`, by `capture_review` in `~/.loom/config.json`, or by saying "hold Loom memories" in a session; its notice is the section's `Tell the user once: …` line, then the agent's waiting line and, at most once a session, the line a reply ends with                                    |
 | identity                                                         | run ids are `cx-<session_id>`, the default agent is `codex`, session memories carry `source:codex`                                                                                                                                                                                                                                                                         |
 
 SessionStart fires on `startup`, `resume`, `clear` and `compact`; the primer is printed
@@ -134,9 +162,20 @@ names the client as the script's third argument (`… PostToolUse codex`).
 ## Skills
 
 The plugin carries `loom-memory`, `loom-code`, `loom-mentor`, `loom-optimize`,
-`loom-session`, `loom-setup`, `loom-status` and `improve-loom-for-my-repo`, described in
-[claude-code.md](claude-code.md#skills). Codex loads them from the plugin; invoke one by
-name (`$loom-status`) or let its description trigger it.
+`loom-promote`, `loom-session`, `loom-setup`, `loom-status`, `loom-switch` and
+`improve-loom-for-my-repo`, described in [claude-code.md](claude-code.md#skills). Codex
+loads them from the plugin; invoke one by name (`$loom-status`) or let its description
+trigger it. `loom-switch` never loads on its own: only `$loom-switch <switch>` runs it.
+
+## Off the record
+
+A `loom:` switch typed as a prompt's first line steers one session: `loom: off-record`
+keeps the rest of it out of Loom until `loom: on-record`, `loom: no-recall` answers one
+prompt without recall, and `loom: help` says where the session stands. Codex cannot block
+a prompt, so the plugin tells the agent to reply with the switch's answer. The switches,
+what they stop and what they do not are in
+[off the record](claude-code.md#off-the-record); they take effect once the plugin's
+hooks are [approved](#approve-the-hooks).
 
 ## AGENTS.md
 
@@ -150,8 +189,10 @@ Codex has no install option, so the variables decide
 when unset, which adds the code index's pointers to each prompt where the Loom the session
 talks to holds the checkout's own repository and sends no prompt text to the code index
 elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall and
-`LOOM_PROMPT_CONTEXT=off` stops both. `LOOM_PROMPT_PACK=off` is the one line that turns the
-pointers off. Where prompts get pointers the skill writes no block and removes the one it
+`LOOM_PROMPT_CONTEXT=off` stops both. A prompt that asks about past sessions ("why did we",
+"last time") also gets the past-session turns that hold its words, on at most three prompts
+a session, as [under Claude Code](claude-code.md#claude-does-not-call-loom-tools).
+`LOOM_PROMPT_PACK=off` is the one line that turns the pointers off. Where prompts get pointers the skill writes no block and removes the one it
 finds: the pointer block of a search answer says what to do with it. Run the skill again
 after setting or
 unsetting the variable or
@@ -178,6 +219,10 @@ codex exec --json \
   "summarise what we decided about retries"
 ```
 
+Codex cuts a long `loom_code_read`, `loom_code_rename_plan` or `loom_op` reply to its
+default output limit unless the run also passes
+`-c 'mcp_servers.loom.tools.<tool>.output_token_limit=25000'` for each of them.
+
 Normal coding work needs only `?toolset=coding`; add `&schema_profile=compact` for a
 smaller tool listing. An entry with only `url` and `bearer_token_env_var`, like the one
 above, sends no `X-Loom-Code-Scope` header and keeps every tool of the roster. An entry
@@ -186,6 +231,11 @@ repository, and with `&schema_profile=compact` on its URL lists the code tools a
 ([MCP reference](../../reference/mcp.md#endpoint)); a prompt that recalls or saves memory
 through such an entry leaves `schema_profile` off the URL.
 The [headless bots guide](../../guides/headless-bots.md) covers scheduled and CI runs.
+
+`codex exec` gives a hook nothing that tells it from an interactive session. With
+[capture review](claude-code.md#capture-review) on, a run's reply can end with Loom's
+line about memories waiting for review, which costs the run one more model request: set
+`CI=true` in the run's environment, or run it in agent mode, and no such line is added.
 
 ## Checking it works
 
@@ -212,6 +262,20 @@ The [headless bots guide](../../guides/headless-bots.md) covers scheduled and CI
 | a hook prints a `loom:` line about Node.js 18+ | the launcher found no Node 18+, or only an old one     | `LOOM_NODE=/path/to/node` where Codex starts (macOS, Linux), or `$loom-status`                           |
 | hooks write nothing                            | viewer token, or the hooks read a different `url`      | writer token; check `~/.loom/config.json` and `LOOM_BASE_URL`                                            |
 | Conversations page empty                       | conversation logging is off for the namespace          | the **Record conversations** switch on the dashboard's Conversations page, or `conversation.set_logging` |
+
+## Search your past sessions
+
+Codex uses the same hook scripts as Claude Code. Chat turns go to `conversation.append`
+and are stored only when conversation logging is on. Ask the agent about an earlier
+decision and read the `conversations` section of `loom_search`, then the thread with
+`conversation.get` through `loom_op`. A session that was never recorded is imported
+first ([import chat history](../../guides/import-chat-history.md)).
+
+The logging switch, the `agent` `*` read, the excerpt, and what a token narrowed
+below the namespace receives are the same as
+[search your past sessions](claude-code.md#search-your-past-sessions) on the Claude
+Code plugin. Ranking lives in
+[searching past sessions](../conversations-and-sessions.md#searching-past-sessions).
 
 ## Related
 

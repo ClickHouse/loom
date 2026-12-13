@@ -7,8 +7,10 @@ synthesis marker otherwise.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
+from typing import ClassVar
 
 from server.llm import customer
 from server.llm.client import LLMResult
@@ -45,6 +47,28 @@ _SECTION_RE = re.compile(
     r"^\[section: (?P<name>[^\]]*)\]\n\n(?P<body>.*?)(?=\n\n\[section: |\Z)", re.M | re.S
 )
 _CAMEL_RE = re.compile(r"\b[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*\b")
+# server.memory.app.consolidate's merge prompt, and one entry line of its user text.
+_MERGE_ANCHOR = "You merge several memories about the same subject"
+_MERGE_ENTRY_RE = re.compile(r"^\s*\[\d+\] key=(?P<key>.+?), value=(?P<value>.+)$", re.M)
+
+
+def _merged(user: str) -> dict[str, str]:
+    """The entries of a merge prompt as one memory: the first entry's key behind
+    `merged_`, and every entry's value once, in order, joined by one space, so the
+    merged text keeps each value a source states."""
+    keys: list[str] = []
+    values: list[str] = []
+    for m in _MERGE_ENTRY_RE.finditer(user):
+        try:
+            key, value = ast.literal_eval(m["key"]), ast.literal_eval(m["value"])
+        except (ValueError, SyntaxError):
+            continue  # not an entry line
+        keys.append(str(key))
+        if str(value) not in values:
+            values.append(str(value))
+    if not keys:
+        return {}
+    return {"canonical_key": "merged_" + keys[0], "canonical_value": " ".join(values)}
 
 
 def _decisions_from_sections(user: str) -> dict[str, object]:
@@ -214,6 +238,9 @@ def _extract_facts_from_user_prompt(
 
 
 class FakeLLMClient:
+    # The module that reports this client's usage (usage meter); "": it sends no provider
+    # request.
+    usage_reporter: ClassVar[str] = ""
     provider = "fake"
 
     def __init__(self, model: str = "fake-echo-1") -> None:
@@ -253,6 +280,8 @@ class FakeLLMClient:
             synthesized = json.dumps(_decisions_from_sections(user))
         elif _SUPPORT_ANCHOR in system:
             synthesized = json.dumps(_support_verdicts(user))
+        elif _MERGE_ANCHOR in system:
+            synthesized = json.dumps(_merged(user))
         elif _PLAN_ANCHOR in system:
             synthesized = json.dumps({"plan": {"aggregates": [{"fn": "count", "name": "rows"}]}})
         elif _EXTRACTION_ANCHOR in system:

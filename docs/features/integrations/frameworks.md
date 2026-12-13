@@ -224,9 +224,23 @@ acknowledging an unsent extraction. The native framework owns its overflow archi
 
 ## Haystack
 
-`LoomDocumentStore` implements Haystack 3.5's `DocumentStore` protocol, and
-`LoomRetriever` is a native retrieval component over Loom knowledge search. Install
-`pip install 'clickhouse-loom[haystack]==1.4.1'` (`haystack-ai>=3.5,<3.6`).
+Needs a running Loom server whose indexing and search providers are configured.
+Those providers may cost money.
+
+`LoomDocumentStore` implements the document-store protocol, and `LoomRetriever`
+is a retrieval component over Loom knowledge search. Install with
+`pip install "clickhouse-loom[haystack]"`. The `haystack` extra requires
+`haystack-ai>=3.5,<4`. Adapter tests install that extra's lower bound and the
+newest release the range allows, so the next run installs a Haystack 3.x release
+after one is published. Haystack 4 stays outside the range until the adapter has
+been run against it. See
+[framework adapters](../../development/testing.md#framework-adapters).
+
+`count_documents` and `filter_documents` list every document in the store and
+download each one. Retrieval asks `knowledge.search` for 100 chunks, the wire
+maximum (`MAX_SEARCH_TOP_K` in `server/knowledge/domain/documents.py`), then
+returns distinct documents. Repeated chunks can leave fewer than `top_k`
+documents.
 
 ```python
 from haystack import Document, Pipeline
@@ -265,11 +279,11 @@ deletions can partially finish when a request fails. Concurrent writes can retur
 conflict from Loom; duplicate checks are not a transaction across writers.
 
 The retriever accepts `top_k` from 1 to 100 and `search_mode` of `hybrid` (default),
-`semantic` or `lexical`. It searches only this store in this namespace, then hydrates
-full documents and removes repeated chunk hits. Results are ranked by their first
-matching chunk among at most 100 candidates; repeated chunks or concurrent deletions
-can leave fewer than `top_k` documents. Use Haystack's native `FilterRetriever` over
-the same store when filtering all documents instead of ranking a query.
+`semantic` or `lexical`. It searches only this store in this namespace. The search
+always requests 100 chunks, then hydrates full documents and removes repeated chunk
+hits, keeping each document's first hit. Repeated chunks or concurrent deletions can
+leave fewer than `top_k` documents. Use Haystack's native `FilterRetriever` over the
+same store when filtering all documents instead of ranking a query.
 
 Haystack's trusted-module policy also applies to serialized pipelines. Loading a
 pipeline containing this adapter requires the application to trust the installed
@@ -989,8 +1003,8 @@ sent, and neither is `custom_metadata` or an entry's `author` and `id`.
 | `key_prefix`                 | `adk`    | the prefix of `add_memory`'s keys; an empty one is refused                                     |
 
 The TypeScript service implements `@google/adk` 2.5's `BaseMemoryService` interface
-(`npm install @clickhouse/loom@1.4.1 @google/adk@~2.5`). It exposes
-`addSessionToMemory` and `searchMemory`;
+(`npm install @clickhouse/loom@1.4.1 @google/adk@~2.5`; its dependencies need Node 22.17
+or later). It exposes `addSessionToMemory` and `searchMemory`;
 that interface has no individual-memory deletion or event-append method. Both SDKs
 use the same derived Loom session for the same user and ADK session id. TypeScript
 options are `appName`, `topK`, `honourAbstain` and `defer`, with the Python defaults.
@@ -1126,7 +1140,7 @@ refuses a `SyncAgent`. Message history stays with the caller, who passes it to e
 `loomTools(agent, scope)` returns Loom's agent verbs as Mastra tools built with
 `createTool`, keyed by name as a Mastra `Agent` takes them: the same `AgentTools` as the
 [OpenAI Agents SDK](#openai-agents-sdk) adapter. `@mastra/core` 1.83.x is an
-optional peer dependency, and needs Node 22.13 or later. Install with
+optional peer dependency whose dependencies need Node 22.22 or later. Install with
 `npm install @clickhouse/loom@1.4.1 '@mastra/core@>=1.83.0 <1.84.0'`.
 
 ```ts
@@ -1235,7 +1249,7 @@ goes on.
 `loomTools(agent, scope)` returns Loom's agent verbs as an AI SDK `ToolSet`, the record
 `generateText`, `streamText` and the SDK's agents take as `tools`: the same `AgentTools` as
 the [OpenAI Agents SDK](#openai-agents-sdk) adapter. `ai` 7.x is an optional peer
-dependency, and needs Node 22.12 or later (the package is ESM-only). Install with
+dependency (the package is ESM-only). Install with
 `npm install @clickhouse/loom@1.4.1 'ai@>=7.0.0 <8.0.0'`.
 
 ```ts
@@ -1460,7 +1474,7 @@ async with Agent(org="acme", namespace="support", agent="assistant") as loom_age
     await agent.invoke_async("Which seat should I pick for my trip?")
 ```
 
-For TypeScript, use Node.js 22 or later and install both SDKs:
+For TypeScript, use Node.js 22.13.0 or later and install both SDKs:
 
 ```sh
 npm install @clickhouse/loom@1.4.1 @strands-agents/sdk@1.27.0

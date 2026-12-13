@@ -13,7 +13,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core.ch_writes import encodable_row
+from server.core.ch_writes import batched_insert_settings, encodable_row
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.policy_rules import PolicyRule, parse_rule
 from server.identity.domain.read_scope import ReadFilters, scope_and
@@ -213,7 +213,7 @@ def decision_row(
 
 async def insert_decision(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
     ch = ch or _default_client()
-    await ch.insert("loom.policy_decisions", [row])
+    await ch.insert("loom.policy_decisions", [row], settings=batched_insert_settings())
 
 
 async def list_decisions(

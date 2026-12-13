@@ -1,16 +1,29 @@
-"""Exercise trusted SDK analysis-task reporting without network access."""
+"""Exercise the SDK analysis job's steps and its trusted task reporting, on loopback only."""
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
+import shutil
+import socket
+import socketserver
+import ssl
+import struct
 import subprocess
 import tempfile
+import threading
 import unittest
+import zipfile
+from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+
+import yaml
+
+from tests.unit.test_code_git_proxy_wire import _terminating_as
 
 _ROOT = Path(__file__).resolve().parents[2]
 _WORKFLOW = _ROOT / ".github/workflows/codeql.yml"
@@ -20,11 +33,15 @@ _BOT = {"login": "github-actions[bot]"}
 _PER_FILE_BOUND = 4 * 1024 * 1024
 
 
+def _step_run(step: str) -> str:
+    """The shell script that one step of the SDK analysis job runs."""
+    steps = yaml.safe_load(_WORKFLOW.read_text())["jobs"]["analyze_sdks"]["steps"]
+    return next(entry["run"] for entry in steps if entry.get("name") == step)
+
+
 def _step_script(step: str) -> str:
-    """The Python that one step of the SDK analysis job runs, without its YAML indent."""
-    block = _WORKFLOW.read_text().split(f"      - name: {step}\n", 1)[1]
-    text = block.split("          python3 - <<'PYCODE'\n", 1)[1].split("          PYCODE\n", 1)[0]
-    return "\n".join(line[10:] for line in text.splitlines())
+    """The Python that one step of the SDK analysis job runs."""
+    return _step_run(step).split("python3 - <<'PYCODE'\n", 1)[1].split("\nPYCODE\n", 1)[0]
 
 
 class _API:
@@ -208,9 +225,6 @@ class ExtractedSDKSource(unittest.TestCase):
         original: bytes = b"package loom\n",
         refusal: str = "",
     ) -> None:
-        import hashlib
-        import zipfile
-
         script = _step_script("Require actual SDK bytes in the extracted source archive")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -264,6 +278,116 @@ class ExtractedSDKSource(unittest.TestCase):
             rf"sdk/go/client\.go is {len(source)} bytes; the bound per file is {_PER_FILE_BOUND}$"
         )
         self.exercise("client", source, success=False, original=source, refusal=refusal)
+
+
+_BUNDLE = b"pinned analysis bundle\n" * 4096
+_RESET = "reset during the TLS handshake"
+_CUT = "reset halfway through the body"
+
+
+def _reset(connection: socket.socket) -> None:
+    connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    connection.close()
+
+
+class _ReleaseHost(socketserver.TCPServer):
+    """A TLS host on a free loopback port serving `body`. It answers its n-th connection
+    with the n-th planned reply and every later one with the last: an HTTP status (200
+    serves the body), `_RESET` or `_CUT`."""
+
+    def __init__(self, tls: ssl.SSLContext, body: bytes, replies: list[int | str]) -> None:
+        super().__init__(("127.0.0.1", 0), _ReleaseReply)
+        self.tls, self.body, self.replies, self.connections = tls, body, replies, 0
+
+
+class _ReleaseReply(socketserver.BaseRequestHandler):
+    server: _ReleaseHost
+
+    def handle(self) -> None:
+        host = self.server
+        reply = host.replies[min(host.connections, len(host.replies) - 1)]
+        host.connections += 1
+        if reply == _RESET:
+            self.request.recv(4096)  # the ClientHello; curl then reads the RST: `curl: (35)`
+            _reset(self.request)
+            return
+        status = 200 if reply == _CUT else int(reply)
+        body = host.body if status == 200 else b""
+        with host.tls.wrap_socket(self.request, server_side=True) as stream:
+            with stream.makefile("rb") as request:
+                while request.readline().strip():
+                    pass  # the request head ends at a blank line, or at curl's hang-up
+            stream.sendall(
+                f"HTTP/1.1 {status} {HTTPStatus(status).phrase}\r\n"
+                f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+            )
+            if reply == _CUT:
+                stream.sendall(body[: len(body) // 2])
+                _reset(stream)
+            else:
+                stream.sendall(body)
+
+
+@unittest.skipIf(shutil.which("curl") is None, "needs curl on PATH")
+class PinnedBundleDownload(unittest.TestCase):
+    """The bundle download step, run as the job runs it, with curl against a local host."""
+
+    def exercise(
+        self, *replies: int | str, served: bytes = _BUNDLE
+    ) -> tuple[subprocess.CompletedProcess[str], int]:
+        """Run the step against a host planned with `replies`; the step's checksum is the
+        one of `_BUNDLE`. Returns the step's result and the connections the host took."""
+        script = _step_run("Download the pinned per-language analysis bundle")
+        with tempfile.TemporaryDirectory() as directory:
+            tls, authority, _ = _terminating_as("127.0.0.1", Path(directory))
+            host = _ReleaseHost(tls, served, list(replies))
+            serving = threading.Thread(target=host.serve_forever, args=(0.05,))
+            serving.start()
+            env = {
+                "PATH": os.environ["PATH"],
+                "HOME": directory,
+                "RUNNER_TEMP": directory,
+                "CURL_CA_BUNDLE": str(authority),
+                "BUNDLE_URL": f"https://127.0.0.1:{host.server_address[1]}/bundle.tar.zst",
+                "BUNDLE_SHA256": hashlib.sha256(_BUNDLE).hexdigest(),
+            }
+            try:
+                # The job's `shell: bash` runs each step as `bash --noprofile --norc -eo pipefail`.
+                result = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+            finally:
+                host.shutdown()
+                host.server_close()
+                serving.join()
+            if result.returncode == 0:
+                self.assertEqual((Path(directory) / "sdk-codeql.tar.zst").read_bytes(), _BUNDLE)
+        return result, host.connections
+
+    def test_a_reset_during_the_handshake_is_retried(self) -> None:
+        result, connections = self.exercise(_RESET, 200)
+        self.assertEqual((result.returncode, connections), (0, 2), result.stderr)
+
+    def test_a_gateway_timeout_is_retried(self) -> None:
+        result, connections = self.exercise(504, 200)
+        self.assertEqual((result.returncode, connections), (0, 2), result.stderr)
+
+    def test_a_retry_after_a_cut_body_writes_the_file_from_its_first_byte(self) -> None:
+        result, connections = self.exercise(_CUT, 200)
+        self.assertEqual((result.returncode, connections), (0, 2), result.stderr)
+
+    def test_other_bytes_fail_the_checksum_without_a_retry(self) -> None:
+        result, connections = self.exercise(200, served=b"another bundle\n")
+        self.assertEqual((result.returncode, connections), (1, 1), result.stderr)
+        self.assertIn("sdk-codeql.tar.zst: FAILED", result.stdout)
+
+    def test_a_host_that_keeps_failing_fails_the_step_after_three_attempts(self) -> None:
+        result, connections = self.exercise(504)
+        self.assertEqual((result.returncode, connections), (22, 3), result.stderr)
 
 
 if __name__ == "__main__":

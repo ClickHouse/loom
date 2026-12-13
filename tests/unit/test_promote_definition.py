@@ -372,6 +372,20 @@ async def test_a_name_another_shared_definition_holds_is_refused(store: dict[str
     assert len(store["written"]) == 1
 
 
+async def test_a_promotion_under_a_held_name_is_refused_whatever_scope_it_declares(
+    store: dict[str, Any],
+) -> None:
+    """One definition per name is governed in a namespace: a declared `applies_to`
+    separates two claims in a dispute and lets no second promotion through."""
+    store["shared"] = {
+        "definition/revenue": {"term": "Annual Recurring Revenue", "applies_to": {"team": "Sales"}}
+    }
+    scoped = {**VALUE, "applies_to": {"team": "Finance"}}
+    store["row"] = _row(value=scoped)
+    code = await _refusal(store, approved_sha256=served_content_sha256(scoped))
+    assert code == "DEFINITION_NAME_TAKEN"
+
+
 async def test_the_ceiling_refuses_a_new_key_but_not_a_revision(
     store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

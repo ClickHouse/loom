@@ -73,6 +73,8 @@ async def collect_leg(
     try:
         with sequential_reads(), private_work():
             mirrors = tuple(sorted({ns for ns, _sid in sources}))
+            # Mirror namespaces hold no source assigned to a worker subject, so this
+            # read takes the scope without the check of `search._where`.
             where, params = _common_where(replace(query, namespaces=mirrors))
             where.append("hasAny(tags, {source_tags:Array(String)})")
             params.update(

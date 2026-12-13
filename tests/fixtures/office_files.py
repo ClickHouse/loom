@@ -1,9 +1,12 @@
 """Files of the binary formats the reference extractor parses, built byte by byte
-for the tests: a PDF of text pages and image pages, with an outline."""
+for the tests: a PDF of text pages and image pages, with an outline, a DOCX of
+paragraphs and a PPTX of slides."""
 
 from __future__ import annotations
 
 import io
+import zipfile
+from collections.abc import Sequence
 
 from pypdf import PdfWriter
 
@@ -214,3 +217,128 @@ def text_at(x: float, y: float, text: str, font: int = 1, size: float = 11) -> b
 def rule(x0: float, y0: float, x1: float, y1: float) -> bytes:
     """A stroked line."""
     return b"%g %g m %g %g l S\n" % (x0, y0, x1, y1)
+
+
+# The namespace declarations of a DOCX part and of a PPTX part, and the base of a
+# relationship's type.
+WORD_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+SLIDE_NS = (
+    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+)
+MC_NS = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+
+def zip_parts(parts: dict[str, str | bytes]) -> bytes:
+    """A zip container of `parts`, each a part's name and its content."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, xml in parts.items():
+            z.writestr(name, xml)
+    return buf.getvalue()
+
+
+def rels(*entries: tuple[str, str, str]) -> str:
+    """A relationships part of `(id, type, target)` entries."""
+    body = "".join(
+        f'<Relationship Id="{i}" Type="{REL_TYPE}/{t}" Target="{target}"/>'
+        for i, t, target in entries
+    )
+    return f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{body}</Relationships>'
+
+
+def wp(text: str, style: str = "", extra: str = "") -> str:
+    """One DOCX paragraph of `text`, with a paragraph style and `extra` paragraph
+    properties."""
+    ppr = f'<w:pPr><w:pStyle w:val="{style}"/>{extra}</w:pPr>' if style or extra else ""
+    return f"<w:p>{ppr}<w:r><w:t>{text}</w:t></w:r></w:p>"
+
+
+def docx(body: str, *, footnotes: str = "") -> bytes:
+    """A DOCX whose document part holds `body`, with heading and title styles."""
+    styles = (
+        f"<w:styles {WORD_NS}>"
+        '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Rubric"><w:name w:val="Rubric"/>'
+        '<w:basedOn w:val="Chapter"/></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Chapter"><w:name w:val="Chapter"/>'
+        '<w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
+        "</w:styles>"
+    )
+    parts = {
+        "word/document.xml": f"<w:document {WORD_NS} {MC_NS}><w:body>{body}</w:body></w:document>",
+        "word/styles.xml": styles,
+    }
+    if footnotes:
+        parts["word/footnotes.xml"] = f"<w:footnotes {WORD_NS}>{footnotes}</w:footnotes>"
+    return zip_parts(parts)
+
+
+def slide(shapes: str, show: str = "") -> str:
+    """A slide part of `shapes`."""
+    return f"<p:sld {SLIDE_NS}{show}><p:cSld><p:spTree>{shapes}</p:spTree></p:cSld></p:sld>"
+
+
+def sp(text: str, ph: str | None = None) -> str:
+    """One slide shape of `text`, a paragraph a line, in the placeholder `ph`."""
+    nv = f'<p:nvPr><p:ph type="{ph}"/></p:nvPr>' if ph else "<p:nvPr/>"
+    paras = "".join(f"<a:p><a:r><a:t>{line}</a:t></a:r></a:p>" for line in text.split("\n"))
+    return f"<p:sp><p:nvSpPr>{nv}</p:nvSpPr><p:txBody>{paras}</p:txBody></p:sp>"
+
+
+def pptx(slides: Sequence[str] | None = None) -> bytes:
+    """A deck of `slides`, each a slide part (`slide`), in deck order. With none
+    given: a titled slide with a group, a table and notes, a hidden slide, a slide
+    of one picture and an empty slide, whose part names are not in deck order."""
+    if slides is not None:
+        ids = "".join(f'<p:sldId id="{256 + n}" r:id="s{n}"/>' for n in range(len(slides)))
+        return zip_parts(
+            {
+                "ppt/presentation.xml": (
+                    f"<p:presentation {SLIDE_NS}><p:sldIdLst>{ids}</p:sldIdLst></p:presentation>"
+                ),
+                "ppt/_rels/presentation.xml.rels": rels(
+                    *((f"s{n}", "slide", f"slides/slide{n + 1}.xml") for n in range(len(slides)))
+                ),
+                **{f"ppt/slides/slide{n + 1}.xml": xml for n, xml in enumerate(slides)},
+            }
+        )
+    table = (
+        "<p:graphicFrame><a:graphic><a:graphicData><a:tbl>"
+        "<a:tr><a:tc><a:txBody><a:p><a:r><a:t>Region</a:t></a:r></a:p></a:txBody></a:tc>"
+        "<a:tc><a:txBody><a:p><a:r><a:t>Growth</a:t></a:r></a:p></a:txBody></a:tc></a:tr>"
+        "</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+    )
+    notes = f"<p:notes {SLIDE_NS}><p:cSld><p:spTree>{sp('1', 'sldNum')}{sp('Mention EMEA.', 'body')}</p:spTree></p:cSld></p:notes>"
+    parts = {
+        "ppt/presentation.xml": (
+            f"<p:presentation {SLIDE_NS}><p:sldIdLst>"
+            '<p:sldId id="256" r:id="rB"/><p:sldId id="257" r:id="rA"/><p:sldId id="258" r:id="rC"/>'
+            '<p:sldId id="259" r:id="rD"/></p:sldIdLst></p:presentation>'
+        ),
+        "ppt/_rels/presentation.xml.rels": rels(
+            ("rA", "slide", "slides/slide1.xml"),
+            ("rB", "slide", "slides/slide2.xml"),
+            ("rC", "slide", "slides/slide3.xml"),
+            ("rD", "slide", "slides/slide4.xml"),
+        ),
+        # The deck's order is the id list's, not the part names'.
+        "ppt/slides/slide2.xml": slide(
+            sp("Revenue grew\nCosts flat")
+            + sp("Quarterly review", "title")
+            + f"<p:grpSp>{sp('Grouped note')}</p:grpSp>"
+            + table
+        ),
+        "ppt/slides/_rels/slide2.xml.rels": rels(
+            ("n1", "notesSlide", "../notesSlides/notesSlide1.xml")
+        ),
+        "ppt/notesSlides/notesSlide1.xml": notes,
+        "ppt/slides/slide1.xml": slide(sp("Untitled body"), show=' show="0"'),
+        "ppt/slides/slide3.xml": slide("<p:pic/>"),
+        "ppt/slides/slide4.xml": slide(""),
+    }
+    return zip_parts(parts)

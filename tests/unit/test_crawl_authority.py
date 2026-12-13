@@ -20,7 +20,7 @@ from server.auth.jwt import verify_token
 from server.clients import gdrive
 from server.clients import google_workspace as google
 from server.clients._vendor import CredentialRefused, VendorError
-from server.core.errors import ValidationError
+from server.core.errors import OrgSuspendedError, ValidationError
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import crawl_authority, crawl_expansion
 from server.knowledge.app import sources as source_ops
@@ -285,6 +285,24 @@ async def test_non_provider_wait_is_checked_before_result_delivery(crawl_world: 
         await model_wait(access)
         await access.check()
     assert entered and not crawl_world.native_requests
+
+
+async def test_an_org_the_registry_refuses_makes_zero_provider_calls(
+    crawl_world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A suspended org's crawl stops at the authority's check, as its token calls do."""
+    from server.auth import tenancy
+
+    async def _suspended(org: str) -> None:
+        raise OrgSuspendedError(org, "suspended")
+
+    assert crawl_world.source is not None
+    monkeypatch.setattr(tenancy, "check_registry", _suspended)
+    with pytest.raises(registration.Refused):
+        await crawl_authority.resolve(
+            crawl_world.source, deadline=time.monotonic() + 10, bounds=_BOUNDS
+        )
+    assert not crawl_world.native_requests
 
 
 async def test_modified_selection_without_new_approval_makes_zero_provider_calls(

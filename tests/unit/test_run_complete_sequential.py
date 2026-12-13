@@ -1,4 +1,4 @@
-"""Run.complete reads the run with sequential consistency,
+"""Run.complete and the check of a cited run read the run with sequential consistency,
 and the run.begin ledger row is labelled with the run it opened."""
 
 from __future__ import annotations
@@ -38,6 +38,17 @@ async def test_complete_reads_the_run_with_sequential_consistency(monkeypatch):
         "the point read that decides NOT_FOUND must see the begin's synchronous insert"
     )
     assert sequential_reads_active() is False, "the consistency window closes with the read"
+
+
+@pytest.mark.asyncio
+async def test_the_check_of_a_cited_run_reads_it_with_sequential_consistency(monkeypatch):
+    """A session's run is cited by the call that follows its begin, which a replica that
+    does not hold the row yet would answer as no run."""
+    client = _Client()
+    monkeypatch.setattr(run_handlers, "get_client", lambda: client)
+    assert await run_handlers.run_exists("o", "n", "r1") is False
+    assert client.sequential_reads == [True]
+    assert sequential_reads_active() is False
 
 
 @pytest.mark.asyncio

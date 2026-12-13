@@ -11,7 +11,8 @@ from typing import Any
 from server.core import lease_writes
 from server.core.ch import write_limit_s
 from server.core.repo_base import _CHClient
-from server.memory.domain.proposal_review import enforce_review
+from server.memory.domain.admission import admit
+from server.memory.store import review_gate, suite_gate
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, memory_head_state
@@ -42,24 +43,31 @@ async def checked_write(
 
     A failed send retains its Keeper holders until all admitted inserts expire;
     an old process cannot send an insert after another holder starts its check.
+    An expected head no row writes is a guard: fenced and checked, not written.
     """
     keys = {identity_key(r) for r in rows}
-    if expected_heads is not None and set(expected_heads) != keys:
-        raise ValueError("expected heads must name exactly the inserted keys")
+    if expected_heads is not None and not keys.issubset(expected_heads):
+        raise ValueError("expected heads must include every inserted key")
+    fenced_keys = set(expected_heads) if expected_heads is not None else keys
     from server.memory.store import refusals
 
     names = sorted(
         set(
-            [lease_name(key) for key in keys] + refusals.fence_names(rows, forgetting=refuse_values)
+            [lease_name(key) for key in fenced_keys]
+            + refusals.fence_names(rows, forgetting=refuse_values)
         )
     )
+    # Before the fences: no fence is held across the read of the review rule or the suites.
+    writer = review_gate.writer()
+    rules = await review_gate.rules_for(rows, writer=writer, ch=ch)
+    required = await suite_gate.read(rows, ch)
     async with lease_writes.fenced_many(
         names, ch=_lease_client(ch), wait_s=_admission_wait_s()
     ) as mark:
         current = await memory_rows_by_identity_keys(
-            list(keys), ch=ch, sequential=True, include_tombstoned=True
+            list(fenced_keys), ch=ch, sequential=True, include_tombstoned=True
         )
-        enforce_review(rows, current)
+        admit(rows, current, writer=writer, rules=rules, suite=required)
         if expected_heads is not None:
             # Clock skew lets independent writers choose the same head+2 version.
             if any(

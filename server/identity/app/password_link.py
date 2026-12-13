@@ -150,7 +150,7 @@ async def set_password(request: Request) -> Response:
         await sso_links.link(email, accounts, "password-link")
         now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
         # Insert-as-replace carrying every other column forward.
-        with identity_write():
+        with identity_write(org):
             await get_client().insert(
                 "loom.namespaces",
                 [

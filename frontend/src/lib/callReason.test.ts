@@ -79,6 +79,11 @@ describe("callReason", () => {
     expect(callReason("memory.pin", read, token(["VIEWER"], ["*"]), "team")).toMatch(/^Needs writer/);
     expect(callReason("memory.pin", read, token(["WRITER"], ["*", "team"]), "team")).toMatch(/^Needs writer/);
     expect(callReason("memory.unpin", read, token(["WRITER"], ["*"]), "team")).toMatch(/^Needs admin/);
+    // A `platform_admin` the token does not wield counts as `writer`, which the `*` claim carries.
+    const held = { ...token(["PLATFORM_ADMIN"], ["*"]), wielded_roles: ["WRITER"] };
+    expect(callReason("memory.pin", read, held, "team")).toBe(SERVER);
+    expect(needsLine("memory.pin", read, held, "team")).toBeNull();
+    expect(callReason("memory.unpin", read, held, "team")).toMatch(/^Needs admin/);
   });
 
   // Fails when the register asks a reader for more than the read needs, or offers a writer
@@ -171,6 +176,13 @@ describe("PAGE_OP_MIN_ROLE", () => {
     ]) {
       expect(PAGE_OP_MIN_ROLE, `${op} missing`).toHaveProperty(op);
     }
+  });
+
+  // Fails when the Served revisions section gates its listing or its Compare button on a
+  // role this table does not hold; the registry check below holds each to the server's.
+  it("carries the Served revisions section's two reads", () => {
+    expect(PAGE_OP_MIN_ROLE["run.revision_runs"]).toBe("viewer");
+    expect(PAGE_OP_MIN_ROLE["run.compare_revisions"]).toBe("viewer");
   });
 
   // An op in both maps would have two roles to keep in step, and `callReason` reads this one.

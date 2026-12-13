@@ -128,7 +128,12 @@ def stage_case(monkeypatch, tmp_path, run_driver):
         async def commit(actual_rows, actual_audits, **kwargs):
             state.commits.append((actual_rows, actual_audits, kwargs))
             assert actual_rows is block.rows and actual_audits is block.audits
-            assert kwargs == {"targets": 7, "publisher_lease": False}
+            assert kwargs == {
+                "writer": gate.SUBJECT,
+                "rules": {("owned", "scratch"): ""},
+                "targets": 7,
+                "publisher_lease": False,
+            }
             if first is not None:
                 raise first
             return SimpleNamespace(

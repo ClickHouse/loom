@@ -104,6 +104,15 @@ class _Directory:
         name = self.placements.get(org)
         return (name, self.cells[name].host) if name else None
 
+    async def placement_read(self, name: str, org: str) -> directory.PlacementRead | None:
+        self._check()
+        row = self.cells.get(name)
+        if row is None:
+            return None
+        return directory.PlacementRead(
+            row.credential_sha256, row.credential_next_sha256, self.placements.get(org)
+        )
+
     async def set_limit(self, name: str, **fields: Any) -> directory.Cell:
         self._check()
         expected = fields.pop("expected")
@@ -134,6 +143,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Directory:
         "first_cell_named",
         "place",
         "lookup",
+        "placement_read",
         "ping",
         "set_limit",
     ):
@@ -649,6 +659,62 @@ def test_a_state_read_needs_the_named_cells_own_credential(
 ) -> None:
     fake.cells["eu-1"] = _row(is_first=True, state="attaching")
     assert _state(_client(), path, token=token).status_code == 401
+
+
+def _placement_read(
+    client: TestClient, org: str | None, *, cell: str = "eu-1", token: str = TOKEN
+) -> Any:
+    return client.get(
+        f"/cells/v1/cells/{cell}/placement",
+        params={"org": org} if org is not None else None,
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+
+def test_a_cell_reads_an_orgs_placement_with_its_own_credential(fake: _Directory) -> None:
+    """The cell an org is placed in, or null for one placed nowhere (the public lookup
+    names the first cell there); nothing is placed."""
+    fake.cells["eu-1"] = _row(is_first=True)
+    fake.placements["far"] = "us-1"
+    client = _client()
+    assert _placement_read(client, "far").json() == {"org": "far", "cell": "us-1"}
+    assert _placement_read(client, "new").json() == {"org": "new", "cell": None}
+    assert fake.placements == {"far": "us-1"}
+    assert _placement_read(client, "far", token=US_TOKEN).status_code == 401
+    assert _placement_read(client, None).status_code == 400
+    fake.down = True
+    assert _placement_read(client, "other").status_code == 503
+
+
+def test_a_cells_placement_reads_are_limited_per_minute(
+    fake: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each read costs the directory a statement: past the per-cell budget the route
+    answers 429 with the wait, and another cell keeps its own budget."""
+    monkeypatch.setattr(settings, "router_placements_per_minute", 2)
+    client = _client()
+    assert [_placement_read(client, f"o-{i}").status_code for i in range(3)] == [200, 200, 429]
+    refused = _placement_read(client, "o-3")
+    assert refused.status_code == 429 and int(refused.headers["retry-after"]) >= 1
+    assert _placement_read(client, "o-4", cell="us-1", token=US_TOKEN).status_code == 200
+    assert _place(client, "o-5").status_code == 200  # placements keep their own budget
+
+
+def test_a_placement_read_checks_the_credential_against_the_fresh_row(
+    fake: _Directory,
+) -> None:
+    """Another replica took --finish while this one still caches the old hash: the old
+    credential passes the cache and is refused by the row read with the placement."""
+    new = "rotated-credential-0123456789abcdef"
+    sha = hashlib.sha256(new.encode()).hexdigest()
+    fake.cells["eu-1"] = _row(is_first=True, credential_next_sha256=sha)
+    client = _client()
+    assert _placement_read(client, "far").status_code == 200  # caches (old, new)
+    fake.cells["eu-1"] = _row(is_first=True, credential_sha256=sha)
+    reads = fake.credential_reads
+    assert _placement_read(client, "far").status_code == 401
+    assert _placement_read(client, "far", token=new).status_code == 200
+    assert fake.credential_reads > reads  # the refusal dropped the stale cache
 
 
 def test_a_state_read_with_no_bearer_reads_nothing(fake: _Directory) -> None:

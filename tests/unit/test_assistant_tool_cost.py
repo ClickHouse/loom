@@ -478,11 +478,167 @@ def test_builtin_llm_reranking_still_uses_priced_bounded_dispatch(
     asyncio.run(check())
 
 
+_LOCAL = "http://localhost:11434/v1"
+
+
+def _hooked(answer: Any) -> httpx.AsyncClient:
+    """A model client with Loom's hooks (and so the tool budget) over `answer`."""
+    return _http._build(
+        transport=httpx.MockTransport(answer),
+        event_hooks={"request": [_http._on_request], "response": [_http._on_response]},
+    )
+
+
+@pytest.mark.parametrize("redirect", [False, True])
+def test_a_tool_call_to_the_operators_own_model_server_costs_nothing(
+    monkeypatch: pytest.MonkeyPatch, redirect: bool
+) -> None:
+    # A tool's model call (memory.ask on the deployment's local model) under the answer's
+    # tool budget: priced by the server it goes to, never by the model its body names. A
+    # trailing-slash redirect hop is the same call.
+    from server.llm import openai as oa
+    from server.llm.local import LocalLLMClient
+    from server.observability import provider_budget
+
+    monkeypatch.setattr(settings, "local_llm_base_url", _LOCAL)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if redirect and not request.url.path.endswith("/"):
+            return httpx.Response(308, headers={"location": str(request.url) + "/"})
+        body = {
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 1},
+        }
+        return httpx.Response(200, json=body)
+
+    async def check():
+        async with _hooked(answer) as client:
+            monkeypatch.setattr(oa, "_http_client", lambda: client)
+            with cost_accumulator.isolated_op() as acc:
+                with provider_budget.limited(1) as budget:
+                    await LocalLLMClient("qwen3:8b").complete("s", "u", max_tokens=9)
+        return budget, acc
+
+    budget, acc = asyncio.run(check())
+    assert [(sent.model, sent.reserved, sent.reported) for sent in budget.sends] == [
+        (cost_accumulator.LOCAL_MODEL_PRICE, 0.0, True)
+    ]
+    assert not budget.refused and budget.cost_usd == 0
+    # One call, booked once and known: a redirect hop bills nothing.
+    assert acc.llm_calls == 1 and not acc.cost_estimated
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "other_port",
+        "workload_bearer",
+        "gateway_host",
+        # Only the Chat Completions path is the local model's.
+        "embeddings",
+        # A router serving both the local and a hosted provider: a keyed call is the
+        # hosted one, priced by its body.
+        "bearer_header",
+        "x_api_key_header",
+        "userinfo",
+    ],
+)
+def test_a_tool_call_the_local_server_may_bill_is_priced_by_its_body(
+    monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    from server.observability import provider_budget
+
+    base = "https://gateway.example/v1" if route == "gateway_host" else _LOCAL
+    monkeypatch.setattr(settings, "local_llm_base_url", base)
+    monkeypatch.setattr(settings, "inference_gateway_hosts", "gateway.example")
+    if route == "workload_bearer":
+        monkeypatch.setattr(settings, "inference_workload_token_mode", "bearer")
+    url = {
+        "other_port": "http://localhost:11435/v1",
+        "userinfo": "http://u:p@localhost:11434/v1",
+    }.get(route, base)
+    path = "/embeddings" if route == "embeddings" else "/chat/completions"
+    headers = {
+        "bearer_header": {"Authorization": "Bearer sk-test"},
+        "x_api_key_header": {"x-api-key": "sk-test"},
+    }.get(route, {})
+    body = {"model": "qwen3:8b", "messages": [{"role": "user", "content": "q"}], "max_tokens": 9}
+    if route == "embeddings":
+        body = {"model": "nomic-embed-text", "input": "q"}
+    request = httpx.Request("POST", url + path, json=body, headers=headers)
+    # qwen3:8b and nomic-embed-text have no price, so the body's price refuses them.
+    with pytest.raises(AssistantUpstreamError):
+        with provider_budget.limited(1):
+            provider_budget.sending(request)
+
+
+def test_a_compatible_embedder_at_the_local_server_is_not_free(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Only the local model's chat path is free: the compatible embedder reports no
+    # usage, so its unpriced model is refused before the send, as everywhere.
+    from server.embedding import compatible
+    from server.observability import provider_budget
+
+    monkeypatch.setattr(settings, "local_llm_base_url", _LOCAL)
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1.0, 0.0]}]})
+
+    async def check() -> None:
+        async with _hooked(answer) as client:
+            monkeypatch.setattr(compatible, "get_model_client", lambda: client)
+            embedder = compatible.CompatibleEmbedder(
+                model="nomic-embed-text", dim=2, base_url=_LOCAL, api_key=""
+            )
+            with pytest.raises(AssistantUpstreamError):
+                with provider_budget.limited(1):
+                    await embedder._request(["q"])
+
+    asyncio.run(check())
+    assert sent == []
+
+
+def test_a_keyed_embedder_on_the_local_servers_router_pays_its_own_price(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # One router (LiteLLM-style) behind both LOOM_LOCAL_LLM_BASE_URL and
+    # LOOM_OPENAI_BASE_URL: the OpenAI embedder's keyed call is reserved at its price.
+    from server.embedding import openai as openai_embedding
+    from server.observability import provider_budget
+
+    monkeypatch.setattr(settings, "local_llm_base_url", _LOCAL)
+    monkeypatch.setattr(settings, "openai_base_url", _LOCAL)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer sk-test"
+        return httpx.Response(
+            200, json={"data": [{"embedding": [0.1] * 1536}], "usage": {"total_tokens": 3}}
+        )
+
+    async def check() -> provider_budget.Budget:
+        async with _hooked(answer) as client:
+            monkeypatch.setattr(openai_embedding, "_http_client", lambda: client)
+            embedder = openai_embedding.OpenAIEmbedder(api_key="sk-test")
+            with cost_accumulator.isolated_op(), provider_budget.limited(1) as budget:
+                await embedder._embed_one_raw("q")
+        return budget
+
+    budget = asyncio.run(check())
+    ((sent,),) = [budget.sends]
+    assert sent.model == "text-embedding-3-small" and sent.reserved > 0 and sent.reported
+    assert not budget.refused
+
+
 @pytest.mark.parametrize(
     ("path", "payload"),
     [
         ("embeddings", {"model": "fake-ngram-3072", "input": "query"}),
         ("chat/completions", {"model": "fake-echo-1", "messages": [], "max_tokens": 100}),
+        # An aliasing gateway may bill a request naming `local`; only Loom's own price is $0.
+        ("chat/completions", {"model": "local", "messages": [], "max_tokens": 100}),
     ],
 )
 def test_offline_fake_prices_cannot_authorize_http_inference(path: str, payload: dict) -> None:
@@ -618,3 +774,40 @@ def test_responses_refuses_work_without_a_text_and_output_bound(overrides: dict)
                 httpx.Request("POST", "https://provider.invalid/responses", json=payload)
             )
     assert budget.sends == []
+
+
+@pytest.mark.parametrize("hop", ["followed", "unfollowed", "retried"])
+def test_only_a_followed_redirect_releases_its_hops_reservation(hop: str) -> None:
+    # A followed hop billed nothing, so the request it leads to is the one send. A 3xx the
+    # client does not follow (Bedrock, Vertex) is a failed send and keeps its estimate, and
+    # a retry re-sends its own request, which leaves the first attempt's estimate as well.
+    from server.observability import provider_budget
+
+    body = {"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "q"}]}
+    body["max_completion_tokens"] = 9
+    url = "https://api.openai.com/v1/chat/completions"
+    first = httpx.Request("POST", url, json=body)
+    with cost_accumulator.isolated_op() as acc:
+        with provider_budget.limited(1) as budget:
+            provider_budget.sending(first)
+            if hop != "unfollowed":
+                # httpx builds a redirect request with the hop's extensions copied.
+                again = (
+                    httpx.Request("POST", url + "/", json=body, extensions=first.extensions)
+                    if hop == "followed"
+                    else first
+                )
+                provider_budget.sending(again)
+                provider_budget.observed("gpt-4o-mini", 1e-6)
+    sends = [(sent.reserved > 0, sent.reported) for sent in budget.sends]
+    assert (
+        sends
+        == {
+            "followed": [(True, True)],
+            "unfollowed": [(True, False)],
+            "retried": [(True, False), (True, True)],
+        }[hop]
+    )
+    assert budget.reserved == sum(sent.reserved for sent in budget.sends)
+    assert acc.cost_estimated is (hop != "followed")
+    assert not budget.refused

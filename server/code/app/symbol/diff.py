@@ -812,12 +812,12 @@ def _touched_rows_for_diff(
     # its compiler id alone would lose the callers only the parser saw.
     kept: dict[tuple[str, str], dict[str, Any]] = {}
     for r in touched_rows:
-        ids = dict.fromkeys(map(str, r.get("tier_ids") or [r["symbol_id"]]))
-        kept.setdefault((str(r["path"]), str(r["symbol_id"])), {**r, "tier_ids": list(ids)})
+        kept.setdefault((str(r["path"]), str(r["symbol_id"])), r)
     # Deterministic, explainable order: the definitions a changed line sits in, then the
     # ones only a hunk header names, then whole-file seeds.
     out = sorted(kept.values(), key=_touched_rank)
-    return out, list(dict.fromkeys(sid for r in out for sid in r["tier_ids"])), unmapped
+    ids = (str(sid) for r in out for sid in r.get("tier_ids") or [r["symbol_id"]])
+    return out, list(dict.fromkeys(ids)), unmapped
 
 
 def _touched_rank(r: dict[str, Any]) -> tuple[int, str, int]:
@@ -870,7 +870,7 @@ def touched_by_diff(
     ]
     in_gate = {(str(r["path"]), str(r["symbol_id"])) for r in gate}
     seeds += [
-        {**r, "via": r.get("via", "hunk"), "tier_ids": list(r.get("tier_ids") or [r["symbol_id"]])}
+        {**r, "via": r.get("via", "hunk")}
         for r in placement.rows
         if (str(r["path"]), str(r["symbol_id"])) not in in_gate
     ]

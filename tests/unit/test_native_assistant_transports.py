@@ -104,6 +104,104 @@ def test_provider_request_uses_explicit_streaming_tools_without_temperature(monk
 
 
 @pytest.mark.parametrize(
+    ("reply", "said", "logged"),
+    [
+        (
+            httpx.Response(404, json={"error": {"message": "model 'qwen3:8b' not found"}}),
+            "the model server does not serve the configured model LOOM_ASSISTANT_MODEL",
+            "ollama pull qwen3:8b",
+        ),
+        (
+            # Ollama's answer to a base URL without /v1.
+            httpx.Response(404, text="404 page not found"),
+            "the path of LOOM_LOCAL_LLM_BASE_URL serves no Chat Completions endpoint",
+            "http://localhost:11434/v1/chat/completions",
+        ),
+        (
+            httpx.ConnectError("refused"),
+            "no model server answers at LOOM_LOCAL_LLM_BASE_URL",
+            "ollama serve",
+        ),
+    ],
+)
+def test_a_local_model_server_that_cannot_answer_names_the_setting(
+    monkeypatch, caplog, reply, said, logged
+):
+    async def customer():
+        return Customer()
+
+    async def bearer(key, url):
+        return key
+
+    def answer(request):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(agent_http.customer, "require", customer)
+    monkeypatch.setattr(agent_http.gateway, "bearer", bearer)
+    # Userinfo in the setting reaches neither the caller nor the log.
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://u:secret@localhost:11434/v1")
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            monkeypatch.setattr(agent_http, "get_model_client", lambda: client)
+            model = agent_http.HTTPAgentModel("local", "qwen3:8b")
+            async for _ in model.stream([{"role": "user", "content": "q"}], [], 10, Turn()):
+                pass
+
+    with caplog.at_level("WARNING", logger=agent_http.__name__):
+        with pytest.raises(AssistantUpstreamError, match=said) as raised:
+            asyncio.run(scenario())
+    # Every Ask AI viewer reads the error; a URL can carry a credential, so only the log has it.
+    assert "localhost" not in str(raised.value) and "ollama" not in str(raised.value)
+    assert logged in caplog.text and "secret" not in caplog.text
+
+
+def test_a_hosted_provider_that_cannot_be_reached_keeps_its_transport_error(monkeypatch):
+    async def customer():
+        return Customer()
+
+    async def bearer(key, url):
+        return key
+
+    def answer(request):
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(agent_http.customer, "require", customer)
+    monkeypatch.setattr(agent_http.gateway, "bearer", bearer)
+    monkeypatch.setattr(agent_http, "provider_key", lambda _: "k")
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            monkeypatch.setattr(agent_http, "get_model_client", lambda: client)
+            model = agent_http.HTTPAgentModel("openai", "gpt-4o-mini")
+            async for _ in model.stream([{"role": "user", "content": "q"}], [], 10, Turn()):
+                pass
+
+    # The runtime reports it as "the native assistant received an invalid provider response".
+    with pytest.raises(httpx.ConnectError):
+        asyncio.run(scenario())
+
+
+def test_a_local_server_is_sent_no_authorization_header(monkeypatch):
+    async def customer():
+        return Customer()
+
+    async def bearer(key, url):
+        return key
+
+    monkeypatch.setattr(agent_http.customer, "require", customer)
+    monkeypatch.setattr(agent_http.gateway, "bearer", bearer)
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
+    model = agent_http.HTTPAgentModel("local", "qwen3:8b")
+    url, headers, _body = asyncio.run(model._request([{"role": "user", "content": "q"}], [], 10))
+    assert url == "http://localhost:11434/v1/chat/completions"
+    # h11 refuses to send an empty bearer: "Illegal header value b'Bearer '".
+    assert "Authorization" not in headers
+
+
+@pytest.mark.parametrize(
     "data",
     [b"data: null\n\n", b"data: [broken\n\n", b"data: {}", b'data: {"error": "refused"}\n\n'],
 )
@@ -215,6 +313,69 @@ def test_native_tool_uses_authenticated_mcp_and_revocation(monkeypatch):
         with pytest.raises(AssistantUpstreamError):
             await native.call("loom_memory_get", {"memory_key": "two"}, origin="model_tool")
         assert len(seen) == 1
+
+    asyncio.run(scenario())
+
+
+def test_an_admitted_answers_tool_call_scans_over_a_full_share(monkeypatch):
+    """The tool call runs as its own request through the MCP transport, inside the answer's:
+    the answer's up-front admission reaches it, so it is not refused after the model's turn,
+    while an answer never admitted is."""
+    from dataclasses import replace
+
+    from fastapi import FastAPI
+
+    from server.core import tenant_slots
+    from server.transport import mcp, mcp_call
+    from tests.unit.mcp_probe import _Out, serve_probe
+
+    probe = serve_probe(monkeypatch)
+    principal = replace(
+        probe["tokens"]["alice"], consumer="loom-assistant", token_id="assistant-answer-scan"
+    )
+    scanned = []
+    entered = []
+
+    async def handler(inp):
+        entered.append(inp.org)
+        with tenant_slots.vector_scan(inp.org):  # a memory search's scan
+            scanned.append(tenant_slots._VECTOR_SCANS[inp.org])
+        return _Out()
+
+    op = replace(
+        mcp_call.TOOLS_BY_NAME["loom_test_refusal_probe"],
+        name="memory.get",
+        handler=handler,
+        idempotent=True,
+        required_role=Role.VIEWER,
+    )
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_memory_get", op)
+    monkeypatch.setattr(settings, "mcp_auth_mode", "required")
+    app = FastAPI()
+    mcp.attach(app)
+    monkeypatch.setattr(tools, "_app", app)
+    monkeypatch.setattr(
+        "server.auth.jwt.authenticate_token", AsyncMock(side_effect=lambda token: principal)
+    )
+
+    async def readable(auth, org, ns):
+        return (org, ns) == ("acme", "n"), False
+
+    monkeypatch.setattr("server.transport.mcp_auth._may_read", readable)
+    monkeypatch.setattr(tenant_slots, "vector_scan_cap", lambda: 1)
+    monkeypatch.setattr(tenant_slots, "_VECTOR_SCANS", {})
+
+    async def scenario():
+        native = tools.Tools("acme", "n", "alice", "answer-scan")
+        with tenant_slots.hold("acme"):
+            tenant_slots.admit_vector_scans("acme")
+            tenant_slots._VECTOR_SCANS["acme"] = 1  # another request fills the share
+            await native.call("loom_memory_get", {"memory_key": "one"}, origin="model_tool")
+        assert scanned == [2]
+        with tenant_slots.hold("acme"):  # not admitted: its tool call's first scan refuses
+            with pytest.raises(AssistantUpstreamError):
+                await native.call("loom_memory_get", {"memory_key": "two"}, origin="model_tool")
+        assert scanned == [2] and len(entered) == 2  # served, and refused at its scan
 
     asyncio.run(scenario())
 

@@ -51,7 +51,7 @@ const entry = (memory_key: string): MemoryListEntry => ({
 
 async function score(text = "deploy") {
   fireEvent.change(screen.getByLabelText("Recall query"), { target: { value: text } });
-  return screen.findByRole("table", { name: "Recall scores" }, { timeout: 3000 });
+  return screen.findByRole("table", { name: "Recall scores" });
 }
 
 describe("Recall Lab: the scores table", () => {
@@ -291,6 +291,44 @@ describe("Recall Lab: the scores table", () => {
     expect(rows[2].getByText("Suggested use: follow if applicable")).toBeInTheDocument();
   });
 
+  // Fails when the Recall lab drops the dispute object on the way to the label.
+  it("renders the chip from the hit's guidance", async () => {
+    const use_guidance = {
+      next_step: "clarify_dispute",
+      reasons: ["dispute_unresolved"],
+      dispute: "unresolved",
+      definition_dispute: {
+        state: "suspected",
+        names: ["active user"],
+        applies_to: {},
+        others: [
+          {
+            memory_key: "definition/active-user-finance",
+            memory_id: "m-2",
+            content_sha256: "b".repeat(64),
+            actor: "human:dana@example.com",
+            term: "Active User",
+            applies_to: {},
+            body: "Signed in during the last 90 days.",
+          },
+        ],
+        incomplete: false,
+      },
+    };
+    searchMemory.mockResolvedValue({
+      results: [hit("definition/active-user", 0.9, { use_guidance })],
+      embedding_model: "m",
+    });
+    render(<RecallLab />);
+    const [row] = within(await score())
+      .getAllByRole("row")
+      .slice(1);
+    expect(within(row).getByText("Disputed")).toBeInTheDocument();
+    fireEvent.click(within(row).getByRole("button", { name: "Other definitions (1)" }));
+    expect(row).toHaveTextContent("definition/active-user-finance");
+    expect(row).toHaveTextContent("None is preferred: show both, or ask which applies.");
+  });
+
   it("puts the row count and the embedder at the end of the toolbar", async () => {
     searchMemory.mockResolvedValue({
       results: [hit("a1", 0.9), hit("a2", 0.5)],
@@ -307,11 +345,11 @@ describe("Recall Lab: the scores table", () => {
     searchMemory.mockRejectedValueOnce(new Error("search down"));
     render(<RecallLab />);
     fireEvent.change(screen.getByLabelText("Recall query"), { target: { value: "deploy" } });
-    expect(await screen.findByText("Couldn't load scores", {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(await screen.findByText("Couldn't load scores")).toBeInTheDocument();
     expect(screen.queryByText("No candidates")).toBeNull();
     searchMemory.mockResolvedValue({ results: [hit("deploy_note", 0.9)], embedding_model: "m" });
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByRole("table", { name: "Recall scores" }, { timeout: 3000 })).toBeInTheDocument();
+    expect(await screen.findByRole("table", { name: "Recall scores" })).toBeInTheDocument();
     await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(2));
   });
 });

@@ -20,10 +20,14 @@ from pathlib import Path
 from typing import Any
 
 from server.auth.revocation import SCIM_PREFIX
-from server.cli.instance_bundle import BundleWriter
+from server.cli.instance_bundle import BundleWriter, TransferRefused
 from server.core.ch import sequential_reads
 from server.core.grant_sql import LIVE_GRANT
+from server.core.shielded import in_thread
+from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
+from server.identity.domain.instance_map import org_refusal, quoted
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
 from server.memory.domain.trust import subject_of
 
 # SCIM's revocation key prefix as a SQL literal: its NUL escaped, as ClickHouse reads it.
@@ -93,17 +97,18 @@ async def stream_rows(
 async def _deployment_id(ch: Any) -> str:
     row = await ch.query_one("SELECT deployment_id FROM loom.storage_authority FINAL LIMIT 1")
     if not row or not row.get("deployment_id"):
-        raise SystemExit("this ClickHouse records no deployment id: start a server on it once")
+        raise TransferRefused("this ClickHouse records no deployment id: start a server on it once")
     return str(row["deployment_id"])
 
 
 async def _erasures(ch: Any, orgs: Sequence[str]) -> list[dict[str, Any]]:
-    """Every erasure of `orgs`, completed ones too (they expire after 90 days)."""
+    """Every erasure of `orgs`, completed ones too (they expire after 90 days), a session
+    saga's for 6 days (`LIVE_SESSION_ROWS`: an older checkpoint its TTL left is not one)."""
     rows: list[dict[str, Any]] = await ch.query_all(
-        """
+        f"""
         SELECT toString(id) AS id, org, scope_type, toString(status) AS state
         FROM loom.erasure_requests FINAL
-        WHERE org IN {orgs:Array(String)}
+        WHERE org IN {{orgs:Array(String)}} AND {LIVE_SESSION_ROWS}
         """,
         params={"orgs": list(orgs)},
     )
@@ -120,9 +125,10 @@ async def refuse_unfinished_erasures(ch: Any, orgs: Sequence[str]) -> set[str]:
     of all their erasures, for `refuse_new_erasures`."""
     rows = await _erasures(ch, orgs)
     if unfinished := [r for r in rows if r["state"] != "completed"]:
-        raise SystemExit(
+        raise TransferRefused(
             f"erasures that have not completed reach the selected orgs: {_listed(unfinished)}. "
-            "Export once each completes (loom doctor lists failed ones)."
+            "Export once each completes "
+            "(loom erasure-re-verify lists the failed ones; --resume runs them again)."
         )
     return {r["id"] for r in rows}
 
@@ -131,7 +137,7 @@ async def refuse_new_erasures(ch: Any, orgs: Sequence[str], seen: set[str]) -> N
     """An erasure of the selected orgs that is not in `seen`, whatever its status and
     whenever it was stamped, may have deleted rows the export read after the first check."""
     if new := [r for r in await _erasures(ch, orgs) if r["id"] not in seen]:
-        raise SystemExit(
+        raise TransferRefused(
             f"erasures requested while the export read reach the selected orgs: {_listed(new)}. "
             "The bundle may hold what they delete: export again once each completes."
         )
@@ -153,7 +159,7 @@ async def refuse_unpublished_documents(selected: dict[str, list[str]]) -> None:
             if pending or parked:
                 owed.append(f"{org}/{ns} ({pending} owed, {parked} parked)")
     if owed:
-        raise SystemExit(
+        raise TransferRefused(
             "document publications have not finished: " + ", ".join(owed) + ". Stop writes "
             "and export once they settle (parked ones need the delivery worker's repair)."
         )
@@ -433,6 +439,7 @@ async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, An
     """A namespace's live heads: from the authority under Postgres (ClickHouse may lag a
     committed delete), one streamed read of ClickHouse otherwise."""
     from server.core import pg
+    from server.core.usage_counters import usage_join
     from server.memory.app.snapshot_rows import SNAPSHOT_SELECT
     from server.memory.store import pg_memory
     from server.memory.store.rows import identity_key
@@ -449,6 +456,7 @@ async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, An
     async for r in stream_rows(
         ch,
         f"SELECT toString(memory_id) AS memory_id, {SNAPSHOT_SELECT} FROM loom.memory FINAL "
+        f"{usage_join('namespace')} "
         "WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
         {"org": org, "ns": ns},
     ):
@@ -486,8 +494,8 @@ async def _documents(
     for org, ns, sha, uri in originals:
         stored = await blobs.locate(org, ns, sha, ch=ch)
         data = await blobs.read(org, ns, sha, stored=stored, ch=ch) if stored else None
-        if data is None or w.original(data) != sha:
-            raise SystemExit(
+        if data is None or await in_thread(w.original, data) != sha:  # a hash and a write
+            raise TransferRefused(
                 f"{org}/{ns} document {uri!r}: its original {sha} cannot be read back as "
                 "stored; repair it or erase the document"
             )
@@ -528,11 +536,12 @@ async def _deletion_refusals(w: BundleWriter, ch: Any, content: dict[str, list[s
     with w.section("memory_refusals") as sink:
         for org, names in content.items():
             if pg.enabled():
+                # Hint rows stay behind: the importer's insert writes its own.
                 async with pg.transaction() as conn:
                     async for r in conn.cursor(
                         f"SELECT {cols} FROM loom.memory_refusals WHERE org = $1 AND "
-                        "(scope_kind = 'user_id' OR (scope_kind = ANY($2::text[]) "
-                        "AND scope_value = ANY($3::text[])))",
+                        "kind <> 'unmarked' AND (scope_kind = 'user_id' OR "
+                        "(scope_kind = ANY($2::text[]) AND scope_value = ANY($3::text[])))",
                         org,
                         list(_NAMESPACE_SCOPES),
                         names,
@@ -554,6 +563,17 @@ async def _deletion_refusals(w: BundleWriter, ch: Any, content: dict[str, list[s
                     sink.write(r)
 
 
+# A type row whose row holds the value that gave it (`TYPE_HOLDER_SQL`), whatever its
+# type; the reads count only the types the namespace accepts now. The memory rows are
+# found by the identity the counted scope's type rows carry, `loom.memory`'s sort key,
+# as the type read finds them. `_SCOPE` stands for that scope.
+_SCOPE = "<scope>"
+_TYPED_LIVE_VALUE = (
+    "(memory_id, content_sha256) IN (SELECT memory_id, content_sha256 FROM loom.memory FINAL "
+    "WHERE (org, namespace, agent, user_id, session_id, memory_key) IN ("
+    "SELECT org, namespace, agent, user_id, session_id, memory_key FROM loom.entity_type_rows "
+    f"WHERE {_SCOPE}) AND {TYPE_HOLDER_SQL})"
+)
 # What the import does not write, counted per namespace: (kind, table, its live rows).
 _LEFT_BEHIND = (
     # Content
@@ -566,6 +586,8 @@ _LEFT_BEHIND = (
     ("working_memory", "loom.working_memory FINAL", "tombstoned_at IS NULL"),
     ("memory_links", "loom.operator_edges FINAL", "tombstoned_at IS NULL"),
     ("memory_categories", "loom.memory_categories FINAL", "tombstoned_at IS NULL"),
+    # A model gave them, so nothing rebuilds them; those of live values.
+    ("entity_types", "loom.entity_type_rows FINAL", _TYPED_LIVE_VALUE),
     ("documents_of_end_users", "loom.documents FINAL", "superseded_at IS NULL AND user_id != '-'"),
     (
         "documents_of_sources",
@@ -611,7 +633,7 @@ async def _left_behind(
     )
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
-        f"WHERE {scope} AND {live} GROUP BY org, namespace"
+        f"WHERE {scope} AND {live.replace(_SCOPE, scope)} GROUP BY org, namespace"
         for kind, table, live in _LEFT_BEHIND
     )
     rows = await ch.query_all(f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p)
@@ -623,6 +645,9 @@ async def export(
 ) -> dict[str, Any]:
     """Write the bundle; return its manifest. Every read sees the source's latest writes,
     on whichever replica it lands: an erasure's, and the deletions of one that completed."""
+    for org in orgs:  # a bundle naming one is refused by every import
+        if reason := org_refusal(org):
+            raise TransferRefused(f"{quoted(org)}: {reason}")
     with sequential_reads():
         return await _export(ch, orgs=orgs, namespaces=namespaces, out=out)
 
@@ -654,9 +679,9 @@ async def _export(
     found = {n for names in content.values() for n in names}
     missing = sorted(set(orgs) - set(content)) + sorted(set(namespaces or ()) - found)
     if missing:
-        raise SystemExit(f"no memory namespace to export: {', '.join(missing)}")
+        raise TransferRefused(f"no memory namespace to export: {', '.join(missing)}")
     await refuse_unpublished_documents(content)
-    with BundleWriter(out) as w:
+    async with BundleWriter(out) as w:
         rows = [r for r in rows if r["namespace"] in selected.get(r["org"], ())]
         grants = [g for g in grants if g["namespace"] in content.get(g["org"], ())]
         _write(w, "namespaces", rows)
@@ -674,7 +699,9 @@ async def _export(
         # After the last read: one requested while the export read may have deleted rows
         # the bundle holds.
         await refuse_new_erasures(ch, orgs, erasures)
-        return w.finish(
+        # It hashes every section the export wrote: off the event loop.
+        return await in_thread(
+            w.finish,
             {
                 "source": {
                     "deployment_id": source,
@@ -686,5 +713,5 @@ async def _export(
                 "content": content,  # the namespaces whose content moves; the rest are rows only
                 "counts": counts,
                 "left_behind": left,
-            }
+            },
         )

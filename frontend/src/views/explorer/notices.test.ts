@@ -6,6 +6,8 @@ import {
   COMMUNITIES_SHOWN,
   expandFailure,
   expandNotice,
+  GRAPH_DATE_COPY,
+  graphDateNotice,
   NO_COMMUNITIES_COPY,
 } from "./notices";
 
@@ -52,6 +54,28 @@ describe("expandNotice", () => {
     expect(n.tone).toBe("error");
     expect(n.line).toBe("Expand failed: server unreachable");
     expect(n.toast).toBe("Expand of beta failed: server unreachable");
+  });
+});
+
+describe("graphDateNotice", () => {
+  const block = { summary: "World time 2030-01-01 in team: incomplete. Graph is today's.", complete: false };
+
+  // Fails if the line shows with no date chosen: a walk of now is not a filtered one.
+  it("shows only with a date", () => {
+    expect(graphDateNotice("", block)).toBeNull();
+    expect(graphDateNotice("", null)).toBeNull();
+    expect(graphDateNotice("2030-01-01", block)).toEqual({
+      head: GRAPH_DATE_COPY,
+      sentence: block.summary,
+      complete: false,
+    });
+  });
+
+  // Fails if an answer with no block reads as a complete answer for the date.
+  it("says today's graph and marks it incomplete while no answer carries a block", () => {
+    expect(graphDateNotice("2030-01-01", null)).toEqual({ head: GRAPH_DATE_COPY, sentence: null, complete: false });
+    expect(graphDateNotice("2030-01-01", undefined)?.complete).toBe(false);
+    expect(GRAPH_DATE_COPY).toBe("Today's graph, filtered by date");
   });
 });
 

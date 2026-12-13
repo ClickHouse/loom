@@ -241,7 +241,11 @@ def test_a_case_insensitive_search_regex_still_prunes_on_the_text_index(
             "version",
         ],
     )
-    for pattern in ("checkStackSize", r"getTotals\(\)|checkStackSize"):
+    # The other alternative is in no row of the table. The primary key also keeps a
+    # granule of another part that spans this org's name, and the text index would keep
+    # that granule too if a row in it held the identifier, as the needles corpus of this
+    # file holds `getTotals()`.
+    for pattern in ("checkStackSize", r"dropStackGuard\(\)|checkStackSize"):
         cond, params = build_scope(pattern=pattern, regex=True).content_condition()
         params.update(org=org, ns=ns)
         sql = (
@@ -250,7 +254,9 @@ def test_a_case_insensitive_search_regex_still_prunes_on_the_text_index(
             f"{GREP_FINAL_SETTINGS}"
         )
         granules = _granules(reader, sql, params)
-        _, total = granules["pk"]
-        assert total >= 3, granules  # the match and the near misses sit apart
-        assert granules["text"] == (1, total), (pattern, cond, granules)
+        # The text index is asked about the granules the primary key kept, in every part
+        # read: the key leaves out other tenants' granules but the ones that span this org.
+        scoped, _ = granules["pk"]
+        assert scoped >= 3, granules  # the match and the near misses sit apart
+        assert granules["text"] == (1, scoped), (pattern, cond, granules)
         assert _rows(reader, sql, params) == [(f"src/f{match:05d}.cpp",)], pattern

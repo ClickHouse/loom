@@ -38,6 +38,20 @@ def manifest_sha(files: list[dict[str, str]]) -> str:
     return hashlib.sha256(manifest).hexdigest()
 
 
+def draft_no_publisher() -> str:
+    """What the server under test answers as `no_publisher` for a draft of a namespace
+    that holds no admin grant. Read from this process's settings and launch environment,
+    which are the server's only when the suite runs in the environment the server was
+    launched with, as CI's jobs run both (`_resources.decides_as_single_user`)."""
+    from server.auth.single_user import reachable_only_locally
+    from server.settings import settings
+
+    if settings.auth_actually_required():
+        return "no_other_admin"
+    single_user = settings.effective_identity_provider() == "single-user"
+    return "" if single_user and reachable_only_locally() else "sign_in_off"
+
+
 class Space:
     """One org and namespace of a test, and the tokens of its callers."""
 

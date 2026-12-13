@@ -202,6 +202,7 @@ async def test_a_mirrored_copy_lists_its_link_and_date_under_both_authorities(
     class _Item:
         namespace = "docs"
         candidate = {"namespace": "acl-1", "source_uri": "gdrive:file#1"}
+        document = {"dated_at": AT}
 
     monkeypatch.setattr(source_listing, "_family", lambda item: ("docs", "gdrive:file"))
     public = source_listing._public(

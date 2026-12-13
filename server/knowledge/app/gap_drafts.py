@@ -3,6 +3,7 @@ the check that says whether a gap may still be drafted from: `knowledge.gaps.dra
 the curator's question walk both decide it through `eligibility`."""
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from fastapi import HTTPException
@@ -19,6 +20,9 @@ from server.settings import settings
 # groups, or any other rule no longer holds.
 ERASURE = "erasure"
 INELIGIBLE = "gap_ineligible"
+# Enough people asked a question of the gap, and too few of them through a search
+# recorded under the mirror rule: what a caller that counts marked askers alone is told.
+OLDER_MISSES = "older_misses"
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,22 +50,46 @@ async def validity(org: str, namespace: str, since_s: int, minimum: int) -> str:
 
 
 async def eligibility(
-    org: str, namespace: str, gap_id: str, since_s: int, minimum: int
+    org: str, namespace: str, gap_id: str, since_s: int, minimum: int, *, marked_only: bool = False
 ) -> tuple[str, list[str]]:
     """Whether a draft may rest on the gap, and on which of its questions: '' with the
     normalized questions of the gap that `minimum` distinct people still asked, counted
     again from the stored misses, or why not with none. A gap that left the latest
-    build, or whose every question fell under the floor, is `INELIGIBLE`."""
+    build, or whose every question fell under the floor, is `INELIGIBLE`.
+
+    With `marked_only`, a person counts only through a miss recorded under the mirror
+    rule (`RECORDED_RULE_MIRROR`), which is how the curator counts in a namespace with a
+    mirrored source. A gap that reaches the floor only with its other misses is
+    `OLDER_MISSES`: one unmarked miss never helps a question reach the floor, and never
+    holds back one that enough marked askers support."""
     code = await validity(org, namespace, since_s, minimum)
     if code:
         return code, []
     row = await repo.gap_for_draft(org, namespace, gap_id)
-    queries = (
+    counted = (
         await repo.draft_queries(org, namespace, [row["head"], *row["samples"]], minimum)
         if row
         else []
     )
-    return ("" if queries else INELIGIBLE), queries
+    if not marked_only:
+        queries = [query for query, _, _ in counted]
+        return ("" if queries else INELIGIBLE), queries
+    # At most a gap's head and samples: the statement counted, this picks.
+    queries = [query for query, _, marked in counted if marked >= minimum]
+    if queries:
+        return "", queries
+    return (OLDER_MISSES if counted else INELIGIBLE), []
+
+
+async def kept_questions(org: str, namespace: str, gap_ids: Sequence[str]) -> dict[str, str]:
+    """The question of each of `gap_ids` that `knowledge.gaps.list` shows this request
+    now: a gap of the namespace's latest finished build, while gaps are on, every
+    replica erases them and the request may keep query text (`gaps.listed`). A gap that
+    left the build is absent, and so is every gap while the list shows none."""
+    wanted = sorted({gap_id for gap_id in gap_ids if gap_id})
+    if not wanted or not gaps.listed():
+        return {}
+    return await repo.gap_heads(org, namespace, wanted)
 
 
 async def most_asked(org: str, namespace: str, limit: int) -> tuple[int, list[BuiltGap]]:

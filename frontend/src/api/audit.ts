@@ -13,6 +13,7 @@ export interface AuditEntry {
   /** JSON text of the operation's input (`AuditListRow.subject`); parse before reading. */
   subject: string;
   request_id: string;
+  row_hash?: string;
 }
 
 export async function listAuditLog(

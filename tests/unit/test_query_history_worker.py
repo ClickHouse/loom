@@ -124,7 +124,9 @@ async def test_gap_draft_invalidates_evidence_when_live_threshold_increases(
     monkeypatch.setattr(
         gap_drafts.repo, "gap_for_draft", AsyncMock(return_value={"head": "revenue", "samples": []})
     )
-    monkeypatch.setattr(gap_drafts.repo, "draft_queries", AsyncMock(return_value=["revenue"]))
+    monkeypatch.setattr(
+        gap_drafts.repo, "draft_queries", AsyncMock(return_value=[("revenue", 3, 0)])
+    )
 
     async def draft(*args: Any, **kwargs: Any) -> str:
         assert await kwargs["still_valid"]()
@@ -203,7 +205,7 @@ async def test_pass_bounds_source_selection_and_starts_no_work_after_its_deadlin
     monkeypatch.setattr(worker.settings, "knowledge_query_history_max_sources", 2)
     monkeypatch.setattr(worker.settings, "knowledge_query_history_max_pass_seconds", 6.0)
 
-    async def loaded(*args: Any) -> Any:
+    async def loaded(*args: Any, **kwargs: Any) -> Any:
         clock["now"] = 104.0
         return [source]
 
@@ -228,3 +230,24 @@ def test_query_history_registry_uses_the_configured_cadence_and_deadline(
     assert spec.interval_seconds == 1234
     assert spec.max_pass_seconds == 90.0
     assert spec.pass_callable is worker.run_pass
+
+
+async def test_the_worker_never_selects_a_check_only_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the worker's selection lacks the conjunct that leaves out a source
+    registered for schema checks only: such a source would be read for drafts and start
+    a model call nobody asked for."""
+    from tests.unit.ch_fake import RecordingCH
+
+    ch = RecordingCH(strict=False)
+    monkeypatch.setattr(worker.repo, "_default_client", lambda: ch)
+    await worker.repo.active_after(str(uuid.UUID(int=0)), 5, refused=())
+    [statement] = ch.calls
+    sql, params = statement.sql, statement.params
+    where = sql.split(" WHERE ", 1)[1]
+    assert where == (
+        "source_id > {after:UUID} AND tombstoned_at IS NULL AND query_log = 1 "
+        "ORDER BY source_id LIMIT {lim:UInt32}"
+    )
+    assert params == {"after": str(uuid.UUID(int=0)), "lim": 5}

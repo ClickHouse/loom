@@ -564,6 +564,21 @@ def test_a_replay_s_warning_is_kept(server) -> None:
         credentials.access_token(refused=credentials._read()["profiles"]["default"]["access_token"])
 
 
+def test_a_refresh_refused_for_a_suspended_org_says_why_and_keeps_the_profile(server) -> None:
+    credentials.login(_SERVER, open_browser=False, echo=lambda _: None)
+    suspended = "org 'acme' is suspended"
+    refused = httpx.Response(403, json={"error": "access_denied", "error_description": suspended})
+    server.queued["/oauth/token"] = [refused]
+    with pytest.raises(AuthInvalid, match="is suspended") as raised:
+        credentials.access_token(refused="a1")
+    assert "loom login" not in str(raised.value)
+    assert credentials.stored_login(_SERVER) is not None
+    # Signing in again is refused for the same reason, not as a declined sign-in.
+    server.queued["/oauth/token"] = [refused]
+    with pytest.raises(AuthInvalid, match="refused: org 'acme' is suspended"):
+        credentials.login(_SERVER, profile="other", open_browser=False, echo=lambda _: None)
+
+
 def test_a_refresh_answered_without_the_mark_still_rotates(server) -> None:
     # The server spent the old token: its answer is kept whatever its headers.
     credentials.login(_SERVER, open_browser=False, echo=lambda _: None)
@@ -1194,3 +1209,32 @@ def test_login_refuses_a_wait_it_cannot_honour_with_no_org_too(server) -> None:
     with pytest.raises(credentials.LoomError, match="wait_s"):
         credentials.login(_SERVER, wait_s=float("nan"), open_browser=False, echo=lambda _: None)
     assert _signins(server) == []
+
+
+def _org_host(body: dict[str, Any]) -> httpx.Client:
+    """An org host whose sign-in metadata answers 404 with `body`."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/.well-known/oauth-authorization-server"
+        return httpx.Response(404, json=body)
+
+    return httpx.Client(base_url="https://acme.orgs.example", transport=httpx.MockTransport(answer))
+
+
+def test_an_org_host_that_hands_sign_in_off_names_the_host_to_sign_in_at() -> None:
+    from loom.errors import LoomError
+
+    handed = {"error": "sign_in_elsewhere", "authorization_server": "https://loom.example"}
+    with _org_host(handed) as c, pytest.raises(LoomError) as e:
+        credentials._endpoints(c)
+    assert str(e.value) == (
+        "sign in at https://loom.example: https://acme.orgs.example hands sign-in to it"
+    )
+    # A session signed in there keeps refreshing and logging out at the org host itself.
+    with _org_host(handed) as c:
+        assert credentials._endpoints(c, signed_in=True) == {
+            "token_endpoint": "https://acme.orgs.example/oauth/token",
+            "revocation_endpoint": "https://acme.orgs.example/oauth/revoke",
+        }
+    with _org_host({"detail": "Not Found"}) as c, pytest.raises(LoomError, match="has no sign-in"):
+        credentials._endpoints(c)

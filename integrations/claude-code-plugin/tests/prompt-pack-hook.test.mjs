@@ -541,24 +541,47 @@ test("auto: a lookup the server does not answer in time sends nothing, and is no
     // hook that had waited for the answer would have searched.
     assert.deepEqual(slow.seen, ["/v1/code.repos"]);
     assert.deepEqual(slow.withPrompt(), []);
-    // The entry says this hook's lookup did not answer: the next prompt asks nothing.
-    assert.equal(slow.entry().unresolved, true);
-    assert.equal(slow.entry().by, "claude-code-prompt-pack");
-    assert.deepEqual(await slow.ask({}), SILENT);
+    // The entry says this hook's lookup did not answer in its bound: the next
+    // prompt, with the same bound, asks nothing.
+    assert.deepEqual(
+      [slow.entry().unresolved, slow.entry().by, slow.entry().boundMs],
+      [true, "claude-code-prompt-pack", 300],
+    );
+    assert.deepEqual(await slow.ask({ LOOM_PROMPT_PACK_TIMEOUT_MS: "300" }), SILENT);
     assert.deepEqual(slow.seen, ["/v1/code.repos"]);
   }
 });
 
 test("auto: an unanswered lookup of a hook that runs mid-session is not asked again by the prompt for ten minutes", async (t) => {
-  // A server that is away, or one that refuses the lookup: a read's lookup went
-  // unanswered, as the prompt's own would, a moment ago or minutes ago.
-  for (const by of ["claude-code-shunt", "claude-code-file-context", "claude-code-prompt-pack", undefined]) {
+  // A server that is away, or one that refuses the lookup: a lookup with at
+  // least the prompt's 2.5 s went unanswered, as the prompt's own would, a
+  // moment ago or minutes ago.
+  for (const [by, boundMs] of [
+    ["claude-code-blast", 8000],
+    ["claude-code-prompt-pack", 2500],
+    [undefined, 8000],
+  ]) {
     for (const age of [0, UNRESOLVED_TTL_MS + 1000, CACHE_TTL_MS - 5000]) {
-      const cached = { indexed: false, unresolved: true, by };
+      const cached = { indexed: false, unresolved: true, by, boundMs };
       const { seen, ask } = await listening(t, { cached, age, repos: [LISTED] });
       assert.deepEqual(await ask({}), SILENT, `${by} ${age}`);
       assert.deepEqual(seen, [], `${by} ${age}`);
     }
+  }
+});
+
+test("auto: a lookup cut short by a bound below the prompt's does not stand: the prompt asks itself", async (t) => {
+  // The code hook gives the lookup 2 s and the file context 1 s, and an entry
+  // that names no bound is taken as shorter: the prompt, with 2.5 s, asks.
+  for (const [by, boundMs] of [
+    ["claude-code-shunt", 2000],
+    ["claude-code-file-context", 1000],
+    ["claude-code-shunt", undefined],
+  ]) {
+    const cached = { indexed: false, unresolved: true, by, boundMs };
+    const { seen, ask } = await listening(t, { cached, repos: [LISTED] });
+    assert.match(sent(await ask({})), /src\/parser\.py:10-14 combine/, `${by} ${boundMs}`);
+    assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"], `${by} ${boundMs}`);
   }
 });
 
@@ -814,8 +837,7 @@ test("a bug report asks for the server's pick, with no switch, and is sent by th
   assert.equal(plain.seen[0].body.rerank, "builtin:pick");
   // a question is not a bug report: no pick is asked, the server is given no deadline, and it says no word
   assert.match(context(await plain.ask(question)), /src\/parser4\.py:10-14 combine4/);
-  // (the report read the command conventions row beside its search)
-  const second = plain.seen.filter((r) => r.op === "code.search")[1].body;
+  const second = plain.seen[1].body;
   assert.equal(second.rerank, "none");
   assert.equal("deadline_ms" in second, false);
   // One rule for both words: when the first pick is no place to edit, the picks below it are not sent for it.
@@ -840,9 +862,6 @@ test("a bug report asks for the server's pick, with no switch, and is sent by th
   assert.match(context(await served.ask(report)), /^[^\n]+\n- src\/parser2\.py:10-14 combine2\n/);
 });
 
-// The command conventions row is asked for beside a bug report's search, on a POSIX host.
-const CONVENTIONS = process.platform === "win32" ? [] : ["/v1/memory.get"];
-
 test("a bug report waits for the pick's bound, a question for its own, and neither past it", async (t) => {
   const report = "The parser crashes on a nested record prefix that ends with a dot";
   // An answer held 900 ms: past a question's bound, inside a report's 6,000 ms.
@@ -852,8 +871,8 @@ test("a bug report waits for the pick's bound, a question for its own, and neith
   // A server that does not answer inside a report's bound: no pointers are sent and the hook exits 0.
   const away = await listening(t, { cached: true, stall: 8000 });
   assert.deepEqual(await away.ask({ LOOM_PROMPT_PACK_PICK_TIMEOUT_MS: "500" }, report), SILENT);
-  // The command conventions row is asked for beside the search, inside the same bound.
-  assert.deepEqual(away.seen, ["/v1/code.search", ...CONVENTIONS]);
+  // The search is the hook's one request: it reads no row of the repository.
+  assert.deepEqual(away.seen, ["/v1/code.search"]);
   const asked = JSON.parse(away.bodies[0]);
   assert.equal(asked.rerank, "builtin:pick");
   // Less than 500 ms is left, and less the 300 ms margin that is under the server's 200 ms
@@ -871,7 +890,7 @@ test("a bug report's repository lookup has the pick's bound too, whatever the ot
   // and past the least a lookup is given. The report's lookup, status and search fit in 6,000 ms.
   const slow = await listening(t, { repos: [LISTED], stall: 800 });
   assert.match(sent(await slow.ask({ LOOM_PROMPT_PACK_TIMEOUT_MS: "300" }, report)), /src\/parser\.py:10-14 combine/);
-  assert.deepEqual(slow.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search", ...CONVENTIONS]);
+  assert.deepEqual(slow.seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"]);
   // A question's lookup keeps its own bound: it is given up, and no search follows.
   const plain = await listening(t, { repos: [LISTED], stall: 800 });
   assert.deepEqual(await plain.ask({ LOOM_PROMPT_PACK_TIMEOUT_MS: "300" }), SILENT);
@@ -952,7 +971,7 @@ test("a search answer injects only its places to edit, one pointer per place", a
     { LOOM_PROMPT_PACK_TOP_K: "5" },
   );
   assert.equal(await context(mixed, prompt), `${LEAD}\n- src/records.py:879-1025 RecordIndex`);
-  // Source the hook does not hold to definitions is the file's content.
+  // Source in a language neither rule names is the file's content.
   const ruby = await contractFixture(
     t,
     answer([

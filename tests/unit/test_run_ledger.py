@@ -379,6 +379,26 @@ def test_truncated_metadata_keeps_the_session_run(env) -> None:
     assert set(cut) == {"_truncated", "_bytes"}
 
 
+def test_truncated_metadata_keeps_the_off_record_mark(env) -> None:
+    """Fails when metadata past the limit drops a coding plugin's off-the-record mark: the
+    run would then fold as hollow on the Runs page. Only the shapes the plugin sends are
+    kept."""
+    _, _, h = env
+    mark = {"off_record": True, "off_record_spans": 2}
+    end = {**mark, "session_end_reason": "exit", "notes": "x" * h._METADATA_LIMIT}
+    cut = _closed_with(env, _run_row(), metadata=end)
+    assert cut.pop("_truncated") is True and cut.pop("_bytes") > h._METADATA_LIMIT
+    assert cut == {"retain": "keep", **mark}
+    for other in (
+        {"off_record": "true", "off_record_spans": True},
+        {"off_record": 1, "off_record_spans": -1},
+        {"off_record": False, "off_record_spans": 1001},
+        {"off_record_spans": 2.0},
+    ):
+        cut = json.loads(h._metadata_json({**other, "notes": "x" * h._METADATA_LIMIT}))
+        assert set(cut) == {"_truncated", "_bytes"}, other
+
+
 def test_complete_unknown_run_is_not_found(env) -> None:
     fake, _, h = env
     fake.one.append(None)
@@ -790,8 +810,11 @@ def test_list_memory_activity_is_a_where_clause_not_a_client_slice(env) -> None:
     pages = [(sql, params) for _, sql, params in fake.calls if "ORDER BY" in sql]
     sql, params = pages[0]
     clause = sql.split("WHERE", 1)[1].split("ORDER BY", 1)[0]
-    assert "(notEmpty(memories_used) OR notEmpty(memories_written))" in clause
+    assert runs_store.MEMORY_ACTIVE in clause
     assert params == {"org": "o", "ns": "n", "lim": 100, "off": 0}
+    # The count beside the page filters the same rows.
+    (count,) = [sql for _, sql, _ in fake.calls if "count()" in sql]
+    assert runs_store.MEMORY_ACTIVE in count
 
     fake.all.append([])
     fake.one.append({"n": 0})
@@ -799,10 +822,49 @@ def test_list_memory_activity_is_a_where_clause_not_a_client_slice(env) -> None:
     pages = [sql for _, sql, _ in fake.calls if "ORDER BY" in sql]
     assert len(pages) == 2
     sql = pages[1]
-    assert "(empty(memories_used) AND empty(memories_written))" in sql.split("WHERE", 1)[1]
+    assert runs_store.HOLLOW in sql.split("WHERE", 1)[1]
 
     with pytest.raises(ValidationError):
         RunListInput(org="o", namespace="n", memory_activity="hollow")  # type: ignore[arg-type]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_list_memory_activity_keeps_off_record_runs() -> None:
+    """The fold on the production table: `with` keeps a run that relied on or wrote a
+    memory and one a coding plugin marked off the record, also in a cut marker; `without`
+    keeps the rest, a mark that is not `true` included. The page and its count agree."""
+    rows = [
+        # run_id, memories_used, memories_written, metadata
+        ("used", "['k']", "[]", "{}"),
+        ("written", "[]", "['k']", "{}"),
+        ("off", "[]", "[]", '{"off_record":true,"off_record_spans":1}'),
+        ("cut", "[]", "[]", '{"_truncated":true,"_bytes":9000,"off_record":true}'),
+        ("hollow", "[]", "[]", '{"session_end_reason":"exit"}'),
+        ("not-off", "[]", "[]", '{"off_record":false}'),
+        ("said-off", "[]", "[]", '{"off_record":"true"}'),
+    ]
+    values = ", ".join(
+        f"('o', 'n', 'a', '{run_id}', 'g', {used}, {written}, '{meta}')"
+        for run_id, used, written, meta in rows
+    )
+    ch = LocalCH(
+        ddl("agent_runs"),
+        "INSERT INTO loom.agent_runs "
+        "(org, namespace, agent, run_id, goal, memories_used, memories_written, metadata) "
+        f"VALUES {values}",
+    )
+
+    def listed(fold: str) -> tuple[list[str], int]:
+        page = asyncio.run(
+            runs_store.list_runs(
+                ch, "o", "n", where=[fold], params={}, limit=10, offset=0, order_by="started_desc"
+            )
+        )
+        n = asyncio.run(runs_store.count_runs(ch, "o", "n", where=[fold], params={}))
+        return sorted(r["run_id"] for r in page), n
+
+    assert listed(runs_store.MEMORY_ACTIVE) == (["cut", "off", "used", "written"], 4)
+    assert listed(runs_store.HOLLOW) == (["hollow", "not-off", "said-off"], 3)
 
 
 def test_run_ops_are_registered_and_run_list_is_mcp_hidden() -> None:

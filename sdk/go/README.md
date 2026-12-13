@@ -82,6 +82,11 @@ See the [generated client](client.gen.go) for method signatures and the
 [generated models](wire/models.gen.go) for request and response fields.
 The `loom` package exports both.
 
+The client carries `knowledge.source.live` and the `knowledge.source.worker_*`
+methods and sends no session protection declaration. A deployment with mirrored
+sources on answers those methods `denied` and refuses a session-content
+operation such as `memory.set` with 409 `SESSION_PROTECTION_REQUIRED`.
+
 | What the operation needs     | Example                                                                            |
 | ---------------------------- | ---------------------------------------------------------------------------------- |
 | No required operation fields | `client.Code.Repos(ctx)`                                                           |

@@ -7,7 +7,8 @@
                   ``requires_approval``; every other self-join pends;
 * ``open``      — a viewer self-join is active at once (writer/admin still pend);
 * ``approval``  — every self-join pends until a namespace admin approves;
-* ``closed``    — self-join is refused; membership only through grants.create.
+* ``closed``    — self-join is refused; an admin adds a person with grants.invite
+                  and a service account with grants.create.
 
 Code namespaces (``kind = 'code'``) have two roles: ``viewer``
 is a *reader*, ``admin`` is a *maintainer* who approves readers, names other
@@ -15,6 +16,12 @@ maintainers and sets the join rule. ``writer`` does not exist on one — the
 indexer is the only writer — and is refused everywhere. A person may ask for
 either role when joining; a reader join on an ``open`` repository is active at
 once, a maintainer request always pends, and any current maintainer decides.
+
+A restricted namespace (by its directory row or its repository config) grants nothing at
+once, whatever its rule. Of those, only a repository (a ``code`` directory row) whose
+rule resolves to ``approval`` is listed and takes a stranger's request
+(``listed_when_restricted``); any other answers a caller with no grant or request there
+as an absent name does.
 """
 
 from __future__ import annotations
@@ -70,6 +77,14 @@ def role_word(kind: str | None, role: str) -> str:
     if kind == CODE_KIND:
         return {CODE_MEMBER_ROLE: "reader", CODE_MAINTAINER_ROLE: "maintainer"}.get(role, role)
     return role
+
+
+def listed_when_restricted(kind: str, policy: str) -> bool:
+    """Whether a restricted namespace is still listed and takes a stranger's request:
+    only a repository whose rule resolves to approval, whose contents stay behind the
+    grant. Any other is kept out of the directory, and answers a caller with no grant or
+    request there as an absent name does."""
+    return kind == CODE_KIND and policy == APPROVAL
 
 
 def join_gate(*, policy: str, role: str) -> str:

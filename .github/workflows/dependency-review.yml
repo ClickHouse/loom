@@ -206,16 +206,12 @@ jobs:
                   raise ReviewError("Cannot verify the dependency snapshot inputs")
               if len(data["files"]) >= COMPARE_FILE_LIMIT:
                   raise ReviewError("Too many changed files to verify the dependency snapshot inputs")
-              merge_base = data["merge_base_commit"]["sha"]
-              if not isinstance(merge_base, str) or not re.fullmatch(r"[0-9a-f]{40}", merge_base):
-                  raise ReviewError("Invalid merge base for dependency snapshot comparison")
               for file in data["files"]:
                   paths = [file["filename"]]
                   if file["status"] == "renamed":
                       paths.append(file["previous_filename"])
                   if any(affects_snapshot(path, file) for path in paths):
                       raise ReviewError("Dependency snapshots are incomplete and snapshot inputs changed")
-              return merge_base
 
 
           def blocked_changes(change):
@@ -277,9 +273,9 @@ jobs:
                   if not next_page(link, endpoint, canonical_endpoint, page):
                       result = {"changes": total, "blocked_advisories": blocked, "findings": findings}
                       if head_snapshot_missing:
-                          merge_base = check_snapshot_inputs(repository_url, base, head, token, opener)
-                          if merge_base != base:
-                              check_snapshot_inputs(repository_url, merge_base, base, token, opener)
+                          # The compare reads from the merge base, so it holds only this
+                          # pull request's changes; the base branch's are not its to review.
+                          check_snapshot_inputs(repository_url, base, head, token, opener)
                           result["snapshot_inputs"] = "unchanged"
                       return result
               raise ReviewError("Dependency changes exceed the page limit; review is incomplete")

@@ -82,7 +82,7 @@ def test_sigterm_ends_an_export_and_removes_what_it_wrote(tmp_path: Path) -> Non
         from server.cli.instance_bundle import BundleWriter
 
         async def export(ch, *, orgs, namespaces, out):
-            with BundleWriter(out) as w:
+            async with BundleWriter(out) as w:
                 with w.section("namespaces") as sink:
                     sink.write({{"password_hash": "$argon2id$x"}})
                 open("{started}", "w").write("1")

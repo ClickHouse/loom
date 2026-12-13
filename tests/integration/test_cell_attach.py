@@ -74,6 +74,19 @@ async def _admin(sql: str, *args: Any) -> Any:
         await conn.close()
 
 
+@contextlib.asynccontextmanager
+async def _other_client() -> AsyncIterator[Any]:
+    """Another client's session on the cell's database: it takes no place under this
+    process's dedicated-session cap, which the Postgres CI job sets to one."""
+    import asyncpg
+
+    conn = await asyncpg.connect(settings.pg_dsn)
+    try:
+        yield conn
+    finally:
+        await conn.close()
+
+
 @pytest.fixture(scope="module")
 def cell_clickhouse_databases() -> Iterator[tuple[str, str]]:
     """Migrate one owned pair; no authority write can replace the suite server's row."""
@@ -601,7 +614,7 @@ async def test_a_disabled_subscription_refuses(cell_stores) -> None:
 @pytest.mark.asyncio
 async def test_step_4_waits_for_a_transaction_that_may_have_read_recording(cell_stores) -> None:
     await _prepare(cell_stores, _Network())
-    async with pg.dedicated() as writer, pg.dedicated() as poller:
+    async with _other_client() as writer, pg.dedicated() as poller:
         tx = writer.transaction()
         await tx.start()
         await writer.execute("INSERT INTO loom.scope_generations (org, scope) VALUES ('w', '*')")
@@ -653,7 +666,7 @@ async def test_the_mode_commit_waits_out_a_for_share_holder(cell_stores) -> None
     async def ok() -> list[Refusal]:
         return []
 
-    async with pg.dedicated() as holder, pg.dedicated() as conn:
+    async with _other_client() as holder, pg.dedicated() as conn:
         tx = holder.transaction()
         await tx.start()
         await holder.execute("SELECT mode FROM loom.tenancy_mode FOR SHARE")
@@ -809,7 +822,7 @@ async def test_a_function_owner_counts_though_it_owns_no_table(cell_stores) -> N
 @pytest.mark.asyncio
 async def test_a_repeatable_read_snapshot_from_before_x_holds_step_4(cell_stores) -> None:
     await _prepare(cell_stores, _Network())
-    async with pg.dedicated() as reader, pg.dedicated() as poller:
+    async with _other_client() as reader, pg.dedicated() as poller:
         tx = reader.transaction(isolation="repeatable_read")
         await tx.start()
         await reader.fetchval("SELECT mode FROM loom.tenancy_mode")  # its snapshot, no xid
@@ -865,6 +878,31 @@ async def test_doctor_names_the_same_holders_settings_and_subscriptions(cell_sto
 
 
 @pytest.mark.asyncio
+async def test_doctor_grades_the_postgres_payload_clearing_runs_on(
+    cell_stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.cli import doctor_cell
+    from server.core import settings_overrides
+
+    # The cell tests call doctor_cell in-process on the loaded settings.
+    monkeypatch.setattr(settings, "pg_payload_clear_enabled", True)
+    try:
+        grade, detail = await doctor_cell._clearing_reads(cell_stores["ch"])
+    finally:
+        settings_overrides.adopt({})  # restores what the refresh applied
+    version = int(await pg.fetchval("SHOW server_version_num"))
+    vacuum = await pg.fetchval(
+        "SELECT setting::bigint FROM pg_settings WHERE name = 'autovacuum_work_mem'"
+    )
+    ready = version >= 170000 and vacuum >= 1024 * 1024
+    assert grade == ("PASS" if ready else "WARN"), detail
+    if version < 170000:
+        assert detail.startswith(f"Postgres {version // 10000}: below 17"), detail
+    if vacuum < 1024 * 1024:
+        assert "autovacuum_work_mem is " in detail, detail
+
+
+@pytest.mark.asyncio
 async def test_doctor_names_stray_orgs_smallest_tables_first(cell_stores) -> None:
     from server.cli import doctor_cell
 
@@ -881,6 +919,40 @@ async def test_doctor_names_stray_orgs_smallest_tables_first(cell_stores) -> Non
     lines = {n: (g, d) for n, g, d in await doctor_cell._stray_reads(stores["ch"], 300)}
     grade, detail = lines["cell_stray_orgs"]
     assert grade == "WARN" and tag + "stray" in detail and tag + "held" not in detail
+
+
+@pytest.mark.asyncio
+async def test_a_mistyped_orgs_meter_rows_place_nothing_and_doctor_names_them(
+    cell_stores, capsys
+) -> None:
+    from server.cli import dispatch, doctor_cell
+    from server.observability import cost_accumulator, usage_meter
+
+    stores, network = cell_stores, _Network()
+    tag = stores["tag"]
+    await _prepare(stores, network)
+    await pg.execute("INSERT INTO loom.tenancy (org) VALUES ($1)", tag + "held")
+
+    def command(args: argparse.Namespace) -> int:
+        cost_accumulator.report_charge("fake-echo-1", 0.01)
+        return 0
+
+    # `loom ... --org <typo>` that makes a model call: dispatch's final flush lands its
+    # spend in the cell's meter, on a client of its own outside this test's loop.
+    args = argparse.Namespace(cmd="demo-cmd", org=tag + "typo", func=command)
+    assert await asyncio.to_thread(dispatch._dispatch, args) == 0
+    metered = await stores["ch"].query_all(
+        "SELECT meter FROM loom.usage_meter WHERE org = {org:String}", {"org": tag + "typo"}
+    )
+    assert [r["meter"] for r in metered] == [usage_meter.COST]
+    capsys.readouterr()
+    assert await _attach(stores, network) == 0
+    assert json.loads(capsys.readouterr().out)["state"] == "serving"
+    assert tag + "typo" not in await _placed()
+    lines = {n: (g, d) for n, g, d in await doctor_cell._stray_reads(stores["ch"], 300)}
+    grade, detail = lines["cell_stray_orgs"]
+    assert grade == "WARN" and tag + "typo" in detail, detail
+    assert "loom.usage_meter (a log table: never placed)" in detail
 
 
 @pytest.mark.asyncio
@@ -948,12 +1020,12 @@ async def test_signaling_another_role_requires_an_effective_signal_grant(cell_st
         victim = await asyncpg.connect(settings.pg_dsn, user=target, password=password)
         try:
             pid = await victim.fetchval("SELECT pg_backend_pid()")
-            async with pg.dedicated() as admin, pg.dedicated() as signal:
-                await admin.execute(f"GRANT pg_signal_backend TO {caller} WITH INHERIT FALSE")
+            async with pg.dedicated() as signal:
+                await _admin(f"GRANT pg_signal_backend TO {caller} WITH INHERIT FALSE")
                 await signal.execute(f"SET SESSION AUTHORIZATION {caller}")
                 with pytest.raises(asyncpg.InsufficientPrivilegeError):
                     await signal.fetchval("SELECT pg_terminate_backend($1)", pid)
-                await admin.execute(f"GRANT pg_signal_backend TO {caller} WITH INHERIT TRUE")
+                await _admin(f"GRANT pg_signal_backend TO {caller} WITH INHERIT TRUE")
                 assert await signal.fetchval("SELECT pg_terminate_backend($1)", pid)
         finally:
             await victim.close()

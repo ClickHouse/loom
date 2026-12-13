@@ -184,7 +184,31 @@ remote, and any host can rebuild the mirror from it.
   answers `overlay_note: no_repo_entry`. Until the mirror is there the read answers
   `no_git_mirror: cloning <entry>` (or why it will not be cloned here) instead of a git
   error, and starts the clone if none is running. `LOOM_GIT_HISTORY=none` turns history
-  off on a host: those reads answer `no_git_history`.
+  off on a host: those reads answer `no_git_history`. A read that serves without the
+  mirror asks with `clone=False` and starts no clone: `code.recent_commits`, `code.read`,
+  a review brief built from the ledger or from a posted post-image, and the memory link
+  pass, which leaves an entry's first clone to the ingest pass. Its answer names the
+  state the clone is in (`cloning <entry>`, `<entry>: clone failed (…)`,
+  `<entry> not on this host yet`). The ancestry check of a memory's use guidance asks
+  `present_dir` and starts no git without the mirror: it reads as unknown. The
+  publication of the history bound tests the mirror directory alone (`dir_on_disk`),
+  whatever `LOOM_GIT_HISTORY` says: a pass that cloned its mirror publishes the bound of
+  what it indexed, and a host without the directory starts no git and leaves the row to
+  a pass on a host that has it.
+- **An entry indexed by another Loom instance** (`indexer: "external"` on an entry of
+  `LOOM_CODE_REPOS_JSON`, `repos.externally_indexed`) has no mirror on any host. For it
+  the gate answers `no_git_mirror: <entry> is indexed by another Loom instance` before it
+  reads `LOOM_GIT_HISTORY` or the disk, so a directory left at its `git_dir` serves no
+  read, and `present_dir` and `dir_on_disk` answer that there is none. No loop names its
+  mirror: the warm-up and the host loop pass it over, `/v1/health?include=mirrors` and
+  `loom doctor` do not count it, and the sweep takes a mirror or checkout left from the
+  time this deployment indexed it as one no entry names. `clone_mirror` and
+  `fetch_mirror` return the same reason and take no lock. The ingest pass writes the
+  entry's directory row and then leaves it alone
+  (`ingest_pass._without_indexed_elsewhere`), every compiler tier passes it over
+  (`compiler_tier.run_tier`), and `code.refresh`, `code.reindex` and
+  `code.repo.add_branch` refuse it with `INDEXED_ELSEWHERE`
+  ([the entry](../operations/code-index-operations.md#an-entry-indexed-by-another-loom-instance)).
 - **The host loop.** Only the leader asks the remote what changed (`ls-remote` of the
   extra branches and the PR heads). What its pass fetched is in ClickHouse: each
   entry's branch tip (`clone_head`), the open PRs' heads (`code_gh_items.head_sha`) and
@@ -272,6 +296,28 @@ flowchart LR
    entry's new commits; a round the budget ends resumes next pass at the entry (org and namespace) it missed.
 3. **Walks** with the share `LOOM_CODE_INGEST_WALK_BUDGET_SHARE` leaves: reconciliation
    heals and extractor re-chunks (below).
+4. **Brings the Markdown files over as documents** for a repository whose maintainer
+   turned them on (`code/app/index/repo_documents.py`), after the walk and inside the
+   same budget; an entry that never set the option is not in the step, so a pass the
+   budget cut before it names only the entries that hold one. The option is the `repo_documents` row
+   of the trunk namespace's `code_index_state`; `repo_documents_head` holds the commit
+   the documents were brought to, and the digest of the option and of the entry's deny
+   rules that pass ran under. At that commit, option and rules nothing is read.
+   Otherwise the pass lists the tree once, drops the paths the entry's deny rules refuse
+   (`denylist.Denylist.reason`: its `exclude` globs, its ignore file, the
+   `.gitattributes` patterns; not its path prefixes),
+   reads the documents stored under `repo-doc:<repo id>:` in keyset pages of the
+   documents table's sort key, writes only the files whose blob id or link differs
+   through `knowledge.upsert`'s handler, and retires the documents of files that left.
+   It writes as `worker:code-repo-documents` with the class `imported`, whatever token
+   started the pass, and touches no document another actor holds under the prefix. The
+   head row is written once the tree is brought over, and under the Postgres memory
+   authority only once none of its commits waits on its publication, so a pass the
+   budget cut repeats the comparison. The mirror is a cache: a replica that cloned it
+   again compares with the same stored documents and writes nothing twice. A file has
+   one document, in the trunk namespace only; its section chunks in `code_chunks` stay
+   for `code.search`, and no search op reads both stores. A build one release behind
+   that leads the pass runs no such step and leaves the documents as they are.
 
 | Bound                                   | Effect                                                                                        |
 | --------------------------------------- | --------------------------------------------------------------------------------------------- |
@@ -313,6 +359,17 @@ the extractor stamp:
 6. Expected-output fixtures, one unembedded chunk per file (`lang_reference`).
 7. Any other text, chunked without symbols (`lang_text`).
 
+`code.coverage` reports each language at a `tier`: `compiler` once compiler-tier symbols
+are present, `fast` for a language `ingest_parse.fast_tier_langs()` returns
+(`FAST_TIER_LANGS`, the `_PARSERS` languages, plus SQL while statement records are on), and
+`text_search_only` otherwise. `config` stays `text_search_only` while host islands are on:
+they give symbols only to the host files among the config files, and its row counts them.
+`text_languages` names the source languages step 7 reads as text, by extension
+(`lang_text.TEXT_SOURCE_LANGUAGES`), from a `text_exts` count published with the coverage
+row. Text rows of an extension in `lang_text.LANE_EXTENSIONS` whose lane this build parses
+predate the lane; they are listed as "(not re-read yet)" until
+`loom code backfill --languages` re-reads them.
+
 The parser comes from `ingest_parse._PARSERS`. A failure of that parse, including a missing
 grammar or a tree-sitter parse past `code_parse_timeout_s` or `code_parse_memory_mb`
 (`bounded_parse`, one parse at a time), degrades to a chunk-only file with
@@ -335,11 +392,12 @@ Tree-sitter modules import lazily, so a server with the code workers off boots w
 
 Python search responses omit a prefixed class docstring when the skeleton already contains its text.
 
-Files without a tree fall back to whole-line windows; lanes without a grammar cut on
-their symbol spans (`lane_units.span_chunks`). A chunk id is
-`uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`. It is content-addressed, so
-an unchanged chunk keeps its id and hash and the embed step skips it without a lookup.
-Identical chunks in one file get an ordinal suffix.
+Files without a tree fall back to whole-line windows; lanes without a grammar, Ruby, C#,
+Kotlin, Swift and PHP cut on their symbol spans (`lane_units.span_chunks`: one chunk per
+method for Ruby, C#, Kotlin, Swift and PHP, and one per C#, Kotlin, Swift or PHP type that
+holds no method). A chunk id is `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`.
+It is content-addressed, so an unchanged chunk keeps its id and hash and the embed step
+skips it without a lookup. Identical chunks in one file get an ordinal suffix.
 
 Class skeletons carry compacted presentation text, not physical source coordinates.
 The chunker retains class source outside method chunks as `other` chunks, including
@@ -395,6 +453,98 @@ record already there. The step reads the change from the rows against that recor
 drops the files it ran over from it; a worker that dies between the writes and the step,
 or a step that fails, leaves them for the next reconciliation.
 
+### Contract facets
+
+`loom.code_contract_facets` holds the contract facts of a namespace's files: the keys
+that tie a call in one repository to what another one defines or publishes. Its kinds
+are `CONTRACT_FACET_KINDS` in `code/domain/contracts.py`: `http_call` (an HTTP client
+call), `idl_def` and `idl_ref` (an IDL definition and a reference to it), and
+`pkg_export` and `pkg_import` (a published package and an import from one). The server
+side of an HTTP contract is the `http_route` test facet, which stays in
+`code_test_facets`. The table has the columns of `code_test_facets` and is kept apart
+from it: `code.tests_for` and the closest-test scoring read that table, as a build one
+release behind does, and none of them sees a contract kind
+([rolling upgrades](rolling-upgrades.md), rule 214).
+
+Extraction is `contract_facets(pf, path)` in `code/domain/extract/contract_facets.py`,
+regexes over the source with the import bindings read once per file:
+
+- `http_calls.py`: client calls in TypeScript and JavaScript (`fetch`, axios, a known or
+  factory-made client, openapi-fetch's upper-case methods), Python (`requests`, `httpx`
+  and the sessions a file opens) and Go (`net/http`). `contracts.call_names` gives a
+  call's rows: `M /path` (1.0), each placeholder written `{}`, and up to three
+  `~M /tail` suffixes (0.6) that meet a server mounted under a prefix; or `^M /path`
+  (0.8) alone when the URL starts with a variable base. A receiver that is a client
+  only by its name and the file's imports takes 0.9 of each.
+- `idl_keys.py`: protobuf, Thrift and GraphQL definitions as `idl_def`
+  (`proto:<package>.<Name>`, `thrift:<namespace>.<Name>`, `graphql:<Type>` and
+  `graphql:<root>.<field>`), and references to them as `idl_ref`: generated-stub
+  imports and their messages and clients in TypeScript, Python and Go, gRPC method
+  paths written as strings, and GraphQL operations in `.graphql` files and `gql`
+  literals. `contracts.idl_names` adds the `~` suffix spellings at 0.7 that let a
+  reference whose package is not fully known match.
+- `package_keys.py`: a `package.json` with a `name` and no `"private": true`, a
+  `pyproject.toml` with a `[project] name`, or a `go.mod` gives one `pkg_export`
+  (`npm:<name>`, `pypi:<normalised name>`, `go:<module>`). An import from a
+  module that is neither relative nor in the language's standard library (Node's
+  builtins included), a first-party module included, gives one `pkg_import` per imported
+  name (`<ecosystem>:<package>#<Name>`, 0.9): a named or default import at the import
+  line, used or not, and a name read through a TypeScript namespace, a Python module
+  alias (`import m as l`) or a Go package at its first use. An unaliased Go import is
+  used by the name Go tooling assumes from its path (`pgx` for
+  `github.com/jackc/pgx/v5`, `yaml` for `gopkg.in/yaml.v3`).
+
+A file yields at most 200 rows, of which at most 100 `pkg_import`, numbered 1..n per
+kind in source order; a name over 200 characters is dropped. Files over 512 KiB,
+generated stubs and files under `node_modules`, `vendor` or `dist` yield none. These
+limits are constants, not settings: changing one renames or drops stored rows.
+`contracts.route_query_keys` and `contracts.package_keys` give the keys a route
+handler or an exported symbol is matched under; a stored key never matches a key
+derived from another stored key, so a match is always one hop.
+
+The modules are outside the extractor stamp (`NON_EXTRACTOR_MODULES` in
+`tests/unit/test_code_extractor_stamp.py`): a stamp heal re-derives only the stages
+whose stamp moved and cannot give rows to files that never carried them, so a change to
+them reaches stored files through `loom code backfill --contract-facets`.
+`chunks_and_facets` in `code/app/index/ingest_chunks.py` returns them apart from the
+chunk stage's test facets, and a failure there costs the file only its contract facts.
+A round's model prefetch calls the chunk stage alone and computes none.
+
+The per-file key-diff of the test facets, `_reconcile_facets` in
+`code/app/index/ingest_reconcile.py`, takes the table it writes. Given a file's contract
+facets it keeps a `(kind, name, ordinal)` key on the same line, rewrites a moved one,
+writes a new one and tombstones one the parse no longer yields; the folder-inherited
+dialect row it keeps among the test facets has no contract counterpart. `ingest_file`
+runs that step for every file `is_contract_path` admits, outside the rule that lets the
+test facets ride the symbol stage: a file whose last call is removed has the row
+tombstoned. A round reads the live contract rows of those files only, one statement per
+100 paths (`RoundReads`), and an edges-only round, whose files reconcile no contract
+fact, reads none. A file that is not parsed again goes through `tombstone_file` in
+`code/app/index/ingest.py`: one deleted at the head, the old path of a rename (git
+reports a rename as a delete and an add), and one the denylist now refuses. It
+tombstones every live contract row of the path before the file row. Unlike the
+caller-guard and declined-site steps, that step is not best effort: a row left live
+names a caller at a path that no longer exists, so a failed read or insert fails the
+delete, and the next pass deletes the file again.
+
+The table is sorted `(org, namespace, facet_kind, name, path, ordinal)`, so a match by
+key is a primary-key range. The reads by path (`code/store/index/contracts.py`, 100
+paths a statement) ride the `path` bloom filter under FINAL with exact mode off: `path`
+is a sort-key column, so every version of a key carries it and a granule the filter
+skips holds no version of a key the read returns. `code_index.purge` deletes the rows
+with the namespace.
+
+`loom code backfill --contract-facets` re-ingests every contract file at the commit in
+repair mode, then runs an orphan sweep (`_retire_orphan_contracts` in
+`server/cli/code_backfill.py`). The sweep reads the paths with live contract rows and
+no live `code_files` row (`orphan_contract_paths`, one `GROUP BY path` statement with a
+`NOT IN` set of live paths) and tombstones their rows, 100 paths a statement. Those
+are the rows of files that a build that does not maintain the table deleted or renamed
+([rolling upgrades](rolling-upgrades.md), rule 214). The read skips a path whose newest
+row is younger than twice `code_ingest_max_pass_seconds`: the sweep holds no ingest
+lease, and a file being ingested writes its contract rows before its file row. A failed
+read or batch is counted in the run's `errors` and the index phase still closes.
+
 ### Embeddings and vector tables
 
 `code_ingest` embeds new chunks inline, memoized by content hash (`embed_reuse.py`),
@@ -402,8 +552,16 @@ with bounded text (`embed_text.py`). With `LOOM_CODE_CONTEXT_DESCRIPTION_ENABLED
 default) a chunk gets a one-line LLM description prepended to its embedded text,
 best-effort and budget-gated. A provider failure leaves an `embedding_dim = 0` stub that
 `code_embed_recovery` fills, with per-text fallback and poisoning after
-`LOOM_CODE_EMBED_MAX_ATTEMPTS`. Until `LOOM_CODE_READY_EMBED_COVERAGE` of a namespace's
-chunks have vectors, `code.search` answers from its lexical legs and says so.
+`LOOM_CODE_EMBED_MAX_ATTEMPTS`. A key the provider does not accept (a 401 outside the
+workload-token bearer mode, or Gemini's 400 `API_KEY_INVALID`) charges none of its org's
+rows an attempt: the pass records it as a failed leg, and the org's repositories are
+left out of the scans until the oldest such refusal is one full-scan interval old
+(`LOOM_CODE_EMBED_RECOVERY_FULL_SCAN_SECONDS`, its default when that is 0), so its stubs
+do not fill the version-ordered page every pass reads. Every waiting org is then asked
+again in one scan from version 0. A 403 stays each text's failure, since a proxy can
+answer one text's content that way.
+Until `LOOM_CODE_READY_EMBED_COVERAGE` of a namespace's chunks have vectors,
+`code.search` answers from its lexical legs and says so.
 
 | Table                                     | Filled by                                          | Use                                                                                                   |
 | ----------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -439,12 +597,12 @@ applies it. Per touched file the apply upserts what the delta emits and tombston
 file's `scip` rows it no longer emits; a deleted file is tombstoned whole. Re-applying a
 delta gives the same live set.
 
-| Producer          | Language                | Watermark        | Workers                                                | How it runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ----------------- | ----------------------- | ---------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scip-clang`      | C++                     | `scip_commit`    | `code_scip_full`, `code_scip_delta`, `code_scip_apply` | Changed TUs (and TUs including changed headers, capped) via `run_delta.sh`; `code_scip_full` seeds the tier and re-indexes it weekly.                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts` | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (including explicit tsconfig file references), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none. The converter still bounds the output to the TypeScript window. |
-| `scip-go`         | Go                      | `scip_commit_go` | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `scip-python`     | Python                  | `scip_commit_py` | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Producer          | Language                | Watermark        | Workers                                                | How it runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------- | ----------------------- | ---------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scip-clang`      | C++                     | `scip_commit`    | `code_scip_full`, `code_scip_delta`, `code_scip_apply` | Changed TUs (and TUs including changed headers, capped) via `run_delta.sh`; `code_scip_full` seeds the tier and re-indexes it weekly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts` | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (including explicit tsconfig file references), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none. A project whose indexer exits with an error leaves the others: its files keep their rows, marked stale. The converter still bounds the output to the TypeScript window. |
+| `scip-go`         | Go                      | `scip_commit_go` | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `scip-python`     | Python                  | `scip_commit_py` | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 `code/domain/index/compiler_tiers.py` (`TIERS`) is the one table of watermark, label
 and workers per producer; status handlers and the dashboard read it. A delta worker
@@ -485,7 +643,9 @@ Git mirror and checks the blob's hash against each indexed file record.
 Only files indexed for text search qualify. Projected notebook cells and
 reference fixtures with omitted text are unavailable. The response gives
 inclusive line numbers for each window and marks unavailable ranges, including
-ranges that exceed the request’s source byte limit.
+ranges that exceed the request’s source byte limit. On a host without the
+mirror every indexed range is unavailable, and `degraded` names
+`git_mirror: source_unread` with the reason.
 
 Python SCIP identities use the same placeholder for callables of every
 arity. Definition and enclosing-body responses recover the parameter list
@@ -587,24 +747,27 @@ is embedded. Queued dependents drain first from the same budget. While paths are
 missing or gone, the heal keeps what it owes, up to `LOOM_CODE_RECONCILE_HEAL_RESERVE_SHARE`
 (half by default) of the budget, and the drain takes the rest, since the heal's own
 dependents refill that queue. By hand: `loom code reconcile --heal`, which re-resolves the dependents of what it
-healed the same way. The `loom.code.stale_files` gauge reports the count.
+healed the same way. The `loom.code.entries_with_stale_files` gauge counts the entries whose
+stale paths outnumber one pass's heal.
 
 ## Watermarks and coverage
 
 `code_index_state` (`ReplacingMergeTree(version)`, keyed `(org, namespace, state_key)`)
 holds `git_head`, the per-producer SCIP watermarks, the extractor stamps, cursors,
-`dependents_pending` and `history_until`, where `git_head` sits in the merged-PR
-ledger's clock ([the bound](../features/code-index/history-and-prs.md#history-stays-inside-the-indexed-head)).
-A read that names a change stays inside `git_head`: a ledger read compares `merged_at`
-with `history_until` (`_head_bound` in `code/store/index/sql.py`), and a read of the
-mirror asks whether the head contains the commit (`history_bound.contains`). The issue
-and PR mirror leaves out a PR merged after `history_until`, and the head of an unmerged
-change (a PR's `refs/pull/N/head`, or a `head_sha` a caller names) is read only while it
-is not of a change merged after the head (`history_bound.placed`).
-The `as_of` block on every answer and
-`loom.code.tier_lag_seconds{tier}` are computed from these rows and the mirror, not from
-a producer's log. Per-commit coverage (`code/app/index/commit_coverage.py`) is one
-`git merge-base --is-ancestor` per tier on the mirror, never a watermark comparison.
+`dependents_pending` and `history_until`, where `git_head` sits in the merged-PR ledger's
+clock ([the
+bound](../features/code-index/history-and-prs.md#history-stays-inside-the-indexed-head)). A
+read that names a change stays inside `git_head`: a ledger read compares `merged_at` with
+`history_until` (`_head_bound` in `code/store/index/sql.py`), and a read of the mirror asks
+whether the head contains the commit (`history_bound.contains`). The issue and PR mirror
+leaves out a PR merged after `history_until`, and the head of an unmerged change (a PR's
+`refs/pull/N/head`, or a `head_sha` a caller names) is read only while it is not of a change
+merged after the head (`history_bound.placed`). The `as_of` block on every answer is
+computed from these rows and the mirror, not from a producer's log. Right after each fetch
+the ingest pass counts every watermark's distance to the tip it fetched into the entry's
+`tier_lags` row; the fleet tier gauges (`loom.code.tiers_behind` and the counts beside it)
+read those rows, with no git call. Per-commit coverage (`code/app/index/commit_coverage.py`)
+is one `git merge-base --is-ancestor` per tier on the mirror, never a watermark comparison.
 What callers see is in [freshness](../features/code-index/freshness.md).
 
 ## PR history, backports and tracker links
@@ -653,20 +816,109 @@ after one on N. Other processes keep the rows they read for up to
 
 ## Storage
 
-| Table                                                          | Engine and key                                                                                         | Notes                                                                                         |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| `code_files`                                                   | RMT(`version`), `(org, namespace, path)`                                                               | Last parse per path: language, `blob_sha`, `indexed_commit`, `index_error`.                   |
-| `code_chunks`                                                  | RMT(`version`), `(org, namespace, embedding_model, path, chunk_id)`, partitioned by `(org, namespace)` | Content, `lexemes`, vector. Text indexes: 3-gram on `lower(content)`, tokens on `lexemes`.    |
-| `code_symbols`                                                 | RMT(`version`), `(org, namespace, tier, qualified_name, symbol_id)`                                    | Definitions with signature, span, doc comment, `scip_symbol`; ngram skip indexes on the name. |
-| `code_symbol_names`, `code_symbol_ids`                         | RMT, filled by `code_symbol_names_mv` / `code_symbol_ids_mv`                                           | The symbols re-keyed by short name and by id.                                                 |
-| `code_edges`                                                   | RMT(`version`), `(org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)`          | Callers are a key range; projections `by_from` (callees) and `by_path`.                       |
-| `code_call_sites_unresolved`, `code_caller_guards`             | RMT(`version`)                                                                                         | Declined call sites by callee name; guards around each caller's call sites.                   |
-| `code_term_freq`, `code_doc_stats`                             | AMT, RMT; filled by `code_term_freq_mv`, `code_doc_stats_mv`                                           | BM25 statistics for the lexical leg.                                                          |
-| `code_term_df`                                                 | MT, `(org, namespace, term)`; replaced whole by `code_term_df_refresh`                                 | The same statistics as plain numbers; rebuilt within an hour of a change to those tables.     |
-| `code_unit_signal`                                             | `SummingMergeTree((positive, negative))`                                                               | Outcome counters per unit from `code.outcome`.                                                |
-| `code_search_trace`, `code_search_outcome`, `code_search_memo` | MT with 180-day TTL; RMT with 60-minute TTL                                                            | Per-query traces and outcomes; a short-lived memo of served `code.search` responses.          |
+| Table                                                          | Engine and key                                                                                | Notes                                                                                                 |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `code_files`                                                   | RMT(`version`), `(org, namespace, path)`                                                      | Last parse per path: language, `blob_sha`, `indexed_commit`, `index_error`.                           |
+| `code_chunks`                                                  | RMT(`version`), `(org, namespace, embedding_model, path, chunk_id)`                           | Content, `lexemes`, vector. Text indexes: 3-gram on `lower(content)`, tokens on `lexemes`.            |
+| `code_symbols`                                                 | RMT(`version`), `(org, namespace, tier, qualified_name, symbol_id)`                           | Definitions with signature, span, doc comment, `scip_symbol`; ngram skip indexes on the name.         |
+| `code_symbol_names`, `code_symbol_ids`                         | RMT, filled by `code_symbol_names_mv` / `code_symbol_ids_mv`                                  | The symbols re-keyed by short name and by id.                                                         |
+| `code_edges`                                                   | RMT(`version`), `(org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)` | Callers are a key range; projections `by_from` (callees) and `by_path`.                               |
+| `code_call_sites_unresolved`, `code_caller_guards`             | RMT(`version`)                                                                                | Declined call sites by callee name; guards around each caller's call sites.                           |
+| `code_contract_facets`                                         | RMT(`version`), `(org, namespace, facet_kind, name, path, ordinal)`                           | [Contract facts](#contract-facets) per file; a bloom filter on `path`.                                |
+| `code_term_freq`, `code_doc_stats`                             | AMT, RMT; filled by `code_term_freq_mv`, `code_doc_stats_mv`                                  | BM25 statistics for the lexical leg.                                                                  |
+| `code_term_df`                                                 | MT, `(org, namespace, term)`; replaced whole by `code_term_df_refresh`                        | The same statistics as plain numbers; rebuilt within an hour of a change to those tables.             |
+| `code_unit_signal`                                             | `SummingMergeTree((positive, negative))`                                                      | Outcome counters per unit from `code.outcome`.                                                        |
+| `code_search_trace`, `code_search_outcome`, `code_search_memo` | MT with 180-day TTL; RMT with 60-minute TTL                                                   | Per-query traces and outcomes; a short-lived memo of served `code.search` responses.                  |
+| `code_hook_events`                                             | RMT with 180-day TTL                                                                          | One row per local read or search a code hook checked ([agent-use telemetry](agent-use-telemetry.md)). |
+| `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                          |
 
-Every column is in the generated [schema reference](../reference/schema.md).
+Every column is in the generated [schema reference](../reference/schema.md). A trace or
+outcome row records who made the call: its session, client and principal
+([agent-use telemetry](agent-use-telemetry.md)).
+
+## Per-commit caches
+
+A code op whose answer one indexed commit fixes keeps it in `CommitCache`
+(`server/code/app/commit_cache.py`), so the same call at the same commit does no index
+work again, on any replica.
+
+- **Two levels.** The first is a process cache per kind, a `TtlCache` named
+  `code.commit.<kind>` that the op's module declares. The second is
+  `loom.code_commit_cache`: one row per `(org, namespace, key)`, written with the commit
+  it answers. The key is `commit:<kind>:v<version>:<digest of the arguments>`, so a new
+  payload version is a new key. An argument JSON cannot encode, such as a set, raises
+  `TypeError`: its text would follow each process's hash seed and key the entry
+  differently on each replica. A read also filters on the commit, so a row is never
+  served for another one. The entry is correct for as long as it exists, and the table's
+  7-day TTL only bounds space. A payload over `LOOM_CODE_SEARCH_MEMO_MAX_PAYLOAD_BYTES`
+  stays in the process cache. Each caller gets a fresh object parsed from the payload's
+  canonical JSON, whether the call built it or found it stored, so a datetime arrives as
+  its string and a tuple as a list on both paths.
+- **Failure.** A failed read or write of the table costs one rebuild, never the request.
+  Concurrent calls in a process that miss its cache for one entry share one table read
+  and, on a miss, one build (`get_or_build`), which a caller's cancellation does not
+  stop. The build's table write runs in the background, so no caller waits for it. A
+  build that noted a degradation, or called `degradations.unkeepable()` because the index
+  moved under it, is served with its notes to every caller that waited for it and is not
+  stored.
+- **Graph stamp.** Graph rows change while `git_head` stays put: a compiler tier lands, or
+  a repair rewrites the name table. `graph_stamp(state)`
+  (`server/code/domain/index/graph_stamp.py`) digests the index state rows the graph
+  answers to: `git_head`, each compiler tier's watermark and the `name_table` row, each
+  with its value, detail and time. A payload derived from graph rows puts the stamp in its
+  key, reads it again after the build and calls `degradations.unkeepable()` when it moved,
+  so the payload is served and not stored.
+  `state_generation` would be correct too, but it moves on every ingest pass, so a cache
+  keyed by it would rarely hit.
+- **Stable head.** `at_stable_head` (`server/code/app/stable_head.py`) builds at the
+  indexed head and builds again when the head moved during the build, up to
+  `LOOM_CODE_MAP_RENDER_ATTEMPTS` times, then answers a retryable 503 `OVERLOADED`. A
+  result is kept by a cache only when its build noted no degradation. `code.map` renders
+  through it.
+- **Erasure.** The rows hold index-derived text keyed by `(org, namespace)`, no memory or
+  session content, and `code_index.purge` deletes them with the namespace.
+
+## Diagrams
+
+`code.diagram` (`server/code/app/diagram/`) answers with one Mermaid flowchart drawn from
+index rows. `server/code/domain/diagram.py` builds each kind's graph without I/O, with its
+caps, its "N more not shown" node and its summary; `server/code/domain/mermaid.py` renders
+and checks the text; `server/code/store/index/diagram.py` holds the module kind's
+statements.
+
+- **A checked subset.** The server writes a small part of the flowchart grammar: a
+  direction, quoted labels with the characters Mermaid reads as syntax written as
+  entities, subgraphs nested at most two deep, three arrow forms and fixed class
+  definitions. `check_flowchart` reads every reply against that subset before it is sent,
+  so a builder bug answers a 500 instead of text a renderer could misread, and the server
+  runs no JavaScript. The dashboard's tests parse each golden under
+  `tests/fixtures/code_diagram/` with `mermaid` itself, a test-only devDependency that is
+  not in the built bundle.
+- **Module.** `module_tree` counts the live indexed files of the scope per directory key
+  cut to `depth` levels (`code_files`, at most 5,000 keys, the most files first). A wider
+  tree is read a level shallower; at depth 1 the directories past the 5,000 are counted
+  in the `more` node. `module_call_edges` groups the live call edges whose call site is
+  in the scope per directory key and callee, strongest first, at most 200,000 rows.
+  Beside it, `callee_paths` reads the defining file of every callee of the scope's call
+  edges in one statement, at most 200,000 rows, the callees an IN subquery: `code_symbols`
+  is sorted by name, so a bound list of ids would read most of the namespace once per
+  statement. Either read cut at its bound marks the reply `module_edges_capped`. A scope
+  of more than 20,000 files reads no edges.
+- **Calls.** The walk is code.callers' own (`graph_seeds` and `graph_walk` in
+  `server/code/app/symbol/graph.py`): the same resolution, dispatch fold, edge caps and
+  coverage envelope, on call edges, one walk per direction asked, run together.
+- **Reply size.** `fit_to_reply` measures the whole reply as the transport writes it
+  (`units.reply_chars`), with the 32-character `trace_run_id` the handler adds, and the
+  text in UTF-16 units. It drops nodes and edges from the end of their keep order by the
+  measured overshoot until the reply is at most 48,000 characters and the text at most
+  47,600 units. The `more` node alone fits whatever the input.
+- **Cache.** A reply is a `CommitCache` entry of kind `diagram` (process cache
+  `code.commit.diagram`). Its key holds the arguments the kind reads, with defaults filled,
+  the caps and the graph stamp, so a second identical call at the same index state reads
+  the index state and at most one cache row, and draws nothing. The handler reads the
+  cache before it builds at a stable head and stores the reply only when the build noted
+  no degradation and the stamp read after it is unchanged; a stored reply this build
+  cannot validate is drawn again.
 
 ## Query patterns
 
@@ -692,14 +944,14 @@ in `pkg/json/__init__.py`; its stored qualified name remains intact. Constructor
 names remain explicit, and ambiguous matches stay unlinked unless the memory's
 file scope selects one definition.
 
-| Op                               | Path                          | How                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| -------------------------------- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.search`                    | `code/app/search/pipeline.py` | Routes first (pattern, path, history question), then runs legs under the deadline (`gather.py`): lexical (idf-weighted token count), vector (a scan with no vector index, or twin shortlist), PR history, the definitions the query names (`definitions.py`: the functions of the innermost two frames inside the repository of a pasted Python traceback, read by file and name and each served as the chunk that holds the frame's source line, then the names the rest of the text spells out as code, each one written with its owner and after them the first other name, three definitions in all; for a name the text only calls without a receiver inside a fenced block marked as Python, outside its comments, its string literals and its lines that lead with a dotted name or a path and a colon (the form of a pasted exception or warning line), a method or a nested definition of a Python file is left out, and a definition in another language is read as for any other name; a traceback whose frames name nothing in the index adds no name of its own; in the places those leave, the functions outside test and vendored paths that hold a literal the text marks as code and no identifier rule reads, a token with a hyphen inside written between backticks or quotes or the name of a long option with underscores, found as a whole token by one read through the n-gram index that the leg waits half a second for, and under a request budget no more than half the leg window, a literal that more than three functions hold or whose read runs longer being dropped, the cut counted as `retrieval_work.literal_read_cut` and kept out of every cache (the `code.search` memo, a `code.ask` answer, a `memory.ask` precedent); a frame, name or literal lookup that fails counted as `retrieval_work.definition_leg_failed`, which makes the answer partial (`partial_reason: retrieval unavailable: definition`); the text is the request's `report` when it sends one, the whole of a report it searches with the opening of), fuzzy symbol vote. `fusion.py` fuses by reciprocal rank (k = 60); `rank.py` applies the priors and then serves the named definitions directly after the first unit, at its score; `serve.py` pages into the token budget or abstains. A repeat within the memo window is one read of `code_search_memo`. |
-| `code.grep`                      | `code/store/index/grep.py`    | The 3-gram index narrows granules; `position()` or `match()` decides; each hit joins its enclosing unit. `mode=presence` spans up to eight branch namespaces. A default call's first page also runs `code.callers`, `code.coverage_claim` and `code.symbol_history` in-process for its [`lead`](../features/code-index/operations.md#find) block, in the [best-effort lane](clickhouse.md#statement-classes-deadlines-and-traffic-classes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `code.symbol`                    | `code/app/symbol/`            | A qualified name is a key-prefix read of `code_symbols`; a short name goes through `code_symbol_names`; several definitions rank by `near_paths` or the PR under review. A default call also runs `code.callers`, `code.coverage_claim` and `code.symbol_history` in-process for its [`lead`](../features/code-index/operations.md#find) block, in the [best-effort lane](clickhouse.md#statement-classes-deadlines-and-traffic-classes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `code.callers`, `code.impact`    | `code/store/index/edges.py`   | Callers are the `to_symbol_id` range of `code_edges`, compiler rows preferred, with the unresolved count. `code.impact` maps diff hunks to seed symbols and walks outward; an empty walk answers `no_indexed_paths`, `no_seeds_in_hunks` or `no_static_callers`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `code.outline`, `code.enclosing` | —                             | Per-path reads of `code_symbols` and `code_chunks` spans.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `code.trace`                     | `code/app/symbol/trace.py`    | Reads the frames of the text: qualified `a::b` names, C/C++ `dir/file.cpp:N` locations, and Python frames in the interpreter, notebook and test-runner forms, which `frames` returns as `path:line in function`. A name resolves through the symbol table and a location to the innermost symbol that holds its line. A Python frame resolves to the definition of its function in the file under the longest tail of its printed path, as written or under `src/` or `lib/`; its line chooses only among several definitions of the name. Over `max_frames` a native backtrace keeps its first frames and a Python traceback its last.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Op                               | Path                          | How                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| -------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.search`                    | `code/app/search/pipeline.py` | Routes first (pattern, path, history question), then runs legs under the deadline (`gather.py`): lexical (idf-weighted token count), vector (a scan with no vector index, or twin shortlist), PR history, the definitions the query names (`definitions.py`: the functions of the innermost two frames inside the repository of a pasted Python traceback, read by file and name and each served as the chunk that holds the frame's source line, then the names the rest of the text spells out as code, each one written with its owner and after them the first other name, three definitions in all; for a name the text only calls without a receiver inside a fenced block marked as Python, outside its comments, its string literals and its lines that lead with a dotted name or a path and a colon (the form of a pasted exception or warning line), a method or a nested definition of a Python file is left out, and a definition in another language is read as for any other name; a traceback whose frames name nothing in the index adds no name of its own; in the places those leave, the functions outside test and vendored paths that hold a literal the text marks as code and no identifier rule reads, a token with a hyphen inside written between backticks or quotes or the name of a long option with underscores, found as a whole token by one read through the n-gram index that the leg waits half a second for, and under a request budget no more than half the leg window, a literal that more than three functions hold or whose read runs longer being dropped, the cut counted as `retrieval_work.literal_read_cut` and kept out of every cache (the `code.search` memo, a `code.ask` answer, a `memory.ask` precedent); a frame, name or literal lookup that fails counted as `retrieval_work.definition_leg_failed`, which makes the answer partial (`partial_reason: retrieval unavailable: definition`); the text is the request's `report` when it sends one, the whole of a report it searches with the opening of; when that report pastes a block and the query is past `LOOM_CODE_SEARCH_QUERY_MAX_TOKENS` lexemes, a name the report writes without an owner places no class, struct or Java record, which a bug report names as a noun, and no member function named after one, under every kind prior), fuzzy symbol vote. `fusion.py` fuses by reciprocal rank (k = 60); `rank.py` applies the priors and then serves the named definitions directly after the first unit, at its score; `serve.py` pages into the token budget or abstains. A repeat within the memo window is one read of `code_search_memo`. |
+| `code.grep`                      | `code/store/index/grep.py`    | The 3-gram index narrows granules; `position()` or `match()` decides; each hit joins its enclosing unit. `mode=presence` spans up to eight branch namespaces. A default call's first page also runs `code.callers`, `code.coverage_claim` and `code.symbol_history` in-process for its [`lead`](../features/code-index/operations.md#find) block, in the [best-effort lane](clickhouse.md#statement-classes-deadlines-and-traffic-classes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `code.symbol`                    | `code/app/symbol/`            | A qualified name is a key-prefix read of `code_symbols`; a short name goes through `code_symbol_names`; several definitions rank by `near_paths` or the PR under review. A default call also runs `code.callers`, `code.coverage_claim` and `code.symbol_history` in-process for its [`lead`](../features/code-index/operations.md#find) block, in the [best-effort lane](clickhouse.md#statement-classes-deadlines-and-traffic-classes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `code.callers`, `code.impact`    | `code/store/index/edges.py`   | Callers are the `to_symbol_id` range of `code_edges`, compiler rows preferred, with the unresolved count. `code.impact` maps diff hunks to seed symbols and walks outward; an empty walk answers `no_indexed_paths`, `no_seeds_in_hunks` or `no_static_callers`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `code.outline`, `code.enclosing` | —                             | Per-path reads of `code_symbols` and `code_chunks` spans.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `code.trace`                     | `code/app/symbol/trace.py`    | Reads the frames of the text: qualified `a::b` names, C/C++ `dir/file.cpp:N` locations, and Python frames in the interpreter, notebook and test-runner forms, which `frames` returns as `path:line in function`. A name resolves through the symbol table and a location to the innermost symbol that holds its line. A Python frame resolves to the definition of its function in the file under the longest tail of its printed path, as written or under `src/` or `lib/`; its line chooses only among several definitions of the name. Over `max_frames` a native backtrace keeps its first frames and a Python traceback its last.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 The lexical text-index gate tokenizes the query with `splitByNonAlpha`, matching the
 index tokenizer. The score counts only whole app lexemes and rejects partial matches
@@ -957,7 +1209,9 @@ that is mostly code is searched as sent, and so is one whose prose opens with an
 request than the question: a caller reads what a search asked for from the query it
 sent, and keeps the tests and the documents of an answer by it. The definition leg
 reads the text as sent: a name or a traceback frame inside the pasted code still gets
-its place. A reranker also reads the query as sent.
+its place. When a `report` pastes a block and the query is past the cap, a name written
+without an owner places no class, struct or Java record and no member function named
+after one (below). A reranker also reads the query as sent.
 
 A search that read the prose says so. `retrieval_work` carries
 `query_as_sent_tokens_in`, the lexeme count of the query as sent, and
@@ -965,14 +1219,68 @@ A search that read the prose says so. `retrieval_work` carries
 counts the prose: `query_trimmed_tokens_in`, and `tokens_in` in the
 `query_trimmed(...)` fragment of `score_explanation`, are the prose's lexemes.
 
+A bug report names a class as a noun (``a `Dataset` with ...``), and the skeleton of a
+class does not say where the fault is. In a long request whose `report` pastes a block,
+a name the text writes without an owner, in its prose or in a pasted call, places no
+class, struct or Java record. This holds under every kind prior, `flat` included, and
+whether or not the prose is searched.
+
+- **When.** The request sends as `report` a text that pastes a block (a fenced block, a
+  `{{{ }}}` block, a `<details>` block or an HTML comment, each opened at the start of a
+  line), and its query is past the cap. A request written in prose alone keeps the class
+  it names at any length, as do a shorter request and a text sent as the query alone.
+- **Kinds.** The rule reads the kind the parser writes on the symbol: `class`, `struct`
+  or `record`. A C, C++ or Rust union is a `struct` symbol, and so are these types of a
+  schema file: a proto message, a Thrift struct, union or exception, a GraphQL object or
+  input type, a FlatBuffers table or struct. A Python `enum.Enum` subclass and a
+  `typing.Protocol` class are `class` symbols, so the rule covers them.
+- **Member functions.** A member function that has the name of its type gets no place
+  for that name either, in any language: the constructor of a C++ or Java class
+  (`Quota::Quota`, `Quota.Quota`), and a Go method named after its struct
+  (`func (l *Quota) Quota()`). A C++ constructor defined outside its class is matched
+  also where its file writes the class with template arguments (`Quota<T>::Quota`) or
+  without its leading namespaces, as after `using namespace` (`Quota::Quota` of
+  `DB::Quota`). Any function whose owner is the type's name alone has that last
+  spelling, a Python function named after its top-level module (`Quota` in `Quota.py`)
+  among them, and loses its place where a type of the name is indexed under no owner or
+  behind `::`: a class nested in a Java class, which is joined to it with a dot, drops
+  no such function. A function that shares its file and its qualified name with a
+  struct, as C allows (`struct stat`, `stat()`), loses its place with the struct. C++
+  constructors written any other way keep their place, among them one written through a
+  namespace alias, one written without an inner namespace only (`DB::Quota::Quota` of
+  `DB::Access::Quota`), one written from the global namespace (`::DB::Quota::Quota`),
+  and one of a specialisation whose primary template has no body in the index, where the
+  parser names the struct with its argument list (`Hash<int>`) and the word `Hash` finds
+  no type.
+- **Still placed.** Any other function that has the name keeps its place, whether
+  another file defines it or the same file does under another qualified name
+  (`Factory::Quota`), and so does a symbol of any other kind that has a chunk of its
+  own, such as a constant, a macro, a Rust trait, a Prisma model, or a symbol of kind
+  `interface`, `enum` or `type` (for example a type alias, a Go named type or a GraphQL
+  scalar). The lookup of the literals a text marks as code does not read the rule:
+  function chunks that hold one are still placed, a constructor and a schema type cut as
+  a function chunk among them.
+- **Owner spellings.** A type spelled with an owner is placed when the owner is what its
+  qualified name holds before the type: for example the stem of the defining file in a
+  language that names a definition by its file (`quota.QuotaCache` for
+  `pkg.quota::QuotaCache` in Python), the package in Go, a namespace in C++
+  (`DB::QuotaCache`), whose qualified names hold no file, or an outer class. A Java
+  class spelled with its package, and a Python class spelled with an import alias or the
+  path of a re-export, place nothing. A type at file scope in C, or outside every
+  namespace and class in C++, has no owner to spell.
+- **A task that pastes a block.** The rule reads the length of the query and the pasted
+  block, not what the text asks, so a task prompt past the cap that pastes a block loses
+  the place of a class the prompt writes without an owner. The ranked legs can still
+  return the class's skeleton.
+
 Under the `functions_first` kind prior (`LOOM_CODE_SEARCH_KIND_PRIOR`, or `kind_prior`
-on a request) a question that long is ranked functions first: the fix of a report most
-often edits a function, and a class skeleton or a module-level chunk that repeats the
-report's words otherwise outscores it by more than a bounded factor takes back. Only
-the length is read, so a design question or a task prompt past the cap is ranked the
-same way. The default stays `flat`, which ranks every question by its bounded table:
-functions first gains places on the first page for a changed function and gives up
-reach for a changed class or module-level chunk (see Cost).
+on a request) a question past the cap is ranked functions first: the fix of a report
+most often edits a function, and a class skeleton or a module-level chunk that repeats
+the report's words otherwise outscores it by more than a bounded factor takes back.
+Only the length is read, so a design question or a task prompt past the cap is ranked
+the same way. The default stays `flat`, which ranks every question by its bounded
+table: functions first gains places on the first page for a changed function and gives
+up reach for a changed class or module-level chunk (see Cost).
 
 - **Order.** Every unit takes the table's score; the factors are those of `flat`. The
   other kinds of a file that holds function chunks (its class skeletons, module-level
@@ -998,15 +1306,19 @@ reach for a changed class or module-level chunk (see Cost).
 - **These files keep the table's order.** SQL, a config file (YAML, JSON, TOML, XML,
   INI), a document (Markdown, reStructuredText, MDX, HTML), a style sheet, a Prisma
   schema, a FlatBuffers schema, an Angular component template, a file of Terraform
-  values (`.tfvars`), a file with no extension, and a language with no parser (Kotlin,
-  Swift, C#, Ruby, PHP). A unit of such a file has no function of its own file to
+  values (`.tfvars`), a file with no extension, and a language with no parser (Scala,
+  Dart, Elixir, Zig). A unit of such a file has no function of its own file to
   follow, so it stays where the table scores it, among the functions. A namespace
   whose main language has no parser is therefore ranked as for a shorter question. A
   CMake file is among them as a config file, although its functions and macros are
   function chunks: its target outlines are not moved. The path's extension is all that
   is read.
-- **Named definitions keep their places.** A class the report names is what it asks
-  about: its skeleton is served directly after the first unit, as on every page.
+- **Named definitions keep their places.** The skeleton of a class the text names is
+  served directly after the first unit, as on every page, when the text spells the class
+  with an owner its qualified name holds (above) or the request sends no `report` that
+  pastes a block. A class, a struct or a Java record that a `report` with a pasted block
+  writes without an owner has no place to keep (above), and its skeleton is ranked like
+  the other units of its file (see Cost).
 - **A kind word or the name of a file does not change it.** In a pasted report they
   say where the fault showed, so they neither skip the prior nor boost a kind.
 - **Unchanged.** These are not ranked functions first:
@@ -1019,21 +1331,24 @@ reach for a changed class or module-level chunk (see Cost).
     then skipped under a request budget, cut at the deadline or fails open;
   - every question under `flat`, `default` or `structural`, where the name of a file
     skips the prior and a kind word boosts its kind wherever the question holds it.
-- **Cost.** A changed class skeleton or module-level chunk of a file that holds
-  function chunks, when it scores among the first 25 units, is served after the
-  functions among them, unless a definition place holds it. It can leave the first
-  page for a later one, which the `cursor` of a continuation serves up to the 100th
-  unit, or leave those 100 units. A unit that keeps the table's order and scored
-  between the best moved unit and the lowest of those functions is served ahead of
-  the moved units it scored below: a config or document window can pass a class
-  skeleton that outscored it. The definition places hold at most three chunks: the
-  frames of a pasted traceback first, then the names spelled as code outside it that
-  have a definition, those written with their owner and then the first other one. A
-  module-level chunk has no name to spell. Another table
-  serves such a unit where the fusion scored it. Through MCP, whose compact tool
-  schema omits `kind_prior`, a deployment set to `functions_first` serves it at that
-  place for a shorter question; the `cursor` of a continuation reaches it at its
-  moved place on a later page.
+- **Cost.** A changed class skeleton or module-level chunk of a file that holds function
+  chunks, when it scores among the first 25 units, is served after the functions among
+  them, unless a definition place holds it. It can leave the first page for a later one,
+  which the `cursor` of a continuation serves up to the 100th unit, or leave those 100
+  units. A unit that keeps the table's order and scored between the best moved unit and
+  the lowest of those functions is served ahead of the moved units it scored below: a
+  config or document window can pass a class skeleton that outscored it. The definition
+  places hold at most three chunks: the frames of a pasted traceback first, then the
+  names spelled as code outside it that have a definition, those written with their
+  owner and then the first other one. A module-level chunk has no name to spell. A
+  class, a struct or a Java record that a `report` with a pasted block writes without an
+  owner has no definition place (above), so a changed skeleton of one is served after
+  the functions among the first 25 units, or where the table scores it in a file that
+  keeps the table's order (a FlatBuffers `table` or `struct`). Another table serves a
+  module-level chunk or a class skeleton where the fusion scored it. Through MCP, whose
+  compact tool schema omits `kind_prior`, a deployment set to `functions_first` serves
+  either at that place for a shorter question; the `cursor` of a continuation reaches
+  either at its moved place on a later page.
 
 ### Symbol bodies
 
@@ -1099,10 +1414,10 @@ insert takes. Each link row has a `covered` flag. A writer that holds the lease 
 its links covered, because the pass that follows sees them. A recheck writes every link
 it moves or finds unchanged covered. A row from the previous build is not covered.
 
-The catch-up (`_catch_up`) rechecks every live link that is not covered and not checked
-at the head, from its own checked commit, and writes it covered. It reads a page of
-`memory_code_links_batch` links in key order per pass and keeps its place in the `seen/`
-cursor, which it clears after the last page. A lost link keeps its commit and is
+The catch-up (`anchor_follow.catch_up`) rechecks every live link that is not covered and
+not checked at the head, from its own checked commit, and writes it covered. It reads a
+page of `memory_code_links_batch` links in key order per pass and keeps its place in the
+`seen/` cursor, which it clears after the last page. A lost link keeps its commit and is
 rechecked once. A link on a file that does not parse stays uncovered and is retried.
 
 The read side trusts a link only if it is checked at the checked head or covered at a
@@ -1123,6 +1438,145 @@ deadline. Both read as unknown, so a slow mirror never turns a link positive and
 costs the memories that were checked at the head. The indexed head is read again after the
 ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 
+## The code hook
+
+The coding-agent plugins run one code hook, `hooks/loom-code-shunt.mjs`, before a read
+or a search. It refuses a call only with the index's answer, and only for files unchanged
+since the indexed commit: by default, a whole-file read of a file over 800 lines with the
+file's declarations, and a one-file grep for a symbol with its definition. With `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused
+with the declarations in its span, at most twice per file per session. Every other code read
+or search runs (a one-file grep that asks for lines runs as a content grep); a GitHub issue
+search is answered apart (below).
+
+The hook is one policy and a thin adapter per client:
+
+- The entry names the client as every hook does (`hookClient` in `lib/hook-client.mjs`:
+  the argument after the event, as in `PreToolUse codex`, else `LOOM_CLIENT`; with none
+  named, or one with no adapter, Claude Code), arms its deadline, then imports that
+  client's adapter and hands the policy the adapter's call. Its static imports reach only
+  Node's built-in modules, so a failed import, a throw or a hang in the adapter or the
+  policy prints the client's allow output and exits 0.
+- An adapter (`lib/adapters/<client>.mjs`) knows only its client's shapes. `parse`
+  turns the payload into a call: a read, a grep or a shell command, with the session,
+  the tool call and the directory. `reply` turns the verdict into the client's output.
+  Its allow output comes from `lib/allow-output.mjs`, the one place an allow literal is
+  written.
+- The policy (`lib/code-policy.mjs`) applies the rules of `lib/code-shunt.mjs` and returns
+  a verdict: allow, deny with the refusal text, or rewrite with a new tool input. Each
+  read or search it judged is one event: `answered`, or `ran_locally` with its reason.
+  A GitHub issue search is judged apart (`lib/tracker-shunt.mjs`) and records no event.
+- The ledger (`lib/shunt-ledger.mjs`) logs each event and, on an answer or once 50 lines
+  are pending, flushes the batch as `code.outcome` rows before the hook replies.
+
+The host decides which calls start the hook. Codex starts it before every read, search and
+shell command. Claude Code starts it before `Read` and `Grep`, and before a shell command
+one of whose parts runs `cat`, `bat`, `less`, `more`, `nl`, `tac`, `head`, `tail`, `sed`,
+`grep`, `rg` or `gh`: the plugin's `hooks/hooks.json` holds one handler per program, each
+the same command under a one-word `if` (`Bash(cat *)`), and any other shell command starts
+no process. The words stay single because a rule that names more than the program, such
+as `Bash(git grep *)`, also matches every command holding `$()` or backticks.
+So only Codex refuses a `git grep` or `awk` slice: under Claude Code one starts the hook
+only beside a listed program (`git grep -n Foo a.py | head -5`), and is then counted as a
+part of a command of several parts, which is never refused. Two consequences follow:
+
+- One call can start several handlers: a command that runs two of the programs starts two,
+  and one the host cannot split into parts (a `case` block, a process substitution, a
+  heredoc with a redirect) starts all twelve, since the host then skips the `if`. Before it
+  judges, the entry creates
+  `tmpStatePath("code-call", session + "|" + tool_use_id, {ext: ".claim"})` with flag
+  `wx`; the process whose create fails with `EEXIST` prints the allow output and exits, so
+  each call is judged, answered and recorded once. Any other failure judges, since judging
+  twice is safe. The 24-hour state sweep removes old claims.
+- Under Claude Code a shell command with no read, search or issue search in it ends before
+  the policy loads, with no git call or request. Codex's shell commands still go through
+  the policy, which renews a repository lookup ten minutes old.
+
+Each handler has a 5 s timeout, after which the host runs the call. The entry ends within
+4 s. A repository lookup the cache cannot answer gives `code.repos` 2 s, or
+`LOOM_SHUNT_RESOLVE_TIMEOUT_MS` when that is lower; its later requests get half a second
+each at least, and a lookup another process holds is waited for first, so a lookup can hold
+the call about 3 s. One that does not answer is cached as unresolved for a minute with the
+bound it had (`boundMs`), and a hook whose bound is longer, such as the prompt hook or
+the blast radius, does not take that entry and asks itself (`standsFor` in
+`lib/repo-scope.mjs`).
+
+### Which files the hook answers
+
+The hook answers from the index only for a file whose working-tree content is its content
+at the indexed commit `asOf`. It takes a base commit `B` that both the checkout and the
+server's mirror hold, and treats a file as local when any of these holds:
+
+- it is in `diff(B, HEAD)`, the commits on this checkout since `B` (read locally);
+- it is in `diff(B, asOf)`, the changes on the indexed side since `B` (read from the
+  server, or locally when `B` is `asOf`);
+- `git status --porcelain --ignored=matching -- <file>` is not empty: staged, unstaged,
+  untracked or ignored.
+
+A file in none of the three is unchanged: its status is empty, so its working-tree content
+is its content at `HEAD`; it is not in `diff(B, HEAD)`, so that is its content at `B`; it
+is not in `diff(B, asOf)`, so that is its content at `asOf`. Neither ancestry nor branch
+layout enters the argument, so it holds for any `B` both sides can diff. Diffs use
+`--no-renames`, so a renamed file is local under both names, and an ignored file runs as
+`untracked` because the index does not hold it.
+
+The base comes from one of three cases (`localChanges` in `lib/code-policy.mjs`):
+
+| Case                                                                                 | `B`                                                                                                                                                                                                        | `diff(B, asOf)`                                 | Mode                                                                 |
+| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- | -------------------------------------------------------------------- |
+| The checkout holds `asOf` (`git cat-file -e`)                                        | `asOf`                                                                                                                                                                                                     | empty                                           | `local`                                                              |
+| It does not: behind the index, a shallow clone, an unfetched branch                  | `git merge-base HEAD <ref>`, where `<ref>` is the indexed branch on the remote the entry matched through, on `origin` or on `upstream`, else that remote's or `origin`'s `HEAD`; `HEAD` when there is none | `code.changed_paths(base_commit=B, as_of=asOf)` | `server`                                                             |
+| The server does not hold `B` or `asOf`, is older than the plugin, or does not answer | none                                                                                                                                                                                                       | none                                            | `unknown`: every call in the checkout runs with `index_base_unknown` |
+
+When more than 20,000 files are in a local diff, more than 5,000 in the server's list (it
+caps the list there), or a local diff does not finish in time, every call runs with
+`base_diff_capped`. A symbol answer also needs its definition's file unchanged, since its
+line numbers come from that file.
+
+The proof covers `asOf` as the hook's repository entry names it, and that entry is cached
+for up to ten minutes while the index moves on. So a read answer is an outline whose
+`as_of.commit` is `asOf`, and a symbol answer needs the outline of its definition's file,
+with that `as_of.commit`, to list a declaration of the same bare name at the same lines,
+since `code.symbol` does not name the commit it read. The bare name is the last `::`
+segment without template arguments, which both tiers spell alike: the compiler tier
+scopes a file-local name under `$anonymous_namespace_<path>` or under the path, and names
+a member of a template without its arguments. That outline
+asks for no token budget and for the sixteen declaration kinds of `DEFINITION_KINDS`
+(functions, classes, interfaces, type aliases, enums, constants and the like), so a large
+file's list is not cut before the definition. Any other answer runs as
+`index_unanswered`. An outline at another commit also expires the cached entry, so the
+next judged call looks the repository up again, and a symbol grep it stopped keeps the
+symbol's one answer.
+
+This check narrows the window in which an answer can carry a newer commit's lines; it does
+not close it. `code.outline` reads the live rows of `code_symbols` without their
+`indexed_commit`, and its `as_of.commit` is the namespace's `git_head` as the serving
+worker last read it.
+Each worker caches that for up to 30 seconds, and only the worker that ran an ingest pass
+clears it. An ingest pass moves `git_head` after it has written a commit's rows, and a
+commit sliced over several passes after the last of them. So while a commit is being
+written, and for up to 30 seconds after `git_head` moves on every other worker, an outline
+can list the next commit's declarations under the previous `as_of.commit`, and a checkout
+at that commit can get an answer for a file the next commit changed. Closing the window
+needs `code.outline` to report the commit its rows were indexed at.
+
+The committed part depends on commits alone, so it is cached in `$TMPDIR` per checkout,
+`HEAD` and `asOf` (`code-local`): a day when built from commits, ten minutes when the
+server did not hold a commit or is older than the plugin, a minute after a timeout or a
+missing mirror. A cached server answer is kept only while its remote ref still names the
+same commit, so a fetch that moves it recomputes the base. The server's lists are cached
+the same way per server, namespace and commit pair (`code-changed`). `git status` runs on
+every call, so an edit is seen at once and no cached answer lags it.
+
+There is no overlay of local content on the index: a file the checkout changed runs where
+it is, and the index answers only what it holds as it is. A refusal names `asOf`, says the
+call ran nowhere, and ends with how to run it anyway; the identical call within ten
+minutes runs (`repeat_allowed`).
+
+The closed sets every verdict and event names (clients, decisions, reasons, tool names)
+are in `lib/code-contract.mjs`. The server keeps the same reasons
+(`server/code/api/models_outcome.py` `SHUNT_PASS_REASONS`), and
+`tests/unit/test_code_observability.py` checks that the two agree.
+
 ## Invariants
 
 - A code namespace is one branch; every `code_*` row is keyed by `(org, namespace)`.
@@ -1138,12 +1592,13 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 - Retrieval filters `embedding_dim > 0`; a stub chunk is searchable lexically only.
 - With `LOOM_CODE_GIT_PROXY_URL` set, git reaches a network remote through that proxy
   or not at all, and the proxy's password is in the environment of that git process only.
+- Loom starts no git for an entry another Loom instance indexes (`indexer: "external"`).
 
 ## Source entry points
 
 | Path                                                                                                                               | What                                                                                          |
 | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `server/code/app/index/ingest_pass.py`                                                                                             | The fast-tier pass.                                                                           |
+| `server/code/app/index/ingest_pass.py`, `repo_documents.py`                                                                        | The fast-tier pass and its documents step.                                                    |
 | `server/code/app/index/ingest.py`                                                                                                  | `ingest_file`, the per-file stages.                                                           |
 | `server/code/app/index/ingest_parse.py`, `ingest_chunks.py`, `ingest_edges.py`, `ingest_resolve.py`, `ingest_reconcile.py`         | `parse_for_ingest` and `_PARSERS`, chunks, edges, edge-resolution reads, the key-diff writes. |
 | `server/code/domain/extract/treesitter.py`, `lang_detect.py`, `lang_*.py`, `lane_units.py`                                         | Languages.                                                                                    |
@@ -1155,6 +1610,8 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 | `server/code/domain/index/repos.py`; `server/code/app/index/repo_registry.py`, `registry.py`, `retire.py`, `gitrepo.py`            | Entries, mirrors, namespaces.                                                                 |
 | `server/code/app/index/sandbox.py`, `egress.py`, `git_proxy.py`                                                                    | Repository jobs and how they reach the network.                                               |
 | `server/code/app/search/`, `server/code/store/index/`                                                                              | Reads and writes.                                                                             |
+| `server/code/app/commit_cache.py`, `stable_head.py`; `server/code/domain/index/graph_stamp.py`                                     | Per-commit caches, the head-stable build, the graph stamp.                                    |
+| `server/code/app/diagram/`; `server/code/domain/diagram.py`, `mermaid.py`; `server/code/store/index/diagram.py`                    | `code.diagram`: the handler and kinds, the graphs, the Mermaid text, the module reads.        |
 
 ## Related
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from itertools import groupby, pairwise
 from typing import Any, TypedDict, cast
@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict
 
 from server.core import rmt_carry
 from server.core.ch import late_send, start_guard, write_limit_s
+from server.core.ch_writes import mirrored_insert_settings
 from server.core.hashing import sha256_document_text
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.chunk_metadata import read_structure
@@ -31,6 +32,7 @@ from server.knowledge.domain.live_chunks import (
     live_chunk_sql,
 )
 from server.knowledge.domain.section_value import is_noise
+from server.knowledge.store import chunk_terms
 
 # Liveness for a statement of this module, which reads the one namespace it binds as
 # `ns`; the second form is for a statement that also fixes the model it binds as `em`.
@@ -409,7 +411,7 @@ async def embedding_models(
 
 # The live chunks of a source's revision `{rev:UInt64}`, of any version up to
 # `{v:UInt64}`: what a document row at that version serves.
-_SERVED_SQL = f"doc_version <= {{v:UInt64}} AND {OF_REVISION_SQL} AND {_LIVE_SQL}"
+SERVED_SQL = f"doc_version <= {{v:UInt64}} AND {OF_REVISION_SQL} AND {_LIVE_SQL}"
 
 
 async def count_revision(
@@ -427,7 +429,7 @@ async def count_revision(
     row = await ch.query_one(
         "SELECT count() AS n FROM loom.chunks WHERE org = {org:String}"
         " AND namespace = {ns:String} AND source_uri = {uri:String}"
-        f" AND {_SERVED_SQL}",
+        f" AND {SERVED_SQL}",
         params={"org": org, "ns": namespace, "uri": source_uri, "rev": revision, "v": upto_version},
     )
     return int(row["n"]) if row else 0
@@ -448,7 +450,7 @@ async def first_written_s(
     row = await ch.query_one(
         "SELECT count() AS n, toUnixTimestamp(min(created_at)) AS s FROM loom.chunks"
         " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
-        f" AND {_SERVED_SQL}",
+        f" AND {SERVED_SQL}",
         params={"org": org, "ns": namespace, "uri": source_uri, "rev": revision, "v": upto_version},
     )
     return int(row["s"]) if row and int(row["n"]) else None
@@ -464,6 +466,7 @@ async def copy_revision(
     to_namespace: str,
     to_version: int,
     to_revision: int,
+    stamp: tuple[int, int, int],
     ch: _CHClient | None = None,
 ) -> bool:
     """Copy the live chunks of the source's `revision`, of any version up to
@@ -481,20 +484,26 @@ async def copy_revision(
         "to_ns": to_namespace,
         "to_v": to_version,
         "to_rev": to_revision,
+        "rd": stamp[0],
+        "ord": stamp[1],
+        "wd": stamp[2],
     }
-    picked = f"namespace = {{ns:String}} AND {_SERVED_SQL}"
+    picked = f"namespace = {{ns:String}} AND {SERVED_SQL}"
     # The rows are picked in an inner query: an outer WHERE would read the replaced
     # columns, not the stored ones. `SELECT *` keeps a column a newer build added.
     # `created_at` is when they were written there: what the erasure ledger is read
-    # against for a later move of them.
+    # against for a later move of them. `stamp` is the target's retention stamps
+    # (`retention_days`, `org_retention_days`, `warm_days`), never the source's.
+    # The copies' postings are written by the view (`mirrored_insert_settings`).
     await ch.execute(
         "INSERT INTO loom.chunks SELECT * REPLACE ({to_ns:String} AS namespace,"
         f" {{to_v:UInt64}} AS doc_version, {_WITH_REVISION_SQL} AS chunk_metadata,"
-        " now() AS created_at)"
+        " now() AS created_at, {rd:UInt16} AS retention_days,"
+        " {ord:UInt16} AS org_retention_days, {wd:UInt16} AS warm_days)"
         " FROM (SELECT * FROM loom.chunks WHERE org = {org:String}"
         f" AND source_uri = {{uri:String}} AND {picked})",
         params=params,
-        settings={"async_insert": 0},
+        settings=mirrored_insert_settings(),
     )
     row = await ch.query_one(
         "SELECT countIf(namespace = {ns:String}) AS here,"
@@ -598,7 +607,7 @@ async def delete_versions(
 ) -> None:
     """Delete the chunk rows of these (source, version) pairs: a write's own chunks of a
     document an erasure removed since it was read, so its text and author do not outlive
-    the erasure as retired rows."""
+    the erasure as retired rows. Their postings follow them (`chunk_terms.delete_versions`)."""
     if not versions:
         return
     ch = ch or _default_client()
@@ -608,6 +617,7 @@ async def delete_versions(
         "SETTINGS lightweight_deletes_sync = 2",
         params={"org": org, "ns": namespace, "rows": [(u, int(v)) for u, v in versions]},
     )
+    await chunk_terms.delete_versions(org, namespace, versions, ch=ch)
 
 
 async def retire_versions(
@@ -672,35 +682,46 @@ async def mark_docs_superseded(
     )
 
 
+def _excluded(exclude: Callable[[dict[str, Any]], str] | None, params: dict[str, Any]) -> str:
+    """` AND <term>` for the rows a scan leaves out, its values set in `params`; ''
+    when it leaves out none."""
+    term = exclude(params) if exclude is not None else ""
+    return f" AND {term}" if term else ""
+
+
 async def find_doc_duplicate_clusters(
     org: str,
     namespace: str,
     *,
     limit: int = 50,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[DocDuplicateCluster]:
     """List live docs grouped by `content_sha256` where the cluster
     has more than one distinct `source_uri`. Excludes empty hashes.
-    Ordered by cluster size desc.
+    Ordered by cluster size desc. `exclude` sets its values in the statement's
+    parameters and returns a term over `namespace` and `source_uri` for the rows the
+    scan leaves out; '' leaves out none.
     """
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
     rows = await ch.query_all(
-        """
+        f"""
         SELECT
             content_sha256,
             count() AS doc_count,
             groupArray(50)((doc_id, source_uri, title, ingested_at)) AS docs
         FROM loom.documents FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
+        WHERE org = {{org:String}}
+          AND namespace = {{ns:String}}
           AND superseded_at IS NULL
-          AND content_sha256 != ''
+          AND content_sha256 != ''{_excluded(exclude, params)}
         GROUP BY content_sha256
         HAVING uniqExact(source_uri) > 1
         ORDER BY doc_count DESC
-        LIMIT {lim:UInt32}
+        LIMIT {{lim:UInt32}}
         """,
-        params={"org": org, "ns": namespace, "lim": int(limit)},
+        params=params,
     )
     return cast(list[DocDuplicateCluster], rows)
 
@@ -710,13 +731,16 @@ async def find_chunk_duplicate_clusters(
     namespace: str,
     *,
     limit: int = 50,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[ChunkDuplicateCluster]:
     """List chunks grouped by `content_sha256` where the cluster spans
     more than one `source_uri` — the boilerplate-overlap signal. Higher
-    cardinality than doc clustering, so callers opt in.
+    cardinality than doc clustering, so callers opt in. `exclude` is
+    `find_doc_duplicate_clusters`'s.
     """
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
     rows = await ch.query_all(
         """
         SELECT
@@ -730,13 +754,15 @@ async def find_chunk_duplicate_clusters(
           AND """
         + _LIVE_SQL
         + """
-          AND content_sha256 != ''
+          AND content_sha256 != ''"""
+        + _excluded(exclude, params)
+        + """
         GROUP BY content_sha256
         HAVING uri_count > 1
         ORDER BY chunk_count DESC
         LIMIT {lim:UInt32}
         """,
-        params={"org": org, "ns": namespace, "lim": int(limit)},
+        params=params,
     )
     return cast(list[ChunkDuplicateCluster], rows)
 
@@ -826,8 +852,10 @@ async def insert_chunks(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Bulk insert. async_insert=0 so chunks are immediately visible to
-    the next search.
+    """Bulk insert, committed before it returns, so chunks are immediately visible to
+    the next search. The view `loom.chunk_terms_mv` writes each chunk's postings inside
+    the insert, so it is sent with `mirrored_insert_settings`: a retry of the batch is
+    dropped on loom.chunks and still completes a view write that failed.
     """
     ch = ch or _default_client()
     if not rows:
@@ -835,7 +863,7 @@ async def insert_chunks(
     await ch.insert(
         "loom.chunks",
         cast(list[dict[str, Any]], rows),
-        settings={"async_insert": 0, "wait_for_async_insert": 1},
+        settings=mirrored_insert_settings(),
     )
     return len(rows)
 

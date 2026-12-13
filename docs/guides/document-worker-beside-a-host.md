@@ -130,11 +130,25 @@ Each turn also sends Loom one `claim`, the `stored` pages, one `put` a changed d
   An agent's machine that is parked for longer than the bound loses its copies until it
   runs again.
 
-A deployment can lower the bound to 86,400 seconds once the retirement worker's
-`silent_over_day` count has stayed 0 for four weeks: until then some source goes a day
-without a turn, and the lower bound would retire its copies. Keep the bound above
+A deployment can lower the bound to 86,400 seconds once no pass of the retirement worker
+has counted a silent source for four weeks: until then some source goes a day without a
+turn, and the lower bound would retire its copies. Read the worker's 28-day reading as a
+platform administrator:
+
+```bash
+loom workers status --worker knowledge_source_retire
+```
+
+The bound can go down when `counts_28d.silent_over_day_max` is 0 and
+`counts_28d.first_pass_at` is four weeks back; a later `first_pass_at` means the reading
+covers less than the four weeks. The dashboard's Health page shows the same reading on
+the worker's row, and `GET /v1/admin/workers.status` answers it on the
+`knowledge_source_retire` entry
+([what the counts are](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)).
+Keep the bound above
 `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` plus a turn's bound while a `listed`
-source is not asked for changes.
+source is not asked for changes. The write that lowers the bound names the sources whose
+turns are further apart than the new value, with the command that takes it back.
 
 ## Read the status
 

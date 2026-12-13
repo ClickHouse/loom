@@ -2,7 +2,11 @@
 namespace a repository's links live in, the indexed head, the paths a commit range kept,
 moved or deleted, and the definitions a file holds at a commit. Those are parsed from the
 file in the bare mirror, so they are the commit's own; the index only proposes
-candidates."""
+candidates.
+
+No git starts on a host without the mirror: a link pass asks `mirror_gap` before a
+repository's reads, a lesson read asks `mirror_here` or `mirrors.present_dir`, and
+`descends`, which a guidance read asks on every host, asks for itself."""
 
 from __future__ import annotations
 
@@ -30,6 +34,7 @@ from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import (
     RepoConfig,
     configured_repos,
+    externally_indexed,
     repo_for_namespace,
     repo_members,
 )
@@ -62,6 +67,27 @@ def namespace_for_tags(org: str, tags: list[str]) -> str:
         if cfg.org == org and repo_tag(cfg.git_remote or cfg.repo) in wanted:
             return trunk_namespace(org, cfg.namespace)
     return ""
+
+
+def trunk_entries(org: str) -> dict[str, RepoConfig]:
+    """`repo:` tag -> the trunk entry of the org's repository it names, for the tag of
+    every entry's own remote (a fork's too), in one pass over one registry snapshot.
+    Where two repositories share a remote, the first configured entry's decides."""
+    entries = [cfg for cfg in configured_repos() if cfg.org == org]
+    members: dict[str, list[RepoConfig]] = {}
+    for cfg in entries:
+        members.setdefault(cfg.repo, []).append(cfg)
+    trunks = {repo: repo_members(org, repo, group)[0] for repo, group in members.items()}
+    by_tag: dict[str, RepoConfig] = {}
+    for cfg in entries:
+        by_tag.setdefault(repo_tag(cfg.git_remote or cfg.repo), trunks[cfg.repo])
+    return by_tag
+
+
+def entry_for_tag(org: str, tag: str) -> RepoConfig | None:
+    """The trunk entry of the repository a `repo:` tag names; None when none is
+    configured."""
+    return trunk_entries(org).get(tag)
 
 
 def code_namespaces() -> list[str]:
@@ -114,13 +140,23 @@ async def kept_paths(org: str, namespace: str, base: str, head: str) -> dict[str
         return None
 
 
+async def mirror_gap(org: str, namespace: str) -> str:
+    """Why this host has no mirror of the namespace's repository to read, in
+    `mirrors.history_dir`'s words; '' when it has one. A link pass asks before a
+    repository's reads below, which run git on the mirror: without one it leaves the
+    repository alone and says why. It starts no clone: an entry's first clone is the
+    ingest pass's, which records its stage."""
+    return (await mirrors.history_dir(repo_for_namespace(org, namespace), clone=False))[1]
+
+
 async def descends(org: str, namespace: str, ancestor: str, descendant: str) -> bool:
     """Whether `descendant` has `ancestor` in its history; False also when git cannot
-    tell (a commit it does not know, an unreadable mirror)."""
-    cfg = repo_for_namespace(org, namespace)
-    if cfg is None or not ancestor or not descendant:
+    tell (a commit it does not know, an unreadable mirror) and on a host without the
+    mirror, where no git is started (a guidance read asks this on every host)."""
+    if not ancestor or not descendant:
         return False
-    return bool(await gitrepo.is_ancestor(cfg.git_dir, ancestor, descendant))
+    git_dir = await mirrors.present_dir(repo_for_namespace(org, namespace))
+    return bool(git_dir) and bool(await gitrepo.is_ancestor(git_dir, ancestor, descendant))
 
 
 async def commits_after(org: str, namespace: str, base: str, head: str) -> list[str]:
@@ -476,31 +512,41 @@ async def refresh_repos() -> None:
     await refresh_db_repos()
 
 
-_MARK = "memory_links_checked"
+# the state key of the head a namespace's memory links were last checked at
+MEMORY_CHECKED = "memory_links_checked"
 
 
-async def checked_head(org: str, namespace: str) -> str:
-    """The head the namespace's memory links were last checked at."""
-    return await CodeRepo().get_state(org, namespace, _MARK)
+async def checked_head(org: str, namespace: str, *, mark: str = MEMORY_CHECKED) -> str:
+    """The head the namespace's anchors were last checked at, under their subject's
+    `mark`."""
+    return await CodeRepo().get_state(org, namespace, mark)
 
 
-async def set_checked_head(org: str, namespace: str, head: str) -> None:
-    await CodeRepo().set_state(org, namespace, _MARK, head)
+async def set_checked_head(
+    org: str, namespace: str, head: str, *, mark: str = MEMORY_CHECKED
+) -> None:
+    await CodeRepo().set_state(org, namespace, mark, head)
 
 
-async def unchecked_heads(ch: Any | None = None) -> dict[tuple[str, str], str]:
-    """(org, trunk namespace) -> the head its memory links were last checked at ('' =
-    never) for each configured repository whose indexed head is another commit, in one
-    read. Links live in a repository's trunk namespace, so no other is listed."""
-    marks = await CodeRepo(ch).state_values_for_keys(["git_head", _MARK])
-    checked = marks[_MARK]
+async def unchecked_heads(
+    ch: Any | None = None, *, mark: str = MEMORY_CHECKED
+) -> dict[tuple[str, str], str]:
+    """(org, trunk namespace) -> the head its anchors were last checked at under `mark`
+    ('' = never) for each configured repository whose indexed head is another commit,
+    in one read. Anchors live in a repository's trunk namespace, so no other is listed.
+    A trunk another Loom instance indexes is left out: no pass here can follow its
+    anchors, since this deployment keeps no mirror of it."""
+    marks = await CodeRepo(ch).state_values_for_keys(["git_head", mark])
+    checked = marks[mark]
     # One snapshot of the entries for the pass: deriving them costs a parse and a stat
     # of every entry, and this runs on the event loop.
     members: dict[tuple[str, str], list[RepoConfig]] = {}
     for cfg in configured_repos():
         members.setdefault((cfg.org, cfg.repo), []).append(cfg)
     trunks = {
-        (org, repo_members(org, repo, group)[0].namespace) for (org, repo), group in members.items()
+        (org, trunk.namespace)
+        for (org, repo), group in members.items()
+        if not externally_indexed(trunk := repo_members(org, repo, group)[0])
     }
     return {
         entry: checked.get(entry, "")
@@ -509,13 +555,34 @@ async def unchecked_heads(ch: Any | None = None) -> dict[tuple[str, str], str]:
     }
 
 
-_CURSOR_NS = "memory_code_links"
+async def git_heads(ch: Any | None = None) -> dict[tuple[str, str], str]:
+    """(org, code namespace) -> its indexed head, for every namespace that has one, in
+    one read."""
+    return (await CodeRepo(ch).state_values_for_keys(["git_head"]))["git_head"]
 
 
-async def link_cursor(name: str) -> str:
-    """The memory link worker's cursor `name` ('' before its first pass)."""
-    return await CodeRepo().get_state("", _CURSOR_NS, name)
+async def item_states(org: str, ns: str, numbers: list[int]) -> dict[int, list[dict[str, Any]]]:
+    """number -> the PR-history mirror's rows of that PR or issue in the trunk `ns`, as
+    they are now (`CodeRepo.item_states`); a number the mirror does not hold is absent."""
+    return await CodeRepo().item_states(org, ns, numbers)
 
 
-async def set_link_cursor(name: str, value: str) -> None:
-    await CodeRepo().set_state("", _CURSOR_NS, name, value)
+async def branch_states(org: str, ns: str, names: list[str]) -> dict[str, dict[str, Any]]:
+    """branch name -> the newest merged PR opened from it in the trunk `ns` (`pr`,
+    `last_merged_at`), as the PR-history mirror holds it now (`CodeRepo.branch_states`);
+    a branch no merged PR came from is absent."""
+    return await CodeRepo().branch_states(org, ns, names)
+
+
+# the state namespace of the memory link worker's cursors
+MEMORY_CURSOR_NS = "memory_code_links"
+
+
+async def link_cursor(name: str, *, namespace: str) -> str:
+    """The cursor `name` a worker keeps under the state `namespace` ('' before its first
+    pass)."""
+    return await CodeRepo().get_state("", namespace, name)
+
+
+async def set_link_cursor(name: str, value: str, *, namespace: str) -> None:
+    await CodeRepo().set_state("", namespace, name, value)

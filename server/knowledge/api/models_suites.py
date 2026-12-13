@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from server.core.naming import NAMESPACE_MAX_LEN
 
@@ -18,15 +18,22 @@ from server.core.naming import NAMESPACE_MAX_LEN
 _SuiteName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_.-]{0,63}$")]
 _MemoryKey = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 _KeyPrefix = Annotated[str, StringConstraints(min_length=1, max_length=256)]
+# A document's address, its `source_uri` exactly as it is stored, and a prefix of one.
+_SourceUri = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+_SourceUriPrefix = Annotated[str, StringConstraints(min_length=1, max_length=256)]
 
 CaseKind = Literal["expect", "decline", "must_not_state"]
 
 
 class SuiteOrigin(BaseModel):
-    # The namespace that holds the run.
+    # The namespace that holds the run or the report.
     namespace: str = Field(min_length=1, max_length=NAMESPACE_MAX_LEN)
-    # The run the case was written from.
-    run_id: str = Field(min_length=1, max_length=128)
+    # The run the case was written from; empty in an entry that names a report.
+    run_id: str = Field(default="", max_length=128)
+    # The report the case was written from, by the id `knowledge.reports.submit`
+    # answered when you filed it: 32 lower-case hex characters. Empty in an entry that
+    # names a run: an entry names a run or a report, exactly one.
+    report_id: str = Field(default="", pattern=r"^([0-9a-f]{32})?$")
 
 
 class SuiteCase(BaseModel):
@@ -42,9 +49,9 @@ class SuiteCase(BaseModel):
     # The statement the answer must not make; required for `must_not_state`, and empty
     # for the other kinds.
     withdrawn: str = Field(default="", max_length=2000)
-    # The runs the case was written from. The server keeps the entries a case was
-    # drafted or first published with, and a read serves only those whose run the
-    # caller can read.
+    # The runs and reports the case was written from. The server keeps the entries a
+    # case was drafted or first published with, and a read serves only those whose run
+    # or report the caller can read.
     origin: list[SuiteOrigin] = Field(default_factory=list, max_length=8)
 
 
@@ -62,8 +69,8 @@ class SuiteCaseDraft(BaseModel):
     # The statement the answer must not make; required for `must_not_state`, and empty
     # for the other kinds.
     withdrawn: str = Field(default="", max_length=2000)
-    # The runs the draft was written from, stored as sent. A read serves only those
-    # whose run its caller can read.
+    # The runs and reports the case was written from, stored as sent. A read serves
+    # only those whose run or report its caller can read.
     origin: list[SuiteOrigin] = Field(default_factory=list, max_length=8)
 
 
@@ -112,8 +119,8 @@ class KnowledgeSuitesDismissDraftsOutput(BaseModel):
 class SuiteDraft(BaseModel):
     # The id the server issued for the draft.
     case_id: str
-    # The draft as a case, under that id; its `origin` holds only the runs the caller
-    # can read.
+    # The draft as a case, under that id; its `origin` holds only the runs and reports
+    # the caller can read.
     case: SuiteCase
     # The actor that filed the draft, and when (UTC).
     drafted_by: str
@@ -121,8 +128,8 @@ class SuiteDraft(BaseModel):
 
 
 class KnowledgeSuitesPublishInput(BaseModel):
-    """Publish one frozen revision of a namespace's regression suite: the memory keys
-    and key prefixes it covers, and the cases a change to those keys must not break."""
+    """Publish one frozen revision of a namespace's regression suite: the memory keys,
+    key prefixes and documents it covers, and the cases a change to them must not break."""
 
     org: str
     namespace: str
@@ -134,9 +141,18 @@ class KnowledgeSuitesPublishInput(BaseModel):
     expected_revision: int = Field(ge=0, le=2**32 - 1)
     # Exact memory keys the suite covers, at most 200.
     memory_keys: list[_MemoryKey] = Field(max_length=200)
-    # Prefixes of memory keys the suite covers, at most 50. Both lists empty retires the
-    # suite: it then covers nothing.
+    # Prefixes of memory keys the suite covers, at most 50. A suite whose key lists and
+    # document lists are all empty is retired: it then covers nothing.
     memory_key_prefixes: list[_KeyPrefix] = Field(max_length=50)
+    # Addresses of documents the suite covers, at most 200, each a document's
+    # `source_uri` exactly as it is stored; omitted keeps the suite's addresses, and a
+    # list, an empty one included, replaces them. Check the answer's `ignored_args`: a
+    # server that does not hold the field ignores it.
+    source_uris: list[_SourceUri] | None = Field(default=None, max_length=200)
+    # Prefixes of document addresses the suite covers, at most 50, each covering every
+    # address that starts with it; omitted keeps the suite's prefixes, and a list, an
+    # empty one included, replaces them.
+    source_uri_prefixes: list[_SourceUriPrefix] | None = Field(default=None, max_length=50)
     # The whole set of cases of the new revision, at most 200. A case under the id of a
     # pending draft of the suite adds that draft, with the origin its drafter stored;
     # no other new case may take an id that starts with `draft-`.
@@ -180,6 +196,10 @@ class KnowledgeSuitesGetOutput(BaseModel):
     memory_keys: list[str] = Field(default_factory=list)
     # The prefixes of memory keys the revision covers.
     memory_key_prefixes: list[str] = Field(default_factory=list)
+    # The document addresses the suite covers as of the revision read.
+    source_uris: list[str] = Field(default_factory=list)
+    # The prefixes of document addresses the suite covers as of the revision read.
+    source_uri_prefixes: list[str] = Field(default_factory=list)
     # The revision's cases, sorted by id.
     cases: list[SuiteCase] = Field(default_factory=list)
     # The actor (`human:<subject>` or `process:<subject>`) that published the revision.
@@ -207,9 +227,13 @@ class _SuiteHead(BaseModel):
     revision: int
     # The exact memory keys the current revision covers.
     memory_keys: list[str]
-    # The key prefixes the current revision covers; both lists are empty for a
-    # retired suite.
+    # The key prefixes the current revision covers.
     memory_key_prefixes: list[str]
+    # The document addresses the suite covers.
+    source_uris: list[str] = Field(default_factory=list)
+    # The prefixes of document addresses the suite covers; the two key lists and the two
+    # document lists are all empty for a retired suite.
+    source_uri_prefixes: list[str] = Field(default_factory=list)
     # Cases of the current revision by kind.
     case_counts: dict[str, int]
     # The actor that published the current revision, and when (UTC).
@@ -230,6 +254,12 @@ Outcome = Literal["pass", "fail", "unavailable"]
 _ContentSha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
 
+def _one_target(memory_key: str | None, source_uri: str | None) -> None:
+    """Refuse a result request that names a memory key and a document, or neither."""
+    if (memory_key is None) == (source_uri is None):
+        raise ValueError("name exactly one of memory_key and source_uri")
+
+
 class SuiteCaseOutcome(BaseModel):
     # The case, by its id in the suite's revision.
     case_id: str = Field(pattern=r"^[a-zA-Z0-9_.:-]{1,128}$")
@@ -241,7 +271,8 @@ class SuiteCaseOutcome(BaseModel):
 
 class KnowledgeSuitesSubmitResultsInput(BaseModel):
     """Record how every case of a suite's current revision went for one exact content of
-    a memory key the suite covers. Each call stores one result set; nothing is replaced."""
+    a memory key or a document the suite covers. Each call stores one result set;
+    nothing is replaced."""
 
     org: str
     namespace: str
@@ -249,10 +280,15 @@ class KnowledgeSuitesSubmitResultsInput(BaseModel):
     suite: _SuiteName
     # The revision whose cases were run; it must be the suite's current revision.
     revision: int = Field(ge=1, le=2**32 - 1)
-    # The memory key the candidate content is proposed for; the suite must cover it.
-    memory_key: _MemoryKey
+    # The memory key the candidate content is proposed for, which the suite must cover;
+    # name this or `source_uri`, exactly one.
+    memory_key: _MemoryKey | None = None
+    # The document the candidate content is a revision of, by its `source_uri` exactly as
+    # it is stored, which the suite must cover; name this or `memory_key`, exactly one.
+    source_uri: _SourceUri | None = None
     # The `content_sha256` the server served for the candidate content: 64 lower-case
-    # hex characters.
+    # hex characters. For a document it is the `content_sha256` `knowledge.get` serves
+    # for a stored revision.
     content_sha256: _ContentSha256
     # One entry for every case of the revision, each case once.
     outcomes: list[SuiteCaseOutcome] = Field(min_length=1, max_length=200)
@@ -261,6 +297,11 @@ class KnowledgeSuitesSubmitResultsInput(BaseModel):
     # `trials` and `candidate_read` are the other documented keys. The audit log records
     # the keys, never a value.
     config: dict[str, str] = Field(max_length=16)
+
+    @model_validator(mode="after")
+    def _target(self) -> KnowledgeSuitesSubmitResultsInput:
+        _one_target(self.memory_key, self.source_uri)
+        return self
 
 
 class KnowledgeSuitesSubmitResultsOutput(BaseModel):
@@ -276,10 +317,19 @@ class KnowledgeSuitesSubmitResultsOutput(BaseModel):
 class KnowledgeSuitesResultsInput(BaseModel):
     org: str
     namespace: str
-    # The memory key to read results for.
-    memory_key: _MemoryKey
-    # The `content_sha256` of the content to read results for.
+    # The memory key to read results for; name this or `source_uri`, exactly one.
+    memory_key: _MemoryKey | None = None
+    # The document to read results for, by its `source_uri` exactly as it is stored;
+    # name this or `memory_key`, exactly one.
+    source_uri: _SourceUri | None = None
+    # The `content_sha256` of the content to read results for. For a document it is
+    # the `content_sha256` `knowledge.get` serves for a stored revision.
     content_sha256: _ContentSha256
+
+    @model_validator(mode="after")
+    def _target(self) -> KnowledgeSuitesResultsInput:
+        _one_target(self.memory_key, self.source_uri)
+        return self
 
 
 class SuiteCaseResult(BaseModel):
@@ -297,19 +347,19 @@ class SuiteCaseResult(BaseModel):
 
 
 class KnowledgeSuitesResultsOutput(BaseModel):
-    # False when no suite of the namespace covers the key; every other field is then
-    # empty.
+    # False when no suite of the namespace covers the key or the document; every other
+    # field is then empty.
     covered: bool
-    # The suite that covers the key, and its current revision.
+    # The suite that covers the key or the document, and its current revision.
     suite: str = ""
     revision: int = 0
     # Whether accepting a proposal on this key needs the state `satisfied` for the
     # proposal's content.
     required: bool = False
     # `satisfied`, `failed` and `missing` describe the newest result set for this
-    # content at the current revision; `missing` is also the state when the key has no
-    # result set, and `outdated` when its only sets are for other content or an earlier
-    # revision. Empty when not covered.
+    # content at the current revision; `missing` is also the state when the key or the
+    # document has no result set, and `outdated` when its only sets are for other
+    # content or an earlier revision. Empty when not covered.
     state: Literal["satisfied", "failed", "missing", "outdated", ""] = ""
     # Cases of the deciding set by their outcome with the candidate; zeros without one.
     passed: int = 0

@@ -68,7 +68,6 @@ def emit_worker_event(
     get_emitter().emit(event)
     metrics.record_cost(
         operation,
-        namespace=namespace,
         cost_usd=event.upstream_cost_usd,
         embed_tokens=event.embedding_tokens,
         llm_input_tokens=event.input_tokens,

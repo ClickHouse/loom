@@ -52,12 +52,22 @@ export interface MemoryEvidenceItem {
   observed_at: string | null;
   content: string;
   span: string;
+  /** The recorded conversation the turn is in, when the caller can open it; "" otherwise. */
+  thread_id?: string;
+  /** The turn in that conversation while it is live; "" otherwise. */
+  msg_id?: string;
+  /** Whether `thread_id` names a conversation the caller can open; null for a turn whose
+   *  capture named no session, for a memory, and for an evidence row the caller cannot
+   *  read. A server that predates turn links leaves it out. */
+  recorded?: boolean | null;
 }
 
+/** `degraded` names `memory.evidence: turn_links_unread` when the conversation links could
+ *  not be read: no item then carries one, whether or not its session is recorded. */
 export async function memoryEvidence(
   id: Identity,
   memoryKey: string,
-): Promise<{ found: boolean; items: MemoryEvidenceItem[]; truncated: boolean }> {
+): Promise<{ found: boolean; items: MemoryEvidenceItem[]; truncated: boolean; degraded?: string[] }> {
   return post("/v1/memory.evidence", { ...id, memory_key: memoryKey, limit: 20 });
 }
 
@@ -127,4 +137,35 @@ export async function redactMemoryVersion(
     { org, memory_id: memoryId, version: versionText, reason },
     AbortSignal.timeout(LONG_CALL_MS),
   );
+}
+
+/** The answer of memory.amend, without its two versions: they are int64 epoch ns, which a
+ *  JavaScript number rounds, and the form reads neither. */
+export interface AmendAnswer {
+  amended: boolean;
+  reason: string;
+  memory_key: string;
+  content_sha256: string;
+  /** The current text's stated start after the call; null when it states none. */
+  head_valid_from: string | null;
+}
+
+/** POST /v1/memory.amend: `value` as what the key held from `span.from` up to, not
+ *  including, `span.to`. The current text is kept; `amended: false` means no live row
+ *  carries the key. `id` is the row's own identity (`rowIdentity`). */
+export async function amendMemory(
+  id: Identity,
+  memoryKey: string,
+  span: { from: string; to: string },
+  value: unknown,
+  reason: string,
+): Promise<AmendAnswer> {
+  return post("/v1/memory.amend", {
+    ...id,
+    memory_key: memoryKey,
+    value,
+    valid_from: span.from,
+    valid_to: span.to,
+    ...(reason ? { reason } : {}),
+  });
 }

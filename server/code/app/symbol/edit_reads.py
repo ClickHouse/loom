@@ -9,6 +9,7 @@ from typing import Any
 
 from server.code.api.models_common import _safe_path
 from server.code.api.models_symbol import (
+    EDIT_CONTEXT_MAX_NAMES,
     CodeEditContextTarget,
     CodeEditReadSite,
     CodeEditReadSource,
@@ -34,14 +35,30 @@ async def batch_read_sources(
     definitions: list[CodeUnit],
     targets: list[CodeEditContextTarget],
 ) -> list[CodeEditReadSource]:
-    """Only resolved targets in a batch can supply member-read anchors."""
-    resolved = {
-        index
-        for target in targets
-        if target.status == "resolved"
-        for index in target.definition_indices
-    }
-    return await read_sources_for_definitions(org, ns, definitions, resolved)
+    """Only resolved targets in a batch can supply member-read anchors. They are read in
+    rounds of eight targets that bring new definitions, one round after another, so each
+    round costs what one call of eight names does; a source two rounds read is merged."""
+    seen: set[int] = set()
+    fresh: list[set[int]] = []
+    for target in targets:
+        if target.status == "resolved" and (new := set(target.definition_indices) - seen):
+            seen |= new
+            fresh.append(new)
+    rounds = [
+        set().union(*fresh[i : i + EDIT_CONTEXT_MAX_NAMES])
+        for i in range(0, len(fresh), EDIT_CONTEXT_MAX_NAMES)
+    ]
+    # one round after another: a round holds as many pool slots as a call of eight does
+    read = [await read_sources_for_definitions(org, ns, definitions, r) for r in rounds]
+    merged: dict[tuple[str, str, int, str], CodeEditReadSource] = {}
+    for sources in read:
+        for source in sources:
+            key = (source.qualified_name, source.path, source.start_line, source.commit)
+            if (kept := merged.get(key)) is None:
+                merged[key] = source
+            else:
+                kept.sites += [site for site in source.sites if site not in kept.sites]
+    return list(merged.values())
 
 
 async def read_sources_for_definitions(

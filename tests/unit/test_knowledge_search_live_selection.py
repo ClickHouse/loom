@@ -40,6 +40,8 @@ _FILTER_VALUES = {
     "source_classes": ["asserted"],
     "formats": ["sql"],
     "block_types": ["code"],
+    "match": "all",
+    "contains": "error-42",
 }
 
 
@@ -258,7 +260,7 @@ async def test_a_served_selection_writes_no_read_receipt_for_its_stored_hits(
     monkeypatch.setattr(
         instances, "live_rows", lambda: [{"schema_version": receipt_store.MIGRATION}]
     )
-    monkeypatch.setattr(read_receipts, "_enqueue", queued.extend)
+    monkeypatch.setattr(read_receipts.RECEIPTS, "enqueue", queued.extend)
     stored = _SearchHit(
         source_uri="doc://a",
         chunk_idx=0,
@@ -302,12 +304,15 @@ async def test_no_live_section_without_a_selection(search, monkeypatch):
         "embedding_model": "model",
         "namespaces_skipped": [],
         "stale_dropped": 0,
+        "vector_methods": [],
+        "vector_index_skipped": [],
     }
     assert output.model_dump() == output.model_dump(mode="json") == expected
     assert list(output.model_dump()) == list(expected)
     assert output.model_dump_json() == (
         '{"results":[],"reranked_by":"","embedding_model":"model",'
-        '"namespaces_skipped":[],"stale_dropped":0}'
+        '"namespaces_skipped":[],"stale_dropped":0,'
+        '"vector_methods":[],"vector_index_skipped":[]}'
     )
     assert search.leg == [] and search.published == []
 

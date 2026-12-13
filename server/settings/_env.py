@@ -99,6 +99,7 @@ NON_SETTINGS_ENV = frozenset(
         "LOOM_RELEASES_URL",
         "LOOM_REPO",
         "LOOM_REPOSITORY",
+        "LOOM_SESSION_PROTECTION",
         "LOOM_SETTINGS_FILE",
         "LOOM_SHUNT_READ_CAP",
         "LOOM_TRACKER_FEED_APP_ID",

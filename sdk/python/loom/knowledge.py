@@ -427,11 +427,16 @@ class KnowledgeClient:
         fields: list[str] | None = None,
         since: datetime | str | None = None,
         until: datetime | str | None = None,
+        order: Literal["ingested", "recent"] = "ingested",
     ) -> dict[str, Any]:
         """Paginated listing of this namespace's documents, or several namespaces' as one.
 
         Returns {"rows": [...], "next_cursor": str | None}; each row names its
-        namespace. Walk pages by threading next_cursor back in. `namespaces`
+        namespace. Walk pages by threading next_cursor back in, with the same
+        `order`: the default lists newest first by write time, and
+        `order="recent"` by the document's date (the one `since` compares). A
+        server that does not know `order` names it in the answer's `ignored_args`
+        and lists by write time. `namespaces`
         lists those too (each must be readable). `tags` matches any one of them,
         in any case; `tags_every=True` needs every one. `uri_prefix` keeps the
         documents whose `source_uri` starts with one of them (up to 8), and
@@ -457,6 +462,8 @@ class KnowledgeClient:
             payload["uri_prefix"] = list(uri_prefix)
         if fields:
             payload["fields"] = list(fields)
+        if order != "ingested":
+            payload["order"] = order
         payload.update(_date_range(since, until))
         return await self._agent.transport.post("/v1/knowledge.list", payload)
 
@@ -506,6 +513,8 @@ class KnowledgeClient:
         until: datetime | str | None = None,
         order: Literal["relevance", "recent"] = "relevance",
         cursor: str | None = None,
+        match: Literal["any", "all"] = "any",
+        contains: str | None = None,
         **extra: Any,
     ) -> builtins.list[SearchHit]:
         """`uri_prefix` scopes the search to documents whose
@@ -521,7 +530,10 @@ class KnowledgeClient:
         `search_mode="lexical"`, the one mode it is served in, unless the call
         names another, and its hits carry no score. `cursor` reads
         the page after the one that answered it (`search_page` returns each
-        page with its cursor). `**extra` rides
+        page with its cursor). `match="all"` keeps the chunks that hold every
+        word of the query, and `contains` those whose text holds that exact
+        string in any case (an error code, an id, a quoted line); with
+        `order="recent"` and `contains` the query may be empty. `**extra` rides
         the body as-is: any field the server accepts is reachable without an
         SDK release; `loom.ops.KnowledgeSearchInput` names them."""
         page = await self.search_page(
@@ -535,6 +547,8 @@ class KnowledgeClient:
             until=until,
             order=order,
             cursor=cursor,
+            match=match,
+            contains=contains,
             **extra,
         )
         return page.hits
@@ -552,6 +566,8 @@ class KnowledgeClient:
         until: datetime | str | None = None,
         order: Literal["relevance", "recent"] = "recent",
         cursor: str | None = None,
+        match: Literal["any", "all"] = "any",
+        contains: str | None = None,
         **extra: Any,
     ) -> SearchPage:
         """One page of `search` with the cursor of the next: pass `next_cursor` back as
@@ -562,7 +578,8 @@ class KnowledgeClient:
         `next_cursor`.
 
         Raise `LoomError` when the server does not know `cursor`: it answered the
-        first page again, so reading on would repeat it."""
+        first page again, so reading on would repeat it. Also when it does not know
+        `match` or `contains`: its answer is not filtered by them."""
         payload: dict[str, Any] = self._scope()
         payload.update({"query": query, "tags": tags or [], "top_k": top_k})
         if since_seconds is not None:
@@ -576,6 +593,10 @@ class KnowledgeClient:
             payload["order"] = order
         if cursor is not None:
             payload["cursor"] = cursor
+        if match != "any":
+            payload["match"] = match
+        if contains is not None:
+            payload["contains"] = contains
         payload.update(extra)
         if order == "recent":
             # The one mode an order by date is served in; the server's default is hybrid.
@@ -584,6 +605,16 @@ class KnowledgeClient:
         if "cursor" in payload and "cursor" in (result.get("ignored_args") or ()):
             raise LoomError(
                 "this server does not page knowledge.search: it answered the first page again"
+            )
+        unfiltered = [
+            name
+            for name in ("match", "contains")
+            if name in payload and name in (result.get("ignored_args") or ())
+        ]
+        if unfiltered:
+            raise LoomError(
+                f"this server does not filter knowledge.search by {' or '.join(unfiltered)}: "
+                "its answer holds chunks the request left out"
             )
         return SearchPage(
             hits=[_hit(r) for r in result.get("results", [])],

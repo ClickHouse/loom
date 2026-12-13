@@ -53,19 +53,23 @@ Approve or reject a pending learning.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `candidate_id` | `str` | required | The queued candidate to decide; one unknown in `namespace` answers 404. |
-| `decision` | `Literal['promote', 'reject']` | required | `promote` writes it to `destination` and marks it promoted; `reject` only marks it rejected. |
+| `decision` | `Literal['promote', 'reject', 'rewrite']` | required | `promote` writes it to `destination` and marks it promoted, `reject` only marks it rejected, and `rewrite` stores `value` as the reviewer's own fact and closes the draft. |
 | `reason` | `str` | `''` | Why; stored as `decision_reason` and carried into the promoted row's provenance. |
+| `value` | `str` | `''` | On `rewrite`: the reviewer's text of the fact, at most 2,000 characters, not blank and not the draft's own text (422). |
 | `destination` | `Literal['memory', 'knowledge', 'both'] \| None` | `None` | Where a promotion lands: 'memory', 'knowledge' or 'both', but query_history, knowledge_gap and curator_draft candidates allow only 'memory'; unset is 'knowledge' for an assistant_turn rule and 'memory' otherwise. |
 | `approver` | `str` | `'learnings-reviewer'` | Promotion label for other candidates (default 'learnings-reviewer'); query_history, knowledge_gap and curator_draft use the authenticated actor instead, and the audit subject always records the authenticated actor. |
-| `approved_sha256` | `str` | `''` | To promote a `curator_draft`: the `content_sha256` `learnings.list` served for it, so the text accepted is the text read. |
+| `approved_sha256` | `str` | `''` | To promote or rewrite a `curator_draft`: the `content_sha256` `learnings.list` served for it, so the text decided on is the text read. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `candidate_id` | `str` | The candidate, echoed. |
-| `new_status` | `Literal['pending', 'promoted', 'rejected']` | The status the candidate holds after this call. |
+| `new_status` | `Literal['pending', 'promoted', 'rejected']` | The status the candidate holds after this call: `rejected` after a rewrite. |
+| `decision` | `Literal['', 'promoted', 'rejected', 'rewritten']` | What the candidate's review decided; read this for the outcome. |
+| `memory_id` | `str` | After a rewrite: the fact that holds the reviewer's text; '' otherwise. |
 | `promoted_to_shared` | `bool` | True when this call wrote memory: `loom.shared` for a supporters candidate, a namespace row for a seeder, the agent's `user_id` '-' row for a bot's rule. |
 | `promoted_to_knowledge` | `bool` | True when this call upserted the candidate as a knowledge document. |
 | `knowledge_source_uri` | `str` | source_uri the knowledge doc was upserted under (for later knowledge.delete). |
 | `decided_at` | `datetime` | When this call ran (UTC), also on a repeat that changed nothing. |
+| `report_id` | `str` | For an accepted or rewritten `curator_draft` whose source is a problem report: the report's id. |
 
 <!-- prettier-ignore-end -->

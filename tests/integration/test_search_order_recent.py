@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit, unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -57,7 +57,13 @@ def _entry(uri: str, at: str | None, text: str = "") -> dict[str, Any]:
 
 
 async def _write(c: httpx.AsyncClient, org: str, entries: list[dict[str, Any]]) -> None:
-    answer = await _op(c, "knowledge.bulk_add", org, entries=entries, replace=True)
+    """Add `entries`, sent again after a rate limit: these tests are about the order of
+    the reads, not the pace of the writes."""
+    r = await past_rate_limit(
+        lambda: _post(c, "knowledge.bulk_add", org, entries=entries, replace=True)
+    )
+    assert r.status_code == 200, r.text
+    answer = r.json()
     assert "ignored_args" not in answer, answer["ignored_args"]
 
 

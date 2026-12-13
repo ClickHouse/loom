@@ -256,6 +256,33 @@ def test_prose_reads_a_block_opener_only_at_a_line_start() -> None:
     )
 
 
+def test_a_text_pastes_a_block_in_each_form_that_prose_removes_whole() -> None:
+    for block in (
+        "```python\nzz_code\n```",
+        "~~~\nzz_code\n~~~",
+        "{{{\nzz_code\n}}}",
+        "<details>\nzz_versions\n</details>",
+        "<!-- zz_template comment -->",
+        "   ```\n   zz_code",  # indented as a list item's text is, and never closed
+    ):
+        assert qt.pastes_block(f"the title\n{block}\nthe rest"), block
+    # what `prose` drops line by line is no block: an indented code line, an
+    # interpreter prompt, a task-list line
+    for line in ("    zz_code = 1", ">>> zz_code = 1", "- [x] zz_checked"):
+        assert not qt.pastes_block(f"the title\n{line}\nthe rest"), line
+    assert not qt.pastes_block("the title and the rest, in prose alone")
+
+
+def test_a_block_opener_inside_a_line_pastes_no_block() -> None:
+    for mention in (
+        "the <details> element is",
+        "an inline <!-- is",
+        "a {{{ in the template is",
+        "a ``` run is",
+    ):
+        assert not qt.pastes_block(f"{mention} not rendered\nby the widget"), mention
+
+
 def test_prose_drops_a_block_and_a_prompt_indented_under_a_list_item() -> None:
     # a fence indented as the item's text is, by more than three spaces too
     steps = "- run the script:\n    ```python\n    zz_call(zz_arg)\n    ```\n- see the error"

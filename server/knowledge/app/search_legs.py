@@ -58,6 +58,13 @@ class LegPools:
         return out, [hit for hit in fallback if id(hit) in alive]
 
 
+def fused_rows(top_k: int) -> int:
+    """The rows each leg of a fused search fetches for a page of `top_k`: three times
+    the page, and at least twenty, so a chunk one leg ranks low is still in its pool
+    when another ranks it high."""
+    return max(top_k * 3, 20)
+
+
 async def collect(
     query: HybridSearchQuery,
     mode: Literal["semantic", "lexical", "hybrid"],
@@ -74,7 +81,7 @@ async def collect(
         if not query.keys:
             semantic = await search.hybrid_search(query)
             return LegPools(query, {"semantic": semantic}, top_k, lexical_weight)
-        wide = replace(query, top_k=max(top_k * 3, 20))
+        wide = replace(query, top_k=fused_rows(top_k))
         semantic, keyed = await asyncio.gather(search.hybrid_search(wide), search.keys_search(wide))
         return LegPools(wide, {"semantic": semantic, "keys": keyed}, top_k, lexical_weight)
     avgdl, idfs = await knowledge_bm25.lexical_stats(
@@ -88,7 +95,7 @@ async def collect(
     if mode == "lexical":
         lexical = await search.lexical_search(lexical_query)
         return LegPools(lexical_query, {"lexical": lexical}, top_k, lexical_weight)
-    wide = replace(lexical_query, top_k=max(top_k * 3, 20))
+    wide = replace(lexical_query, top_k=fused_rows(top_k))
     semantic, lexical, keyed = await asyncio.gather(
         search.hybrid_search(wide), search.lexical_search(wide), search.keys_search(wide)
     )

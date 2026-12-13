@@ -21,6 +21,7 @@ import time
 from typing import Any
 
 from server.core import bm25
+from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
 
 _log = logging.getLogger(__name__)
@@ -97,8 +98,10 @@ async def index_late_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None = 
 
     async def _run(sql: str) -> None:
         # Inside a coroutine, a client that fails before returning one is a gathered
-        # failure like any other, so this never raises.
-        await ch.execute(sql, params={"keys": keys})
+        # failure like any other, so this never raises. A form field of keys a
+        # statement: each row's doc stats and term states fold in whichever statement.
+        for part in chunks(keys):
+            await ch.execute(sql, params={"keys": part})
 
     # Independent statements, run concurrently; both end before this returns, so shutdown's
     # drain never closes the client under one of them.
@@ -113,6 +116,6 @@ async def index_late_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None = 
     for table, e in failed:
         # The write landed; BM25 weights catch up on a rebuild.
         _log.warning(
-            "bm25 stats: late rows not folded into %s for %d keys: %s", table, len(keys), e
+            "bm25 stats: late rows of %d keys not all folded into %s: %s", len(keys), table, e
         )
     return 0 if failed else len(late)

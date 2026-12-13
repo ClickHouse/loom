@@ -5,7 +5,7 @@ import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { useStore } from "../lib/state";
-import { isProxyMode, signOut } from "../api";
+import { isAuthDisabled, isProxyMode, signOut } from "../api";
 import { toast } from "../components/Toast";
 import { NamespacePicker as RichNamespacePicker } from "../components/NamespacePicker";
 // The shell evaluates what it shows. The two dialogs open on a click and the search box's
@@ -25,7 +25,7 @@ import { IconButton } from "../components/IconButton";
 import { Unavailable } from "../components/ui";
 import { Tip } from "../components/ui/Tooltip";
 import { useMedia } from "../lib/useMedia";
-import { canWrite, needsRole, useNamespaceRole } from "../lib/namespaceRole";
+import { NO_NAMESPACE_PICKED, canWrite, needsRole, useNamespaceRole } from "../lib/namespaceRole";
 import { MenuTrigger } from "../components/ui/Menu";
 import { forgetAssistantConversations } from "../lib/assistantStorage";
 import { openNewDialog, useNewDialogs } from "../lib/newDialogs";
@@ -47,7 +47,7 @@ import { AssistantLauncher } from "./AssistantLauncher";
  * (layout/AssistantLauncher.tsx). "New" shows its word from lg and below it its icon with a
  * tooltip; below md it is in the More sheet instead (layout/MobileMore.tsx), whose dialogs
  * the header still mounts. It is disabled with a tooltip when the caller's role on the
- * namespace is viewer.
+ * namespace is viewer, or when no namespace is picked.
  */
 export function Header() {
   const whoami = useStore((s) => s.whoami);
@@ -65,9 +65,23 @@ export function Header() {
   useEffect(() => {
     if (libraryElsewhere) useNewDialogs.setState({ document: false });
   }, [libraryElsewhere]);
+  // Both dialogs add to the picked namespace: a Back to no pick closes them.
+  const namespace = identity?.namespace;
+  useEffect(() => {
+    if (!namespace) useNewDialogs.setState({ memory: false, document: false });
+  }, [namespace]);
   const [mobileSearch, setMobileSearch] = useState(false);
   const role = useNamespaceRole(identity?.namespace);
-  const readOnly = !canWrite(role);
+  // New adds to the picked namespace: with none picked there is nowhere to add.
+  const newReason = !identity?.namespace
+    ? NO_NAMESPACE_PICKED
+    : canWrite(role)
+      ? null
+      : needsRole("writer", identity.namespace);
+
+  const authOff = isAuthDisabled();
+  // With auth off nobody signs in: the page acts as the server's single user.
+  const who = authOff ? "Sign-in is off. Acting as" : "Signed in as";
 
   const onLogout = () => {
     const out = signOut();
@@ -123,8 +137,8 @@ export function Header() {
 
         {identity &&
           newShown &&
-          (readOnly ? (
-            <DisabledNew reason={needsRole("writer", identity.namespace)} />
+          (newReason ? (
+            <DisabledNew reason={newReason} />
           ) : (
             <Menu
               label="New"
@@ -151,8 +165,9 @@ export function Header() {
 
         {/* A dialog is mounted while it is open. Mounted closed, its hooks and
             element tree would run on every page's boot — about 42 ms of main
-            thread at 4x CPU for nothing on the screen. */}
-        {identity && addMemOpen && (
+            thread at 4x CPU for nothing on the screen. Each adds to the picked namespace,
+            so with none picked neither mounts. */}
+        {identity?.namespace && addMemOpen && (
           <Suspense fallback={null}>
             <AddMemoryDialog
               open={addMemOpen}
@@ -162,7 +177,7 @@ export function Header() {
             />
           </Suspense>
         )}
-        {identity && addDocOpen && (
+        {identity?.namespace && addDocOpen && (
           <Suspense fallback={null}>
             <AddDocumentDialog
               open={addDocOpen}
@@ -182,7 +197,7 @@ export function Header() {
 
         {whoami && (
           <Menu
-            label={`Signed in as ${whoami.subject}, org ${whoami.org}`}
+            label={`${who} ${whoami.subject}, org ${whoami.org}`}
             trigger={
               <button
                 type="button"
@@ -200,7 +215,7 @@ export function Header() {
             {/* No menu item, so a screen reader in the menu never reads it: the menu's name says it. */}
             <Dropdown.Group aria-hidden="true">
               <div className="px-4 py-2">
-                <div className="text-xs text-text-muted">Signed in as</div>
+                <div className="text-xs text-text-muted">{who}</div>
                 <div className="text-sm font-medium text-text truncate">{whoami.subject}</div>
                 <div className="text-xs text-text-muted mt-0.5 truncate">{whoami.org}</div>
               </div>
@@ -208,7 +223,8 @@ export function Header() {
             <Dropdown.Item onSelect={() => useStore.getState().setView("setup")}>
               <ItemLabel icon="gear">Settings</ItemLabel>
             </Dropdown.Item>
-            {!isProxyMode() && (
+            {/* With auth off there is no session to end: boot signed out any stored token. */}
+            {!isProxyMode() && !authOff && (
               <Dropdown.Item onSelect={onLogout}>
                 <ItemLabel icon="slide-out">Sign out</ItemLabel>
               </Dropdown.Item>
@@ -261,7 +277,7 @@ function ItemLabel({ icon, children }: { icon: IconName; children: ReactNode }) 
   );
 }
 
-/** "New" for a read-only role: unavailable, with the reason. */
+/** "New" for a read-only role, or with no namespace picked: unavailable, with the reason. */
 function DisabledNew({ reason }: { reason: string }) {
   return (
     <Unavailable reason={reason}>

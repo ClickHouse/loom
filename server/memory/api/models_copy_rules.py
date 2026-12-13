@@ -6,9 +6,46 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from server.memory.domain.copy_rules import RULE_ID_PATTERN, CopyRuleConditions
+
+
+class CopyRuleSchedule(BaseModel):
+    # The rule may run unattended every this many hours, 1 to 720.
+    every_hours: int
+    # The rule's revision its owner previewed and consented to.
+    revision: int
+    # When the owner's consent to this interval and revision was stored (UTC).
+    consented_at: datetime
+    # True while the rule is enabled and at `revision`; a paused rule keeps its
+    # schedule, not live, and a rule at a later revision has none.
+    live: bool
+
+
+class CopyRuleLastRun(BaseModel):
+    # The rule's revision the run evaluated.
+    revision: int
+    # What started the run: `schedule`, or `request` for one run asked for.
+    trigger: str
+    # When the run started and ended (UTC).
+    started_at: datetime
+    finished_at: datetime
+    # `ran`: the run evaluated the rule and proposed what its bound allowed; `waiting`:
+    # the rule held its bound of undecided proposals and nothing was proposed; `refused`:
+    # the run was not allowed; `failed`: the run failed and is tried again an hour after
+    # its start.
+    outcome: str
+    # Why the run ended as `outcome`: blank for `ran`, `deferred` for `waiting`, and a
+    # code for `refused` or `failed`. Null for a caller who neither owns the rule nor
+    # reads its source.
+    reason: str | None = None
+    # Proposals the run wrote.
+    applied: int
+    # Memories whose write failed.
+    failed: int
+    # The rule's undecided proposals the destination held when the run ended.
+    pending: int
 
 
 class CopyRule(BaseModel):
@@ -31,10 +68,23 @@ class CopyRule(BaseModel):
     # False when the stored conditions hold one this build does not know: the rule
     # is listed as stored and selects nothing here.
     readable: bool = True
+    # The schedule the owner consented to; null when the rule has none.
+    schedule: CopyRuleSchedule | None = None
+    # The `source_trace` every proposal of the rule at this revision carries:
+    # `copy_rule:<rule_id>@<revision>`.
+    executed_as: str = ""
+    # The rule's newest unattended run; null when it never ran. `memory.copy_rule.list`
+    # answers it, and the answer of `memory.copy_rule.set` leaves it null.
+    last_run: CopyRuleLastRun | None = None
+    # When the rule is next due to run unattended (UTC), a time in the past meaning it
+    # is due; null when its schedule is not live. `memory.copy_rule.list` answers it,
+    # and the answer of `memory.copy_rule.set` leaves it null.
+    next_due: datetime | None = None
 
 
 class MemoryCopyRuleSetInput(BaseModel):
-    """Save a copy rule in the namespace it writes into; a field left out stores its default."""
+    """Save a copy rule in the namespace it writes into, or consent to its schedule; a
+    field left out stores its default, except `schedule_hours`, which keeps the schedule."""
 
     org: str
     # The destination: the namespace that keeps the rule.
@@ -51,6 +101,25 @@ class MemoryCopyRuleSetInput(BaseModel):
     conditions: CopyRuleConditions
     # A rule is saved paused unless this is true.
     enabled: bool = False
+    # Hours between unattended runs, 1 to 720, sent with `schedule_revision`; 0 turns the
+    # schedule off, and left out keeps the stored one unless the save changes the conditions.
+    schedule_hours: int | None = Field(default=None, ge=0, le=720)
+    # The rule's revision the caller previewed and consents to run unattended; required
+    # with `schedule_hours` of 1 to 720 and refused without it. A revision the rule is
+    # not at, or one this save creates, answers 409.
+    schedule_revision: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _consents(self) -> MemoryCopyRuleSetInput:
+        sets = bool(self.schedule_hours)
+        if sets and self.schedule_revision is None:
+            raise ValueError(
+                "a schedule names the revision it consents to: preview the rule and "
+                "send `schedule_revision`"
+            )
+        if self.schedule_revision is not None and not sets:
+            raise ValueError("`schedule_revision` is sent with `schedule_hours` of 1 to 720")
+        return self
 
 
 class MemoryCopyRuleSetOutput(BaseModel):
@@ -73,6 +142,9 @@ class MemoryCopyRuleListOutput(BaseModel):
     # The namespace's live rules ordered by `rule_id`, or the one named; empty when the
     # namespace holds none.
     rules: list[CopyRule] = Field(default_factory=list)
+    # False while this deployment refuses scheduled and requested runs of copy rules
+    # (`LOOM_COPY_RULE_RUNS_ENABLED`); consents are stored either way.
+    unattended_runs_enabled: bool = True
 
 
 class MemoryCopyRuleDeleteInput(BaseModel):
@@ -134,10 +206,13 @@ class MemoryCopyRuleRunInput(BaseModel):
     # memory evaluated, whatever the limit.
     limit: int = Field(default=100, ge=1, le=1000)
     # True, the default, previews and writes nothing; false writes each new match as a
-    # proposal, and needs the owner's token, an enabled rule and `revision`.
+    # proposal. The rule's owner sends it with `revision`, for an enabled rule; a
+    # service account that writes the namespace sends it for a rule whose schedule is
+    # live and due.
     dry_run: bool = True
-    # The rule's revision the caller previewed, required when `dry_run` is false: a run
-    # of a rule that changed since answers 409. A preview does not read it.
+    # The rule's revision the caller previewed: required of the owner when `dry_run` is
+    # false, optional for a service account, and a run of a rule that changed since
+    # answers 409. A preview does not read it.
     revision: int | None = Field(default=None, ge=1)
 
 
@@ -150,25 +225,31 @@ class MemoryCopyRuleRunOutput(BaseModel):
     from_namespace: str
     # The sha256 of the stored conditions that were evaluated.
     conditions_sha256: str
-    # Source memories the conditions select that the caller reads, at most 1000.
+    # `served`, or `withheld` for a service account's run when the account does not
+    # read the rule's source: `matched`, `would_apply`, `noop`, `refused`,
+    # `already_copied`, `truncated` and `reasons` are then null, `reason` is null, and
+    # `rows` holds the proposals written alone, `agent` and `session_id` blank.
+    source_counts: Literal["served", "withheld"] = "served"
+    # Source memories the conditions select that the run reads, at most 1000.
     # `would_apply`, `applied`, `failed`, `noop`, `refused` and `already_copied` add up
     # to it plus the copies that `reasons` counts as `stopped_matching`.
-    matched: int
+    matched: int | None
     # Memories a run would propose; 0 in the answer of a run that wrote.
-    would_apply: int
+    would_apply: int | None
     # Memories whose copy the destination holds, or that wait for room under the
     # rule's bound of 25 undecided proposals, and that a run leaves as they are.
-    noop: int
+    noop: int | None
     # Memories a run does not copy.
-    refused: int
+    refused: int | None
     # Memories whose copy the destination already holds with the same content, in any
     # status but `proposed` or `rejected`; counted here and left out of `rows`.
-    already_copied: int
+    already_copied: int | None
     # True when more than 1000 memories matched: the first 1000 by key, agent and
-    # session were evaluated. A run that writes answers 422 instead.
-    truncated: bool
+    # session were evaluated. The owner's run answers 422 instead, and a service
+    # account's run is recorded `refused`.
+    truncated: bool | None
     # How many memories each `reason` names.
-    reasons: dict[str, int] = Field(default_factory=dict)
+    reasons: dict[str, int] | None = Field(default_factory=dict)
     # The evaluated memories that are not already copied, ordered by key, agent and
     # session, then the copies whose source stopped matching, by key; at most `limit`.
     rows: list[CopyRuleRow] = Field(default_factory=list)
@@ -181,3 +262,11 @@ class MemoryCopyRuleRunOutput(BaseModel):
     # The rule's undecided proposals the destination held when the call read it; a
     # run's `applied` are not among them.
     pending: int = 0
+    # What a service account's run was recorded as: `ran`, `waiting` (the rule held its
+    # bound of undecided proposals and nothing was proposed), `refused` or `failed`.
+    # Null for a preview and for the owner's run.
+    outcome: str | None = None
+    # Why the run ended as `outcome`: blank for `ran`, `deferred` for `waiting`, a code
+    # for `refused` or `failed`. Null for a preview, for the owner's run and where
+    # `source_counts` is `withheld`.
+    reason: str | None = None

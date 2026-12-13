@@ -15,7 +15,7 @@ import sys
 from typing import Any
 
 from server.cli._apply import add_apply_flags
-from server.cli.code_backfill import _backfill
+from server.cli.code_backfill import _backfill, lane_languages
 from server.cli.code_maintenance import (
     _answers_purge,
     _compact,
@@ -40,9 +40,17 @@ from server.cli.code_prs import (
     _backfill_reviews,
 )
 from server.cli.code_run import _identity, _run
-from server.cli.code_scip import _entries, _entry_locked, _scip_delta, _scip_full, _scip_retry
+from server.cli.code_scip import (
+    FORGET_TIER_WORKER_RUNS_EXIT,
+    _entries,
+    _entry_locked,
+    _forget_tier,
+    _scip_delta,
+    _scip_full,
+    _scip_retry,
+)
 from server.cli.ops import _positive_int
-from server.code.domain.index.tier_health import COMPILER_TIERS
+from server.code.domain.index.tier_health import COMPILER_TIERS, TIERS
 
 
 def _add_common(p: argparse.ArgumentParser) -> None:
@@ -159,6 +167,30 @@ def _add_scip_full_parser(csub: Any) -> None:
     p_run.set_defaults(func=_cmd_entry_lock)
 
 
+def _add_forget_tier_parser(csub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """`loom code forget-tier`: drop a tier's failing records once nothing runs it."""
+    p = csub.add_parser(
+        "forget-tier",
+        help="Drop the failing health records of a tier nothing runs any more (its worker "
+        "off on every instance), on every configured entry or those --org and --namespace "
+        "name. Stop the tier's cron jobs first (scip-delta, scip-full, entry-lock --tier); "
+        "a code.refresh call records fetch and ingest again, as a live result. Skips an "
+        "org this cell does not admit, a namespace being erased and an entry whose lock "
+        "another pass holds (exit 1: rerun later); exit 2 when --org and --namespace name "
+        f"no configured entry. Exit {FORGET_TIER_WORKER_RUNS_EXIT} while the tier's worker "
+        "passed within two of its intervals plus pass deadlines on any instance; only "
+        "finished supervisor passes count, so roll the switch-off out to every instance "
+        "first. Under Loom Lite, run it with the server stopped: it refuses at once while "
+        "the worker is enabled.",
+    )
+    p.add_argument(
+        "--tier", required=True, choices=TIERS, help="the tier whose failing records to drop"
+    )
+    p.add_argument("--org", default=None, help="only this org's entries")
+    p.add_argument("--namespace", default=None, help="only entries of this namespace")
+    p.set_defaults(func=_cmd_forget_tier)
+
+
 def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """`loom code backfill`: full-tree indexing."""
     p_bf = csub.add_parser("backfill", help="Full-tree indexing (resumable).")
@@ -199,6 +231,26 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         default="",
         help="repair mode: re-ingest ONLY these repo-relative paths (one per line) at "
         "the branch tip; leaves the git_head watermark and cursor untouched",
+    )
+    p_bf.add_argument(
+        "--languages",
+        type=lane_languages,
+        default=(),
+        metavar="LANG[,LANG]",
+        help="repair mode over the files of these languages at the branch tip (csharp, "
+        "php, kotlin, swift): re-reads rows indexed as text before this build parsed "
+        "them, then runs the edge second pass over them; leaves the git_head watermark "
+        "and cursor untouched. Pass --embed: every re-read chunk is new and needs a "
+        "vector. Not with --paths-file, --limit or --contract-facets; exit 2 for any "
+        "other value or a lane this build has no parser for",
+    )
+    p_bf.add_argument(
+        "--contract-facets",
+        action="store_true",
+        help="repair mode over the files that carry contract facts (HTTP clients, IDL, "
+        "package manifests and imports), then retires the contract facts of files the "
+        "index no longer holds; leaves the git_head watermark and cursor untouched. Not "
+        "with --paths-file, --limit or --languages",
     )
     p_bf.add_argument(
         "--concurrency",
@@ -306,6 +358,12 @@ def _add_describe_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         "move conceptual retrieval; headers dominate PageRank)",
     )
     p_desc.add_argument(
+        "--prefix",
+        default="",
+        help="only files under this path prefix, ranked within it (e.g. src/auth/ with "
+        "--top-pct 100 describes the whole area)",
+    )
+    p_desc.add_argument(
         "--concurrency",
         type=int,
         default=8,
@@ -410,12 +468,14 @@ def _add_export_matrix_parser(csub: argparse._SubParsersAction[argparse.Argument
 def _add_lint_instructions_parser(
     csub: argparse._SubParsersAction[argparse.ArgumentParser],
 ) -> None:
-    """`loom code lint-instructions`: stale references in agent-instruction files."""
+    """`loom code lint-instructions`: stale references in agent-instruction files, and
+    copies `loom instructions sync` generated that drifted from their source."""
     p_lint = csub.add_parser(
         "lint-instructions",
         help="Agent-instruction files (CLAUDE.md, AGENTS.md, copilot-instructions, "
         ".claude/**.md, skills) whose path or symbol references no longer "
-        "resolve at the clone's head.",
+        "resolve at the clone's head, and copies `loom instructions sync` generated "
+        "that drifted from their source.",
     )
     _add_common(p_lint)
     p_lint.add_argument(
@@ -442,7 +502,9 @@ def _add_lint_instructions_parser(
         "--json", action="store_true", help="print the report as JSON instead of text"
     )
     p_lint.add_argument(
-        "--fail-on-stale", action="store_true", help="exit 1 when any reference is stale (for CI)"
+        "--fail-on-stale",
+        action="store_true",
+        help="exit 1 when any reference is stale or a generated instruction block drifted (for CI)",
     )
     p_lint.set_defaults(func=_cmd_lint_instructions)
 
@@ -499,6 +561,7 @@ def register_code_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) 
     _add_answers_purge_parser(csub)
 
     _add_scip_full_parser(csub)
+    _add_forget_tier_parser(csub)
 
     p_delta = csub.add_parser(
         "scip-delta",
@@ -691,6 +754,10 @@ def _cmd_entry_lock(args: argparse.Namespace) -> int:
 
 def _cmd_scip_full(args: argparse.Namespace) -> int:
     return _run("scip-full", _scip_full(args))
+
+
+def _cmd_forget_tier(args: argparse.Namespace) -> int:
+    return _run("forget-tier", _forget_tier(args))
 
 
 def _cmd_entries(args: argparse.Namespace) -> int:

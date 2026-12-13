@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 from uuid import UUID
 
 import anyio
@@ -20,7 +20,7 @@ import pydantic
 import pytest
 
 from server.auth.jwt import AuthInfo
-from server.core import leases, rmt_carry
+from server.core import leases, request_work, rmt_carry
 from server.core.errors import ErasureRunningError, OverloadedError, ValidationError
 from server.erasure.store import ledger
 from server.identity.domain.read_scope import NARROW_REFUSED_OPS
@@ -42,10 +42,21 @@ from server.knowledge.app.mcp_worker_authority import (
 )
 from server.knowledge.app.mcp_worker_read import WorkerReadRefused
 from server.knowledge.app.mcp_worker_routes import WorkerRoutes
-from server.knowledge.domain.mcp_identity import ResourceIdentity
+from server.knowledge.domain.mcp_identity import (
+    ResourceIdentity,
+    resource_uri,
+    selection_sha256,
+)
 from server.knowledge.domain.mcp_worker_setup import (
     MAX_SELECTION_GRANT_AGE_SECONDS,
     MAX_SETUP_RESOURCES,
+    ApprovedWorkerAccount,
+    SetupCaller,
+    SetupDestination,
+    SetupIntent,
+    SetupState,
+    VerifiedSelectionGrant,
+    plan_worker_setup,
     proof_seconds,
 )
 from server.knowledge.domain.mcp_worker_source import (
@@ -54,7 +65,11 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
     encode_worker_source,
 )
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.domain.sources import (
+    SYNC_WORKER_ACTOR,
+    KnowledgeSource,
+    source_id_tag,
+)
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.pg_mcp_worker_approvals import (
     LIVE,
@@ -184,6 +199,9 @@ class _Setup:
         self.approval_scopes: list[str] = []
         self.free = AsyncMock()
         self.inserted: list[dict[str, Any]] = []
+        # Each source name's sync state row by its key, and the table of every write in order.
+        self.states: dict[str, dict[str, Any]] = {}
+        self.writes: list[str] = []
         self.knowledge = _SharedLock()
         self.idle: list[float] = []
         self.locked_reads: list[str] = []
@@ -258,6 +276,11 @@ class _Setup:
         return bool(found)
 
     async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+        self.writes.append(table)
+        if table == source_store.STATE_TABLE:
+            # The sync state of a source name: the last write is the one read.
+            self.states.update({row["state_key"]: row for row in rows})
+            return
         assert table == source_store.TABLE
         self.inserted.extend(rows)
 
@@ -313,6 +336,31 @@ async def test_a_registration_writes_the_previewed_source_and_answers_its_id(set
     assert (config.worker_id, config.profile_digest) == (_WORKER, _DIGEST)
     assert (config.owner_connection_id, config.owner_connection_generation) == (_CONNECTION, 9)
     assert (config.approval_generation, config.selection_generation) == (7, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_registration_starts_on_no_state_a_removed_source_of_its_name_left(setup) -> None:
+    """Fails when a registration under a removed source's name keeps that source's sync
+    state: the list would answer its status, last sync time and waiting request as the
+    registration's, for good when the registration is `live` and takes no turn."""
+    key = source_store.state_key("handbook")
+    left = {"status": "error", "last_synced_at": "2000-01-02T03:04:05+00:00"}
+    left["requested_at"] = "2000-01-02T03:04:06.000000+00:00"
+    setup.states[key] = {"state_key": key, "state_value": "cursor", "detail": json.dumps(left)}
+    assert (await setup.register(await setup.preview())).status == "ok"
+    # Reset before the row goes active, as an add does.
+    assert setup.writes == [source_store.STATE_TABLE, source_store.TABLE]
+    state = setup.states[key]
+    assert (state["org"], state["namespace"]) == ("org", "team")
+    assert (state["state_value"], state["detail"]) == ("", "{}")
+    admin = SimpleNamespace(owner=AsyncMock(return_value=False), admin=AsyncMock(return_value=True))
+    request_work.begin()
+    shown = await source_ops._worker_registration(
+        source_store._source(setup.inserted[0]), admin, {"detail": state["detail"]}
+    )
+    worker = shown.worker
+    assert worker is not None and worker.worker_id == _WORKER
+    assert (worker.status, worker.last_synced_at, worker.requested_at) == ("", "", "")
 
 
 @pytest.mark.asyncio
@@ -738,6 +786,8 @@ def _config():
 
 
 def test_no_wire_field_names_the_owner_or_the_source_id() -> None:
+    """`replaces` is the one field that names a source id, and only the caller's own: a
+    request that names another owner's source reads as one that names none."""
     fields = set(WorkerPreviewInput.model_fields)
     assert fields == {
         "org",
@@ -750,8 +800,182 @@ def test_no_wire_field_names_the_owner_or_the_source_id() -> None:
         "interval_seconds",
         "team_access",
         "selection",
+        "replaces",
     }
     assert set(WorkerRegisterInput.model_fields) == fields | {"fingerprint", "evidence"}
+
+
+def _held(setup: _Setup, monkeypatch: pytest.MonkeyPatch, **changed: Any) -> KnowledgeSource:
+    """The registry answers the row last written as the name's active source, created at
+    a fixed time, and the collection has no mirror."""
+    row = replace(
+        source_store._source(setup.inserted[-1]),
+        created_at=datetime(2001, 2, 3, 4, 5, 6),
+        version=len(setup.inserted),
+        **changed,
+    )
+    monkeypatch.setattr(setup_source.source_store, "get_source", AsyncMock(return_value=row))
+    monkeypatch.setattr(setup_source.mirrors, "live_mirror", AsyncMock(return_value=""))
+    return row
+
+
+_THIRD = {"type": "resource", "id": "doc:three"}
+
+
+@pytest.mark.asyncio
+async def test_a_replacement_plans_the_next_generation_under_the_held_id(
+    setup, monkeypatch
+) -> None:
+    """Fails when a replacement's proof, evidence or row carries a new source id or the
+    first generation, when it checks the name as free, when its row loses the held
+    creation time or resets the source's sync state, or when a paused source's
+    replacement is written resumed."""
+    first = await setup.register(await setup.preview())
+    held = _held(setup, monkeypatch)
+    setup.channel.checked.clear()
+    setup.free.reset_mock()
+    selection = [_SELECTION[1], _THIRD]
+    previewed = await setup.preview(replaces=str(first.source_id), selection=selection)
+    assert previewed.status == "ok", previewed
+    assert (previewed.adds, previewed.removes, previewed.keeps) == (1, 1, 1)
+    assert (previewed.team_links_end, previewed.retiring) == (False, 0)
+    # The proof is made for the held source at the generation after the held one.
+    assert [scope.resource_id for scope in setup.channel.checked] == ["doc:two", "doc:three"]
+    assert {scope.source_id for scope in setup.channel.checked} == {first.source_id}
+    assert {scope.selection_generation for scope in setup.channel.checked} == {2}
+    setup.writes.clear()
+    result = await setup.register(previewed, replaces=str(first.source_id), selection=selection)
+    assert result.status == "ok", result
+    assert (result.source_id, result.name) == (first.source_id, "handbook")
+    assert (result.copies, result.retiring) == ("none", 0)
+    # The name is held: no free-name or quota check, and the sync state is not reset.
+    setup.free.assert_not_awaited()
+    assert setup.writes == [source_store.TABLE]
+    row = setup.inserted[-1]
+    assert (row["source_id"], row["created_at"]) == (held.source_id, held.created_at)
+    assert (row["owner_subject"], row["created_by"]) == ("alice", "alice")
+    config, selected = decode_worker_source(source_store._source(row))
+    assert [item.id for item in selected] == ["doc:two", "doc:three"]
+    assert (config.selection_generation, config.paused) == (2, False)
+
+    # A paused source's replacement stays paused, at the next generation again.
+    paused = config.model_copy(update={"paused": True})
+    stored = encode_worker_source(
+        org="org",
+        namespace="team",
+        name="handbook",
+        source_id=first.source_id,
+        owner="alice",
+        config=paused,
+        selection=selected,
+    )
+    await source_store.insert_worker_registration(stored)
+    _held(setup, monkeypatch)
+    again = await setup.preview(replaces=str(first.source_id), selection=[_THIRD])
+    assert (again.status, again.adds, again.removes, again.keeps) == ("ok", 0, 1, 1)
+    assert (
+        await setup.register(again, replaces=str(first.source_id), selection=[_THIRD])
+    ).status == "ok"
+    config, selected = decode_worker_source(source_store._source(setup.inserted[-1]))
+    assert [item.id for item in selected] == ["doc:three"]
+    assert (config.selection_generation, config.paused) == (3, True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "held",
+    [
+        {"source_id": str(UUID(int=77))},
+        {"owner_subject": "bob", "created_by": "bob"},
+        {"active": False},
+    ],
+    ids=["another-id", "another-owner", "not-a-registration"],
+)
+async def test_a_replacement_of_a_source_that_is_not_the_callers_reads_as_missing(
+    setup, monkeypatch, held
+) -> None:
+    """Fails when a preview or a registration that names another source's id, another
+    owner's source or a row that is no current registration answers anything but the
+    `denied` a name without a source gets, or reaches the worker or the registry."""
+    first = await setup.register(await setup.preview())
+    _held(setup, monkeypatch)
+    previewed = await setup.preview(replaces=str(first.source_id))
+    assert previewed.status == "ok"
+    setup.channel.checked.clear()
+    setup.account_reads.clear()
+    for found in (_held(setup, monkeypatch, **held), None):
+        if found is None:
+            monkeypatch.setattr(
+                setup_source.source_store, "get_source", AsyncMock(return_value=None)
+            )
+        assert (await setup.preview(replaces=str(first.source_id))).status == "denied"
+        refused = await setup.register(previewed, replaces=str(first.source_id))
+        assert refused.model_dump(exclude_none=True) == {"status": "denied"}
+    assert not setup.channel.checked and not setup.account_reads
+    assert len(setup.inserted) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_replacement_changes_nothing_but_the_selection(setup, monkeypatch) -> None:
+    """Fails when a replacement is planned onto an approval whose generation moved since
+    the registration: the row would take up authority its registration never had."""
+    first = await setup.register(await setup.preview())
+    _held(setup, monkeypatch)
+    setup.approval = WorkerApproval(8, LIVE, False, True)
+    assert (await setup.preview(replaces=str(first.source_id))).status == "denied"
+    assert len(setup.inserted) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_copies_to_retire_are_counted_from_one_listing(setup, monkeypatch) -> None:
+    """Fails when the stored copies and the ones the selection does not hold are counted
+    from more than one read of the mirror: a copy a running turn writes or retires between
+    two reads would move one count and not the other, so a removed resource's copy could
+    answer as kept."""
+    await setup.register(await setup.preview())
+    row = _held(setup, monkeypatch)
+    config, selected = decode_worker_source(row)
+    held = setup_source.HeldRegistration(
+        source=row, config=config.model_copy(update={"mode": "snapshot"}), selection=selected
+    )
+    monkeypatch.setattr(setup_source.mirrors, "live_mirror", AsyncMock(return_value="mirror"))
+    removed = resource_uri(row.source_id, "doc:removed")
+    stored = [resource_uri(row.source_id, item.id) for item in selected] + [removed]
+    listing = AsyncMock(return_value=[{"source_uri": uri} for uri in stored])
+    monkeypatch.setattr(setup_source.source_store, "source_revisions", listing)
+    for read in ("count_documents", "copies_at"):
+        monkeypatch.setattr(setup_source.source_store, read, AsyncMock(side_effect=AssertionError))
+    assert await setup_source.copies_outside(held, selected) == (3, 1)
+    assert await setup_source.copies_outside(held, selected[:1]) == (3, 2)
+    tag = source_id_tag(row.source_id)
+    assert listing.await_args_list == [call("org", "mirror", tag, searchable_only=False)] * 2
+    listing.return_value = []
+    assert await setup_source.copies_outside(held, selected) == (0, 0)
+
+
+def test_a_new_registrations_fingerprint_is_unchanged() -> None:
+    """Fails when a new registration's plan hashes to another fingerprint than a build
+    without `paused` in the setup state computes: a preview made on one build of a
+    rolling upgrade would register as `stale` on the other. The pinned value is that
+    build's for this state."""
+    items = tuple(ResourceIdentity(**item) for item in _SELECTION)
+    connection = ReaderConnection("alice", _WORKER, _CONNECTION, 9, _DIGEST)
+    account = ApprovedWorkerAccount("org", connection, 7, active=True, modes=frozenset({"live"}))
+    caller = SetupCaller("org", "alice", "assistant")
+    destination = SetupDestination(
+        "org", "team", UUID(int=6), "team", 1, 1, caller, ordinary=True, can_write=True
+    )
+    grant = VerifiedSelectionGrant(
+        "org", connection, 7, selection_sha256(items), 1000, 1300, "team", UUID(int=6),
+        UUID(int=5), 1,
+    )  # fmt: skip
+    state = SetupState(caller, destination, account, grant, UUID(int=5), 1, 1, 1100)
+    plan = plan_worker_setup(state, SetupIntent(items, "live"))
+    assert plan.config.paused is False
+    assert plan.fingerprint == "083312f2252fd348a1b6b8f9c260f7c81152d85c9be795c95f701e3c487f1094"
+    # The flag is part of what a replacement of a paused source is confirmed against.
+    paused = plan_worker_setup(replace(state, paused=True), SetupIntent(items, "live"))
+    assert paused.config.paused is True and paused.fingerprint != plan.fingerprint
 
 
 @pytest.mark.parametrize(
@@ -805,9 +1029,10 @@ async def test_an_owner_erasure_during_the_registration_waits_for_the_row_and_fi
     write = setup.insert
 
     async def insert(table, rows):
-        # The erasure starts while the registration holds its locks, and gets every
-        # chance to run before the row lands.
-        erasures.append(asyncio.create_task(setup.erase_owner()))
+        # The erasure starts at the registration's first write, while it holds its locks,
+        # and gets every chance to run before the row lands.
+        if not erasures:
+            erasures.append(asyncio.create_task(setup.erase_owner()))
         for _ in range(10):
             await asyncio.sleep(0)
         assert not erasures[0].done() and setup.account is not None
@@ -847,6 +1072,7 @@ def _registry(path) -> KeptCH:
         ddl("namespaces"),
         ddl("erasure_requests"),
         ddl("documents"),
+        ddl("code_index_state"),
     )
 
 

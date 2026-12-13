@@ -17,17 +17,19 @@ _CARRIED = (
 )
 
 
-def _rows(ch: Any, org: str, ns: str) -> list[dict[str, Any]]:
-    """Every stored version of the source's row, oldest first."""
-    return _query(
+def _row(ch: Any, org: str, ns: str) -> dict[str, Any]:
+    """The source's row with its `version`. `FINAL` answers the newest version whether
+    or not the table's parts have merged: a merge of this `ReplacingMergeTree` keeps one
+    row a name, so how many rows a read without `FINAL` finds depends on when it ran."""
+    [row] = _query(
         ch,
-        f"SELECT options_json, {_CARRIED} FROM loom.knowledge_sources "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} "
-        "ORDER BY version",
+        f"SELECT options_json, {_CARRIED}, version FROM loom.knowledge_sources FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String}",
         org=org,
         ns=ns,
         name=NAME,
     )
+    return row
 
 
 def _shown(url: str, named: dict[str, str]) -> tuple[bool, bool]:
@@ -49,7 +51,7 @@ def test_the_switch_is_written_to_the_row_and_read_back(
     org, ns = unique_org("kmine"), "team-kmine"
     seed_source(ch_client, org, ns)
     named = {"org": org, "namespace": ns, "name": NAME}
-    [seeded] = _rows(ch_client, org, ns)
+    seeded = _row(ch_client, org, ns)
     assert seeded["options_json"] == "{}" and _shown(control_plane_url, named) == (True, True)
 
     off = _post(control_plane_url, "knowledge.source.update", {**named, "mine_decisions": False})
@@ -62,11 +64,12 @@ def test_the_switch_is_written_to_the_row_and_read_back(
         [],
     )
     assert _shown(control_plane_url, named) == (False, False)
-    _, stored = _rows(ch_client, org, ns)
+    stored = _row(ch_client, org, ns)
+    assert stored["version"] > seeded["version"]
     assert json.loads(stored["options_json"]) == {"mine_decisions": False}
     # The seeded row is in the form that names its items in its config alone; a rewrite
     # names its kind and items in their own columns too, and carries the rest.
-    rewritten = ("options_json", "items_json", "source_kind")
+    rewritten = ("options_json", "items_json", "source_kind", "version")
     assert {k: v for k, v in stored.items() if k not in rewritten} == {
         k: v for k, v in seeded.items() if k not in rewritten
     }
@@ -74,13 +77,15 @@ def test_the_switch_is_written_to_the_row_and_read_back(
 
     again = _post(control_plane_url, "knowledge.source.update", {**named, "mine_decisions": False})
     assert again.status_code == 200, again.text
-    assert len(_rows(ch_client, org, ns)) == 2
+    assert _row(ch_client, org, ns)["version"] == stored["version"]
 
     on = _post(control_plane_url, "knowledge.source.update", {**named, "mine_decisions": True})
     assert on.status_code == 200, on.text
     assert _shown(control_plane_url, named) == (True, True)
-    # Only the options differ from the row that was off.
-    assert _rows(ch_client, org, ns)[-1] == {**stored, "options_json": "{}"}
+    # Only the options and the version differ from the row that was off.
+    last = _row(ch_client, org, ns)
+    assert last["version"] > stored["version"]
+    assert last == {**stored, "options_json": "{}", "version": last["version"]}
 
     # An update that names nothing to change is refused as before.
     nothing = _post(control_plane_url, "knowledge.source.update", named)

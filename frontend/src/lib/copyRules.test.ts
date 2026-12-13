@@ -2,35 +2,52 @@ import { describe, expect, it } from "vitest";
 import type { CopyRule, CopyRuleConditions, CopyRuleRun } from "../api/copyRules";
 import { escapeRegExp, opNames, repositoryText } from "../test/opNames";
 import {
+  DAILY_HOURS,
   EMPTY_FORM,
   FAILED_OUTCOME,
+  LIMITS,
   OUTCOME_WORDS,
+  REVISE_ENDS_SCHEDULE,
   RULE_ID,
+  RUNS_OFF,
   RUN_BOUNDS,
   RUN_BUSY,
   RUN_REFUSED,
   RUN_TOO_WIDE,
+  SCHEDULE_HINT,
+  SCHEDULE_IGNORED,
+  SCHEDULE_LABEL,
+  SCHEDULE_NEEDS_ENABLED,
+  SCHEDULE_SWITCH,
   TRUNCATED,
   UNKNOWN_OUTCOME,
   UNREADABLE,
   conditionsWords,
   formOf,
   heldBack,
+  lastRunCounts,
   noPastRuns,
   outcomeWords,
+  pastBy,
   pastKind,
   pastProposed,
   pastRun,
+  WITHHELD,
   previewSummary,
   proposeLabel,
   ruleWords,
   runRefusal,
   runSummary,
   runUnavailable,
+  runWords,
   sameConditions,
+  scheduleUnavailable,
+  scheduleWords,
+  scheduled,
   selects,
   shownOf,
   toConditions,
+  undecidedWords,
   whoDecides,
   whoReads,
 } from "./copyRules";
@@ -47,6 +64,7 @@ const ALL: CopyRuleConditions = {
   verified: true,
   updated_within_days: 30,
   agent: "planner",
+  served_to: { readers: 3, within_days: 14 },
 };
 
 const rule = (over: Partial<CopyRule> = {}): CopyRule => ({
@@ -73,10 +91,14 @@ describe("conditionsWords", () => {
     expect(conditionsWords({ pinned: true, updated_within_days: 30 })).toBe("pinned; updated in the last 30 days");
     expect(conditionsWords({ pinned: true, updated_within_days: 1 })).toBe("pinned; updated in the last day");
     expect(conditionsWords({ pinned: true, agent: "planner" })).toBe("pinned; from agent planner");
+    expect(conditionsWords({ pinned: true, served_to: { readers: 1, within_days: 1 } })).toBe(
+      "pinned; served to at least 1 reader in 1 day",
+    );
     // Every condition, in the order a rule states them, whatever the order of the keys.
     const together =
       "type decision; key starts with team/; has all of: a, b; has any of: c, d; pinned; " +
-      "verified by another person; updated in the last 30 days; from agent planner";
+      "verified by another person; updated in the last 30 days; from agent planner; " +
+      "served to at least 3 readers in 14 days";
     expect(conditionsWords(ALL)).toBe(together);
     expect(conditionsWords(Object.fromEntries(Object.entries(ALL).reverse()))).toBe(together);
     // No operation is rendered, and no condition by its field name (the ones that are not
@@ -99,7 +121,12 @@ describe("conditionsWords", () => {
     expect(conditionsWords({ tags_all: "a" })).toBeNull();
     expect(conditionsWords({ key_prefix: "" })).toBeNull();
     expect(conditionsWords({ pinned: true, updated_within_days: 0 })).toBeNull();
-    // A window or an agent alone selects nothing a rule may select.
+    // A served-to condition with a key this dashboard does not know, or without a number.
+    expect(conditionsWords({ pinned: true, served_to: { readers: 3, within_days: 30, consumer: "cli" } })).toBeNull();
+    expect(conditionsWords({ pinned: true, served_to: { readers: 3 } })).toBeNull();
+    expect(conditionsWords({ pinned: true, served_to: 3 })).toBeNull();
+    // A window, an agent or served-to alone selects nothing a rule may select.
+    expect(conditionsWords({ served_to: { readers: 3, within_days: 30 } })).toBeNull();
     expect(conditionsWords({ agent: "planner", updated_within_days: 30 })).toBeNull();
     expect(conditionsWords({})).toBeNull();
   });
@@ -136,6 +163,8 @@ describe("the rule form", () => {
         verified: false,
         days: "30",
         agent: " planner ",
+        servedReaders: "",
+        servedDays: "",
       }),
     ).toEqual({
       memory_type: "decision",
@@ -145,6 +174,21 @@ describe("the rule form", () => {
       updated_within_days: 30,
       agent: " planner ",
     });
+  });
+
+  // Fails if one number alone is sent as a condition, or if a stored condition does not
+  // come back to the two fields: a revise would save the rule without it.
+  it("served_to goes to the body and comes back to the form", () => {
+    const form = { ...EMPTY_FORM, pinned: true, servedReaders: " 3 ", servedDays: "30" };
+    const body = toConditions(form);
+    expect(body).toEqual({ pinned: true, served_to: { readers: 3, within_days: 30 } });
+    expect(formOf(body)).toEqual({ ...form, servedReaders: "3" });
+    expect(formOf({ pinned: true })).toEqual({ ...EMPTY_FORM, pinned: true });
+    // One number alone states no condition; the dialog refuses the save.
+    expect(toConditions({ ...EMPTY_FORM, pinned: true, servedReaders: "3" })).toEqual({ pinned: true });
+    expect(toConditions({ ...EMPTY_FORM, pinned: true, servedDays: "30" })).toEqual({ pinned: true });
+    expect(selects({ served_to: { readers: 3, within_days: 30 } })).toBe(false);
+    expect(LIMITS).toMatchObject({ readers: 20, servedDays: 90 });
   });
 
   it("needs one selecting condition: a window or an agent alone is none", () => {
@@ -441,6 +485,163 @@ describe("what a preview and a run say", () => {
   });
 });
 
+// What a rule's schedule and its last unattended run say.
+
+/** The outcome and reason pairs an unattended run is recorded with, read from the server's
+ *  source. Null in a frontend-only checkout. */
+async function serverRunReasons(): Promise<[string, string][] | null> {
+  const domain = await repositoryText("server", "memory/domain/copy_rules.py");
+  if (domain === null) return null;
+  const block = /^RUN_REASONS: [^\n]*= \{\n([\s\S]*?)^\}/m.exec(domain)?.[1];
+  if (block === undefined) throw new Error("RUN_REASONS is not in server/memory/domain/copy_rules.py");
+  // `"refused": ("owner_lost_access", …)`, each code under a comment that says what it means.
+  return [...block.replace(/^\s*#.*$/gm, "").matchAll(/"(\w+)": \(([^)]*)\)/g)].flatMap((m) =>
+    [...m[2].matchAll(/"(\w*)"/g)].map((code): [string, string] => [m[1], code[1]]),
+  );
+}
+
+const UNKNOWN_RUN = (code: string) => `Stopped for a reason this dashboard does not know (${code}).`;
+
+describe("runWords", () => {
+  // Fails when the server's block is gone or lost an outcome, when a refused run's code
+  // reads as one the dashboard does not know, or when a waiting or failed run says nothing.
+  it("every reason code the server defines has a sentence", async () => {
+    const pairs = await serverRunReasons();
+    if (pairs !== null) {
+      expect(new Set(pairs.map(([outcome]) => outcome))).toEqual(new Set(["ran", "waiting", "refused", "failed"]));
+      expect(pairs.filter(([outcome]) => outcome === "refused").length).toBeGreaterThan(0);
+      for (const [outcome, reason] of pairs) {
+        const said = runWords(outcome, reason);
+        if (outcome === "ran") expect(said, `${outcome}/${reason}`).toBeNull();
+        else {
+          expect(said, `${outcome}/${reason}`).not.toBeNull();
+          expect(said, `${outcome}/${reason}`).not.toMatch(/does not know/);
+        }
+      }
+    }
+    // The sentences, each under its outcome and code.
+    expect(runWords("ran", "")).toBeNull();
+    const waiting = "Waiting: 25 proposals undecided. Decide some and the next run proposes more.";
+    expect(runWords("waiting", "deferred")).toBe(waiting);
+    // A viewer whose reason is withheld still reads why the run proposed nothing.
+    expect(runWords("waiting", null)).toBe(waiting);
+    expect(waiting).toContain(String(RUN_BOUNDS.pending));
+    const stopped = {
+      owner_lost_access: "Stopped: the owner no longer reads the source or writes here by a grant.",
+      owner_revoked: "Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.",
+      restricted: "Stopped: a scheduled run never reads a restricted namespace.",
+      rule_too_wide: "Stopped: the rule selects more than 1,000 memories. Narrow it.",
+      usage_unavailable: "Stopped: read receipts are off, so the served-to condition cannot be checked.",
+      conditions_unreadable: "Stopped: this server cannot read what the rule selects.",
+    };
+    for (const [reason, sentence] of Object.entries(stopped)) expect(runWords("refused", reason)).toBe(sentence);
+    expect(runWords("failed", "standing_unverified")).toBe(
+      "Failed: the owner's access could not be checked. It is tried again within the hour.",
+    );
+    expect(runWords("failed", "error")).toBe("Failed. It is tried again within the hour.");
+    expect(runWords("failed", "usage_unavailable")).toBe("Failed. It is tried again within the hour.");
+    // A reason the server withheld is never guessed from the outcome.
+    const withheld = "Stopped. The reason is shown to the rule's owner and to readers of the source.";
+    expect(runWords("refused", null)).toBe(withheld);
+    expect(runWords("failed", null)).toBe(withheld);
+    expect(runWords("refused", undefined)).toBe(withheld);
+  });
+
+  // Fails when a later build's code reads as a known one, or is hidden.
+  it("a code the dashboard does not know is said with the code", () => {
+    expect(runWords("refused", "later_code")).toBe(UNKNOWN_RUN("later_code"));
+    expect(runWords("later_outcome", "deferred")).toBe(UNKNOWN_RUN("later_outcome"));
+    expect(runWords("later_outcome", null)).toBe(UNKNOWN_RUN("later_outcome"));
+    expect(runWords("refused", "")).toBe(UNKNOWN_RUN("refused"));
+    // A code of another outcome is not this one's.
+    expect(runWords("refused", "standing_unverified")).toBe(UNKNOWN_RUN("standing_unverified"));
+    // Named as a property every object inherits.
+    expect(runWords("refused", "toString")).toBe(UNKNOWN_RUN("toString"));
+    expect(runWords("constructor", "")).toBe(UNKNOWN_RUN("constructor"));
+    // A failed run is tried again whatever its code.
+    expect(runWords("failed", "later_code")).toBe("Failed. It is tried again within the hour.");
+    expect(runWords("failed", "toString")).toBe("Failed. It is tried again within the hour.");
+  });
+
+  // Fails when a sentence about a schedule or a run names an operation, a field of the wire
+  // models or a reason code.
+  it("no run sentence holds a server field name", async () => {
+    const pairs = (await serverRunReasons()) ?? [];
+    const server = await serverOutcomes();
+    const { names } = await opNames();
+    const wire = [...pairs.flat(), ...(server?.fields ?? [])].filter((w) => w.includes("_"));
+    if (server !== null) expect(wire).toEqual(expect.arrayContaining(["schedule_hours", "next_due", "rule_too_wide"]));
+    const banned = new RegExp(`(${[...names, ...wire].map(escapeRegExp).join("|")})`);
+    const said = [
+      ...pairs.map(([outcome, reason]) => runWords(outcome, reason)).filter((s) => s !== null),
+      runWords("refused", null),
+      runWords("failed", "error"),
+      ...[24, 1, 6, 0].flatMap((hours) =>
+        [true, false].map((enabled) =>
+          scheduleWords({ enabled, schedule: hours ? { ...SCHEDULE, every_hours: hours } : null }),
+        ),
+      ),
+      lastRunCounts({ applied: 3, failed: 2 }),
+      undecidedWords({ pending: 4 }),
+      scheduleUnavailable({ truncated: true }),
+      scheduleUnavailable({ truncated: null }),
+      SCHEDULE_SWITCH,
+      SCHEDULE_LABEL,
+      SCHEDULE_HINT,
+      SCHEDULE_NEEDS_ENABLED,
+      SCHEDULE_IGNORED,
+      RUNS_OFF,
+      REVISE_ENDS_SCHEDULE,
+      ...["manual", "schedule", "request"].map((trigger) => pastKind({ run: true, trigger })),
+    ];
+    for (const sentence of said) {
+      expect(sentence).not.toBe("");
+      expect(sentence).not.toMatch(banned);
+    }
+  });
+});
+
+const SCHEDULE = { every_hours: 24, revision: 3, consented_at: "2026-03-05T10:00:00", live: true };
+
+describe("a rule's schedule in words", () => {
+  // Fails when an interval reads as daily, a paused rule as running, or a rule a server
+  // answered without a schedule as scheduled.
+  it("says daily, the interval, paused and not scheduled", () => {
+    expect(scheduleWords({ enabled: true, schedule: SCHEDULE })).toBe("Scheduled daily");
+    expect(scheduleWords({ enabled: true, schedule: { ...SCHEDULE, every_hours: 6 } })).toBe("Runs every 6 hours");
+    expect(scheduleWords({ enabled: true, schedule: { ...SCHEDULE, every_hours: 1 } })).toBe("Runs every hour");
+    expect(scheduleWords({ enabled: true, schedule: { ...SCHEDULE, every_hours: 720 } })).toBe("Runs every 720 hours");
+    expect(scheduleWords({ enabled: false, schedule: { ...SCHEDULE, live: false } })).toBe("Scheduled daily; paused");
+    expect(scheduleWords({ enabled: false, schedule: { ...SCHEDULE, every_hours: 6, live: false } })).toBe(
+      "Runs every 6 hours; paused",
+    );
+    for (const schedule of [null, undefined, { ...SCHEDULE, every_hours: 0 }]) {
+      expect(scheduleWords({ enabled: true, schedule })).toBe("Not scheduled");
+      expect(scheduleWords({ enabled: false, schedule })).toBe("Not scheduled");
+      expect(scheduled({ schedule })).toBe(false);
+    }
+    expect(scheduled({ schedule: SCHEDULE })).toBe(true);
+    // The switch schedules daily, and the server takes that interval.
+    expect(DAILY_HOURS).toBe(24);
+  });
+
+  // Fails when a write that failed is left out of the line, or a zero is printed for it.
+  it("says what the last run proposed and what is undecided", () => {
+    expect(lastRunCounts({ applied: 3, failed: 0 })).toBe("proposed 3");
+    expect(lastRunCounts({ applied: 1234, failed: 2 })).toBe("proposed 1,234, 2 could not be written");
+    expect(lastRunCounts({ applied: 0, failed: 0 })).toBe("proposed 0");
+    expect(undecidedWords({ pending: 25 })).toBe("Undecided: 25");
+  });
+
+  // Fails when a rule that selects more than a run covers, or an answer that does not say
+  // it is whole, can be scheduled; or when a preview with nothing new cannot.
+  it("a schedule needs a whole preview and not something to propose", () => {
+    expect(scheduleUnavailable({ truncated: false })).toBeNull();
+    expect(scheduleUnavailable({ truncated: true })).toBe("Narrow the rule first.");
+    expect(scheduleUnavailable({ truncated: null })).toBe("Source counts withheld.");
+  });
+});
+
 describe("pastRun", () => {
   const subject = {
     rule_id: "runbooks",
@@ -459,11 +660,34 @@ describe("pastRun", () => {
     truncated: false,
     reasons: { deferred: 1, pending: 2, collision: 2 },
   };
+  // A record that carries its source counts, and names neither what started it nor on
+  // whose authority it ran.
+  const whole = { withheld: false, trigger: null, authorizedBy: null };
+  // The same record as a reader without the rule's source namespace gets it.
+  const scoped = {
+    rule_id: "runbooks",
+    revision: 3,
+    conditions_sha256: "c".repeat(64),
+    from_namespace: "ops",
+    dry_run: true,
+    applied: 0,
+    failed: 0,
+    pending: 1,
+    source_counts: "withheld",
+  };
 
   it("reads a preview's and a run's record", () => {
-    expect(pastRun(subject)).toEqual({ rule: "runbooks", revision: 3, run: false, proposed: 4, held: 4, failed: 0 });
+    expect(pastRun(subject)).toEqual({
+      rule: "runbooks",
+      revision: 3,
+      run: false,
+      proposed: 4,
+      held: 4,
+      failed: 0,
+      ...whole,
+    });
     // A preview proposed nothing: its count says what a run would have.
-    const preview = { rule: "runbooks", revision: 3, run: false, proposed: 1234, held: 0, failed: 0 };
+    const preview = { rule: "runbooks", revision: 3, run: false, proposed: 1234, held: 0, failed: 0, ...whole };
     expect([pastKind(preview), pastProposed(preview)]).toEqual(["Preview", "1,234 would be"]);
     expect([pastKind({ ...preview, run: true }), pastProposed({ ...preview, run: true })]).toEqual(["Run", "1,234"]);
     expect(noPastRuns(90)).toBe("No previews or runs in the last 90 days.");
@@ -474,6 +698,7 @@ describe("pastRun", () => {
       proposed: 4,
       held: 4,
       failed: 1,
+      ...whole,
     });
   });
 
@@ -482,7 +707,15 @@ describe("pastRun", () => {
   it("calls only a record that says it wrote a run, and reads none it cannot", () => {
     // A record of a server that only previewed says nothing of writing.
     const { dry_run: _, applied: __, failed: ___, pending: ____, ...older } = subject;
-    expect(pastRun(older)).toEqual({ rule: "runbooks", revision: 3, run: false, proposed: 4, held: 4, failed: 0 });
+    expect(pastRun(older)).toEqual({
+      rule: "runbooks",
+      revision: 3,
+      run: false,
+      proposed: 4,
+      held: 4,
+      failed: 0,
+      ...whole,
+    });
     expect(pastRun({ ...subject, dry_run: "false" })?.run).toBe(false);
     expect(pastRun({})).toBeNull();
     expect(pastRun({ ...subject, rule_id: 7 })).toBeNull();
@@ -490,5 +723,89 @@ describe("pastRun", () => {
     expect(pastRun({ ...subject, refused: null })).toBeNull();
     // A run whose record does not say how many it proposed.
     expect(pastRun({ ...subject, dry_run: false, applied: undefined })).toBeNull();
+  });
+
+  // Fails when a record without its source counts is dropped as unreadable, or a run's
+  // proposals, which were written into this namespace, are withheld with them.
+  it("a run whose source counts are withheld still shows its rule, revision and proposed count", () => {
+    const run = pastRun({ ...scoped, dry_run: false, applied: 4, failed: 1, applied_rows: [] });
+    expect(run).toEqual({
+      rule: "runbooks",
+      revision: 3,
+      run: true,
+      proposed: 4,
+      held: null,
+      failed: 1,
+      withheld: true,
+      trigger: null,
+      authorizedBy: null,
+    });
+    expect(run && [pastKind(run), pastProposed(run)]).toEqual(["Run", "4"]);
+    // A run whose record does not say how many it proposed, and one that names no rule.
+    expect(pastRun({ ...scoped, dry_run: false, applied: undefined })).toBeNull();
+    expect(pastRun({ source_counts: "withheld" })).toBeNull();
+    // Another value of the mark is no mark: the record is read whole, and lacks its counts.
+    expect(pastRun({ ...scoped, source_counts: "served" })).toBeNull();
+  });
+
+  // Fails when a withheld count reads as zero.
+  it("a withheld preview reads withheld for what it would propose and what it held back", () => {
+    const preview = pastRun(scoped);
+    expect(preview).toEqual({
+      rule: "runbooks",
+      revision: 3,
+      run: false,
+      proposed: null,
+      held: null,
+      failed: 0,
+      withheld: true,
+      trigger: null,
+      authorizedBy: null,
+    });
+    expect(WITHHELD).toBe("withheld");
+    expect(preview && [pastKind(preview), pastProposed(preview)]).toEqual(["Preview", "withheld"]);
+    // A count the server left in by mistake is not read: the mark decides.
+    expect(pastRun({ ...scoped, would_apply: 4, noop: 3, refused: 2 })).toEqual(preview);
+  });
+
+  // Fails when a scheduled or a requested run reads as the owner's own, when a record that
+  // names no trigger reads as anything but a run, when the authorizer is lost with the
+  // source counts, or when By names the account that asked as the authority.
+  it("reads what started a run and on whose authority it ran", () => {
+    const ran = { ...subject, dry_run: false, would_apply: 0, applied: 2 };
+    const olga = "olga@example.com";
+    const kinds = (trigger: unknown) => {
+      const past = pastRun({ ...ran, trigger, authorized_by: olga });
+      return past && [past.trigger, past.authorizedBy, pastKind(past)];
+    };
+    expect(kinds("manual")).toEqual(["manual", olga, "Run"]);
+    expect(kinds("schedule")).toEqual(["schedule", olga, "Scheduled"]);
+    expect(kinds("request")).toEqual(["request", olga, "Requested"]);
+    expect(kinds(undefined)).toEqual([null, olga, "Run"]);
+    expect(kinds(7)).toEqual([null, olga, "Run"]);
+    // A preview is a preview whatever its record names.
+    const preview = pastRun({ ...subject, trigger: "schedule" });
+    expect(preview && pastKind(preview)).toBe("Preview");
+    // The record of a run keeps both where the source's counts are withheld.
+    expect(pastRun({ ...scoped, dry_run: false, applied: 2, trigger: "request", authorized_by: olga })).toMatchObject({
+      withheld: true,
+      trigger: "request",
+      authorizedBy: olga,
+    });
+    expect(pastRun({ ...ran, authorized_by: "" })?.authorizedBy).toBeNull();
+
+    const by = (trigger: string | null, authorizedBy: string | null, actor: string) =>
+      pastBy(
+        { ...whole, rule: "runbooks", revision: 3, run: true, proposed: 2, held: 0, failed: 0, trigger, authorizedBy },
+        actor,
+      );
+    // The authorizer when the record holds one, else who made the call.
+    expect(by("manual", olga, olga)).toEqual({ authorizer: olga, requester: null });
+    expect(by(null, null, olga)).toEqual({ authorizer: olga, requester: null });
+    expect(by("schedule", olga, "loom-worker")).toEqual({ authorizer: olga, requester: null });
+    // A requested run names who asked beside the owner it ran for.
+    expect(by("request", olga, "svc-sync")).toEqual({ authorizer: olga, requester: "svc-sync" });
+    // A record this dashboard cannot read names who made the call.
+    expect(pastBy(null, olga)).toEqual({ authorizer: olga, requester: null });
   });
 });

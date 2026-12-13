@@ -1,11 +1,12 @@
 """What every source reader keeps, whatever its protocol. A case is one reader kind over
-a scripted upstream: the mapped reader and the sitemap reader."""
+a scripted upstream: the mapped reader, the sitemap reader and the table reader."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -20,6 +21,8 @@ from loom_source_worker.sync_types import (
 )
 from site_fakes import Site, index, profile, urlset
 from site_fakes import page as html_page
+from table_fakes import START_MS, Row, Table, secret
+from table_fakes import profile as table_profile
 
 _LIST = ToolDefinition("list", {"type": "object"}, {"type": "object"}, True)
 _GET = ToolDefinition("get", {"type": "object"}, {"type": "object"}, True)
@@ -149,6 +152,9 @@ class _MappedCase:
             MappedReader(_mapping(selected), self.upstream, items=[], scope=""),
         ]
 
+    def remove_missing(self) -> None:
+        """The server never had `missing`."""
+
     def lose_scope(self) -> None:
         self.upstream.readable = False
 
@@ -197,13 +203,51 @@ class _SitemapCase:
             elsewhere.reader(),
         ]
 
+    def remove_missing(self) -> None:
+        """The origin never had `missing`."""
+
     def lose_scope(self) -> None:
         self.site.lost = True
 
 
-@pytest.fixture(params=[_MappedCase, _SitemapCase])
-def case(request: pytest.FixtureRequest) -> Any:
-    return request.param()
+class _TableCase:
+    """The table reader over a scripted ClickHouse: five rows, listed two a page."""
+
+    missing, present = "page-9", "page-1"
+
+    def __init__(self, directory: Path) -> None:
+        self.texts = [f"The whole text of page {n}." for n in range(1, 6)] + ["Title of page-1"]
+        self.table = Table(
+            [
+                Row(f"page-{n}", START_MS + n * 1000, body=text, title=f"Title of page-{n}")
+                for n, text in enumerate(self.texts[:5], start=1)
+            ]
+        )
+        password = secret(directory / "password", "a-password")
+        self.profile = table_profile(password, "deleted", page_rows=2)
+
+    def reader(self) -> SourceReader:
+        return self.table.reader(self.profile)
+
+    def bounded_reader(self) -> SourceReader:
+        """A reader whose call stops after two of the listing's three pages."""
+        return self.table.reader(self.profile, pages_per_call=2)
+
+    def partial_readers(self) -> list[SourceReader]:
+        """The one way this reader's listing falls short of naming every row."""
+        return [self.bounded_reader()]
+
+    def remove_missing(self) -> None:
+        """A row is gone only when the table says so: it marks `missing` deleted."""
+        self.table.rows.append(Row(self.missing, START_MS + 9000, deleted=1))
+
+    def lose_scope(self) -> None:
+        self.table.down = True
+
+
+@pytest.fixture(params=[_MappedCase, _SitemapCase, _TableCase])
+def case(request: pytest.FixtureRequest, tmp_path: Path) -> Any:
+    return request.param(tmp_path) if request.param is _TableCase else request.param()
 
 
 async def _pages(
@@ -215,6 +259,7 @@ async def _pages(
 async def test_gone_needs_the_scope_to_stay_readable(case: Any) -> None:
     reader = case.reader()
     await _pages(reader)
+    case.remove_missing()
     assert await reader.removed(case.missing, deadline=_soon()) == "gone"
     assert await reader.removed(case.present, deadline=_soon()) == "present"
     # A reader that has read nothing from its scope has no evidence for a removal.

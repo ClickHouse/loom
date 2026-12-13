@@ -643,6 +643,7 @@ def test_every_writer_memory_operation_is_a_counted_write() -> None:
     assert set(bulk) == capacity.BULK_WRITES and not set(single) & set(bulk)
     # One request of each can write many rows (touch: up to 1000 keys).
     assert {"memory.touch", "memory.apply", "memory.consolidate"} <= set(bulk)
+    assert "memory.consolidate_apply" in bulk  # one request retires each cluster's members
     # Every bulk name is a live write-class operation, so a renamed one cannot fall out.
     for name in capacity.BULK_WRITES:
         assert not OPERATIONS_BY_NAME[name].read_only, name

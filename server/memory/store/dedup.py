@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.domain.search_types import RowKey
@@ -119,6 +120,7 @@ class CanonicalRow:
     valid_at: str
     agent: str = ""
     sensitivity: str = ""
+    content_sha256: str = ""
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> CanonicalRow:
@@ -137,6 +139,7 @@ class CanonicalRow:
             valid_at=_s(r, "valid_at"),
             agent=_s(r, "agent"),
             sensitivity=_s(r, "sensitivity"),
+            content_sha256=hash_text(r.get("content_sha256")),
         )
 
 
@@ -353,9 +356,9 @@ async def status_by_rows(
     from its own row. The pooled rows only, a slice of them per statement.
 
     Never with sequential consistency, even inside a read-your-writes scope
-    (one opens for a namespace this process wrote moments ago): under it the
-    statement fetches fresh parts from object storage on every call (p50 72 /
-    p90 429 ms against 13 ms without). A row whose duplicate verdict landed a
+    (one opens for a namespace written moments ago): under it the statement
+    fetches fresh parts from object storage on every call (p50 72 / p90 429 ms
+    against 13 ms without). A row whose duplicate verdict landed a
     moment ago is served once more at worst; its own mirror row already
     carries the status.
 
@@ -399,8 +402,8 @@ async def canonical_rows_by_ids(
     the canonical that answers for a hidden duplicate.
     Returns nothing for an id whose row is gone or no longer active, so the
     caller drops the duplicate without a substitute. Malformed ids are
-    skipped rather than bound. A canonical outside `scope` is not returned:
-    to this read it is gone."""
+    skipped rather than bound, and the rest go a form field of ids a statement. A
+    canonical outside `scope` is not returned: to this read it is gone."""
     ids = _uuid_strings(memory_ids)
     nss = sorted({str(n) for n in namespaces if n})
     if not ids or not nss:
@@ -408,11 +411,12 @@ async def canonical_rows_by_ids(
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "nss": nss, "ids": ids}
     in_scope = scope_and(scope, params)
-    rows = await ch.query_all(
+    rows = await query_all_sliced(
+        ch,
         f"""
         SELECT namespace, toString(memory_id) AS canonical_id, memory_key, memory_type,
                value, tags, version, agent, session_id, user_id, source_class, sensitivity,
-               toString(created_at) AS created_at,
+               content_sha256, toString(created_at) AS created_at,
                toString(coalesce(valid_at, toDateTime(0))) AS valid_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
@@ -424,7 +428,8 @@ async def canonical_rows_by_ids(
         LIMIT 1 BY namespace, memory_id
         SETTINGS select_sequential_consistency = 0
         """,
-        params=params,
+        params,
+        "ids",
     )
     return [CanonicalRow.from_row(r) for r in rows]
 

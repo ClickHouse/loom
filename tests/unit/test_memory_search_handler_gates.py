@@ -439,6 +439,57 @@ async def test_derived_aggregate_injected_as_first_result_row(search_env) -> Non
     assert out.abstain is False
 
 
+@pytest.mark.parametrize("llm_free", [False, True], ids=["llm", "llm-free"])
+async def test_a_broadened_aggregate_expands_its_predicate_once(
+    search_env, monkeypatch: pytest.MonkeyPatch, llm_free: bool
+) -> None:
+    """The category matches nothing, so the aggregate reads twice; the predicate's
+    synonyms are asked for once and both reads get the same set."""
+    import server.llm.client as llm_client
+    import server.memory.app.retrieval as msearch
+    import server.memory.app.search_llm as sllm
+    from server.memory.domain.search_text import canonicalize_verb
+
+    synonym_calls: list[str] = []
+
+    class _FailingSynonyms:
+        model = "failing"
+
+        async def complete(self, system: str = "", user: str = "", **kw: Any) -> Any:
+            if user.startswith("verb:"):
+                synonym_calls.append(user)
+                raise RuntimeError("synonym call failed")
+            return SimpleNamespace(text="hypothetical answer")
+
+    calls: list[dict[str, Any]] = []
+
+    async def category_misses(ch: Any, **kw: Any) -> dict | None:
+        calls.append(kw)
+        if kw["category"] is not None:
+            return None
+        return {"count": 2, "sum": 40.0, "avg": 20.0, "items": []}
+
+    sllm._VERB_SYNONYM_CACHE.clear()
+    monkeypatch.setattr(llm_client, "get_llm_client", lambda: _FailingSynonyms())
+    monkeypatch.setattr(msearch, "fetch_derived_aggregate", category_misses)
+    search_env.hits = [_svc_hit("book_a", sim=0.80, rank=0.8)]
+    posture = {"retrieval_budget": "fast"} if llm_free else {}
+    out = await _run(
+        search_env,
+        query="how much did I spend on books in total?",
+        observation_date="2023-07-15",
+        **posture,
+    )
+    assert [c["category"] for c in calls] == ["books", None]
+    assert out.derived_aggregate is not None and out.derived_aggregate["category_broadened"]
+    if llm_free:
+        assert synonym_calls == []
+        assert [c["verbs"] for c in calls] == [None, None]
+    else:
+        assert len(synonym_calls) == 1
+        assert [c["verbs"] for c in calls] == [[canonicalize_verb("spend")]] * 2
+
+
 async def test_temporal_diff_injected_as_pinned_first_row(search_env) -> None:
     search_env.hits = [_svc_hit("ev_a", sim=0.80, rank=0.8), _svc_hit("ev_b", sim=0.70, rank=0.7)]
     search_env.fetch_temporal_diff_result = {
@@ -625,7 +676,7 @@ def llm_attempts(search_env, monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return []
 
     monkeypatch.setattr(sllm, "extract_query_triples_llm", no_triples)
-    monkeypatch.setattr(sllm, "_VERB_SYNONYM_CACHE", type(sllm._VERB_SYNONYM_CACHE)())
+    sllm._VERB_SYNONYM_CACHE.clear()
     monkeypatch.setattr(msearch, "fetch_derived_aggregate", fetch_derived_aggregate)
     search_env.hits = [_svc_hit("a", sim=0.80, rank=0.8), _svc_hit("b", sim=0.40, rank=0.4)]
     return attempts
@@ -710,8 +761,8 @@ async def test_a_context_pack_makes_no_llm_call(
         return (reranker, "")  # builtin:openai is an LLM; builtin:cohere a rerank service
 
     monkeypatch.setattr(rerank_mod, "get_namespace_rerank_config", namespace_rerank)
-    import server.knowledge.app.conversations as conversations_mod
     import server.knowledge.app.knowledge_search as knowledge_mod
+    import server.knowledge.app.session_search as session_search_mod
     import server.memory.app.search as search_mod
 
     searched: list[Any] = []
@@ -729,7 +780,7 @@ async def test_a_context_pack_makes_no_llm_call(
 
     for mod, name in (
         (knowledge_mod, "run_checked_search"),
-        (conversations_mod, "handle_conversation_search"),
+        (session_search_mod, "search"),
     ):
         monkeypatch.setattr(mod, name, recorded(name, getattr(mod, name)))
     search = search_mod.handle_memory_search
@@ -750,7 +801,7 @@ async def test_a_context_pack_makes_no_llm_call(
     assert llm_attempts == []
     assert "memories" in out.sections  # answered from the vector query alone
     # The opt-in sections ran (an empty one that raised would pass the check above).
-    assert {"run_checked_search", "handle_conversation_search"} <= set(ran)
+    assert {"run_checked_search", "search"} <= set(ran)
     assert searched  # the memories search, and the procedures section's
     for search_out in searched:
         _assert_plans_no_llm(search_out)
@@ -767,6 +818,28 @@ async def test_a_debug_pack_never_asks_the_retry_judge(search_env, llm_attempts)
         ContextPackInput(org="o", namespace="ns", agent="a", query="what is my plan", mode="debug")
     )
     assert "judge" not in llm_attempts
+
+
+def test_an_llm_free_read_collects_no_set_expansion_phrases() -> None:
+    # Each phrase is another embedding call and another vector leg. A pack's read is
+    # LLM-free whatever its recipe; `_llm_free` is how context.pack marks it.
+    from server.memory.app.search.plan import _collect_set_expansion
+
+    question = "how many siblings and children do I have?"
+    work: dict[str, Any] = {}
+    plain = MemorySearchInput(org="o", namespace="ns", agent="a", query=question)
+    assert _collect_set_expansion(plain, work) == [
+        "has a sister",
+        "has a brother",
+        "has a son",
+        "has a daughter",
+    ]
+    assert work["set_expansion_phrases"] == 4
+    pack = MemorySearchInput(org="o", namespace="ns", agent="a", query=question)
+    pack._llm_free = True
+    fast = MemorySearchInput(org="o", namespace="ns", agent="a", query=question, recipe="fast")
+    for read in (pack, fast):
+        assert _collect_set_expansion(read, work) == [] and work["set_expansion_phrases"] == 0
 
 
 async def test_off_the_llm_free_posture_the_judge_runs_on_the_same_hits(
@@ -1271,7 +1344,9 @@ async def test_a_moved_memory_is_never_cut_by_a_tier_and_a_date_order_stays(
         for h in pool:
             h._code_ranked_down = h.memory_key == "stale"
 
-    async def recent(hits: list[Any], input: Any, counted: Any) -> tuple[list[Any], int]:
+    async def recent(
+        hits: list[Any], input: Any, counted: Any, *, work: Any
+    ) -> tuple[list[Any], int]:
         # two tier rows ahead of the similarity hits, cut to top_k as the tier window does
         tier = []
         for key in ("r1", "r2"):

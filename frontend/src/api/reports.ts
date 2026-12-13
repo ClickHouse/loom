@@ -1,7 +1,10 @@
 // The problem report clients, imported from here rather than through the `api.ts` barrel:
-// only the Review queue's Reports tab and the stewardship review dialog call them.
+// only the Review queue's Reports tab, the stewardship review dialog and the report dialog
+// call them.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
+import { ApiError } from "../lib/errors";
+import { isOpAbsent } from "../lib/opAbsent";
 
 type Scope = Pick<Identity, "org" | "namespace">;
 
@@ -26,6 +29,31 @@ export interface ReportRow {
   assignee?: string;
   created_at: string;
   updated_at: string;
+}
+
+/** One hit of the search a report names. */
+export interface SearchReferenceHit {
+  kind: string;
+  /** A memory's key or a document's address. */
+  key: string;
+  /** The version or revision the caller named, as decimal text; "0" for none. */
+  version_text?: string;
+  /** The read record held this item under the report's request id, for the reporter's
+   *  token, when the report was filed. */
+  recorded?: boolean;
+}
+
+/** The search behind a report with no target, as the report's caller stated it: the server
+ *  confirms none of it. `hits` are the ones the caller may know of; the rest are left out,
+ *  uncounted. */
+export interface SearchReference {
+  request_id: string;
+  op: string;
+  abstain_code?: string;
+  term_leg?: string;
+  retrieval_risk?: string;
+  degraded?: string[];
+  hits?: SearchReferenceHit[];
 }
 
 /** One report as its reporter or an administrator reads it. The server leaves out the
@@ -57,6 +85,9 @@ export interface ReportDetail extends ReportRow {
   target_agent?: string;
   target_user_id?: string;
   target_session_id?: string;
+  /** The search a report with no target names; none when its reporter named none, and
+   *  from a server one release behind. */
+  search?: SearchReference | null;
 }
 
 export interface ReportList {
@@ -67,31 +98,81 @@ export interface ReportList {
   ignored_args?: string[];
 }
 
-/** POST /v1/knowledge.reports.list (viewer): the namespace's reports for an administrator,
- *  the reports the caller filed for anyone else, the latest change first. Every filter runs
- *  on the server, which also decides whose reports the caller reads: no person is named
- *  here, and `assignedToMe` is the token's own person. */
-export async function listReports(
-  id: Scope,
-  opts: {
-    states: ReportState[];
-    kinds: ReportKind[];
-    targetKey?: string;
-    assignedToMe?: boolean;
-    limit: number;
-  } & RequestOpts,
-): Promise<ReportList> {
-  const body = {
+/** One reported revision as the fold answers it: how many reports name it, from how many
+ *  reporters and runs, and when the newest was filed. No words and no person. As on a
+ *  report's row, the version is declared as its decimal text alone. */
+export interface ReportTarget {
+  target_kind: "memory" | "document";
+  /** A memory's key or a document's address; "" for a document the caller may not know of. */
+  target_key?: string;
+  target_version_text?: string;
+  /** The identity of the memory row the reports are about; "" for a document. */
+  target_agent?: string;
+  target_user_id?: string;
+  target_session_id?: string;
+  report_count: number;
+  reporter_count: number;
+  /** The distinct runs the reports name; 0 when none names one. */
+  run_count: number;
+  last_reported_at: string;
+}
+
+export interface ReportFold {
+  targets: ReportTarget[];
+  /** More revisions are reported than were asked for. */
+  truncated?: boolean;
+  /** The inputs the server did not read: `group_by` from a server one release behind,
+   *  whose answer is then no fold. */
+  ignored_args?: string[];
+}
+
+/** The filters of the report queue, for its list and for its fold. */
+export interface ReportFilters {
+  states: ReportState[];
+  kinds: ReportKind[];
+  targetKind?: "memory" | "document";
+  targetKey?: string;
+  /** One revision of `targetKey`, as the decimal text the server served. */
+  targetVersion?: string;
+  assignedToMe?: boolean;
+  limit: number;
+}
+
+/** The body both reads of the queue send, so the fold counts what the list would show. */
+function queueBody(id: Scope, opts: ReportFilters) {
+  return {
     org: id.org,
     namespace: id.namespace,
     // Empty lists every state, and every kind.
     states: opts.states,
     kinds: opts.kinds,
     limit: opts.limit,
+    ...(opts.targetKind ? { target_kind: opts.targetKind } : {}),
     ...(opts.targetKey ? { target_key: opts.targetKey } : {}),
+    // The text as served: a number would round a memory version.
+    ...(opts.targetVersion ? { target_version: opts.targetVersion } : {}),
     ...(opts.assignedToMe ? { assigned_to_me: true } : {}),
   };
-  return post<ReportList>("/v1/knowledge.reports.list", body, opts.signal);
+}
+
+/** POST /v1/knowledge.reports.list (viewer): the namespace's reports for an administrator,
+ *  the reports the caller filed for anyone else, the latest change first. Every filter runs
+ *  on the server, which also decides whose reports the caller reads: no person is named
+ *  here, and `assignedToMe` is the token's own person. */
+export async function listReports(id: Scope, opts: ReportFilters & RequestOpts): Promise<ReportList> {
+  return post<ReportList>("/v1/knowledge.reports.list", queueBody(id, opts), opts.signal);
+}
+
+/** POST /v1/knowledge.reports.list (viewer) with `group_by: ["target"]`: the revisions the
+ *  same reports are about, each with its counts, the one reported last first. The server
+ *  groups, counts, orders and cuts; `targets` is empty when the answer holds none. */
+export async function foldReports(id: Scope, opts: ReportFilters & RequestOpts): Promise<ReportFold> {
+  const answer = await post<Omit<ReportFold, "targets"> & { targets?: ReportTarget[] }>(
+    "/v1/knowledge.reports.list",
+    { ...queueBody(id, opts), group_by: ["target"] },
+    opts.signal,
+  );
+  return { targets: answer.targets ?? [], truncated: answer.truncated, ignored_args: answer.ignored_args };
 }
 
 /** POST /v1/knowledge.reports.get (viewer): one report. `found` is false, with no refusal,
@@ -102,6 +183,47 @@ export async function getReport(
   opts: RequestOpts = {},
 ): Promise<{ found: boolean; report?: ReportDetail | null }> {
   return post("/v1/knowledge.reports.get", { org: id.org, namespace: id.namespace, report_id: reportId }, opts.signal);
+}
+
+/** The search a new report with no target names, within what the server takes: the id of
+ *  the search's response, its verdict and the memories it served. It holds no query. */
+export interface NewReportSearch {
+  request_id: string;
+  op: "memory.search";
+  abstain_code?: string;
+  term_leg?: string;
+  retrieval_risk?: string;
+  degraded: string[];
+  hits: { kind: "memory"; key: string; version?: string }[];
+}
+
+/** What a report of missing knowledge says of a `memory.search` answer and the
+ *  `X-Request-Id` of its response: the verdict, up to 8 degraded notes and up to 20 of the
+ *  memories served, each at the version the search read. */
+export function searchReference(
+  requestId: string,
+  answer: {
+    results: { memory_key: string; version_text?: string }[];
+    abstain_code?: string;
+    term_leg?: string;
+    retrieval_risk?: string;
+    degraded?: string[];
+  },
+): NewReportSearch {
+  return {
+    request_id: requestId,
+    op: "memory.search",
+    ...(answer.abstain_code ? { abstain_code: answer.abstain_code } : {}),
+    ...(answer.term_leg ? { term_leg: answer.term_leg } : {}),
+    ...(answer.retrieval_risk ? { retrieval_risk: answer.retrieval_risk } : {}),
+    degraded: (answer.degraded ?? []).slice(0, 8).map((note) => note.slice(0, 200)),
+    hits: answer.results.slice(0, 20).map((hit) => ({
+      kind: "memory",
+      key: hit.memory_key,
+      // The decimal text the search served: a number would round it.
+      ...(hit.version_text ? { version: hit.version_text } : {}),
+    })),
+  };
 }
 
 /** What a filed report says. A memory's `target_version` is the decimal text an op served,
@@ -118,21 +240,55 @@ export interface NewReport {
   target_doc_id?: string;
   problem: string;
   suggested_correction?: string;
+  /** The run that hit the problem. */
+  run_id?: string;
+  /** For a report with no target: the search that found nothing usable. */
+  search?: NewReportSearch;
 }
 
 /** POST /v1/knowledge.reports.submit (writer): file a report. A target that holds another
  *  write now answers 409 and files nothing; the same words from the same reporter about the
- *  same target answer with the report already filed, in the `state` it is in now. */
+ *  same target answer with the report already filed, in the `state` it is in now. A call
+ *  sent again with the same `idempotencyKey` and words answers what the first one did. */
 export async function submitReport(
   id: Scope,
   report: NewReport,
+  opts: { idempotencyKey?: string } = {},
 ): Promise<{ report_id: string; state: ReportState; version: number }> {
-  return post("/v1/knowledge.reports.submit", { org: id.org, namespace: id.namespace, ...report });
+  return post("/v1/knowledge.reports.submit", { org: id.org, namespace: id.namespace, ...report }, undefined, opts);
 }
 
-/** A maintainer's action on a report. Resolving is not among them: it names a revision or,
- *  for a report with no target, a reference. */
+/** The states of a report that asks for nothing more: the same words filed again answer
+ *  with that report and file nothing. */
+export const CLOSED_STATES: readonly string[] = ["resolved", "dismissed"];
+
+/** The most characters the server takes as a report's problem, and as its suggested
+ *  correction. */
+export const PROBLEM_MAX = 2000;
+export const CORRECTION_MAX = 4000;
+
+/** A server that serves no reports answers a submit as any path it does not know. The
+ *  report's own 404 carries the server's code: the target is gone, or the caller cannot
+ *  read it. */
+export const reportsAbsent = (e: unknown) =>
+  isOpAbsent(e) && !(e instanceof ApiError && e.code === "RESOURCE_NOT_FOUND");
+
+/** A maintainer's action on a report that names no revision and no item. */
 export type ReportAction = "take" | "release" | "request_evidence" | "dismiss" | "reopen";
+
+/** What a resolve names. A report about an item names the revision readers are served now,
+ *  as the decimal text the read served. A report with no target names a reference: the
+ *  namespace's shared copy at a key, a memory row stored under an agent and no user, or a
+ *  document at an address. The server reads a reference's revision, so none is sent. */
+export type ReportResolution =
+  | { resolution_revision: string }
+  | { resolution_kind: "shared" | "document"; resolution_key: string }
+  | { resolution_kind: "memory"; resolution_key: string; resolution_agent: string };
+
+/** One change to a report: an action with its reason, report ids to link, or a resolve. */
+export type ReportChange =
+  | { action?: ReportAction; reason?: string; related?: string[] }
+  | ({ action: "resolve" } & ReportResolution);
 
 /** What a write to a report answers: its state and version after the write. */
 export interface ReportWritten {
@@ -144,11 +300,12 @@ export interface ReportWritten {
 /** POST /v1/knowledge.reports.update (admin): one action on a report, or report ids to link
  *  to it, which the server adds to the links it holds. `expected_version` is the version
  *  the caller read: a report changed since answers 409 `PRECONDITION_FAILED` and is not
- *  written. */
+ *  written. A refused resolve answers 422 with the rule it broke as `detail.reason`. The
+ *  body holds the keys of `change` and no other. */
 export async function updateReport(
   id: Scope,
   reportId: string,
-  change: { action?: ReportAction; reason?: string; related?: string[]; expected_version: number },
+  change: ReportChange & { expected_version: number },
 ): Promise<ReportWritten> {
   return post("/v1/knowledge.reports.update", { org: id.org, namespace: id.namespace, report_id: reportId, ...change });
 }

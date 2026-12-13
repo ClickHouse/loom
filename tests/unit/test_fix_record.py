@@ -25,6 +25,7 @@ from server.memory.domain.extraction_prompts import (
     _CODING_SESSION_SYSTEM_PROMPT,
     _FIX_RECORD_RULES,
 )
+from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.llm_fake import ScriptedLLM
 
@@ -235,6 +236,146 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
         ],
         [_edit(), _run("+    2 passed in 0.03s", "git diff tests/unit/test_parse.py")],
         [_run("", "pytest -q"), _edit(), _POLL],
+        # Nor did a loop or a condition that waits for a background run to end and then
+        # shows its output.
+        *(
+            [_run("", "pytest -q"), _edit(), _run(_PASS, waits)]
+            for waits in (
+                'until grep -q "passed\\|failed" /tmp/t.out; do sleep 5; done; tail -8 /tmp/t.out',
+                "while ! grep -q passed /tmp/t.out; do sleep 5; done; tail -8 /tmp/t.out",
+                "while kill -0 $PID 2>/dev/null; do sleep 5; done; tail -5 /tmp/t.out",
+                "while [ ! -f /tmp/done ]; do sleep 2; done; tail -5 /tmp/t.out",
+                "while true; do grep -q passed /tmp/t.out && break; sleep 5; done; tail /tmp/t.out",
+                "for i in $(seq 1 30); do test -f /tmp/done && break; sleep 9; done; cat /tmp/t.out",
+                "if pgrep -f runner >/dev/null; then wait; else ps; fi; : ; tail /tmp/t.out",
+                "timeout 110 bash -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
+                'timeout 110 bash -c "until grep -q \\"passed\\|failed\\" /tmp/t.out; do sleep 3; done"; cat /tmp/t.out',
+                "if pgrep -f a >/dev/null; then wait; elif pgrep -f b; then wait; fi; tail /tmp/t.out",
+                # with a redirection after the word that ends the loop or the condition
+                "until grep -q passed /tmp/t.out; do sleep 5; done 2>/dev/null; tail /tmp/t.out",
+                "if pgrep -f runner >/dev/null; then wait; fi 2>/dev/null; tail /tmp/t.out",
+                # the shell named by its path
+                "timeout 110 /bin/bash -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
+                "/bin/sh -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
+                "$HOME/bin/sh -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
+                "${HOME}/bin/sh -c 'until grep -q passed /tmp/t.out; do sleep 3; done'; tail -4 /tmp/t.out",
+                # written over several lines
+                "until grep -q passed /tmp/t.out; do\n  sleep 5\ndone\ntail -8 /tmp/t.out",
+                "if pgrep -f runner >/dev/null; then\n  wait\nelse\n  ps\nfi\ntail /tmp/t.out",
+                # in a group whose braces stand on lines of their own
+                "{\n  until grep -q passed /tmp/t.out; do sleep 5; done\n  tail -8 /tmp/t.out\n} 2>&1",
+                # a line a backslash continues, and a comment line
+                "while kill -0 $PID 2>/dev/null; do sleep 5; done && \\\n  tail -5 /tmp/t.out",
+                "# wait for the run\nuntil grep -q passed /tmp/t.out; do sleep 5; done\ntail /tmp/t.out",
+                "# wait for pytest\nuntil grep -q passed /tmp/t.out; do sleep 5; done\ntail /tmp/t.out",
+                # a comment line inside the loop, after blanks
+                "until grep -q passed /tmp/t.out; do\n  # still running\n  sleep 5\ndone\ntail /tmp/t.out",
+                # a handed script that starts on the line after the call
+                "timeout 120 bash -c '\nuntil grep -q passed /tmp/t.out; do sleep 3; done\n'; tail -4 /tmp/t.out",
+                'timeout 120 bash -c "\nuntil grep -q passed /tmp/t.out; do sleep 3; done\n"; cat /tmp/t.out',
+            )
+        ),
+        # A background run started after the change is a run with no verdict, and the loop
+        # that waits for it is none: the pass the loop shows bears no record out, with a
+        # pass of a run before the background one or without.
+        *(
+            [
+                _edit(),
+                *before,
+                _run("", "pytest -q > /tmp/t.out 2>&1 &"),
+                _run(
+                    _PASS, "until grep -q passed /tmp/t.out; do sleep 5; done; tail -8 /tmp/t.out"
+                ),
+            ]
+            for before in ([], [_run(_PASS)])
+        ),
+        # A part that does more than show text, after the stash is brought back, may be a
+        # run on the change that names no runner: the command has no verdict, and its
+        # failing summary takes the earlier pass away.
+        *(
+            [_edit(), _run(_PASS), _run(_FAIL, command)]
+            for command in (
+                "git stash -q; pytest -q tests; git stash pop -q; bin/test core",
+                'bash -lc "git stash -q; pytest -q tests; git stash pop -q; bin/test core"',
+            )
+        ),
+        # Nor did a command that shows a file it wrote from a here-document: that text is
+        # no part of the command.
+        [
+            _run("", "pytest -q"),
+            _edit(),
+            _run(_PASS, "cat > notes.md <<'EOF'\n2 passed in 0.03s\nEOF\ncat notes.md"),
+        ],
+        # A run made with the change stashed is not listed: named, known by its summary
+        # (no verdict: it may have run after either stash command), in a script a shell
+        # is handed, with options of `git` before the word, and stashed on a line before.
+        *(
+            [_edit(), _run(_PASS, stashed)]
+            for stashed in (
+                "git stash -q; pytest -q tests | tail -2; git stash pop",
+                "git stash -u && bin/test sympy/core; git stash pop",
+                'bash -lc "git stash push -q; pytest -q tests | tail -2; git stash pop"',
+                "git -C /work/repo stash; pytest -q tests; git -C /work/repo stash pop",
+                "git -c core.hooksPath=/dev/null stash; pytest -q tests; git stash pop",
+                # an option whose value ends in the word `git` does not hide the stash
+                "git --git-dir .git stash -q; pytest -q tests; git stash pop",
+                # the stash that was dropped or listed brought nothing back
+                "git stash; git stash list; pytest -q tests; git stash pop",
+                "git stash; git stash drop; pytest -q tests",
+                # the run and its stash stand in quoted text
+                'echo "$(git stash -q; pytest -q tests 2>&1 | tail -3; git stash pop -q)"',
+                # a word on the next line is no word of the stash command
+                "git stash\nclear\npytest -q tests\ngit stash pop",
+                # a stash of a part of the change
+                "git stash --keep-index -q; pytest -q tests; git stash pop",
+                "git stash push -q -- src/a.py; pytest -q tests; git stash pop",
+                # a comment line names no stash command
+                "git stash -q\n# git stash pop comes after the run\npytest -q tests | tail -2\ngit stash pop -q",
+            )
+        ),
+        # A command that names no runner and puts the change away has no verdict, and
+        # takes the pass before it away: its run may stand on either side of the stash.
+        *(
+            [_edit(), _run(_PASS), _run(said, unnamed)]
+            for said, unnamed in (
+                (_PASS, "git stash -u && bin/test sympy/core; git stash pop"),
+                (_PASS, "git stash; bin/test core"),
+                (_FAIL, "bin/test core; git stash"),
+                (_PASS, "bin/test core; git stash"),
+                # the stash command stands only in quoted text
+                (_PASS, 'echo "git stash"; bin/test core'),
+                # a `#` in quoted text opens no comment, so the stash after it is read
+                (_PASS, 'echo "run #1"; git stash; bin/test core; git stash pop'),
+                # the runner stands only in a here-document, between the stash and its pop
+                (
+                    _PASS,
+                    "git stash -q; python - <<'PY'\nimport pytest\npytest.main()\nPY\ngit stash pop",
+                ),
+            )
+        ),
+        # A script in a here-document is not read for a stash: one that names the runner
+        # and fails takes the pass before it away.
+        [
+            _edit(),
+            _run(_PASS),
+            _run(
+                _FAIL,
+                "python - <<'PY'\nimport os, pytest\nos.system('git stash')\npytest.main()\nPY",
+            ),
+        ],
+        # A command with a run on each side of the stash has no verdict, and takes the
+        # pass before it away.
+        *(
+            [_edit(), _run(_PASS), _run(_PASS, sides)]
+            for sides in (
+                "git stash -q; pytest -q a.py | tail -1; git stash pop -q; pytest -q a.py",
+                "pytest -q a.py | tail -1; git stash -q; pytest -q a.py",
+                # one run in a script a shell is handed, the other after it
+                'bash -lc "git stash -q; pytest -q a.py; git stash pop -q"; pytest -q a.py',
+                # a quote in a comment pairs with no later one, so the run after it is read
+                "git stash -q; pytest -q a.py; git stash pop -q  # that's all\npytest -q -k 'a'",
+            )
+        ),
         # The command goes on after a run that failed and runs the tests again: the end
         # of its output is the verdict of the last run alone.
         *(
@@ -250,10 +391,24 @@ def test_a_command_line_input_and_a_summary_on_stderr_are_read() -> None:
                 "for t in tests/a.py tests/b.py; do pytest $t -q; done",
                 "{ for t in tests/a.py tests/b.py; do pytest $t -q; done; } 2>&1 | tail -5",
                 "(for t in tests/a.py tests/b.py; do pytest $t -q; done) | tail -5",
+                # a loop under a condition word, and one in a script handed to a shell
+                # under a time limit
+                "if [ -d tests ]; then for t in a.py b.py; do pytest $t -q; done; fi",
+                "timeout 900 bash -c 'for t in a.py b.py; do pytest $t -q; done'",
+                # two runs in a script handed to a shell, one named from the home folder
                 'bash -lc "pytest tests/a.py -q; pytest tests/b.py -q"',
+                "~/bin/sh -c 'pytest tests/a.py -q; pytest tests/b.py -q'",
+                # and in a script that a handed script hands to a shell in turn, two and
+                # three deep
+                'bash -lc "docker exec app sh -c \\"pytest tests/a.py -q; pytest tests/b.py -q\\""',
+                "bash -lc 'docker exec app sh -c \"pytest tests/a.py -q; pytest tests/b.py -q\"'",
+                r'''bash -lc "ssh box sh -c \"docker exec app sh -c \\\"pytest a.py -q; pytest b.py -q\\\"\""''',
                 # no runner is named: either part may be the run
                 "bin/test sympy/core; bin/test sympy/solvers",
                 "{ bin/test sympy/core; bin/test sympy/solvers; } 2>&1 | tail -5",
+                # nor in these loops, under a condition word and under a time limit
+                "if [ -d sympy ]; then for t in core solvers; do bin/test $t; done; fi",
+                "timeout 900 sh -c 'while true; do bin/test core && break; done'",
                 # a runner named in quoted text alone is counted the same way
                 'python -c "import pytest; run(1)"; python -c "import pytest; run(2)"',
             )
@@ -411,6 +566,18 @@ _NOTE = "/work/SOLUTION_SUMMARY.md"
         # the file that holds the patch, written a second time
         ([_write(_PATCH_FILE), _write(_PATCH_FILE, created=False)], (_PATCH_FILE,)),
         ([_write(_NOTE)], (_NOTE,)),
+        # a wait loop or a stashed run after the file is no test run that loaded it
+        (
+            [
+                _write(_NOTE),
+                _run(_PASS, "until grep -q passed /tmp/t.out; do sleep 5; done; tail /tmp/t.out"),
+            ],
+            (_NOTE,),
+        ),
+        (
+            [_write(_NOTE), _run(_PASS, "git stash -q; pytest -q tests | tail -2; git stash pop")],
+            (_NOTE,),
+        ),
     ],
 )
 def test_files_created_after_the_last_test_run_do_not_end_the_tested_change(
@@ -684,7 +851,7 @@ def test_the_rules_are_in_the_prompt_only_of_a_session_that_made_a_tested_change
     # The extractor keys it as any fact: a record left out is written under that key.
     assert '"key" as for any other fact' in _FIX_RECORD_RULES
     # The schema stays the last section, which is what a sweep's prompt takes.
-    assert slim_sweep_system_prompt(asked) == slim_sweep_system_prompt(plain)
+    assert slim_sweep_system_prompt(asked, "") == slim_sweep_system_prompt(plain, "")
     # A conversation is never asked for one.
     assert "FIX RECORD" not in _extraction_base_prompt(False, fix_record=True)
 
@@ -905,6 +1072,38 @@ async def test_the_verifier_is_not_shown_the_record(monkeypatch: pytest.MonkeyPa
     assert replay.extracted_facts == [] and "Fixed in" in llm.calls[1].user
 
 
+@pytest.mark.asyncio
+async def test_a_loom_call_that_named_a_changed_definition_does_not_drop_the_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The session asked Loom for `parse_header` and went on to change it: the record
+    # names it between backticks, as every record names its definitions.
+    echo = {"key": "k", "value": "`parse_header` is defined in http/parse.py.", "tags": []}
+    rule = {"key": "db_mocks", "value": "The user never mocks the database.", "tags": []}
+    state = _capture()
+    state.session_values = ["parse_header"]
+    state.extracted_facts = [_record(), echo, rule]
+    state = await pipeline._REGISTRY["loom.drop_session_echoes"](state, {})
+    # The record follows the facts kept, as it does after the verifier.
+    assert state.extracted_facts == [rule, _record()] and state.skipped_session_echo == 1
+
+    # Nor does a memory the namespace holds under the name of one.
+    async def _held(state: pipeline_state.WorkflowState, tokens: set[str]) -> set[str]:
+        return {"parse_header"} & tokens
+
+    monkeypatch.setattr(pipeline, "_existing_keys_named", _held)
+    state.extracted_facts = [_record(), echo, rule]
+    state = await pipeline._REGISTRY["loom.drop_recall_echoes"](state, {})
+    assert state.extracted_facts == [rule, _record()] and state.skipped_recall_echo == 1
+    # A trajectory replay settles no record: a fact it tags as one is an echo like any.
+    replay = _capture()
+    replay.extra_tags = ["repo:r1"]
+    replay.session_values = ["parse_header"]
+    replay.extracted_facts = [_record()]
+    replay = await pipeline._REGISTRY["loom.drop_session_echoes"](replay, {})
+    assert replay.extracted_facts == []
+
+
 _NAMED = fix_record.Activity(
     edited=("http/parse.py",),
     commands=(_RUN,),
@@ -1002,15 +1201,31 @@ def test_a_file_the_sessions_edit_tool_did_not_write_names_no_definition() -> No
     assert stated is not None and stated["files"] == [f"http/a{i}.py" for i in range(6)]
 
 
+_RECORDED = fix_records._recorded
+
+
 async def _captured(
-    monkeypatch: pytest.MonkeyPatch, state: pipeline_state.WorkflowState, replies: list[str]
+    monkeypatch: pytest.MonkeyPatch,
+    state: pipeline_state.WorkflowState,
+    replies: list[str],
+    *,
+    held: bool = False,
+    asked: list[str] | None = None,
 ) -> tuple[pipeline_state.WorkflowState, ScriptedLLM]:
     """`state` through the extract step, its session's observations one passing test run
-    seen after the client's changed files were written."""
+    seen after the client's changed files were written, and its session one that holds a
+    fix record already or not (`held`); `asked` gets the session of each such reading."""
     llm = ScriptedLLM(replies, repeat_last=bool(replies))
 
     async def _steps(state: pipeline_state.WorkflowState) -> list[dict[str, Any]]:
         return [_at(_run(_PASS), 6)]
+
+    async def _held(state: pipeline_state.WorkflowState) -> bool:
+        if asked is not None:
+            asked.append(str(state.session_id))
+        return held
+
+    monkeypatch.setattr(fix_records, "_recorded", _held)
 
     async def _inherit(org: str, namespace: str) -> None:
         return None
@@ -1051,6 +1266,87 @@ async def test_a_session_whose_client_named_the_change_is_still_read_by_the_extr
 
 
 @pytest.mark.asyncio
+async def test_a_tested_change_the_extractor_wrote_no_record_of_is_stated_from_the_clients_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marked = ["fix-record", "code", "session-change"]
+    empty = json.dumps({"facts": []})
+    # The extractor kept nothing of the turns: the change whose tests passed is recorded.
+    state, llm = await _captured(monkeypatch, _named_capture(), [empty])
+    assert len(llm.calls) == 1 and "FIX RECORD" in llm.calls[0].system
+    (record,) = state.extracted_facts
+    assert (record["value"], record["tags"]) == (_STATED, marked)
+    # A record the checks refuse leaves its cause, and the stated record after it.
+    listed = f"{_WRONG}\nFixed in:\n- `parse_header` in http/parse.py"
+    state, _ = await _captured(monkeypatch, _named_capture(), [_reply(listed)])
+    assert [f["value"] for f in state.extracted_facts] == [_WRONG, _STATED]
+    # A session whose earlier capture left a record keeps that one: the stated record
+    # has the key of a record that names the same definitions, and states no cause.
+    state, _ = await _captured(monkeypatch, _named_capture(), [empty], held=True)
+    assert state.extracted_facts == []
+    # The session's records are read only for a record that would be stated: not when
+    # the extractor wrote one, and not when the client named no definition.
+    asked: list[str] = []
+    wrote = json.dumps({"facts": [_record()]})
+    state, _ = await _captured(monkeypatch, _named_capture(), [wrote], asked=asked)
+    assert [f["tags"][0] for f in state.extracted_facts] == ["fix-record"]
+    unnamed = _named_capture()
+    unnamed.changed_files = [(path, at, ()) for path, at, _ in unnamed.changed_files]
+    state, _ = await _captured(monkeypatch, unnamed, [empty], asked=asked)
+    assert state.extracted_facts == [] and asked == []
+    # A deployment that asks no extractor does not hold its record back: the record the
+    # session holds is a stated one, which a later capture of the session revises.
+    monkeypatch.setattr(pipeline.settings, "memory_extract_session_captures", False)
+    state, llm = await _captured(monkeypatch, _named_capture(), [], held=True, asked=asked)
+    assert [f["value"] for f in state.extracted_facts] == [_STATED]
+    assert llm.calls == [] and asked == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_session_holds_a_record_when_a_row_of_its_own_is_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from server.memory.store.rows import build_first_version_row
+
+    ch = KeptCH(tmp_path, ddl("memory"))
+    monkeypatch.setattr("server.memory.store.reads._default_client", lambda: ch)
+
+    def row(session: str, key: str, tags: list[str], **more: Any) -> dict[str, Any]:
+        own = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": session}
+        fact = {"memory_key": key, "memory_type": "semantic", "value": _STATED, "tags": tags}
+        stored = {"value_json": "{}", "content_sha256": "", "actor": "process:a", "version": 1}
+        return build_first_version_row({**own, **fact, **stored, **more}, now=_AT)
+
+    record = ["fix-record", "code"]
+    await ch.insert(
+        "loom.memory",
+        [
+            row("s", "fix_record_parse_header_0a1b2c3d", record),
+            # Another agent's record of the session, and a fact keyed like a record.
+            row("s-agent", "fix_record_parse_header_0a1b2c3d", record, agent="b"),
+            row("s-fact", "fix_record_notes", ["code"]),
+            # A fact of another capture kind that carries the tag under a key of its own.
+            row("s-tag", "request_init_none_header", record),
+            # A record its writer deleted is still the session's.
+            row("s-gone", "fix_record_parse_header_0a1b2c3d", record, tombstoned_at=_AT),
+        ],
+    )
+    sessions = ("s", "s-agent", "s-fact", "s-tag", "s-gone", "s-2")
+    held = [s for s in sessions if await _RECORDED(_capture(s))]
+    assert held == ["s", "s-gone"] and degradations.current() == []
+
+    # Records that cannot be read: no record is stated, and the capture goes on.
+    async def _unread(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("the store is away")
+
+    monkeypatch.setattr(fix_records.memory_repo, "list_by_namespace", _unread)
+    assert await _RECORDED(_capture("s-2")) is True
+    noted = "memory.set_from_messages: fix_record_unread (RuntimeError)"
+    assert degradations.current() == [noted]
+
+
+@pytest.mark.asyncio
 async def test_a_deployment_can_turn_the_model_calls_of_a_session_capture_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1075,7 +1371,7 @@ async def test_a_deployment_can_turn_the_model_calls_of_a_session_capture_off(
     async def _policy(state: pipeline_state.WorkflowState) -> str:
         return ""
 
-    async def _write(bulk: MemoryBulkSetInput) -> SimpleNamespace:
+    async def _write(bulk: MemoryBulkSetInput, **_kw: Any) -> SimpleNamespace:
         sent.append(bulk)
         return SimpleNamespace(written=[])
 
@@ -1289,6 +1585,24 @@ def test_a_long_output_that_keeps_its_end_shows_the_verdict() -> None:
         'grep -E "pytest|unittest" setup.cfg; pytest tests -q | tail -40',
     ):
         assert fix_record.session_activity([_edit(), _ended(long + _PASS, once)])
+    # a part that only waits, or a comment line, is no second run of a command, named or
+    # not
+    for single in (
+        "[ -f .env ]; bin/test core",
+        "if [ -x ./runtests.py ]; then ./runtests.py; fi",
+        "# core tests\nbin/test core",
+        "# run pytest again\npytest -q tests",
+        # nor is a part that shows text in a script handed to a shell named by its path
+        "/bin/sh -c 'cat t.log; ./run.sh'",
+    ):
+        ended = _ended(_SECOND_PASSED, single)
+        assert fix_record.session_activity([_edit(), ended]) is not None, single
+    # nor is a runner named in the quoted text of a script a shell is handed, whose
+    # escaped quotes are the script's own
+    handed = _ended(
+        _SECOND_PASSED, 'bash -c "echo \\"next: pytest -q a.py; pytest -q b.py\\"; pytest -q tests"'
+    )
+    assert fix_record.session_activity([_edit(), handed]) is not None
     # An output stored whole shows every run of the command.
     both = _run(_PASS + "\n" + _PASS, "pytest tests/a.py -q; pytest tests/b.py -q")
     assert fix_record.session_activity([_edit(), both])
@@ -1318,6 +1632,20 @@ def test_a_long_output_that_keeps_its_end_shows_the_verdict() -> None:
         ("12 runs, 30 assertions, 0 failures, 0 errors, 0 skips", "bin/rails t", None),
         # A brace group is a command, not a tool input that names none.
         ("Ran 3 tests in 0.093s\n\nOK", "{ ./run_tests.sh; } 2>&1 | tail -5", None),
+        # A command with a `<<` that no line ends is a run by its summary where a line
+        # after that sign is no part that shows text.
+        (
+            "Ran 3 tests in 0.093s\n\nOK",
+            'grep -c "<<EOF" run.sh\n./run_tests.sh',
+            'grep -c "<<EOF" run.sh',
+        ),
+        # Quoted text whose closing quote does not end its word is not the whole script
+        # a shell is handed: the call is a part that does more than show text.
+        (
+            "Ran 3 tests in 0.093s\n\nOK",
+            "bash -c 'cd '\\''/work/my repo'\\'' && ./run_tests.sh'",
+            None,
+        ),
     ],
 )
 def test_a_command_that_names_no_runner_is_a_test_run_by_its_closing_summary(
@@ -1334,6 +1662,10 @@ def test_a_command_that_names_no_runner_is_a_test_run_by_its_closing_summary(
         _run(_SYMPY_BROKEN, _SYMPY_TEST + " 2>&1 | tail -20"),
         _run(_UNITTEST_BROKEN, "python -m django test migrations.test_writer -v 1 2>&1 | tail -20"),
         _run("5 tests, 1 failure", "mix check"),
+        # The run stands on a line after a `<<` that no line ends.
+        _run(_UNITTEST_BROKEN, 'grep -c "<<EOF" run.sh\n./run_tests.sh'),
+        # The run stands in quoted text whose closing quote does not end its word.
+        _run(_UNITTEST_BROKEN, "bash -c 'cd '\\''/work/my repo'\\'' && ./run_tests.sh'"),
         # The call itself failed, and its error text closes with the summary.
         {
             "kind": "error",
@@ -1359,6 +1691,108 @@ def test_a_script_that_prints_no_runner_summary_is_no_test_run() -> None:
     # Nor does the log of a failed run that a later command only shows.
     shown = _run(_FAIL, "cat /tmp/earlier.log")
     assert fix_record.session_activity([_edit(), _run(_PASS), shown]) == _ACTIVITY
+    # Nor does a loop that waits for a background run and shows its log, passed or failed.
+    loop = "until grep -q passed /tmp/t.out; do sleep 5; done; tail -8 /tmp/t.out"
+    for printed in (_PASS, _FAIL):
+        waited = _run(printed, loop)
+        assert fix_record.session_activity([_edit(), _run(_PASS), waited]) == _ACTIVITY, printed
+    # Nor does a command whose every part shows text and that holds a `<<` no line ends,
+    # in quoted text or in arithmetic, alone or with a line after it. Its pass is no run
+    # either.
+    for shows in (
+        'grep -c "<<EOF" run.sh; tail -3 /tmp/t.log',
+        'grep -c "<<EOF" run.sh\ntail -3 /tmp/t.log',
+        "echo $((1<<4)); tail -3 /tmp/t.log",
+    ):
+        assert fix_record.session_activity([_edit(), _run(_PASS, shows)]) is None, shows
+        failed = _run(_FAIL, shows)
+        assert fix_record.session_activity([_edit(), _run(_PASS), failed]) == _ACTIVITY, shows
+    # Nor does a run made with the change stashed, which fails where the change is the fix.
+    # A comment line that names the runner is no run on the change, a part before the stash
+    # is not read, and a stash the command never brings back puts the change away as well.
+    for stashed in (
+        "git stash -q; pytest -q tests | tail -2; git stash pop",
+        "# pytest without the change\ngit stash -q; pytest -q tests | tail -2; git stash pop",
+        "bin/test core; git stash; pytest -q; git stash pop",
+        "git stash; git stash drop; pytest -q tests",
+    ):
+        without = _run(_FAIL, stashed)
+        assert fix_record.session_activity([_edit(), _run(_PASS), without]) == _ACTIVITY
+
+
+_BROUGHT_BACK_OR_KEPT = (
+    "pop",
+    "apply",
+    "branch b",
+    "list",
+    "show",
+    "drop",
+    "clear",
+    "create",
+    "store x",
+    "export --print",
+    "import abc123",
+)
+
+
+def test_a_loop_or_a_stash_that_leaves_the_run_on_the_change_is_a_test_run() -> None:
+    for command in (
+        # the loop runs the tests
+        "while read t; do pytest $t -q; done < tests.txt",
+        # a loop or a condition word, or a time limit, before a command that is no wait
+        # is no wait either
+        "for t in core solvers; do bin/test $t; done",
+        "if [ -f run.sh ]; then ./run.sh; fi",
+        "if [ -f a.log ]; then cat a.log; else ./run.sh; fi",
+        "timeout 600 bin/test core",
+        # a stash after the run, one brought back before it or one that leaves the tree
+        # as it is has the change in the tree the run is on
+        "pytest -q tests | tail -2; git stash -q",
+        "git stash && git pull --rebase && git stash pop && pytest -q tests",
+        *(f"git stash {word}; pytest -q tests | tail -2" for word in _BROUGHT_BACK_OR_KEPT),
+        # the word after an option of `git` is its command, and this one stashes nothing
+        "git --no-pager show stash@{0} | head -3; pytest -q tests",
+        # nor is the value of an option the command
+        "git -c stash.showStat=false log -1; pytest -q tests",
+        "git -C stash status; pytest -q tests",
+        # an option other than `-C` and `-c` is read without a value, so the word after
+        # this one's value is not read as the command: the command does stash the change
+        # and is listed, a limit of the reading
+        "git --work-tree .. stash; pytest -q tests",
+        # a runner the command does not name, after a stash brought back or one that leaves
+        # the tree as it is
+        "git stash pop; bin/test core",
+        "git stash list; bin/test core",
+        # a runner inside a substitution is run by a command that shows its output
+        'echo "$(pytest -q tests 2>&1 | tail -3)"',
+        # a loop that waits on the runner's name names the runner, so it is listed though
+        # it runs nothing: a limit of the reading
+        "while pgrep -f pytest >/dev/null; do sleep 5; done; tail out.log",
+    ):
+        activity = fix_record.session_activity([_edit(), _run(_PASS, command)])
+        assert activity is not None and activity.commands == (command,), command
+    # a stash brought back on the next line: the run's own line is listed
+    lines = _run(_PASS, "git stash\ngit stash apply\npytest -q tests")
+    activity = fix_record.session_activity([_edit(), lines])
+    assert activity is not None and activity.commands == ("pytest -q tests",)
+    # a comment line that names a stash or a runner is no stash command and is not listed
+    for note in ("# on the change again, the git stash run failed", "# run pytest again"):
+        noted = _run(_PASS, f"{note}\npytest -q tests")
+        activity = fix_record.session_activity([_edit(), noted])
+        assert activity is not None and activity.commands == ("pytest -q tests",), note
+    # nor are the words of a comment after a command on its line: the run is on the change
+    for noted in (
+        "cd repo  # git stash was dropped\npytest -q tests",
+        "bin/test core  # git stash was dropped",
+    ):
+        assert fix_record.session_activity([_edit(), _run(_PASS, noted)]) is not None, noted
+        failing = [_edit(), _run(_PASS), _run(_FAIL, noted)]
+        assert fix_record.session_activity(failing) is None, noted
+    # a comment line after a line that a backslash continues ends that line, as the shell
+    # reads it: the line after the comment is no part of the run
+    continued = _run(_PASS, "pytest -q tests \\\n# only the fast ones\n-k fast")
+    activity = fix_record.session_activity([_edit(), continued])
+    assert activity is not None and activity.commands == ("pytest -q tests # only the fast ones",)
 
 
 def test_a_command_the_client_cut_in_its_middle_is_listed_by_its_whole_lines() -> None:
@@ -1385,6 +1819,39 @@ def test_a_command_the_client_cut_in_its_middle_is_listed_by_its_whole_lines() -
     # A run known by its summary alone has no such part: its cut line is not listed.
     unnamed = "bin/test sympy/solvers…[900 chars elided]sympy/core 2>&1 | tail -5"
     assert fix_record.session_activity([_edit(), _run(_SYMPY_END, unnamed)]) is None
+    # Of a comment line that holds the cut, what follows the mark stays in the command:
+    # it may be the run, and one that fails is the session's last run. The comment's text
+    # before the mark is taken out, so a stash or a runner it names is none.
+    for note in ("run the changed tests", "compare with git stash"):
+        noted = f"cd repo && ls\n# {note} …[900 chars elided] && pytest tests/test_z.py -q"
+        steps = [_edit(), _run(_PASS), _run(_FAIL, noted)]
+        assert fix_record.session_activity(steps) is None, note
+        # One that passes is a run with its verdict, so the pass before it keeps its
+        # record: a stash read in the comment would leave the run with none.
+        steps = [_edit(), _run(_PASS), _run(_PASS, noted)]
+        assert fix_record.session_activity(steps) == _ACTIVITY, note
+    # Nor are the comment's words listed as the run.
+    shown = "# run pytest on the change …[900 chars elided] | tail -3"
+    assert fix_record.session_activity([_edit(), _run(_PASS, shown)]) is None
+    # A stash kept in a command that holds the cut may be the words of a comment whose
+    # start was cut, or be brought back in the part cut away: the run has no verdict, so
+    # one that fails after a pass leaves no record, and one that passes writes none, alone
+    # or after a pass.
+    for kept in (
+        "# compare the tree …[900 chars elided] baseline from git stash\npytest -q tests",
+        "cd repo && ls sr…[900 chars elided]he baseline from git stash\npytest -q tests",
+        "git stash -q; pytest -q tests/a.py…[900 chars elided] tests/z.py; git stash pop",
+    ):
+        for steps in (
+            [_run(_PASS), _run(_FAIL, kept)],
+            [_run(_PASS, kept)],
+            [_run(_PASS), _run(_PASS, kept)],
+        ):
+            assert fix_record.session_activity([_edit(), *steps]) is None, kept
+    # A comment after a command ends at the cut mark too: the stash kept after the mark
+    # is read, and the run under it has no verdict.
+    after = "cd repo  # compare …[900 chars elided] git stash -q\npytest -q tests\ngit stash pop"
+    assert fix_record.session_activity([_edit(), _run(_PASS, after)]) is None
 
 
 _AT = datetime(2024, 1, 1, 10, 0, 5)
@@ -1411,6 +1878,18 @@ def test_the_checkouts_changed_files_are_the_sessions_change_whatever_wrote_them
     assert fix_record.session_activity(steps, changed) == fix_record.Activity(
         edited=("src/a.py",), commands=("pytest tests/test_a.py -q",)
     )
+
+
+def test_a_stash_brought_back_is_a_write_of_the_changed_files() -> None:
+    """The client found the file written by `git stash pop`: the pass before the stashed
+    run is before the last write, and only a run after the pop bears a record out."""
+    stashed = "git stash -q; pytest -q tests | tail -2; git stash pop"
+    steps = [_at(_edit(), 1), _at(_run(_PASS), 3), _at(_run(_PASS, stashed), 6)]
+    changed = _changed(("http/parse.py", 5.5))
+    assert fix_record.session_activity(steps, changed) is None
+    assert fix_record.session_activity(
+        [*steps, _at(_run(_PASS), 8)], changed
+    ) == fix_record.Activity(edited=("http/parse.py",), commands=(_RUN,))
 
 
 def test_a_file_the_test_run_wrote_does_not_bear_out_a_record_of_a_test_file() -> None:

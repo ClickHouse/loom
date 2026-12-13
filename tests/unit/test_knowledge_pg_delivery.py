@@ -18,7 +18,6 @@ from server.knowledge.app import pg_delivery
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import pg_documents
-from server.knowledge.workers import pg_delivery as worker
 from server.settings import settings
 from server.workers.registry import _WORKERS
 from tests.unit.ch_fake import server_error
@@ -36,7 +35,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     seen["due"] = due
     seen["lease_s"] = [60.0]
 
-    async def _claim(limit: int) -> tuple[list[pg_documents.Delivery], float]:
+    async def _claim(limit: int, **_: object) -> tuple[list[pg_documents.Delivery], float]:
         return list(due), time.monotonic() + seen["lease_s"][0]
 
     async def _publish(rows: Any, *, retire_older: Any = frozenset()) -> None:
@@ -105,7 +104,7 @@ def test_two_deletes_of_a_namespace_keep_their_own_retirement_stamps(
     due = [tomb("a", 7, first), tomb("b", 9, second)]
     stamps: list[tuple[dict[str, int], Any]] = []
 
-    async def claim(limit: int) -> tuple[list[pg_documents.Delivery], float]:
+    async def claim(limit: int, **_: object) -> tuple[list[pg_documents.Delivery], float]:
         return due, time.monotonic() + 60
 
     async def retire(org: str, ns: str, before: dict[str, int], **kw: Any) -> None:
@@ -196,16 +195,6 @@ def test_a_send_the_leases_end_cut_off_counts_an_attempt(
     assert [u for u, _ in store["published"]] == ["b"] and store["released"] == []
 
 
-def test_the_worker_is_idle_under_the_clickhouse_authority(
-    store: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    store["due"].append(_delivery("a", targets=pg_documents.DOCUMENT_ROW))
-    assert asyncio.run(worker.run_pass()) == worker.KnowledgeDeliveryResult()
-    assert store["published"] == []
-
-
 def test_the_worker_runs_on_the_postgres_delivery_cadence() -> None:
 
     row = next(w for w in _WORKERS if w.name == "knowledge_pg_delivery")
@@ -226,29 +215,5 @@ def test_a_claim_is_leased_for_the_delivery_workers_lease(monkeypatch: pytest.Mo
     monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(settings, "pg_delivery_lease_seconds", 30)
     monkeypatch.setattr(settings, "pg_request_lease_seconds", 5)
-    claims, deadline = asyncio.run(pg_documents.claim_due(10))
+    claims, deadline = asyncio.run(pg_documents.claim_due(10, refused=[]))
     assert claims == [] and leases == [30.0] and deadline > time.monotonic() + 20
-
-
-def test_the_pass_expires_the_jobs_no_run_saved_for_30_days(
-    store: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Under Postgres, whether or not the ingest worker runs: the delivery pass deletes
-    them, bounded by its batch, and reports how many."""
-    from server.knowledge.store import pg_jobs
-
-    limits: list[int] = []
-
-    async def expire(limit: int) -> int:
-        limits.append(limit)
-        return 3
-
-    async def none(limit: int) -> int:
-        return 0
-
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_documents, "sweep_erasure_evidence", none)
-    monkeypatch.setattr(pg_documents, "sweep_settled", none)
-    monkeypatch.setattr(pg_jobs, "expire", expire)
-    result = asyncio.run(worker.run_pass())
-    assert result.expired_jobs == 3 and limits == [settings.pg_delivery_batch_rows]

@@ -9,8 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
+import time
 import uuid
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +24,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 
-from tests.integration._eventually import acl_change_adopted, wait_until  # noqa: E402
+from tests.integration._eventually import (  # noqa: E402
+    acl_change_adopted,
+    overrides_adopted_sync,
+    wait_until,
+)
 from tests.integration._resources import unique_org  # noqa: E402
 
 # A latency reading (`budget_violation`) is the transport's row for any slow call, not
@@ -157,6 +165,9 @@ def test_a_preview_names_each_outcome(control_plane_url: str) -> None:
         "applied": 0,
         "failed": 0,
         "pending": 0,
+        "source_counts": "served",
+        "outcome": None,
+        "reason": None,
     }
     # The copy already there is counted and not listed; the rest are in key order.
     assert list(rows) == ["share/edited", "share/new", "share/removed", "share/taken"]
@@ -311,3 +322,363 @@ def test_the_preview_runs_through_loom_call(
         ("share/a", "would_apply")
     ]
     assert out == pair.run(limit=1).json()
+
+
+# ---------------------------------------------------------------- served_to
+
+_SERVED = {"tags_all": ["share"], "served_to": {"readers": 3, "within_days": 30}}
+_RECEIPT = ("ts", "org", "namespace", "kind", "item_key", "content_sha256", "operation")
+_HASH = (
+    "SELECT toString(content_sha256) FROM loom.memory FINAL WHERE org = {org:String} "
+    "AND namespace = {ns:String} AND memory_key = {key:String}"
+)
+_READERS = (
+    "SELECT uniqExact(lowerUTF8(actor)) FROM loom.read_receipts WHERE org = {org:String} "
+    "AND namespace = {ns:String} AND kind = 'memory' AND item_key = {key:String}"
+)
+_USAGE_OFF = "a served_to condition needs read receipts, which are turned off on this deployment"
+
+
+class _Served(_Pair):
+    """A pair whose rule also asks that three readers other than the writer were served
+    the memory's current content in the last 30 days."""
+
+    def __init__(self, base: str, ch_client: Any) -> None:
+        super().__init__(base)
+        self.ch, self.conditions = ch_client, _SERVED
+
+    def sha(self, key: str) -> str:
+        """The stored content hash of the source's `key`."""
+        at = {"org": self.org, "ns": self.source, "key": key}
+        return str(self.ch.query(_HASH, parameters=at).result_rows[0][0])
+
+    def serve(self, key: str, *readers: str, **over: Any) -> None:
+        """One receipt a reader, written to the store: each was served the current
+        content of `key` a minute ago. `sha`, `at`, `user_id` and `times` change the
+        hash, the time, the user every read ran as and the receipts a reader."""
+        at = over.get("at") or datetime.now(UTC) - timedelta(minutes=1)
+        sha = over["sha"] if "sha" in over else self.sha(key)
+        row = [at, self.org, self.source, "memory", key, sha, "memory.search"]
+        self.ch.insert(
+            "loom.read_receipts",
+            [
+                [*row, reader, over.get("user_id", "-")]
+                for reader in readers
+                for _ in range(int(over.get("times", 1)))
+            ],
+            column_names=[*_RECEIPT, "actor", "user_id"],
+        )
+
+    def matched(self) -> list[str]:
+        """The keys a preview matches; every one of them is listed."""
+        r = self.run()
+        assert r.status_code == 200, r.text
+        out = r.json()
+        keys = [row["memory_key"] for row in out["rows"]]
+        assert out["matched"] == len(keys) and not out["reasons"]
+        return keys
+
+
+def _refusal(r: httpx.Response) -> tuple[int, str, str, str]:
+    detail = r.json()["detail"]
+    return r.status_code, detail["code"], detail.get("reason", ""), detail["message"]
+
+
+def test_a_row_three_others_read_matches_and_one_two_others_read_does_not(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """The receipts are the ones the server writes for reads made with three other
+    people's tokens. Before any read nothing matches, and the answer names no reader."""
+    pair = _Served(control_plane_url, ch_client)
+    pair.write("share/popular", "the deploy window opens at nine")
+    pair.write("share/quiet", "the build cache is cleared on fridays")
+    pair.save_rule()
+    assert pair.matched() == []
+    readers = {name: person(pair.org, [pair.source], name, "viewer") for name in ("bob", "carol")}
+    readers["dan"] = person(pair.org, [pair.source], "dan", "viewer")
+    at = {"org": pair.org, "namespace": pair.source, "agent": "w"}
+
+    def read(key: str) -> int:
+        """Each reader of `key` reads it again; the readers recorded so far."""
+        seen = {"org": pair.org, "ns": pair.source, "key": key}
+        for name, token in readers.items():
+            if key == "share/popular" or name != "dan":
+                assert ok(control_plane_url, token, "memory.get", {**at, "memory_key": key})[
+                    "found"
+                ]
+        return int(ch_client.query(_READERS, parameters=seen).result_rows[0][0])
+
+    wait_until(
+        lambda: read("share/popular") >= 3 and read("share/quiet") >= 2,
+        max_wait=60.0,
+        interval=1.0,
+        description="the receipts of the three readers",
+    )
+    r = pair.run()
+    assert pair.matched() == ["share/popular"]
+    for name in readers:
+        assert name not in r.text
+
+
+def test_the_writers_reads_do_not_count_when_the_actor_carries_a_kind(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """The memory's actor is `human:alice` and a receipt names `alice`: compared as
+    stored, the writer would count as a third reader of her own memory."""
+    pair = _Served(control_plane_url, ch_client)
+    pair.write("share/own", "the writer read this one herself")
+    pair.save_rule()
+    pair.serve("share/own", "Alice", "bob", "carol")
+    assert pair.matched() == []
+    pair.serve("share/own", "dan")
+    assert pair.matched() == ["share/own"]
+
+
+def test_reads_of_an_earlier_content_do_not_count(control_plane_url: str, ch_client: Any) -> None:
+    pair = _Served(control_plane_url, ch_client)
+    pair.write("share/edited", "support rotates on mondays")
+    pair.save_rule()
+    pair.serve("share/edited", "bob", "carol", "dan")
+    assert pair.matched() == ["share/edited"]
+    earlier = pair.sha("share/edited")
+    pair.write("share/edited", "support rotates on tuesdays")
+    assert pair.sha("share/edited") != earlier
+    assert pair.matched() == []
+    # Served again, at its new content, it matches.
+    pair.serve("share/edited", "bob", "carol", "dan")
+    assert pair.matched() == ["share/edited"]
+
+
+def test_a_receipt_with_no_content_hash_does_not_count(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    pair = _Served(control_plane_url, ch_client)
+    pair.write("share/hashed", "invoices close on the last business day")
+    pair.write("share/unhashed", "the pager escalates after ten minutes")
+    pair.save_rule()
+    pair.serve("share/hashed", "bob", "carol", "dan")
+    pair.serve("share/unhashed", "bob", "carol", "dan", sha="")
+    assert pair.matched() == ["share/hashed"]
+
+
+def test_reads_older_than_the_window_do_not_count(control_plane_url: str, ch_client: Any) -> None:
+    """Two readers inside the window and one an hour before it opened."""
+    pair = _Served(control_plane_url, ch_client)
+    pair.write("share/recent", "backups are verified each morning")
+    pair.write("share/stale", "the legacy importer runs every sunday night")
+    pair.save_rule()
+    now = datetime.now(UTC)
+    pair.serve("share/recent", "bob", "carol", "dan", at=now - timedelta(days=29))
+    pair.serve("share/stale", "bob", "carol")
+    pair.serve("share/stale", "dan", at=now - timedelta(days=30, hours=1))
+    assert pair.matched() == ["share/recent"]
+
+
+def test_one_reader_reading_ten_times_is_one_reader(control_plane_url: str, ch_client: Any) -> None:
+    pair = _Served(control_plane_url, ch_client)
+    pair.write("share/thrice", "the staging database is refreshed weekly")
+    pair.write("share/again", "the office wifi password changes each quarter")
+    pair.save_rule()
+    pair.serve("share/thrice", "bob", "carol", "dan")
+    pair.serve("share/again", "bob", times=10)
+    pair.serve("share/again", "carol")
+    assert pair.matched() == ["share/thrice"]
+
+
+def test_a_reader_who_read_as_a_user_is_counted_as_that_user(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """One service account's reads for three users are three readers, and its reads
+    for no user are one."""
+    pair = _Served(control_plane_url, ch_client)
+    pair.write("share/for-users", "the on-call roster is published on thursdays")
+    pair.write("share/for-nobody", "payroll runs on the twenty-fifth")
+    pair.save_rule()
+    for user in ("erin", "frank", "Gina"):
+        pair.serve("share/for-users", "sa:assistant", user_id=user)
+    pair.serve("share/for-nobody", "sa:assistant", times=3)
+    assert pair.matched() == ["share/for-users"]
+
+
+@pytest.fixture
+def receipts(control_plane_url: str) -> Iterator[Callable[[bool], None]]:
+    """Turns read receipts off and on for every process of the server; the override is
+    cleared afterwards."""
+    token = os.environ.get("LOOM_API_KEY")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    with httpx.Client(base_url=control_plane_url, timeout=10.0, headers=headers) as c:
+
+        def switch(on: bool) -> None:
+            change = {"clear": True} if on else {"value": False}
+            r = c.post("/v1/admin/settings.set", json={"name": "read_receipts_enabled", **change})
+            assert r.status_code == 200, r.text
+            overrides_adopted_sync()
+
+        try:
+            yield switch
+        finally:
+            clear = {"name": "read_receipts_enabled", "clear": True}
+            cleared = c.post("/v1/admin/settings.set", json=clear)
+            if "no override to reset" not in cleared.text:  # the test left one set
+                assert cleared.status_code == 200, cleared.text
+                overrides_adopted_sync()
+
+
+def test_a_save_is_refused_when_receipts_are_off(
+    control_plane_url: str, ch_client: Any, receipts: Callable[[bool], None]
+) -> None:
+    """Nothing is stored: the rule saved before the refusal stays the namespace's only
+    one, and the same body is stored once receipts are on."""
+    pair = _Served(control_plane_url, ch_client)
+    plain = {"rule_id": "plain", "from_namespace": pair.source, "conditions": {"pinned": True}}
+    ok(control_plane_url, pair.alice, "memory.copy_rule.set", {**pair.scope, **plain})
+    rule = {"rule_id": "shared", "from_namespace": pair.source, "conditions": _SERVED}
+    receipts(False)
+    r = post(control_plane_url, pair.alice, "memory.copy_rule.set", {**pair.scope, **rule})
+    assert _refusal(r) == (422, "VALIDATION_FAILED", "usage_unavailable", _USAGE_OFF), r.text
+    listed = ok(control_plane_url, pair.alice, "memory.copy_rule.list", pair.scope)["rules"]
+    assert [rule["rule_id"] for rule in listed] == ["plain"]
+    receipts(True)
+    pair.save_rule()
+    [_, saved] = ok(control_plane_url, pair.alice, "memory.copy_rule.list", pair.scope)["rules"]
+    assert (saved["conditions"], saved["readable"]) == (_SERVED, True)
+
+
+def test_a_run_is_refused_when_receipts_were_turned_off(
+    control_plane_url: str, ch_client: Any, receipts: Callable[[bool], None]
+) -> None:
+    """A stored rule that holds the condition is refused, never answered as a rule
+    nothing matches: its preview and its run are 422 and propose nothing, and the run
+    proposes once receipts are on again."""
+    pair = _Served(control_plane_url, ch_client)
+    pair.write("share/read", "the staging cluster drains before a deploy")
+    pair.save_rule()
+    rule = {"rule_id": "shared", "from_namespace": pair.source, "conditions": _SERVED}
+    enabled = {**pair.scope, **rule, "enabled": True}
+    assert not ok(control_plane_url, pair.alice, "memory.copy_rule.set", enabled)["revised"]
+    pair.serve("share/read", "bob", "carol", "dan")
+    assert pair.matched() == ["share/read"]
+
+    receipts(False)
+    for call in ({}, {"dry_run": False, "revision": 1}):
+        r = pair.run(**call)
+        assert _refusal(r) == (422, "VALIDATION_FAILED", "usage_unavailable", _USAGE_OFF), r.text
+    held = "SELECT count() FROM loom.memory WHERE org = {org:String} AND namespace = {ns:String}"
+    at = {"org": pair.org, "ns": pair.team}
+    assert ch_client.query(held, parameters=at).result_rows[0][0] == 0
+
+    receipts(True)
+    ran = pair.run(dry_run=False, revision=1).json()
+    assert (ran["matched"], ran["applied"]) == (1, 1)
+    assert ch_client.query(held, parameters=at).result_rows[0][0] == 1
+
+
+def test_a_rule_with_a_condition_this_build_does_not_know_is_unreadable(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """A stored `served_to` with a key this build does not know stands in for a later
+    build's condition: the rule lists as unreadable and its preview and run are
+    refused, never evaluated as the conditions this build does know."""
+    pair = _Served(control_plane_url, ch_client)
+    pair.write("share/read", "the staging cluster drains before a deploy")
+    pair.save_rule()
+    pair.serve("share/read", "bob", "carol", "dan")
+    assert pair.matched() == ["share/read"]
+    stored = (
+        "SELECT * FROM loom.memory_copy_rules FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND rule_id = 'shared'"
+    )
+    [row] = ch_client.query(stored, parameters={"org": pair.org, "ns": pair.team}).named_results()
+    later = '{"served_to":{"consumer":"cli","readers":1,"within_days":30},"tags_all":["share"]}'
+    newer = {**row, "conditions": later, "version": int(row["version"]) + 1, "enabled": True}
+    ch_client.insert("loom.memory_copy_rules", [list(newer.values())], column_names=list(newer))
+
+    [listed] = ok(control_plane_url, pair.alice, "memory.copy_rule.list", pair.scope)["rules"]
+    assert (listed["readable"], listed["conditions"]) == (False, json.loads(later))
+    for call in ({}, {"dry_run": False, "revision": 1}):
+        r = pair.run(**call)
+        assert (r.status_code, r.json()["detail"]["code"]) == (422, "VALIDATION_FAILED"), r.text
+        assert "cannot evaluate the conditions" in r.json()["detail"]["message"]
+        assert "matched" not in r.text
+
+
+def test_a_rule_with_served_to_runs_under_the_postgres_authority(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """Where Postgres holds live memory each candidate is replaced by the authority's
+    head, and the receipts are looked up by that head's content hash. A memory three
+    others were served matches and one two others were served does not. After an edit
+    the receipts of the earlier content stop counting, and a run proposes the memory
+    once its new content was served."""
+    with httpx.Client(base_url=control_plane_url, timeout=10.0) as c:
+        if c.get("/v1/health").json().get("storage_authority") != "postgres":
+            pytest.skip("the server under test is not of the Postgres authority")
+    pair = _Served(control_plane_url, ch_client)
+    first = pair.write("share/read", "the staging cluster drains before a deploy")
+    quiet = pair.write("share/quiet", "the build cache is cleared on fridays")
+    rule = {"rule_id": "shared", "from_namespace": pair.source, "conditions": _SERVED}
+    enabled = {**pair.scope, **rule, "enabled": True}
+    ok(control_plane_url, pair.alice, "memory.copy_rule.set", enabled)
+    # The hash each write answered: the store's own copy of the row may be behind.
+    pair.serve("share/read", "bob", "carol", "dan", sha=first["content_sha256"])
+    pair.serve("share/quiet", "bob", "carol", sha=quiet["content_sha256"])
+    assert pair.matched() == ["share/read"]
+
+    edited = pair.write("share/read", "the staging cluster drains after a deploy")
+    assert edited["content_sha256"] != first["content_sha256"]
+    assert pair.matched() == []
+    pair.serve("share/read", "bob", "carol", "dan", sha=edited["content_sha256"])
+    r = pair.run(dry_run=False, revision=1)
+    assert r.status_code == 200, r.text
+    ran = r.json()
+    assert (ran["matched"], ran["applied"], ran["failed"]) == (1, 1, 0)
+    [row] = ran["rows"]
+    assert (row["memory_key"], row["status"], row["content_sha256"]) == (
+        "share/read",
+        "applied",
+        edited["content_sha256"],
+    )
+
+
+def test_a_busy_source_previews_inside_the_statement_ceilings(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """50,000 memories and 2,000,000 receipts over 90 days, written to the store: 40
+    receipts a memory, from three readers for one memory in a hundred and from two for
+    the rest. The preview of a 90-day rule answers the 500 in under 5 seconds, which a
+    statement past a caller-shaped ceiling would refuse."""
+    pair = _Served(control_plane_url, ch_client)
+    pair.conditions = {"tags_all": ["share"], "served_to": {"readers": 3, "within_days": 90}}
+    pair.save_rule()
+    at = {"org": pair.org, "ns": pair.source}
+    ch_client.command(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_type, value, version, tags, actor, content_sha256, memory_id) "
+        "SELECT {org:String}, {ns:String}, 'w', '-', '-', concat('busy/', leftPad(toString(number), "
+        "5, '0')), 'semantic', concat('\"fact ', toString(number), '\"'), 1, ['share'], "
+        "'human:alice', lower(hex(SHA256(toString(number)))), generateUUIDv4() "
+        "FROM numbers(50000)",
+        parameters=at,
+    )
+    ch_client.command(
+        "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, content_sha256, "
+        "operation, actor) "
+        "SELECT now() - toIntervalSecond(60 + (number * 3) % 7689600), {org:String}, {ns:String}, "
+        "'memory', concat('busy/', leftPad(toString(number % 50000), 5, '0')), "
+        "lower(hex(SHA256(toString(number % 50000)))), 'memory.search', "
+        "concat('reader-', toString(intDiv(number, 50000) % if(number % 100 = 0, 3, 2))) "
+        "FROM numbers(2000000)",
+        parameters=at,
+    )
+    receipts = "SELECT count() FROM loom.read_receipts WHERE org = {org:String}"
+    assert ch_client.query(receipts, parameters=at).result_rows[0][0] == 2_000_000
+
+    started = time.monotonic()
+    r = pair.run(limit=1)
+    elapsed = time.monotonic() - started
+    assert r.status_code == 200, r.text
+    out = r.json()
+    # Every match past the rule's bound of undecided proposals waits for room.
+    assert (out["matched"], out["would_apply"], out["truncated"]) == (500, 25, False)
+    assert out["reasons"] == {"deferred": 475}
+    assert elapsed < 5.0, f"the preview took {elapsed:.1f} s"

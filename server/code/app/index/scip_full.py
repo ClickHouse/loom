@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from server.code.app.index import compiler_tier
+from server.code.app.index import compiler_tier, disk_reserve
 from server.code.app.index.delta_file import open_delta
 from server.code.app.index.entry_lock import check_held
 from server.code.app.index.gitrepo import git_config_env
@@ -149,8 +149,9 @@ async def full_index(
     keep_delta: str = "",
 ) -> tuple[ScipApplyStats, str]:
     """Re-index the entry at `target` in full: the apply's stats and the end of the
-    harness output; `FullIndexFailed` on a harness failure. `keep_delta` copies the
-    delta there before the apply."""
+    harness output; `FullIndexFailed` on a harness failure, `DiskReserveReached` when a
+    filesystem it writes reaches `code_min_free_disk_gb`. `keep_delta` copies the delta
+    there before the apply."""
     check_held()
     await repo.set_state(cfg.org, cfg.namespace, FULL_AT, str(int(time.time())))
     try:
@@ -177,11 +178,19 @@ async def _index_and_apply(
     jobs: int,
     keep_delta: str,
 ) -> tuple[ScipApplyStats, str]:
-    await move_checkout(checkout, bare, target, cfg)
     with tempfile.TemporaryDirectory(prefix="scip_full_", dir=work_dir()) as tmp:
         delta_path = Path(tmp) / "delta.json"
-        rc, out, printed = await run_full_harness(
-            checkout, scip_clang, delta_path, cfg=cfg, timeout_s=timeout_s, jobs=jobs
+        # The work directory, not the run's own directory in it: the same filesystem, and
+        # still there to name once the refusal is recorded.
+        paths = (checkout, Path(tmp).parent)
+        # The move is checked, not sampled: a git step killed midway leaves its lock.
+        await disk_reserve.check(paths)
+        await move_checkout(checkout, bare, target, cfg)
+        rc, out, printed = await disk_reserve.guarded(
+            run_full_harness(
+                checkout, scip_clang, delta_path, cfg=cfg, timeout_s=timeout_s, jobs=jobs
+            ),
+            paths,
         )
         if rc != 0:
             kind = printed.kind(f"harness exit {rc}: ", chars=compiler_tier.HARNESS_TAIL_CHARS)
@@ -190,7 +199,7 @@ async def _index_and_apply(
             await asyncio.to_thread(_keep, delta_path, keep_delta)
         delta = await asyncio.to_thread(open_delta, delta_path)
         # applied while the file is there: the rounds are read from it
-        stats = await apply_delta(repo, cfg.org, cfg.namespace, delta)
+        stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier="clang")
     check_held()
     await mark_done(repo, cfg.org, cfg.namespace, target)
     return stats, out

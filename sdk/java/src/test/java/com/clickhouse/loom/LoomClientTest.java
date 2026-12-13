@@ -180,9 +180,11 @@ class LoomClientTest {
     assertTrue(client(null).get("seat_pref").found());
     // An op whose answer has no coverage block keeps its as_of, through the generic call.
     answer(200, "{\"results\":[]}");
-    JsonNode listed = client(null).call("memory.list", Map.of("as_of", "2030-01-01T00:00:00Z"));
+    JsonNode listed =
+        client(null)
+            .call("memory.search_trace", Map.of("query", "q", "as_of", "2030-01-01T00:00:00Z"));
     assertEquals(0, listed.get("results").size());
-    assertEquals("/v1/memory.list", seen.get(1).path());
+    assertEquals("/v1/memory.search_trace", seen.get(1).path());
     assertEquals("dev", seen.get(1).body().get("org").asText());
   }
 
@@ -394,20 +396,24 @@ class LoomClientTest {
 
   @Test
   void conversationDeleteConfirmsTheThreadId() {
-    answer(200, "{\"tombstoned_at\":\"2026-01-01T00:00:00\",\"thread_id\":\"c1\","
-        + "\"rows_affected\":{\"loom.conversations\":4,\"loom.conversation_threads\":1},\"total\":5}");
+    answer(200, "{\"thread_id\":\"c1\",\"erasure_id\":\"e1\",\"status\":\"completed\","
+        + "\"deleted_at\":\"2026-01-01T00:00:00\","
+        + "\"rows_affected\":{\"conversations.tombstone\":4,\"raw_evidence.delete\":1},\"total\":5}");
     ConversationDeleteResult r = client(null).conversationDelete("c1");
     JsonNode body = seen.get(0).body();
     assertEquals("/v1/conversation.delete", seen.get(0).path());
     assertEquals("c1", body.get("thread_id").asText());
     assertEquals("c1", body.get("confirm_thread_id").asText());
     assertEquals(5, r.total());
-    assertEquals(4, r.raw().get("rows_affected").get("loom.conversations").asInt());
+    assertEquals("e1", r.erasureId());
+    assertEquals("completed", r.status());
+    assertEquals("2026-01-01T00:00:00", r.deletedAt());
+    assertEquals(4, r.raw().get("rows_affected").get("conversations.tombstone").asInt());
   }
 
   @Test
-  void conversationDeleteByAWriterIsA403() {
-    answer(403, "{\"detail\":{\"code\":\"FORBIDDEN\",\"message\":\"admin role required\"}}");
+  void conversationDeleteOfAPartWrittenSessionIsA403() {
+    answer(403, "{\"detail\":{\"code\":\"FORBIDDEN\",\"message\":\"part of session c1\"}}");
     LoomException e = assertThrows(LoomException.class, () -> client("w").conversationDelete("c1"));
     assertEquals(403, e.status());
     assertEquals("auth", e.category());

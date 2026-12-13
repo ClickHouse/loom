@@ -97,21 +97,34 @@ def test_remember_ignores_blank_and_default() -> None:
     assert "sess-default" not in _MCP_AGENT_BY_SESSION
 
 
+def test_past_its_cap_a_recent_session_without_a_slug_keeps_its_client(monkeypatch) -> None:
+    """A session id the client chose carries no slug: only the cache names its agent, so
+    the cap drops the least recent session, never every one."""
+    monkeypatch.setattr(_MCP_AGENT_BY_SESSION, "_maxsize", 2)
+    call = {"method": "tools/call", "params": {"name": "loom_memory_set"}}
+    _remember_client_for_session("own-a", "Cursor")
+    _remember_client_for_session("own-b", "Cursor")
+    assert _resolve_client_name(call, "own-a") == "cursor"
+    _remember_client_for_session("own-c", "Cursor")
+    assert _resolve_client_name(call, "own-a") == "cursor"
+    assert _resolve_client_name(call, "own-c") == "cursor"
+    assert _resolve_client_name(call, "own-b") is None
+
+
 # ---- _caller_defaults integrated agent derivation (CH-free) ----
 
 
-class _FakeAuth:
-    subject = "agent-detector"
-    org = "clickhouse"
+def _token() -> Any:
+    from server.operations.base import Role
+    from tests.unit.principals import principal
 
-    def has_role(self, required: object) -> bool:
-        return False
+    return principal(Role.WRITER, org="clickhouse", subject="agent-detector")
 
 
 def test_caller_defaults_uses_client_name_for_agent() -> None:
     async def _run() -> None:
-        cursor = await _caller_defaults(_FakeAuth(), "Cursor")
-        default = await _caller_defaults(_FakeAuth(), None)
+        cursor = await _caller_defaults(_token(), "Cursor")
+        default = await _caller_defaults(_token(), None)
         assert cursor is not None and default is not None
         # Provenance: the resolved client becomes the agent default.
         assert cursor["agent"] == "cursor"
@@ -177,7 +190,7 @@ async def test_loom_search_uses_grant_namespace_and_fans_profile_across_membersh
         captured["knowledge_input"] = input_obj
         return _Dump({"results": []})
 
-    async def _conversation_search(input_obj: Any) -> _Dump:
+    async def _conversation_search(input_obj: Any, **_: Any) -> _Dump:
         captured["conversation_input"] = input_obj
         return _Dump({"results": []})
 
@@ -440,6 +453,7 @@ def test_key_reads_default_to_every_writer_in_the_namespace(
         return {"org": "o", "namespace": "n", "agent": "claude-code"}
 
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr("server.transport.mcp_identity.caller_org", lambda auth: "o")
     name = f"loom_{op_name.replace('.', '_')}"
     for extra in ({}, {"agent": "codex"}):
         asyncio.run(

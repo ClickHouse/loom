@@ -83,7 +83,7 @@
     },
     {
       "name": "loom_memory_set",
-      "description": "Save a fact to Loom — shared across every AI tool the user runs.",
+      "description": "Save a durable fact to Loom, which teammates and the user's other tools share.",
       "inputSchema": {
         "properties": {
           "namespace": {
@@ -200,13 +200,84 @@
           },
           "proposed": {
             "type": "boolean"
+          },
+          "citations": {
+            "description": "With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none.",
+            "items": {
+              "$ref": "#/$defs/Citation"
+            },
+            "maxItems": 10,
+            "type": "array"
           }
         },
         "required": [
           "memory_key",
           "value"
         ],
-        "type": "object"
+        "type": "object",
+        "$defs": {
+          "Citation": {
+            "description": "One citation to check: a reference and either the quoted words or a token.",
+            "properties": {
+              "ref": {
+                "$ref": "#/$defs/CitationRef",
+                "description": "The document revision the citation names."
+              },
+              "quote": {
+                "description": "The quoted words, at least 12 characters, matched exactly and on whole words at their edges",
+                "maxLength": 2000,
+                "type": "string"
+              },
+              "recheck": {
+                "description": "The `recheck` value an earlier `found` answer returned, sent back unchanged to check the same passage again without the…",
+                "type": "string"
+              }
+            },
+            "required": [
+              "ref"
+            ],
+            "type": "object"
+          },
+          "CitationRef": {
+            "description": "What a citation points at: one revision of one document.",
+            "properties": {
+              "kind": {
+                "default": "document",
+                "description": "What the citation points at; only `document` is checked, any other kind answers `unchecked`.",
+                "maxLength": 32,
+                "type": "string"
+              },
+              "namespace": {
+                "description": "The namespace that holds the document: a knowledge hit's `namespace`; empty means the request's",
+                "maxLength": 128,
+                "type": "string"
+              },
+              "key": {
+                "description": "The document's address: a knowledge hit's `source_uri`.",
+                "maxLength": 100000,
+                "minLength": 1,
+                "type": "string"
+              },
+              "version": {
+                "default": 0,
+                "description": "The revision the quote was read from: a knowledge hit's `revision`; 0 means not recorded.",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "string"
+                ]
+              },
+              "sha256": {
+                "description": "The `text_sha256` an earlier `found` answer returned for this document",
+                "type": "string"
+              }
+            },
+            "required": [
+              "key"
+            ],
+            "type": "object"
+          }
+        }
       }
     },
     {
@@ -332,6 +403,10 @@
           "query": {
             "type": "string"
           },
+          "phrase": {
+            "type": "string",
+            "description": "Exact phrase past-session turns must hold (an error string, a flag)."
+          },
           "top_k": {
             "anyOf": [
               {
@@ -364,19 +439,35 @@
               "temporal",
               "graph"
             ],
-            "description": "Optional retrieval profile."
+            "description": "Retrieval profile."
           },
           "page": {
             "type": "string",
-            "description": "A `memory.next_page` handle from a previous loom_search response: serves the next slice of that same ranked list without…"
+            "description": "`memory.next_page` of a previous response."
           },
           "explain": {
             "type": "boolean",
-            "description": "Append a `why:` note per memory hit naming the ranking terms that placed it (key match, date proximity, entity"
+            "description": "A `why:` note per memory hit: its ranking terms and provenance."
           },
           "live": {
             "type": "boolean",
-            "description": "Search the asker's connected sources without storing results; disabled by default."
+            "description": "Search the asker's connected sources without storing results."
+          },
+          "reviewed_only": {
+            "type": "boolean",
+            "description": "Only memory another person verified."
+          },
+          "include_scoped": {
+            "type": "boolean",
+            "description": "Also memories kept for one session, branch or person; true when the user means this task, session or branch."
+          },
+          "known_as_of": {
+            "type": "string",
+            "description": "ISO time: answer from what was recorded by then."
+          },
+          "as_of": {
+            "type": "string",
+            "description": "ISO date: answer about what held on that date."
           },
           "bodies": {
             "type": "string",
@@ -387,7 +478,7 @@
               "unit"
             ],
             "default": "excerpt",
-            "description": "Memory: excerpt (default, 200 chars), full (1,200 chars; a summary its head), unit (whole values within 4,000 tokens)"
+            "description": "Memory: excerpt (200 chars), full (1,200 chars; a summary its head), unit (whole values within 4,000 tokens)"
           }
         },
         "required": [

@@ -249,3 +249,24 @@ def test_upload_records_are_forgotten_a_bounded_number_of_keys_per_statement() -
     before = len(sent)
     asyncio.run(blobs.forget_uploads([], 3600, ch=_Recorder()))
     assert len(sent) == before, "no keys, no statement"
+
+
+def test_a_held_copy_records_no_location() -> None:
+    """The copy's bytes are a ClickHouse row: its upload record locates no object, so no
+    other user's erasure keeps one for it."""
+    records: list[dict[str, Any]] = []
+
+    class _Copy(_CH):
+        async def insert(
+            self, table: str, rows: list[dict[str, Any]], settings: Any = None
+        ) -> None:
+            assert table == "loom.blob_uploads"
+            records.extend(rows)
+
+        async def execute(self, sql: str, params: dict[str, Any], **kw: Any) -> None:
+            assert sql.startswith("INSERT INTO loom.document_blobs")
+            self.rows[(params["org"], params["to_ns"], params["sha"])] = b"abc"
+
+    sha = hashlib.sha256(b"abc").hexdigest()
+    copied = asyncio.run(blobs.copy_held("o", "a", sha, "b", size=3, uploader="bob", ch=_Copy()))
+    assert copied and [r["location"] for r in records] == [""]

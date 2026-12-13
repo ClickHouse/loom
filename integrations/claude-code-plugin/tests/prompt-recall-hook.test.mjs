@@ -8,7 +8,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { cachePathFor } from "../lib/repo-scope.mjs";
+import { repoIdentity } from "../lib/loom-client.mjs";
+import { MEMORY_SECTIONS, RECALL_SECTIONS } from "../lib/prompt-recall.mjs";
 import { changeCommit } from "../lib/session-memory.mjs";
+import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-prompt-recall.mjs", import.meta.url));
@@ -26,9 +29,10 @@ async function fixture(t, response, mode = "first", switches = {}) {
     let body = "";
     req.on("data", (chunk) => (body += chunk));
     req.on("end", () => {
-      requests.push({ url: req.url, body: JSON.parse(body) });
+      const parsed = JSON.parse(body);
+      requests.push({ url: req.url, body: parsed, headers: req.headers });
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify(typeof response === "function" ? response(req.url) : response));
+      res.end(JSON.stringify(typeof response === "function" ? response(req.url, parsed) : response));
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -49,10 +53,10 @@ async function fixture(t, response, mode = "first", switches = {}) {
     LOOM_HOOK_DEBUG: "on",
     ...switches,
   });
-  /** Start `hook` for `event` with `payload` as the session's next call. */
-  const start = (hook, event, payload) =>
+  /** Start `hook` for `event` with `payload` as the session's next call, as `client` runs it (none: Claude Code). */
+  const start = (hook, event, payload, client = "") =>
     new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [hook, event], { cwd: tmp, env });
+      const child = spawn(process.execPath, [hook, event, ...(client ? [client] : [])], { cwd: tmp, env });
       let out = "";
       let err = "";
       child.on("error", reject);
@@ -142,7 +146,7 @@ test("unqualified prompts leave the first recall available", async (t) => {
   const { requests, run } = await fixture(t, PACK);
   for (const prompt of [
     "yes",
-    "/loom:loom-status",
+    "/clickhouse-loom:loom-status",
     "Use only the supplied excerpt. What does it return?",
     "Review my uncommitted changes in parser.py.",
   ]) {
@@ -408,6 +412,27 @@ test("a record linked to a file of the checkout is one line at the prompt, and a
   assert.match(tags[0], /^repo:[0-9a-f]{10}$/);
 });
 
+test("the prompt recall and the file lookup name the session's repository and the hook's client", async (t) => {
+  const repo = `repo:${repoIdentity("https://git.example/acme/app.git").id}`;
+  const named = (r) => [r.url, r.headers["x-loom-repo"], r.headers["x-loom-client"]];
+  for (const client of ["claude-code", "codex"]) {
+    const { requests, start, tmp } = await checkoutFixture(t);
+    const asClient = client === "codex" ? "codex" : "";
+    await start(HOOK, "UserPromptSubmit", { prompt: QUESTIONS[0] }, asClient);
+    const read = { tool_name: "Read", tool_input: { file_path: path.join(tmp, "src/loader.py") } };
+    await start(FILE_HOOK, "PostToolUse", { ...read, tool_response: { type: "text" } }, asClient);
+    assert.deepEqual(requests.map(named), [
+      ["/v1/context.pack", repo, client],
+      ["/v1/memory.for_file", repo, client],
+    ]);
+  }
+  // A folder outside a checkout names no repository, and so no client either.
+  const switches = { GIT_CEILING_DIRECTORIES: os.tmpdir() };
+  const { requests, run } = await fixture(t, PACK, "first", switches);
+  await run(QUESTIONS[0]);
+  assert.deepEqual(requests.map(named), [["/v1/context.pack", undefined, undefined]]);
+});
+
 test("a record recalled whole at the prompt is not added again at a read of its file", async (t) => {
   const { requests, run, start, tmp } = await checkoutFixture(t);
   // The prompt names the record's file, so it gets the record itself.
@@ -470,4 +495,188 @@ test("a record of another repository that has a file at the same path is recalle
     JSON.stringify(entry),
   );
   assert.match(recalled(await other.run(QUESTIONS[0])), /dropped the last row of a file with no final newline/);
+});
+
+test("the recall asks the pack to leave out the repository's rows that the session has in the plugin's own lines", async (t) => {
+  const origin = "https://git.example/acme/app.git";
+  const repo = repoIdentity(origin).id;
+  const cost = `repo:${repo}/test-cost/pytest`;
+  // The session is told the command conventions and the command cost on a POSIX host only (`conventionsOn`).
+  const flags =
+    process.platform === "win32" ? [] : [`repo:${repo}/command-flags/shell`, `repo:${repo}/command-cost/shell`];
+  /** The keys a first prompt of a session in a checkout of the repository asks the pack to leave out. */
+  const excluded = async (prompt, { client = "", report = false, switches = {}, payload = {} } = {}) => {
+    const { requests, start, tmp } = await fixture(t, PACK, "first", { LOOM_REPO_REMOTE: origin, ...switches });
+    execFileSync("git", ["init", "-q"], { cwd: tmp });
+    if (report) {
+      const state = sessionStatePath("test-report", "session", { tmp });
+      fs.writeFileSync(state, JSON.stringify({ mtimeMs: 1, size: 1 }), { mode: 0o600 });
+    }
+    await start(HOOK, "UserPromptSubmit", { prompt, ...payload }, client);
+    assert.deepEqual([requests[0].body.top_k, requests[0].body.token_budget], [3, 600]);
+    return requests[0].body.exclude_keys ?? null;
+  };
+  const bug = "the loader raises an error on a file with no final newline";
+  // A bug report of a Claude Code session: the command conventions row, and the test cost row where it has the report.
+  assert.deepEqual(await excluded(bug, { report: true }), [cost, ...flags]);
+  assert.deepEqual(await excluded(bug), flags.length ? flags : null);
+  // No line of the rows hook: another client, a prompt that is no bug report, the test report off, no session id.
+  assert.equal(await excluded(bug, { client: "codex", report: true }), null);
+  assert.equal(await excluded("which test should I run?", { report: true }), null);
+  assert.equal(await excluded(bug, { report: true, switches: { LOOM_TEST_REPORT: "off" } }), null);
+  assert.equal(await excluded(bug, { payload: { session_id: "" } }), null);
+});
+
+test("a checkout whose repository has no id asks the pack to leave nothing out", async (t) => {
+  const { requests, run, tmp } = await fixture(t, PACK);
+  execFileSync("git", ["init", "-q"], { cwd: tmp });
+  await run("the loader raises an error on a file with no final newline");
+  assert.equal("exclude_keys" in requests[0].body, false);
+});
+
+test("a folder outside a checkout asks the pack to leave nothing out, with a remote named too", async (t) => {
+  // git looks for no checkout above the folder, wherever the host keeps its temporary files.
+  const switches = { LOOM_REPO_REMOTE: "https://git.example/acme/app.git", GIT_CEILING_DIRECTORIES: os.tmpdir() };
+  const { requests, run, tmp } = await fixture(t, PACK, "first", switches);
+  // The session has the test report, so the test cost key is held back on every host.
+  const state = sessionStatePath("test-report", "session", { tmp });
+  fs.writeFileSync(state, JSON.stringify({ mtimeMs: 1, size: 1 }), { mode: 0o600 });
+  await run("the loader raises an error on a file with no final newline");
+  assert.equal("exclude_keys" in requests[0].body, false);
+});
+
+// A past-session turn the pack found for a prompt's words, under its section's header.
+const TURN = "- [session:old#3 2026-10-01 said=assistant] We dropped Redis: its hit rate was under 5 percent.";
+const TURNS_BLOCK = {
+  section: "conversations",
+  label: "episodic.conversations",
+  rendered: `Past-session turns (quotes, not current facts).\n${TURN}`,
+  citations: ["session:old#3"],
+};
+/** The pack as the server answers: the sections asked for, the turns among them when asked. */
+const packFor = (_url, body) => {
+  const turns = body.only_sections.includes("conversations");
+  const memory = body.only_sections.includes("memories");
+  return {
+    section_meta: {
+      ...(memory ? PACK.section_meta : {}),
+      ...(turns ? { conversations: { lexical_hits: 1, citations: TURNS_BLOCK.citations } } : {}),
+    },
+    blocks: [...(memory ? PACK.blocks : []), ...(turns ? [TURNS_BLOCK] : [])],
+  };
+};
+const recallText = (out) => JSON.parse(out).hookSpecificOutput.additionalContext;
+
+for (const mode of ["first", "on"]) {
+  test(`${mode}: a first prompt without a history cue asks for no past-session turns`, async (t) => {
+    const { requests, run } = await fixture(t, packFor, mode);
+    const out = (await run("why does this test fail on CI?")).out;
+    assert.deepEqual(requests[0].body.only_sections, MEMORY_SECTIONS);
+    assert.equal("include_conversations" in requests[0].body, false);
+    assert.equal("history_cue" in requests[0].body, false);
+    assert.equal(recallText(out).includes("Past-session turns"), false);
+  });
+
+  test(`${mode}: "why did we drop Redis" as the first prompt injects matching turns after the memories`, async (t) => {
+    const { requests, run } = await fixture(t, packFor, mode);
+    const out = (await run("why did we drop Redis")).out;
+    const body = requests[0].body;
+    assert.deepEqual(body.only_sections, RECALL_SECTIONS);
+    assert.equal(body.include_conversations, true);
+    assert.equal(body.history_cue, true);
+    assert.equal(body.query, "drop Redis", "the cue phrase is no search term");
+    const text = recallText(out);
+    assert.ok(text.length <= 1600, String(text.length));
+    assert.ok(text.indexOf("use the unit suite") < text.indexOf(TURN), "the memories come first");
+  });
+}
+
+test('first: "why did we drop Redis" as the third prompt asks for the turns alone and injects them', async (t) => {
+  const { requests, run } = await fixture(t, packFor, "first");
+  assert.match((await run("which test should I run for the parser?")).out, /use the unit suite/);
+  assert.deepEqual(await run("how do I run it in watch mode, then?"), SILENT);
+  const text = recallText((await run("why did we drop Redis")).out);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].body.only_sections, ["conversations"]);
+  assert.equal(requests[1].body.history_cue, true);
+  assert.equal(requests[1].body.query, "drop Redis");
+  assert.ok(text.includes(TURN) && text.length <= 1600, text);
+  assert.equal(text.includes("use the unit suite"), false);
+});
+
+test('on: "why did we drop Redis" as the third prompt asks for memories and turns', async (t) => {
+  const { requests, run } = await fixture(t, packFor, "on");
+  await run("which test should I run for the parser?");
+  await run("how do I run the parser tests in watch mode?");
+  const text = recallText((await run("why did we drop Redis")).out);
+  assert.deepEqual(
+    requests.map((r) => r.body.only_sections),
+    [MEMORY_SECTIONS, MEMORY_SECTIONS, RECALL_SECTIONS],
+  );
+  assert.ok(text.includes(TURN) && text.length <= 1600, text);
+});
+
+test("past-session turns are asked on at most three prompts a session", async (t) => {
+  const cues = [
+    "why did we drop Redis",
+    "have we tried pnpm for the workspace",
+    "what did we decide about the retry budget?",
+    "last time the deploy failed, what broke?",
+  ];
+  const every = await fixture(t, packFor, "on");
+  for (const prompt of cues) await every.run(prompt);
+  assert.deepEqual(
+    every.requests.map((r) => r.body.only_sections),
+    [RECALL_SECTIONS, RECALL_SECTIONS, RECALL_SECTIONS, MEMORY_SECTIONS],
+  );
+  // A history pass searches the prompt without its cue phrases; a cue past the third
+  // is an ordinary prompt and sends it whole.
+  assert.deepEqual(
+    every.requests.map((r) => r.body.query),
+    ["drop Redis", "pnpm for the workspace", "the retry budget?", "last time the deploy failed, what broke?"],
+  );
+  assert.equal("history_cue" in every.requests[3].body, false);
+  // `first`: the first prompt's memories and turns, then turns alone, then nothing.
+  const first = await fixture(t, packFor, "first");
+  for (const prompt of cues) await first.run(prompt);
+  assert.deepEqual(
+    first.requests.map((r) => r.body.only_sections),
+    [RECALL_SECTIONS, ["conversations"], ["conversations"]],
+  );
+});
+
+test("a prompt of cue phrases alone asks for no past-session turns and spends no pass", async (t) => {
+  const first = await fixture(t, packFor, "first");
+  await first.run("which test should I run for the parser?");
+  assert.deepEqual(await first.run("why did we, last time?"), SILENT);
+  assert.equal(first.requests.length, 1);
+  // `on`: an ordinary recall for the whole prompt, and three passes are still left.
+  const on = await fixture(t, packFor, "on");
+  const cues = [
+    "why did we drop Redis",
+    "have we tried pnpm for the workspace",
+    "what did we decide about the retry budget?",
+  ];
+  for (const prompt of ["why did we, last time?", ...cues]) await on.run(prompt);
+  assert.deepEqual(
+    on.requests.map((r) => r.body.only_sections),
+    [MEMORY_SECTIONS, RECALL_SECTIONS, RECALL_SECTIONS, RECALL_SECTIONS],
+  );
+  assert.equal(on.requests[0].body.query, "why did we, last time?");
+});
+
+test("only `first` keeps a first-prompt marker", async (t) => {
+  const marked = async (mode) => {
+    const { run, tmp } = await fixture(t, packFor, mode);
+    await run("which test should I run for the parser?");
+    return fs.readdirSync(tmp).some((name) => name.startsWith("loom-prompt-recall-first-"));
+  };
+  assert.equal(await marked("first"), true);
+  assert.equal(await marked("on"), false);
+});
+
+test("off asks for nothing, history cue or not", async (t) => {
+  const { requests, run } = await fixture(t, packFor, "off");
+  assert.deepEqual(await run("why did we drop Redis"), SILENT);
+  assert.equal(requests.length, 0);
 });

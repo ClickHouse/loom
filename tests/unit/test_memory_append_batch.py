@@ -86,7 +86,7 @@ class _Authority:
             "_bulk_resolve_entities",
             AsyncMock(side_effect=AssertionError("entity lookup")),
         )
-        monkeypatch.setattr(pg_memory, "capture", AsyncMock(return_value={}))
+        monkeypatch.setattr(pg_memory, "capture", AsyncMock(return_value=({}, 0)))
         monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", self.read_heads)
         monkeypatch.setattr(blacklist_guard, "find_match", self.find_match)
         monkeypatch.setattr(blacklist_guard, "note_hit", AsyncMock())

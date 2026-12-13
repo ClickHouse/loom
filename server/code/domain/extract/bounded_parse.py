@@ -59,12 +59,17 @@ _CHILD = Path(parse_child.__file__)
 # Every grammar a parse may use, as the child loads it (`module:function`).
 _LOADERS = (
     "tree_sitter_bash:language",
+    "tree_sitter_c_sharp:language",
     "tree_sitter_cpp:language",
     "tree_sitter_go:language",
     "tree_sitter_java:language",
     "tree_sitter_javascript:language",
+    "tree_sitter_kotlin:language",
+    "tree_sitter_php:language_php",
     "tree_sitter_python:language",
+    "tree_sitter_ruby:language",
     "tree_sitter_rust:language",
+    "tree_sitter_swift:language",
     "tree_sitter_tlaplus:language",
     "tree_sitter_typescript:language_typescript",
     "tree_sitter_typescript:language_tsx",

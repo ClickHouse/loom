@@ -18,8 +18,8 @@ reading an import error from the contract test.
 | `server/settings/`            | Every setting declared in `catalog.py`, one section per area, composed into `Settings`                                                                                                                      | `core`, `settings`                                                                                          |
 | `server/operations/`          | The registry core: `Operation` and `Role` (`base.py`), the flattened registry (`registry.py`: `ALL_OPERATIONS`, `OPERATIONS_BY_NAME`), `toolsets.py`, read projection, the reach census                     | `core`, platform packages, every domain's `api`                                                             |
 | `server/transport/`           | HTTP and MCP: admission, request binding, listings, the primer                                                                                                                                              | `core`, platform packages; a domain's `api`, `app` and `domain` (never its `store` or `workers`); not `cli` |
-| `server/cli/`                 | The `loom` command, an outer adapter                                                                                                                                                                        | anything                                                                                                    |
-| `server/workers/`             | The worker registry (`registry.py`), the supervisor, pass context, status and its store, first-pass scheduling, cost events. Worker loops live in their domain                                              | `core`, platform packages; a domain's `workers` (the registry's module strings)                             |
+| `server/cli/`                 | The `loom` command, an outer adapter, and the instance-transfer worker (`instance_jobs.py`), which runs the command's export and import engine                                                              | anything                                                                                                    |
+| `server/workers/`             | The worker registry (`registry.py`), the supervisor, pass context, status and its store, first-pass scheduling, cost events. Loops live in their domain, a few in a platform package or `server/cli/`       | `core`, platform packages; a domain's `workers` (the registry's module strings)                             |
 | `server/observability/`       | The ledger, events, audit rows, metrics, tracing export                                                                                                                                                     | `core`, platform packages                                                                                   |
 | `server/auth/`                | Token mint and verify, the role and namespace gate, the per-request identity                                                                                                                                | `core`, platform packages                                                                                   |
 | `server/embedding/`, `llm/`   | Pluggable embedder and LLM providers                                                                                                                                                                        | `core`, platform packages                                                                                   |
@@ -94,7 +94,9 @@ No domain module imports `server.cli`.
    re-exports names only when it is the package's public surface
    (`server/memory/store/`, `server/code/store/index/`).
 5. A background loop is a module in `<domain>/workers/` plus one row in
-   `server/workers/registry.py` naming its full module path.
+   `server/workers/registry.py` naming its full module path. The instance-transfer
+   worker, `server/cli/instance_jobs.py`, is the one loop in `server/cli/`: it runs the
+   `loom instance` engine there, which no domain may import.
 6. A mock or monkeypatch target, a registry row and a coverage floor name modules by
    path; write them with the module's real path, never through a re-export.
 7. Find files the server ships (migrations, `schema.sql`, the frontend build) through

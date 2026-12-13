@@ -14,14 +14,14 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { hookClient } from "./hook-client.mjs";
 import {
   agentMode,
   envSwitch,
   gitToplevel,
-  hookClient,
   pathUnder,
   planeEnabled,
-  promptPointersMode,
+  promptContextOn,
   resolveToken,
 } from "./loom-client.mjs";
 import { configuresPytest, pytestAddopts } from "./test-gate.mjs";
@@ -50,21 +50,21 @@ export function testReportOn(env = process.env) {
 }
 
 /** Whether the session is told its repository's command conventions
- *  (lib/command-flags.mjs): the test report's switch is on, the client is
- *  Claude Code, whose launcher reads the shell commands, and the host is not
+ *  (lib/command-flags.mjs) and command cost (lib/command-cost.mjs): the test
+ *  report's switch is on, the client is Claude Code, whose launcher reads
+ *  the shell commands, and the host is not
  *  Windows, where a `cd` names a folder by a path that library does not
  *  resolve. */
 export const conventionsOn = () => testReportOn() && hookClient() === "claude-code" && process.platform !== "win32";
 
 /** Whether a session's shell commands are counted for them: it is told them,
- *  a prompt of it can read the row (the code plane runs and the prompt
- *  pointers are not off), its end stores the row (the memory plane runs and
- *  session memory is not switched off) and it has a credential. The
- *  session's start and the launcher both ask this. */
+ *  a prompt of it can read the row (the prompt's context is not off), its end
+ *  stores the row (the memory plane runs and session memory is not switched
+ *  off) and it has a credential. The session's start and the launcher both
+ *  ask this. */
 export const countsRuns = () =>
   conventionsOn() &&
-  planeEnabled("code") &&
-  promptPointersMode() !== "off" &&
+  promptContextOn() &&
   planeEnabled("memory") &&
   envSwitch("LOOM_SESSION_MEMORY", true) &&
   Boolean(agentMode() || resolveToken());

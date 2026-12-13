@@ -54,7 +54,7 @@ async def _wait_for_the_fleet() -> None:
 def _as_case(case_id: str, draft: SuiteCaseDraft) -> suites.Case:
     """The draft as the case a publish would store under `case_id`."""
     case = {"case_id": case_id, **draft.model_dump()}
-    return {**case, "origin": suites.stored_origin(case["origin"])}
+    return {**case, "origin": suites.stored_origin(case["origin"], "`case`")}
 
 
 async def handle_knowledge_suites_add_draft(
@@ -132,7 +132,7 @@ def add_draft_audit_subject(
 ) -> dict[str, Any]:
     """What a draft's audit row records, never its text: the key it is about, the id
     the server issued, the case's kind, the length and keyed hash of the case as stored,
-    and how many origin runs it names."""
+    and how many origin runs and reports it names."""
     case_id = str(response["case_id"])
     case = _as_case(case_id, input.case)
     content = suites.canonical_case(case)

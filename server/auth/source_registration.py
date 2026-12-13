@@ -15,6 +15,7 @@ from server.auth.jwt import AuthInfo, AuthorizationClaims, SigningAuthority, _ch
 from server.auth.reader_identity import resolve_reader
 from server.core import cell, grant_cache
 from server.core.ch import own_write_reads
+from server.core.errors import ORG_REFUSED
 from server.core.secrets_at_rest import seal, unseal
 from server.operations.base import Role
 from server.settings import settings
@@ -218,6 +219,10 @@ class Approval:
             or not await tenancy.is_held(scope.org)
         ):
             raise Refused()
+        try:
+            await tenancy.check_registry(scope.org)
+        except ORG_REFUSED:
+            raise Refused() from None
         await self._revocations()
         identity = await resolve_reader(scope.org, claims.subject)
         if identity is None or identity.subject != self.registrant:

@@ -20,6 +20,25 @@ def test_envelope_signals_ride_the_result() -> None:
     assert res.next == "report the hits you used in run.complete"
 
 
+def test_taken_up_hits_ride_the_result_apart_from_the_home_hits() -> None:
+    hit = {"memory_type": "semantic", "content_excerpt": "x", "distance": 0.1, "similarity": 0.9}
+    res = _search_result(
+        {
+            "results": [hit | {"memory_key": "home", "namespace": "mine"}],
+            "taken_up_results": [
+                hit | {"memory_key": "named", "namespace": "team-a", "author": "writer-a"},
+                hit | {"memory_key": "unnamed", "namespace": "team-b", "author": ""},
+            ],
+        }
+    )
+    assert [(h.memory_key, h.namespace, h.author) for h in res] == [("home", "mine", None)]
+    assert [(h.memory_key, h.namespace, h.author) for h in res.taken_up_results] == [
+        ("named", "team-a", "writer-a"),
+        ("unnamed", "team-b", ""),
+    ]
+
+
 def test_an_older_server_leaves_the_defaults() -> None:
     res = _search_result({"results": []})
     assert (res.pending_extraction, res.degraded, res.next) == (0, (), "")
+    assert res.taken_up_results == ()

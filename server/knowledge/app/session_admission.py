@@ -21,11 +21,11 @@ async def reassert_local_switch(ch: CHClient) -> None:
 
 
 async def require(auth: AuthInfo | None) -> None:
-    """A protection promise or a fresh deployment absence admits session content."""
+    """A protection promise or a recent deployment absence admits session content."""
     declared = protected_for(auth)
     try:
         if settings.knowledge_mirrored_sources_enabled:
-            await mirror_latch.ensure()
+            await mirror_latch.ensure(reuse_kept=True)
             if declared:
                 return
         elif declared or not await mirror_latch.enabled():

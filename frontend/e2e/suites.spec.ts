@@ -70,7 +70,9 @@ for (const width of [1400, 375]) {
     await page.getByRole("menuitem", { name: "Retire…", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Retire finance?", exact: true });
     await expect(
-      dialog.getByText("This suite will cover no key. Its cases stay stored until the namespace is erased."),
+      dialog.getByText(
+        "This suite will cover no key and no document. Its cases stay stored until the namespace is erased.",
+      ),
     ).toBeVisible();
     expect(await violations(page)).toEqual([]);
     expect(published).toEqual([]);

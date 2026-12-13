@@ -94,6 +94,25 @@ describe("MemoryInspector history labels", () => {
     expect(await screen.findByText("tags +owner:new −owner:old")).toBeInTheDocument();
     expect(screen.queryByText(/verification revoked|unlocked/)).toBeNull();
   });
+
+  // Fails when the reason is not drawn, is drawn under another version, loses its line
+  // break, or its markup becomes elements.
+  it("shows why a version was rejected under that version, as text", async () => {
+    const reason = "The board withdrew it.\n<b>See the minutes</b>";
+    vi.mocked(memoryHistory).mockImplementation(async () => ({
+      rows: [row({ version: 2, status: "rejected", rejection_reason: reason }), row({ version: 1 })],
+    }));
+    useStore.setState({ identity, inspectedMemoryKey: "k" });
+    render(<MemoryInspector identity={identity} memoryKey="k" onClose={() => {}} onChanged={() => {}} />);
+    await screen.findAllByText("shared text");
+    await userEvent.click(screen.getByRole("button", { name: /History/ }));
+    const shown = await screen.findAllByTestId("history-rejection-reason");
+    expect(shown).toHaveLength(1);
+    expect(shown[0].textContent).toBe(`Rejected: ${reason}`);
+    expect(shown[0].children).toHaveLength(0);
+    expect(shown[0].className).toContain("whitespace-pre-wrap");
+    expect(within(shown[0].parentElement as HTMLElement).getByText("v2")).toBeInTheDocument();
+  });
 });
 
 // An earlier version comes back as a new version over the head the drawer shows: one

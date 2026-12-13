@@ -3,18 +3,26 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import aclosing, asynccontextmanager
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
-from server.core import bm25
 from server.core.ch import CHClient, get_client, set_query_tag
 from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.store import lexical
 
 # `recent` is the lexical leg of a search ordered by date (`recent_statement`).
 Leg = Literal["semantic", "lexical", "keys", "recent"]
 ChunkKey = tuple[str, str, int, int, int]
+_CHUNK_KEY_FIELDS = 5
+# A chunk's key without its revision, as a ranking statement returns it.
+VersionKey = tuple[str, str, int, int]
+# The columns of a hit, beside its key.
+HIT_FIELDS = (
+    "content, context, tags, chunk_metadata, ingested_at, agent, session_id, "
+    "toString(source_class) AS source_class"
+)
 
 
 def chunk_key(row: dict[str, Any]) -> ChunkKey:
@@ -30,7 +38,11 @@ def chunk_key(row: dict[str, Any]) -> ChunkKey:
 
 class _Reader(Protocol):
     async def query_all(
-        self, sql: str, params: dict[str, Any] | None = ...
+        self,
+        sql: str,
+        params: dict[str, Any] | None = ...,
+        *,
+        settings: dict[str, Any] | None = ...,
     ) -> list[dict[str, Any]]: ...
 
 
@@ -48,14 +60,8 @@ async def chunks(
     hit columns: the statement keeps the request's query tag."""
     if keys and mirrored:
         set_query_tag("knowledge.mirror.hydrate")
-    return await _read_chunks(
-        org,
-        model,
-        keys,
-        "content, context, tags, chunk_metadata, ingested_at, agent, session_id, "
-        "toString(source_class) AS source_class",
-        ch=ch,
-        embedded_only=embedded_only,
+    return await chunks_at(
+        keys, HIT_FIELDS, *_scope(org, model, keys, embedded_only=embedded_only), ch=ch
     )
 
 
@@ -65,45 +71,66 @@ async def chunk_keys(
     """Probe exact live keys without transferring content or context."""
     if keys:
         set_query_tag("knowledge.mirror.search_proof")
-    rows = await _read_chunks(org, model, keys, "", embedded_only=embedded_only)
+    rows = await chunks_at(keys, "", *_scope(org, model, keys, embedded_only=embedded_only))
     return [chunk_key(row) for row in rows]
 
 
-async def _read_chunks(
-    org: str,
-    model: str,
-    keys: list[ChunkKey],
+def _scope(
+    org: str, model: str, keys: Sequence[ChunkKey], *, embedded_only: bool
+) -> tuple[list[str], dict[str, Any]]:
+    """The scope of a read at admitted keys: the live chunks of the keys' namespaces
+    under one model, embedded ones only unless a document read asks for its stubs."""
+    where = [
+        "org = {org:String}",
+        "namespace IN {nss:Array(String)}",
+        "embedding_model = {model:String}",
+    ]
+    if embedded_only:
+        where.append("embedding_dim > 0")
+    where.append(live_chunk_sql(namespaces="nss", model="model"))
+    return where, {"org": org, "nss": sorted({key[0] for key in keys}), "model": model}
+
+
+async def chunks_at(
+    keys: Sequence[ChunkKey] | Sequence[VersionKey],
     fields: str,
+    where: list[str],
+    params: dict[str, Any],
     *,
     ch: _Reader | None = None,
-    embedded_only: bool = True,
 ) -> list[dict[str, Any]]:
+    """The rows under the caller's scope (`where` with its `params`) at exactly `keys`,
+    at most 64 a statement: each row's key and revision, and `fields`. A key names its
+    revision (`ChunkKey`) or not (`VersionKey`); every key of one call has one shape.
+    The scope decides what is returned: a key it does not hold returns no row, and no
+    other version stands in.
+
+    The table is a plain MergeTree, so one key can hold several rows. A read by
+    `VersionKey` returns one row of each key, so no key's rows take the place of
+    another key's. A read by `ChunkKey` returns up to one row more than its keys: its
+    callers refuse a key that holds two rows, and that row is how they see one."""
     if not keys:
         return []
     if len(keys) > 64:
         raise ValueError("chunk hydration batch exceeds bound")
-    keys = sorted(set(keys))
+    wanted = sorted(set(keys))
+    at, key_type = "namespace, source_uri, chunk_idx, doc_version", "String, String, UInt32, UInt64"
+    cut, limit = f"LIMIT 1 BY {at} ", len(wanted)
+    if len(wanted[0]) == _CHUNK_KEY_FIELDS:
+        at += ", JSONExtractUInt(chunk_metadata, 'revision')"
+        key_type += ", UInt64"
+        cut, limit = "", len(wanted) + 1
     return await (ch or get_client()).query_all(
         "SELECT namespace, source_uri, chunk_idx, doc_version, "
         "JSONExtractUInt(chunk_metadata, 'revision') AS revision"
         + (", " + fields if fields else "")
-        + " FROM loom.chunks WHERE org = {org:String} "
-        "AND namespace IN {nss:Array(String)} AND embedding_model = {model:String} "
-        + ("AND embedding_dim > 0 " if embedded_only else "")
-        + "AND "
-        + live_chunk_sql(namespaces="nss", model="model")
-        + " "
-        "AND (namespace, source_uri, chunk_idx, doc_version, "
-        "JSONExtractUInt(chunk_metadata, 'revision')) "
-        "IN {keys:Array(Tuple(String, String, UInt32, UInt64, UInt64))} "
-        "LIMIT {limit:UInt32}",
-        params={
-            "org": org,
-            "nss": sorted({key[0] for key in keys}),
-            "model": model,
-            "keys": keys,
-            "limit": len(keys) + 1,
-        },
+        + " FROM loom.chunks WHERE "
+        + " AND ".join(where)
+        + f" AND ({at}) IN {{keys:Array(Tuple({key_type}))}} "
+        + cut
+        + "LIMIT {limit:UInt32}",
+        params={**params, "keys": wanted, "limit": limit},
+        **lexical.text_index_settings(where),
     )
 
 
@@ -112,6 +139,22 @@ _TOKEN_MATCH = (
     "(hasAnyTokens(content_lc, {toks:Array(String)}) "
     "OR hasAnyTokens(context_lc, {toks:Array(String)})) AND content_lc != ''"
 )
+
+
+def _text_match(params: dict[str, Any]) -> str:
+    """The text term of a search ordered by date: a query word in the chunk's text or
+    context, or, for a request whose query holds no word, the literal it names
+    (`contains`), which its filters bind as `needle`."""
+    return _TOKEN_MATCH if params.get("toks") else lexical.HOLDS_NEEDLE
+
+
+def _named(params: dict[str, Any]) -> dict[str, Any]:
+    """`params` without what a statement ordered by date does not name: the query's
+    vector, a ranked leg's page size, and the words of a query that holds none."""
+    unnamed = ("q", "top_k") if params.get("toks") else ("q", "top_k", "toks")
+    return {name: value for name, value in params.items() if name not in unnamed}
+
+
 # A row's place in a search ordered by date, and the bound position of a cursor: the
 # columns the order statement sorts by first and keeps one row of. The document version
 # is one of them, so a position between two live versions of one document and one date
@@ -132,7 +175,8 @@ def recent_statement(
     after: tuple[datetime, str, str, int] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The order statement of a search by date: the chunks under `where` whose text or
-    context holds one of `params["toks"]`, newest document first by `dated_at`, one row
+    context holds one of `params["toks"]`, or with no word whose text holds the literal
+    `where` binds (`_text_match`), newest document first by `dated_at`, one row
     per document version (its first matching chunk). The order, the one-per-version cut
     and the page limit are the statement's. It reads the two lower-case text columns,
     the key columns, the chunk's revision and `dated_at`, plus what `where` filters on:
@@ -150,7 +194,7 @@ def recent_statement(
     original namespace and address, which its row does not hold, so the pass over a
     mirror's copies keeps the rows dated at or before the position's second, and its
     caller compares the copies of that second once they are admitted."""
-    params = {name: value for name, value in params.items() if name not in ("q", "top_k")}
+    params = _named(params)
     position = ""
     constants, limit, tail = "", "LIMIT {page_k:UInt32}", ""
     if page_k is None:
@@ -171,7 +215,7 @@ def recent_statement(
         SELECT namespace, source_uri, chunk_idx, doc_version,
             JSONExtractUInt(chunk_metadata, 'revision') AS revision, dated_at{constants}
         FROM loom.chunks
-        PREWHERE {position}{_TOKEN_MATCH}
+        PREWHERE {position}{_text_match(params)}
         WHERE {" AND ".join(where)}
         ORDER BY dated_at DESC, namespace DESC, source_uri DESC, doc_version DESC, chunk_idx ASC
         LIMIT 1 BY namespace, source_uri, doc_version
@@ -211,7 +255,7 @@ def answered_statement(
     before the position, it returns some and not the others, and a document whose
     served version is cut answers again on this page; a cut never leaves a document
     out."""
-    params = {name: value for name, value in params.items() if name not in ("q", "top_k")}
+    params = _named(params)
     addresses = sorted(set(addresses))
     params.update(
         c_at=after[0],
@@ -227,7 +271,7 @@ def answered_statement(
             JSONExtractUInt(chunk_metadata, 'revision') AS revision
         FROM loom.chunks
         PREWHERE (namespace, source_uri) IN {{addresses:Array(Tuple(String, String))}}
-            AND {_POSITION} >= {_AFTER} AND {_TOKEN_MATCH}
+            AND {_POSITION} >= {_AFTER} AND {_text_match(params)}
         WHERE {" AND ".join(where)}
         LIMIT 1 BY namespace, source_uri, doc_version, revision
         LIMIT {{limit:UInt32}}
@@ -262,22 +306,10 @@ def statement(
     if leg == "lexical":
         params["idfs"] = [1.0] * len(params["toks"])
         params["avgdl"] = 256.0
-        prelude = (
-            "WITH arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc)) AS words"
-        )
-        score = bm25.bm25_sum_sql(
-            bm25.tf_array_sql("countEqual(words, tok)", "{toks:Array(String)}"),
-            "{idfs:Array(Float32)}",
-            dl="length(words)",
-            avgdl="{avgdl:Float32}",
-        )
-        where.extend(
-            [
-                "(hasAnyTokens(content_lc, {toks:Array(String)}) "
-                "OR hasAnyTokens(context_lc, {toks:Array(String)}))",
-                "content != ''",
-            ]
-        )
+        prelude = f"WITH {lexical.WORDS} AS words"
+        score = lexical.score_sql()
+        # The ranked leg's candidate test: a query token counted in the scored words.
+        where.extend([lexical.CANDIDATE, "content != ''"])
         order = "lexical DESC, distance ASC"
     elif leg == "keys":
         where.append("hasAny(keys, {keys:Array(String)})")

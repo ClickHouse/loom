@@ -23,17 +23,23 @@ def code_plane_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def edit_row(
-    symbol_id: str, qualified_name: str, path: str, tier: str = "treesitter"
+    symbol_id: str,
+    qualified_name: str,
+    path: str,
+    tier: str = "treesitter",
+    *,
+    start_line: int = 10,
+    end_line: int = 20,
 ) -> dict[str, Any]:
-    """An indexed method row spanning lines 10 to 20 of `path`."""
+    """An indexed method row spanning `start_line` to `end_line` of `path`."""
     return {
         "symbol_id": symbol_id,
         "qualified_name": qualified_name,
         "name": qualified_name.rsplit("::", 1)[-1],
         "signature": f"def {qualified_name.rsplit('::', 1)[-1]}(self)",
         "path": path,
-        "start_line": 10,
-        "end_line": 20,
+        "start_line": start_line,
+        "end_line": end_line,
         "tier": tier,
         "kind": "method",
     }
@@ -46,7 +52,7 @@ class EditRepo:
     """The code repository reads `code.edit_context` makes, answered from `rows` and the
     file languages `langs` names, and the files `errored` names, whose last ingest failed
     and recorded no language; it records the names looked up, the bodies read and the
-    files whose definitions were read."""
+    files whose definitions were read, and the trace rows the call scheduled."""
 
     def __init__(
         self,
@@ -60,6 +66,7 @@ class EditRepo:
         self.lookups: list[str] = []
         self.bodies: list[str] = []
         self.file_reads: list[str] = []
+        self.traces: list[dict[str, Any]] = []
 
     async def symbols_by_name(
         self, org: str, ns: str, name: str, *, limit: int = 50, path: str = ""
@@ -115,7 +122,8 @@ class EditRepo:
 def run_edit_context(
     repo: EditRepo, after: Callable[[], None] | None = None, **fields: Any
 ) -> CodeSymbolOutput:
-    """`code.edit_context` over `repo`; `after()` runs in the same loop once it answers."""
+    """`code.edit_context` over `repo`; `after()` runs in the same loop once it answers or
+    fails, before the loop's shutdown cancels what the call left running."""
     from server.code.app.symbol import outline
     from server.code.app.symbol import symbol as h
 
@@ -129,14 +137,17 @@ def run_edit_context(
             patch.object(h, "CodeRepo", return_value=repo),
             patch.object(h, "symbol_body", new=body),
             patch.object(outline, "symbol_body", new=body),
-            patch.object(h, "schedule_code_trace", new=lambda **k: None),
+            patch.object(h, "schedule_code_trace", new=lambda **k: repo.traces.append(k)),
         ):
-            out = await h.handle_code_edit_context(
-                CodeEditContextInput(include_lessons=False, include_related_source=False, **fields)
-            )
-        if after is not None:
-            await asyncio.sleep(0)
-            after()
-        return out
+            try:
+                return await h.handle_code_edit_context(
+                    CodeEditContextInput(
+                        include_lessons=False, include_related_source=False, **fields
+                    )
+                )
+            finally:
+                if after is not None:
+                    await asyncio.sleep(0)
+                    after()
 
     return asyncio.run(go())

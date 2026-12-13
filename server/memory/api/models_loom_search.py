@@ -9,6 +9,7 @@ and the SDKs the op returns the assembled sections as they are.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -20,11 +21,13 @@ from pydantic import (
     StrictBool,
     ValidatorFunctionWrapHandler,
     WrapValidator,
+    field_validator,
     model_serializer,
     with_config,
 )
 from typing_extensions import TypedDict
 
+from server.core.past_time import Coverage
 from server.memory.domain.use_guidance import UseGuidance
 
 
@@ -42,6 +45,10 @@ class SearchInput(BaseModel):
     agent: str = "-"
     # The question, searched in every plane at once.
     query: str = Field(min_length=1)
+    # An exact phrase every conversation hit must hold, such as an error string; the
+    # conversation section then lists the turns holding it, newest first, and a leading
+    # home fact withholds none of them. The other sections ignore it.
+    phrase: str | None = Field(default=None, min_length=1, max_length=200)
     # At most this many hits per section (1-100); tracker search caps it at 50,
     # duplicate checks at 10.
     top_k: int = Field(default=5, ge=1, le=100)
@@ -52,9 +59,14 @@ class SearchInput(BaseModel):
     # something other than rank), each group in rank order; empty = rank order.
     kinds_first: list[str] = Field(default_factory=list, max_length=16)
     # Memory, knowledge, profile and conversation scope: `this` reads the addressed
-    # namespace; `all_mine` (default) adds readable memory-kind namespaces.
-    # Tracker search independently reads authorized tracker namespaces.
-    namespace_scope: Literal["this", "all_mine"] = "all_mine"
+    # namespace, `all_mine` adds readable memory-kind namespaces; unset is `all_mine`, or
+    # `this` with a time field. Tracker search independently reads authorized tracker
+    # namespaces.
+    namespace_scope: Literal["this", "all_mine"] | None = None
+    # ISO time: answer from what was recorded by then.
+    known_as_of: datetime | None = None
+    # ISO date: answer about what held on that date.
+    as_of: datetime | None = None
     # Named `memory.search` preset for the memory leg (`fast`, `balanced`, `quality`, ...);
     # empty = the server's defaults.
     recipe: Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"] = ""
@@ -66,9 +78,30 @@ class SearchInput(BaseModel):
     explain: bool = False
     # Search the asker's connected sources without storing their results; off by default.
     live: StrictBool = False
+    # Keep only memory rows that a person other than their writer attested at their current
+    # content. Only the memory section answers; `knowledge`, `profile` and `conversations`
+    # answer `{"results": [], "skipped": "reviewed_only"}`, and the tracker section and live
+    # sources are not run. Send it on every page call. Not combinable with `bodies: "unit"`
+    # or a time field.
+    reviewed_only: bool = False
+    include_scoped: bool = Field(
+        default=False,
+        description=(
+            "True also returns memories kept for one session, branch or person, each "
+            "labelled; pass true when the user refers to this task, session or branch; "
+            "default false leaves them out."
+        ),
+    )
     # A `memory.next_page` handle from an earlier answer, to read the memory leg's next page;
     # empty = the first page.
     page: str = Field(default="", max_length=120)
+
+    @field_validator("phrase")
+    @classmethod
+    def _blank_phrase_is_none(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return v.strip() or None
 
 
 class LiveSearchHit(BaseModel):
@@ -129,11 +162,14 @@ class SearchOutput(BaseModel):
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
-        for key in ("tracker", "withheld", "live"):
+        for key in ("tracker", "withheld", "live", "coverage"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data
 
+    # What an answer for another time covers and what it may leave out: only memory of
+    # the addressed namespace is searched then. Absent without a time field.
+    coverage: Coverage | None = None
     # Issue/PR matches, less the `duplicate_dropped` rows that a served knowledge hit
     # names, or a scoped defect report's duplicate-check verdict even with no matches;
     # absent for empty general search or an unavailable, failed or timed-out leg. A match

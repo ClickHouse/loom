@@ -74,6 +74,7 @@ test("rejects extra fields, malformed identities and windows, and oversized requ
   const invalid = [
     { ...report, prompt: "private text" },
     { ...report, clickhouse_hosting: "managed.example" },
+    { ...report, postgres_hosting: "chdb" },
     { ...report, postgres_version: "0.0.0-smoke" },
     { ...report, postgres_hosting: "cloud", postgres_version: "17.5 (package build)" },
     { ...report, postgres_hosting: "oss", postgres_dsn: "postgresql://db.example/loom" },
@@ -102,6 +103,16 @@ test("preserves the public domain report version in storage", async () => {
     return Promise.resolve(new Response());
   };
   const response = await handleAdoption(request(JSON.stringify(publicReport)), { env, fetcher, now });
+  assert.equal(response.status, 200);
+});
+
+test("stores a Loom Lite report's chdb hosting", async () => {
+  const liteReport = { ...report, clickhouse_hosting: "chdb" };
+  const fetcher = (_url, options) => {
+    assert.equal(JSON.parse(options.body).clickhouse_hosting, "chdb");
+    return Promise.resolve(new Response());
+  };
+  const response = await handleAdoption(request(JSON.stringify(liteReport)), { env, fetcher, now });
   assert.equal(response.status, 200);
 });
 

@@ -7,6 +7,8 @@ export default {
     "replicas",
     "sso",
     "monitoring",
+    "alerts",
+    "billing",
     "troubleshooting",
     "backup-and-recovery",
     "consolidation",

@@ -14,7 +14,7 @@ This pass heals the gauge instead of only reading it:
      row is not live (same ANTI JOIN shape as the probe), older than the
      grace period so an in-flight write is never mistaken for a deletion;
   2. re-emit those identities' embedding rows with `tombstoned_at` set
-     (`memory_repo.reemit_embedding_rows_for_keys`: one keyed read and one
+     (`memory_repo.reemit_embedding_rows_for_keys`: keyed reads and one
      insert per 500 identities; a new RMT version, every column carried, so
      the ReplacingMergeTree collapses onto a tombstone, which a read under
      FINAL sees instead of the vector);
@@ -172,8 +172,8 @@ async def run_pass(ch: _CHClient | None = None) -> OrphanReconcileResult:
             return result
         result.orphans_seen = len(rows)
 
-        # One keyed FINAL read and one committed insert per 500 identities
-        # (`reemit_embedding_rows_for_keys`), not one of each per identity.
+        # Keyed FINAL reads and one committed insert per 500 identities
+        # (`reemit_embedding_rows_for_keys`), not a read and an insert per identity.
         keys = [memory_repo.identity_key(r) for r in rows]
         by_ns: dict[tuple[str, str], list[memory_repo.IdentityKey]] = defaultdict(list)
         try:

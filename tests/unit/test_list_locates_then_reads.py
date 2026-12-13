@@ -9,7 +9,7 @@ only the number (`count_only`) gets the two counts and no rows.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -18,6 +18,19 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.app import query as mq
 from server.transport import mcp_schemas
+
+
+@pytest.fixture(autouse=True)
+def _every_head_has_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scopes these tests stub hold a history row of every head. A test of a head
+    the history holds no row of sets its own heads."""
+
+    from server.memory.store import past_time as store
+
+    async def _none(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(store, "heads_behind", _none)
 
 
 class _CH:
@@ -122,6 +135,42 @@ async def test_a_preview_page_locates_without_previews_then_reads_them_by_pairs(
 
 
 @pytest.mark.asyncio
+async def test_a_located_row_the_fetch_did_not_return_is_returned_marked_unread() -> None:
+    """The fetch omits a located pair when that version was merged away or erased after
+    the locate. The page keeps every located row, so a caller that pages by the rows read
+    stays on the located page, and marks the one row it holds no value of. A row read
+    with an empty stored value also has no value and is not marked. The mark is no part
+    of the head state a delete hashes for its recovery."""
+    from server.memory.store.delete_checks import checked_state_sha256
+    from server.memory.store.rows import memory_head_state
+
+    m3 = "00000000-0000-0000-0000-000000000003"
+    ch = _CH(
+        [
+            [_located("k3", 30, m3), _located("k2", 20, _M2), _located("k1", 10, _M1)],
+            [
+                {"memory_id": _M1, "version": 10, "value_preview": ""},
+                {"memory_id": m3, "version": 30, "value_preview": '"three"'},
+            ],
+        ]
+    )
+    ident = memory_repo.Identity(org="o", namespace="n", agent="*", user_id="*", session_id="*")
+    rows = await memory_repo.list_by_namespace(
+        ident, limit=100, preview=True, ch=ch, scope=WHOLE_NAMESPACE
+    )
+    assert [(r.memory_key, r.value, r.value_unread) for r in rows] == [
+        ("k3", "three", False),
+        ("k2", None, True),
+        ("k1", None, False),
+    ]
+    unread = rows[1]
+    read = unread.model_copy(update={"value_unread": False})
+    assert memory_head_state(unread) == memory_head_state(read)
+    assert "value_unread" not in (memory_head_state(unread) or {})
+    assert checked_state_sha256(unread) == checked_state_sha256(read)
+
+
+@pytest.mark.asyncio
 async def test_an_empty_page_is_one_statement_and_a_full_value_page_is_unchanged() -> None:
     ch = _CH([[]])
     ident = memory_repo.Identity(org="o", namespace="n", agent="a", user_id="-", session_id="-")
@@ -176,25 +225,65 @@ async def test_the_list_waits_for_the_namespaces_memory_rows(
 ) -> None:
     """Under Postgres a write answers at its commit: memory.list reads ClickHouse once it
     holds the memory rows the namespace committed, so the caller's own write is listed;
-    an `as_of` replay too, since the history it reads holds a write only once flushed."""
+    a list at another time too, since the history it reads holds a write only once
+    flushed. The page of another time waits where every read of another time does,
+    before the statement that names its keys, and the request waits once."""
     from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app import past_time
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
     admitted: list[tuple[Any, ...]] = []
+    read: list[str] = []
 
     async def _admit(org: str, namespaces: list[str], **kw: Any) -> bool:
+        assert not read, "the list read before the wait"
         admitted.append((org, namespaces, kw.get("owed")))
         return False
 
     async def _listed(input: Any) -> Any:
+        read.append("today")
         return mq.MemoryListOutput(entries=[], truncated=False)
+
+    async def _named(*_a: Any, **_k: Any) -> list[Any]:
+        read.append("history")
+        return []
 
     monkeypatch.setattr(pg_validation, "admit", _admit)
     monkeypatch.setattr(mq, "_handle_memory_list", _listed)
+    _empty_history(monkeypatch)
+    monkeypatch.setattr(past_time.store, "keys_at", _named)
     monkeypatch.setattr(mq, "_record_read_exposure", lambda *a: None)
     await mq.handle_memory_list(MemoryListInput(org="o", namespace="n", agent="a", as_of=as_of))
     assert admitted == [("o", ["n"], pg_memory.MEMORY_ROW)]
+    assert read == ["today" if as_of is None else "history"]
+
+
+async def test_list_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A list at another time whose wait for the namespace's committed rows ends
+    unmet answers 503 PROJECTION_BEHIND: no statement of the page is sent and no
+    exposure is recorded, so no page read from a history that lags is returned."""
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app import past_time
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+
+    async def _behind(*_a: Any, **_k: Any) -> bool:
+        raise ProjectionBehindError("the namespace's rows are not in ClickHouse yet")
+
+    async def _read(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the list read before the wait was met")
+
+    monkeypatch.setattr(pg_validation, "admit", _behind)
+    # The statement that names the page's keys is the first one a page sends.
+    monkeypatch.setattr(past_time.store, "keys_at", _read)
+    monkeypatch.setattr(mq, "_record_read_exposure", _read)
+    asked = MemoryListInput(
+        org="o", namespace="n", agent="a", known_as_of=datetime(2020, 1, 1, tzinfo=UTC)
+    )
+    with pytest.raises(ProjectionBehindError) as refused:
+        await mq.handle_memory_list(asked)
+    assert (refused.value.status_code, refused.value.code) == (503, "PROJECTION_BEHIND")
 
 
 def _empty_history(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -303,11 +392,12 @@ async def test_history_and_a_get_by_id_replay_wait_for_the_namespaces_memory_row
 
 
 @pytest.mark.parametrize("behind", [False, True])
-async def test_history_reads_sequentially_once_the_barrier_waited(
+async def test_history_reads_sequentially_when_the_barrier_says_so(
     monkeypatch: pytest.MonkeyPatch, behind: bool
 ) -> None:
-    """A wait at the barrier means the flush landed moments ago: history then reads with
-    sequential consistency, so a lagging replica does not miss it."""
+    """A delivery owed or a fresh write stamp at the barrier means a write landed moments
+    ago: history then reads with sequential consistency, so a lagging replica does not
+    miss it."""
     import server.memory.store as memory_repo
     from server.core import ch as core_ch
     from server.memory.api.models_temporal import MemoryHistoryInput

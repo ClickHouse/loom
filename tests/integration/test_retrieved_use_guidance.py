@@ -92,3 +92,45 @@ async def test_file_recall_classifies_procedure_beyond_the_preview(
         hit = next(hit for hit in file["hits"] if hit["memory_key"] == "catalog_refresh")
         assert hit["use_guidance"]["lifecycle"]["procedure_status"] == status
         assert "failed runs" not in file["rendered"]
+
+
+@pytest.mark.asyncio
+async def test_a_worker_copy_reads_unchanged_then_not_syncing_when_its_source_needs_a_person(
+    control_plane_url, mint_test_token, ch_client, worker_source_org, tmp_path
+):
+    """Fails when the hit of a copy a source's worker uploaded says nothing of its
+    source's sync: `unchanged` after a turn that ended with no error, then `not_syncing`
+    with the step `recheck_source` once a turn ended asking for a reconnect."""
+    from loom_source_worker.sync_types import ReaderError
+
+    from tests.integration.test_assigned_source_turn import _assigned, _copy, _hits, _sync_now
+    from tests.integration.test_source_worker_turn_ch import HOME, _shown
+
+    base = control_plane_url
+    org, _, source_id, host = _assigned(
+        base, mint_test_token, ch_client, worker_source_org, tmp_path, "copy-freshness"
+    )
+    member = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    uri = _copy(source_id, "doc-0001")
+
+    (turn,) = (await host.run()).turns
+    assert (turn.outcome, turn.error) == ("done", "") and host.puts() == 1
+    guidance = _hits(base, member, org)[uri]["use_guidance"]
+    assert guidance["freshness"] == {"source": "unchanged", "code": "not_applicable"}
+    assert guidance["next_step"] == "validate_lead"
+    assert "source_unchanged" in guidance["reasons"]
+
+    async def signed_out(ref: str) -> list:
+        raise ReaderError("reconnect_required")
+
+    host.list_tools = signed_out
+    _sync_now(base, mint_test_token, org)
+    (off,) = (await host.run()).turns
+    assert off.error == "reconnect_required"
+    assert _shown(base, member, org)["status"] == "needs_reconnect"
+    hit = _hits(base, member, org)[uri]
+    assert hit["synced_from"]["document_id"] == "doc-0001"
+    guidance = hit["use_guidance"]
+    assert guidance["freshness"]["source"] == "not_syncing"
+    assert guidance["next_step"] == "recheck_source"
+    assert guidance["reasons"][0] == "source_recheck_needed"

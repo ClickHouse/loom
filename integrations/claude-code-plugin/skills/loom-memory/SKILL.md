@@ -2,7 +2,7 @@
 name: loom-memory
 description: >
   Loom memory, not code. Use before you write to Loom, when the user states,
-  decides or corrects a fact to keep, and at the end of a substantial task.
+  decides or corrects a fact, when a task ends, and to review or hold Loom memories.
 ---
 
 # loom-memory — write facts a future session can trust
@@ -39,6 +39,12 @@ A declarative statement — "the target is X", "we deploy Tuesdays" — IS the
 trigger; the user does not have to say "remember". Do not pre-search before
 saving a stated fact: the server handles duplicates and conflicts.
 
+If the user asks you not to remember something or not to use memory, give
+them the switches to type: `loom: off-record` keeps the rest of the session
+out of Loom (`loom: on-record` resumes); `loom: no-recall` skips memory for
+one prompt. You cannot switch it yourself; it is off only when a line
+starting "Loom: off the record" says so.
+
 ## Shape, in six lines
 
 - Claim first, plain text: send the text or the object, never `json.dumps`
@@ -67,13 +73,24 @@ file rules" in `reference.md` for removing a wrong one.
 - Read the receipt: it was saved unless `noop` is true; a merge
   (`noop: true`) wrote nothing: `merged_into_key` holds the fact;
   `status: duplicate`: leave both rows; a conflict: revise as `next` says.
+- `status: proposed` with `review_required` in `advisories`: the write
+  waits for an admin's review and is not recalled until then; do not write
+  it under another key. A fact already there is changed by a correction
+  (`knowledge.corrections.open` via `loom_op`), which an admin accepts.
 - `abstain` and `below_threshold` are answers; `verified: false` or a stale
   `valid_at` means say so; a moved key answers with `canonical_key`.
 - `code_state: changed` means the code the memory is about changed after it
   was written: check the code before relying on it, then `memory.update` it.
   `unresolved` means it was renamed or removed and not followed: find it again;
   `missing` means it is gone.
+- A line marked `(undecided)` is an idea nobody decided: ask the user before
+  acting on it, and never rewrite it as decided yourself. The user decides it
+  by saying so, which the session's capture adopts, or by pinning it.
+- A fact or passage that is wrong or out of date and not yours to change:
+  report it, never rewrite it ("Reporting a problem with knowledge that is
+  not yours to change" in `reference.md`).
 - Before you report done: one pass over what should outlive the session.
+- Memories waiting for review (capture review): "Review" in reference.md.
 
 The full shape rules, the receipt table, the end-of-task review and the
 verification gate are in `reference.md` beside this file.

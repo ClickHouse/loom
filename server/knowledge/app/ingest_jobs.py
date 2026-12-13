@@ -12,6 +12,7 @@ as under the ClickHouse authority (`ingest_run._take`; rolling upgrades, rule 40
 from __future__ import annotations
 
 import itertools
+from collections.abc import Sequence
 from typing import Any
 
 from server.core import pg
@@ -116,17 +117,18 @@ async def cancel_requested(org: str, namespace: str, ingestion_id: str) -> bool:
     return await ingestions.cancel_requested(org, namespace, ingestion_id)
 
 
-async def due(limit: int, *, stale_after_s: float) -> list[dict[str, Any]]:
+async def due(limit: int, *, stale_after_s: float, refused: Sequence[str]) -> list[dict[str, Any]]:
     """The worker's queue (`ingestions.due`). Under Postgres its own queue and
     ClickHouse's due jobs it does not offer (an older build's, or a projection behind
     its job), up to `limit` from each and each one per namespace, interleaved; the two
     lead in turn from one pass to the next, so neither waits out the other's backlog. A
     ClickHouse job whose source holds a later job Postgres offers is offered too, and
-    that later job waits for it (`ingest_run._take`)."""
-    projected = await ingestions.due(limit, stale_after_s=stale_after_s)
+    that later job waits for it (`ingest_run._take`). Neither offers a job of the
+    `refused` orgs (`org_registry.work_refused`)."""
+    projected = await ingestions.due(limit, stale_after_s=stale_after_s, refused=refused)
     if not pg.enabled():
         return projected
-    held = await pg_jobs.due(limit, stale_after_s=stale_after_s)
+    held = await pg_jobs.due(limit, stale_after_s=stale_after_s, refused=refused)
     offered = {(j["org"], j["namespace"], j["ingestion_id"]) for j in held}
     rest = [j for j in projected if (j["org"], j["namespace"], j["ingestion_id"]) not in offered]
     first, second = (held, rest) if next(_passes) % 2 == 0 else (rest, held)

@@ -14,6 +14,7 @@ import {
   resumeTask,
   taskCounts,
   unblockTask,
+  wontDoTask,
   type Inbox,
   type InboxCount,
   type TaskEvent,
@@ -141,12 +142,14 @@ function useNarrowMain(): boolean {
 // page draws the list only. Wider than lib/useMedia's PHONE_QUERY.
 const RAIL_QUERY = "(max-width: 767px)";
 
-// A row's menu, in this order: the move forward, the other ways out, then the hand-offs.
+// A row's menu, in this order: the move forward (a reminder's is Dismiss), the other ways
+// out, then the hand-offs.
 // Accept is the triage row's inline button; Edit brief needs the full task (the panel).
 const ROW_MENU: readonly TaskAction[] = [
   "start",
   "complete",
   "unblock",
+  "dismiss",
   "resume",
   "fail",
   "defer",
@@ -156,6 +159,9 @@ const ROW_MENU: readonly TaskAction[] = [
   "reassign",
   "cancel",
 ];
+
+/** The reason Dismiss records on a reminder: the move asks for none. */
+const DISMISSED = "dismissed";
 
 /** The task rows the list or the board shows, in their order on screen. */
 function shownTaskIds(): string[] {
@@ -507,14 +513,14 @@ export function Tasks() {
 
   const onAction = useCallback(
     async (action: TaskAction, task: TaskListRow | TaskRow, origin: Origin) => {
-      if (!mayWrite || !actionsFor(task.status).includes(action)) return;
+      if (!mayWrite || !actionsFor(task.status, task.kind).includes(action)) return;
       if (action === "edit") {
         if (isFullTask(task)) setEditing(task);
         return;
       }
       const next = origin === "list" ? neighbourOf(task.task_id) : null;
-      // Resume and start never open the dialog; ruling them out narrows the action to a ReasonAction.
-      if (action !== "resume" && action !== "start" && DIALOG_ACTIONS.has(action)) {
+      // Resume, start and dismiss never open the dialog; ruling them out narrows the action to a ReasonAction.
+      if (action !== "resume" && action !== "start" && action !== "dismiss" && DIALOG_ACTIONS.has(action)) {
         dialogDone.current = false;
         setDialog({ action, task, origin, next });
         return;
@@ -527,7 +533,9 @@ export function Tasks() {
               ? await claimTask(caller, task.task_id)
               : action === "unblock"
                 ? await unblockTask(caller, task.task_id)
-                : await resumeTask(caller, task.task_id);
+                : action === "dismiss"
+                  ? await wontDoTask(caller, task.task_id, DISMISSED)
+                  : await resumeTask(caller, task.task_id);
         toast(actionDone(action, task.title), "ok");
         // A switch while the move was out: the list on screen is another namespace's.
         if (callerNow.current !== caller) return;
@@ -578,7 +586,7 @@ export function Tasks() {
 
   const menuFor = useCallback(
     (r: TaskListRow): RowMenuItem[] => {
-      const offered = actionsFor(r.status);
+      const offered = actionsFor(r.status, r.kind);
       const items: RowMenuItem[] = ROW_MENU.filter((a) => offered.includes(a)).map((a) => ({
         label: menuLabel(a),
         onSelect: () => void onAction(a, r, "list"),
@@ -606,7 +614,7 @@ export function Tasks() {
       },
       menuFor,
       onDrop: (r: TaskListRow, to: Group) => {
-        const a = dropAction(r.status, to);
+        const a = dropAction(r.status, to, r.kind);
         if (a) void onAction(a, r, "list");
       },
     }),

@@ -29,7 +29,10 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.code.app import memory_links as code
+from server.code.app.anchor_follow import baseline_source
+from server.code.app.anchor_reads import RepoReads
 from server.code.domain.anchor import Definition, bare_name, code_spans, mentions
+from server.code.domain.anchor_rows import Former
 from server.code.domain.declaration import fingerprint_version
 from server.code.domain.index.repos import configured_repos, derived_once, repo_for_namespace
 from server.core.errors import LoomServerError
@@ -40,11 +43,11 @@ from server.llm import customer
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app import code_link_reads, code_links
 from server.memory.app.code_unlinked import SCANNED
-from server.memory.domain import code_change, code_rename
+from server.memory.domain import code_change, code_rename, review_policy
 from server.memory.domain.provenance import pipeline_actor
 from server.memory.domain.trust import attests, subject_of
 from server.memory.store import code_links as store
-from server.memory.store.code_links import Former, LinkRow
+from server.memory.store.code_links import LinkRow
 from server.memory.store.key_write_lock import KeyBusy
 from server.workers import pass_context
 
@@ -101,7 +104,11 @@ async def planned(
 
 
 async def revise(
-    org: str, head: dict[str, Any], links: Sequence[LinkRow], files: link_pass.RepoReads
+    org: str,
+    head: dict[str, Any],
+    links: Sequence[LinkRow],
+    files: RepoReads,
+    result: link_pass.PassResult,
 ) -> bool:
     """Bring the text of memory `head` up to the renames its `links` followed, with
     their code as it was (`moved`) or changed, when its plan offers edits and it is
@@ -116,8 +123,9 @@ async def revise(
     read and the insert of the link rows can fail and leave the links to the queue.
     The write is the reviser's own in the audit log (`ACTOR`), and the model calls it
     makes (the embedding) are for the memory's writer. A revision the write refuses
-    (`_REFUSED`) keeps the text. Any other failure that leaves the text as it was
-    raises, so its memory stays due: a file the memory names that does not parse
+    (`_REFUSED`) keeps the text, and so does one the namespace's review rule refuses,
+    counted once under `review_required` in `result`. Any other failure that leaves the
+    text as it was raises, so its memory stays due: a file the memory names that does not parse
     (`code.ParseFailed`), a model call held for the writer (`customer.HOLDS`), a key
     whose lock another write kept (`KeyBusy`)."""
     from server.memory.app import update
@@ -162,6 +170,8 @@ async def revise(
         written = True  # committed: the delivery worker publishes its rows
     except Exception as e:  # a text committed before the failure is linked all the same
         if _refused(e):
+            if review_policy.refused(e):
+                result.review_required += 1
             return False
         if not await _committed(org, as_revised, current[0]["code_namespace"]):
             raise
@@ -177,11 +187,11 @@ async def revise(
 
 
 def _refused(e: Exception) -> bool:
-    """The write refused the revision (`_REFUSED`), and not for a key another write
-    holds."""
+    """The write refused the revision (`_REFUSED`, or the namespace's review rule), and
+    not for a key another write holds."""
     if isinstance(e, KeyBusy) or not isinstance(e, (HTTPException, LoomServerError)):
         return False
-    return e.status_code in _REFUSED
+    return e.status_code in _REFUSED or review_policy.refused(e)
 
 
 async def _committed(org: str, revised: dict[str, Any], cns: str) -> bool:
@@ -205,7 +215,7 @@ async def _committed(org: str, revised: dict[str, Any], cns: str) -> bool:
 
 
 async def _relinked(
-    org: str, revised: dict[str, Any], links: Sequence[LinkRow], files: link_pass.RepoReads
+    org: str, revised: dict[str, Any], links: Sequence[LinkRow], files: RepoReads
 ) -> list[LinkRow]:
     """The link rows of `revised` (the memory as the planned revision leaves it), made
     from its text as the linker makes them after any write, so the queue finds it
@@ -242,8 +252,6 @@ def _under_revised_text(link: LinkRow, inputs: str) -> LinkRow:
     what the text was written against (`code_change.written_as`), with the baseline it
     has there: the text says that place now. A judgement of the old text is dropped,
     and its link is due for the revised claim, as after a re-hash."""
-    from server.memory.app.code_link_rehash import baseline_source
-
     judged = bool(link["judged_hash"] or link["suggestion"])
     named: dict[str, Any] = {
         "suggestion": "",

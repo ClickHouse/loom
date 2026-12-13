@@ -31,6 +31,7 @@ from server.auth.self_signup import (
     AGENT_DESCRIPTION,
     AGENT_DESCRIPTION_UNCLAIMED,
 )
+from server.core import write_deadline
 from server.core.background import TaskSet
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import (
@@ -145,12 +146,20 @@ async def agent_claim(request: Request) -> Response:
     # a claim never writes for an org the cell does not hold (no principal: no
     # placement).
     from server.auth import tenancy
-    from server.core.errors import WrongCellError
+    from server.core.errors import ORG_REFUSED, OrgSuspendedError, WrongCellError
 
+    write_deadline.start()  # before the check that admits the org
     try:
         await tenancy.ensure_held(org, None)
     except WrongCellError:
         return _form(namespace, "This namespace cannot be claimed on this server.", 409)
+    except ORG_REFUSED as e:
+        refusal = (
+            "This namespace's organization is suspended."
+            if isinstance(e, OrgSuspendedError)
+            else "This namespace's organization does not exist on this server."
+        )
+        return _form(namespace, refusal, e.status_code)
     except Exception as e:  # noqa: BLE001 — an unread tenancy answers the page, not a bare 500
         _log_unexpected(namespace, e)
         return _retry_later(namespace, "The code could not be checked: submit again in a minute.")
@@ -384,7 +393,7 @@ async def _write(row: dict[str, Any], password_hash: str) -> None:
     description = str(row["description"])
     if description == AGENT_DESCRIPTION_UNCLAIMED:
         description = AGENT_DESCRIPTION
-    with identity_write():
+    with identity_write(row["org"]):
         await get_client().insert(
             "loom.namespaces",
             [namespaces.claimed_row(row, password_hash, CLAIMED_TAG, description, now)],

@@ -41,6 +41,7 @@ from server.code.api.models_history import (
     CodeSymbolHistoryInput,
     CodeSymbolHistoryOutput,
 )
+from server.code.api.models_hooks import CodeChangedPathsInput, CodeChangedPathsOutput
 from server.code.api.models_ingest import (
     CodeCalibrateInput,
     CodeCalibrateOutput,
@@ -75,6 +76,8 @@ from server.code.api.models_repos import (
     CodeRepoRemoveOutput,
     CodeRepoSetAccessInput,
     CodeRepoSetAccessOutput,
+    CodeRepoSetDocumentsInput,
+    CodeRepoSetDocumentsOutput,
     CodeRepoSetSourceInput,
     CodeRepoSetSourceOutput,
     CodeReposInput,
@@ -136,6 +139,7 @@ from server.code.app.backport import handle_code_backport_gap
 from server.code.app.backport_gaps import handle_code_backport_gaps
 from server.code.app.bisect import handle_code_bisect_candidates
 from server.code.app.blame import handle_code_blame_range
+from server.code.app.changed_paths import handle_code_changed_paths
 from server.code.app.citations import handle_code_verify_citations
 from server.code.app.context import (
     handle_code_context_pack,
@@ -172,6 +176,7 @@ from server.code.app.repo_admin import (
     handle_code_repo_remote_branches,
     handle_code_repo_remove,
     handle_code_repo_set_access,
+    handle_code_repo_set_documents,
     handle_code_repo_set_source,
     repo_add_audit_subject,
 )
@@ -518,10 +523,21 @@ OPERATIONS: list[Operation] = [
         idempotent=True,
         required_role=Role.VIEWER,
     ),
+    # The code hook asks which files changed between its checkout's base commit and the
+    # indexed one, from this host's mirror, before it answers for a file from the index.
+    Operation(
+        name="code.changed_paths",
+        input_model=CodeChangedPathsInput,
+        output_model=CodeChangedPathsOutput,
+        handler=handle_code_changed_paths,
+        idempotent=True,
+        required_role=Role.VIEWER,
+        maturity="experimental",
+    ),
     # Org-level: the listing that says what a person may join cannot itself be
     # gated on the first code namespace — without org-readable widening that
     # would 403 every principal who has not joined the trunk. The handler
-    # authorizes each entry and lists the rest request-only.
+    # authorizes each entry and lists the rest request-only or not at all.
     Operation(
         name="code.repos",
         input_model=CodeReposInput,
@@ -533,7 +549,7 @@ OPERATIONS: list[Operation] = [
         # A scoped token (ns_roles) has no single namespace to bind this
         # org-level listing to, so the transport gate admits it by its best
         # per-namespace role instead of answering IDENTITY_INCOMPLETE; the handler still
-        # authorizes every entry per namespace and hides the rest.
+        # authorizes every entry per namespace and lists the rest request-only or not at all.
         deployment_scoped=True,
     ),
     # Org-level (no namespace to bind yet); the handler checks the caller belongs to the
@@ -596,6 +612,17 @@ OPERATIONS: list[Operation] = [
         output_model=CodeRepoSetSourceOutput,
         handler=handle_code_repo_set_source,
         # One state write and one cache refresh
+        idempotent=True,
+        required_role=Role.ADMIN,
+        audit=True,
+        maturity="experimental",
+    ),
+    Operation(
+        name="code.repo.set_documents",
+        input_model=CodeRepoSetDocumentsInput,
+        output_model=CodeRepoSetDocumentsOutput,
+        handler=handle_code_repo_set_documents,
+        # One state read and one state write
         idempotent=True,
         required_role=Role.ADMIN,
         audit=True,

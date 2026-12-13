@@ -19,9 +19,11 @@ from dataclasses import asdict
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from .arms import PRIMARY
+from .arms import PRIMARY, SERIES_REPEATS
 from .build_recipe import PYTHON_IMAGE, native_recipe
 from .catalog import load_evaluation
+from .conventions import ConventionsMissing, conventions_path
+from .corrections_report import Refused, earlier_launch, summary_lines
 from .host_tunnel import HostTunnel
 from .native_environment import MCP_SCHEMA_PROFILES, claude_code_options
 from .project_guidance import guidance
@@ -141,8 +143,11 @@ def plan(
         read(descriptor["paths"][name])
         for name in ("suite_lock", "scenario_manifest", "memory_catalog")
     )
-    task_ids = {row["task_id"] for row in locked["tasks"]}
-    history_ids = {row["case_id"] for row in histories["cases"]}
+    # The suite lock may hold more tasks than the five-arm study runs: the corrections
+    # study's series reads them all.
+    primary = set(locked["primary_tasks"])
+    task_ids = {row["task_id"] for row in locked["tasks"]} & primary
+    history_ids = {row["case_id"] for row in histories["cases"]} & primary
     if pilot_task is not None:
         if pilot_task not in task_ids | history_ids:
             raise LaunchError("The pilot task must name a frozen evaluation scenario")
@@ -234,6 +239,7 @@ def source_hash(root, output):
     for relative in (
         "Dockerfile",
         "pyproject.toml",
+        "hatch_build.py",
         "uv.lock",
         "README.md",
         "server",
@@ -268,7 +274,7 @@ def build_context(root, destination, output=None):
     )
     (destination / "Dockerfile").write_text(prefix + "\n" + fragment)
     shutil.copyfile(root / HERE / "requirements.txt", destination / "controller-requirements.txt")
-    for relative in ("pyproject.toml", "uv.lock", "README.md", "server", "sdk"):
+    for relative in ("pyproject.toml", "hatch_build.py", "uv.lock", "README.md", "server", "sdk"):
         for path in files(root, relative, output):
             target = destination / path.relative_to(root)
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -413,6 +419,9 @@ def container_args(record, action, name):
             raise LaunchError("Worktree Git metadata has no containing object store")
         if not common.is_relative_to(Path(root)):
             paths.append(str(common))
+    if record.get("qualified_from"):
+        # A relaunch reads the earlier launch's qualified conventions and summary.
+        paths.append(record["qualified_from"])
     for path in paths:
         if "," in path:
             raise LaunchError("Docker bind paths must not contain commas")
@@ -558,10 +567,25 @@ def execute(
     pilot_repeats=1,
     loom_schema_profile=None,
     disable_prompt_caching=False,
+    study="primary",
+    corrections=None,
 ):
     if amount is not None:
         raise LaunchError("Native coding evaluations run without a spending cap")
+    if study != "corrections" and any(
+        (corrections or {}).get(key, default) != default
+        for key, default in CORRECTIONS_DEFAULTS.items()
+    ):
+        raise LaunchError(
+            "--max-spend-usd, --repeats, --repeats-from and --qualified-from apply to "
+            "--study corrections"
+        )
     docker = docker or Docker()
+    if study == "corrections" and action == "run":
+        conventions_path(Path(root), evaluation)
+        corrections = corrections_options(
+            corrections or {}, pilot_task, docker, disable_prompt_caching
+        )
     requested = Path(output).absolute()
     if requested.is_symlink():
         raise LaunchError("Output must not be a symlink")
@@ -619,6 +643,7 @@ def execute(
                     loom_schema_profile=loom_schema_profile,
                     workspace_manifest_path=manifest_path,
                     disable_prompt_caching=disable_prompt_caching,
+                    corrections=corrections if study == "corrections" else None,
                 )
             finally:
                 if tunnel is not None:
@@ -638,6 +663,7 @@ def _execute(
     loom_schema_profile,
     workspace_manifest_path,
     disable_prompt_caching,
+    corrections=None,
 ):
     path = output / "launch.json"
     if action == "run":
@@ -664,9 +690,19 @@ def _execute(
         )
         if getattr(docker, "workspaces", ()):
             record["workspace_ids"] = [binding.id for binding in docker.workspaces]
+        if corrections is not None:
+            record.update(study="corrections", **corrections)
         save(path, record)
     else:
         record = read(path)
+        if action == "resume" and record.get("study") == "corrections":
+            # A corrections launch never resumes: its relaunch runs the repeats it did not keep.
+            summary = output / "corrections-summary.json"
+            print("resume: a corrections launch does not resume", file=sys.stderr)
+            if summary.is_file():
+                for line in summary_lines(read(summary)):
+                    print(line, file=sys.stderr)
+            return 2
         if pilot_task is not None and pilot_task != record["pilot_task"]:
             raise LaunchError("Resume must keep the frozen pilot selection")
         if loom_schema_profile is not None and loom_schema_profile != record["loom_schema_profile"]:
@@ -749,6 +785,45 @@ def _execute(
     return result
 
 
+# The corrections study's launch values when no flag names them.
+CORRECTIONS_DEFAULTS = {
+    "max_spend_usd": None,
+    "repeats": SERIES_REPEATS,
+    "repeats_from": 0,
+    "qualified_from": None,
+}
+
+
+def corrections_options(options, pilot_task, docker, disable_prompt_caching=False):
+    """The corrections study's launch values, refused before Docker when unusable. A
+    relaunch's earlier output passes the same checks `prepare` repeats."""
+    if pilot_task is not None:
+        raise LaunchError("The corrections study runs its own pilot with --repeats 1")
+    if disable_prompt_caching or (isinstance(docker, Docker) and os.environ.get(MANIFEST_ENV)):
+        raise LaunchError("The corrections study isolates the prompt cache by expiry waits")
+    if options.get("max_spend_usd") is None:
+        raise LaunchError("The corrections study needs --max-spend-usd")
+    repeats = options.get("repeats", SERIES_REPEATS)
+    repeats_from = options.get("repeats_from", 0)
+    earlier = options.get("qualified_from")
+    if not 0 <= repeats_from < repeats:
+        raise LaunchError("--repeats-from must be below --repeats")
+    if repeats_from > 0 and not earlier:
+        raise LaunchError("A relaunch from a later repeat names --qualified-from")
+    if earlier:
+        earlier = str(Path(earlier).resolve(strict=True))
+        try:
+            earlier_launch(Path(earlier), repeats_from)
+        except Refused as error:
+            raise LaunchError(str(error)) from None
+    return {
+        "max_spend_usd": options["max_spend_usd"],
+        "repeats": repeats,
+        "repeats_from": repeats_from,
+        "qualified_from": earlier,
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -764,6 +839,15 @@ def main(argv=None):
             child.add_argument("--budget-usd", type=budget)
         if name == "run":
             child.add_argument("--pilot-task", help="Select one frozen issue")
+            child.add_argument("--study", choices=("primary", "corrections"), default="primary")
+            child.add_argument(
+                "--max-spend-usd", type=budget, help="Corrections: stop between attempts"
+            )
+            child.add_argument(
+                "--repeats", type=int, default=SERIES_REPEATS, help="Corrections: repeats to run"
+            )
+            child.add_argument("--repeats-from", type=int, default=0, help="Corrections relaunch")
+            child.add_argument("--qualified-from", help="Corrections relaunch: the earlier output")
             run = child
     for command in (free, run):
         command.add_argument(
@@ -819,7 +903,14 @@ def main(argv=None):
             pilot_repeats=getattr(args, "pilot_repeats", 1),
             loom_schema_profile=getattr(args, "loom_schema_profile", None),
             disable_prompt_caching=getattr(args, "disable_prompt_caching", False),
+            study=getattr(args, "study", "primary"),
+            corrections={
+                key: getattr(args, key, default) for key, default in CORRECTIONS_DEFAULTS.items()
+            },
         )
+    except ConventionsMissing as error:
+        print(f"launch: {error}", file=sys.stderr)
+        return 2
     except (LaunchError, OSError, ValueError) as error:
         print(f"Factory launcher refused ({type(error).__name__}): {error}", file=sys.stderr)
         return 2

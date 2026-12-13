@@ -63,6 +63,30 @@ _INSERTS = (
 CLUSTER_DOESNT_EXIST = 701
 
 
+# On chDB (`LOOM_STORAGE=chdb`) a statement carries no participant tag: the engine runs
+# in this process and no other process can open its directory, so every statement but
+# the engine's own refreshes of refreshable materialized views, which no participant
+# sends, is this process's. An exclusion, so a renamed client counts more, never 0.
+RUNNING_CHDB_SQL = (
+    "SELECT count() AS running FROM system.processes "
+    "WHERE initial_query_id != currentQueryID() "
+    "AND client_name != 'refreshable materialized view'"
+)
+
+
+def _statements(identity: UUID | str, *, inserts: bool = False) -> tuple[list[str], dict[str, str]]:
+    """The statements that count `identity`'s running queries, each tried when the one
+    before names a missing cluster, and their parameters. On chDB another participant's
+    are none: its engine stopped with its process."""
+    if settings.storage == "chdb":
+        if str(identity) != str(process_identity()):
+            return [], {}
+        return [RUNNING_CHDB_SQL + _INSERTS if inserts else RUNNING_CHDB_SQL], {}
+    local = RUNNING_LOCAL_SQL + _INSERTS if inserts else RUNNING_LOCAL_SQL
+    sqls = list(dict.fromkeys((running_sql(inserts=inserts), local)))
+    return sqls, {"tag": participant_tag(identity)}
+
+
 def running_sql(*, inserts: bool = False) -> str:
     cluster = settings.ch_cluster
     sql = (
@@ -189,9 +213,10 @@ async def running_queries(
     """None when the count is unknown: the caller treats that as busy. `inserts`
     counts only its running inserts."""
     client = ch or _default_client()
-    params = {"tag": participant_tag(identity)}
-    local = RUNNING_LOCAL_SQL + _INSERTS if inserts else RUNNING_LOCAL_SQL
-    for sql in dict.fromkeys((running_sql(inserts=inserts), local)):
+    sqls, params = _statements(identity, inserts=inserts)
+    if not sqls:
+        return 0
+    for sql in sqls:
         try:
             row = await client.query_one(sql, params)
         except Exception as e:  # noqa: BLE001 — only a missing cluster asks the local server
@@ -204,8 +229,10 @@ async def running_queries(
 
 def running_queries_sync(ch: Any, identity: UUID | str) -> int | None:
     """`running_queries` on a clickhouse-connect sync client (the Keeper lock's)."""
-    params = {"tag": participant_tag(identity)}
-    for sql in dict.fromkeys((running_sql(), RUNNING_LOCAL_SQL)):
+    sqls, params = _statements(identity)
+    if not sqls:
+        return 0
+    for sql in sqls:
         try:
             rows = ch.query(sql, parameters=params).result_rows
         except Exception as e:  # noqa: BLE001 — only a missing cluster asks the local server

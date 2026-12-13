@@ -236,6 +236,9 @@ class _Repo:
     async def scip_stale_paths(self, org, ns, paths):
         return {p for p in paths if p in getattr(self, "stale_paths", set())}
 
+    async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
+        return set()
+
 
 @pytest.fixture(autouse=True)
 def _intel_on(monkeypatch):
@@ -323,7 +326,9 @@ def test_neighbours_need_matches_mode() -> None:
 # ---- the envelope covers the callers list that is shown ------------------------
 
 
-def _entry(callers: list[str], *, k: int = 2, fail: bool = False) -> dict[str, Any]:
+def _entry(
+    callers: list[str], *, k: int = 2, fail: bool = False, marked: frozenset[str] = frozenset()
+) -> dict[str, Any]:
     """The block's entry for one compiler-indexed anchor with no declined call site: its
     envelope is `exact` when the callers shown are the callers the index holds."""
     from server.code.app.symbol.neighbours import _attach_enclosing_neighbours
@@ -338,6 +343,9 @@ def _entry(callers: list[str], *, k: int = 2, fail: bool = False) -> dict[str, A
     }
 
     class _EdgeRepo:
+        async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
+            return set(marked)
+
         async def edges_for_symbols(self, org, ns, ids, *, direction, edge_kinds=None, **kw):
             if direction != "callers" or edge_kinds != ["calls"]:
                 return []
@@ -388,6 +396,12 @@ def test_a_callers_read_that_filled_its_row_cap_is_a_lower_bound() -> None:
     entry = _entry(["DB::a"] * 5)
     assert entry["callers"] == ["DB::a"]
     assert entry["epistemic"] == "lower_bound" and entry["causes"] == ["truncated"]
+
+
+def test_a_file_marked_stale_anywhere_makes_the_callers_a_lower_bound() -> None:
+    # the compiler tier skipped another file's document: it may hold a caller of DB::f
+    entry = _entry(["DB::a"], marked=frozenset({"src/Skipped.cpp"}))
+    assert entry["epistemic"] == "lower_bound" and entry["causes"] == ["scip_stale_files"]
 
 
 def test_a_failed_callers_read_is_a_lower_bound() -> None:

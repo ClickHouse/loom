@@ -258,7 +258,7 @@ async def test_a_definition_the_backfill_adds_binds_an_untouched_callers_decline
     result = await _reconcile(repo, cfg, head)
 
     detail = await _reconcile_detail(repo, cfg)
-    assert (detail["missing"], detail["backfilled"], detail["healed"]) == (1, 1, 0)
+    assert (detail["missing"], detail["backfilled"], detail["healed"]) == (0, 1, 0)
     helper = await _helper_id(repo, cfg)
     (edge,) = await _edges_to(repo, cfg, "src/caller0.cpp", helper)
     assert (

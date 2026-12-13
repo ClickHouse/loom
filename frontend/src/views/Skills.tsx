@@ -4,7 +4,7 @@
 // changed, what the checks found, and the decision. Every name, description, count and
 // state shown is the server's: the page keeps no record of its own.
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Badge } from "@clickhouse/click-ui/Badge";
+import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -27,6 +27,8 @@ import {
   type SkillRow,
   type SkillState,
 } from "../api";
+import { PastTimeControl, usePastTime } from "../components/PastTimeControl";
+import { NOT_ANSWERED, SINCE } from "../lib/pastTimeWords";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { RowSkeleton } from "../components/Skeleton";
 import {
@@ -72,7 +74,9 @@ import { ChangesTab } from "./skills/ChangesTab";
 import { CheckFolder } from "./skills/CheckFolder";
 import { ChecksTab } from "./skills/ChecksTab";
 import { DeleteSkillButton, DeleteSkillDialog, type DeleteTarget } from "./skills/DeleteSkill";
+import { EvidencePanel } from "./skills/EvidencePanel";
 import type { UsageRead } from "./skills/FetchesTab";
+import { forkReason, ForkSkillButton, ForkSkillDialog, forkTargets, type ForkOriginal } from "./skills/ForkSkill";
 import { DownloadFile, GetItTab } from "./skills/GetIt";
 import { HistoryTab } from "./skills/HistoryTab";
 import { ImportFolder } from "./skills/ImportFolder";
@@ -81,6 +85,8 @@ import {
   actLabel,
   authorName,
   lastDecision,
+  lineageLine,
+  noPublisherLine,
   revisionLine,
   revisionNotice,
   revisionState,
@@ -196,6 +202,7 @@ function SkillList() {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
   const [archiving, setArchiving] = useState<ArchiveTarget | null>(null);
+  const [forking, setForking] = useState<ForkOriginal | null>(null);
   const rowNav = useRowNav();
 
   const scope = `${identity.org}/${identity.namespace}`;
@@ -415,12 +422,25 @@ function SkillList() {
       },
       back: "Skills",
     });
+  // The namespaces a fork may go to, read once for the list: each row leaves its own out.
+  const writable = forkTargets(whoami, roleRead.rows, "", identity.namespace);
   const menu = (row: SkillRow): RowMenuItem[] => [
     {
       label: "Edit…",
       icon: "pencil",
       reason: callReason("skill.save", roleOn(row.namespace), whoami, row.namespace),
       onSelect: () => setEditing({ namespace: row.namespace, name: row.name }),
+    },
+    {
+      label: "Fork to another namespace…",
+      icon: "share-network",
+      reason: forkReason(
+        row,
+        roleRead,
+        whoami,
+        writable.filter((n) => n !== row.namespace),
+      ),
+      onSelect: () => setForking({ namespace: row.namespace, name: row.name }),
     },
     {
       label: "Archive…",
@@ -567,6 +587,8 @@ function SkillList() {
           }}
         />
       )}
+      {/* A fork that was stored opens its draft's page: the list is left. */}
+      {forking && <ForkSkillDialog original={forking} onClose={() => setForking(null)} />}
     </PageContainer>
   );
 }
@@ -676,6 +698,8 @@ function SkillPage({ address }: { address: string }) {
   const [read, setRead] = useState<SkillRead | null>(null);
   const [view, setView] = useState<"raw" | "rendered">("raw");
   const [editing, setEditing] = useState(false);
+  // The dialog that forks the original's new revision into this namespace is open.
+  const [forkingAgain, setForkingAgain] = useState(false);
   const [tab, setTab] = useState<SkillTab>(() => oneOf(SKILL_TABS, urlParam("tab")) ?? "files");
   // The revision Changes compares with the latest one: 0 is the published revision.
   const [compared, setCompared] = useState(0);
@@ -686,8 +710,13 @@ function SkillPage({ address }: { address: string }) {
   // Set by a press in the Decision section, until the focus was moved for it.
   const [toDecision, setToDecision] = useState(false);
   const saveReason = useOpReason("skill.save", namespace);
+  const forkAgainReason = useOpReason("skill.fork", namespace);
+  // The record time the page reads a namespace's skill at (`?known_as_of=`); a built-in
+  // has no recorded history.
+  const [time, setTime] = usePastTime();
+  const at = team ? time.knownAsOf : null;
 
-  const key = `${identity.org}/${namespace}/${asked}/${reads}`;
+  const key = `${identity.org}/${namespace}/${asked}/${reads}/${at ?? ""}`;
   useAbortableEffect(
     async (signal, live) => {
       // An address that names no skill is the not-found state, with no read.
@@ -697,15 +726,20 @@ function SkillPage({ address }: { address: string }) {
         const detail =
           skill.kind === "builtin"
             ? await getSkill(id, { name: skill.name, kind: skill.kind }, { signal })
-            : await readTeamSkill(id, skill.name, asked, signal);
+            : at
+              ? await readSkillAt(id, skill.name, at, signal)
+              : await readTeamSkill(id, skill.name, asked, signal);
         if (live()) setRead({ key, detail, error: null });
       } catch (e) {
         if (live()) setRead({ key, detail: null, error: e });
       }
     },
-    [identity.org, namespace, skill?.kind, skill?.name, asked, reads],
+    [identity.org, namespace, skill?.kind, skill?.name, asked, reads, at],
   );
   const now = read?.key === key ? read : null;
+  // The answer of a read at a time, found or not: its coverage and what happened since.
+  const then = at ? (now?.detail ?? null) : null;
+  const since = then?.since ? SKILL_SINCE[then.since] : undefined;
   // What the request ledger holds of a namespace's skill: the header's stale labels and
   // the Fetches tab are drawn from this one read. A decision changes what is stale, so
   // it is made again with each read of the skill.
@@ -773,7 +807,13 @@ function SkillPage({ address }: { address: string }) {
   };
   const state = detail?.revision_state ? revisionState(detail.revision_state) : null;
   const decision = detail && reviewable ? lastDecision(detail, revision) : null;
+  const noPublisher = detail ? noPublisherLine(detail.no_publisher, namespace) : "";
   const staleCodes = (detail && (usage?.answer?.skills ?? []).find((s) => s.name === detail.name)?.stale) || [];
+  const lineage = detail && team ? lineageLine(detail) : null;
+  // The original a fork is made from again: named only where the server answered it, and
+  // only while the usage read says it serves another revision.
+  const forkAgain = staleCodes.includes("fork_original_changed") ? (lineage?.original ?? null) : null;
+  const openSkill = (address: string) => navigate("skills", { query: { skill: address } });
   const readAgain = () => setReads((n) => n + 1);
   // Opens another revision of the skill on this page. A refusal was of the revision left.
   const openRevision = (n: number) => {
@@ -810,8 +850,16 @@ function SkillPage({ address }: { address: string }) {
         title={detail ? detail.name : "Skills"}
         tab={detail ? TAB_LABEL[shown] : undefined}
         actions={
-          detail && team ? (
+          detail && team && at ? (
+            // The skill of then is read, not written: Edit stays in view with the reason.
+            <Unavailable reason={PAST_READ_ONLY}>
+              <Button type="primary" htmlType="button" iconLeft="pencil">
+                Edit
+              </Button>
+            </Unavailable>
+          ) : detail && team ? (
             <>
+              <ForkSkillButton original={{ namespace, name: detail.name }} kind="team" state={detail.state} />
               <ArchiveSkillButton
                 target={{ namespace, name: detail.name }}
                 state={detail.state}
@@ -831,6 +879,9 @@ function SkillPage({ address }: { address: string }) {
                 </Button>
               </Unavailable>
             </>
+          ) : detail ? (
+            // A built-in belongs to no namespace: the control stays in view with the reason.
+            <ForkSkillButton original={{ namespace: "", name: detail.name }} kind="builtin" state="" />
           ) : undefined
         }
       >
@@ -839,9 +890,47 @@ function SkillPage({ address }: { address: string }) {
         <StaleBadges codes={staleCodes} />
       </PageHeader>
       <StaleMeanings codes={staleCodes} className="mb-3" />
+      {forkAgain && (
+        <div className="mb-3">
+          <Unavailable reason={at ? PAST_READ_ONLY : forkAgainReason}>
+            <Button type="secondary" htmlType="button" iconLeft="share-network" onClick={() => setForkingAgain(true)}>
+              Fork the original's new revision
+            </Button>
+          </Unavailable>
+        </div>
+      )}
+      {detail && !team && (
+        <div className="mb-3 text-sm">
+          <ExternalLink href={docsUrl("features/skills.md", "fork-a-skill-to-another-namespace")}>
+            Add a skill of your own beside it
+          </ExternalLink>
+        </div>
+      )}
+      {team && (
+        <div className="mb-4 space-y-2">
+          <PastTimeControl recordOnly time={time} onChange={setTime} coverage={then?.coverage ?? null} />
+          {since && (
+            <div data-testid="skill-since">
+              <Badge size="sm" state={since.state} text={since.text} />
+            </div>
+          )}
+        </div>
+      )}
       {/* One state for a skill that is not there and one the caller may not read, and
-          nothing of the address in it. */}
-      {missing && <Alert role="status" state="info" text="No skill with this name on this server." />}
+          nothing of the address in it. At a time, the same for one that served nothing then. */}
+      {missing && (
+        <Alert
+          role="status"
+          state="info"
+          text={
+            !at
+              ? "No skill with this name on this server."
+              : then?.since === "deleted"
+                ? "The revision published at that time was deleted since. Its text is not kept."
+                : "Nothing was published under this name at that time."
+          }
+        />
+      )}
       {now?.error != null &&
         (isOpAbsent(now.error) ? (
           <NotServed />
@@ -873,10 +962,16 @@ function SkillPage({ address }: { address: string }) {
             <MetaList>
               <MetaRow label="State">
                 {detail.state ? STATE_LABEL[detail.state] : "—"}
-                {detail.state === "unpublished" && (
-                  <span className="block text-xs text-text-muted">
-                    Waits for an administrator other than its author, signed in as a person.
-                  </span>
+                {/* Why the draft shown may have nobody to publish it, as the decision bar
+                    says it, in place of the line that says who it waits for. */}
+                {noPublisher ? (
+                  <span className="block text-xs text-text-muted">{noPublisher}</span>
+                ) : (
+                  detail.state === "unpublished" && (
+                    <span className="block text-xs text-text-muted">
+                      Waits for an administrator other than its author, signed in as a person.
+                    </span>
+                  )
                 )}
                 {detail.state === "archived" && (
                   <span className="block text-xs text-text-muted">Pulled copies stay where they are.</span>
@@ -889,24 +984,45 @@ function SkillPage({ address }: { address: string }) {
                     {state && ` · ${state.label}`}
                   </span>
                   {state?.means && <span className="text-xs text-text-muted">{state.means}</span>}
-                  <DeleteSkillButton
-                    target={{
-                      namespace,
-                      name: detail.name,
-                      revision,
-                      served: detail.revision_state === "published",
-                    }}
-                    label="Delete this revision"
-                    // The last revision's delete leaves no skill: back to the list.
-                    onDeleted={() =>
-                      heldRevisions(detail).length > 1 ? showLatest() : navigate("skills", { query: {} })
-                    }
-                  />
+                  {!at && (
+                    <DeleteSkillButton
+                      target={{
+                        namespace,
+                        name: detail.name,
+                        revision,
+                        served: detail.revision_state === "published",
+                      }}
+                      label="Delete this revision"
+                      // The last revision's delete leaves no skill: back to the list.
+                      onDeleted={() =>
+                        heldRevisions(detail).length > 1 ? showLatest() : navigate("skills", { query: {} })
+                      }
+                    />
+                  )}
                 </span>
               </MetaRow>
               <MetaRow label="Author">{detail.author ? authorName(detail.author) : "—"}</MetaRow>
               <MetaRow label="Contributors">{(detail.contributors ?? []).map(authorName).join(", ") || "—"}</MetaRow>
               <SourceRow detail={detail} />
+              {/* Where a forked revision's text came from, as the server answered it. */}
+              {lineage && (
+                <MetaRow label="Fork">
+                  {lineage.lead}
+                  {lineage.original && (
+                    <>
+                      {" "}
+                      <Link
+                        component="button"
+                        type="button"
+                        onClick={() => openSkill(`${lineage.original?.namespace}/${lineage.original?.name}`)}
+                      >
+                        {lineage.original.namespace}/{lineage.original.name}
+                      </Link>
+                      , revision {lineage.original.revision}
+                    </>
+                  )}
+                </MetaRow>
+              )}
               {/* Who decided last on this revision, when, and the note they left. */}
               {decision && (
                 <MetaRow label="Last decision">
@@ -1020,12 +1136,15 @@ function SkillPage({ address }: { address: string }) {
               </Tabs.Content>
             )}
           </Tabs>
+          {/* What the revision was built from: the last thing read before the decision. */}
+          {team && <EvidencePanel detail={detail} />}
           {hasSection && (
             <ReviewBar
               namespace={namespace}
               detail={detail}
               reviewing={reviewing}
               refused={refused}
+              evidenceGone={staleCodes.includes("draft_evidence_gone")}
               onReview={(n) => {
                 setToDecision(true);
                 setReviewing(true);
@@ -1044,6 +1163,10 @@ function SkillPage({ address }: { address: string }) {
                 setRefused(e);
                 readAgain();
               }}
+              onMembersClosed={() => {
+                setToDecision(true);
+                readAgain();
+              }}
             />
           )}
         </div>
@@ -1055,6 +1178,24 @@ function SkillPage({ address }: { address: string }) {
           onClose={(saved) => {
             setEditing(false);
             if (saved) showLatest();
+          }}
+        />
+      )}
+      {forkingAgain && forkAgain && (
+        <ForkSkillDialog
+          original={forkAgain}
+          // The revision named is the latest one this page shows, never one the dialog read.
+          fixed={{ namespace, revision: latest }}
+          onClose={(forked, movedOn) => {
+            setForkingAgain(false);
+            if (forked) {
+              // Changes compares the new draft with the served revision.
+              setCompared(0);
+              selectTab("changes");
+            }
+            // A dialog closed after it saw a revision this page has not read: the page reads
+            // again, so it and the next fork name that revision.
+            if (forked || movedOn) showLatest();
           }}
         />
       )}
@@ -1091,7 +1232,8 @@ function SourceRow({ detail }: { detail: SkillDetail }) {
  *  The history is a writer's: the server answers nothing to a read that asks for it from
  *  anyone else. A writer's read answers every file's text with it: what a review checks.
  *  Where that read finds nothing, the read without it answers what a reader of the
- *  namespace is served: the published revision, or by its number one that was. */
+ *  namespace is served: the published revision, or by its number one that was. Each read
+ *  asks for the evidence of the revision it answers. */
 async function readTeamSkill(
   id: { org: string; namespace: string },
   name: string,
@@ -1100,9 +1242,32 @@ async function readTeamSkill(
 ): Promise<SkillDetail> {
   const named = { name, kind: "team" as const };
   const full = revision
-    ? await getSkill(id, named, { revision, history: true, includeFiles: true, signal })
-    : await getLatestSkill(id, name, { includeFiles: true, signal });
-  return full.found ? full : getSkill(id, named, { revision, signal });
+    ? await getSkill(id, named, { revision, history: true, includeFiles: true, includeEvidence: true, signal })
+    : await getLatestSkill(id, name, { includeFiles: true, includeEvidence: true, signal });
+  return full.found ? full : getSkill(id, named, { revision, includeEvidence: true, signal });
+}
+
+/** Why a skill read at a record time takes no edit, delete or decision. */
+const PAST_READ_ONLY = "This is the skill as recorded at a past time. Choose Today to edit it.";
+
+/** What happened since to the revision that was published at the time asked. */
+const SKILL_SINCE: Record<string, { text: string; state: BadgeState }> = {
+  ...SINCE,
+  deleted: { text: "removed since", state: "danger" },
+};
+
+/** The revision of a namespace's skill that was published at `knownAsOf`. An answer with
+ *  no coverage is today's skill from a server that did not read the time: it is an error,
+ *  never shown as the skill of then. */
+async function readSkillAt(
+  id: { org: string; namespace: string },
+  name: string,
+  knownAsOf: string,
+  signal: AbortSignal,
+): Promise<SkillDetail> {
+  const answer = await getSkill(id, { name, kind: "team" }, { knownAsOf, signal });
+  if (!answer.coverage) throw new Error(NOT_ANSWERED);
+  return answer;
 }
 
 /** The revision the address names (`?revision=`): a whole number from 1, else 0. */

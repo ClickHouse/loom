@@ -1107,6 +1107,9 @@ async def _stage(conn: Any, ch: Any, block: Block) -> None:
     committed = await pg_memory.commit_versions(
         block.rows,
         block.audits,
+        writer=SUBJECT,
+        # The fixture's namespace is the run's own and holds no review rule, so none is read.
+        rules={(str(row["org"]), str(row["namespace"])): "" for row in block.rows},
         targets=pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW,
         publisher_lease=False,
     )

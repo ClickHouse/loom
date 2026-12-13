@@ -172,6 +172,9 @@ class _Repo:
     async def set_state(self, org: str, ns: str, key: str, value: str, **_: Any) -> None:
         self.state[key] = value
 
+    async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
+        return set()
+
 
 @pytest.mark.asyncio
 async def test_the_apply_takes_the_file_a_round_at_a_time(
@@ -181,7 +184,7 @@ async def test_the_apply_takes_the_file_a_round_at_a_time(
     path = tmp_path / "delta.json"
     _write(path, 30)
     repo = _Repo()
-    stats = await apply_delta(repo, "o", "code-x", open_delta(path))  # type: ignore[arg-type]
+    stats = await apply_delta(repo, "o", "code-x", open_delta(path), tier="clang")  # type: ignore[arg-type]
     assert stats.files == 31  # 30 entries and the deleted path
     assert [len(r) for r in repo.rounds] == [14, 14, 3]
     assert repo.rounds[-1][-1] == "src/gone.cpp" and stats.ctor_calls_recorded
@@ -362,12 +365,12 @@ async def test_a_failed_apply_releases_the_file(
     _write(path, 30)
     delta = open_delta(path)
 
-    async def failing(*a: Any) -> None:
+    async def failing(*a: Any, **_: Any) -> None:
         raise RuntimeError("clickhouse down")
 
     monkeypatch.setattr(scip_delta, "_apply_files", failing)
     with pytest.raises(RuntimeError):
-        await apply_delta(_Repo(), "o", "code-x", delta)  # type: ignore[arg-type]
+        await apply_delta(_Repo(), "o", "code-x", delta, tier="clang")  # type: ignore[arg-type]
     assert not _delta_is_open(path)
 
 
@@ -394,7 +397,7 @@ async def test_an_apply_cancelled_mid_read_releases_the_file_once_the_read_ends(
         return real(text, index)
 
     monkeypatch.setattr(delta_file, "_entry", slow)
-    task = asyncio.create_task(apply_delta(_Repo(), "o", "code-x", delta))  # type: ignore[arg-type]
+    task = asyncio.create_task(apply_delta(_Repo(), "o", "code-x", delta, tier="clang"))  # type: ignore[arg-type]
     assert await asyncio.to_thread(in_read.wait, 10)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -677,3 +680,18 @@ def test_a_header_past_its_caps_is_refused_before_the_entries_are_parsed(
     with pytest.raises(ValueError, match=r"^delta invalid: 'features'$"):
         open_delta(path)
     assert parsed == []
+
+
+@pytest.mark.parametrize(("version", "opens"), [(1, True), (2, True), (3, False), (0, False)])
+def test_a_delta_version_the_build_does_not_apply_is_refused(
+    tmp_path: Path, caps: None, version: int, opens: bool
+) -> None:
+    """A kept delta file is read by `scip-full --apply-delta` as an upload is read by the
+    worker: a version this build does not apply is not read as one it does."""
+    path = tmp_path / "delta.json"
+    _write(path, 1, delta_version=version, skipped_files=["src/bad.cpp"])
+    if opens:
+        assert open_delta(path).skipped_files == ["src/bad.cpp"]
+        return
+    with pytest.raises(ValueError, match=rf"unsupported delta_version {version}"):
+        open_delta(path)

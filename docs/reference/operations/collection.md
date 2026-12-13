@@ -18,8 +18,8 @@ Change only a collection's spend caps and warning destination.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `daily_cost_cap_usd` | `float \| None` | `None` | Collection cap in USD per rolling 24 hours, at most 1,000,000; 0 inherits the server default, omit keeps it, null is refused. |
-| `daily_user_cost_cap_usd` | `float \| None` | `None` | Named-user cap in USD per rolling 24 hours, at most 1,000,000; 0 inherits the server default, omit keeps it, null is refused. |
+| `daily_cost_cap_usd` | `float \| None` | `None` | Collection cap in USD over the current hour and the 24 before it, at most 1,000,000; 0 inherits the server default, omit keeps it, null is refused. |
+| `daily_user_cost_cap_usd` | `float \| None` | `None` | Named-user cap in USD over the current hour and the 24 before it, at most 1,000,000; 0 inherits the server default, omit keeps it, null is refused. |
 | `budget_alert_inbox` | `str \| None` | `None` | An existing task inbox owned by this collection; '' disables warnings, omit keeps it, null is refused. |
 
 | Output field | Type | Meaning |
@@ -68,7 +68,7 @@ Delete a collection with what it holds: a purging erasure of the namespace (docu
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `deleted` | `bool` | False when it was already deleted |
 | `erasure_id` | `str` | The erasure of what the collection held; `erasure.status` follows it. |
-| `erasure_status` | `str` | That erasure's outcome: `completed`, `failed` while the recovery worker retries it, or `in_progress` while another run of it is still at work. |
+| `erasure_status` | `str` | That erasure's outcome: `completed`, `failed` while the recovery worker retries it, or `in_progress` while another run of it is still at work or when the call stopped it a minute before its write deadline, for the recovery worker to resume… |
 
 ## `collection.list`
 

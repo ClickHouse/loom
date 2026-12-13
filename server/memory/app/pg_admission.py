@@ -22,18 +22,30 @@ always sends the write back to its check.
 from __future__ import annotations
 
 import asyncio
+import math
 import time
-from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from server.core.errors import LoomServerError
+from server.core.ttl_cache import TtlCache
+from server.memory.domain import fact_scope, memory_stage
 from server.memory.store import embeddings, pg_memory
 from server.memory.store.rows import IdentityKey, KeyInNamespace, identity_key, key_in_namespace
 from server.settings import settings
 
-# The vectors this process's writes committed, by (key, version).
-_recent: OrderedDict[tuple[*IdentityKey, int], list[float]] = OrderedDict()
+# A vector is read only for a commit that lands during another write's check, so one not put
+# or read for this long is not missed when the bound drops it.
+# not a setting: it defines what loom.cache.evictions counts for these vectors
+_CHECK_S = 60.0
+# The vectors this process's writes committed, by (key, version); the least recently read
+# goes past the setting's bound.
+_recent: TtlCache[tuple[*IdentityKey, int], list[float]] = TtlCache(
+    math.inf,
+    name="memory.admission_vectors",
+    maxsize=lambda: settings.pg_admission_recent_vectors,
+    fresh_s=_CHECK_S,
+)
 # Stored vectors are lower precision than these: a row this close to the reach is
 # measured on ClickHouse's copy, as a fresh check would measure it.
 _LOCAL_MARGIN = 0.02
@@ -62,9 +74,7 @@ def restart_on_policy(moved: dict[tuple[str, str], int]) -> None:
 
 
 def remember(key: IdentityKey, version: int, vector: list[float]) -> None:
-    _recent[(*key, int(version))] = vector
-    while len(_recent) > settings.pg_admission_recent_vectors:
-        _recent.popitem(last=False)
+    _recent.put((*key, int(version)), vector)
 
 
 def _local_vector(row: dict[str, Any]) -> list[float] | None:
@@ -98,20 +108,25 @@ async def wait_searchable(
     *,
     deadline: float | None = None,
     owed: int = pg_memory.SEARCHED,
+    seqs: Sequence[int] | None = None,
 ) -> None:
-    """Return once every revision at or below `through` has the `owed` targets (by default
-    both search tables) in ClickHouse; ProjectionBehindError after
-    LOOM_PG_PROJECTION_WAIT_MS, or at `deadline` (monotonic) when the caller shares one
-    budget over several. A writer's lease is LOOM_PG_REQUEST_LEASE_SECONDS: past it,
+    """Return once every revision at or below `through` (of `seqs` alone when given) has
+    the `owed` targets (by default both search tables) in ClickHouse; ProjectionBehindError
+    after LOOM_PG_PROJECTION_WAIT_MS, or at `deadline` (monotonic) when the caller shares
+    one budget over several. A writer's lease is LOOM_PG_REQUEST_LEASE_SECONDS: past it,
     what a writer that stopped left unpublished is published here."""
     from server.memory.app.pg_delivery import deliver_namespace
 
     if deadline is None:
         deadline = time.monotonic() + settings.pg_projection_wait_ms / 1000
     pause = 0.005
-    while await pg_memory.search_backlog(org, namespace, through, owed):
-        await deliver_namespace(org, namespace)
-        if not await pg_memory.search_backlog(org, namespace, through, owed):
+
+    async def behind() -> bool:
+        return await pg_memory.search_backlog(org, namespace, through, owed, seqs=seqs)
+
+    while await behind():
+        await deliver_namespace(org, namespace, seqs)
+        if not await behind():
             return
         if time.monotonic() >= deadline:
             raise ProjectionBehindError(
@@ -121,24 +136,48 @@ async def wait_searchable(
         pause = min(pause * 2, 0.05)
 
 
+async def wait_key_published(
+    org: str,
+    namespace: str,
+    key: KeyInNamespace,
+    *,
+    except_version: int | None = None,
+    deadline: float | None = None,
+) -> None:
+    """Return once ClickHouse holds the memory row of every revision of `key` committed
+    so far, other keys' revisions and its revisions at `except_version` aside
+    (`wait_searchable`, `deadline` as there)."""
+    owed = pg_memory.MEMORY_ROW
+    behind = (await pg_memory.barrier(org, [namespace], owed, 0.0)).behind
+    if namespace not in behind:
+        return
+    through = behind[namespace]
+    seqs = await pg_memory.owed_seqs(
+        org, namespace, through, owed, key, except_version=except_version
+    )
+    if seqs:
+        await wait_searchable(org, namespace, through, owed=owed, seqs=seqs, deadline=deadline)
+
+
 async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
     """The generations a check in (org, namespace) runs at: everything through them is
     in ClickHouse, and the commit checks what commits later. A watermark held far back
     (a writer that stopped before publishing) is first brought up to date."""
-    return await catch_up(org, namespace, await pg_memory.capture(org, namespace))
+    generations, current = await pg_memory.capture(org, namespace)
+    return await catch_up(org, namespace, generations, current)
 
 
 async def catch_up(
-    org: str, namespace: str, generations: dict[tuple[str, str], int]
+    org: str, namespace: str, generations: dict[tuple[str, str], int], current: int
 ) -> dict[tuple[str, str], int]:
-    """`generations`, or newer ones once a watermark too far behind for a commit to
-    read its gap is brought up to date: only a write with a verdict to reach waits."""
-    current = await pg_memory.generation(org, namespace)
+    """`generations`, with the namespace's watermark brought up to date first when it is
+    more than `pg_admission_gap_rows` behind `current`, too far for a commit to read its
+    gap."""
     if current - generations[(org, namespace)] <= settings.pg_admission_gap_rows:
         return generations
     await wait_searchable(org, namespace, current)
     # Only the namespace's watermark moves: the policy stays the one the guards saw.
-    fresh = await pg_memory.capture(org, namespace)
+    fresh, _ = await pg_memory.capture(org, namespace)
     return {**generations, (org, namespace): fresh[(org, namespace)]}
 
 
@@ -183,11 +222,15 @@ def set_gap_check(
     reach: float,
     peer_ids: set[str],
     user_id: str,
+    write_scope: tuple[str, ...],
 ) -> Callable[[list[dict[str, Any]]], bool]:
     """For `memory.set`'s commit (`Admission.gap_check`): a gap clears when no row of it
     is one of the verdict's peers, and every row that could be one (it counts as a
-    peer, same type, another key) is out of reach on this process's copy."""
-    from server.memory.app.conflicts import could_be_peer
+    peer, of the write's scope key, same type, another key, not the key a move renames)
+    is out of reach on this process's copy."""
+    from server.memory.app.conflicts import _own_keys, could_be_peer
+
+    own = set(_own_keys(memory_key).values())
 
     def check(rows: list[dict[str, Any]]) -> bool:
         if any(str(r["memory_id"]) in peer_ids for r in rows):
@@ -196,8 +239,8 @@ def set_gap_check(
             r
             for r in rows
             if r["memory_type"] == memory_type
-            and r["memory_key"] != memory_key
-            and could_be_peer(r, user_id)
+            and r["memory_key"] not in own
+            and could_be_peer(r, user_id, write_scope)
         ]
         return all(
             d is not None and d > reach + _LOCAL_MARGIN
@@ -231,15 +274,18 @@ async def absorb(
     max_distance: float,
     peers: list[dict[str, Any]],
     user_id: str,
+    write_scope: tuple[str, ...],
 ) -> tuple[dict[tuple[str, str], int], list[dict[str, Any]]] | None:
     """The generations and peer rows a `memory.set` verdict is reached again at: each
     key the gap committed replaces what `peers` held for it, and joins them when it is
-    a peer (same type, another key, within `max_distance` on ClickHouse's copy). None
-    when the write must read its peers anew: a policy change, a long gap, or a peer
-    dropped from a full list (a farther row may take its place)."""
-    from server.memory.app.conflicts import could_be_peer, trim_peers
+    a peer (same type, another key, not the key a move renames, within `max_distance`
+    on ClickHouse's copy). None when the write must read its peers anew: a policy
+    change, a long gap, or a peer dropped from a full list (a farther row may take its
+    place)."""
+    from server.memory.app.conflicts import _own_keys, could_be_peer, trim_peers
     from server.memory.store.conflict_candidates import PEER_LIMIT
 
+    own = set(_own_keys(memory_key).values())
     gap = await _gap(captured, moved, org, namespace)
     if gap is None:
         return None
@@ -258,8 +304,8 @@ async def absorb(
         r
         for r in newest.values()
         if r["memory_type"] == memory_type
-        and r["memory_key"] != memory_key
-        and could_be_peer(r, user_id)
+        and r["memory_key"] not in own
+        and could_be_peer(r, user_id, write_scope)
     ]
     local = distances([_local_vector(r) for r in candidates], embedding)
     candidates = [
@@ -274,7 +320,7 @@ async def absorb(
                 return None  # published, yet no vector: read the peers anew
             if d <= max_distance:
                 kept.append(_peer_row(r, d))
-    return {**captured, (org, namespace): through}, trim_peers(kept, user_id)
+    return {**captured, (org, namespace): through}, trim_peers(kept, user_id, write_scope)
 
 
 async def gap_is_clear(
@@ -346,7 +392,10 @@ def _unit(m: Any) -> Any:
 
 
 def _peer_row(r: dict[str, Any], dist: float) -> dict[str, Any]:
-    """A committed row in the shape `check_on_commit` reads its peers in."""
+    """A committed row in the shape `check_on_commit` reads its peers in, its stage and
+    scope tags read from the row as the peer statement computes them; no `scope_tags`
+    when its tags were not read (`fact_scope.peers_for` then keeps it out)."""
+    tags = r.get("tags")
     return {
         "memory_id": str(r["memory_id"]),
         "memory_key": r["memory_key"],
@@ -357,5 +406,7 @@ def _peer_row(r: dict[str, Any], dist: float) -> dict[str, Any]:
         "session_id": r["session_id"],
         "run_id": r.get("run_id") or "-",
         "valid_at": r.get("valid_at"),
+        "undecided": memory_stage.row_stage(r) == "undecided",
         "dist": dist,
+        **({} if tags is None else {"scope_tags": fact_scope.scope_tag_subset(tags)}),
     }

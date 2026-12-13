@@ -14,12 +14,40 @@ on:
     paths:
       - .devcontainer/source/**
       - dev/contributor-lab/**
+      - tests/__init__.py
+      - tests/_loop_state.py
+      - tests/_shards.py
+      - tests/conftest.py
+      - tests/unit/__init__.py
+      - tests/unit/conftest.py
+      - tests/unit/mirror_latch_fake.py
+      - tests/unit/claims_fake.py
+      - tests/unit/switch_state.py
+      - tests/unit/test_provenance.py
+      - tests/unit/test_authz_target_validated.py
+      - tests/unit/test_llm_request_timeout.py
+      - tests/unit/test_code_budget_tiers.py
+      - tests/unit/test_cli_surface_snapshot.py
       - .github/workflows/contributor-lab.yml
   push:
     branches: [main]
     paths:
       - .devcontainer/source/**
       - dev/contributor-lab/**
+      - tests/__init__.py
+      - tests/_loop_state.py
+      - tests/_shards.py
+      - tests/conftest.py
+      - tests/unit/__init__.py
+      - tests/unit/conftest.py
+      - tests/unit/mirror_latch_fake.py
+      - tests/unit/claims_fake.py
+      - tests/unit/switch_state.py
+      - tests/unit/test_provenance.py
+      - tests/unit/test_authz_target_validated.py
+      - tests/unit/test_llm_request_timeout.py
+      - tests/unit/test_code_budget_tiers.py
+      - tests/unit/test_cli_surface_snapshot.py
       - .github/workflows/contributor-lab.yml
   schedule:
     - cron: "37 3 * * 4"
@@ -52,6 +80,7 @@ jobs:
             /LICENSE*
             /NOTICE*
             /pyproject.toml
+            /hatch_build.py
             /uv.lock
             /.gitignore
             /server/
@@ -60,6 +89,7 @@ jobs:
             /schemas/
             /extractor/
             /tests/__init__.py
+            /tests/_loop_state.py
             /tests/_shards.py
             /tests/conftest.py
             /tests/unit/__init__.py

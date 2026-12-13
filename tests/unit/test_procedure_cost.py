@@ -65,7 +65,13 @@ def test_record_run_defaults_steps_to_the_path_and_writes_cost(
     rec: list[dict[str, Any]] = []
 
     async def _get(inp: Any) -> Any:
-        return NS(value=row, content_sha256="h")
+        return NS(
+            value=row,
+            content_sha256="h",
+            agent=inp.agent,
+            user_id=inp.user_id,
+            session_id=inp.session_id,
+        )
 
     async def _record(**kw: Any) -> Any:
         rec.append(kw)
@@ -131,7 +137,13 @@ def _evolve_fixture(
     from server.memory.app import procedure_ledger
 
     async def _get(inp: Any) -> Any:
-        return NS(value=row, content_sha256="h")
+        return NS(
+            value=row,
+            content_sha256="h",
+            agent=inp.agent,
+            user_id=inp.user_id,
+            session_id=inp.session_id,
+        )
 
     async def _set(inp: Any) -> Any:
         row.clear()

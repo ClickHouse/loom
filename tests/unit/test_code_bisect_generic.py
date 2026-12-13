@@ -31,16 +31,16 @@ NOW = datetime(2026, 9, 25, 12, 0, 0)
     ],
 )
 def test_relative_times_resolve_against_the_request(text: str, back: timedelta) -> None:
-    assert time_window._parse_when(text, now=NOW) == NOW - back
+    assert time_window.parse_when(text, now=NOW) == NOW - back
 
 
 def test_absolute_times_still_read_and_nonsense_names_the_forms() -> None:
-    assert time_window._parse_when("2026-09-15T14:07:00Z", now=NOW) == datetime(2026, 9, 15, 14, 7)
-    assert time_window._parse_when("", now=NOW) is None
+    assert time_window.parse_when("2026-09-15T14:07:00Z", now=NOW) == datetime(2026, 9, 15, 14, 7)
+    assert time_window.parse_when("", now=NOW) is None
     from server.core.errors import ValidationError
 
     with pytest.raises(ValidationError, match="7 days ago"):
-        time_window._parse_when("around lunch", now=NOW)
+        time_window.parse_when("around lunch", now=NOW)
 
 
 def test_any_development_branch_reproduces_on_head() -> None:

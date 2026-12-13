@@ -84,6 +84,21 @@ describe("Audit rows", () => {
     expect(eventLabel("custom")).toBe("Other event");
   });
 
+  // Fails when a run's record reads as a bare event name, a preview reads as a run, or a
+  // record without its source counts does not say so.
+  it("a withheld run row says Source counts withheld", () => {
+    const run = { rule_id: "runbooks", revision: 3, dry_run: false, applied: 4 };
+    expect(summarize("memory.copy_rule.run", { ...run, matched: 9 })).toBe("Ran copy rule runbooks");
+    expect(summarize("memory.copy_rule.run", { ...run, source_counts: "withheld" })).toBe(
+      "Ran copy rule runbooks. Source counts withheld",
+    );
+    expect(summarize("memory.copy_rule.run", { rule_id: "runbooks", dry_run: true, source_counts: "withheld" })).toBe(
+      "Previewed copy rule runbooks. Source counts withheld",
+    );
+    // A record that does not say it wrote is a preview.
+    expect(summarize("memory.copy_rule.run", { rule_id: "runbooks" })).toBe("Previewed copy rule runbooks");
+  });
+
   it("shows the summary, not the raw event type, until Details opens", async () => {
     vi.mocked(api.listAuditLog).mockResolvedValueOnce({
       rows: [row("alice", '{"namespace":"team","visibility":"org"}')],
@@ -149,6 +164,22 @@ describe("Audit rows", () => {
         "Loom kept 2 memories that a lower-standing source would have replaced, and flagged them for review",
       ),
     ).toBeTruthy();
+  });
+
+  it("describes a restates_flagged event", async () => {
+    const flagged = (count: number) =>
+      `{"memory_id":"s1","memory_key":"staging_deploy_day","count":${count},"flagged":[],"already":[]}`;
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [
+        row("process:loom", flagged(1), "memory.restates_flagged"),
+        row("human:ana", flagged(3), "memory.restates_flagged"),
+      ],
+    });
+    render(<Audit />);
+    expect(
+      await screen.findByText('Flagged 1 memory that restates the replaced value of "staging_deploy_day"'),
+    ).toBeTruthy();
+    expect(screen.getByText('Flagged 3 memories that restate the replaced value of "staging_deploy_day"')).toBeTruthy();
   });
 
   it("does not count a retirement the re-read could not confirm as done", async () => {

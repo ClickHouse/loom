@@ -64,7 +64,7 @@ class Store:
         if "FROM loom.namespaces" in sql:
             return dict(self.row or {})
         # Offline cost rows prove the existing guard consumes the new stored cap.
-        return {"spent": 0.5, "own": 0, "user_spent": 0.2, "user_own": 0}
+        return {"spent": 0.5, "own": 0, "user_spent": 0.2}
 
 
 @pytest.fixture

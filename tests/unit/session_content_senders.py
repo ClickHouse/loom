@@ -51,7 +51,7 @@ _SINGLE = (
     "sdk/typescript/src/session.ts",
     "sdk/typescript/src/runtime.ts",
     "frontend/src/lib/vitals.ts",
-    "server/cli/shell.py",
+    "server/cli/_ingest_http.py",
 )
 
 
@@ -157,17 +157,19 @@ def _chain(node: ast.AST) -> list[str]:
 def python_sites(text: str, path: str, classes, attrs) -> set[Site]:
     tree = ast.parse(text)
     nodes = list(ast.walk(tree))
-    if path in {"server/cli/shell.py", "sdk/python/loom/memory.py"}:
-        entry = "_cmd_ingest_transcript" if path.endswith("shell.py") else "_SetCoalescer"
+    if path in {"server/cli/_ingest_http.py", "sdk/python/loom/memory.py"}:
+        entry_names = {"post_turn"} if path.endswith("_ingest_http.py") else {"_SetCoalescer"}
         entries = [
             n
             for n in nodes
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-            and n.name == entry
+            and n.name in entry_names
         ]
-        if len(entries) != 1:
-            raise ValueError("automatic sender entry point changed: " + entry)
-        nodes = list(ast.walk(entries[0]))
+        if not entries:
+            raise ValueError(
+                "automatic sender entry point changed: " + ", ".join(sorted(entry_names))
+            )
+        nodes = [child for entry_node in entries for child in ast.walk(entry_node)]
     parents = {child: parent for parent in nodes for child in ast.iter_child_nodes(parent)}
     sites = set()
     occurrences: Counter[tuple[str, str]] = Counter()

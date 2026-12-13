@@ -222,7 +222,7 @@ async def _write(
         for org in orgs:
             await announced.enter_async_context(grant_cache.announced(org))
         try:
-            with identity_write():
+            with identity_write(*orgs):
                 await ch.insert(
                     TABLE,
                     [
