@@ -12,7 +12,14 @@ from pathlib import Path
 
 import pytest
 
-from server.code.domain.agent_use import EMPTY_REASONS, NEW_OP_KEYS, NOTE_CODES
+from server.code.domain.agent_use import (
+    EMPTY_REASONS,
+    NEW_OP_KEYS,
+    NOTE_CODES,
+    READ_TOOLS,
+    SEARCH_PROGRAMS,
+    SEARCH_TOOLS,
+)
 from server.code.domain.clients import CLIENT_IDS, CLIENT_LABELS, REPORT_CLIENTS
 from server.code.domain.diagram import REPLY_CAUSES, REPLY_TIERS
 from server.code.domain.hook_events import (
@@ -33,6 +40,8 @@ _KEY = re.compile(r'^  "?([a-z_:.-]+)"?: ', re.MULTILINE)
 _STRING_ENTRY = re.compile(r'^  "?([a-z_:.-]+)"?: "([^"]*)",$', re.MULTILINE)
 # A REASON_WORDS entry: its key, then the badge's words and the tip, wrapped or not.
 _REASON_ENTRY = re.compile(r'^  "?([a-z_]+)"?: \[\s*"([^"]*)",\s*"([^"]*)",?\s*\]', re.MULTILINE)
+# A tool-name set: its names on the one line it is declared on.
+_NAME_SET = re.compile(r"^export const (\w+) = new Set\(\[(.*)\]\);$", re.MULTILINE)
 # REPORT_CLIENT_ORDER: CLIENT_ORDER less the one client the report does not count.
 _REPORT_ORDER = re.compile(
     r'^export const REPORT_CLIENT_ORDER = CLIENT_ORDER\.filter\(\(c\) => c !== "([a-z-]+)"\);$',
@@ -62,6 +71,7 @@ def _keys(name: str, rel: str = WORDS) -> set[str]:
         ("DECISION_STATE", DECISIONS, WORDS),
         ("REASON_WORDS", {r for rs in REASONS_BY_DECISION.values() for r in rs if r}, WORDS),
         ("FOLLOW_WORDS", FOLLOWS, WORDS),
+        ("FOLLOW_TIPS", FOLLOWS, WORDS),
         ("EMPTY_WORDS", EMPTY_REASONS, WORDS),
         ("NOTE_PLACEMENT", NOTE_CODES, WORDS),
         ("NEW_OP_WORDS", NEW_OP_KEYS, WORDS),
@@ -87,6 +97,21 @@ def test_the_client_filter_offers_the_clients_the_report_counts_in_its_order() -
     assert left_out, f"REPORT_CLIENT_ORDER in {WORDS} is not CLIENT_ORDER less one client"
     order = [k for k, _ in _STRING_ENTRY.findall(_block("CLIENT_LABELS")) if k != left_out[1]]
     assert order == list(REPORT_CLIENTS), f"edit REPORT_CLIENT_ORDER in {WORDS}"
+
+
+@pytest.mark.parametrize(
+    ("name", "server"),
+    [
+        ("READ_TOOL_NAMES", READ_TOOLS),
+        ("SEARCH_TOOL_NAMES", SEARCH_TOOLS),
+        ("SHELL_SEARCH_PROGRAMS", SEARCH_PROGRAMS),
+    ],
+)
+def test_a_steps_tool_reads_as_the_server_counts_it(name: str, server: frozenset[str]) -> None:
+    sets = {n: set(re.findall(r'"([^"]+)"', names)) for n, names in _NAME_SET.findall(_read(WORDS))}
+    assert name in sets, f"{name} in {WORDS} is not one `new Set([...])` line"
+    missing, extra = sorted(server - sets[name]), sorted(sets[name] - server)
+    assert not missing and not extra, f"edit {name} in {WORDS}: missing {missing}, extra {extra}"
 
 
 def test_setup_reasons_are_reasons_a_call_ran_locally() -> None:

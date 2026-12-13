@@ -272,13 +272,13 @@ describe("the object a page shows is in its URL", () => {
     expect(window.location.pathname + window.location.search).toBe("/runs?namespace=team&run=run-7");
   });
 
-  // Fails when Repositories does not own the key: boot would drop the tab a link or a reload
-  // names, and the repository would open on Health.
-  it("Repositories owns ?repo= and ?tab=: boot keeps both, and no other view carries them", () => {
-    setLocation("/repositories?repo=code-app&tab=agent-use&run=r");
+  // Fails when Repositories does not own the key: boot would drop the tab or the session a
+  // link or a reload names, and the repository would open on Health, the timeline not at all.
+  it("Repositories owns ?repo=, ?tab= and a session's keys: boot keeps them, and no other view carries them", () => {
+    setLocation("/repositories?repo=code-app&tab=agent-use&session=s&compare=t&hours=48&run=r");
     useStore.getState().bootView("code");
     expect(window.location.pathname + window.location.search).toBe(
-      "/repositories?namespace=team&repo=code-app&tab=agent-use",
+      "/repositories?namespace=team&repo=code-app&tab=agent-use&session=s&compare=t&hours=48",
     );
     expect(navigationHref("runs")).toBe("/runs?namespace=team");
   });

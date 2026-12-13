@@ -8,9 +8,22 @@
  * the open one in the address (`?tab=`): Health (watermarks, lag, workers, CI
  * breadcrumb), Explore (search/symbol/callers — the same ops agents call), PR
  * packs (precomputed per-PR context), Access (who can read it, how tokens get
- * the claim), Agent use (how coding agents used the index, a lazy chunk).
+ * the claim), Agent use (how coding agents used the index, a lazy chunk). A
+ * coding-agent session's timeline opens at `?session=`, from the Agent use tab
+ * or a run, in the same chunk.
  */
-import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useId,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -29,6 +42,8 @@ import { repoRoleWord } from "../lib/namespace";
 import { restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
+import { useUrlParam } from "../lib/useUrlParam";
+import { isSessionId } from "../lib/sessionId";
 import { hasPlatformAdminClaim, holdsAdminGrant } from "../lib/role";
 import { fmtInt, relativeTime, listTime } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
@@ -136,8 +151,9 @@ import { useRowNav } from "../lib/useRowNav";
 const RegisterTrackerSourceDialog = lazy(() =>
   import("../flows/TrackerSourceDialogs").then((m) => ({ default: m.RegisterTrackerSourceDialog })),
 );
-// The Agent use tab loads when it opens.
+// The Agent use tab and a session's timeline load with one chunk when either opens.
 const AgentUseTab = lazy(() => import("./code/AgentUse").then((m) => ({ default: m.AgentUseTab })));
+const SessionTimelinePage = lazy(() => import("./code/AgentUse").then((m) => ({ default: m.SessionTimelinePage })));
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -157,7 +173,10 @@ export function CodeView() {
   const identity = useIdentity();
   const [repos, setRepos] = useState<CodeRepoSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState(() => urlParam("repo"));
+  // The open repository is the address's (`?repo=`), read on every render: Back from a
+  // session's timeline lands on the repository and its tab, also after a reload of it.
+  const selected = useUrlParam("repo");
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
 
   // The page announces a first index that became searchable or failed between two polls
   // (the approvals bell has no generic feed yet).
@@ -194,9 +213,9 @@ export function CodeView() {
 
   // The open tab belongs to the repository: another branch keeps it, the list drops it.
   const select = (ns: string | null, keepTab = false) => {
-    setSelected(ns);
     setViewParam("repo", ns);
     if (!keepTab) setViewParam("tab", null);
+    redraw();
   };
 
   const current = useMemo(
@@ -208,6 +227,23 @@ export function CodeView() {
     () => (current ? (repos ?? []).filter((r) => r.repo === current.repo) : []),
     [repos, current],
   );
+
+  // A session's timeline is the page's object at its address (`?session=`), drawn in place of
+  // the list and the repository. An id the timeline would refuse is dropped unread, with the
+  // compare and the window that go with it.
+  const session = useUrlParam("session");
+  const timeline = isSessionId(session);
+  useEffect(() => {
+    if (session === null || timeline) return;
+    for (const key of ["session", "compare", "hours"]) setViewParam(key, null);
+  }, [session, timeline]);
+  if (timeline) {
+    return (
+      <Suspense fallback={<Loading label="Loading the session" />}>
+        <SessionTimelinePage key={session} org={identity.org} session={session} repos={repos} />
+      </Suspense>
+    );
+  }
 
   if (selected && current) {
     return (

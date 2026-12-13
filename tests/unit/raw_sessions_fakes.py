@@ -45,6 +45,9 @@ MCP_SESSION = "mcp-session-1"
 # Latencies in the yielding world.
 MODEL_CALL_S = 0.005
 EXTRACTION_CALL_S = 0.05
+IMPORT_CALL_S = 0.001
+# The calls the harness bounds together under the server's pool.
+INGEST_OPS = ("memory.set_from_messages", "conversation.create", "conversation.import")
 
 
 def jwt(claims: Mapping[str, Any]) -> str:
@@ -161,7 +164,11 @@ class FakeWorld:
         self.received: defaultdict[str, Counter[str]] = defaultdict(Counter)  # ns -> op -> n
         self.turns: defaultdict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
         self.keys: defaultdict[str, list[str]] = defaultdict(list)  # ns -> memory keys
+        # ns -> the (agent, user_id, session_id) of each memory written
+        self.memories: defaultdict[str, list[tuple[str, str, str]]] = defaultdict(list)
         self.erased: list[str] = []
+        self.ingest_in_flight = 0  # extraction and import calls being answered now
+        self.most_ingest_in_flight = 0
         self.overrides: dict[str, Override] = {}
         self.wrong_arms = set(wrong_arms)  # arms whose agent answers MISS
         self.server_model = server_model
@@ -178,12 +185,23 @@ class FakeWorld:
         # As on a real run: an extraction takes longest, a model call longer than any
         # other Loom call, so one item's ingest can run under another's loops.
         delay = 0.0
+        op = request.url.path.removeprefix("/v1/")
         if request.url.host == "api.anthropic.com":
             delay = MODEL_CALL_S
-        elif request.url.path.endswith("/memory.set_from_messages"):
+        elif op == "memory.set_from_messages":
             delay = EXTRACTION_CALL_S
-        await asyncio.sleep(delay)
-        return self.handle(request)
+        elif op in INGEST_OPS:
+            delay = IMPORT_CALL_S
+        if op not in INGEST_OPS:
+            await asyncio.sleep(delay)
+            return self.handle(request)
+        self.ingest_in_flight += 1
+        self.most_ingest_in_flight = max(self.most_ingest_in_flight, self.ingest_in_flight)
+        try:
+            await asyncio.sleep(delay)
+            return self.handle(request)
+        finally:
+            self.ingest_in_flight -= 1
 
     def ops(self, name: str) -> list[dict[str, Any]]:
         return [body for op, body in self.log if op == name]
@@ -252,6 +270,8 @@ class FakeWorld:
     def _memory_set_from_messages(self, body: dict[str, Any]) -> dict[str, Any]:
         key = f"fact-{body['session_id']}"
         self.keys[body["namespace"]].append(key)
+        identity = (body["agent"], body.get("user_id", "-"), body["session_id"])
+        self.memories[body["namespace"]].append(identity)
         return {
             "written": [{"memory_key": key}],
             "tokens_in": 1000,
@@ -270,7 +290,14 @@ class FakeWorld:
         }
 
     def _memory_list(self, body: dict[str, Any]) -> dict[str, Any]:
-        return {"total": len(self.keys.get(body["namespace"], [])), "namespace_version": 1}
+        # As the server counts: an identity axis the body leaves out is "-", and "*" on an
+        # axis drops it from the match.
+        asked = (body["agent"], body.get("user_id", "-"), body.get("session_id", "-"))
+        total = sum(
+            all(want in ("*", have) for want, have in zip(asked, row, strict=True))
+            for row in self.memories.get(body["namespace"], [])
+        )
+        return {"total": total, "namespace_version": 1}
 
     def _cost_summary(self, body: dict[str, Any]) -> dict[str, Any]:
         rows = []
@@ -286,7 +313,10 @@ class FakeWorld:
         return {"rows": rows}
 
     def _erasure_request(self, body: dict[str, Any]) -> dict[str, Any]:
-        self.erased += json.loads(body["scope_value"])["namespaces"]
+        if body["scope_type"] == "namespace":
+            self.erased.append(body["scope_value"])
+        else:
+            self.erased += json.loads(body["scope_value"])["namespaces"]
         return {"request_id": f"er-{len(self.erased)}"}
 
     # ------------------------------------------------------------ MCP (shipped arms)
