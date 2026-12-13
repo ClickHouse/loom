@@ -230,14 +230,10 @@ def test_the_foreign_policy_check_looks_on_every_table_the_others_policy_widens(
 
 
 def test_tombstoning_tables_are_read_live() -> None:
-    # A table the saga tombstones keeps its rows; its policy must hide them.
+    # A writer's own delete tombstones its row, which stays in the table until an erasure
+    # deletes it; the policy must hide it. The analyst reads live versions only.
     live = {t.name: t.live for t in boundary.TABLES}
-    counted = {s.table: s.live for s in census._CENSUS}
-    assert live["memory"] == counted["loom.memory"] == "tombstoned_at IS NULL"
-    assert live["memory_record_conflicts"] == counted["loom.memory_record_conflicts"]
-    # Stricter than the census, which also counts a replaced version whose
-    # original is still in the bucket: the analyst reads live versions only.
-    assert counted["loom.documents"].startswith("(superseded_at IS NULL OR ")
+    assert live["memory"] == live["memory_record_conflicts"] == "tombstoned_at IS NULL"
     assert live["documents"] == "superseded_at IS NULL"
 
 

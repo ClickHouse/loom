@@ -420,6 +420,7 @@ async def test_every_session_sends_the_dead_client_checks(monkeypatch, sent) -> 
         assert pg.DEAD_CLIENT_CHECKS.items() <= startup.items(), startup
         assert startup["client_connection_check_interval"] == "10s"
         assert startup["tcp_keepalives_idle"] == "30"
+        assert startup["jit"] == "off"
 
 
 @pytest.mark.asyncio

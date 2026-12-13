@@ -563,8 +563,8 @@ transaction: a session-level `SET`, advisory lock or `LISTEN`, or a `WITH HOLD` 
 on a connection of its own. `tests/unit/test_pg_pooled_session_state.py` counts these
 statements in each file; it does not see a `SET` built elsewhere and passed by name, and a
 temporary table without `ON COMMIT DROP` and an SQL `PREPARE` are left to review. The driver
-turns `jit` off for its type lookups and restores it after them, so a lookup cut off between
-the two outside a transaction leaves `jit` off for that session.
+turns `jit` off for its type lookups and restores the session's value after them; every
+Loom session starts with `jit` off, so neither changes it.
 
 Since a release sends nothing, a checkout costs no round trip, and the cost of a request's
 Postgres work is its statements. A request's `Server-Timing` `pg` metric and its ledger
@@ -1723,9 +1723,9 @@ answers: it differs from the head only by a stamp made in place, such as an olde
 build's erasure tombstone or an erased original. The source's next commit inserts or
 replaces the head over that row: a commit is refused only by a head newer than what its
 writer read, and of two concurrent first commits the second is refused. A head that owes
-ClickHouse nothing while ClickHouse holds no row at its version (a purge can leave older
-writers' rows), confirmed by a sequentially consistent read (exact on ClickHouse Cloud
-and a single server; a replicated cluster sends every Loom process to one replica,
+ClickHouse nothing while ClickHouse holds no row at its version (an erasure can leave
+older writers' rows), confirmed by a sequentially consistent read (exact on ClickHouse
+Cloud and a single server; a replicated cluster sends every Loom process to one replica,
 [ClickHouse](clickhouse.md)), was purged by such a build; the read deletes it instead of
 serving it. The retention TTL on `loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a
 namespace's `retention_days`) would delete ClickHouse's copy alone and leave the text in

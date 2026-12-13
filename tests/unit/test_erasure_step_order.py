@@ -29,12 +29,10 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Any:
 U, D, L = "UPDATE", "DELETE", "LIGHTWEIGHT"
 # the index table's partitions: a drop in every mode, never a row delete. A user
 # erasure writes a reset request before the drop and after it; a namespace erasure
-# deletes the namespace's index state after the drop, lightweight under a purge too.
+# deletes the namespace's index state after the drop, lightweight.
 _DROP = ("DROP PARTITION", "loom.chunk_vectors")
 _CHUNK_VECTORS_USER = ("chunk_vectors.drop", (("OTHER", "INSERT"), _DROP, ("OTHER", "INSERT")))
 _CHUNK_VECTORS_NS = ("chunk_vectors.drop", (_DROP, (L, "loom.chunk_vector_state")))
-# The postings of the chunks: term rows, then chunk rows, lightweight in every mode.
-_CHUNK_TERMS = ("chunk_terms.erase", ((L, "loom.chunk_terms"), (L, "loom.chunk_terms")))
 # The same for the memory index table and its state.
 _MEMORY_DROP = ("DROP PARTITION", "loom.memory_vectors")
 _MEMORY_VECTORS_USER = (
@@ -42,14 +40,13 @@ _MEMORY_VECTORS_USER = (
     (("OTHER", "INSERT"), _MEMORY_DROP, ("OTHER", "INSERT")),
 )
 _MEMORY_VECTORS_NS = ("memory_vectors.drop", (_MEMORY_DROP, (L, "loom.memory_vector_state")))
-# The spelling counts: once a refresh pass has folded past the erased rows, deleted with
-# the other aggregates in a namespace erasure, rebuilt from the live rows of the user's
-# namespaces in a user erasure's `memory.retire`.
+# The spelling counts: once a refresh pass that may have read the erased rows has ended,
+# deleted with the other aggregates in a namespace erasure, rebuilt from the live rows of
+# the user's namespaces in a user erasure's `memory.retire`.
 _REFRESH_WAIT = ("OTHER", "SYSTEM")
 _TERM_AGGREGATES = (
     "term_aggregates.delete",
     (
-        _REFRESH_WAIT,
         _REFRESH_WAIT,
         (D, "loom.memory_term_freq"),
         (D, "loom.memory_doc_stats"),
@@ -61,12 +58,13 @@ _TERM_AGGREGATES = (
 # each namespace's delete and fold under its rebuild claim: taken first, released last
 _SPELLINGS_REBUILD = (
     _REFRESH_WAIT,
-    _REFRESH_WAIT,
     ("OTHER", "INSERT"),
     (D, "loom.memory_spelling_freq"),
     ("OTHER", "INSERT"),
     (D, "loom._migration_lock"),
 )
+# The postings of the chunks: term rows, then chunk rows, lightweight.
+_CHUNK_TERMS = ("chunk_terms.erase", ((L, "loom.chunk_terms"), (L, "loom.chunk_terms")))
 USER_BACKENDS = ["langfuse.delete_user", "clickstack.delete_user"]
 NS_BACKENDS = [
     "langfuse.delete_namespace",
@@ -86,7 +84,7 @@ _CODE_LINKS = (
     (D, "loom._migration_lock"),
 )
 
-# The parse records and anchors, lightweight in every mode: a user's by whole key.
+# The parse records and anchors, lightweight deletes: a user's by whole key.
 _LIVING_DOCUMENTS = (
     "living_documents.delete",
     ((L, "loom.document_parses"), (L, "loom.document_anchors")),
@@ -114,387 +112,8 @@ def _push_delete(namespaces: int) -> tuple[str, tuple[tuple[str, str], ...]]:
     )
 
 
-USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
-    ("memory.refusals", _SILENT),
-    ("memory.tombstone", ((U, "loom.memory"),)),
-    ("memory_embeddings.tombstone", ((U, "loom.memory_embeddings"),)),
-    (
-        "consolidated.tombstone",
-        (
-            (U, "loom.memory_embeddings"),
-            (U, "loom.memory"),
-            (D, "loom.memory_code_links"),
-            (D, "loom.memory_event_refs"),
-        ),
-    ),
-    ("code_links.delete", _CODE_LINKS),
-    ("working_memory.tombstone", ((U, "loom.working_memory"),)),
-    ("shared_embeddings.tombstone", ((U, "loom.memory_embeddings"),)),
-    _MEMORY_VECTORS_USER,
-    ("shared.tombstone", ((U, "loom.shared"),)),
-    ("shared_versions.delete", ((D, "loom.shared_versions"),)),
-    (
-        "agent_events.scrub",
-        (
-            (U, "loom.agent_events"),
-            (U, "loom.agent_events_private"),
-            ("OTHER", "SYSTEM"),  # wait for the spend rollup's running refresh
-            (D, "loom.agent_spend_hourly"),
-        ),
-    ),
-    _usage_events("memory_usage_events.scrub", (U, "loom.memory_usage_events")),
-    ("derived_facts.delete", ((D, "loom.derived_facts"),)),
-    ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
-    (
-        "raw_evidence.delete",
-        (
-            (D, "loom.memory_evidence"),
-            (D, "loom.memory_extraction_queue"),
-            (D, "loom.memory_user_corrections"),
-        ),
-    ),
-    ("memory_chunks.tombstone", ((U, "loom.memory_chunks"), (U, "loom.memory_chunks"))),
-    (
-        "source_links.tombstone",
-        ((U, "loom.memory_belief_sources"), (U, "loom.memory_chunk_sources")),
-    ),
-    ("entity_vectors.delete", ((L, "loom.entity_vectors"), (L, "loom.entity_vectors"))),
-    (
-        "graph_links.delete",
-        (
-            # first the graph rows and communities its links alone hold
-            (D, "loom.entity_triples"),
-            (D, "loom.entity_edges"),
-            (D, "loom.entity_communities"),
-            # the user's row links, then the summaries'
-            (D, "loom.entity_triple_rows"),
-            (D, "loom.entity_triple_rows"),
-            (D, "loom.entity_edge_rows"),
-            (D, "loom.entity_edge_rows"),
-            (D, "loom.entity_type_rows"),
-            (D, "loom.entity_type_rows"),
-            (D, "loom.entity_triple_memories"),
-            (D, "loom.entity_edge_memories"),
-        ),
-    ),
-    ("llm_response_cache.delete", ((D, "loom.llm_response_cache"),)),
-    ("ask_precedents.delete", ((D, "loom.memory_ask_precedents"),)),
-    ("code_answers.delete", ((L, "loom.code_answers"),)),
-    ("memory_versions.delete", ((D, "loom.memory_versions"), (D, "loom.memory_versions"))),
-    ("summaries.tombstone", ((U, "loom.session_summaries"), (U, "loom.entity_summaries"))),
-    (
-        "records.tombstone",
-        (
-            (U, "loom.memory_record_fields"),
-            (U, "loom.memory_record_conflicts"),
-            (U, "loom.memory_records"),
-            (D, "loom.memory_record_versions"),
-        ),
-    ),
-    ("session_outcomes.delete", ((D, "loom.session_outcomes_by_user"),)),
-    (
-        "memory.retire",
-        (
-            (U, "loom.memory_embeddings"),
-            (U, "loom.memory"),
-            (D, "loom.memory_code_links"),
-            (D, "loom.memory_event_refs"),
-            # a shared copy promoted since
-            (U, "loom.memory_embeddings"),
-            # the spelling counts, once no search row of the user or built from theirs lives
-            *_SPELLINGS_REBUILD,
-            (U, "loom.shared"),
-            (D, "loom.shared_versions"),
-            (U, "loom.memory"),
-            (D, "loom.llm_response_cache"),
-            (D, "loom.memory_ask_precedents"),
-            (L, "loom.code_answers"),
-        ),
-    ),
-    ("chunks.supersede", ((U, "loom.chunks"),)),
-    _CHUNK_TERMS,
-    _CHUNK_VECTORS_USER,
-    (
-        "documents.tombstone",
-        (
-            (D, "loom.document_blobs"),
-            (U, "loom.documents"),
-            (D, "loom.blob_uploads"),
-            ("OTHER", "INSERT"),  # the user's cancels on another writer's open job, kept
-            (D, "loom.knowledge_uploads"),
-            (D, "loom.knowledge_ingestions"),
-            (D, "loom.knowledge_ingest_cancels"),
-            (D, "loom.datasets"),
-            (D, "loom.dataset_rows"),
-            (U, "loom.documents"),
-        ),
-    ),
-    _LIVING_DOCUMENTS,
-    ("grants.revoke", ((D, "loom.namespace_grants"),)),  # revoked rows of the user, deleted
-    ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
-    (
-        "schema_checks.scrub",
-        (
-            ("OTHER", "INSERT"),  # the schema checks' write fence
-            (U, "loom.knowledge_schema_checks"),
-            (D, "loom._migration_lock"),
-        ),
-    ),
-    (
-        "tasks.reminder_delete",
-        (("OTHER", "INSERT"), (D, "loom.tasks"), (D, "loom._migration_lock")),
-    ),
-    ("groups.remove_member", (("OTHER", "INSERT"),)),
-    ("personal.retire", (("OTHER", "INSERT"),)),
-    ("collections.forget_owner", (("OTHER", "INSERT"), ("OTHER", "INSERT"))),
-    ("subject_last_seen.delete", ((D, "loom.subject_last_seen"),)),
-    ("tasks.delete", (("OTHER", "INSERT"), (D, "loom.task_events"), (D, "loom._migration_lock"))),
-    (
-        "conversations.tombstone",
-        (
-            (U, "loom.conversations"),
-            (U, "loom.conversation_threads"),
-            (U, "loom.conversation_embeddings"),
-        ),
-    ),
-    ("context_blobs.tombstone", ((U, "loom.context_blobs"),)),
-    ("session_briefs.delete", ((D, "loom.session_briefs"), (D, "loom.session_brief_revisions"))),
-    ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
-    ("read_receipts.delete", ((L, "loom.read_receipts"),)),
-    (
-        "code_search_trace.delete",
-        (
-            (D, "loom.code_search_trace"),
-            (D, "loom.code_search_outcome"),
-            (L, "loom.code_hook_events"),
-        ),
-    ),
-    ("search_misses.delete", ((D, "loom.knowledge_gaps"), (D, "loom.search_misses"))),
-    (
-        "knowledge_reports.delete",
-        (
-            ("OTHER", "INSERT"),  # the reports' write fence
-            (D, "loom.knowledge_reports"),
-            (U, "loom.knowledge_reports"),
-            (D, "loom._migration_lock"),
-        ),
-    ),
-    (
-        "corrections.delete",
-        (
-            ("OTHER", "INSERT"),  # the corrections' write fence
-            (D, "loom.corrections"),
-            (U, "loom.corrections"),
-            (D, "loom._migration_lock"),
-        ),
-    ),
-    ("events.delete", ((D, "loom.events"),)),
-    ("delete_version_checks.delete", ((D, "loom.delete_version_checks"),)),
-    ("memory_webhook_outbox.delete", ((D, "loom.memory_webhook_outbox"),)),
-    ("agent_runs.delete", ((D, "loom.agent_run_claims"), (D, "loom.agent_runs"))),
-    # The fake finds no candidate left without a supporter: only the user's rows go.
-    ("learnings_queue.delete", ((D, "loom.learnings_supporters"),)),
-    ("consolidation_runs.delete", ((D, "loom.consolidation_runs"),)),
-    ("projection_failures.delete", ((D, "loom.memory_projection_failures"),)),
-    ("idempotency.delete", ((D, "loom.idempotency"), (L, "loom.embedding_cache"))),
-    (
-        "instance_transfers.drop",
-        (
-            (L, "loom.instance_transfer_parts"),
-            ("OTHER", "INSERT"),  # each transfer's deleted version
-            (L, "loom.instance_transfers"),  # its older versions
-            (D, "loom.instance_transfer_orgs"),
-        ),
-    ),
-    ("authority_copy.forget", ()),
-]
-
 NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
-    ("memory.tombstone", ((U, "loom.memory"),)),
-    ("memory_embeddings.tombstone", ((U, "loom.memory_embeddings"),)),
-    ("shared.tombstone", ((U, "loom.shared"),)),
-    ("shared_versions.delete", ((D, "loom.shared_versions"),)),
-    ("memory_versions.delete", ((D, "loom.memory_versions"),)),
-    ("code_links.delete", _CODE_LINKS),
-    ("working_memory.tombstone", ((U, "loom.working_memory"),)),
-    ("entity_canonical_map.tombstone", ((U, "loom.entity_canonical_map"),)),
-    ("derived_facts.delete", ((D, "loom.derived_facts"),)),
-    ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
-    (
-        "raw_evidence.delete",
-        (
-            (D, "loom.memory_evidence"),
-            (D, "loom.memory_extraction_queue"),
-            (D, "loom.memory_user_corrections"),
-        ),
-    ),
-    ("memory_chunks.tombstone", ((U, "loom.memory_chunks"),)),
-    (
-        "source_links.tombstone",
-        ((U, "loom.memory_belief_sources"), (U, "loom.memory_chunk_sources")),
-    ),
-    (
-        "graph_links.delete",
-        (
-            (D, "loom.entity_triple_memories"),
-            (D, "loom.entity_edge_memories"),
-            (D, "loom.entity_triple_rows"),
-            (D, "loom.entity_edge_rows"),
-            (D, "loom.entity_type_rows"),
-        ),
-    ),
-    (
-        "entity_graph.delete",
-        (
-            (D, "loom.entity_edges"),
-            (D, "loom.entity_triples"),
-            (D, "loom.entity_degree"),
-        ),
-    ),
-    ("entity_vectors.delete", ((L, "loom.entity_vectors"),)),
-    ("summaries.tombstone", ((U, "loom.session_summaries"), (U, "loom.entity_summaries"))),
-    (
-        "records.tombstone",
-        (
-            (U, "loom.memory_records"),
-            (U, "loom.memory_record_fields"),
-            (U, "loom.memory_record_conflicts"),
-            (D, "loom.memory_record_versions"),
-        ),
-    ),
-    ("entity_communities.delete", ((D, "loom.entity_communities"),)),
-    ("ask_precedents.delete", ((D, "loom.memory_ask_precedents"),)),
-    ("llm_response_cache.delete", ((D, "loom.llm_response_cache"),)),
-    ("code_answers.delete", ((L, "loom.code_answers"),)),
-    ("procedure_runs.delete", ((D, "loom.procedure_runs"),)),
-    ("query_nodes.delete", ((D, "loom.query_nodes"),)),
-    (
-        "session_outcomes.delete",
-        ((D, "loom.session_outcomes_by_user"),),
-    ),
-    _TERM_AGGREGATES,
-    ("chunks.supersede", ((U, "loom.chunks"),)),
-    _CHUNK_TERMS,
-    _CHUNK_VECTORS_NS,
-    _MEMORY_VECTORS_NS,
-    (
-        "documents.tombstone",
-        (
-            (D, "loom.document_blobs"),
-            (U, "loom.documents"),
-            (D, "loom.blob_uploads"),
-            (D, "loom.knowledge_uploads"),
-            (D, "loom.knowledge_ingestions"),
-            (D, "loom.knowledge_ingest_cancels"),
-            (D, "loom.datasets"),
-            (D, "loom.dataset_rows"),
-            (U, "loom.documents"),
-        ),
-    ),
-    _LIVING_DOCUMENTS,
-    (
-        "conversations.tombstone",
-        (
-            (U, "loom.conversations"),
-            (U, "loom.conversation_threads"),
-            (U, "loom.conversation_embeddings"),
-        ),
-    ),
-    ("context_blobs.tombstone", ((U, "loom.context_blobs"),)),
-    ("session_briefs.delete", ((D, "loom.session_briefs"), (D, "loom.session_brief_revisions"))),
-    ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
-    ("read_receipts.delete", ((L, "loom.read_receipts"),)),
-    _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
-    ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
-    (
-        "code_search_trace.delete",
-        (
-            (D, "loom.code_search_trace"),
-            (D, "loom.code_search_outcome"),
-            (L, "loom.code_hook_events"),
-        ),
-    ),
-    ("search_misses.delete", ((D, "loom.search_misses"),)),
-    ("knowledge_gaps.delete", ((D, "loom.knowledge_gaps"),)),
-    (
-        "knowledge_reports.delete",
-        (("OTHER", "INSERT"), (D, "loom.knowledge_reports"), (D, "loom._migration_lock")),
-    ),
-    (
-        "corrections.delete",
-        (("OTHER", "INSERT"), (D, "loom.corrections"), (D, "loom._migration_lock")),
-    ),
-    ("events.delete", ((D, "loom.events"),)),
-    ("memory_drops.delete", ((D, "loom.memory_drops"),)),
-    ("delete_version_checks.delete", ((D, "loom.delete_version_checks"),)),
-    ("memory_webhook_outbox.delete", ((D, "loom.memory_webhook_outbox"),)),
-    (
-        "learnings_queue.delete",
-        (
-            ("OTHER", "INSERT"),
-            (D, "loom.learnings_supporters"),
-            (D, "loom.learnings_queue"),
-            (D, "loom._migration_lock"),
-        ),
-    ),
-    ("namespace_guides.delete", ((D, "loom.namespace_guides"),)),
-    ("stewardship.delete", ((D, "loom.stewardship_events"),)),
-    (
-        "schema_checks.delete",
-        (
-            ("OTHER", "INSERT"),  # the schema checks' write fence
-            (D, "loom.knowledge_schema_checks"),
-            (D, "loom._migration_lock"),
-        ),
-    ),
-    ("skills.delete", ((D, "loom.skills"),)),
-    (
-        "knowledge_suites.delete",
-        (
-            (D, "loom.knowledge_suites"),
-            (D, "loom.knowledge_suite_results"),
-            (D, "loom.knowledge_suite_drafts"),
-        ),
-    ),
-    (
-        "tasks.delete",
-        (
-            ("OTHER", "INSERT"),
-            (D, "loom.tasks"),
-            (D, "loom.task_events"),
-            (D, "loom._migration_lock"),
-        ),
-    ),
-    ("agent_runs.delete", ((D, "loom.agent_run_claims"), (D, "loom.agent_runs"))),
-    (
-        "curation.tombstone",
-        ((U, "loom.operator_edges"), (U, "loom.conflict_allowlist"), (U, "loom.memory_categories")),
-    ),
-    ("consolidation_runs.delete", ((D, "loom.consolidation_runs"),)),
-    ("projection_failures.delete", ((D, "loom.memory_projection_failures"),)),
-    ("idempotency.delete", ((D, "loom.idempotency"), (L, "loom.embedding_cache"))),
-    (
-        "instance_transfers.drop",
-        (
-            (L, "loom.instance_transfer_parts"),
-            ("OTHER", "INSERT"),  # each transfer's deleted version
-            (L, "loom.instance_transfers"),  # its older versions
-            (D, "loom.instance_transfer_orgs"),
-        ),
-    ),
-    ("code_index.purge", ()),
-    ("authority_copy.forget", ()),
-    ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
-    ("knowledge_group_members.delete", ((D, "loom.knowledge_group_members"),)),
-    ("knowledge_mirrors.forget", ()),
-    (
-        "copy_rules.delete",
-        ((D, "loom.memory_copy_rule_runs"), (D, "loom.memory_copy_rules")),
-    ),
-]
-
-NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
-    ("memory.tombstone", ((D, "loom.memory"),)),
+    ("memory.tombstone", ((L, "loom.memory"),)),
     ("memory_embeddings.tombstone", ((L, "loom.memory_embeddings"),)),
     ("shared.tombstone", ((D, "loom.shared"),)),
     ("shared_versions.delete", ((D, "loom.shared_versions"),)),
@@ -536,7 +155,7 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("entity_vectors.delete", ((L, "loom.entity_vectors"),)),
-    ("summaries.tombstone", ((L, "loom.session_summaries"), (D, "loom.entity_summaries"))),
+    ("summaries.tombstone", ((L, "loom.session_summaries"), (L, "loom.entity_summaries"))),
     (
         "records.tombstone",
         (
@@ -572,7 +191,7 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.knowledge_ingest_cancels"),
             (D, "loom.datasets"),
             (D, "loom.dataset_rows"),
-            (D, "loom.documents"),
+            (L, "loom.documents"),
         ),
     ),
     _LIVING_DOCUMENTS,
@@ -584,7 +203,7 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.conversation_embeddings"),
         ),
     ),
-    ("context_blobs.tombstone", ((D, "loom.context_blobs"),)),
+    ("context_blobs.tombstone", ((L, "loom.context_blobs"),)),
     ("session_briefs.delete", ((D, "loom.session_briefs"), (D, "loom.session_brief_revisions"))),
     ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
@@ -678,12 +297,11 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
 ]
 
 
-# A user purge: the memory rows the later steps read the user's keys from are stamped
-# first and deleted, with the summaries built from them, in `memory.retire`.
-USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
+# The memory rows the later steps read the user's keys from are stamped first and
+# deleted, with the summaries built from them, in `memory.retire`.
+USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("memory.refusals", _SILENT),
     ("memory.tombstone", ((U, "loom.memory"),)),
-    ("memory_embeddings.tombstone", ((L, "loom.memory_embeddings"),)),
     (
         "consolidated.tombstone",
         (
@@ -693,12 +311,14 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_event_refs"),
         ),
     ),
+    # the user's search rows, the summaries' and the shared copies'
+    ("memory_embeddings.tombstone", ((L, "loom.memory_embeddings"),) * 3),
     ("code_links.delete", _CODE_LINKS),
     ("working_memory.tombstone", ((D, "loom.working_memory"),)),
-    ("shared_embeddings.tombstone", ((L, "loom.memory_embeddings"),)),
-    _MEMORY_VECTORS_USER,
-    ("shared.tombstone", ((D, "loom.shared"),)),
+    # the copies' search rows again, then the copies
+    ("shared.tombstone", ((L, "loom.memory_embeddings"), (D, "loom.shared"))),
     ("shared_versions.delete", ((D, "loom.shared_versions"),)),
+    _MEMORY_VECTORS_USER,
     (
         "agent_events.scrub",
         (
@@ -754,7 +374,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         "summaries.tombstone",
         (
             (L, "loom.session_summaries"),
-            (D, "loom.entity_summaries"),
+            (L, "loom.entity_summaries"),
         ),
     ),
     (
@@ -770,19 +390,20 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     (
         "memory.retire",
         (
-            # the user's late rows stamped, the summaries and the shared copies' search
-            # rows retired and the spelling counts rebuilt, the answers that quoted
-            # either, what a summary written since fed, then the rows
+            # the user's late rows stamped, the summaries' and the user's search rows
+            # deleted, the answers that quoted either, the shared copies with their search
+            # rows and what a summary written since fed, the spelling counts rebuilt after
+            # the last search row's delete, then the rows
             (U, "loom.memory"),
             (L, "loom.memory_embeddings"),
             (U, "loom.memory"),
             (D, "loom.memory_code_links"),
             (D, "loom.memory_event_refs"),
             (L, "loom.memory_embeddings"),
-            *_SPELLINGS_REBUILD,
             (D, "loom.llm_response_cache"),
             (D, "loom.memory_ask_precedents"),
             (L, "loom.code_answers"),
+            (L, "loom.memory_embeddings"),
             (D, "loom.shared"),
             (D, "loom.shared_versions"),
             (L, "loom.memory_chunks"),
@@ -802,8 +423,9 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.entity_edge_memories"),
             (D, "loom.memory_versions"),
             (D, "loom.memory_versions"),
-            (D, "loom.memory"),
-            (D, "loom.memory"),
+            *_SPELLINGS_REBUILD,
+            (L, "loom.memory"),
+            (L, "loom.memory"),
         ),
     ),
     ("chunks.supersede", ((L, "loom.chunks"),)),
@@ -822,7 +444,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.datasets"),
             (D, "loom.dataset_rows"),
             (U, "loom.documents"),
-            (D, "loom.documents"),
+            (L, "loom.documents"),
         ),
     ),
     _LIVING_DOCUMENTS,
@@ -859,7 +481,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.conversation_embeddings"),
         ),
     ),
-    ("context_blobs.tombstone", ((D, "loom.context_blobs"),)),
+    ("context_blobs.tombstone", ((L, "loom.context_blobs"),)),
     (
         "session_briefs.delete",
         (
@@ -948,22 +570,19 @@ async def test_user_saga_trace(run: Any) -> None:
     assert await run("user_id", "alice") == _with_tail(USER_TRACE, USER_BACKENDS)
 
 
-async def test_user_purge_saga_trace(run: Any) -> None:
-    got = await run("user_id", "alice", purge=True)
-    assert got == _with_tail(USER_PURGE_TRACE, USER_BACKENDS)
-
-
 @pytest.mark.parametrize(
     ("scope_type", "scope_value", "backends"),
     [
         ("namespace", "a", NS_BACKENDS),
-        ("namespace_list", _ns_list(purge=False, external=True), NS_BACKENDS),
-        ("namespace_list", _ns_list(purge=False, external=False), []),
+        ("namespace_list", _ns_list(external=True), NS_BACKENDS),
+        ("namespace_list", _ns_list(external=False), []),
     ],
 )
 async def test_namespace_saga_trace(
     run: Any, scope_type: str, scope_value: str, backends: list[str]
 ) -> None:
+    """Every row is deleted, none tombstoned: the wide tables by a lightweight DELETE,
+    the narrow ones by an ALTER DELETE."""
     want = [
         ("memory.refusals", _SILENT),
         _SOURCES_RETIRE,
@@ -979,27 +598,6 @@ async def test_namespace_saga_trace(
         *_with_tail(_claims(NS_TRACE, 1 if scope_type == "namespace" else 2), backends),
     ]
     assert await run(scope_type, scope_value) == want
-
-
-@pytest.mark.parametrize("external", [True, False])
-async def test_namespace_purge_saga_trace(run: Any, external: bool) -> None:
-    """Under purge every tombstone becomes a delete: the wide tables by a
-    lightweight DELETE, the narrow ones by an ALTER DELETE. Same steps."""
-    got = await run("namespace_list", _ns_list(purge=True, external=external))
-    assert got == [
-        ("memory.refusals", _SILENT),
-        _SOURCES_RETIRE,
-        _push_delete(2),
-        (
-            "query_history_sources.delete",
-            (
-                ("OTHER", "INSERT"),
-                (D, "loom.query_history_sources"),
-                (D, "loom._migration_lock"),
-            ),
-        ),
-        *_with_tail(_claims(NS_PURGE_TRACE, 2), NS_BACKENDS if external else []),
-    ]
 
 
 @pytest.mark.parametrize(("scope_type", "scope_value"), [("user_id", "alice"), ("namespace", "a")])

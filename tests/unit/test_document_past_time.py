@@ -2,7 +2,8 @@
 instant it names is settled, whether a delete in the second asked decides the answer,
 and whether a search left out a document it could return because its passages of then
 are stored under another embedding model. A document read leaves no such ingestion
-out: it serves each one live then under whichever model stores it.
+out: it serves each one live then under whichever model stores it. A read by revision
+answers today's description beside today's title, and the block says so.
 
 The cases that read the ingestions under another model run the statements on
 clickhouse-local against the real `loom.chunks` and `loom.chunk_supersessions`; they
@@ -21,10 +22,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.core.datetimes import utc_now
-from server.core.past_time import record_bound_ns, settle_seconds
+from server.core.past_time import KIND_LEVELS, record_bound_ns, settle_seconds
 from server.knowledge.api.models_knowledge import (
     KnowledgeDeleteInput,
     KnowledgeGetInput,
+    KnowledgeGetOutput,
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
 )
@@ -66,13 +68,15 @@ def _stamp(now: datetime, seconds_ago: float) -> int:
     return record_bound_ns(now - timedelta(seconds=seconds_ago))
 
 
-def _head(now: datetime, version: int, revision: int, **over: Any) -> DocumentRow:
+def _head(
+    now: datetime, version: int, revision: int, content: str = "text", **over: Any
+) -> DocumentRow:
     return DocumentRow(
         org=ORG,
         namespace=NS,
         source_uri=URI,
         doc_id="doc-1",
-        content="text",
+        content=content,
         version=version,
         ingested_at=now,
         revision=revision,
@@ -91,6 +95,26 @@ def _passage(now: datetime, version: int, revision: int) -> dict[str, Any]:
     }
 
 
+def _revisions(
+    now: datetime, monkeypatch: pytest.MonkeyPatch, seconds_ago: float, **head: Any
+) -> DocumentRow:
+    """A document at revision 2 whose revision 1 was ingested `seconds_ago`; the head
+    row carries `head`."""
+    stamp = _stamp(now, seconds_ago)
+    row = _head(now, stamp + 1, revision=2, **head)
+    monkeypatch.setattr(documents_store, "get_one", AsyncMock(return_value=row))
+    monkeypatch.setattr(
+        past_store, "passages_of_revision", AsyncMock(return_value=[_passage(now, stamp, 1)])
+    )
+    return row
+
+
+async def _by_revision(revision: int) -> KnowledgeGetOutput:
+    return await document_reads.handle_knowledge_get(
+        KnowledgeGetInput(org=ORG, namespace=NS, source_uri=URI, revision=revision)
+    )
+
+
 @pytest.mark.parametrize(
     ("seconds_ago", "settled"),
     [(1.0, False), (settle_seconds() + 60, True)],
@@ -102,20 +126,65 @@ async def test_a_read_by_revision_is_pending_while_its_ingestion_may_still_land(
     """Fails when the block of a read by revision calls the ingestion's stamp settled
     inside the settle window, or lists `pending` for one older than the window: the
     head revision (answered whole) and an earlier one (answered as passages) alike."""
-    stamp = _stamp(now, seconds_ago)
-    head = _head(now, stamp + 1, revision=2)
-    monkeypatch.setattr(documents_store, "get_one", AsyncMock(return_value=head))
-    monkeypatch.setattr(
-        past_store, "passages_of_revision", AsyncMock(return_value=[_passage(now, stamp, 1)])
-    )
+    _revisions(now, monkeypatch, seconds_ago)
     for revision, level in ((2, "exact"), (1, "identified")):
-        got = await document_reads.handle_knowledge_get(
-            KnowledgeGetInput(org=ORG, namespace=NS, source_uri=URI, revision=revision)
-        )
+        got = await _by_revision(revision)
         block = got.history_coverage
         assert block is not None and (got.found, got.as_recorded) == (True, level)
         assert block.precision.settled is settled
         assert ("pending" in [g.reason for g in block.gaps]) is not settled
+
+
+async def test_a_read_by_revision_serves_properties_only_with_the_text(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the `exact` answer drops the properties of the text it returns, or an
+    `identified` answer, which returns passages and no text, serves today's."""
+    _revisions(
+        now, monkeypatch, settle_seconds() + 60, content="---\nstatus: accepted\n---\n# Plan\n"
+    )
+    served = {}
+    for revision in (2, 1):
+        got = await _by_revision(revision)
+        served[got.as_recorded] = got.properties
+    assert served == {"exact": {"status": "accepted"}, "identified": None}
+
+
+async def test_a_read_by_revision_answers_todays_description(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read by revision answers today's title without today's description,
+    whether it answers the head revision whole or an earlier one as passages; when the
+    block of passages does not name the description among today's or in the level's
+    reason; or when a document deleted since answers either, or its block names either."""
+    described = "How the team rolls back a release."
+    head = _revisions(now, monkeypatch, 60.0, title="Rollback", description=described)
+    whole, passages = await _by_revision(2), await _by_revision(1)
+    for got, level in ((whole, "exact"), (passages, "identified")):
+        assert (got.as_recorded, got.title, got.description) == (level, "Rollback", described)
+    block = passages.history_coverage
+    assert block is not None and "description" in block.todays
+    assert "description" in str(block.kinds[0].reason)
+    deleted = head.model_copy(update={"superseded_at": now})
+    monkeypatch.setattr(documents_store, "get_one", AsyncMock(return_value=deleted))
+    got = await _by_revision(1)
+    assert (got.found, got.since, got.title, got.description) == (True, "deleted", None, None)
+    block = got.history_coverage
+    assert block is not None and block.todays == ["access"]
+    assert "title" not in str(block.kinds[0].reason) and "title" not in block.summary.lower()
+
+
+async def test_a_read_that_finds_no_passages_names_only_access_as_todays(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an answer that holds no document, a revision with no passages, names
+    the title, description or tags as today's in its block or its summary."""
+    _revisions(now, monkeypatch, 60.0, title="Rollback", description="How to roll back.")
+    monkeypatch.setattr(past_store, "passages_of_revision", AsyncMock(return_value=[]))
+    got = await _by_revision(1)
+    block = got.history_coverage
+    assert got.found is False and block is not None and block.todays == ["access"]
+    assert "title" not in block.summary.lower()
 
 
 @pytest.mark.parametrize(
@@ -372,6 +441,17 @@ async def test_a_search_with_nothing_under_another_model_reads_no_more(
     out = await world.run()
     assert _block(out) == ([], "complete from 1970-01-01.")
     assert len(world.asked) == 1 and (world.judged, world.heads_read) == ([], [])
+
+
+async def test_a_search_block_names_no_description(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the block of a search at a past time names the description among
+    today's or gives the documents kind another reason than every statement of it: a
+    hit carries no description."""
+    out = await _Search(monkeypatch, now).run()
+    assert out.coverage is not None and "description" not in out.coverage.todays
+    assert out.coverage.kinds[0].reason == KIND_LEVELS["documents"][1]
 
 
 @pytest.mark.parametrize(

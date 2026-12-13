@@ -231,7 +231,8 @@ The first adds a text index on `loom.conversations` (`content_text`, on
 `lowerUTF8(content)`) and one on `loom.memory_evidence` (`content_lc_text`), and creates
 `loom.session_term_freq` with the two views that fill it on insert. It changes metadata
 only. Parts written before it stay without the indexes until they are built, out of band,
-a partition at a time; until then the search reads those parts by scan:
+a partition at a time; until then the search reads those parts by scan, and `loom doctor`
+and `ops.health` print a `partial: session word search` line with the count of those parts:
 
 ```bash
 python -P -m scripts.ops.materialize_partitions --table conversations --index content_text --yes
@@ -258,8 +259,8 @@ nothing and is recorded.
 ## The refresh grant at boot
 
 Every Loom process refuses to boot when its ClickHouse user lacks `SYSTEM REFRESH VIEW` on
-the Loom database ([deployment](./deployment.md)): an erasure waits on the spend rollup's
-refresh and refreshes the spelling roll-up with it. Before the upgrade, check the grant as
+the Loom database ([deployment](./deployment.md)): an erasure waits on the refresh of the
+spend rollup and of the spelling roll-up. Before the upgrade, check the grant as
 that user: `CHECK GRANT SYSTEM REFRESH VIEW ON loom.*` must answer 1 (name the database
 `LOOM_CH_DATABASE` sets), or run `loom doctor` from the new image with the deployment's
 settings, whose `clickhouse_preflight` line fails with the `GRANT` to run. A
@@ -425,8 +426,10 @@ Upgrading to the first release after 1.4 does not roll: it is
    rows of the history of shared copies stamped before that census
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158), and the parse
    records and anchors of documents written before it, which an old replica's erasure
-   left (rule 247). Without `--resume` it counts them and exits 1 if any are left. Data
-   written after the erasure stays. A run that stops on a store error has not checked the
+   left (rule 247). Under the Postgres authority it also deletes a namespace's regression
+   suite rows in Postgres whose ClickHouse twin an old replica's erasure deleted (rule
+   252). Without `--resume` it counts them and exits 1 if any are left. Data written
+   after the erasure stays. A run that stops on a store error has not checked the
    erasures after it ([maintenance](./maintenance.md#erasure)).
 8. Turn on a feature the previous build cannot honour only once every replica runs
    the new build: `memory_extract_agent_learnings`, since the previous build does not
@@ -717,6 +720,14 @@ Upgrading to the first release after 1.4 does not roll: it is
     build serves: a row an older build stores after it has no hint
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 185). From v1.4.1 or
     older, upgrade to v1.4.2 first, except by [the full stop](#the-full-stop-from-14).
+23. Moving to a build whose every erasure deletes its scope's rows: once the newer build
+    serves alone, a roll forward after a rollback included, run
+    `loom erasure-re-verify --purge` and then `loom erasure-re-verify --purge --resume`
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 249). An older build
+    tombstoned the rows of an erasure that did not ask for `purge`, and of every
+    single-namespace erasure, so the rows' content stayed in the tables. The run counts
+    the rows each such saga stamped and deletes them, and nothing written since
+    ([maintenance](./maintenance.md#erasure)).
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in

@@ -124,8 +124,11 @@ loom memory-search --namespace <ns> --query "retry policy for the ingest queue" 
 
 `--json-agent` prints one JSON envelope (`command`, `query`, `namespace`, `results`; each
 result has `memory_key`, `content`, `similarity`, `source`, `temporal_anchor`,
-`namespace`, and `use_guidance` when the server serves it). Without it the output is a
-readable list.
+`namespace`, and `use_guidance` when the server serves it). An undecided result also has
+`stage` and `said_by`: an idea put forward and never decided, not a rule to act on. An
+out-of-date result has `event`: the PR or issue that merged or closed, when, and on a
+server with sign-in the writer of a row the caller did not write. Without the flag the
+output is a readable list, each label at the start of its hit's excerpt.
 
 | Flag            | Default                                                                   |
 | --------------- | ------------------------------------------------------------------------- |

@@ -35,7 +35,7 @@ _COMBINES = frozenset(
     }
 )
 # A value other than the default of each field of DELIMITER_EXCLUSIVE.
-_NON_DEFAULT: dict[str, Any] = {"order": "recent"}
+_NON_DEFAULT: dict[str, Any] = {"order": "recent", "property_equals": {"status": "accepted"}}
 LISTED = KnowledgeListOutput(rows=[])
 
 

@@ -268,6 +268,7 @@ def test_the_journal_files() -> None:
         "218_provider_participant_exit_evidence.sql",
         "219_document_parses.sql",
         "220_document_anchors.sql",
+        "221_knowledge_suite_ids.sql",
     ]
 
 

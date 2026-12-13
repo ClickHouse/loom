@@ -9,7 +9,8 @@ Each publish writes one frozen revision and names the revision it was made from;
 two publishes made from one revision the second is refused with the current revision.
 A memory key is covered by at most one suite of its namespace, and so is a document
 address. The check and the insert run under a deployment-wide claim on the namespace's
-suites.
+suites, and under the Postgres authority inside the namespace's suite transaction too,
+its lock taken exclusive before the claim (`server/knowledge/app/suite_stores.py`).
 
 A publish that omits `source_uris` and `source_uri_prefixes` keeps the document
 selection in force, and its revision states none: the row a build without the columns
@@ -39,15 +40,16 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+from contextlib import nullcontext
 from typing import Any
 
 from server.auth import machines
 from server.auth.authz import CachedGate
 from server.auth.context import current_auth
 from server.auth.sharing import is_personal
-from server.core import leases
-from server.core.ch import get_client, own_write_reads
-from server.core.datetimes import naive_utc_now
+from server.core import leases, pg, shielded
+from server.core.ch import get_client, own_write_reads, statement_timeout
+from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import (
     BackendUnavailableError,
     OverloadedError,
@@ -65,9 +67,9 @@ from server.knowledge.api.models_suites import (
     SuiteDraft,
     _SuiteHead,
 )
+from server.knowledge.app import suite_stores
 from server.knowledge.app.reports import readable_by_caller
 from server.knowledge.domain import suites
-from server.knowledge.store import suite_drafts as drafts_repo
 from server.knowledge.store import suites as repo
 from server.memory.app.provenance import writer_actor
 from server.observability import audit
@@ -85,6 +87,10 @@ REQUIRED_MIGRATION = 138  # tests/unit/test_proposal_requirement.py ties it to t
 # writes revisions that state none and serves a suite without its documents.
 DOCUMENTS_MIGRATION = 189  # tests/unit/test_knowledge_suites.py ties it to the file
 REQUIREMENT_EVENT = "knowledge.suites.requirement"
+# The TTL of a publish's claim on its namespace's suites, which bounds the work under it.
+# The Postgres transaction's idle bound counts on it and on the take's `wait_s`
+# (`pg_suites._idle_ms`).
+_CLAIM_TTL_S = 30
 
 
 async def handle_knowledge_suites_publish(
@@ -107,62 +113,100 @@ async def handle_knowledge_suites_publish(
             f"not every replica {serves} yet; retry once the rollout is done",
             retry_after_s=30,
         )
+    publish = _publish(input, keys, prefixes, cases)
+    if pg.enabled():
+        # A cancelled request still runs its transaction to its commit.
+        return await shielded.to_its_end(publish, name="knowledge.suites.publish")
+    return await publish
+
+
+async def _publish(
+    input: KnowledgeSuitesPublishInput,
+    keys: list[str],
+    prefixes: list[str],
+    cases: list[suites.Case],
+) -> KnowledgeSuitesPublishOutput:
     name = "knowledge-suites:" + json.dumps([input.org, input.namespace])
-    # A lease has no fencing: `settle_writes` keeps the claim until an insert whose
-    # reply was lost can no longer land, so the next publish never reads a head that
-    # an older insert then follows with the same revision number.
-    async with leases.holding(name, ttl_s=30, wait_s=5.0, settle_writes=True) as held:
-        if not held:
-            raise OverloadedError(
-                "another publish to this namespace's suites is being saved; retry shortly"
-            )
-        with own_write_reads():
-            heads = await repo.heads(input.org, input.namespace)
-            head = await repo.head(input.org, input.namespace, input.suite)
-            head_cases = suites.parse_cases(head["cases"]) if head else []
-            drafts = await _taken_drafts(input, cases, head_cases)
-        current = int(head["revision"]) if head else 0
-        had = (list(head["source_uris"]), list(head["source_uri_prefixes"])) if head else ([], [])
-        documents = _documents_after(input, had)
-        suites.check_coverage(
-            input.expected_revision, bool(keys or prefixes or any(documents)), cases
+    # Exclusive: the claim ends before the transaction commits, so a second publish
+    # could take it and read the head before this one's revision is visible.
+    async with suite_stores.writing(input.org, input.namespace, exclusive=True) as write:
+        # Under the Postgres authority the transaction sits idle while the claim is taken
+        # and released too: those statements get the bound of the ones under the claim.
+        claim_bound = leases.statement_bound(_CLAIM_TTL_S)
+        with statement_timeout(claim_bound) if write.conn is not None else nullcontext():
+            # A lease has no fencing: `settle_writes` keeps the claim until an insert whose
+            # reply was lost can no longer land, so the next publish never reads a head
+            # that an older insert then follows with the same revision number.
+            async with leases.holding(
+                name, ttl_s=_CLAIM_TTL_S, wait_s=5.0, settle_writes=True
+            ) as held:
+                if not held:
+                    raise OverloadedError(
+                        "another publish to this namespace's suites is being saved; retry shortly"
+                    )
+                return await _publish_held(input, keys, prefixes, cases, write)
+
+
+async def _publish_held(
+    input: KnowledgeSuitesPublishInput,
+    keys: list[str],
+    prefixes: list[str],
+    cases: list[suites.Case],
+    write: suite_stores.Writing,
+) -> KnowledgeSuitesPublishOutput:
+    """The checks and the insert of a publish, under its claim."""
+    conn = write.conn
+    with own_write_reads():
+        heads = await suite_stores.heads(input.org, input.namespace, conn=conn)
+        head = await suite_stores.head(input.org, input.namespace, input.suite, conn=conn)
+        head_cases = suites.parse_cases(head["cases"]) if head else []
+        drafts = await _taken_drafts(input, cases, head_cases, conn)
+    current = int(head["revision"]) if head else 0
+    had = (list(head["source_uris"]), list(head["source_uri_prefixes"])) if head else ([], [])
+    documents = _documents_after(input, had)
+    suites.check_coverage(input.expected_revision, bool(keys or prefixes or any(documents)), cases)
+    cases = suites.with_stored_origins(cases, head_cases, drafts)
+    suites.check_origin_namespaces(cases)
+    document = suites.canonical(cases)
+    was = bool(head["required"]) if head else False
+    required = was if input.required is None else input.required
+    if head is not None and (keys, prefixes, documents, document, required) == (
+        list(head["memory_keys"]),
+        list(head["memory_key_prefixes"]),
+        had,
+        head["cases"],
+        was,
+    ):
+        return KnowledgeSuitesPublishOutput(written=False, revision=current, required=was)
+    if input.expected_revision != current:
+        return KnowledgeSuitesPublishOutput(
+            written=False, conflict=True, revision=current, required=was
         )
-        cases = suites.with_stored_origins(cases, head_cases, drafts)
-        suites.check_origin_namespaces(cases)
-        document = suites.canonical(cases)
-        was = bool(head["required"]) if head else False
-        required = was if input.required is None else input.required
-        if head is not None and (keys, prefixes, documents, document, required) == (
-            list(head["memory_keys"]),
-            list(head["memory_key_prefixes"]),
-            had,
-            head["cases"],
-            was,
-        ):
-            return KnowledgeSuitesPublishOutput(written=False, revision=current, required=was)
-        if input.expected_revision != current:
-            return KnowledgeSuitesPublishOutput(
-                written=False, conflict=True, revision=current, required=was
-            )
-        _check_namespace(input.suite, heads, (keys, prefixes), documents)
-        states = input.source_uris is not None or input.source_uri_prefixes is not None
-        change = suites.requirement_change(
-            was,
-            required,
-            (head["memory_keys"] if head else (), keys),
-            (head["memory_key_prefixes"] if head else (), prefixes),
-            ([c["case_id"] for c in head_cases], [c["case_id"] for c in cases]),
-            addresses=(had[0], documents[0]),
-            address_prefixes=(had[1], documents[1]),
+    _check_namespace(input.suite, heads, (keys, prefixes), documents)
+    with own_write_reads():
+        revision = await suite_stores.next_revision(
+            input.org, input.namespace, input.suite, current
         )
-        if change is not None:
-            await _record_requirement(input, current, change)
-        await repo.insert_row(
+    states = input.source_uris is not None or input.source_uri_prefixes is not None
+    change = suites.requirement_change(
+        was,
+        required,
+        (head["memory_keys"] if head else (), keys),
+        (head["memory_key_prefixes"] if head else (), prefixes),
+        ([c["case_id"] for c in head_cases], [c["case_id"] for c in cases]),
+        addresses=(had[0], documents[0]),
+        address_prefixes=(had[1], documents[1]),
+    )
+    if change is not None:
+        await _record_requirement(input, current, revision, change)
+    await write.insert(
+        "loom.knowledge_suites",
+        [
             {
                 "org": input.org,
                 "namespace": input.namespace,
                 "suite": input.suite,
-                "revision": current + 1,
+                "revision": revision,
                 "memory_keys": keys,
                 "memory_key_prefixes": prefixes,
                 "case_ids": [case["case_id"] for case in cases],
@@ -175,10 +219,12 @@ async def handle_knowledge_suites_publish(
                 "source_uri_prefixes": documents[1] if states else [],
                 "documents_stated": 1 if states else -1,
                 "written_by": writer_actor(),
-                "written_at": naive_utc_now(),
+                "written_at": naive_utc_now_ms(),
             }
-        )
-    return KnowledgeSuitesPublishOutput(written=True, revision=current + 1, required=required)
+        ],
+        repo.insert_rows,
+    )
+    return KnowledgeSuitesPublishOutput(written=True, revision=revision, required=required)
 
 
 def _fleet_gate(input: KnowledgeSuitesPublishInput) -> tuple[int, str]:
@@ -209,7 +255,7 @@ def _documents_after(
 
 
 async def _record_requirement(
-    input: KnowledgeSuitesPublishInput, current: int, change: dict[str, Any]
+    input: KnowledgeSuitesPublishInput, current: int, revision: int, change: dict[str, Any]
 ) -> None:
     """The audit row of a publish that turns the requirement on or off, or takes a key, a
     document address, a prefix of either or a case out of a required suite. Written
@@ -224,7 +270,7 @@ async def _record_requirement(
             subject={
                 "suite": input.suite,
                 "revision_before": current,
-                "revision": current + 1,
+                "revision": revision,
                 **change,
             },
         )
@@ -240,6 +286,7 @@ async def _taken_drafts(
     input: KnowledgeSuitesPublishInput,
     cases: list[suites.Case],
     head_cases: list[suites.Case],
+    conn: Any | None,
 ) -> list[suites.Case]:
     """The pending drafts of the suite that `cases` takes: those whose id a case holds
     and the head does not. No read when no new case carries the draft prefix."""
@@ -253,7 +300,7 @@ async def _taken_drafts(
     )
     if not asked:
         return []
-    rows = await drafts_repo.pending(input.org, input.namespace, input.suite, asked)
+    rows = await suite_stores.pending(input.org, input.namespace, input.suite, asked, conn=conn)
     return [suites.parse_case(row["content"]) for row in rows]
 
 
@@ -297,7 +344,7 @@ async def handle_knowledge_suites_get(input: KnowledgeSuitesGetInput) -> Knowled
     caller can read its run or its report and that still exists; any other is left out
     with no marker."""
     with own_write_reads():  # a job reads right after a publish, on any replica
-        row = await repo.head(input.org, input.namespace, input.suite, input.revision)
+        row = await suite_stores.head(input.org, input.namespace, input.suite, input.revision)
         if row is None:
             return KnowledgeSuitesGetOutput(found=False)
         cases = suites.parse_cases(row["cases"])
@@ -305,7 +352,7 @@ async def handle_knowledge_suites_get(input: KnowledgeSuitesGetInput) -> Knowled
         pending = (
             []
             if input.revision
-            else await drafts_repo.pending(input.org, input.namespace, input.suite)
+            else await suite_stores.pending(input.org, input.namespace, input.suite)
         )
         drafted = [suites.parse_case(draft["content"]) for draft in pending]
         served = await _served_origins(input.org, [*cases, *drafted])
@@ -368,8 +415,8 @@ async def handle_knowledge_suites_list(
     """The current revision of every suite of the namespace and how many drafts of it
     are pending, with no case text or id."""
     with own_write_reads():
-        rows = await repo.heads(input.org, input.namespace)
-        pending = await drafts_repo.pending_counts(input.org, input.namespace) if rows else {}
+        rows = await suite_stores.heads(input.org, input.namespace)
+        pending = await suite_stores.pending_counts(input.org, input.namespace) if rows else {}
     return KnowledgeSuitesListOutput(
         suites=[
             _SuiteHead(

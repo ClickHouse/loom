@@ -2891,7 +2891,8 @@ reach the hooks as `CLAUDE_PLUGIN_OPTION_<KEY>`: `server_url`, `token`,
 `local_first`, `prompt_pack`, `prompt_recall`, `prompt_context` ([what a prompt
 gets](#what-a-prompt-gets)), `stop_test_gate` (**loom-test-gate**, above),
 `test_report` (**loom-test-report**, above), `native_memory`
-(**loom-session-start, native memory**, above) and `code_repo`
+(**loom-session-start, native memory**, above), `record_sessions`,
+`capture_review`, `user_corrections` and `code_repo`
 (`CLAUDE_PLUGIN_OPTION_CODE_REPO`). Choose the listing and mode in the complete
 `server_url` query, for example `?toolset=coding+tracker&schema_profile=plugin`.
 

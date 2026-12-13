@@ -696,6 +696,10 @@ on a row opens the memory. The count shows only where the checks ran:
 "Out of date (0)" means every repository the memories name is checked and none is out of
 date.
 
+In the header search, the Recall tab and **Why this result**, an out-of-date hit's suggested
+use names the event as well, such as "Suggested use: recheck source · Out of date: PR #4127
+merged {day}", in place of the bare reason "event recheck needed".
+
 ### Skills
 
 **Skills** (`/skills`) lists the [skills](skills.md) the server holds and the ones your
@@ -1223,6 +1227,46 @@ page says what the namespace holds instead. A server that does not serve the cop
 operations, as a replica of the earlier build during a
 [rolling upgrade](../architecture/rolling-upgrades.md), shows one line saying copy rules
 are not available, with no action.
+
+### Library writes and the revision you opened
+
+Each Library write of one document stores only over the document the person opened, with
+`expected_revision` ([concurrent edits](knowledge.md#concurrent-edits)):
+
+- **Add**, of a file or of pasted text, creates only: nothing is stored where a document
+  is live. A file's address is checked before its bytes are sent, and its ingest carries
+  the same guard, which a write that lands first fails.
+- **Replace content** (**Edit content** and **Re-upload** in the preview), **Edit
+  details** and **Delete** store only over the revision the preview loaded, else the one
+  read as the dialog opens or as the delete is confirmed. The dialog's title,
+  description, tags and source link come from the document's row in the list, which can
+  be older than that revision: when the document's text was written, or its title or
+  tags edited, after the list was read, the dialog or the delete sends nothing, says the
+  document changed since the list was read and offers **Reload**. A delete that finds no
+  document live is sent create-only, so a document added at the address meanwhile stays.
+- A document stored before Loom numbered revisions is written without the guard. A
+  replace numbers it; an edit of details or a delete does not.
+
+An edit of details keeps the revision, so the guard does not see it. The list check sees
+an edit of the title or tags made before the dialog opened, but not an edit of the
+description alone, which it does not compare; a save stores over an edit of details
+made after its dialog opened.
+
+When another write landed first, nothing is stored. The dialog keeps what was typed and
+says what is live now: its revision and when it was written, who wrote it when the
+server's answer names the writer (the check of a file's address and the read as a dialog
+opens do not), and the server's note; **Copy your text** copies the pasted text. A
+replace, an edit or a delete offers **Reload**, which closes the dialog, reads the list
+again and opens the document with its row as it is now. An add whose address is taken
+offers **Replace it**, over the revision the notice names, and **Add as** the first
+address after it at which no document is live (`guides/setup-2.md` after
+`guides/setup.md`). A replica of the earlier build ignores the guard and stores the
+write, which the dialog reads as stored
+([rolling upgrades](../architecture/rolling-upgrades.md)).
+
+The writes of many documents are not guarded: a folder or several files replace the
+documents found at their addresses whatever their revision (each new one is added only
+where none is live), and neither a bulk delete nor **Move to…** names a revision.
 
 ### Served revisions
 
@@ -2168,6 +2212,15 @@ memories include it. A keep through your coding agent does not.": an administrat
 of a session memory another writer captured, as the person who claimed an agent sign-up
 keeps the agent's, and any keep with sign-in off.
 
+A proposal nobody decided ([stage and speaker](memory/extraction.md#stage-and-speaker))
+carries an **Undecided** badge under its key, with **said=assistant** beside it when the
+assistant alone said it, and its review shows the same as **Stage**. One line under the list
+says what the labels mean, in the server's words, and joins the parts a page Load more adds.
+A server a release behind sends no stage, and the tab shows no label. In a namespace that is
+the reader's own, a keep of a session memory that the assistant alone said, or that nobody
+decided, records it as the keeper's decision: its review and the accept plan say "Keeping
+this records it as your decision."
+
 The Proposals tab's toolbar lists the queue **Newest first** or **Oldest first**, the
 proposals that waited longest. It counts the list, and says which end it shows when the list
 is cut ("the oldest 100 of 140 proposals"). A server a release behind lists the newest first
@@ -2188,8 +2241,10 @@ decided from their own review. While rows are selected the toolbar holds **Rejec
   kept on each rejected fact, and rejects the rows as listed. Each row shows the hash its
   rejection sends, the one the list served, cut to 12 digits: the whole hash is its tooltip on
   hover and on keyboard focus, and **Copy** beside it copies the whole hash. A row the list
-  served no hash for shows none and is left out, with the reason. A rejection cannot be
-  undone: a rejected fact has to be proposed again.
+  served no hash for shows none and is left out, with the reason. The plan, like the
+  review's reason field, says that the tab cannot undo a rejection and that an API call puts
+  a rejected fact back in the queue (`memory.proposal_decide` with `decision` `reopen`, see
+  [proposals](memory/writing.md#proposals)).
 - **Accept…** takes at most 20 rows. Its plan reads each text whole and shows it with format
   and bidirectional control characters drawn as code points (`U+202E`), marks a proposal that
   lands in Conflicts when accepted, and leaves out, by name, a text it could not read. Each
