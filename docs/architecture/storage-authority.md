@@ -963,15 +963,16 @@ ClickHouse retrieves and ranks; Postgres says what is current
   write new entries in `memory_current`'s indexes. The usage fold writes its counters in
   `loom.memory_usage_counters` and never changes `row`. Without the index a pick reads every
   copy of the key while it holds a pool connection, a cost that grows with the key's copies
-  and that commits queue behind; with it a pick reads one index entry per key. Any other
-  head read that asks for a key's live copies plans through the index as well. Dropping it
-  re-plans each such read and the pick, prepared statements included, onto
-  `memory_current_by_key`, and no read fails. Keying on stored generated columns, as
-  `memory_current_consolidated` does on its flag, would keep only the scrub heap-only,
-  since it changes neither `updated_at` nor `tombstoned_at`; a revision changes
-  `updated_at`. It is not done because adding a stored generated column rewrites
-  `memory_current` under an `ACCESS EXCLUSIVE` lock that stops every read and write of the
-  heads, and a column the writers fill would stay empty in rows a build N-1 writes.
+  and that commits queue behind; with it a pick reads one index entry per key. Any head read
+  that filters on liveness may plan through the index. Dropping it re-plans those reads,
+  prepared ones included, and none fails: the pick and the other key reads onto
+  `memory_current_by_key`, a namespace page of live heads onto the primary key, the memories
+  recount onto a scan of the org's heads. Keying on stored generated columns, as
+  `memory_current_consolidated` does on its flag, would keep only the scrub heap-only, since
+  it changes neither `updated_at` nor `tombstoned_at`; a revision changes `updated_at`. It
+  is not done because adding a stored generated column rewrites `memory_current` under an
+  `ACCESS EXCLUSIVE` lock that stops every read and write of the heads, and a column the
+  writers fill would stay empty in rows a build N-1 writes.
 - **After a rollback the index stays.** `021_memory_current_newest_live.sql` stays
   recorded, and a boot of a build that carries it refuses a recorded index that is absent.
   An index dropped anyway is rebuilt with that file's `CREATE INDEX CONCURRENTLY` statement
