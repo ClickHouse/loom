@@ -53,13 +53,23 @@ RETIRE_OVERRIDE = {
 RETIRE_COMMAND = ("--entrypoint", "loom", "loom", "participant", "retire", "--participant")
 REFUSAL = "no verifiable exact physical-death proof"
 PASS = "PASS census drill"
+RETRY_S = 180
 
 
-def outside(compose: list[str], *args: str) -> list[dict[str, Any]]:
-    """A data check from a one-off container of the image: `loom` may be paused or gone."""
+def host_compose(compose: list[str]) -> list[str]:
+    """`compose` with the override that puts a one-off container in the host's view."""
+    override = Path(compose[-1]).with_name("retire-from-host.json")
+    override.write_text(json.dumps(RETIRE_OVERRIDE))
+    return [*compose, "-f", str(override)]
+
+
+def outside(compose: list[str], *args: str, host: bool = False) -> Any:
+    """A data check from a one-off container of the image: `loom` may be paused or gone.
+    `host`: from the host's PID namespace, as the retirement runs."""
     source = (ROOT / "scripts/gates/docker_provider_data.py").read_text()
+    argv = host_compose(compose) if host else compose
     result = subprocess.run(
-        [*compose, "run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "loom", "-", *args],
+        [*argv, "run", "--rm", "--no-deps", "-T", "--entrypoint", "python", "loom", "-", *args],
         input=source,
         text=True,
         check=True,
@@ -67,14 +77,11 @@ def outside(compose: list[str], *args: str) -> list[dict[str, Any]]:
         timeout=120,
     )
     lines = result.stdout.strip().splitlines()
-    rows: list[dict[str, Any]] = json.loads(lines[-1]) if lines else []
-    return rows
+    return json.loads(lines[-1]) if lines else []
 
 
 def retire_from_host(compose: list[str], participant: str) -> tuple[int, str]:
-    override = Path(compose[-1]).with_name("retire-from-host.json")
-    override.write_text(json.dumps(RETIRE_OVERRIDE))
-    argv = [*compose, "-f", str(override), "run", "--rm", "--no-deps", "-T"]
+    argv = [*host_compose(compose), "run", "--rm", "--no-deps", "-T"]
     result = subprocess.run(
         [*argv, *RETIRE_COMMAND, participant],
         capture_output=True,
@@ -96,7 +103,7 @@ def container_id(compose: list[str]) -> str:
 
 def paused_run_refuses(compose: list[str], container: str) -> list[dict[str, Any]]:
     """A paused container's run, its heartbeats expired, still blocks retirement."""
-    captured = outside(compose, "orphans", container)
+    captured: list[dict[str, Any]] = outside(compose, "orphans", container)
     assert captured, "The running container has no participant"
     run(*compose, "pause", "loom")
     try:
@@ -110,6 +117,12 @@ def paused_run_refuses(compose: list[str], container: str) -> list[dict[str, Any
             assert code == 1 and REFUSAL in refusal, (
                 "A paused container's run must block its retirement"
             )
+            gates = outside(compose, "retirement-gates", row["participant_id"], host=True)
+            print(f"Paused retirement gates: {json.dumps(gates)}")
+            # The census is what refuses: the frozen run is still in its namespace.
+            assert gates["census"] is None and any(
+                b.endswith("runs in the namespace") for b in gates["blockers"]
+            ), f"A paused run must be refused by the census: {gates}"
     finally:
         run(*compose, "unpause", "loom")
     return captured
@@ -125,9 +138,17 @@ def replaced_run_retires(
     left = outside(compose, "orphans", container)
     assert {row["participant_id"] for row in left} >= {row["participant_id"] for row in captured}
     for row in left:
-        assert retire_from_host(compose, row["participant_id"])[0] == 0, (
-            "The host's census must retire a killed and replaced container's participant"
-        )
+        # The killed run's queries end on the server in their own time, as an operator
+        # finds when the command first refuses and is run again.
+        deadline = time.monotonic() + RETRY_S
+        while retire_from_host(compose, row["participant_id"])[0] != 0:
+            gates = outside(compose, "retirement-gates", row["participant_id"], host=True)
+            print(f"Replaced retirement gates: {json.dumps(gates)}")
+            assert time.monotonic() < deadline, (
+                f"The host's census must retire a killed and replaced container's participant: "
+                f"{gates}"
+            )
+            time.sleep(10)
     outside(compose, "census-retired", json.dumps([row["participant_id"] for row in left]))
 
 

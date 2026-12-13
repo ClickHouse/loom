@@ -31,7 +31,12 @@ def _fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, paused_refusal: st
         ]
     )
 
-    def outside(_compose: list[str], *args: str) -> list[dict[str, object]]:
+    def outside(_compose: list[str], *args: str, host: bool = False) -> object:
+        if args[0] == "retirement-gates":
+            assert host
+            events.append(("gates", args[1]))
+            return {"census": None, "blockers": ["7 (python): runs in the namespace"]}
+        assert not host
         events.append(args[0])
         if args[0] == "orphans":
             assert args[1] == CONTAINER
@@ -46,6 +51,9 @@ def _fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, paused_refusal: st
         events.append(("retire", argv[-1], "paused" if paused else "gone"))
         if paused:
             return SimpleNamespace(returncode=1, stdout="", stderr=paused_refusal)
+        # The first retirement after the kill finds the old run's queries still settling.
+        if sum(1 for e in events if e == ("retire", argv[-1], "gone")) == 1:
+            return SimpleNamespace(returncode=1, stdout="", stderr=drill.REFUSAL)
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(drill, "outside", outside)
@@ -66,11 +74,16 @@ def test_a_paused_run_blocks_and_a_replaced_one_is_retired_from_the_host(
         ("pause", "loom"),
         "orphans",
         ("retire", "w1", "paused"),
+        ("gates", "w1"),
         ("unpause", "loom"),
         ("kill", "loom"),
         ("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "300", "loom"),
         "orphans",
         ("retire", "w1", "gone"),
+        ("gates", "w1"),
+        ("retire", "w1", "gone"),
+        ("retire", "w2", "gone"),
+        ("gates", "w2"),
         ("retire", "w2", "gone"),
         "census-retired",
     ]
@@ -167,3 +180,36 @@ def test_the_guest_holds_no_serial_port_open_while_it_works() -> None:
         # The login prompt can hang up the port, so only short copies write to it.
         assert "> /dev/ttyS0 2>&1" not in run
         assert run.count("> /dev/ttyS0") == 2 and "rc=" in run
+
+
+def test_a_replaced_run_that_never_retires_fails_with_its_gates(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    events = _fake(monkeypatch, tmp_path, paused_refusal=drill.REFUSAL)
+    clock = iter(range(0, 10_000, 30))
+    monkeypatch.setattr(time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_a, **_k: SimpleNamespace(returncode=1, stdout="", stderr=drill.REFUSAL),
+    )
+    with pytest.raises(AssertionError, match="runs in the namespace"):
+        drill.replaced_run_retires(COMPOSE, CONTAINER, [{"participant_id": "w1"}])
+    assert events.count(("gates", "w1")) == drill.RETRY_S // 30
+
+
+def test_a_paused_run_refused_for_another_reason_than_the_census_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    events = _fake(monkeypatch, tmp_path, paused_refusal=drill.REFUSAL)
+    original = drill.outside
+
+    def outside(compose: list[str], *args: str, host: bool = False) -> object:
+        if args[0] == "retirement-gates":
+            return {"census": 3, "blockers": [], "running": None}
+        return original(compose, *args, host=host)
+
+    monkeypatch.setattr(drill, "outside", outside)
+    with pytest.raises(AssertionError, match="refused by the census"):
+        drill.paused_run_refuses(COMPOSE, CONTAINER)
+    assert events[-1] == ("unpause", "loom")

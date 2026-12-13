@@ -573,6 +573,58 @@ async def census_retired(client: "_CHClient", captured: list[str]) -> None:
         assert census[3].isdecimal() and int(census[3]) > 0, "The census read no process"
 
 
+def _census_blockers(pidns: str) -> list[str]:
+    """The processes that keep the host's census of `pidns` from counting, by name."""
+    root = provider_process._host_pidns()
+    if root is None or not pidns.isdecimal():
+        return ["this process does not see the host's processes"]
+    target, known, found = (root[0], int(pidns)), {root: False}, []
+    for name in sorted(filter(str.isdecimal, os.listdir("/proc")), key=int):
+        try:
+            comm = Path(f"/proc/{name}/comm").read_text(encoding="utf-8").strip()
+        except OSError:
+            comm = "?"
+        try:
+            fd = os.open(f"/proc/{name}/ns/pid", os.O_RDONLY | os.O_CLOEXEC)
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except OSError as e:
+            found.append(f"{name} ({comm}): open: {e.strerror}")
+            continue
+        try:
+            if provider_process._nested_in(fd, target, known):
+                found.append(f"{name} ({comm}): runs in the namespace")
+        except OSError as e:
+            found.append(f"{name} ({comm}): parent namespace: {e.strerror}")
+        finally:
+            os.close(fd)
+        if len(found) == 10:
+            break
+    return found
+
+
+async def retirement_gates(client: "_CHClient", participant: str) -> dict[str, Any]:
+    """Each gate `loom participant retire` passes, judged from where this runs."""
+    from time import monotonic
+
+    from server.insights.app.provider_barrier import _authority_settled
+    from server.insights.store.provider_participants import participants, running_queries
+
+    rows = [r for r in await participants(ch=client) if str(r["participant_id"]) == participant]
+    if not rows:
+        return {"row": False}
+    proof = str(rows[0]["host_proof"])
+    pidns = proof.split("|")[3] if proof.count("|") >= 3 else ""
+    return {
+        "row": True,
+        "census": provider_process.namespace_census(pidns),
+        "blockers": _census_blockers(pidns),
+        "stopped": provider_process.stopped_evidence(proof) is not None,
+        "settled": await _authority_settled(client, UUID(participant), proof, end=monotonic() + 30),
+        "running": await running_queries(participant, ch=client),
+    }
+
+
 async def main() -> None:
     client = get_client()
     await client.connect()
@@ -587,6 +639,8 @@ async def main() -> None:
             await crash_worker(client)
         elif sys.argv[1] == "orphans":
             print(json.dumps(await orphans(client, sys.argv[2])))
+        elif sys.argv[1] == "retirement-gates":
+            print(json.dumps(await retirement_gates(client, sys.argv[2])))
         elif sys.argv[1] == "census-retired":
             await census_retired(client, json.loads(sys.argv[2]))
         elif sys.argv[1] == "retired":
