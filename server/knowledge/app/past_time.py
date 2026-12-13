@@ -67,7 +67,10 @@ from server.settings import settings
 # Why the block of a document read names every other kind at `none`.
 _ONE_KIND = "this read answers one kind"
 _NO_ORDINARY_ROW = "mirrored copies keep no history"
-_IDENTIFIED = KIND_LEVELS["documents"][1]
+# Why passages answer at `identified`. A get answers the head row's description beside its
+# title and tags; a search hit carries none, so a search gives the kind's own reason.
+_IDENTIFIED_PASSAGES = "the passages recorded then, with today's title, description and tags"
+_IDENTIFIED_SEARCH = KIND_LEVELS["documents"][1]
 
 _TODAYS_EXACT = ["access"]
 _TODAYS_PASSAGES = ["access", "title", "description", "tags"]
@@ -113,7 +116,7 @@ class _Found:
     """What a read learned beside its answer, for the coverage block."""
 
     level: Level = "identified"
-    reason: str | None = _IDENTIFIED
+    reason: str | None = _IDENTIFIED_PASSAGES
     todays: list[str] = dataclasses.field(default_factory=lambda: list(_TODAYS_PASSAGES))
     # Answers whose text is an earlier ingestion's while their title, description and tags
     # are today's.
@@ -524,7 +527,12 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             with vector_index_read.reporting() as vector, lexical_leg.reporting() as lexical:
                 hits = await _ranked_at(input, query)
             restores = await _Restores.after(org, ns, asked)
-            found = _Found(todays=list(_TODAYS_SEARCH), searched=True, cut=restores.cut)
+            found = _Found(
+                reason=_IDENTIFIED_SEARCH,
+                todays=list(_TODAYS_SEARCH),
+                searched=True,
+                cut=restores.cut,
+            )
             kept, heads = await _kept(input, asked, query.embedding_model, hits, restores)
             results = live._as_search_hits([(ns, kept)])
             results.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)

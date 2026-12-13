@@ -175,7 +175,7 @@ async def test_passages_of_the_ingestion_live_at_k(control_plane_url: str) -> No
         "kind": "documents",
         "level": "identified",
         "retained_from": got["history_coverage"]["kinds"][0]["retained_from"],
-        "reason": "the passages recorded then, with today's title and tags",
+        "reason": "the passages recorded then, with today's title, description and tags",
     }
     assert got["history_coverage"]["precision"]["documents_s"] == 1
 

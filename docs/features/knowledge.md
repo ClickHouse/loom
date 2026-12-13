@@ -3911,7 +3911,7 @@ async def append_line(bot: Agent, source_uri: str, line: str) -> int:
             f"{doc['content']}{line}\n",
             source_uri=source_uri,
             title=doc["title"],
-            description=doc["description"],
+            description=doc.get("description"),
             tags=doc["tags"],
             metadata=doc["metadata"],
             expected_revision=doc["revision"] or None,
@@ -4128,9 +4128,10 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN"
 - **The block.** `knowledge.get` answers it as `history_coverage` (`coverage` on that op
   says how much of a file's text was extracted) and `knowledge.search` as `coverage`.
   It names `documents` at `identified` with `retained_from`, the oldest stored
-  ingestion of the namespace, and what in the answer is today's: the access check, and
-  for passages the title and tags, and for a search the ranking and the vectors. The
-  gaps and what each means: [past-time reads](memory/past-time-reads.md#documents).
+  ingestion of the namespace, and what in the answer is today's: the access check, for
+  the passages of a `knowledge.get` the title, description and tags, and for a search
+  the title, tags, ranking and vectors. The gaps and what each means:
+  [past-time reads](memory/past-time-reads.md#documents).
 - **What is never returned.** A chunk an erasure stamped, a document an unfinished
   erasure may cover, a mirrored copy (it keeps no history and answers at level `none`),
   and the original file. Access is the caller's access now.

@@ -22,7 +22,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.core.datetimes import utc_now
-from server.core.past_time import record_bound_ns, settle_seconds
+from server.core.past_time import KIND_LEVELS, record_bound_ns, settle_seconds
 from server.knowledge.api.models_knowledge import (
     KnowledgeDeleteInput,
     KnowledgeGetInput,
@@ -155,14 +155,16 @@ async def test_a_read_by_revision_answers_todays_description(
 ) -> None:
     """Fails when a read by revision answers today's title without today's description,
     whether it answers the head revision whole or an earlier one as passages; when the
-    block of passages does not name the description among today's; or when a document
-    deleted since answers either."""
+    block of passages does not name the description among today's or in the level's
+    reason; or when a document deleted since answers either."""
     described = "How the team rolls back a release."
     head = _revisions(now, monkeypatch, 60.0, title="Rollback", description=described)
-    for revision, level in ((2, "exact"), (1, "identified")):
-        got = await _by_revision(revision)
+    whole, passages = await _by_revision(2), await _by_revision(1)
+    for got, level in ((whole, "exact"), (passages, "identified")):
         assert (got.as_recorded, got.title, got.description) == (level, "Rollback", described)
-    assert got.history_coverage is not None and "description" in got.history_coverage.todays
+    block = passages.history_coverage
+    assert block is not None and "description" in block.todays
+    assert "description" in str(block.kinds[0].reason)
     deleted = head.model_copy(update={"superseded_at": now})
     monkeypatch.setattr(documents_store, "get_one", AsyncMock(return_value=deleted))
     got = await _by_revision(1)
@@ -423,6 +425,17 @@ async def test_a_search_with_nothing_under_another_model_reads_no_more(
     out = await world.run()
     assert _block(out) == ([], "complete from 1970-01-01.")
     assert len(world.asked) == 1 and (world.judged, world.heads_read) == ([], [])
+
+
+async def test_a_search_block_names_no_description(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the block of a search at a past time names the description among
+    today's or gives the documents kind another reason than every statement of it: a
+    hit carries no description."""
+    out = await _Search(monkeypatch, now).run()
+    assert out.coverage is not None and "description" not in out.coverage.todays
+    assert out.coverage.kinds[0].reason == KIND_LEVELS["documents"][1]
 
 
 @pytest.mark.parametrize(
