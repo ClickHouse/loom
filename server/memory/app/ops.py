@@ -323,10 +323,10 @@ async def _recheck_reindexed_heads(
 # What the identity in a reindex cursor is sealed for.
 _REINDEX_POSITION = "memory.reindex position"
 
-# The keys of a reindex page's row that are not carried into its embedding row as read: the
-# version read and the page position (`created_at_s`) are no columns, and the excerpt, hash
+# The keys of a reindex page's row that are not copied into its embedding row as read: the
+# version read and the page position (`created_at_s`) are not columns, and the excerpt, hash
 # and attestation are recomputed for the text embedded.
-_REINDEX_ROW_OWN = frozenset(
+_REINDEX_KEYS_NOT_COPIED = frozenset(
     {"memory_version", "created_at_s", "content_excerpt", "content_sha256", "verified"}
 )
 
@@ -481,8 +481,8 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     paired = await _page_vectors(embedder, texts)
     if not paired:
         raise RequestDeadlineError(
-            "memory.reindex embedded no memory before the request's write deadline; "
-            "retry it with a smaller limit"
+            "memory.reindex decided no memory before the request's write deadline; "
+            "retry it, with a smaller limit if it fails again"
         )
     if len(paired) < len(rows):  # the deadline ended the page: the next call goes on from here
         rows, texts = rows[: len(paired)], texts[: len(paired)]
@@ -501,7 +501,7 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
         canonical_hash = sha256_value(served_row_value({"value": r["content_excerpt"]}))
         embedding_rows.append(
             memory_repo.build_embedding_row(
-                **{k: v for k, v in r.items() if k not in _REINDEX_ROW_OWN},
+                **{k: v for k, v in r.items() if k not in _REINDEX_KEYS_NOT_COPIED},
                 content_sha256=canonical_hash,
                 verified=int(
                     bool(r.get("verified")) and hash_text(r.get("content_sha256")) == canonical_hash

@@ -211,7 +211,8 @@ def _slow(rows: list[dict[str, Any]], *at: int) -> list[dict[str, Any]]:
     [
         # [k3, k2, k1, k0] refused, [k3, k2] embedded, [k1, k0] refused, [k1] outlasts it
         ((0,), 2, 0, ["k3", "k2"]),
-        # [k3, k2] refused, [k3] embedded, [k2] left out, [k1, k0] refused, [k1] outlasts it
+        # [k3, k2, k1, k0] refused, [k3, k2] refused, [k3] embedded, [k2] left out,
+        # [k1, k0] refused, [k1] outlasts it
         ((0, 2), 1, 1, ["k3"]),
     ],
 )
@@ -240,24 +241,28 @@ def test_the_write_deadline_ends_a_page_at_the_last_row_decided(
     assert _keys(ch) == [*written, "k1"]
 
 
-@pytest.mark.parametrize("case", ["a minute or less left", "nothing decided in time"])
+@pytest.mark.parametrize(
+    ("over_handoff", "slow", "calls"),
+    [(-1.0, False, 0), (0.3, True, 1)],
+    ids=["a minute or less left", "nothing decided in time"],
+)
 def test_a_page_with_no_row_decided_before_the_deadline_is_refused(
-    monkeypatch: Any, case: str
+    monkeypatch: Any, over_handoff: float, slow: bool, calls: int
 ) -> None:
-    """With a minute or less left the page does not start: no embedder call, whose answer
-    (a cached one comes back at once) could start the writes late."""
+    """A page that decides no row before the deadline writes nothing and answers 504. With
+    a minute or less left it does not start: no embedder call, whose answer (a cached one
+    comes back at once) could start the writes late. With more, the stop can still come
+    before the first answer."""
     from tests.unit.test_memory_reindex_mirror import _run_with
 
-    handoff = write_deadline.HANDOFF_BEFORE_DEADLINE_S
-    if case == "a minute or less left":
-        left, rows, embedder = handoff - 1, _memories(2), _RefusesOneText()
-    else:
-        left, rows, embedder = handoff + 0.3, _slow(_memories(2), 0, 1), _SlowOnOneText()
+    left = write_deadline.HANDOFF_BEFORE_DEADLINE_S + over_handoff
     monkeypatch.setattr(write_deadline, "left_s", lambda: left)
-    ch = _PagingCH(rows)
-    with pytest.raises(RequestDeadlineError, match="smaller limit"):
+    ch = _PagingCH(_slow(_memories(2), 0, 1))
+    embedder = _SlowOnOneText()
+    embedder.slow = slow
+    with pytest.raises(RequestDeadlineError, match="write deadline"):
         _run_with(monkeypatch, ch, embedder, force=True)
-    assert _keys(ch) == [] and embedder.calls == (0 if case == "a minute or less left" else 1)
+    assert _keys(ch) == [] and embedder.calls == calls
 
 
 class _RefusesEverything(_RefusesOneText):
