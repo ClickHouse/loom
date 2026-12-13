@@ -157,3 +157,13 @@ def test_the_image_under_test_only_boots_without_a_network() -> None:
     assert "-nic user" in vm[prepare : vm.index("\n", prepare)]
     assert "-nic none" in vm[drill_boot : vm.index("\n", drill_boot)]
     assert vm.count("-nic ") == 2 and "-netdev" not in vm
+
+
+def test_the_guest_holds_no_serial_port_open_while_it_works() -> None:
+    vm = (ROOT / "scripts/gates/docker_census_drill_vm.sh").read_text()
+    runs = [line for line in vm.splitlines() if line.startswith("  - sh -c ")]
+    assert len(runs) == 2
+    for run in runs:
+        # The login prompt can hang up the port, so only short copies write to it.
+        assert "> /dev/ttyS0 2>&1" not in run
+        assert run.count("> /dev/ttyS0") == 2 and "rc=" in run

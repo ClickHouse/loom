@@ -60,13 +60,15 @@ show() {
   echo "::$token::"
 }
 
+# The serial console's login prompt can hang up the port under a long-running
+# writer, so each command logs to a file and copies it to the port when it ends.
 cat >"$work/user-prepare" <<EOF
 #cloud-config
 package_update: true
 packages: [docker.io, docker-compose-v2, python3, curl]
 runcmd:
   - systemctl enable --now docker.socket docker.service
-  - sh -c 'until docker info > /dev/null 2>&1; do sleep 2; done; docker pull "$clickhouse_image" > /dev/ttyS0 2>&1; echo "CENSUS-PREPARE-EXIT=\$?" > /dev/ttyS0'
+  - sh -c 'until docker info > /dev/null 2>&1; do sleep 2; done; docker pull "$clickhouse_image" > /var/log/census-prepare.log 2>&1; rc=\$?; cat /var/log/census-prepare.log > /dev/ttyS0; echo "CENSUS-PREPARE-EXIT=\$rc" > /dev/ttyS0'
   - poweroff
 EOF
 boot prepare "$work/prepare.log" 25m -nic user,model=virtio-net-pci
@@ -102,7 +104,7 @@ cat >"$work/user-drill" <<'EOF'
 #cloud-config
 runcmd:
   - mkdir -p /drill && mount -o ro LABEL=drill /drill
-  - sh -c 'sh /drill/drill.sh > /dev/ttyS0 2>&1; echo "CENSUS-DRILL-EXIT=$?" > /dev/ttyS0'
+  - sh -c 'sh /drill/drill.sh > /var/log/census-drill.log 2>&1; rc=$?; cat /var/log/census-drill.log > /dev/ttyS0; echo "CENSUS-DRILL-EXIT=$rc" > /dev/ttyS0'
   - poweroff
 EOF
 boot drill "$work/serial.log" 40m -nic none \
