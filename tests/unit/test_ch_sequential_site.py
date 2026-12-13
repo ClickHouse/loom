@@ -1,5 +1,5 @@
 """With LOOM_CH_LOG_COMMENT_SEQ_SITE a sequentially consistent read's `log_comment` ends
-with `seq@<module.function>`: the code that entered the outermost scope, or that asked
+with `seq@<module.function>`: the code that entered the innermost scope, or that asked
 for the setting in its own statement. Off by default, no statement carries it."""
 
 from __future__ import annotations
@@ -57,10 +57,16 @@ def test_a_read_in_a_scope_names_the_function_that_entered_it(tagged: None) -> N
     assert _stacked_read() == f"knowledge.get rid-1 seq@{_HERE}._stacked_read"
 
 
-def test_a_nested_scope_of_either_kind_keeps_the_outer_site(tagged: None) -> None:
-    # Fails when an inner scope, which changes nothing, takes the site.
-    assert _own_write_then_scoped() == f"knowledge.get rid-1 seq@{_HERE}._own_write_then_scoped"
-    assert _scoped_then_own_write() == f"knowledge.get rid-1 seq@{_HERE}._scoped_then_own_write"
+def test_a_nested_scope_of_either_kind_names_its_own_site(tagged: None) -> None:
+    # Fails when an inner scope's reads name the outer scope, or the outer scope's
+    # later reads keep the inner site.
+    assert _own_write_then_scoped() == f"knowledge.get rid-1 seq@{_HERE}._scoped_read"
+    assert _scoped_then_own_write() == f"knowledge.get rid-1 seq@{_HERE}._own_write_read"
+    with ch.sequential_reads():
+        _own_write_read()
+        after = statement_settings(_READ)["log_comment"]
+    outer = "test_a_nested_scope_of_either_kind_names_its_own_site"
+    assert after == f"knowledge.get rid-1 seq@{_HERE}.{outer}"
 
 
 def test_a_statement_that_asks_for_the_setting_names_its_server_caller(tagged: None) -> None:

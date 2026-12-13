@@ -14,6 +14,9 @@ modes"). Each statement of a request that could be one is *flagged* with a targe
   that asked for the read (the server's `LOOM_CH_LOG_COMMENT_SEQ_SITE` writes it into
   `log_comment`). A sequential FINAL read is flagged this way alone.
 
+A scan a process caches whose tables other statements of a request path also read is
+named by its statement in `CACHED_SCANS` and not flagged.
+
 Every flagged target of an op must match an entry for that op: `P_ALLOWED` names the
 change that takes the statement off the path and the release it lands in, `P_KEPT` a
 statement the property keeps for good, and why. Over every request the test sent for an
@@ -24,7 +27,10 @@ op (`problems`):
   takes a statement off the path deletes its entry; an entry marked
   `in_every_request=False` is never stale: a read a process caches, sent only by the
   request that finds the cache cold, or a step only some writes reach;
-- *expired*: a `P_ALLOWED` entry whose release the build has reached fails.
+- *expired*: a `P_ALLOWED` entry whose release the build has reached fails;
+- *unmatched*: once every case has run, an entry marked `in_every_request=False` that no
+  request of any case matched fails (`unmatched`), unless it is also marked
+  `in_every_run=False`: a step a race between two writes decides.
 
 Releases are offsets from release N, the first after v1.4.2.
 """
@@ -32,7 +38,7 @@ Releases are offsets from release N, the first after v1.4.2.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -53,6 +59,7 @@ class Allowed:
     item: str
     release: str
     in_every_request: bool = True
+    in_every_run: bool = True
 
 
 @dataclass(frozen=True)
@@ -63,6 +70,7 @@ class Kept:
     target: str
     reason: str
     in_every_request: bool = True
+    in_every_run: bool = True
 
 
 def _seq(site: str, *tables: str) -> list[str]:
@@ -70,15 +78,20 @@ def _seq(site: str, *tables: str) -> list[str]:
 
 
 def _allowed(
-    ops: tuple[str, ...], targets: list[str], item: tuple[str, str], *, every: bool = True
+    ops: tuple[str, ...],
+    targets: list[str],
+    item: tuple[str, str],
+    *,
+    every: bool = True,
+    run: bool = True,
 ) -> list[Allowed]:
-    return [Allowed(ops, t, *item, in_every_request=every) for t in targets]
+    return [Allowed(ops, t, *item, in_every_request=every, in_every_run=run) for t in targets]
 
 
 def _kept(
-    ops: tuple[str, ...], targets: list[str], reason: str, *, every: bool = True
+    ops: tuple[str, ...], targets: list[str], reason: str, *, every: bool = True, run: bool = True
 ) -> list[Kept]:
-    return [Kept(ops, t, reason, in_every_request=every) for t in targets]
+    return [Kept(ops, t, reason, in_every_request=every, in_every_run=run) for t in targets]
 
 
 # The ops of an entry for a read a process caches for an org, a namespace or an agent:
@@ -88,6 +101,10 @@ ANY = ("*",)
 
 def _for(entry: Allowed | Kept, op: str) -> bool:
     return op in entry.ops or entry.ops == ANY
+
+
+def _entries(allowed: Sequence[Allowed], kept: Sequence[Kept]) -> list[Allowed | Kept]:
+    return [*allowed, *kept]
 
 
 _SET = ("memory.set", "memory.set.if_match", "memory.pin")
@@ -114,6 +131,7 @@ _ENTITY_MAP = ("entity map counts and key reads in Postgres", "N+3")
 
 # Why the property keeps a statement.
 _SCAN = "a scan of a projection or of rows only ClickHouse holds"
+_VECTORS = "a nearest-vector read: Postgres stores no vector"
 _REWRITE = "a rewrite read: ClickHouse rows the write then tombstones or redacts"
 _CH_ROWS = "a sequential read of rows ClickHouse holds in both modes"
 _BARRIER = "the barrier's read: rows Postgres committed, on every replica"
@@ -166,10 +184,9 @@ P_ALLOWED: tuple[Allowed, ...] = (
         _SUITES,
     ),
     *_allowed(
-        ("knowledge.add",), _seq("knowledge.app.document_gate.admit", "knowledge_suites"), _SUITES
-    ),
-    *_allowed(
-        ("knowledge.restore",), _seq("knowledge.app.restore._restore", "knowledge_suites"), _SUITES
+        ("knowledge.add", "knowledge.restore"),
+        _seq("knowledge.app.document_gate.admit", "knowledge_suites"),
+        _SUITES,
     ),
     *_allowed((*_SET, _PROPOSED, *_UPDATE), ["final:conflict_allowlist"], _HEADS),
     *_allowed(("knowledge.add", "knowledge.search"), ["final:documents"], _HEADS),
@@ -179,7 +196,7 @@ P_ALLOWED: tuple[Allowed, ...] = (
     *_allowed((*_SET, _PROPOSED, *_UPDATE), ["final:entity_canonical_map"], _ENTITY_MAP),
     *_allowed(
         ("knowledge.restore",),
-        _seq("knowledge.app.restore._restore", "erasure_requests"),
+        _seq("erasure.store.ledger.unfinished_reaching", "erasure_requests"),
         _ERASURE_LEDGER,
     ),
     *_allowed(("knowledge.search",), ["final:namespace_grants"], _GRANTS),
@@ -216,7 +233,7 @@ P_ALLOWED: tuple[Allowed, ...] = (
         [
             "keeper:account:",
             "keeper:collections:",
-            *_seq("auth.grant_claims._bounded", "collections", "namespaces"),
+            *_seq("erasure.store.steps_principals._rewrite", "collections", "namespaces"),
             *_seq("identity.store.grants.live_rows_of", "namespace_grants"),
             *_seq("identity.store.grants.rows_granted_by", "namespace_grants"),
         ],
@@ -242,8 +259,8 @@ P_ALLOWED: tuple[Allowed, ...] = (
         ],
         _HEADS,
     ),
-    # Reads a process caches: namespace kinds, retention stamps, capture consent, a
-    # caller's aliases, and the blacklist the watermark found moved.
+    # Reads a process caches: namespace kinds, retention stamps, capture consent and a
+    # caller's aliases.
     *_allowed(
         ANY,
         [
@@ -255,16 +272,18 @@ P_ALLOWED: tuple[Allowed, ...] = (
         _SETTINGS,
         every=False,
     ),
-    *_allowed(
-        ANY,
-        _seq("memory.app.blacklist_guard._refresh_cache", "blacklist_version"),
-        _BRANCHES,
-        every=False,
-    ),
 )
 
 P_KEPT: tuple[Kept, ...] = (
-    *_kept((*_UPDATE, "memory.promote"), ["final:memory_embeddings"], _SCAN),
+    # The nearest vectors of a write's peer candidates, and of a promotion's shared rows.
+    *_kept(
+        ("memory.set.if_match", "memory.pin", *_UPDATE, "memory.promote"),
+        ["final:memory_embeddings"],
+        _VECTORS,
+    ),
+    # A set of a stored key reads its peer candidates as an update does: the setups of
+    # other cases send it, the new keys of `memory.set`'s own never.
+    *_kept(("memory.set",), ["final:memory_embeddings"], _VECTORS, every=False),
     *_kept(("memory.promote",), ["final:shared"], _SCAN),
     *_kept(("memory.delete", "memory.demote", *_REDACT), ["final:memory_embeddings"], _REWRITE),
     *_kept(_REDACT, ["final:memory", "final:memory_chunks"], _REWRITE),
@@ -304,9 +323,8 @@ P_KEPT: tuple[Kept, ...] = (
         ),
         _CH_ROWS,
     ),
-    # A set of a stored key, one whose text is near another row's, and one whose edges
-    # land after a later write moved its key on: the setups of other cases send them, the
-    # new keys of `memory.set`'s own never.
+    # A set of a stored key and one whose text is near another row's: the setups of other
+    # cases send them, the new keys of `memory.set`'s own never.
     *_kept(
         ("memory.set",),
         [
@@ -316,6 +334,14 @@ P_KEPT: tuple[Kept, ...] = (
                 "entity_triple_rows",
                 "entity_triples",
             ),
+        ],
+        _CH_ROWS,
+        every=False,
+    ),
+    # A set whose edges land after a later write of its key moved the key on.
+    *_kept(
+        ("memory.set",),
+        [
             *_seq(
                 "memory.app.projections._end_edges_slice",
                 "_migrations",
@@ -330,6 +356,7 @@ P_KEPT: tuple[Kept, ...] = (
         ],
         _CH_ROWS,
         every=False,
+        run=False,
     ),
     *_kept(
         ("memory.bulk_set",),
@@ -402,10 +429,12 @@ P_KEPT: tuple[Kept, ...] = (
                     "entity_summaries",
                     "entity_triple_memories",
                     "entity_vectors",
+                    "memory",
                     "memory_belief_sources",
                     "memory_chunk_sources",
                     "memory_chunks",
                     "memory_code_links",
+                    "memory_embeddings",
                     "memory_event_refs",
                     "memory_evidence",
                     "memory_extraction_queue",
@@ -496,20 +525,83 @@ P_KEPT: tuple[Kept, ...] = (
         ],
         _ERASE,
     ),
-    # Scans a process caches: the agent's mentor profile, a namespace's search
-    # calibration, an org's chunk vector state.
-    *_kept(
-        ANY,
-        [
-            "final:agent_runs",
-            "final:chunk_vector_state",
-            "final:memory",
-            "final:memory_embeddings",
-            "final:namespace_calibration_result",
-        ],
-        _SCAN,
-        every=False,
-    ),
+)
+
+# A search's read of how the rows spell each of its words (one branch a word, at most
+# `memory_search_query_spelling_max_words`, 6), as the shape test's search filters them.
+_SPELLING_WORD = (
+    "SELECT 0 AS tok, e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,"
+    " e.scope AS scope, e.embedding_model AS embedding_model, e.memory_key AS memory_key,"
+    " e.version AS version, arrayDistinct(arrayFilter(w -> ((lower(w) = 'w')"
+    " AND (substring(w, 2) != lower(substring(w, 2)))),"
+    " extractAll(e.content_excerpt, '[A-Za-z0-9_]+'))) AS spellings"
+    " FROM loom.memory_embeddings AS e FINAL"
+    " PREWHERE multiSearchAnyCaseInsensitive(e.content_excerpt, ['w'])"
+    " WHERE (e.org = 'o') AND (e.namespace = 'n') AND (e.scope = 'private')"
+    " AND (e.embedding_model = 'm') AND (e.embedding_dim > 0) AND (e.tombstoned_at IS NULL)"
+    " AND ((e.expires_at IS NULL) OR (e.expires_at > now()))"
+    " AND ((e.valid_to IS NULL) OR (e.valid_to > now()))"
+    " AND (e.status IN ('active', 'conflicted')) AND (e.agent = 'a')"
+    " AND (e.memory_type NOT IN _CAST(['episodic', 'profile', 'reflection'], 'Array(String)'))"
+    " AND hasAnyTokens(e.content_excerpt_cased, ['w']) AND notEmpty(spellings) LIMIT 64"
+)
+_SPELLING_SETTINGS = (
+    " SETTINGS use_skip_indexes_if_final = 1, use_skip_indexes_if_final_exact_mode = 0,"
+    " query_plan_direct_read_from_text_index = 0, max_threads = 2, max_block_size = 256,"
+    " max_execution_time = 0.15, timeout_overflow_mode = 'break'"
+)
+
+# Scans a process caches, named by statement: whichever request first finds the cache
+# cold sends them, whatever its op, and another FINAL read of their tables is flagged.
+# They read ClickHouse's own rows, or the copy of the memory rows that search and advice
+# read in both modes: an agent's mentor profile, a namespace's search calibration, an
+# org's chunk vector state, and the spellings of a search's words (for a minute).
+CACHED_SCANS: frozenset[str] = frozenset(
+    statement_shape(f"{sql} FORMAT Native")
+    for sql in (
+        "WITH credited AS (SELECT arrayJoin(memories_used) AS k FROM loom.agent_runs FINAL"
+        " WHERE (org = 'o') AND (namespace = 'n') AND (agent = 'a')"
+        " AND (started_at >= (now() - toIntervalSecond(_CAST(1, 'UInt32')))))"
+        " SELECT count() AS credited_keys,"
+        " countIf(startsWith(k, 'chunk:')) AS credited_chunk_keys,"
+        " countIf((NOT startsWith(k, 'chunk:')) AND (k NOT IN (SELECT memory_key"
+        " FROM loom.memory FINAL WHERE (org = 'o') AND (namespace = 'n')"
+        " AND (tombstoned_at IS NULL)))) AS credited_unresolvable FROM credited",
+        "SELECT count() AS live_rows, countIf((length(entities) > 0) AND (NOT"
+        " (startsWith(source_trace, 'observe.record')"
+        " OR startsWith(source_trace, 'observe.extract:event') OR has(tags, 'observation')"
+        " OR (has(tags, 'event') AND has(tags, 'from_observation'))))) AS entity_rows,"
+        " countIf(status = 'conflicted') AS conflicted_rows,"
+        " countIf(hasAny(splitByChar('/', lower(memory_key)),"
+        " _CAST(['lease', 'lock', 'freeze', 'claim'], 'Array(String)'))"
+        " OR hasAny(splitByChar(':', lower(memory_key)),"
+        " _CAST(['lease', 'lock', 'freeze', 'claim'], 'Array(String)'))) AS coord_keys"
+        " FROM loom.memory FINAL WHERE (org = 'o') AND (namespace = 'n')"
+        " AND (tombstoned_at IS NULL)",
+        "SELECT countIf((memory_type NOT IN _CAST(['episodic', 'profile'], 'Array(String)'))"
+        " AND (memory_type NOT IN _CAST(['procedural'], 'Array(String)'))"
+        " AND (length(value) > _CAST(1, 'UInt32'))) AS oversized,"
+        " countIf((memory_type NOT IN _CAST(['episodic', 'profile'], 'Array(String)'))"
+        " AND (memory_type NOT IN _CAST(['procedural'], 'Array(String)'))"
+        " AND (length(value) > _CAST(1, 'UInt32')) AND ((JSONType(value) IN ('Object', 'Array'))"
+        " OR ((JSONType(value) = 'String')"
+        " AND (JSONType(JSONExtractString(value)) IN ('Object', 'Array'))))) AS json_prefix,"
+        " countIf((memory_type = 'episodic') AND (length(value) > _CAST(1, 'UInt32')))"
+        " AS episodic_blobs FROM loom.memory FINAL WHERE (org = 'o') AND (namespace = 'n')"
+        " AND (agent = 'a') AND (tombstoned_at IS NULL)",
+        "SELECT embedder_model, similar_p10, similar_p25, similar_p50, similar_p75,"
+        " distractor_p50, distractor_p90, noise_floor, rerank_skip_above,"
+        " hyde_fallback_threshold, query_rewrite_threshold, abstain_threshold,"
+        " conflict_threshold, duplicate_threshold, similar_pairs_n, distractor_pairs_n"
+        " FROM loom.namespace_calibration_result FINAL"
+        " WHERE (org = 'o') AND (namespace = 'n') LIMIT 1",
+        "SELECT namespace, slot, value, detail, written_at FROM loom.chunk_vector_state FINAL"
+        " WHERE org = 'o'",
+        *(
+            f"SELECT * FROM ({' UNION ALL '.join([_SPELLING_WORD] * words)}){_SPELLING_SETTINGS}"
+            for words in range(1, 7)
+        ),
+    )
 )
 
 _FINAL = re.compile(r"\bloom\.(\w+)(?:\s+AS\s+\w+)?\s+FINAL\b", re.IGNORECASE)
@@ -546,12 +638,12 @@ def _lease_prefixes(query: str) -> set[str]:
 
 
 def flagged(
-    statements: Iterable[Mapping[str, Any]], keepermap: set[str], refresh: frozenset[str]
+    statements: Iterable[Mapping[str, Any]], keepermap: set[str], unflagged: frozenset[str]
 ) -> set[str]:
     """The targets of a request's statements: rows of `system.query_log` with
     `query_kind`, `tables`, `settings`, `log_comment` and `query`. `keepermap` holds
-    the KeeperMap tables as `loom.<name>`; a statement whose shape is in `refresh` is a
-    registry's refresh read.
+    the KeeperMap tables as `loom.<name>`; a statement whose shape is in `unflagged`, a
+    registry's refresh read or a scan a process caches, is not flagged.
 
     A lease insert that sends its names as data names none: it is flagged
     `keeper:_migration_lock` unless the request's other lease statements name exactly
@@ -561,7 +653,7 @@ def flagged(
     unnamed = False
     for s in statements:
         query = str(s["query"])
-        if statement_shape(query) in refresh:
+        if statement_shape(query) in unflagged:
             continue
         for table in sorted(set(s["tables"]) & keepermap):
             if table != LOCK_TABLE:
@@ -591,12 +683,11 @@ def flagged(
 def unlisted(
     op: str,
     sent: set[str],
-    allowed: Iterable[Allowed] = P_ALLOWED,
-    kept: Iterable[Kept] = P_KEPT,
+    allowed: Sequence[Allowed] = P_ALLOWED,
+    kept: Sequence[Kept] = P_KEPT,
 ) -> list[str]:
     """The targets of `op` in `sent` no entry for `op` names."""
-    entries: list[Allowed | Kept] = [*allowed, *kept]
-    named = {e.target for e in entries if _for(e, op)}
+    named = {e.target for e in _entries(allowed, kept) if _for(e, op)}
     return [f"unlisted: {op} sends {t}" for t in sorted(sent - named)]
 
 
@@ -604,25 +695,22 @@ def problems(
     op: str,
     sent: set[str],
     build: int,
-    allowed: Iterable[Allowed] = P_ALLOWED,
-    kept: Iterable[Kept] = P_KEPT,
+    allowed: Sequence[Allowed] = P_ALLOWED,
+    kept: Sequence[Kept] = P_KEPT,
 ) -> list[str]:
     """Why `op`'s targets `sent`, over every request the test sent for it, break the
     rules for a build at offset `build` from N; none when they keep them."""
-    own_allowed = [e for e in allowed if _for(e, op)]
-    own_kept = [e for e in kept if _for(e, op)]
-    out = unlisted(op, sent, own_allowed, own_kept)
-    entries: list[Allowed | Kept] = [*own_allowed, *own_kept]
+    out = unlisted(op, sent, allowed, kept)
     out += [
         f"stale: {op} sent {e.target} in no request; delete its entry"
-        for e in entries
-        if e.in_every_request and e.target not in sent
+        for e in _entries(allowed, kept)
+        if _for(e, op) and e.in_every_request and e.target not in sent
     ]
     out += [
         f"expired: the entry for {op} and {e.target} was due off the path in {e.release} "
         f"({e.item}); take the statement off the path and delete the entry"
-        for e in own_allowed
-        if release_offset(e.release) <= build
+        for e in allowed
+        if _for(e, op) and release_offset(e.release) <= build
     ]
     if any(t.endswith("@?") for t in sent):
         out.append(
@@ -631,3 +719,21 @@ def problems(
             "statement_settings"
         )
     return out
+
+
+def unmatched(
+    sent: Mapping[str, set[str]],
+    allowed: Sequence[Allowed] = P_ALLOWED,
+    kept: Sequence[Kept] = P_KEPT,
+) -> list[str]:
+    """The entries marked `in_every_request=False`, and not `in_every_run=False`, that no
+    op they name sent, over `sent`, the targets each op sent in a whole run. Such an entry
+    is never stale, so this fails one whose statement has left every path."""
+    return [
+        f"unmatched: no request sent {e.target} as "
+        f"{'any op' if e.ops == ANY else ' or '.join(e.ops)}; delete its entry"
+        for e in _entries(allowed, kept)
+        if not e.in_every_request
+        and e.in_every_run
+        and not any(e.target in targets for op, targets in sent.items() if _for(e, op))
+    ]

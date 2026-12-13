@@ -173,6 +173,47 @@ def test_an_entry_for_any_op_names_the_target_for_every_op() -> None:
     assert mode_shapes.unlisted("memory.pin", sent, (), cached) == []
 
 
+def test_an_entry_kept_out_of_every_request_must_match_a_request_of_the_run() -> None:
+    # Fails when such an entry, never stale, stays once its statement has left every path,
+    # or fails while a request of an op it names still sends it.
+    cached = (
+        Allowed(mode_shapes.ANY, "final:sso_links", "settings", "N+1", in_every_request=False),
+    )
+    some = (Kept(("memory.set",), "final:memory_chunks", "a step", in_every_request=False),)
+    sent = {"knowledge.get": {"final:sso_links"}, "memory.set": {"final:memory_chunks"}}
+    assert mode_shapes.unmatched(sent, (*ALLOWED, *cached), (*KEPT, *some)) == []
+    elsewhere = {"memory.pin": {"final:memory_chunks"}}
+    assert mode_shapes.unmatched(elsewhere, (*ALLOWED, *cached), (*KEPT, *some)) == [
+        "unmatched: no request sent final:sso_links as any op; delete its entry",
+        "unmatched: no request sent final:memory_chunks as memory.set; delete its entry",
+    ]
+
+
+def test_an_entry_kept_out_of_every_run_is_never_unmatched() -> None:
+    # Fails when a step a race decides fails a run that did not reach it.
+    raced = (
+        Kept(
+            ("memory.set",),
+            "seq:entity_edges@memory.app.projections._end_edges_slice",
+            "a step",
+            in_every_request=False,
+            in_every_run=False,
+        ),
+    )
+    assert mode_shapes.unmatched({"memory.set": set()}, ALLOWED, (*KEPT, *raced)) == []
+
+
+def test_a_final_read_of_a_memory_table_is_unlisted_for_an_op_with_no_entry_of_its_own() -> None:
+    # Fails when an entry for every op passes a FINAL read of the memory tables, which a
+    # read path must not send unlisted; a cached scan of them is named by its statement.
+    sent = {"final:memory", "final:memory_embeddings"}
+    for op in ("memory.get", "memory.list", "memory.search", "knowledge.get"):
+        assert mode_shapes.unlisted(op, sent) == [
+            f"unlisted: {op} sends final:memory",
+            f"unlisted: {op} sends final:memory_embeddings",
+        ]
+
+
 def test_an_entry_dated_n_expires_against_a_build_at_n_plus_one() -> None:
     # Fails when an entry outlives its release, whether or not the op still sends it.
     dated_n = (Allowed(("memory.set",), "keeper:graph_projections", "a branch", "N"),)
@@ -229,5 +270,7 @@ def test_every_entry_names_ops_the_shape_test_sends_and_a_release() -> None:
         assert e.ops == mode_shapes.ANY or set(e.ops) <= cases, e
         # An entry for every op holds a read only the request that finds a cache cold sends.
         assert e.ops != mode_shapes.ANY or not e.in_every_request, e
+        # An entry not held to every run is not held to every request either.
+        assert e.in_every_run or not e.in_every_request, e
     for e in mode_shapes.P_ALLOWED:
         mode_shapes.release_offset(e.release)

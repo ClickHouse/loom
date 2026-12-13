@@ -162,7 +162,9 @@ _NO_ROW_FOUND = (
 )
 _DIAGNOSTIC = "a diagnostic: it reports Postgres as unanswered and answers"
 _ROLLOUT = "refused until every replica serves it, before any storage step"
-_SIGNED_IN = "needs a signed-in human administrator, which the test's caller is not"
+_SIGNED_IN = (
+    "refuses a caller with no signed-in identity, as the test's is, before any storage step"
+)
 _STATIC = "answers from the deployment's configuration"
 
 EXEMPT: dict[str, str] = {
@@ -196,17 +198,6 @@ EXEMPT: dict[str, str] = {
             "knowledge.source.worker.claim",
             "knowledge.source.worker.put",
             "knowledge.source.worker.stored",
-            "knowledge.source.worker_accounts",
-            "knowledge.source.worker_approve",
-            "knowledge.source.worker_capabilities",
-            "knowledge.source.worker_disconnect",
-            "knowledge.source.worker_enroll",
-            "knowledge.source.worker_link",
-            "knowledge.source.worker_preview",
-            "knowledge.source.worker_profiles",
-            "knowledge.source.worker_register",
-            "knowledge.source.worker_resources",
-            "knowledge.source.worker_unlink",
             "knowledge.suites.add_draft",
             "knowledge.suites.dismiss_drafts",
             "knowledge.suites.get",
@@ -220,6 +211,7 @@ EXEMPT: dict[str, str] = {
             "memory.copy_rule.list",
             "memory.copy_rule.run",
             "memory.copy_rule.set",
+            "memory.definitions.list",
             "memory.digests",
             "memory.extraction_retry_mine",
             "memory.extraction_status",
@@ -298,14 +290,24 @@ EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "knowledge.source.worker_accounts",
+            "knowledge.source.worker_approve",
             "knowledge.source.worker_assign",
             "knowledge.source.worker_assign_preview",
+            "knowledge.source.worker_capabilities",
+            "knowledge.source.worker_disconnect",
+            "knowledge.source.worker_enroll",
+            "knowledge.source.worker_link",
+            "knowledge.source.worker_preview",
+            "knowledge.source.worker_profiles",
+            "knowledge.source.worker_register",
+            "knowledge.source.worker_resources",
+            "knowledge.source.worker_unlink",
             "memory.proposal_decide",
         ),
         _SIGNED_IN,
     ),
     "knowledge.formats": _STATIC,
-    "memory.definitions.list": _CLICKHOUSE_ROWS,
 }
 
 _SHARED = {

@@ -409,11 +409,9 @@ def _scope_site() -> str:
 @contextmanager
 def sequential_reads() -> Iterator[None]:
     """Every CH query in this block reads with sequential consistency. With
-    LOOM_CH_LOG_COMMENT_SEQ_SITE the code that entered the outermost scope names the
-    block's reads: an inner scope changes nothing."""
-    site = None
-    if settings.ch_log_comment_seq_site and not sequential_reads_var.get():
-        site = _sequential_site_var.set(_scope_site())
+    LOOM_CH_LOG_COMMENT_SEQ_SITE the code that entered the innermost scope names the
+    block's reads, so a helper's own scope names the helper."""
+    site = _sequential_site_var.set(_scope_site()) if settings.ch_log_comment_seq_site else None
     token = sequential_reads_var.set(True)
     try:
         yield

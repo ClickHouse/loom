@@ -13,13 +13,16 @@ repository is configured.
 Under the Postgres authority the rules of `tests/mode_shapes.py` then run over every
 request the test sent, each judged as the op it sent: each KeeperMap statement, FINAL
 read and sequential read must match an entry of `P_ALLOWED` or `P_KEPT`, and each entry
-of the case's op must still match a statement and not have expired. The server runs
-with `LOOM_CH_LOG_COMMENT_SEQ_SITE`, so a sequential read names its site. A registry's
-refresh read is not flagged, except the blacklist's watermark (`_WATERMARK`). Under the
-ClickHouse authority `memory.set` must show its insert fences, the control that the
-rules see a KeeperMap statement. A ClickHouse-authority server has no `LOOM_PG_DSN` in
-CI, so a Postgres statement on one of these paths fails its request, and every request
-must answer 200.
+of the case's op must still match a statement and not have expired. Once every case has
+run, each entry not held to every request, unless a race decides its step, must have
+matched a request of one of them (`run_targets`). The server runs with
+`LOOM_CH_LOG_COMMENT_SEQ_SITE`, so a sequential read names its site. A registry's
+refresh read is not flagged, except the blacklist's watermark (`_WATERMARK`), and
+neither is a scan a process caches (`mode_shapes.CACHED_SCANS`). Under the ClickHouse
+authority `memory.set` must show its insert fences, the control that the rules see a
+KeeperMap statement. A ClickHouse-authority server has no `LOOM_PG_DSN` in CI, so a
+Postgres statement on one of these paths fails its request, and every request must
+answer 200.
 
 A queued insert is one line, its own; the flush ClickHouse runs later for the queue,
 and the views that flush fires, belong to no single request and are not in a file.
@@ -27,15 +30,17 @@ Neither is the read of a registry that a process refreshes by time (`_REFRESH_RE
 it is left out by the shape of its statement, so another read of the same table is a
 line. So is a delete a request sends only while ClickHouse has not merged a row away
 (`_UNMERGED_PURGES`): the count before it is a line of every request. A read an erasure
-repeats until ClickHouse has finished its mutation (`_POLLS`) is one line, whatever its
+repeats until ClickHouse has finished its mutation (`_POLL`) is one line, whatever its
 count: the count is the mutation's time.
 
 A request that retires an orphan row, reads a shared row's consent or captures an
 erasure's refusals replaces its query tag (`_SWITCHED_TAGS`), and its later statements
 carry no request id. They are read by the tag and by the time between the send and the
-answer, so `memory.demote`'s file holds its writes. The request must not have run more
-statements than were read: its `Server-Timing` header counts them, so a tag missing from
-`_SWITCHED_TAGS` fails the case.
+answer, so `memory.demote`'s file holds its writes. The statements read that started
+before the answer must be at least as many as the request's `Server-Timing` header
+counts, so a tag missing from `_SWITCHED_TAGS` fails the case. The header is built before
+the statements the request sends after its handler (its audit row, its tail), so a
+missing tag of no more statements than those still passes.
 
 An op is sent in a fresh org: once to fill the per-process caches (a table's column
 types are read once per process), then again with a request id of its own. A cache
@@ -62,7 +67,7 @@ import re
 import secrets
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -466,14 +471,10 @@ _UNMERGED_PURGES = frozenset(
 )
 # An erasure step reads system.mutations until ClickHouse has finished the mutation it
 # started, so how many times depends on how long the mutation takes.
-_POLLS = frozenset(
-    {
-        statement_shape(
-            "SELECT mutation_id, is_done, parts_to_do, latest_fail_reason, create_time"
-            " FROM system.mutations WHERE (database = 'loom') AND (`table` = 'memory')"
-            " AND (command LIKE '%erasure:1:2%') ORDER BY create_time DESC LIMIT 1 FORMAT Native"
-        )
-    }
+_POLL = statement_shape(
+    "SELECT mutation_id, is_done, parts_to_do, latest_fail_reason, create_time"
+    " FROM system.mutations WHERE (database = 'loom') AND (`table` = 'memory')"
+    " AND (command LIKE '%erasure:1:2%') ORDER BY create_time DESC LIMIT 1 FORMAT Native"
 )
 # Tags a request replaces its own with (`set_query_tag` in server/memory/store/refusals.py
 # and server/erasure/store/refusals.py): its statements from there on hold no request id.
@@ -509,13 +510,14 @@ _LOGGED = f"""
 SELECT q.type AS type, q.query_kind AS query_kind, q.tables AS tables,
        q.written_rows AS written_rows, q.Settings AS settings, q.query AS query,
        q.log_comment AS log_comment, q.exception AS exception,
+       toUnixTimestamp64Micro(q.query_start_time_microseconds) AS started_us,
        groupArrayIf(concat(v.view_name, ':', toString(v.written_rows)), v.view_name != '')
            AS views
 FROM system.query_log AS q
 LEFT JOIN system.query_views_log AS v ON v.initial_query_id = q.query_id
 WHERE q.type != 'QueryStart' AND {_tagged("q.")}
 GROUP BY q.query_id, q.type, q.query_kind, q.tables, q.written_rows, q.Settings, q.query,
-         q.log_comment, q.exception
+         q.log_comment, q.exception, q.query_start_time_microseconds
 """
 # A statement that failed before it started has no `QueryStart` row.
 _RUNNING = f"""
@@ -572,11 +574,32 @@ async def _logged(ch_client: Any, tag: str, sent: float, answered: float) -> lis
 
 @pytest.fixture
 async def http(control_plane_url: str) -> AsyncIterator[httpx.AsyncClient]:
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as client:
+    # A Postgres-authority user erasure waits out the insert bound of each delivery it
+    # removes that is still owed, 80 s with CI's write timeout, and the read erasure after
+    # it can wait as long again.
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=180.0) as client:
         yield client
 
 
 Earlier = list[tuple[str, list[dict[str, Any]]]]
+Targets = dict[str, set[str]]
+
+
+@pytest.fixture(scope="module")
+def run_targets() -> Iterator[dict[str, Targets]]:
+    """What each Postgres-authority case sent, by op, filled as the cases end. Once every
+    case has, `mode_shapes.unmatched` judges the entries not held to every request; a
+    run of some cases judges none."""
+    by_case: dict[str, Targets] = {}
+    yield by_case
+    if set(by_case) != {*WRITES, *READS}:
+        return
+    sent: Targets = {}
+    for targets in by_case.values():
+        for op, flagged in targets.items():
+            sent.setdefault(op, set()).update(flagged)
+    dead = mode_shapes.unmatched(sent)
+    assert not dead, "an entry of tests/mode_shapes.py matched no request:\n" + "\n".join(dead)
 
 
 async def _sent_once(
@@ -609,12 +632,14 @@ async def _sent_once(
     request_id = secrets.token_hex(8)
     sent = time.time()
     answer = await post(wire_op, read, request_id)
-    rows = await _logged(ch_client, f"{wire_op} {request_id}", sent, time.time())
+    answered = time.time()
+    rows = await _logged(ch_client, f"{wire_op} {request_id}", sent, answered)
     counted = _COUNTED.search(answer.headers.get("Server-Timing", ""))
     ran = int(counted[1]) if counted else 0
-    assert len(rows) >= ran, (
-        f"{op}: the request ran {ran} statements and {len(rows)} were read; a tag it "
-        "switched to is missing from _SWITCHED_TAGS"
+    before = sum(1 for r in rows if r["started_us"] <= _micros(answered))
+    assert before >= ran, (
+        f"{op}: Server-Timing counts {ran} statements and {before} that started before the "
+        "answer were read; a tag the request switched to is missing from _SWITCHED_TAGS"
     )
     failed = [r["query"][:200] for r in rows if r["type"] != "QueryFinish" and not _lost_claim(r)]
     assert not failed, f"{op}: a statement of the request failed: {failed}"
@@ -629,7 +654,7 @@ def _counted(rows: list[dict[str, Any]]) -> Counter[str]:
     """The lines of a request's statements, each poll's once."""
     counts = shape_counts(rows, _REFRESH_READS | _UNMERGED_PURGES)
     for line in counts:
-        if line.rpartition(" shape=")[2] in _POLLS:
+        if line.rpartition(" shape=")[2] == _POLL:
             counts[line] = 1
     return counts
 
@@ -642,24 +667,27 @@ def _keepermap_tables(ch_client: Any) -> set[str]:
 
 
 def _flag(
-    sent: dict[str, set[str]],
+    sent: Targets,
     op: str,
     rows: list[dict[str, Any]],
     earlier: Earlier,
     keepermap: set[str],
 ) -> None:
     """Add the targets of the read send, as `op`, and of each send before it to `sent`."""
-    unflagged = _REFRESH_READS - {_WATERMARK}
+    unflagged = (_REFRESH_READS - {_WATERMARK}) | mode_shapes.CACHED_SCANS
     sent.setdefault(op, set()).update(mode_shapes.flagged(rows, keepermap, unflagged))
     for name, statements in earlier:
         sent.setdefault(name, set()).update(mode_shapes.flagged(statements, keepermap, unflagged))
 
 
-def _check_targets(op: str, health: dict[str, Any], sent: dict[str, set[str]]) -> None:
+def _check_targets(
+    op: str, health: dict[str, Any], sent: Targets, run_targets: dict[str, Targets]
+) -> None:
     """The no-impact rules for a Postgres-authority server, the control for the other.
     Every entry of `op` is judged; of the other ops its setup sent, a target no entry
     names."""
     if health["storage_authority"] == "postgres":
+        run_targets[op] = sent
         build = mode_shapes.build_offset(str(health["version"]))
         broken = mode_shapes.problems(op, sent[op], build)
         for other, targets in sorted(sent.items()):
@@ -692,7 +720,9 @@ async def _require_code_repository(http: httpx.AsyncClient) -> None:
     )
 
 
-async def _check(op: str, http: httpx.AsyncClient, ch_client: Any) -> None:
+async def _check(
+    op: str, http: httpx.AsyncClient, ch_client: Any, run_targets: dict[str, Targets]
+) -> None:
     health = (await http.get("/v1/health")).json()
     authority = str(health["storage_authority"])
     await _require_code_repository(http)
@@ -705,7 +735,7 @@ async def _check(op: str, http: httpx.AsyncClient, ch_client: Any) -> None:
     )
     stored = None if update else path.read_text(encoding="utf-8")
     keepermap = _keepermap_tables(ch_client)
-    sent: dict[str, set[str]] = {}
+    sent: Targets = {}
     rows, common, earlier = await _sent_once(op, http, ch_client, authority)
     _flag(sent, op, rows, earlier, keepermap)
     text = "\n".join(shape_lines(common)) + "\n"
@@ -719,7 +749,7 @@ async def _check(op: str, http: httpx.AsyncClient, ch_client: Any) -> None:
     if update:
         folder.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-        _check_targets(op, health, sent)
+        _check_targets(op, health, sent, run_targets)
         return
     assert stored is not None
     diff = "".join(
@@ -734,23 +764,25 @@ async def _check(op: str, http: httpx.AsyncClient, ch_client: Any) -> None:
         f"{op} sends other statements than its snapshot holds; if the change is meant, "
         f"run `make write-shapes` and commit the file:\n{diff}"
     )
-    _check_targets(op, health, sent)
+    _check_targets(op, health, sent, run_targets)
 
 
 @pytest.mark.parametrize("op", WRITES)
-async def test_shape_matches_snapshot(op: str, http: httpx.AsyncClient, ch_client: Any) -> None:
+async def test_shape_matches_snapshot(
+    op: str, http: httpx.AsyncClient, ch_client: Any, run_targets: dict[str, Targets]
+) -> None:
     # Fails when the write issues another statement, fires another view, writes another
     # row or sends another setting than its file holds.
-    await _check(op, http, ch_client)
+    await _check(op, http, ch_client, run_targets)
 
 
 @pytest.mark.parametrize("op", READS)
 async def test_read_shape_without_time_field(
-    op: str, http: httpx.AsyncClient, ch_client: Any
+    op: str, http: httpx.AsyncClient, ch_client: Any, run_targets: dict[str, Targets]
 ) -> None:
     # Fails when a read sent with no time field issues another statement or sends
     # another setting than its file holds.
-    await _check(op, http, ch_client)
+    await _check(op, http, ch_client, run_targets)
 
 
 async def test_a_statement_that_failed_before_it_started_is_reported(ch_client: Any) -> None:
@@ -793,6 +825,6 @@ async def test_a_server_that_lists_no_code_repository_is_refused(
     transport = httpx.MockTransport(answer)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         with pytest.raises(pytest.fail.Exception, match="LOOM_CODE_REPO"):
-            await _check("memory.search", client, None)
+            await _check("memory.search", client, None, {})
     assert paths == ["/v1/health", "/v1/code.repos"]
     assert os.listdir(tmp_path) == []

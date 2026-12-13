@@ -519,7 +519,7 @@
         "ch_log_comment_seq_site": {
           "default": false,
           "type": "boolean",
-          "description": "Append `seq@<module.function>` to the `log_comment` of a sequentially consistent read: the code that asked for it. For CI's statement-shape test; off in production."
+          "description": "Append `seq@<module.function>` to the `log_comment` of a sequentially consistent read: the code that asked for it, which entered its innermost sequential scope or set the setting on the statement. For CI's statement-shape test; off in production."
         },
         "ch_log_comment_statement_digest": {
           "default": false,
