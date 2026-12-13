@@ -53,6 +53,7 @@ COMPUTED_TARGETS = {
     ("server/insights/domain/analysis.py", "entity_sql"): "an analyst sandbox table",
     ("server/insights/store/provider_prefix.py", "derive_staged_prefixes"): "provider tables",
     ("server/insights/store/provider_prepared.py", "prepare_live_table"): "provider tables",
+    ("server/insights/store/provider_staging.py", "create_snapshot"): "copy of source rows",
     ("server/insights/store/provider_target.py", "_insert_patches"): "provider tables",
     ("server/knowledge/store/blobs.py", "copy_held"): "document blobs",
     ("server/knowledge/store/chunks.py", "_record_supersessions"): "chunk supersessions",

@@ -2296,9 +2296,12 @@ at the top of the tab says why the report is still open, with **Open the report*
 The **Curator** tab (`?tab=curator`) shows a namespace admin the
 [curator's report](../architecture/curator.md#the-dashboard-tab), one card per section:
 **Proposals** (how many wait, how long the oldest has waited, how many were filed and
-decided in the last 7 days, and a link to the Proposals tab), **Drafted answers** (how
+decided in the last 7 days, a line with how many were accepted and rejected in the last
+7 and the last 30 days and how many times people decided against the model's opinion,
+and a link to the Proposals tab), **Drafted answers** (how
 many of the curator's drafts wait for review against the 20 that may, a link for each
-that opens its review in the Learnings tab, and, in a namespace with a mirrored document
+that opens its review in the Learnings tab, a line with how many drafts were accepted,
+rejected and rewritten in the last 30 days, and, in a namespace with a mirrored document
 source, which searches the curator counts there), **Stewardship** (how many
 items are in each review state and how many have nobody to act, the inbox of the
 [weekly reminder](../architecture/stewardship.md#reminders) or that reminders are off or

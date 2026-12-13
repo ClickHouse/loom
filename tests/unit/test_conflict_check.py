@@ -8,7 +8,7 @@ round trip, and the check issues none of them again."""
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -415,11 +415,9 @@ def test_a_fact_with_an_end_and_no_start_is_dated_a_second_before_its_end() -> N
     """`memory.set` and `memory.bulk_set` order a new fact against its peers by this date:
     its start, else, for a fact with an end and no start, a second before that end, so a
     peer that starts at or after the end (the fact that replaced it, or a later plan) is
-    later and never retired by it. The triple repair passes the arrival, where an end
-    still to come gives no date. Fails when such a fact is undated in the conflict check,
-    or dated at its end, where a successor dated at that end is not later, or when the
-    repair dates a fact that holds when it arrives by its coming end."""
-    end, now = datetime(2026, 3, 1), datetime(2026, 12, 12)
+    later and never retired by it. Fails when such a fact is undated, or dated at its end,
+    where a successor dated at that end is not later."""
+    end = datetime(2026, 3, 1)
     date = conflict_rules.conflict_date
     assert date(datetime(2025, 1, 1), end) == datetime(2025, 1, 1)
     assert date(None, end) == datetime(2026, 2, 28, 23, 59, 59)
@@ -435,8 +433,3 @@ def test_a_fact_with_an_end_and_no_start_is_dated_a_second_before_its_end() -> N
     tokyo = datetime(2027, 3, 1, tzinfo=timezone(timedelta(hours=9)))
     evening = replace(successor, valid_at=datetime(2027, 2, 28, 18))
     assert conflict_rules.later_valid_peers([evening], date(None, tokyo)) == [evening]
-    # The repair: an end that had passed on arrival dates the fact; one to come does not.
-    assert date(None, end, arrived=now) == datetime(2026, 2, 28, 23, 59, 59)
-    assert date(None, end, arrived=end) == datetime(2026, 2, 28, 23, 59, 59)
-    assert date(None, coming, arrived=now) is None
-    assert date(None, datetime(2027, 3, 1, tzinfo=UTC), arrived=now) is None

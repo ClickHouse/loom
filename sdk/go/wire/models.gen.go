@@ -4605,10 +4605,13 @@ type CuratorDraftEvidence struct {
 
 // CuratorDrafts is a model used by Loom operations.
 type CuratorDrafts struct {
-	Open        *int64          `json:"open,omitempty"`
-	Cap         *int64          `json:"cap,omitempty"`
-	Items       *[]CuratorDraft `json:"items,omitempty"`
-	Unavailable *string         `json:"unavailable,omitempty"`
+	Open         *int64          `json:"open,omitempty"`
+	Cap          *int64          `json:"cap,omitempty"`
+	Items        *[]CuratorDraft `json:"items,omitempty"`
+	Unavailable  *string         `json:"unavailable,omitempty"`
+	Accepted30D  *int64          `json:"accepted_30d,omitempty"`
+	Rejected30D  *int64          `json:"rejected_30d,omitempty"`
+	Rewritten30D *int64          `json:"rewritten_30d,omitempty"`
 }
 
 // CuratorEstimate is a model used by Loom operations.
@@ -4734,14 +4737,21 @@ type CuratorPrimer struct {
 
 // CuratorProposals is a model used by Loom operations.
 type CuratorProposals struct {
-	Pending         *int64  `json:"pending,omitempty"`
-	OldestDays      *int64  `json:"oldest_days,omitempty"`
-	Filed7D         *int64  `json:"filed_7d,omitempty"`
-	Decided7D       *int64  `json:"decided_7d,omitempty"`
-	OverScanCap     *bool   `json:"over_scan_cap,omitempty"`
-	WithOpinion     *int64  `json:"with_opinion,omitempty"`
-	OpinionWithheld *int64  `json:"opinion_withheld,omitempty"`
-	Unavailable     *string `json:"unavailable,omitempty"`
+	Pending               *int64           `json:"pending,omitempty"`
+	OldestDays            *int64           `json:"oldest_days,omitempty"`
+	Filed7D               *int64           `json:"filed_7d,omitempty"`
+	Decided7D             *int64           `json:"decided_7d,omitempty"`
+	OverScanCap           *bool            `json:"over_scan_cap,omitempty"`
+	WithOpinion           *int64           `json:"with_opinion,omitempty"`
+	OpinionWithheld       *int64           `json:"opinion_withheld,omitempty"`
+	Unavailable           *string          `json:"unavailable,omitempty"`
+	Accepted7D            *int64           `json:"accepted_7d,omitempty"`
+	Rejected7D            *int64           `json:"rejected_7d,omitempty"`
+	Accepted30D           *int64           `json:"accepted_30d,omitempty"`
+	Rejected30D           *int64           `json:"rejected_30d,omitempty"`
+	Overridden30D         *int64           `json:"overridden_30d,omitempty"`
+	OverriddenSince       Optional[string] `json:"overridden_since,omitempty"`
+	OverriddenUnavailable *string          `json:"overridden_unavailable,omitempty"`
 }
 
 // CuratorQuestionCount is a model used by Loom operations.

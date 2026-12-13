@@ -11,6 +11,10 @@ them stands. Nothing of the evidence is stored: it reflects the document as it i
 and what the caller may read, so a document the caller cannot read gives a verdict and
 no text. One check is made per draft, each inside the quote check's own limits, one
 after the other (docs/architecture/curator.md).
+
+The section also counts the drafts decided in the last 30 days: accepted, rejected
+and rewritten by their reviewer. One statement counts them, and no id, key, text or
+reason of a decided draft is read into the server.
 """
 
 from __future__ import annotations
@@ -38,14 +42,22 @@ _NOTHING_TO_CHECK = CuratorDraftEvidence(verdict="unchecked", reason="missing")
 
 async def drafts(org: str, namespace: str, candidate_ids: Sequence[str]) -> CuratorDrafts:
     """The section: the namespace's open drafts counted against the cap, and each of
-    them, or each of `candidate_ids` among them. A read that fails is said, in the
-    section and in `degraded`, and lists nothing: an empty list would read as no draft
-    waiting."""
+    them, or each of `candidate_ids` among them, with the drafts decided in the last
+    30 days in counts. A read that fails is said, in the section and in `degraded`,
+    and lists nothing: an empty list would read as no draft waiting. The decided
+    drafts are counted first, in every curator mode, and are served whether or not
+    the open drafts could be read."""
     try:
-        return await _drafts(org, namespace, candidate_ids)
+        decided = await learnings.curator_draft_decisions(org, namespace)
     except Exception as e:  # noqa: BLE001 — an unread section is said, and the others are served
         degradations.partial("curator.status", "drafts_unread", e)
         return CuratorDrafts(unavailable=codes.UNREADABLE)
+    try:
+        listed = await _drafts(org, namespace, candidate_ids)
+    except Exception as e:  # noqa: BLE001 — an unread list is said, and the counts are served
+        degradations.partial("curator.status", "drafts_unread", e)
+        listed = CuratorDrafts(unavailable=codes.UNREADABLE)
+    return listed.model_copy(update=decided)
 
 
 def _named(candidate_ids: Sequence[str]) -> list[str] | None:

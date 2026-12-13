@@ -22,7 +22,9 @@ draft that names the report and holds none of its words, one no document answers
 none, a pass stopped after its write and two passes at once leave one draft, and fifty
 open reports cost a pass ten questions and its limit of calls. Accepting a report's
 draft answers the report's id and leaves the report open; the resolve that names the
-accepted fact closes it.
+accepted fact closes it. A person's acceptance of a proposal the pass said does not fit
+is counted by `curator.status` as one decision against the model's opinion, and the
+review policy's rejection of one it said fits as none.
 
 The tick runs in-process, as the supervisor would call it, on the store the server
 under test writes to. It reads every namespace of the store that set a mode, so each
@@ -88,6 +90,7 @@ from server.tasks.domain.session_runs import (
     pass_started_s,
 )
 from tests.integration._curator import OWNER, _asks, _Model, _opinion_counts, _Org, _propose
+from tests.integration._eventually import eventually
 from tests.integration._resources import past_rate_limit
 
 pytestmark = pytest.mark.asyncio
@@ -510,6 +513,92 @@ def _withheld(answer: dict[str, Any]) -> dict[str, str]:
     """Why each withheld opinion of a `curator.status` answer is withheld, by key, in
     the order listed."""
     return {w["memory_key"]: w["reason"] for w in answer["opinions"]["withheld"]}
+
+
+class _ByMark(_Model):
+    """A model that says a proposal fits when its prompt holds `FITS-MARK`, and answers
+    as scripted otherwise."""
+
+    async def complete(self, system: str, user: str, **kw: Any) -> Any:
+        self.prompts.append(user)
+        return SimpleNamespace(text=FITS if "FITS-MARK" in user else self.answer)
+
+
+async def test_a_person_who_accepts_a_does_not_fit_proposal_is_counted_once(
+    org: _Org, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a person's acceptance of a proposal the model said does not fit is
+    not counted as one decision against its opinion, on every read, or when the review
+    policy's rejection of a proposal the model said fits is counted as one."""
+    model = _ByMark('{"verdict": "does_not_fit", "reason": "not_durable"}')
+    _asks(monkeypatch, model)
+    team = await org.namespace("assist")
+    await org.call("namespace.guide_set", namespace=team, content=GUIDE, expected_revision=0)
+    doubted = await _propose(org, team, "lunch-order", "The team orders lunch at noon.")
+    await _propose(org, team, "deploy-window", "FITS-MARK Deploys wait for a second review.")
+    assert (await worker.run_pass())["failed"] == 0
+    (row,) = await org.passes(team)
+    assert sorted(o["verdict"] for o in row["metadata"]["opinions"]) == ["does_not_fit", "fits"]
+    before = (await org.status(team))["proposals"]
+    # No decision yet, and the stored opinions reach back to the pass.
+    assert (before["overridden_30d"], before["overridden_unavailable"]) == (0, "")
+    assert before["overridden_since"] == _at(pass_started_s(row["run_id"]))
+
+    async def decided(accepted: int, rejected: int) -> dict[str, Any] | None:
+        # The audit row lands after the decision's write.
+        section = (await org.status(team))["proposals"]
+        counted = (section["accepted_30d"], section["rejected_30d"])
+        return section if counted == (accepted, rejected) else None
+
+    # The namespace's review policy rejects the proposal the model said fits, on the
+    # first failed run that used it.
+    policy = {"mode": "auto", "min_passes": 2, "max_fails": 0, "reject_after_fails": 1}
+    await org.call(
+        "namespace.register",
+        namespace=team,
+        owner_email=OWNER,
+        curator_mode="assist",
+        proposal_policy=policy,
+    )
+    begun = await org.call(
+        "run.begin", namespace=team, agent="bot", goal="a graded run", session_id="graded-1"
+    )
+    await org.call(
+        "run.complete",
+        namespace=team,
+        run_id=begun["run_id"],
+        status="completed",
+        memories_used=["deploy-window"],
+    )
+    graded = await org.call(
+        "run.grade", namespace=team, run_id=begun["run_id"], grade="fail", source="reviewer"
+    )
+    assert [(d["memory_key"], d["decision"]) for d in graded["proposals_decided"]] == [
+        ("deploy-window", "reject")
+    ]
+    by_policy = await eventually(lambda: decided(0, 1), description="the policy's rejection")
+    assert by_policy["overridden_30d"] == 0
+
+    # A person who administers the namespace and proposed neither.
+    alice = mint_test_token(
+        org=org.org, namespaces=[team], roles=["admin"], subject="alice", is_service_account=False
+    )
+    accepted = await org.client.post(
+        "/v1/memory.proposal_decide",
+        json={
+            "org": org.org,
+            "namespace": team,
+            "decision": "accept",
+            "memory_keys": ["lunch-order"],
+            "approved_sha256": {"lunch-order": doubted["content_sha256"]},
+        },
+        headers={"Authorization": f"Bearer {alice}"},
+    )
+    assert accepted.status_code == 200 and accepted.json()["decided"] == 1, accepted.text
+    by_person = await eventually(lambda: decided(1, 1), description="the person's acceptance")
+    assert by_person["overridden_30d"] == 1
+    again = (await org.status(team))["proposals"]
+    assert (again["overridden_30d"], again["overridden_since"]) == (1, before["overridden_since"])
 
 
 async def test_editing_a_proposal_withholds_its_opinion_with_the_reason(

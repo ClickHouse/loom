@@ -84,6 +84,10 @@ if (_ROOT := str(Path(__file__).resolve().parents[2])) not in sys.path:  # run a
 
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema import table_rebuild as tr
+from server.core.schema.replicated_mergetree import (
+    ledger_uses_replicated_mergetree,
+    replicated_mergetree_rewrite,
+)
 from server.core.schema.table_rebuild import (
     ABORTED,
     GATE_FAILED,
@@ -382,6 +386,10 @@ class Rebuild:
         if why:
             log("REFUSED:", why)
             return REFUSED
+        from server.settings import settings
+
+        if ledger_uses_replicated_mergetree(self.ch, settings.ch_replicated_mergetree):
+            self.stmt = replicated_mergetree_rewrite(self.stmt)
         if self.a.dry_run:
             log("dry run: twin DDL follows; nothing changed")
             print(tr.twin_ddl(self.ch, self.t, self.stmt)[0])

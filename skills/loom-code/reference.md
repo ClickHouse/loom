@@ -8,9 +8,9 @@ one your tool list does not show (`code.test_gate`, `code.trace`,
 `code.verify`, `code.history`) runs through `loom_op {op, arguments}`.
 
 The index answers for the indexed commit (`as_of`): merged code. Your own
-uncommitted edits are not in it — read or grep those files, and hand the
-diff to `code.impact` / `code.test_gate`, which compute its reach against
-the indexed graph.
+edits and commits since then are not in it — read or grep those files, and
+hand the diff to `code.impact` / `code.test_gate`, which compute its reach
+against the indexed graph.
 
 ## About to reach for a default? Substitute.
 

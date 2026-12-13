@@ -207,7 +207,7 @@ receives on stdout.
 | UserPromptSubmit, in loom-record                              | loom-prompt-recall    | prompt, cwd, session_id                | its context                                         | context.pack                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `LOOM_PROMPT_RECALL=off`                                                                         |
 | UserPromptSubmit, detached                                    | loom-run              | prompt, session_id                     | none                                                | run.begin on the first prompt; appends the turn journal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `LOOM_RUN_LEDGER=off`                                                                            |
 | UserPromptSubmit, detached                                    | loom-namespace-health | cwd, session_id                        | none                                                | namespace.audit, once per session; the verdict goes to the session's state file                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `LOOM_NAMESPACE_HEALTH=off` (the audit); the capture-review line follows capture review's switch |
-| PreToolUse Read\|Grep, and Bash for a command that runs `gh`  | loom-code-shunt       | tool_name, tool_input, cwd             | JSON permission decision                            | code.repos; one code.outline, code.symbol or tracker.duplicate_check before a deny; deny text                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `LOOM_CODE_SHUNT=off`                                                                            |
+| PreToolUse Read\|Grep, and Bash for a command that runs `gh`  | loom-code-shunt       | tool_name, tool_input, cwd             | JSON permission decision                            | code.repos; behind the index, code.changed_paths once per checkout, HEAD and indexed commit; before a deny one code.outline, or code.symbol then the definition file's code.outline, or tracker.duplicate_check; deny text; $TMPDIR code-local, code-changed, code-answers                                                                                                                                                                                                                                                                                                                                                                                           | `LOOM_CODE_SHUNT=off`, `git config loom.codeShunt off`, `local_first`                            |
 | PreToolUse Bash for a command that names `pytest`             | loom-test-limit       | session_id, tool_name, tool_input, cwd | JSON updatedInput                                   | none: reads the test cost row the session's prompt kept; gives a call that runs that file whole the timeout the line names, where a call can ask for it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `LOOM_TEST_REPORT=off`                                                                           |
 | PreToolUse Edit\|Write\|MultiEdit\|NotebookEdit               | loom-file-context     | tool_input, session_id, agent_id       | JSON additionalContext                              | memory.for_file, unless this agent context was shown the file in the last 30 min                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `LOOM_FILE_CONTEXT=off`                                                                          |
 | PreToolUse loom tools                                         | loom-tool-hold        | tool_name, session_id                  | JSON permission decision                            | none: denies a Loom tool call while the session is off the record                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | none                                                                                             |
@@ -869,8 +869,8 @@ in.
   A second handler of the same group starts **loom-test-limit** before a
   Bash call whose command names `pytest` (its `if`, `Bash(*pytest*)`): a
   command that names both starts both scripts.
-  In a loom-indexed repo, a whole-file Read or `cat` of
-  a file longer than LOOM_SHUNT_MAX_LINES (default 800) is denied with the
+  In a loom-indexed repo, a whole-file Read or `cat` of a file unchanged
+  since the indexed commit and longer than LOOM_SHUNT_MAX_LINES (default 800) is denied with the
   file's declarations (lines, qualified name, header) from one code.outline
   call (its default kinds: functions, methods, classes, structs and the like,
   not interfaces, type aliases, enums or constants, which the denial says),
@@ -887,10 +887,31 @@ in.
   no search of files and no issue search in it is not judged: it costs no
   git call while the checkout's repository lookup is current, and renews one
   that is ten minutes old (the file context then finds it current).
-  Fail-open; targeted reads (offset/limit, single file) and modified files
+  Only a file unchanged since the indexed commit is answered: one in neither
+  `git diff` from a base commit both sides hold to HEAD nor the server's
+  code.changed_paths from that base to the indexed commit, and clean in
+  `git status` (asked on every call). Any other file runs, as
+  changed_since_index, modified or untracked; with no such base, or over
+  20,000 files in the checkout's own diff or 5,000 in the server's list,
+  nothing in the checkout is answered (index_base_unknown,
+  base_diff_capped). An answer whose code.outline names another commit
+  than the indexed one as its as_of.commit runs (index_unanswered), and
+  the next call looks the repository up again. That commit is the server's
+  indexed head as it last read it (up to 30 s old, moved once an ingest
+  pass has written the commit), so for a short while after the index moves
+  on an answer can still carry the newer commit's lines. The committed part
+  is cached in
+  $TMPDIR per checkout, HEAD and indexed commit. A refusal opens with
+  "Answered from the Loom code index at <sha7> instead of running <tool> on
+  <path>; this is the result, not an error." and ends with "To run the
+  original anyway, repeat the identical call once."; the identical call
+  within 10 minutes runs (repeat_allowed), as does a whole read or a symbol
+  grep that works around an answer just given. A refusal stays under 9,000
+  characters, and every call it names carries namespace="<ns>".
+  Fail-open; targeted reads (offset/limit, single file) and changed files
   pass. With LOOM_SHUNT_READ_CAP=<lines> (default 0 = off) a ranged Read
-  whose span is longer than the cap on an indexed, unmodified file is denied
-  too, with the declarations in those lines, at most twice
+  whose span is longer than the cap on an indexed file unchanged since the
+  indexed commit is denied too, with the declarations in those lines, at most twice
   per file per session ($TMPDIR/loom-shunt-cap-<hash of session_id>.json),
   then it passes as cap_spent. The deny text never names
   LOOM_CODE_SHUNT=off. The once-per-10-min repository lookup names
@@ -904,7 +925,8 @@ in.
   adapter per client (lib/adapters/) reads its payload and writes its
   output: whatever fails or hangs, the hook prints the client's allow output
   and exits 0. An issue search writes no decision line.
-  LOOM_CODE_SHUNT=off disables.
+  LOOM_CODE_SHUNT=off, local_first and `git config loom.codeShunt off` (one
+  repository) stand it down; the calls then run and are counted as shunt_off.
 - **loom-mentor-hint.** On a loom tool result, lifts the store's one `hint`
   (and `hint_code`) out of the result and hands it back as
   additionalContext. The server limits hints to one per call and each code
@@ -2753,7 +2775,7 @@ its `run.complete` and exits at once.
 
 ## Local-first mode (off by default)
 
-`LOOM_CODE_LOCAL_FIRST=on` (or the plugin option `local_first`) is the one switch for people who want their working tree searched, not the index: the code guard stands down entirely, whatever the commits (every grep and Read runs locally), and the session primer says so and skips the repo map. Everyone else keeps the default: the index answers files without local changes however far behind the checkout or the index is — no commit-distance or fetch-overdue stand-down — and only modified files are read or grepped locally.
+`LOOM_CODE_LOCAL_FIRST=on` (or the plugin option `local_first`) is the one switch for people who want their working tree searched, not the index: the code guard stands down entirely, whatever the commits (every grep and Read runs locally), and the session primer says so and skips the repo map; `git config loom.codeShunt local_first` (or `off`) does the same for the guard in one repository. Everyone else keeps the default: the index answers only files unchanged since the indexed commit, and nothing in a checkout with no base commit both it and the server hold; there is no commit-distance or fetch-overdue stand-down, and every other file is read or grepped locally.
 
 ## Settings
 

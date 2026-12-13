@@ -969,9 +969,7 @@ async def _keeps_chunks(
     admission = await document_gate.admit(src.org, src.namespace, [(uri, live.content_sha256)])
     async with _commit_guard(turn):
         with contextlib.suppress(PublicationPending):  # committed; the worker publishes it
-            await documents_repo.insert_one(
-                row, admission=admission, over=live.version, sources_added=0
-            )
+            await documents_repo.insert_one(row, admission=admission, over=live.version)
     return True
 
 

@@ -1432,7 +1432,7 @@ when the newer starts. Every triple row is placed by one key,
 microsecond per triple stated before it in that write (`last_seen`, `invalid_at`,
 `valid_from` and `valid_to` stay whole seconds, the arrival's for the first two). A new
 undated triple whose `valid_to` had passed when it arrived starts a second before that
-end instead (`conflict_date`), so a fact said to have ended never closes a value that
+end instead (`triple_start`), so a fact said to have ended never closes a value that
 began on a later day than that second.
 
 Values on different days order by day: Rome from July, imported after London was stated

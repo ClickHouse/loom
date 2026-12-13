@@ -126,8 +126,6 @@ UNBOUNDED: dict[str, str] = {
     "server/core/grant_cache.py::_warned": _CODE_KEYED,
     "server/core/namespace_write_marks.py::_pending": _OWED,
     "server/core/org_quota.py::_limits": "per-org: an org's own limits, rebuilt from each override snapshot",
-    "server/core/org_quota.py::_measures": "per-org: an org's last count, dropped when a pass counts no live head",
-    "server/core/org_quota.py::_tally": "per-org: an org's admitted heads per unit, dropped when a count covers them",
     "server/core/org_quota.py::_unusable": _CODE_KEYED,
     "server/core/readiness.py::_CHECKS": _CODE_KEYED,
     "server/core/rmt_carry.py::_TABLES": _CODE_KEYED,

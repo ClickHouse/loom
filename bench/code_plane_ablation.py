@@ -92,6 +92,9 @@ NETWORK_RE = re.compile(r"\b(curl|wget|gh|pip|npm|git\s+(fetch|pull|clone|ls-rem
 BYPASS_RE = re.compile(r"LOOM_CODE_SHUNT\s*=\s*off", re.I)
 HISTORY_RE = re.compile(r"\bgit\s+(log|show|diff|blame|reflog|rev-list|describe|whatchanged)\b")
 LOOM_TOOL_RE = re.compile(r"^mcp__[^_]+(?:_[^_]+)*__loom_code_|^mcp__.*__code_", re.I)
+# How a hook refusal opens when the transcript lists no permission denial: the
+# code hook's answer, or the tracker search's own text.
+HOOK_REFUSAL_OPENINGS = ("Answered from the Loom code index at ", "loom-code-shunt")
 
 
 # ===========================================================================
@@ -761,7 +764,7 @@ def parse_transcript(path: Path, workdir: str | None = None) -> Transcript:
         tu = tool_uses[tid]
         name, inp = tu["name"], tu["input"]
         res = results.get(tid, "")
-        is_denied = tid in denied_ids or res.lstrip().startswith("loom-code-shunt")
+        is_denied = tid in denied_ids or res.lstrip().startswith(HOOK_REFUSAL_OPENINGS)
         rb = len(res.encode("utf-8", "replace"))
         if LOOM_TOOL_RE.match(name):
             loom_calls += 1

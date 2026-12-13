@@ -529,8 +529,7 @@ async def handle_knowledge_upsert(
     _require_source_metadata_kept(prior, writer, stamp["actor"], input.metadata)
     # Refused or held before anything is written, the original's bytes included.
     admission = await _storable_and_admitted(input, stamp)
-    sources_added = documents_repo.new_source(prior)
-    await org_quota.refuse(input.org, org_quota.DOCUMENTS, sources_added)
+    await org_quota.refuse(input.org, org_quota.DOCUMENTS, documents_repo.new_source(prior))
     chunks = chunk_text(input.content)
     async with commit_guard() if commit_guard is not None else nullcontext():
         blob_path, blob_size, blob_content_type, original_filename = await _resolve_blob(
@@ -594,7 +593,6 @@ async def handle_knowledge_upsert(
                 doc_row,
                 admission=admission,
                 over=documents_repo.version_of(prior) if read_version is None else read_version,
-                sources_added=sources_added,
                 # A count before the prior read may miss a newly committed chunk;
                 # retiring none costs one statement.
                 retire_older=True,
@@ -742,8 +740,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     _require_source_metadata_kept(prior, writer, author["actor"], input.metadata)
     # Refused or held before anything is written, the original's bytes included.
     admission = await _storable_and_admitted(input, author)
-    sources_added = documents_repo.new_source(prior)
-    await org_quota.refuse(input.org, org_quota.DOCUMENTS, sources_added)
+    await org_quota.refuse(input.org, org_quota.DOCUMENTS, documents_repo.new_source(prior))
     original = await _resolve_blob(input, _original_of(prior, author), uploader=uploader)
 
     doc_row, rows, version = await _prepare_document_add_rows(
@@ -769,7 +766,6 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
                 doc_row,
                 admission=admission,
                 over=documents_repo.version_of(prior),
-                sources_added=sources_added,
                 built_from=_live_id(prior),
                 # Under the Postgres authority search serves the head's chunks alone, so an
                 # add retires the older ones (a failed write's left behind included), as an
@@ -881,7 +877,6 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
                 documents_repo.build_document_row(doc, version=tombstone, superseded_at=now),
                 admission=NO_NEW_TEXT,
                 over=doc.version,
-                sources_added=-1,
                 retire_older=True,
             )
         except PublicationPending:  # committed: its datasets go now, as on success
@@ -951,9 +946,7 @@ async def _edit_ingested(
             documents_repo.check_storable([row])  # refused before the datasets are carried
             await datasets.carry(org, ns, uri, live.version, version)
             try:
-                await documents_repo.insert_one(
-                    row, admission=admission, over=live.version, sources_added=0
-                )
+                await documents_repo.insert_one(row, admission=admission, over=live.version)
             except BaseException as e:  # re-raised: an edit that did not land forgets them
                 if not published_anyway(e):
                     # Shielded: a cancelled request's cleanup still runs.
@@ -1037,7 +1030,6 @@ async def handle_knowledge_update_metadata(
                 documents_repo.build_document_row(existing, version=read_version, **edited),
                 admission=admission,
                 over=existing.version,
-                sources_added=0,
             )
         except PublicationPending as e:  # committed: the reindex below still runs
             pending = e
@@ -1271,8 +1263,8 @@ async def handle_knowledge_bulk_add(
         if entry.source_uri not in unchanged and entry.source_uri not in held
     ]
     written = {entry.source_uri for entry, _ in writing}
-    sources_added = sum(documents_repo.new_source(priors.get(u)) for u in written)
-    await org_quota.refuse(input.org, org_quota.DOCUMENTS, sources_added)
+    new_sources = sum(documents_repo.new_source(priors.get(u)) for u in written)
+    await org_quota.refuse(input.org, org_quota.DOCUMENTS, new_sources)
     # Every entry chunked before any is embedded: one past the chunk cap refuses the batch.
     cut = _chunk_entries([entry for entry, _ in writing])
 
@@ -1354,7 +1346,6 @@ async def handle_knowledge_bulk_add(
             doc_rows,
             admission=admission,
             over={uri: d.version for uri, d in replaced.items()},
-            sources_added=sources_added,
             built_from=[i for i in map(_live_id, replaced.values()) if i],
             # Without `replace`, as an add's.
             retire_older=written if input.replace or pg.enabled() else frozenset(),
@@ -1458,7 +1449,6 @@ async def _bulk_delete(input: KnowledgeBulkDeleteInput) -> KnowledgeBulkDeleteOu
                 doc_rows,
                 admission=NO_NEW_TEXT,
                 over={d.source_uri: d.version for d in existing_docs},
-                sources_added=-len(doc_rows),
                 retire_older=live_uris,
             )
         except PublicationPending:  # committed: their datasets go now, as on success
