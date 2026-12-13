@@ -9,7 +9,8 @@ import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import { must } from "../test/must";
-import { ReportProblemButton } from "./ReportProblemButton";
+import type { NewReportSearch } from "../api/reports";
+import { ReportMissingButton, ReportProblemButton } from "./ReportProblemButton";
 import { ReportProblemDialog, type ReportProblemProps } from "./ReportProblemDialog";
 
 const FIRST_LINE = "Asks the namespace's administrators to correct this. Nothing changes now.";
@@ -26,6 +27,16 @@ const MEMORY: Omit<ReportProblemProps, "onClose"> = {
   place: PLACE,
   target: { kind: "memory", key: "deploy_window", agent: "ops" },
   read: { write: { kind: "memory", version: VERSION, sha256: SHA } },
+};
+/** A search that abstained, as a report of missing knowledge names it. */
+const SEARCH: NewReportSearch = {
+  request_id: "5f0c2a1e-7b3d-4e9a-8c61-0d2f4a6b8c1e",
+  op: "memory.search",
+  abstain_code: "below_threshold",
+  term_leg: "empty",
+  retrieval_risk: "abstain",
+  degraded: [],
+  hits: [{ kind: "memory", key: "refunds/monthly", version: VERSION }],
 };
 const URI = "repo://handbook/retention.md";
 /** A passage hit of revision 3: it carries no `doc_id`. */
@@ -400,5 +411,42 @@ describe("ReportProblemDialog", () => {
     expect(await screen.findByText("Reports are not available on this deployment yet.")).toBeVisible();
     expect(screen.queryByRole("button", { name: "File report" })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // Fails when a report of missing knowledge asks for a kind, reads an item, names a target
+  // or leaves out the search it was opened with.
+  it("files missing knowledge with the search and no item", async () => {
+    serve({ "knowledge.reports.submit": () => filed() });
+    const user = userEvent.setup();
+    render(<ReportProblemDialog place={PLACE} search={SEARCH} onClose={vi.fn()} />);
+    const box = await screen.findByRole("dialog", { name: "Report missing knowledge" });
+    expect(box).toHaveAccessibleDescription("Asks the namespace's administrators to add this. Nothing changes now.");
+    expect(within(box).queryByRole("radiogroup")).toBeNull();
+    expect(await fileButton()).toBeDisabled();
+    await put(user, "What is missing (required)", "No page on the refund policy of the annual plan.");
+    expect(await axeViolations(box)).toEqual([]);
+    await user.click(await fileButton());
+    expect(await screen.findByText("Problem report filed")).toBeVisible();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body).toEqual({
+      ...PLACE,
+      kind: "missing",
+      problem: "No page on the refund policy of the annual plan.",
+      search: SEARCH,
+    });
+    expect(calls[0].key).toBeTruthy();
+  });
+
+  // Fails when the entry under a search opens for a person who cannot file there.
+  it("offers missing knowledge to a writer only", async () => {
+    serve({});
+    useStore.setState({ whoami: whoami("VIEWER"), myNamespaces: [member("team", "viewer")] });
+    render(<ReportMissingButton place={PLACE} search={SEARCH} />);
+    const button = screen.getByRole("button", { name: "Report missing knowledge…" });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAccessibleDescription("Needs writer on team. An admin of it can grant that.");
+    await userEvent.click(button);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls).toEqual([]);
   });
 });

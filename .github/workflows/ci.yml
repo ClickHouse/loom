@@ -57,16 +57,20 @@ jobs:
     timeout-minutes: 10
     outputs:
       image: ${{ steps.resolve.outputs.image }}
+      oldest_image: ${{ steps.resolve.outputs.oldest_image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # `latest` moves; every job of this run takes the release it names now.
+      # `latest` moves; every job of this run takes the release it names now, and
+      # integration-oldest the newest patch release of the oldest minor Loom runs on.
       # Assigned first: a failed lookup then fails the step instead of writing "image=".
       - id: resolve
         run: |
           image=$(bash dev/clickhouse_release.sh)
+          oldest_image=$(bash dev/clickhouse_release.sh oldest)
           echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "oldest_image=$oldest_image" >> "$GITHUB_OUTPUT"
 
   lint:
     needs: validate-ref
@@ -104,7 +108,7 @@ jobs:
       - name: Install Go formatter for generated contracts
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
       - name: generated Go contracts are current
         run: python scripts/codegen/sdk_go_gen.py --check
@@ -778,7 +782,7 @@ jobs:
       - name: node --test (Cline hooks)
         run: node --test integrations/cline/tests/*.test.mjs
       - name: every hook, helper, shim and adapter script parses
-        run: for f in integrations/{claude-code-plugin,codex-plugin}/{hooks,lib,bin}/*.mjs integrations/cline/*.mjs integrations/grep-shim/bin/* integrations/grep-shim/lib/*.mjs; do node --check "$f"; done
+        run: for f in integrations/{claude-code-plugin,codex-plugin}/{hooks,lib,lib/adapters,bin}/*.mjs integrations/cline/*.mjs integrations/grep-shim/bin/* integrations/grep-shim/lib/*.mjs; do node --check "$f"; done
       - name: the Node launcher and the Cline hooks parse
         run: for f in integrations/{claude-code-plugin,codex-plugin}/bin/loom-node integrations/cline/hooks/*; do sh -n "$f"; done
       # The shim is installed by putting grep-shim/bin on PATH, and Cline runs
@@ -948,25 +952,31 @@ jobs:
       LOOM_CODE_ORG: ci
       LOOM_CODE_NAMESPACE: code-ci
       LOOM_CODE_REPO: example/ci
+    # The anchored steps are the ones integration-oldest and tenant-isolation run too
+    # (tenant-isolation-lite the first three).
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &integration_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Go for SDK live regressions
         if: matrix.part != 'isolation'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - &integration_python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - &integration_uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
-      - name: Install Loom from uv.lock (dev, code extras)
+      - &integration_install
+        name: Install Loom from uv.lock (dev, code extras)
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: |
@@ -975,9 +985,11 @@ jobs:
           # runs its turn against this job's server.
           uv pip install --python "$PWD/.venv/bin/python" --no-deps ./source_worker
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-      - name: Start ClickHouse (loom config + lemmagen dictionary)
+      - &integration_clickhouse
+        name: Start ClickHouse (loom config + lemmagen dictionary)
         run: bash dev/ci_start_clickhouse.sh
-      - name: Apply migrations
+      - &integration_migrate
+        name: Apply migrations
         id: migrate
         run: python -m server.cli migrate
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -1066,8 +1078,9 @@ jobs:
           done
           curl -sf http://127.0.0.1:5000/ >/dev/null
           echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
-      # Split ordinary integration cases over the parts. Signed mirror HTTP cases
-      # run in the authenticated isolation step below on every pull request.
+      # Split ordinary integration cases over the parts. Signed mirror HTTP cases run in the
+      # authenticated isolation step below on every pull request, and the two
+      # tenant-isolation files in the tenant-isolation job.
       - name: pytest (this part of tests/integration)
         if: matrix.part != 'isolation'
         env:
@@ -1078,6 +1091,8 @@ jobs:
           --ignore=tests/integration/test_mirror_checked_search_http.py
           --ignore=tests/integration/test_mirror_checked_list_http.py
           --ignore=tests/integration/test_usage_meter_requests.py
+          --ignore=tests/integration/test_cross_principal_leakage.py
+          --ignore=tests/integration/test_read_scope_isolation.py
           --junitxml="junit-integration-${SHARD_PART}.xml"
       # Also after a failure: the shard-weights job reads the part's seconds per test file.
       - name: Upload this part's test times
@@ -1170,10 +1185,11 @@ jobs:
           LOOM_TEST_ASSISTANT_OFFLINE: "1"
         run: >-
           pytest -q
-          tests/integration/test_cross_principal_leakage.py
+          tests/integration/test_conversation_reach.py
+          tests/integration/test_session_delete.py
+          tests/integration/test_own_namespace_recording.py
           tests/integration/test_assistant_history.py
           tests/integration/test_analysis_isolation.py
-          tests/integration/test_read_scope_isolation.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
           tests/integration/_sdk_handoff_ci.py
@@ -1196,10 +1212,12 @@ jobs:
           tests/integration/test_proposal_checks_requirement.py
           tests/integration/test_proposal_triage_set.py
           tests/integration/test_required_suite_shared_rows.py
+          tests/integration/test_document_suite_requirement.py
           tests/integration/test_copy_rules_stored.py
           tests/integration/test_copy_rule_erasure.py
           tests/integration/test_copy_rule_unattended.py
           tests/integration/test_copy_rule_runs_worker.py
+          tests/integration/test_instructions.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot).
       - name: Boot control plane with the history policy enforced
@@ -1240,6 +1258,74 @@ jobs:
             server-auth.log
             server-policy.log
             extractor.log
+
+  # The integration cases whose behaviour depends on the ClickHouse release
+  # (`-m oldest_clickhouse`), on the newest patch release of the oldest minor Loom runs
+  # on, migrated from empty. The numbered parts above run the same cases on the release
+  # `latest` names. No `make schema-check` here: schemas/schema.sql is the dump of that
+  # release, and the oldest one lacks a table setting and a codec that dump names, so
+  # its own dump differs.
+  integration-oldest:
+    name: pytest integration on the oldest ClickHouse release
+    needs: [validate-ref, clickhouse]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # The posture of the integration job's numbered parts on the other release:
+    # tests/unit/test_ci_clickhouse_pin.py holds the two envs equal but for the image.
+    env:
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.oldest_image }}
+      LOOM_CH_HOST: localhost
+      LOOM_CH_PORT: "8123"
+      LOOM_CH_USER: loom
+      LOOM_CH_READER_USER: loom_reader
+      LOOM_CH_PASSWORD: loomdev
+      LOOM_CH_DATABASE: loom
+      LOOM_CH_SECURE: "false"
+      LOOM_AUTH_REQUIRED: "false"
+      LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
+      LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
+      LOOM_BASE_URL: http://localhost:7777
+      LOOM_EMBEDDING_MODEL: fake-ngram-1024
+      LOOM_LLM_PROVIDER: fake
+      LOOM_LATENCY_BUDGET_MULTIPLIER: "10"
+      LOOM_MEMORY_WEBHOOK_ALLOW_HTTP: "true"
+      LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS: "127.0.0.1"
+      LOOM_MEMORY_WEBHOOK_REFRESH_SECONDS: "1"
+      LOOM_BACKGROUND_WORKERS: "off"
+      LOOM_INSTANCE_LABEL: "ci:integration"
+      LOOM_CODE_ORG: ci
+      LOOM_CODE_NAMESPACE: code-ci
+      LOOM_CODE_REPO: example/ci
+    steps:
+      - *integration_checkout
+      - *integration_python
+      - *integration_uv
+      - *integration_install
+      - *integration_clickhouse
+      - *integration_migrate
+      - name: Boot control plane
+        run: |
+          LOOM_WEB_WORKERS=3 nohup sh scripts/serve.sh > server.log 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -fsS http://localhost:7777/v1/health && exit 0
+            sleep 1
+          done
+          echo "control plane never became healthy"
+          tail -100 server.log
+          exit 1
+      # The two tenant-isolation files run in the tenant-isolation job alone.
+      - name: pytest (the cases marked oldest_clickhouse)
+        run: >-
+          pytest tests/integration -q --durations=20 -m oldest_clickhouse
+          --ignore=tests/integration/test_cross_principal_leakage.py
+          --ignore=tests/integration/test_read_scope_isolation.py
+      - name: Upload server log on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-log-oldest
+          path: server.log
 
   # The seconds per test file of both suites, which the next split balances by when
   # the artifact is committed as tests/shard_weights.json (tests/_shards.py), and those
@@ -1469,6 +1555,8 @@ jobs:
           tests/integration/test_worker_authorize_routes.py
           tests/integration/test_worker_disconnect.py
           tests/integration/test_worker_setup_ops.py
+          tests/integration/test_worker_source_controls.py
+          tests/integration/test_worker_source_hints.py
           tests/integration/test_pg_durable_publish.py
           tests/integration/test_pg_pipeline_metrics.py
           tests/integration/test_pg_retention_sweeps.py
@@ -1489,16 +1577,21 @@ jobs:
           tests/integration/test_knowledge_ingest_queue.py
           tests/integration/test_knowledge_sharing.py
           tests/integration/test_knowledge_restore.py
+          tests/integration/test_document_suite_requirement.py
           tests/integration/test_restored_memory_ids.py
           tests/integration/test_instance_consolidation.py
           tests/integration/test_memory_import.py
-          tests/integration/test_cross_principal_leakage.py
           tests/integration/test_memory_get.py
+          tests/integration/test_structured_value_strings.py
           tests/integration/test_served_reads.py
           tests/integration/test_read_receipts.py
           tests/integration/test_stewardship.py
           tests/integration/test_proposal_checks_requirement.py
           tests/integration/test_proposal_triage_set.py
+          tests/integration/test_proposals_listing.py
+          tests/integration/test_proposal_citations.py
+          tests/integration/test_proposal_advice.py
+          tests/integration/test_proposal_triage.py
           tests/integration/test_documented_pending_edit_count.py
           tests/integration/test_required_suite_write_gate.py
           tests/integration/test_required_suite_batches.py
@@ -1511,12 +1604,14 @@ jobs:
           tests/integration/test_memory_precondition.py
           tests/integration/test_memory_delete_list.py
           tests/integration/test_memory_conflicts.py
+          tests/integration/test_restate_flags.py
           tests/integration/test_memory_touch.py
           tests/integration/test_memory_amend.py
           tests/integration/test_memory_history_redact.py
           tests/integration/test_memory_expiry.py
           tests/integration/test_memory_promote.py
           tests/integration/test_memory_search.py
+          tests/integration/test_query_vector_once.py
           tests/integration/test_served_status_fixture.py
           tests/integration/test_memory_apply.py
           tests/integration/test_corrections_apply.py::test_accept_under_the_postgres_authority_publishes_once
@@ -1529,6 +1624,10 @@ jobs:
           tests/integration/test_bulk_conflicts.py
           tests/integration/test_blacklist.py
           tests/integration/test_idempotency.py
+          tests/integration/test_memory_move_rename.py
+          tests/integration/test_history_rejection_reason.py
+          tests/integration/test_redact_clears_rejection_reason.py
+          tests/integration/test_graph_walk_support.py
           tests/integration/test_erasure.py
           tests/integration/test_erasure_mirror_mark.py
           tests/integration/test_sql_surface_live_ch.py
@@ -1597,6 +1696,8 @@ jobs:
           tests/integration/test_past_time_scenarios.py
           tests/integration/test_past_time_questions.py
           tests/integration/test_past_time_faults.py::test_a_delivery_that_has_not_cleared_refuses_the_read
+          tests/integration/test_graph_single_valued_settle.py::test_a_delete_under_postgres_is_settled_by_the_process_that_publishes_it
+          tests/integration/test_graph_single_valued_settle.py::test_a_row_that_holds_again_under_postgres_is_settled_once_it_is_published
       # Also after a failure: the part's seconds per test file. The shard-weights job
       # merges the Postgres 18 parts'.
       - name: Upload this part's test times
@@ -1770,13 +1871,12 @@ jobs:
           echo "auth-on control plane never became healthy"
           tail -100 server-auth.log
           exit 1
-      # The isolation files that write or read memory. Two read-scope tests seed
-      # superseded and duplicate rows by writing ClickHouse directly, rows the Postgres
-      # authority never held, and the isolation part's other files (run claims, the
-      # extraction queue, projection failures) hold no Postgres row: they run on the
-      # ClickHouse job. Of the copy rule runs, one test reads its proposal back through
-      # the Postgres read paths and one looks a `served_to` rule's receipts up by the
-      # authority's heads; the others read ClickHouse rows and run on that job.
+      # The isolation part's files that write or read memory; the two tenant-isolation files
+      # run in the tenant-isolation job. The part's other files (run claims, the extraction
+      # queue, projection failures) hold no Postgres row: they run on the ClickHouse job. Of
+      # the copy rule runs, one test reads its proposal back through the Postgres read paths
+      # and one looks a `served_to` rule's receipts up by the authority's heads; the others
+      # read ClickHouse rows and run on that job.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -1785,8 +1885,6 @@ jobs:
           LOOM_CH_ANALYSIS_PROBE_INTERVAL_S: "10"
         run: >-
           pytest -q
-          tests/integration/test_cross_principal_leakage.py
-          tests/integration/test_read_scope_isolation.py
           tests/integration/test_session_briefs.py
           tests/integration/test_token_mint.py
           tests/integration/_sdk_handoff_ci.py
@@ -1802,14 +1900,15 @@ jobs:
           tests/integration/test_copy_rule_runs_worker.py::test_a_scheduled_pass_proposes_under_the_postgres_authority
           tests/integration/test_copy_rule_runs_worker.py::test_a_pass_stopped_between_a_rules_writes_and_its_run_record_copies_nothing_twice
           tests/integration/test_copy_rule_preview.py::test_a_rule_with_served_to_runs_under_the_postgres_authority
-          -k "not test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope
-          and not test_a_superseded_hit_never_names_a_successor_outside_the_scope"
       # Last in each storage part: `loom reconcile` acts on the whole database, the
-      # part's storage tests' rows included, so it runs after them in its file's order.
+      # part's storage tests' rows included, so it runs after them in its files' order.
       # Every part runs it, so it reconciles what each storage file leaves behind.
       - name: pytest (loom reconcile drills)
         if: ${{ !cancelled() && matrix.profile == 'storage' }}
-        run: pytest -q -p no:randomly tests/integration/test_restore_reconcile.py
+        run: >-
+          pytest -q -p no:randomly
+          tests/integration/test_restore_reconcile.py
+          tests/integration/test_worker_restore_reconcile.py
       - name: Upload server log on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1818,6 +1917,169 @@ jobs:
           path: |
             server.log
             server-auth.log
+
+  # Tenant isolation: the two files that send every op under a token narrowed to one user
+  # and probe every read across principals, whole, against a server that requires auth, once
+  # per mode. Each mode is its own check, so a red one is an isolation failure and nothing
+  # else; no other step runs these files and they take no `-k`
+  # (tests/unit/test_isolation_gate_census.py). Loom Lite's check is tenant-isolation-lite.
+  tenant-isolation:
+    name: tenant isolation (${{ matrix.mode }})
+    needs: [validate-ref, clickhouse]
+    runs-on: ubuntu-latest
+    # The two files take about a quarter of an hour in each mode, before the setup.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: clickhouse
+          # The oldest supported major and the newest.
+          - mode: postgres-16
+            postgres: "16"
+          - mode: postgres-18
+            postgres: "18"
+    env:
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+      LOOM_CH_HOST: localhost
+      LOOM_CH_PORT: "8123"
+      LOOM_CH_USER: loom
+      LOOM_CH_READER_USER: loom_reader
+      LOOM_CH_PASSWORD: loomdev
+      LOOM_CH_DATABASE: loom
+      LOOM_CH_SECURE: "false"
+      LOOM_AUTH_REQUIRED: "true"
+      LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
+      LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
+      LOOM_BASE_URL: http://localhost:7777
+      LOOM_EMBEDDING_MODEL: fake-ngram-1024
+      LOOM_LLM_PROVIDER: fake
+      LOOM_LATENCY_BUDGET_MULTIPLIER: "10"
+      LOOM_BACKGROUND_WORKERS: "off"
+      LOOM_INSTANCE_LABEL: "ci:tenant-isolation"
+      # The assistant on its offline provider, which calls no model.
+      LOOM_ASSISTANT_ENABLED: "true"
+      LOOM_ASSISTANT_PROVIDER: fake
+      # The deployment's default code namespace, which the leakage file's code-scope cases
+      # resolve bare code.* calls to.
+      LOOM_CODE_ORG: ci
+      LOOM_CODE_NAMESPACE: code-ci
+      LOOM_CODE_REPO: example/ci
+    steps:
+      - *integration_checkout
+      - *integration_python
+      - *integration_uv
+      - *integration_install
+      - *integration_clickhouse
+      # integration-postgres's storage settings: a synchronous standby, the cells router's
+      # directory beside the cell's database, and the smallest pool and session caps boot
+      # accepts, so a request path that holds both pooled connections while it waits for a
+      # third waits out the 5 s and fails its test.
+      - name: Start Postgres with a synchronous standby
+        if: matrix.postgres
+        env:
+          LOOM_PG_IMAGE: postgres:${{ matrix.postgres }}
+        run: |
+          bash dev/ci_start_postgres.sh
+          docker exec loom-pg psql -U loom -d loom -qc "CREATE DATABASE loom_router"
+          {
+            echo "LOOM_STORAGE_AUTHORITY=postgres"
+            echo "LOOM_PG_DSN=postgres://loom:loomdev@localhost:5432/loom"
+            echo "LOOM_ROUTER_PG_DSN=postgres://loom:loomdev@localhost:5432/loom_router"
+            echo "LOOM_PG_POOL_MAX_SIZE=2"
+            echo "LOOM_PG_DEDICATED_MAX_SESSIONS=1"
+            echo "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS=1"
+            echo "LOOM_PG_ACQUIRE_WAIT_MS=5000"
+          } >> "$GITHUB_ENV"
+      - *integration_migrate
+      # The service in front of Loom that signs a token per end user: the server trusts its
+      # fresh key (LOOM_JWT_END_USER_ISSUERS_JSON) and the tests sign with it.
+      - name: Test end-user issuer
+        run: python -m tests.end_user_issuer "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Start the reference extractor
+        run: |
+          token="$(openssl rand -hex 24)"
+          echo "::add-mask::$token"
+          (cd extractor && LOOM_EXTRACTOR_TOKEN="$token" LOOM_EXTRACTOR_PORT=8790 \
+            nohup python -m loom_extractor > "$GITHUB_WORKSPACE/extractor.log" 2>&1 &)
+          for _ in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8790/healthz >/dev/null && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8790/healthz >/dev/null || { tail -50 extractor.log; exit 1; }
+          echo "LOOM_DOCUMENT_EXTRACTOR_URL=http://127.0.0.1:8790" >> "$GITHUB_ENV"
+          echo "LOOM_DOCUMENT_EXTRACTOR_TOKEN=$token" >> "$GITHUB_ENV"
+      # Several web processes, as the image runs: a session's calls land on different ones.
+      - name: Boot control plane
+        run: |
+          LOOM_WEB_WORKERS=3 nohup sh scripts/serve.sh > server.log 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -fsS http://localhost:7777/v1/health && exit 0
+            sleep 1
+          done
+          echo "control plane never became healthy"
+          tail -100 server.log
+          exit 1
+      - name: pytest tenant isolation
+        run: >-
+          pytest -q
+          tests/integration/test_cross_principal_leakage.py
+          tests/integration/test_read_scope_isolation.py
+      - name: Upload server log on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-log-tenant-isolation-${{ matrix.mode }}
+          path: |
+            server.log
+            extractor.log
+
+  # Tenant isolation on Loom Lite: the same two files against the Lite server on embedded
+  # chDB, which starts its own extractor, with auth on (tests/integration/_lite_server.py).
+  tenant-isolation-lite:
+    name: tenant isolation (chdb)
+    needs: validate-ref
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # Off until the chdb-core release Lite pins (lite/pyproject.toml) is on PyPI, where
+      # every install of Lite comes from. The pull request that turns the check on deletes
+      # this switch and the conditions on it, and is the check's first run.
+      CHDB_CHECK: "off"
+    steps:
+      - name: The chdb check is off
+        if: env.CHDB_CHECK != 'on'
+        run: >-
+          echo "::notice title=tenant isolation (chdb) is off::It runs nothing until the
+          chdb-core release Lite pins is on PyPI (CHDB_CHECK in ci.yml)."
+      - *integration_checkout
+      - *integration_python
+      - *integration_uv
+      - name: Install Loom from uv.lock (dev, code extras) and the engine Lite pins
+        if: env.CHDB_CHECK == 'on'
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: |
+          uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+          engine=$(sed -n 's/^ *"\(chdb-core==[^"]*\)".*/\1/p' lite/pyproject.toml)
+          uv pip install --python "$PWD/.venv/bin/python" "$engine"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Test end-user issuer
+        if: env.CHDB_CHECK == 'on'
+        run: python -m tests.end_user_issuer "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: pytest tenant isolation on Loom Lite
+        if: env.CHDB_CHECK == 'on'
+        run: >-
+          python -m tests.integration._lite_server --auth --keep -q
+          tests/integration/test_cross_principal_leakage.py
+          tests/integration/test_read_scope_isolation.py
+      - name: Upload server log on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-log-tenant-isolation-chdb
+          path: /tmp/loom-lite-it-*/*.log
 
   mixed-version:
     needs: [validate-ref, clickhouse]

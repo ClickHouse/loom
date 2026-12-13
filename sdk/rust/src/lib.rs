@@ -242,6 +242,7 @@ mod credentials_lock;
 mod error;
 mod knowledge_files;
 mod knowledge_path;
+mod machine;
 mod models;
 mod operations;
 mod retry;
@@ -269,6 +270,7 @@ pub use knowledge_files::{
     FileIngestOptions, IngestContext, IngestWaitOptions, KnowledgeUploadOptions,
     KnowledgeUploadOutput,
 };
+pub use machine::MachineLogin;
 pub use models::*;
 pub use retry::{RetryPolicy, RetryTimeouts};
 pub use routes::{Method, RouteRequest, RouteResponse};

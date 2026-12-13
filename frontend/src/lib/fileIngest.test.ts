@@ -12,7 +12,7 @@ vi.mock("../api", async (importOriginal) => ({
   knowledgeIngestStatus: vi.fn(),
 }));
 import { ingestKnowledge, type KnowledgeFormats, knowledgeIngestStatus, uploadKnowledgeFile } from "../api";
-import { FollowLost, fileVerdict, ingestClock, ingestFile, ingestStep } from "./fileIngest";
+import { FollowLost, fileVerdict, heldBySuite, ingestClock, ingestFile, ingestStep } from "./fileIngest";
 
 const realSleep = ingestClock.sleep;
 
@@ -90,6 +90,19 @@ describe("ingestStep", () => {
     expect(ingestStep(s("failed", { error_code: "format_mismatch", error_message: "not a PDF" }))).toBe(
       "Failed (format_mismatch): not a PDF",
     );
+  });
+
+  it("a job a suite holds is not worded as a failure", () => {
+    const sentence =
+      "'docs/refunds.md' is held by required regression suite 'finance' (revision 3): an administrator of the " +
+      `namespace records passing results for content hash ${"51".repeat(32)} with ` +
+      "knowledge.suites.submit_results (source_uri), then send the same write again.";
+    const held = s("failed", { error_code: "checks_required", error_message: sentence });
+    expect(ingestStep(held)).toBe(`Held by a required regression suite: ${sentence}`);
+    expect(heldBySuite(held)).toBe(true);
+    // Any other failed job, and a job that has not ended, is not a hold.
+    expect(heldBySuite(s("failed", { error_code: "format_mismatch" }))).toBe(false);
+    expect(heldBySuite(s("pending", { error_code: "checks_required" }))).toBe(false);
   });
 });
 

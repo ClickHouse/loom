@@ -93,10 +93,10 @@ async function region() {
   return screen.findByRole("region", { name: "From namespaces you took up" });
 }
 
-/** The arguments of a search call, without the abort signal. */
+/** The arguments of a search call, without the abort signal and the request id listener. */
 function sent(call: number) {
   const [identity, query, opts] = searchMemory.mock.calls[call];
-  const { signal: _signal, ...rest } = opts;
+  const { signal: _signal, onRequestId: _heard, ...rest } = opts;
   return { identity, query, opts: rest };
 }
 

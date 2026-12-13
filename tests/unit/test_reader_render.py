@@ -269,3 +269,68 @@ def test_an_incomplete_dispute_ends_its_last_printed_definition_with_the_note() 
     assert DISPUTE_UNSHOWN not in first and DISPUTE_READ not in first
     assert last.endswith(f"ninety{DISPUTE_READ}{DISPUTE_UNSHOWN}")
     assert last.count(DISPUTE_READ) == 1 and last.count(DISPUTE_UNSHOWN) == 1
+
+
+def test_an_undecided_hit_is_labelled_under_the_legend() -> None:
+    from server.memory.domain import served_label
+
+    guidance = {"next_step": "validate_lead"}
+    hits = [
+        {
+            "memory_key": "ci_cache_redis_sidecar",
+            "memory_type": "decision",
+            "content_excerpt": "Move CI caching to a Redis sidecar — floated by the assistant",
+            "created_at": "2026-12-09",
+            "stage": "undecided",
+            "said_by": "assistant",
+            "use_guidance": guidance,
+        },
+        {
+            "memory_key": "pinned_idea",
+            "memory_type": "decision",
+            "content_excerpt": "Pin exact versions — floated by the assistant",
+            "created_at": "2026-12-08",
+            "stage": "decided",
+            "use_guidance": guidance,
+        },
+    ]
+    block = render_reader_block(hits)
+    parts = block.split("\n\n")
+    assert parts[0] == served_label.legend(["(undecided, said=assistant)"])
+    # a step beside the label would be a second instruction on the line
+    assert parts[1] == (
+        "[2026-12-09] [ci_cache_redis_sidecar] (decision) (undecided, said=assistant) "
+        "Move CI caching to a Redis sidecar — floated by the assistant"
+    )
+    # a decided row prints the option alone, with its step
+    assert (
+        parts[2] == "[2026-12-08] [pinned_idea] [use: validate_lead] (decision) Pin exact versions"
+    )
+    assert served_label.legend([]) == "" and "undecided" not in render_reader_block(hits[1:])
+
+
+def test_teammate_marked_hit_names_writer_and_clause(monkeypatch: Any) -> None:
+    """Fails when the reader block serves a teammate's out-of-date hit as the caller's to
+    fix: with sign-in its paragraph names its writer before the label and the legend says
+    a line with `by=` is a teammate's; the caller's own marked hit prints neither."""
+    from server.memory.domain import served_label
+    from server.settings import settings
+    from tests.unit.test_loom_search_mcp_render import _marked_hits
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "gateway")
+    paras = render_reader_block(_marked_hits()).split("\n\n")
+    assert paras[1] == f"{served_label.OUT_OF_DATE_PART}{served_label.OTHERS_CLAUSE}."
+    assert paras[2:] == [
+        "[2026-03-02 10:00] [auth] (semantic) by=human:ana (out of date: PR #12 merged"
+        " 2026-12-09) Auth refactor waits on PR #12.",
+        "[2026-03-02 10:00] [login] (semantic) (out of date: issue #7 closed 2026-12-08)"
+        " Login is flaky until issue #7 is fixed.",
+    ]
+    # the caller's own marked hit alone: the label and the legend, no writer and no clause
+    paras = render_reader_block(_marked_hits(teammate=False)).split("\n\n")
+    assert paras == [
+        f"{served_label.OUT_OF_DATE_PART}.",
+        "[2026-03-02 10:00] [login] (semantic) (out of date: issue #7 closed 2026-12-08)"
+        " Login is flaky until issue #7 is fixed.",
+    ]

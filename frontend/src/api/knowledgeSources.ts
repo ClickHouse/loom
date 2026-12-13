@@ -1,9 +1,11 @@
 // The `knowledge.source.*` client, imported from here rather than through the `api.ts`
 // barrel (as `api/tasks.ts`): a re-export there adds bytes to the boot chunk, and only the
 // repository card's Sources facet and its dialogs call these.
-import { post } from "../api";
+import { LONG_CALL_MS, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import type {
+  AccessRule,
+  CapabilityKey,
   KnowledgeSourceAddResult,
   KnowledgeSourceCheckResult,
   KnowledgeSourceDetail,
@@ -143,6 +145,144 @@ export async function syncKnowledgeSourceNow(
   });
 }
 
+/** A worker source as its preview and its registration take it. `replaces`: the id of the
+ *  caller's own source of this name whose selection the request replaces; every other
+ *  field but `selection` is then that source's own. */
+export interface WorkerSourceSetupBody {
+  name: string;
+  worker_id: string;
+  profile_digest: string;
+  connection_id: string;
+  mode: "live" | "snapshot" | "selected_refresh";
+  /** Seconds between refreshes of a `selected_refresh` source; null for another mode. */
+  interval_seconds: number | null;
+  team_access: boolean;
+  /** The exact resources the source reads, in order. */
+  selection: { type: "resource"; id: string }[];
+  /** Left out by a first registration. */
+  replaces?: string;
+}
+
+/** What a preview answers: with `ok`, what the source reads and keeps, the proof a
+ *  registration sends back (`fingerprint`, `evidence`, usable until `expires_at`, Unix
+ *  seconds) and what a replacement changes. Any other status carries nothing else. */
+export interface WorkerSourcePreview {
+  status: string;
+  reader_policy?: string | null;
+  stores_copy?: boolean | null;
+  disclosure?: string | null;
+  selected?: number | null;
+  fingerprint?: string | null;
+  evidence?: string | null;
+  expires_at?: number | null;
+  /** Resources the new selection adds, drops and shares with the held one. */
+  adds?: number | null;
+  removes?: number | null;
+  keeps?: number | null;
+  /** Whether each member who linked the source must link it again. */
+  team_links_end?: boolean | null;
+  /** Stored copies the new selection does not hold, which the next turn removes. */
+  retiring?: number | null;
+}
+
+export interface WorkerSourceRegistered {
+  status: string;
+  source_id?: string | null;
+  name?: string | null;
+  /** What a replacement does to the stored copies: `retiring`, `kept` or `none`. */
+  copies?: string | null;
+  retiring?: number | null;
+}
+
+/** Check a worker source's selection through the caller's own account; nothing is
+ *  written. The server proves access to each resource inside the call, which outlasts the
+ *  default bound for a large selection, so the call takes the long one, and the caller's
+ *  signal still cancels it. */
+export function previewWorkerSource(
+  id: Ns,
+  setup: WorkerSourceSetupBody,
+  opts: RequestOpts = {},
+): Promise<WorkerSourcePreview> {
+  const bound = AbortSignal.timeout(LONG_CALL_MS);
+  return post(
+    "/v1/knowledge.source.worker_preview",
+    { org: id.org, namespace: id.namespace, ...setup },
+    opts.signal ? AbortSignal.any([opts.signal, bound]) : bound,
+  );
+}
+
+/** Register the worker source a preview showed, with that preview's proof. */
+export function registerWorkerSource(
+  id: Ns,
+  setup: WorkerSourceSetupBody,
+  fingerprint: string,
+  evidence: string,
+): Promise<WorkerSourceRegistered> {
+  return post("/v1/knowledge.source.worker_register", {
+    org: id.org,
+    namespace: id.namespace,
+    ...setup,
+    fingerprint,
+    evidence,
+  });
+}
+
+/** A source's assignment to a worker subject, as the assignment and its preview take it:
+ *  the whole assignment is sent each time, and the server changes the stored one to it. */
+export interface SourceAssignment {
+  name: string;
+  worker_subject: string;
+  reader: string;
+  ref: string;
+  generation: number;
+  profile_digest: string;
+  /** `selected`: the items are the documents; `listed`: the one item is a container. */
+  selection: string;
+  changed_since: boolean;
+  items: { id: string }[];
+  max_documents: number;
+  paused: boolean;
+}
+
+/** What an assignment would do: whether it makes or changes the source, who reads the
+ *  copies, whether a copy is stored, whether later matches are included and how many
+ *  items it names. */
+export interface AssignmentPreview {
+  name: string;
+  source_id: string;
+  created: boolean;
+  changed: boolean;
+  access_rule: AccessRule;
+  stores_copy: boolean;
+  includes_later_matches: boolean;
+  item_count: number;
+}
+
+export interface AssignmentSaved {
+  name: string;
+  source_id: string;
+  created: boolean;
+  changed: boolean;
+}
+
+/** Preview an assignment with the assignment's own checks; nothing is written. */
+export function previewAssignment(
+  id: Ns,
+  assignment: SourceAssignment,
+  opts: RequestOpts = {},
+): Promise<AssignmentPreview> {
+  return post(
+    "/v1/knowledge.source.worker_assign_preview",
+    { org: id.org, namespace: id.namespace, ...assignment },
+    opts.signal,
+  );
+}
+
+/** Send a source's whole assignment; only the subject that assigned it is answered. */
+export function assignSource(id: Ns, assignment: SourceAssignment): Promise<AssignmentSaved> {
+  return post("/v1/knowledge.source.worker_assign", { org: id.org, namespace: id.namespace, ...assignment });
+}
+
 /** Position in a collection's ordered worker profile list: an answer's `next_page`. */
 export interface WorkerProfileCursor {
   worker_id: string;
@@ -196,6 +336,86 @@ export function disconnectWorkerAccount(
   return post(
     "/v1/knowledge.source.worker_disconnect",
     { org, namespace, worker_id: workerId, profile_digest: profileDigest },
+    opts.signal,
+  );
+}
+
+/** What the server behind a worker account supports. With `ok`, a word for each key:
+ *  `supported`, `unsupported` or `unknown`; any other status carries none. */
+export type WorkerCapabilities = { status: string } & Partial<Record<CapabilityKey, string | null>>;
+
+/** One worker account: its worker, its profile and the caller's own connection on it. */
+export interface WorkerAccountIds {
+  workerId: string;
+  profileDigest: string;
+  connectionId: string;
+}
+
+/** Ask the worker what the server behind the caller's own account supports. The answer is
+ *  returned as sent and kept nowhere: each call asks the worker again. */
+export function workerCapabilities(
+  org: string,
+  namespace: string,
+  account: WorkerAccountIds,
+  opts: RequestOpts = {},
+): Promise<WorkerCapabilities> {
+  return post(
+    "/v1/knowledge.source.worker_capabilities",
+    {
+      org,
+      namespace,
+      worker_id: account.workerId,
+      profile_digest: account.profileDigest,
+      connection_id: account.connectionId,
+    },
+    opts.signal,
+  );
+}
+
+/** One resource of a worker account: the exact id a selection names, and the server's
+ *  title for it. */
+export interface WorkerResource {
+  id: string;
+  title: string;
+}
+
+export type WorkerResourcesStatus =
+  | "ok"
+  | "denied"
+  | "reconnect"
+  | "unsupported"
+  | "overloaded"
+  | "timeout"
+  | "unavailable";
+
+/** One page of an account's resources. `next_cursor` reads the page after it, with the
+ *  same query. `complete` says this page is the last the server offers and holds every row
+ *  of it; without it the pages read may not be everything. Only `ok` carries rows. */
+export interface WorkerResourcesPage {
+  status: WorkerResourcesStatus;
+  items: WorkerResource[];
+  next_cursor?: string | null;
+  complete?: boolean;
+}
+
+/** List the resources of the caller's own worker account, or search them with `query`.
+ *  The answer is returned as sent and kept nowhere: each call asks the worker again. */
+export function listWorkerResources(
+  id: Ns,
+  account: WorkerAccountIds,
+  opts: { query?: string; cursor?: string | null; signal?: AbortSignal } = {},
+): Promise<WorkerResourcesPage> {
+  return post(
+    "/v1/knowledge.source.worker_resources",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      worker_id: account.workerId,
+      profile_digest: account.profileDigest,
+      connection_id: account.connectionId,
+      query: opts.query ?? "",
+      ...(opts.cursor ? { cursor: opts.cursor } : {}),
+    },
     opts.signal,
   );
 }

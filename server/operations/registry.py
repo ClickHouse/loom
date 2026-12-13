@@ -12,7 +12,10 @@ from __future__ import annotations
 
 from server.assistant.api import ops as assistant
 from server.code.api import ops as code
+from server.code.api import ops_agent_use as code_agent_use
 from server.code.api import ops_coverage_watch as code_watch
+from server.code.api import ops_diagram as code_diagram
+from server.code.api import ops_repo_groups as code_repo_groups
 from server.erasure.api import ops as erasure
 from server.help.api import ops as help_docs
 from server.identity.api import ops_admin_users as admin_users
@@ -31,6 +34,7 @@ from server.insights.api import ops_audit as audit
 from server.insights.api import ops_cost as cost
 from server.insights.api import ops_mentor as mentor
 from server.insights.api import ops_ops as ops
+from server.insights.api import ops_sql_access as sql_access
 from server.insights.api import ops_ui as ui
 from server.knowledge.api import ops_citations as knowledge_citations
 from server.knowledge.api import ops_connections as connections
@@ -108,6 +112,7 @@ _OPERATION_MODULES = (
     erasure,
     cost,
     analysis,
+    sql_access,
     assistant,
     decision,
     demonstrate,
@@ -135,6 +140,9 @@ _OPERATION_MODULES = (
     calibration,
     code,
     code_watch,
+    code_repo_groups,
+    code_diagram,
+    code_agent_use,
     policy,
     tracker,
     task,

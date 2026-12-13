@@ -1155,26 +1155,26 @@ describe("Suites", () => {
     expect(suiteAddress()).toBeNull();
   });
 
-  // Fails if the switch is named for the acceptance of a proposal alone: it holds every
-  // write of new text under the suite's keys.
-  it("the switch says new text under these keys needs passing results", async () => {
+  // Fails if the switch is named for the acceptance of a proposal alone, or for keys
+  // alone: it holds every write of new text under the suite's keys and its documents.
+  it("the switch names keys and documents", async () => {
     const user = userEvent.setup();
     await openSuite(user);
     expect(
-      screen.getByRole("switch", { name: "Require passing results for new text under these keys" }),
+      screen.getByRole("switch", { name: "Require passing results for new text under these keys and documents" }),
     ).not.toBeChecked();
     expect(screen.queryByRole("switch", { name: /to accept a proposal/ })).toBeNull();
   });
 
   // Fails if the hint stops listing the writes that are held, the promotion to shared
-  // memory among them, or names a route as not checked.
+  // memory and a document write among them, or names a route as not checked.
   it("the hint says every write is checked", async () => {
     const user = userEvent.setup();
     await openSuite(user);
     expect(
-      screen.getByRole("switch", { name: "Require passing results for new text under these keys" }),
+      screen.getByRole("switch", { name: "Require passing results for new text under these keys and documents" }),
     ).toHaveAccessibleDescription(
-      "Every write of new text under these keys is refused until passing results are recorded for that text: a direct write, an update, a restore, a copy, an accepted proposal and a promotion to shared memory.",
+      "Every write of new text under these keys and documents is refused until passing results are recorded for that text: a direct write, an update, a restore, a copy, an accepted proposal and a promotion to shared memory, and a document upload, edit, restore, move or sync.",
     );
   });
 
@@ -1183,10 +1183,12 @@ describe("Suites", () => {
   it("publishing a required suite says writes are refused until results exist", async () => {
     const user = userEvent.setup();
     await openSuite(user);
-    await user.click(screen.getByRole("switch", { name: "Require passing results for new text under these keys" }));
+    await user.click(
+      screen.getByRole("switch", { name: "Require passing results for new text under these keys and documents" }),
+    );
     await user.click(screen.getByRole("button", { name: "Publish (1)" }));
     expect(await screen.findByRole("dialog", { name: "Publish finance?" })).toHaveAccessibleDescription(
-      "These changes are published together, as the suite's next revision. Results recorded for revision 3 stop counting; every write of new text under these keys is refused until results are recorded for revision 4.",
+      "These changes are published together, as the suite's next revision. Results recorded for revision 3 stop counting; every write of new text under these keys and documents is refused until results are recorded for revision 4.",
     );
   });
 
@@ -1202,7 +1204,9 @@ describe("Suites", () => {
     await user.click(within(await rowOf("finance")).getByRole("button", { name: "finance" }));
     await screen.findByRole("heading", { level: 1, name: "finance" });
 
-    const toggle = screen.getByRole("switch", { name: "Require passing results for new text under these keys" });
+    const toggle = screen.getByRole("switch", {
+      name: "Require passing results for new text under these keys and documents",
+    });
     expect(toggle).not.toBeChecked();
     await user.click(toggle);
     expect(toggle).toBeChecked();
@@ -1216,7 +1220,9 @@ describe("Suites", () => {
     const dialog = await screen.findByRole("dialog", { name: "Publish finance?" });
     expect(
       within(
-        within(dialog).getByRole("list", { name: "Require passing results for new text under these keys" }),
+        within(dialog).getByRole("list", {
+          name: "Require passing results for new text under these keys and documents",
+        }),
       ).getByText("Turned on"),
     ).toBeInTheDocument();
     // The read after the publish answers the revision it wrote.
@@ -1232,7 +1238,9 @@ describe("Suites", () => {
     expect(await screen.findByText("Published revision 4")).toBeInTheDocument();
     expect(screen.queryByText(/did not take the requirement/)).toBeNull();
     // The answer's requirement is the suite's now: the switch is on with nothing unpublished.
-    expect(screen.getByRole("switch", { name: "Require passing results for new text under these keys" })).toBeChecked();
+    expect(
+      screen.getByRole("switch", { name: "Require passing results for new text under these keys and documents" }),
+    ).toBeChecked();
     expect(screen.getByRole("button", { name: "Publish" })).toHaveAttribute("aria-disabled", "true");
   });
 
@@ -1243,7 +1251,9 @@ describe("Suites", () => {
     vi.mocked(publishSuite).mockResolvedValue({ written: false, conflict: false, revision: 3 });
     const user = userEvent.setup();
     await openSuite(user);
-    await user.click(screen.getByRole("switch", { name: "Require passing results for new text under these keys" }));
+    await user.click(
+      screen.getByRole("switch", { name: "Require passing results for new text under these keys and documents" }),
+    );
     await publishNow(user, "Publish (1)");
     await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
     expect(vi.mocked(publishSuite).mock.calls[0][3]).toMatchObject({ required: true });
@@ -1251,7 +1261,7 @@ describe("Suites", () => {
       "This server did not take the requirement: it runs a release that does not check a required suite. A write of new text or an acceptance on these keys needs no results.",
     );
     expect(
-      screen.getByRole("switch", { name: "Require passing results for new text under these keys" }),
+      screen.getByRole("switch", { name: "Require passing results for new text under these keys and documents" }),
     ).not.toBeChecked();
   });
 
@@ -1263,7 +1273,9 @@ describe("Suites", () => {
     vi.mocked(publishSuite).mockResolvedValue({ written: true, conflict: false, revision: 4 });
     const user = userEvent.setup();
     await openSuite(user);
-    const toggle = screen.getByRole("switch", { name: "Require passing results for new text under these keys" });
+    const toggle = screen.getByRole("switch", {
+      name: "Require passing results for new text under these keys and documents",
+    });
     expect(toggle).toBeChecked();
     await user.click(toggle);
     // The read after the publish answers the requirement that is still stored.
@@ -1276,7 +1288,9 @@ describe("Suites", () => {
       "This server did not turn the requirement off: it runs a release that does not read it. The suite is still required, and a server on the newer release still holds writes of new text on these keys. Turn it off again once the server is upgraded.",
     );
     expect(alert).not.toHaveTextContent("needs no results");
-    expect(screen.getByRole("switch", { name: "Require passing results for new text under these keys" })).toBeChecked();
+    expect(
+      screen.getByRole("switch", { name: "Require passing results for new text under these keys and documents" }),
+    ).toBeChecked();
   });
 
   // Fails if a draft is sent before Publish, goes out under another id, stays listed as a
@@ -1611,26 +1625,19 @@ describe("Suites", () => {
     expect(screen.getByText("Published like this, the suite covers nothing and is retired.")).toBeInTheDocument();
   });
 
-  // Fails if the page offers the server a required suite with a document selection, which
-  // the server refuses, or does not say which of the two to change.
-  it("a required suite with documents is not published and says why", async () => {
+  // Fails if the page holds back a required suite with a document selection, which the
+  // server takes, or sends it without the selection.
+  it("a required suite with documents is published", async () => {
     vi.mocked(getSuite).mockResolvedValue({ ...SERVED, required: true });
     const user = userEvent.setup();
     await openSuite(user);
     await user.type(screen.getByRole("textbox", { name: "Add a document address" }), `${POLICY}{Enter}`);
-    const blocked = await screen.findByRole("button", { name: "Publish (1)" });
-    expect(blocked).toHaveAttribute("aria-disabled", "true");
-    expect(blocked).toHaveAccessibleDescription(
-      "A required suite cannot select documents: turn the requirement off or remove the documents.",
-    );
-    await user.click(blocked);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
-    // With the requirement turned off in the same changes the publish goes out.
-    await user.click(screen.getByRole("switch", { name: "Require passing results for new text under these keys" }));
-    await publishNow(user, "Publish (2)");
+    const publish = await screen.findByRole("button", { name: "Publish (1)" });
+    expect(publish).not.toHaveAttribute("aria-disabled", "true");
+    await publishNow(user, "Publish (1)");
     await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(publishSuite).mock.calls[0][3]).toMatchObject({ required: false, source_uris: [POLICY] });
+    expect(vi.mocked(publishSuite).mock.calls[0][3]).toMatchObject({ source_uris: [POLICY] });
+    expect(vi.mocked(publishSuite).mock.calls[0][3]).not.toHaveProperty("required", false);
   });
 
   // Fails if a server that named the document lists as ignored leaves the page showing

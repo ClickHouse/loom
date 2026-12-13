@@ -20,13 +20,13 @@ rest, so it waits out a cooldown and the next candidate is tried.
 from __future__ import annotations
 
 import logging
-import time
 from dataclasses import dataclass, field
 from typing import Any
 
 from server.code.app.index import erasing
 from server.core import org_registry
 from server.core.errors import caller_text
+from server.core.ttl_cache import TtlCache
 from server.llm import customer
 from server.memory.app.embedder_calibration import (
     calibration_applies,
@@ -42,20 +42,20 @@ logger = logging.getLogger("loom.workers.code_calibration")
 # than the 900 s default, so a slow provider does not cancel the same namespace every pass.
 MAX_PASS_SECONDS = 3600.0  # not a setting: sized to one calibration, not to the interval
 
-# Namespaces (org, namespace) tried and the monotonic time of the attempt or failure; a
-# restart forgets. An attempt is recorded before it runs and cleared on success, so a
-# cancelled pass (the supervisor's deadline) cools down like a failed one.
-_failed: dict[tuple[str, str], float] = {}
 # Passes a failed namespace sits out.
 _COOLDOWN_PASSES = 3
 
 
-def _now() -> float:
-    return time.monotonic()
-
-
 def cooldown_seconds() -> float:
     return float(settings.code_calibration_interval_seconds * _COOLDOWN_PASSES)
+
+
+# Namespaces (org, namespace) cooling down after an attempt or failure; a restart forgets.
+# An attempt is recorded before it runs and cleared on success, so a cancelled pass (the
+# supervisor's deadline) cools down like a failed one.
+_failed: TtlCache[tuple[str, str], bool] = TtlCache(
+    cooldown_seconds, name="code.calibration_failed", maxsize=10_000
+)
 
 
 def forget_failures() -> None:
@@ -127,20 +127,19 @@ async def _run(result: CodeCalibrationResult) -> None:
             continue
         if not org_registry.takes_work(org, refused):  # a suspended org's wait
             continue
-        failed_at = _failed.get((org, ns))
-        if failed_at is not None and _now() - failed_at < cooldown_seconds():
+        if (org, ns) in _failed:
             continue
         result.checked += 1
         try:
             if not await needs_calibration(repo, cfg, model):
                 continue
             set_worker_identity("code_calibration", org=org, namespace=ns)
-            _failed[(org, ns)] = _now()
+            _failed.put((org, ns), True)
             with customer.for_org(org, namespace=ns):
                 await calibrate_namespace(org, ns)
         except Exception as e:  # noqa: BLE001 — the next pass reads the namespace again
             logger.warning("code_calibration: %s/%s not calibrated: %s", org, ns, e)
-            _failed[(org, ns)] = _now()
+            _failed.put((org, ns), True)
             result.errors.append(f"{org}/{ns}: {caller_text(e)}")
         else:
             _failed.pop((org, ns), None)

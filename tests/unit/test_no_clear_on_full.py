@@ -11,10 +11,12 @@ site not listed fails, and so does a listed one that no longer matches.
    in a module that never calls `len()` on it. Each listed one carries a reason that
    starts with a tag saying why it stays small.
 3. Every `TtlCache(` call in server/ is a module-level assignment and passes `name=`
-   as a string literal no other call uses, and the names are `CACHE_NAMES`.
-4. Hand-written LRUs: `E.popitem(last=False)`, `E.pop(next(iter(E)))` and
-   `del E[next(iter(E))]` outside server/core/ttl_cache.py. `loom.cache.evictions`
-   cannot see them.
+   as a string literal no other call uses, the names are `CACHE_NAMES`, and the ones
+   whose `maxsize` is a lambda (a setting of their own) are `OWN_SETTING_CAPS`.
+4. Hand-written evictions: `E.popitem(last=False)`, `E.pop(next(iter(E)))` and
+   `del E[next(iter(E))]`, and a pop or `del` from E of a key that `min(E, ...)` or a
+   loop over `sorted(E, ...)` picked, outside server/core/ttl_cache.py.
+   `loom.cache.evictions` cannot see them.
 """
 
 from __future__ import annotations
@@ -24,12 +26,10 @@ from pathlib import Path
 
 import pytest
 
-from server.core.ttl_cache import CACHE_NAMES
+from server.core.ttl_cache import CACHE_NAMES, OWN_SETTING_CAPS
 
 ROOT = Path(__file__).resolve().parents[2]
 ROOTS = ("server", "extractor", "source_worker")
-
-_FOLLOW_UP = "follow-up: converted by the follow-up"
 
 # Census 1. A site stays when it is not a cache, when a miss does no I/O and changes no
 # answer, or when it is a leader-local worker map off the request path.
@@ -44,26 +44,6 @@ CLEAR_ON_FULL: dict[str, str] = {
     "server/memory/workers/conflict_resolver.py::attempts": "a leader-local worker counter",
     "server/memory/workers/entity_extractor.py::_parse_fail_streaks": "a leader-local counter",
     "server/code/app/index/pass_fetch.py::_REFUSED_ONCE": "refused shas, in the ingest pass",
-    "server/code/app/index/bootstrap.py::_FOREIGN": _FOLLOW_UP,
-    "server/code/app/index/bootstrap.py::_HAVE": _FOLLOW_UP,
-    "server/code/app/index/commit_coverage.py::_COUNT_MEMO": _FOLLOW_UP,
-    "server/code/app/index/commit_coverage.py::_MEMO": _FOLLOW_UP,
-    "server/code/app/index/commit_coverage.py::_PATHS_MEMO": _FOLLOW_UP,
-    "server/code/app/index_status.py::_coverage_cache": _FOLLOW_UP,
-    "server/code/app/index_status.py::_lag_cache": _FOLLOW_UP,
-    "server/code/app/index_status.py::cache": _FOLLOW_UP,
-    "server/code/app/search/handler.py::_RECENT_DIR_CACHE": _FOLLOW_UP,
-    "server/code/store/index/status.py::_COUNTS_CACHE": _FOLLOW_UP,
-    "server/insights/app/agents.py::_connected_cache": _FOLLOW_UP,
-    "server/insights/app/incidents.py::_locks": _FOLLOW_UP,
-    "server/memory/app/conflicts_ops.py::_count_cache": _FOLLOW_UP,
-    "server/memory/app/coverage_sweep_gate.py::_cache": _FOLLOW_UP,
-    "server/memory/app/facts.py::self.cache": _FOLLOW_UP,
-    "server/memory/app/namespace_retrieval_defaults.py::_cache": _FOLLOW_UP,
-    "server/memory/app/pending_disclosure.py::_cache": _FOLLOW_UP,
-    "server/memory/app/query.py::_list_counts_cache": _FOLLOW_UP,
-    "server/observability/capture_consent.py::_cache": _FOLLOW_UP,
-    "server/tracker/store/source/base.py::_cache": _FOLLOW_UP,
 }
 
 _IN_FLIGHT = "in-flight: an entry leaves when its task, lock holder or read ends"
@@ -71,11 +51,11 @@ _CODE_KEYED = "code-keyed: keys come from the code or the deployment's configura
 _PER_ORG = "per-org: one entry per org this process served"
 _PER_MIRROR = "per-mirror: keyed by a mirror directory on this host"
 _OWED = "owed: an entry is work still to do, and leaves when its flush does it"
-_FOLLOW_UP_KEYED = "follow-up: keyed below the org; converted or tagged by the follow-up"
-TAGS = ("in-flight:", "owed:", "code-keyed:", "per-org:", "per-mirror:", "follow-up:")
+_PRUNED = "in-flight: a wait, refusal or scan of the leader's pass, pruned at each pass once over"
+TAGS = ("in-flight:", "owed:", "code-keyed:", "per-org:", "per-mirror:")
 
 # Census 2. A map keyed by a namespace, subject, consumer, session, agent, query or
-# commit fits no tag but "follow-up:", and the follow-up converts it.
+# commit fits no tag, so it is a TtlCache instead.
 UNBOUNDED: dict[str, str] = {
     "server/assistant/app/runtime.py::_running": _IN_FLIGHT,
     "server/auth/aliases.py::_GENERATION": "per-org: a change count, never dropped (a lower one could equal an in-flight read's)",
@@ -93,40 +73,31 @@ UNBOUNDED: dict[str, str] = {
     "server/boot.py::_BOOT_TASKS": _IN_FLIGHT,
     "server/boot.py::_WARM": _CODE_KEYED,
     "server/clients/_http.py::_ca_clients": _CODE_KEYED,
-    "server/code/app/blame.py::_WIDE_LOCKS": _FOLLOW_UP_KEYED,
     "server/code/app/common.py::_ASK_CACHE_COUNTERS": _CODE_KEYED,
     "server/code/app/common.py::_TRACE_TASKS": _IN_FLIGHT,
-    "server/code/app/coverage.py::_control_cache": _FOLLOW_UP_KEYED,
+    "server/code/app/commit_cache.py::_RUNNING": _IN_FLIGHT,
     "server/code/app/index/bootstrap.py::_CHMOD_FAILED": _PER_MIRROR,
     "server/code/app/index/bootstrap.py::_MIRROR_JOBS": _PER_MIRROR,
-    "server/code/app/index/compiler_tier.py::_unsandboxed_logged": _FOLLOW_UP_KEYED,
     "server/code/app/index/compiler_tier.py::_unshared_logged": _PER_MIRROR,
-    "server/code/app/index/ingest_headers.py::_sibling_includes": _FOLLOW_UP_KEYED,
     "server/code/app/index/ingest_resolve.py::_IN_FLIGHT": _IN_FLIGHT,
-    "server/code/app/index/ingest_resolve.py::_LIVE_PATHS_CACHE": _FOLLOW_UP_KEYED,
-    "server/code/app/index/maintainers.py::_UNSYNCED": _FOLLOW_UP_KEYED,
-    "server/code/app/index/mirrors.py::_MERGE_BELOW": _FOLLOW_UP_KEYED,
+    "server/code/app/index/maintainers.py::_UNSYNCED": "code-keyed: an operator entry whose sync waited for the registry's first read",
     "server/code/app/index/mirrors.py::_QUEUED": "in-flight: a mirror leaves when its clone starts",
+    "server/code/app/index/mirrors.py::_MERGE_BELOW": "per-mirror: a ledger-merge cursor per mirror and entry on this host",
     "server/code/app/index/pass_fetch.py::_EXTRA_FETCHED_AT": _PER_MIRROR,
     "server/code/app/index/pass_fetch.py::_FETCHED_THIS_PASS": "in-flight: emptied at each pass's start",
     "server/code/app/index/pass_fetch.py::_PR_HEADS_FETCHED_AT": _PER_MIRROR,
     "server/code/app/index/pass_fetch.py::_UNPINNED": _PER_MIRROR,
     "server/code/app/index/tier_health.py::_HELD": "per-mirror: a not-due tier of an entry this host indexes, dropped when the entry is forgotten",
     "server/code/app/index/pr_overlay.py::_RUNNING": _IN_FLIGHT,
-    "server/code/app/index/registry.py::_DONE": _FOLLOW_UP_KEYED,
-    "server/code/app/index/registry.py::_SYNCED": _FOLLOW_UP_KEYED,
     "server/code/app/index_status.py::_ledger_passes_inflight": _IN_FLIGHT,
-    "server/code/app/index_status.py::_status_cache": _FOLLOW_UP_KEYED,
     "server/code/app/index_status.py::_status_refreshing": _IN_FLIGHT,
-    "server/code/app/ingest.py::_REFRESH_LOCKS": _FOLLOW_UP_KEYED,
     "server/code/app/search/vector.py::_DEFAULT_VECTOR_MODEL_WARNED": _CODE_KEYED,
     "server/code/domain/index/repos.py::_config_errors_logged": _CODE_KEYED,
     "server/code/domain/index/repos.py::_skipped_logged": _CODE_KEYED,
-    "server/code/workers/calibration.py::_failed": _FOLLOW_UP_KEYED,
+    "server/code/workers/embed_recovery.py::_key_refused_since": "per-org: an org the provider refused, all dropped when the first one's wait ends",
     "server/code/workers/embed_recovery.py::_unpublished": _OWED,
     "server/code/workers/embed_recovery.py::_watermark": "code-keyed: one watermark per table",
     "server/code/workers/pr_history.py::_searched": "code-keyed: the GitHub tokens the deployment configures",
-    "server/code/workers/pr_history.py::_walk_failed": _FOLLOW_UP_KEYED,
     "server/core/background.py::_buffer_drainers": _CODE_KEYED,
     "server/core/background.py::_registered_tasks": _IN_FLIGHT,
     "server/core/ch.py::_COLUMN_TYPES": _CODE_KEYED,
@@ -144,8 +115,6 @@ UNBOUNDED: dict[str, str] = {
     "server/core/grant_cache.py::_warned": _CODE_KEYED,
     "server/core/namespace_write_marks.py::_pending": _OWED,
     "server/core/org_quota.py::_limits": "per-org: an org's own limits, rebuilt from each override snapshot",
-    "server/core/org_quota.py::_measures": "per-org: an org's last count, dropped when a pass counts no live head",
-    "server/core/org_quota.py::_tally": "per-org: an org's admitted heads per unit, dropped when a count covers them",
     "server/core/org_quota.py::_unusable": _CODE_KEYED,
     "server/core/readiness.py::_CHECKS": _CODE_KEYED,
     "server/core/rmt_carry.py::_TABLES": _CODE_KEYED,
@@ -178,46 +147,36 @@ UNBOUNDED: dict[str, str] = {
     "server/identity/app/retention_stamp.py::_INFLIGHT": _IN_FLIGHT,
     "server/identity/workers/org_usage_recount.py::_passed_over": "per-org: an org's recount that timed out, dropped when its retry is due",
     "server/insights/app/analysis.py::_running": _PER_ORG,
-    "server/insights/app/incidents.py::_cache": _FOLLOW_UP_KEYED,
-    "server/insights/app/mentor.py::_profile_shown": _FOLLOW_UP_KEYED,
+    "server/insights/app/provider_barrier.py::_sweep_stale": "in-flight: a sweep pass's blockers, emptied when the pass ends",
     "server/knowledge/app/copy_freshness.py::_reading": _IN_FLIGHT,
     "server/knowledge/app/extractors.py::_declared": _CODE_KEYED,
     "server/knowledge/app/extractors.py::_unreadable": _CODE_KEYED,
-    "server/knowledge/app/repo_docs.py::_LIST_CACHE": _FOLLOW_UP_KEYED,
-    "server/knowledge/app/vector_index_read.py::_skip_until": _FOLLOW_UP_KEYED,
+    "server/knowledge/workers/chunk_terms.py::_INSTRUMENTS": _CODE_KEYED,
     "server/llm/customer.py::_logged_at": _CODE_KEYED,
     "server/llm/gateway.py::_logged_at": "code-keyed: one entry per gateway status and code",
     "server/llm/traits.py::_TRAITS": _CODE_KEYED,
     "server/memory/app/after_write.py::_SCOPES": _IN_FLIGHT,
     "server/memory/app/after_write.py::_TASKS": _IN_FLIGHT,
-    "server/memory/app/blacklist_guard.py::_covered": _FOLLOW_UP_KEYED,
-    "server/memory/app/blacklist_guard.py::_last_hit_flush": _FOLLOW_UP_KEYED,
+    "server/memory/app/blacklist_guard.py::_covered": "per-org: a policy generation the pattern cache covers, per policy scope",
     "server/memory/app/blacklist_guard.py::_org_slots": _PER_ORG,
     "server/memory/app/blacklist_guard.py::_pending_hits": _OWED,
     "server/memory/app/code_grounding.py::_WARNED": _CODE_KEYED,
     "server/memory/app/definition_disputes.py::_locating": _IN_FLIGHT,
-    "server/memory/app/embedder_calibration.py::_ns_found_at": _FOLLOW_UP_KEYED,
-    "server/memory/app/embedder_calibration.py::_ns_negative_at": _FOLLOW_UP_KEYED,
-    "server/memory/app/embedder_calibration.py::_ns_overrides": _FOLLOW_UP_KEYED,
+    "server/memory/app/graph_settle.py::_owed": _OWED,
+    "server/memory/app/graph_settle.py::_settling": _IN_FLIGHT,
     "server/memory/app/graph_write_marks.py::_projecting": _IN_FLIGHT,
     "server/memory/app/graph_write_marks.py::_unrecorded": _OWED,
     "server/memory/app/intent_marks.py::_pending": _OWED,
     "server/memory/app/pipeline.py::_REGISTRY": _CODE_KEYED,
-    "server/memory/app/proposals.py::_POLICY_CACHE": _FOLLOW_UP_KEYED,
-    "server/memory/app/read_receipts.py::_logged_at": _CODE_KEYED,
-    "server/memory/app/recall_credit.py::_CLOSER_CACHE": _FOLLOW_UP_KEYED,
-    "server/memory/app/retrieval/key_axis.py::_KEY_AXIS_AUTO": _FOLLOW_UP_KEYED,
-    "server/memory/app/retrieval/summaries.py::_SUMMARY_ENTITY_CACHE": _FOLLOW_UP_KEYED,
-    "server/memory/app/search_bm25.py::_BM25_CORPUS_CACHE": _FOLLOW_UP_KEYED,
+    "server/memory/app/scope_ended.py::_reading": _IN_FLIGHT,
     "server/memory/app/worklist.py::_next": _IN_FLIGHT,
     "server/memory/app/worklist.py::_running": _IN_FLIGHT,
     "server/memory/app/worklist.py::_waiting": _IN_FLIGHT,
     "server/memory/store/usage.py::_IN_FLIGHT": _IN_FLIGHT,
-    "server/memory/workers/structured_profile.py::_backoff": _FOLLOW_UP_KEYED,
-    "server/memory/workers/structured_profile.py::_namespace_backoff": _FOLLOW_UP_KEYED,
-    "server/memory/workers/structured_profile.py::_refused": _FOLLOW_UP_KEYED,
-    "server/memory/workers/structured_profile.py::_scans": _FOLLOW_UP_KEYED,
-    "server/memory/workers/webhook_deliver.py::_health": _FOLLOW_UP_KEYED,
+    "server/memory/workers/structured_profile.py::_backoff": _PRUNED,
+    "server/memory/workers/structured_profile.py::_namespace_backoff": _PRUNED,
+    "server/memory/workers/structured_profile.py::_refused": _PRUNED,
+    "server/memory/workers/structured_profile.py::_scans": _PRUNED,
     "server/memory/workers/webhook_deliver.py::_warned_missing_secret": _CODE_KEYED,
     "server/observability/audit.py::_dropped": _CODE_KEYED,
     "server/observability/events_stream.py::_dropped": _CODE_KEYED,
@@ -228,20 +187,14 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/provider_health.py::_state": _CODE_KEYED,
     "server/observability/usage_meter.py::_totals": "per-org: a total per (org, day, meter), dropped after its day once flushed",
     "server/settings/_loaded.py::LOADING": _CODE_KEYED,
-    "server/storage/frontend_assets.py::_CACHE": "code-keyed: dashboard bundle paths, bounded by _CACHE_MAX_BYTES",
     "server/storage/retention_state.py::_published_at": _CODE_KEYED,
     "server/storage/retention_state.py::_readings": _CODE_KEYED,
     "server/tasks/app/budget_notifications.py::_serial": _PER_ORG,
     "server/tasks/app/wakeups.py::_waiters": _IN_FLIGHT,
     "server/tasks/store/runs.py::_keeper_errors_logged": _CODE_KEYED,
     "server/tasks/workers/webhook_deliver.py::_warned_missing_secret": _CODE_KEYED,
-    "server/tracker/app/dupcheck.py::_FIT_CACHE": _FOLLOW_UP_KEYED,
-    "server/tracker/app/registry.py::_DONE": _FOLLOW_UP_KEYED,
     "server/tracker/app/similar.py::_BACKGROUND": _IN_FLIGHT,
     "server/tracker/domain/sources.py::_warned": _CODE_KEYED,
-    "server/tracker/store/source/contract_reports.py::_reports": _FOLLOW_UP_KEYED,
-    "server/tracker/store/source/embed.py::_ERROR_NAMES": _FOLLOW_UP_KEYED,
-    "server/tracker/workers/embed.py::_UPSTREAM_LOGGED": _FOLLOW_UP_KEYED,
     "source_worker/loom_source_worker/sync.py::_claim_failed_logged_at": _CODE_KEYED,
 }
 
@@ -251,24 +204,7 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     "server/router/limits.py::self._calls": "limiter: per-key state of a rate limiter",
     "server/router/app.py::self._placed": "per-org: one placement per org the router routes",
     "server/core/org_quota.py::_hints": "per-org: the orgs seen at a limit; a dropped one is refused at its commit instead",
-    "server/memory/app/code_link_pass.py::self": "a parsed-file map built per link pass",
-    "server/code/app/blame.py::_WIDE": _FOLLOW_UP,
-    "server/code/app/index/corpus_stats.py::_DF": _FOLLOW_UP,
-    "server/code/app/index/ingest_headers.py::_header_cache": _FOLLOW_UP,
-    "server/code/app/index/review_brief_sources.py::_mirror_cache": _FOLLOW_UP,
-    "server/embedding/_cache.py::self._store": _FOLLOW_UP,
-    "server/knowledge/app/bm25.py::cache": _FOLLOW_UP,
-    "server/knowledge/app/copy_freshness.py::_cache": _FOLLOW_UP,
-    "server/knowledge/store/query_history_remote.py::_BREAKERS": _FOLLOW_UP,
-    "server/memory/app/definition_disputes.py::_kept": _FOLLOW_UP,
-    "server/memory/app/pg_admission.py::_recent": _FOLLOW_UP,
-    "server/memory/app/scan_ceiling.py::_counts": _FOLLOW_UP,
-    "server/memory/app/search/query_spelling.py::_cache": _FOLLOW_UP,
-    "server/memory/app/search/query_spelling.py::_failed": _FOLLOW_UP,
-    "server/memory/app/search_llm.py::_QUERY_ENTITY_CACHE": _FOLLOW_UP,
-    "server/memory/app/search_llm.py::_VERB_SYNONYM_CACHE": _FOLLOW_UP,
-    "server/storage/frontend_assets.py::_CACHE": _FOLLOW_UP,
-    "server/storage/frontend_assets.py::_MISSES": _FOLLOW_UP,
+    "server/code/app/anchor_reads.py::self": "a parsed-file map built per follow pass",
 }
 
 
@@ -362,8 +298,9 @@ def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
     return {f"{rel}::{name}" for name in (maps & written) - measured}
 
 
-def cache_calls(rel: str, tree: ast.Module) -> list[tuple[str, str | None, bool]]:
-    """(where, name literal or None, built at module level) of each `TtlCache(` call."""
+def cache_calls(rel: str, tree: ast.Module) -> list[tuple[str, str | None, bool, bool]]:
+    """(where, name literal or None, built at module level, `maxsize` a lambda) of each
+    `TtlCache(` call."""
     top = set()
     for node in tree.body:
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call):
@@ -371,14 +308,61 @@ def cache_calls(rel: str, tree: ast.Module) -> list[tuple[str, str | None, bool]
     out = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "TtlCache":
-            name = next((k.value for k in node.keywords if k.arg == "name"), None)
+            kw = {k.arg: k.value for k in node.keywords}
+            name = kw.get("name")
             literal = name.value if isinstance(name, ast.Constant) else None
-            out.append((f"{rel}:{node.lineno}", literal, id(node) in top))
+            own = isinstance(kw.get("maxsize"), ast.Lambda)
+            out.append((f"{rel}:{node.lineno}", literal, id(node) in top, own))
     return out
+
+
+def _map_of(node: ast.expr) -> str:
+    """`E` of `E`, `E.items()` or `E.keys()`."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        node = node.func.value
+    return ast.unparse(node)
+
+
+def _picked_from(node: ast.expr, picked: dict[str, str]) -> str | None:
+    """The map whose oldest entry `node` names: `min(E, ...)`, or a name that `min(E, ...)`
+    or a loop over `sorted(E, ...)` bound in the same function."""
+    if isinstance(node, ast.Name):
+        return picked.get(node.id)
+    if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "min" and node.args:
+        return _map_of(node.args[0])
+    return None
+
+
+def _picked_evictions(rel: str, fn: ast.AST) -> set[str]:
+    """Each map in `fn` that a pop or `del` drops the key `_picked_from` names from."""
+    picked: dict[str, str] = {}
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            if (held := _picked_from(node.value, {})) is not None:
+                picked[node.targets[0].id] = held
+        if isinstance(node, (ast.For, ast.AsyncFor)) and isinstance(node.target, ast.Name):
+            it = node.iter.value if isinstance(node.iter, ast.Subscript) else node.iter
+            if isinstance(it, ast.Call) and getattr(it.func, "id", "") == "sorted" and it.args:
+                picked[node.target.id] = _map_of(it.args[0])
+    found = set()
+    for node in ast.walk(fn):
+        dropped: list[tuple[ast.expr, ast.expr]] = []
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.args:
+            if node.func.attr == "pop":
+                dropped.append((node.func.value, node.args[0]))
+        if isinstance(node, ast.Delete):
+            dropped += [(t.value, t.slice) for t in node.targets if isinstance(t, ast.Subscript)]
+        for held, key in dropped:
+            if _picked_from(key, picked) == ast.unparse(held):
+                found.add(f"{rel}::{ast.unparse(held)}")
+    return found
 
 
 def hand_written_lrus(rel: str, tree: ast.Module) -> set[str]:
     found = set()
+    for fn in ast.walk(tree):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found |= _picked_evictions(rel, fn)
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             held = ast.unparse(node.func.value)
@@ -428,9 +412,9 @@ def test_every_unbounded_module_map_says_why_it_stays_small() -> None:
 
 def test_every_ttl_cache_is_built_once_under_its_own_name() -> None:
     calls = [c for rel, tree in TREES if rel.startswith("server/") for c in cache_calls(rel, tree)]
-    unnamed = [where for where, name, _ in calls if name is None]
-    nested = [where for where, _, top in calls if not top]
-    names = [name for _, name, _ in calls if name is not None]
+    unnamed = [where for where, name, _, _ in calls if name is None]
+    nested = [where for where, _, top, _ in calls if not top]
+    names = [name for _, name, _, _ in calls if name is not None]
     repeated = sorted({n for n in names if names.count(n) > 1})
     assert not unnamed, f"pass name= as a string literal: {unnamed}"
     assert not nested, f"build a TtlCache at module level: {nested}"
@@ -439,6 +423,8 @@ def test_every_ttl_cache_is_built_once_under_its_own_name() -> None:
         f"CACHE_NAMES lacks {sorted(set(names) - CACHE_NAMES)}, "
         f"names no cache {sorted(CACHE_NAMES - set(names))}"
     )
+    own = {name for _, name, _, own in calls if own}
+    assert own == OWN_SETTING_CAPS, f"maxsize a lambda: {sorted(own)}"
 
 
 def test_no_hand_written_lru_outside_the_cache() -> None:
@@ -475,16 +461,22 @@ def test_a_planted_unbounded_map_is_found(source: str) -> None:
 
 
 def test_a_planted_ttl_cache_without_a_name_or_inside_a_function_is_found() -> None:
-    source = 'A = TtlCache(1.0)\ndef f():\n    return TtlCache(1.0, name="x")\n'
-    assert [(name, top) for _, name, top in _walk(source, cache_calls)] == [
-        (None, True),
-        ("x", False),
+    source = 'A = TtlCache(1.0)\ndef f():\n    return TtlCache(1.0, name="x", maxsize=lambda: 2)\n'
+    assert [(name, top, own) for _, name, top, own in _walk(source, cache_calls)] == [
+        (None, True, False),
+        ("x", False, True),
     ]
 
 
 @pytest.mark.parametrize(
     "source",
-    ["def f():\n    X.popitem(last=False)\n", "def f():\n    X.pop(next(iter(X)))\n"],
+    [
+        "def f():\n    X.popitem(last=False)\n",
+        "def f():\n    X.pop(next(iter(X)))\n",
+        "def f():\n    X.pop(min(X, key=lambda k: X[k][0]), None)\n",
+        "def f():\n    old = min(X, key=X.get)\n    del X[old]\n",
+        "def f():\n    for k in sorted(X, key=X.get)[:8]:\n        X.pop(k, None)\n",
+    ],
 )
 def test_a_planted_hand_written_lru_is_found(source: str) -> None:
     assert _walk(source, hand_written_lrus) == {"planted.py::X"}

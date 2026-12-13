@@ -168,12 +168,14 @@ describe("PauseSourceDialog", () => {
       new ApiError({
         status: 403,
         code: "SOURCE_MANAGED_BY_REGISTRANT",
-        message: "source 'wiki' is managed where it was turned on",
+        message: "source 'wiki' is managed by bob; only that subject changes it",
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Pause" }));
     await waitFor(() =>
-      expect(screen.getByRole("alert")).toHaveTextContent("source 'wiki' is managed where it was turned on"),
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "source 'wiki' is managed by bob; only that subject changes it",
+      ),
     );
     expect(onDone).not.toHaveBeenCalled();
   });

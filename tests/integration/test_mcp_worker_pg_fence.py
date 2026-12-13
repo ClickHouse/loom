@@ -533,6 +533,155 @@ async def test_a_spent_challenge_frees_its_connection_and_cannot_be_consumed(
         await _cleanup(pg_conn, org)
 
 
+async def _link_until(conn: Connection, account: accounts.AccountKey) -> int | None:
+    return await conn.fetchval(
+        "SELECT link_until FROM loom.mcp_worker_accounts WHERE org = $1 AND connection_id = $2",
+        account.org,
+        account.connection_id,
+    )
+
+
+async def _enrolled(
+    conn: Connection,
+    account: accounts.AccountKey,
+    origin: accounts.WriteOrigin,
+    generation: int,
+    realm: str,
+) -> bool:
+    """Whether a fresh challenge of `account` at `generation` is consumed into its row."""
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    issued_at = await conn.fetchval(
+        "SELECT floor(extract(epoch FROM statement_timestamp()))::bigint"
+    )
+    challenge = accounts.Challenge(account, generation, uuid4(), issued_at, issued_at + 60)
+    assert await accounts.issue_challenge(conn, challenge, origin)
+    return await accounts.consume_challenge(conn, challenge, resource_space=realm)
+
+
+@pytest.mark.asyncio
+async def test_a_link_in_flight_is_activated_by_its_own_generation_alone(
+    pg_conn: Connection,
+) -> None:
+    import asyncpg
+
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    org = unique_org("worker-pg-link")
+    account = accounts.AccountKey(org, "team", "owner", uuid4(), "a" * 64, uuid4())
+    origin = accounts.WriteOrigin("pg-link", "session-owner", "human:owner", "asserted")
+    digest, realm = account.profile_digest, "b" * 64
+    try:
+        async with asyncio.timeout(15):
+            async with accounts.owner_transaction(account) as conn:
+                assert await accounts.open_link(conn, account, origin, seconds=120)
+            # Generation 1, inactive, no resource space, the caller's provenance and a
+            # deadline 120 seconds ahead on the Postgres clock.
+            row = await pg_conn.fetchrow(
+                "SELECT namespace, agent, user_id, subject, session_id, actor, source_class,"
+                " worker_id, profile_digest, generation, resource_space, active,"
+                " (link_until - extract(epoch FROM statement_timestamp()))::int AS left"
+                " FROM loom.mcp_worker_accounts WHERE org = $1 AND connection_id = $2",
+                org,
+                account.connection_id,
+            )
+            assert tuple(row)[:-1] == (
+                "team",
+                "pg-link",
+                "-",
+                "owner",
+                "session-owner",
+                "human:owner",
+                "asserted",
+                account.worker_id,
+                digest,
+                1,
+                None,
+                False,
+            )
+            assert 0 < row["left"] <= 120
+            opened = await _link_until(pg_conn, account)
+            # A statement that leaves the deadline set cannot activate the row.
+            with pytest.raises(asyncpg.CheckViolationError):
+                await pg_conn.execute(
+                    "UPDATE loom.mcp_worker_accounts SET active = true"
+                    " WHERE org = $1 AND connection_id = $2",
+                    org,
+                    account.connection_id,
+                )
+            async with accounts.owner_transaction(account) as conn:
+                # A second attempt of the same link finds its row and keeps its deadline.
+                assert await accounts.open_link(conn, account, origin, seconds=60)
+                assert await _link_until(conn, account) == opened
+                # An enrollment at a higher generation does not activate it.
+                assert not await _enrolled(conn, account, origin, 2, realm)
+                assert await _account(conn, account) == (
+                    digest,
+                    accounts.AccountState(1, False, None),
+                )
+                assert await _link_until(conn, account) == opened
+                # Its own generation does, with the verified resource space.
+                assert await _enrolled(conn, account, origin, 1, realm)
+                assert await _account(conn, account) == (
+                    digest,
+                    accounts.AccountState(1, True, realm),
+                )
+                assert await _link_until(conn, account) is None
+                # A linked account is no link to open or to drop.
+                assert not await accounts.open_link(conn, account, origin, seconds=120)
+                assert not await accounts.drop_link(conn, account)
+                assert await accounts.revoke_account(conn, account, generation=1, origin=origin)
+                # Nor is a disconnected one, which still refuses its own generation.
+                assert not await accounts.open_link(conn, account, origin, seconds=120)
+                assert not await accounts.drop_link(conn, account)
+                assert not await _enrolled(conn, account, origin, 1, realm)
+                assert await _account(conn, account) == (
+                    digest,
+                    accounts.AccountState(1, False, realm),
+                )
+    finally:
+        await _cleanup(pg_conn, org)
+
+
+@pytest.mark.asyncio
+async def test_a_link_past_its_deadline_is_refused_and_read_as_expired(
+    pg_conn: Connection,
+) -> None:
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    org = unique_org("worker-pg-link-late")
+    account = accounts.AccountKey(org, "team", "owner", uuid4(), "a" * 64, uuid4())
+    origin = accounts.WriteOrigin("pg-link", "session-owner", "human:owner", "asserted")
+    inactive = (account.profile_digest, accounts.AccountState(1, False, None))
+
+    async def expired() -> list[tuple[accounts.AccountKey, accounts.WriteOrigin]]:
+        # The read is of every org: this test's own rows.
+        return [link for link in await accounts.expired_links(limit=32) if link[0].org == org]
+
+    try:
+        async with asyncio.timeout(15):
+            async with accounts.owner_transaction(account) as conn:
+                assert await accounts.open_link(conn, account, origin, seconds=120)
+            assert await expired() == []
+            await pg_conn.execute(
+                "UPDATE loom.mcp_worker_accounts SET link_until = 0 WHERE org = $1", org
+            )
+            async with accounts.owner_transaction(account) as conn:
+                # Past the deadline neither the link's own consume nor a second attempt
+                # of the link takes the row.
+                assert not await _enrolled(conn, account, origin, 1, "b" * 64)
+                assert not await accounts.open_link(conn, account, origin, seconds=120)
+                assert await _account(conn, account) == inactive
+                assert await _link_until(conn, account) == 0
+            assert await expired() == [(account, origin)]
+            async with accounts.owner_transaction(account) as conn:
+                assert await accounts.drop_link(conn, account)
+                assert not await accounts.drop_link(conn, account)
+            assert await _account(pg_conn, account) is None and await expired() == []
+    finally:
+        await _cleanup(pg_conn, org)
+
+
 class _RolledBack(Exception):
     """Ends a transaction whose rows no other session may see."""
 

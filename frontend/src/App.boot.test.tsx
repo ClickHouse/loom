@@ -8,7 +8,8 @@
 //   - the view's chunk is preloaded for the URL before any answer,
 //   - the page's first data read leaves while list_mine is still pending,
 //   - the late list_mine answer does not replay the page's reads.
-import { joinMembership, pendingKey, withdrawRequest } from "./lib/waitingRequests";
+import { joinMembership, withdrawRequest } from "./lib/membership";
+import { pendingKey } from "./lib/waitingRequests";
 import { act, cleanup, fireEvent, render, screen } from "./test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -23,10 +24,14 @@ vi.mock("./lib/navigation", () => ({ goToSso: vi.fn(), reloadPage: vi.fn() }));
 import App from "./App";
 import type { MyNamespaceEntry } from "./api";
 import { goToSso, reloadPage } from "./lib/navigation";
+import { confirmAction } from "./components/ConfirmDialog";
 import { useStore } from "./lib/state";
 import { resetNamespaceRoleCache } from "./lib/namespaceRole";
 import { invalidateShared } from "./lib/sharedReads";
 import { claimsFromToken } from "./lib/boot";
+
+// Each case boots the whole App, some twice: slower than a unit test on a loaded runner.
+vi.setConfig({ testTimeout: 30_000 });
 
 const ORG = "acme";
 const NS = "team";
@@ -188,6 +193,42 @@ describe("boot order", () => {
     expect(useStore.getState().identity).toBe(identityBefore);
     expect(order.filter((p) => p === "memory.list").length).toBe(before);
     expect(order.filter((p) => p === "namespace.list_mine")).toHaveLength(1);
+  });
+
+  // The shell loads the confirm dialog as a chunk of its own. Fails when the shell stops
+  // mounting its viewport: a confirm would then be the browser's own.
+  it("mounts the confirm dialog's viewport, so a confirm asked on a page is Loom's and not the browser's", async () => {
+    const order: string[] = [];
+    const native = vi.spyOn(window, "confirm").mockReturnValue(false);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const path = url
+          .replace(/^https?:\/\/[^/]+/, "")
+          .split("?")[0]
+          .replace("/v1/", "");
+        order.push(path);
+        if (path === "whoami")
+          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] });
+        if (path === "namespace.list_mine") return json({ ...GENERIC, rows: MINE });
+        return json(GENERIC);
+      }),
+    );
+
+    render(<App />);
+    await until(() => order.includes("memory.list"));
+
+    let answer: Promise<boolean> = Promise.resolve(false);
+    await act(async () => {
+      answer = confirmAction({ title: "Delete this document?", confirmLabel: "Delete", danger: true });
+    });
+    expect(await screen.findByText("Delete this document?")).toBeTruthy();
+    expect(native).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    });
+    await expect(answer).resolves.toBe(true);
   });
 
   it("waits for membership on a first visit, when no kind is remembered", async () => {
@@ -582,6 +623,28 @@ describe("boot order", () => {
     expect(useStore.getState().identity?.namespace).toBe("joined");
   });
 
+  it("lands on no claim list_mine leaves out: a soft-deleted namespace a sign-in names for its take-back", async () => {
+    localStorage.setItem("loom_namespace_v1", "vault");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const path = url
+          .replace(/^https?:\/\/[^/]+/, "")
+          .split("?")[0]
+          .replace("/v1/", "");
+        if (path === "whoami")
+          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS, "vault"], roles: ["ADMIN"] });
+        if (path === "namespace.list_mine") return json({ ...GENERIC, rows: MINE });
+        return json(GENERIC);
+      }),
+    );
+    render(<App />);
+    await until(() => useStore.getState().myNamespaces !== null);
+    await settle();
+    expect(useStore.getState().identity?.namespace).toBe(NS);
+  });
+
   it("opens the Library on a code namespace, reading only the collections it lists", async () => {
     const CODE = "code-repo";
     localStorage.setItem("loom_token_v1", jwt({ sub: "alice", org: ORG, namespaces: [CODE], roles: ["ADMIN"] }));
@@ -624,7 +687,7 @@ describe("a link's namespace", () => {
   let calls: { path: string; body: Record<string, unknown> | null }[];
   // `got`: what namespace.get answers per namespace (a body, a status, or a function
   // returning either), for a platform admin's link or saved pick.
-  function serve(rows: unknown[] | "failing", roles = ["ADMIN"], got: Record<string, unknown> = {}) {
+  function serve(rows: unknown[] | "failing", roles = ["ADMIN"], got: Record<string, unknown> = {}, claims = [NS]) {
     calls = [];
     vi.stubGlobal(
       "fetch",
@@ -636,7 +699,7 @@ describe("a link's namespace", () => {
           .replace("/v1/", "");
         calls.push({ path, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
         if (path === "whoami")
-          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles });
+          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: claims, roles });
         if (path === "namespace.list_mine")
           return rows === "failing" ? new Response("{}", { status: 500 }) : json({ ...GENERIC, rows });
         const asked = calls[calls.length - 1].body?.namespace;
@@ -1045,6 +1108,21 @@ describe("a link's namespace", () => {
       vi.doUnmock("./lib/platformReach");
     }
   });
+
+  it.each([
+    ["lands there when namespace.get finds it live", { found: true, active: true, kind: "memory" }, "vault"],
+    ["passes it over when namespace.get finds it soft-deleted", { found: true, active: false, kind: "memory" }, NS],
+  ])(
+    "asks namespace.get for a platform admin's saved pick a claim names but list_mine leaves out, and %s",
+    async (_, answer, lands) => {
+      localStorage.setItem("loom_namespace_v1", "vault");
+      serve(MINE, ["PLATFORM_ADMIN"], { vault: answer }, [NS, "vault"]);
+      render(<App />);
+      await until(() => calls.some((c) => c.path === "memory.list" && c.body?.namespace === lands));
+      expect(useStore.getState().identity?.namespace).toBe(lands);
+      expect(calls.some((c) => c.path === "namespace.get" && c.body?.namespace === "vault")).toBe(true);
+    },
+  );
 
   it("passes over an ordinary account's saved pick no claim or grant reaches, loading no reach module", async () => {
     const reachAtBoot = vi.fn(async () => false);
@@ -1496,7 +1574,12 @@ describe("login link", () => {
     window.history.replaceState(null, "", `/settings#token=${mallory}`);
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
-    await settle();
+    // Boot goes on behind a lazy import: wait for its request with the held token.
+    await until(() =>
+      vi
+        .mocked(fetch)
+        .mock.calls.some(([, init]) => new Headers(init?.headers).get("Authorization") === `Bearer ${alice}`),
+    );
     expect(stored).toEqual([]);
     expect(screen.queryByRole("button", { name: "Sign in as mallory" })).toBeNull();
     // The link's token was only asked about; boot went on with the token the browser held.
@@ -1779,8 +1862,7 @@ describe("login link", () => {
   });
 });
 
-// Each case boots the whole App, some twice: slower than a unit test on a loaded runner.
-describe("a refused token", { timeout: 30_000 }, () => {
+describe("a refused token", () => {
   let refuse = false;
   let refuseListMine = false;
   // whoami alone refuses (any token but `fresh`); counted.

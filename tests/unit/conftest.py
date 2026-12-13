@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import math
 import os
 import shutil
 import socket
@@ -85,19 +86,6 @@ def no_blacklisted_values(monkeypatch):
         return None
 
     monkeypatch.setattr("server.memory.store.refusals.check_clickhouse", no_refusal)
-
-
-@pytest.fixture
-def org_over_its_memories_limit(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Org "o" holds three live memories under a limit of two, on the ClickHouse-only path."""
-    from server.core import org_quota, pg
-
-    org_quota.reset()
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    org_quota.set_limit("o", org_quota.MEMORIES, 2)
-    org_quota.record("o", org_quota.MEMORIES, 3)
-    yield
-    org_quota.reset()
 
 
 @pytest.fixture(autouse=True)
@@ -700,15 +688,23 @@ def _no_repo_job_sandbox() -> Iterator[None]:
 def org_registry_unread(monkeypatch: pytest.MonkeyPatch) -> None:
     """Unit tests start as a CLI does: the process holds no org registry map and reads the
     one row it needs, here an empty registry that is not required, as a cell has before
-    anything writes `loom.orgs`. The registry's own tests set its state themselves."""
+    anything writes `loom.orgs`; with no router, the deployment's own directory suspends
+    no org. The registry's own tests set its state themselves."""
     from server.core import cell, org_registry
 
     async def _no_row(org: str) -> org_registry.RegistryAnswer:
         return org_registry.RegistryAnswer(None, required=False)
 
+    async def _none_suspended() -> dict[str, str]:
+        return {}
+
     org_registry._reset_for_tests()
+    # The directory copy's first read is due on any clock: a manual clock a test installs
+    # as `time.monotonic` reads lower than the process clock did here.
+    org_registry._local._reset_for_tests(None, read_age_s=None, due_in_s=-math.inf)
     cell._reset_for_tests()
     monkeypatch.setattr(org_registry, "_read_row", _no_row)
+    monkeypatch.setattr(org_registry._local, "_read", _none_suspended)
 
 
 @pytest.fixture(autouse=True)
@@ -738,6 +734,17 @@ def _tier_health_unheld() -> Iterator[None]:
     tier_health.reset_for_tests()
     yield
     tier_health.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _no_coverage_gaps_read() -> Iterator[None]:
+    """Each test starts as a process that has not read the out-of-date coverage gaps, so
+    a refresh one test ran never adds problems to the next test's list."""
+    from server.memory.app import event_coverage_gaps
+
+    event_coverage_gaps.reset_for_tests()
+    yield
+    event_coverage_gaps.reset_for_tests()
 
 
 @pytest.fixture(autouse=True)
@@ -810,11 +817,13 @@ def _no_suite_read(request: pytest.FixtureRequest) -> Iterator[None]:
     serve (`suite_gate.read`). A unit test's client holds no suite, so the read answers
     every pair as covered by none unless a test is marked `suite_gate`. The cover a
     consolidation reads before it asks the model (`suite_holds.required_cover`) is
-    empty under the same rule. No `monkeypatch`: requesting it would set it up ahead of
-    the settings guard."""
+    empty under the same rule, and so is what a document write reads
+    (`suite_checks.for_documents`, through `document_gate.admit`). No `monkeypatch`:
+    requesting it would set it up ahead of the settings guard."""
     if request.node.get_closest_marker("suite_gate"):
         yield
         return
+    from server.knowledge.app import suite_checks
     from server.memory.app import suite_holds
     from server.memory.domain.suite_gate import SuiteAnswer
     from server.memory.store import suite_gate
@@ -825,12 +834,18 @@ def _no_suite_read(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _no_cover(_org: str, _namespace: str, *, ch: Any) -> suite_holds.Cover:
         return suite_holds.Cover()
 
+    async def _no_document_covered(*_args: Any, **_kwargs: Any) -> dict[Any, Any]:
+        return {}
+
     before, cover = suite_gate._reader, suite_holds.required_cover
+    documents = suite_checks.for_documents
     suite_gate.use_reader(_none_covered)
     suite_holds.required_cover = _no_cover  # type: ignore[assignment]
+    suite_checks.for_documents = _no_document_covered  # type: ignore[assignment]
     yield
     suite_gate.use_reader(before)
     suite_holds.required_cover = cover  # type: ignore[assignment]
+    suite_checks.for_documents = documents  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -996,11 +1011,12 @@ def _no_overtaken_check(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_relink_cursor(request: pytest.FixtureRequest) -> Iterator[None]:
-    """A walk or a path over pairs reads the relink worker's cursor to learn whether
-    a sweep that keys links has gone past its namespace (`server/memory/app/graph_support.py`),
-    and fails when the read does. The unit fakes hold no status row, so here no sweep
-    has gone past any namespace and the read follows every open pair, unless a test is
-    marked `relink_cursor` and answers the read."""
+    """A graph read (`facts.list`, `facts.related`, a walk, a path over pairs) reads the
+    relink worker's cursor to learn whether a sweep that keys links has gone past its
+    namespace (`server/memory/app/graph_support.py`), and fails when the read does. The
+    unit fakes hold no status row, so here no sweep has gone past any namespace and the
+    read serves every open pair and relation, unless a test is marked `relink_cursor`
+    and answers the read."""
     from server.memory.app import graph_support
 
     if request.node.get_closest_marker("relink_cursor"):
@@ -1246,7 +1262,7 @@ def _provider_clients_left_as_found() -> Iterator[None]:
     embedder._cached = emb_before[0]
     embedder._secondary.clear()
     embedder._secondary.update(emb_before[1])
-    embed_cache._cache._store.clear()
+    embed_cache._cache.clear()
     embed_cache._INFLIGHT.clear()
     if left:
         pytest.fail(
@@ -1382,6 +1398,28 @@ def _auth_context_left_as_found() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _request_repo_left_as_found() -> Iterator[None]:
+    """Start every test with no request repository, client, lineage or branch, and put
+    back what was there: a sync test that publishes one writes the main thread's context,
+    and every later test's search, context.pack and for_file would then leave out what
+    that repository's instruction file carries, or serve another line's scoped rows."""
+    from server.memory.domain import request_repo
+
+    tokens = [
+        (var, var.set(""))
+        for var in (
+            request_repo._REQUEST_REPO,
+            request_repo._REQUEST_CLIENT,
+            request_repo._REQUEST_LINEAGE,
+            request_repo._REQUEST_BRANCH,
+        )
+    ]
+    yield
+    for var, token in reversed(tokens):
+        var.reset(token)
+
+
+@pytest.fixture(autouse=True)
 def _query_tag_left_as_found() -> Iterator[None]:
     """Restore `ch.query_tag_var` after every test.
 
@@ -1514,27 +1552,6 @@ def _model_call_holds_left_empty() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _identity_caches_left_cold() -> Iterator[None]:
-    """Leave the search plane's per-namespace caches empty after every test.
-
-    `memory_search._KEY_AXIS_AUTO` remembers the key-reuse probe per
-    (org, namespace) for ten minutes, and `_SUMMARY_ENTITY_CACHE` the summary
-    vocabulary per (org, namespaces) for one minute. A cold entry costs the
-    search one extra `query_all` (the probe), which in a stub client with a
-    queued list of returns shifts every later read by one, so whether a test
-    ran cold would depend on the order. Every test starts cold, so a test
-    that wants no probe says so
-    (`memory_search_key_axis="off"` or `key_axis=` on the query) instead of
-    inheriting a neighbour's decision.
-    """
-    yield
-    from server.memory.app.retrieval import key_axis, summaries
-
-    key_axis._KEY_AXIS_AUTO.clear()
-    summaries._SUMMARY_ENTITY_CACHE.clear()
-
-
-@pytest.fixture(autouse=True)
 def _cell_router_fresh() -> Iterator[None]:
     """`server.core.cell_router` keeps the directory's answer, a sticky `serving` and whether
     a background reader runs for the process's life: every test starts with none read."""
@@ -1588,13 +1605,14 @@ def _repair_walks_fresh() -> Iterator[None]:
 
 def _reset_deferred_ledgers() -> None:
     from server.core import namespace_write_marks
-    from server.memory.app import drops, graph_write_marks
+    from server.memory.app import drops, graph_write_marks, read_batch
     from server.memory.store import usage as memory_repo_usage
 
     memory_repo_usage._reset_for_tests()
     drops._reset_for_tests()
     namespace_write_marks._reset_for_tests()
     graph_write_marks._reset_for_tests()
+    read_batch._reset_for_tests()
 
 
 @pytest.fixture(autouse=True)
@@ -1615,9 +1633,9 @@ async def _tasks_left_as_found() -> Any:
     servers, the loop's own) are left alone.
 
     Each pass first empties the deferred ledgers (usage, drops, namespace and
-    graph write marks) and stops their timers and flusher: a flush left armed
-    would write into a later test's client and leave a deferred task that
-    `drain_task_sets` counts.
+    graph write marks, the read batch) and stops their timers and flusher: a
+    flush left armed would write into a later test's client and leave a
+    deferred task that `drain_task_sets` counts.
     """
     before = set(asyncio.all_tasks())
     yield

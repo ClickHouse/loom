@@ -1,7 +1,8 @@
 """Code link pass: link the memories written since the last pass to the code they name
-(and, on the first pass or after falling behind the queue, the ones written before),
-then follow every repository's links to its indexed head and run the memories' `revise`
-policy (`server.memory.app.code_links`, `code_link_recheck`)."""
+(and, on the first pass or after falling behind the queue, the ones written before) and
+keep the PRs and issues their text names (`server.memory.app.event_refs`), then follow
+every repository's links to its indexed head and run the memories' `revise` policy
+(`server.memory.app.code_links`, `code_link_recheck`)."""
 
 from __future__ import annotations
 
@@ -81,19 +82,22 @@ class Backfill:
 
 
 async def _link_writes(batch: int, result: PassResult) -> None:
-    """Link the queued writes, the backfill's next page, and sweep unlinkable memories."""
+    """Link the queued writes, the backfill's next page and the event backfill's next
+    pages, and sweep unlinkable memories' links and refs."""
     from server.code.app import memory_links as code
-    from server.memory.app import code_link_pass, code_links
+    from server.code.app.anchor_reads import Cursor
+    from server.memory.app import code_links, event_refs
     from server.memory.store import code_links as store
 
     # One read for the whole pass; a shut gate takes nothing and keeps every cursor.
     refused = await org_registry.work_refused()
     if refused is None:
         return
-    queue_cursor = code_link_pass.Cursor[list[Any] | None]("queue", None)
-    backfill_cursor = code_link_pass.Cursor[dict[str, Any]]("backfill", {})
-    repos_cursor = code_link_pass.Cursor[list[list[str]]]("repos", [])
-    sweep_cursor = code_link_pass.Cursor[dict[str, Any]]("sweep", {})
+    ns = code.MEMORY_CURSOR_NS
+    queue_cursor = Cursor[list[Any] | None]("queue", None, namespace=ns)
+    backfill_cursor = Cursor[dict[str, Any]]("backfill", {}, namespace=ns)
+    repos_cursor = Cursor[list[list[str]]]("repos", [], namespace=ns)
+    sweep_cursor = Cursor[dict[str, Any]]("sweep", {}, namespace=ns)
     queue = await queue_cursor.read()
     stored = backfill = Backfill.from_json(await backfill_cursor.read())
     if queue is None:
@@ -134,8 +138,16 @@ async def _link_writes(batch: int, result: PassResult) -> None:
             page = await code_links.backfill(backfill.after, batch, result, refused=refused)
             backfill = backfill.read_to(page)
         await backfill_cursor.write(backfill.to_json())
-    swept = await code_links.sweep_unlinkable(await sweep_cursor.read(), batch, result)
+        await event_refs.event_backfill(batch, result, refused=refused)
+    swept, dropped = await code_links.sweep_unlinkable(await sweep_cursor.read(), batch, result)
+    result.unlinked += dropped
     await sweep_cursor.write(swept)
+    event_sweep = Cursor[dict[str, Any]]("event_sweep", {}, namespace=ns)
+    swept, dropped = await code_links.sweep_unlinkable(
+        await event_sweep.read(), batch, result, table=store.REFS_TABLE
+    )
+    result.event_refs_dropped += dropped
+    await event_sweep.write(swept)
 
 
 __all__ = ["run_pass"]

@@ -61,12 +61,14 @@ test("every plugin skill's SKILL.md stays under the size a host reads whole; lon
   const caps = {
     "loom-code": 4200,
     "loom-mentor": 4800,
-    "loom-memory": 5200,
-    "loom-status": 4200,
+    "loom-memory": 5900,
+    "loom-status": 4400,
     "improve-loom-for-my-repo": 4200,
     "loom-optimize": 9000,
     "loom-session": 4200,
     "loom-setup": 2000,
+    "loom-promote": 2400,
+    "loom-switch": 1200,
   };
   for (const [name, cap] of Object.entries(caps)) {
     const dir = path.join(here, "..", "skills", name);
@@ -91,7 +93,23 @@ test("every plugin skill's SKILL.md stays under the size a host reads whole; lon
   assert.match(mentor, /toolset=tracker/);
 });
 
-test("the skill listing stays within its bytes: three listed skills, one short line each", () => {
+test("loom-switch is user only, and its body carries the marker the capture filters drop", () => {
+  const dir = path.join(here, "..", "skills", "loom-switch");
+  const text = fs.readFileSync(path.join(dir, "SKILL.md"), "utf8");
+  const frontmatter = text.split("\n---\n")[0];
+  assert.match(frontmatter, /^disable-model-invocation: true$/m);
+  assert.match(frontmatter, /^argument-hint: off-record \| on-record \| no-recall <prompt> \| help$/m);
+  assert.ok(text.split("\n---\n")[1].startsWith("<!-- loom-switch skill body -->\n"));
+  assert.equal(
+    fs.readFileSync(path.join(dir, "agents", "openai.yaml"), "utf8"),
+    "policy:\n  allow_implicit_invocation: false\n",
+  );
+  // The skill tells the agent how to name the switches the person types.
+  const memory = fs.readFileSync(path.join(here, "..", "skills", "loom-memory", "SKILL.md"), "utf8");
+  assert.match(memory, /`loom: off-record` keeps the rest of the session\nout of Loom/);
+});
+
+test("the skill listing stays within its bytes: four listed skills, one short line each", () => {
   // The client puts every listed skill's description in the first request of
   // every session, in every mode, whether or not the skill is used. So a
   // description holds when to load the skill and nothing else. Detail
@@ -105,7 +123,7 @@ test("the skill listing stays within its bytes: three listed skills, one short l
     assert.ok(folded, `${name}: a folded description`);
     listed[name] = folded[1].trim().replace(/\s*\n\s*/g, " ");
   }
-  assert.deepEqual(Object.keys(listed).sort(), ["loom-code", "loom-memory", "loom-mentor"]);
+  assert.deepEqual(Object.keys(listed).sort(), ["loom-code", "loom-memory", "loom-mentor", "loom-promote"]);
   let total = 0;
   for (const [name, text] of Object.entries(listed)) {
     const bytes = Buffer.byteLength(text);
@@ -113,5 +131,5 @@ test("the skill listing stays within its bytes: three listed skills, one short l
     assert.match(text, /\bUse (when|before)\b/, `${name}: the description says when to load the skill`);
     total += bytes;
   }
-  assert.ok(total <= 480, `listed descriptions are ${total} bytes (cap 480)`);
+  assert.ok(total <= 640, `listed descriptions are ${total} bytes (cap 640)`);
 });

@@ -767,6 +767,29 @@ async fn invalid_grant_drops_only_the_rejected_profile() {
 }
 
 #[tokio::test]
+async fn suspended_org_refusal_says_why_and_keeps_the_profile() {
+    let server = Server::respond_with(|url| {
+        vec![
+            discovery(url),
+            response(
+                403,
+                r#"{"error":"access_denied","error_description":"org 'acme' is suspended"}"#,
+                "Loom-Sessions: 1\r\n",
+            ),
+            ok(),
+        ]
+    });
+    let (dir, login) = credentials(&server, expiring_soon());
+    let error = format!("{:?}", client(&server, login).get("key").await.unwrap_err());
+    assert!(error.contains("org 'acme' is suspended"));
+    assert!(!error.contains("loom login"));
+    assert_eq!(
+        saved(&dir)["profiles"]["test"]["refresh_token"],
+        "refresh-old"
+    );
+}
+
+#[tokio::test]
 async fn changed_profile_server_and_cross_origin_discovery_refuse_before_exchange() {
     let server = Server::new(vec![]);
     let (dir, login) = credentials(&server, expiring_soon());

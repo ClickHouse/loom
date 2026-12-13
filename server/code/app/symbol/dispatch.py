@@ -84,13 +84,27 @@ _OVR_CACHE: TtlCache[tuple[str, str], tuple[bool, str]] = TtlCache(
 PROBE_ERROR_TTL_S = 30.0
 
 
-_PARTIAL_RELATIONSHIP_SUFFIXES = (".go", ".ts", ".tsx", ".js", ".jsx", ".py", ".java", ".kt", ".rs")
+_PARTIAL_RELATIONSHIP_SUFFIXES = (
+    ".go",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".py",
+    ".java",
+    ".kt",
+    ".rs",
+    ".cs",
+    ".swift",
+    ".php",
+)
 
 
 def _partial_relationships(path: str) -> bool:
     """A seed whose compiler tier records override / implementation relationships only
     partially (scip-go: standard-library interfaces; scip-typescript: transitive bases;
-    the Python and Rust producers: none) keeps the fast-tier hierarchy walk."""
+    the Python and Rust producers: none) or not at all (C#, Swift and PHP, which have no
+    compiler tier) keeps the fast-tier hierarchy walk."""
     return path.endswith(_PARTIAL_RELATIONSHIP_SUFFIXES)
 
 
@@ -115,10 +129,12 @@ async def _namespace_has_override_edges(repo: CodeRepo, org: str, ns: str) -> bo
     return hit[0]
 
 
-# Seed kinds whose direct members' callers count as the seed's callers (a class is used
-# through its methods). Distinct from the large-container outline set
-# (`outline._OUTLINE_CONTAINER_KINDS`).
-_MEMBER_FOLD_KINDS = frozenset({"class", "interface", "struct", "namespace", "module", "enum"})
+# Seed kinds whose direct members' callers count as the seed's callers (a class or trait
+# is used through its methods, a Swift extension through the ones it adds). Distinct from
+# the large-container outline set (`outline._OUTLINE_CONTAINER_KINDS`).
+_MEMBER_FOLD_KINDS = frozenset(
+    {"class", "interface", "struct", "trait", "namespace", "module", "enum", "type_extension"}
+)
 
 
 async def _fold_members(
@@ -227,9 +243,14 @@ async def _dispatch_seeds(
         # The seed class must reach each candidate base through indexed inheritance.
         bases: list[str] = []
         try:
-            cls_rows = await repo.symbols_by_name(org, ns, cls, limit=5)
+            # a Swift extension holds the conformances of the methods it adds, and a Swift
+            # enum conforms to protocols as a struct does. The read sorts by span before its
+            # limit, which covers a type and its extensions in the file, the smallest too.
+            cls_rows = await repo.symbols_by_name(org, ns, cls, limit=16)
             frontier = [
-                str(r["symbol_id"]) for r in cls_rows if r.get("kind") in ("class", "struct")
+                str(r["symbol_id"])
+                for r in cls_rows
+                if r.get("kind") in ("class", "struct", "enum", "type_extension")
             ]
             for _ in range(3):
                 if not frontier:

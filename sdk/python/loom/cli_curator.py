@@ -16,8 +16,11 @@ counts: "served on 5 of 7 days to 4 readers in 9 sessions"; it says the days alo
 the readers were not counted, and the pin line then says that facts read by many
 readers are not listed. For a namespace
 in `assist` mode it also prints what the model work of the
-newest pass did, how many of the questions people keep asking it drafted an answer to,
-how many a shared document could answer and why not the others, what the curator spent
+newest pass did, how many of its questions (the questions people keep asking and the
+open missing-knowledge reports) it drafted an answer to,
+how many a shared document could answer and why not the others, in a namespace with a
+mirrored document source which searches count there and how many questions wait for
+searches recorded before that rule to expire, what the curator spent
 of its share of the namespace's daily cost cap, and one line per opinion: whether the
 model read the pending proposal as fitting the namespace's guide, why, and the
 proposal's key, then how many proposals need a new opinion with one line each: whether
@@ -25,7 +28,11 @@ the text or the guide changed since the model read them, and the key; one line f
 namespace's newest request for opinions, in any mode: its id, its state, how many of
 the proposals it names were answered and what its calls cost; and one line per
 drafted answer that waits for review: its key, whether
-its question is still kept and whether its quotes stand in the document it cites. The
+its question is still kept, or the id of the missing-knowledge report it answers, and
+whether its quotes stand in the document it cites. Under the proposals line it prints
+the proposals accepted and rejected in the last 7 and 30 days and how many decisions
+people made against the model's opinion; with the drafts, those accepted, rejected and
+rewritten in the last 30 days. The
 last lines count the items under stewardship that wait, by state,
 and say which task inbox receives the weekly reminder, or that reminders are off or not
 posted, with the week and the status of the newest reminder. No fact's value, no
@@ -57,7 +64,7 @@ import json
 import math
 import sys
 from collections.abc import AsyncIterator, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from loom.cli_apply import APPLY_HINT, add_apply_flags
@@ -81,6 +88,9 @@ _SECTIONS = (
 )
 # The days a pin candidate's days and readers are counted over: the server's window.
 PIN_WINDOW_DAYS = 7
+# The days the decided proposals and drafts are counted over, and the decisions against
+# the model's opinion: the server's window.
+DECISION_WINDOW_DAYS = 30
 # The stewardship states that wait for a person, in the order the server lists them; a
 # state this build does not know is printed after them.
 _WAITING_STATES = (
@@ -131,18 +141,22 @@ _MODE_DOC = """Set whether the curator's scheduled pass reads a namespace.
 
 `findings` lets the pass report what `loom curator status` reports; it calls no model.
 `assist` does the same, then asks a model whether each pending proposal fits the
-namespace's guide, and to draft an answer to a question people keep asking from a
-shared document that answers it. In this mode the curator sends content of this
-namespace to the deployment's model provider:
+namespace's guide, and to draft an answer to a question people keep asking, or to an
+open missing-knowledge report, from a shared document that answers it. In this mode
+the curator sends content of this namespace to the deployment's model provider:
 
   - the namespace's guide;
   - the text of each pending proposal of its shared scope that is not marked `high`,
     cut to 2,000 characters;
   - the questions people keep asking that no search answered;
-  - the passages of its shared documents that answer them.
+  - the text of open missing-knowledge reports, cut to 600 characters;
+  - the passages of its shared documents that answer them;
+  - each reported fact of its shared scope that is not marked `high`, with the words
+    of the report about it and the passages of its shared documents on the subject.
 
 The model's answer is an opinion for the reviewer: it accepts and rejects nothing. An
-answer it drafts waits in the review queue until a namespace admin accepts it.
+answer it drafts waits in the review queue until a namespace admin accepts it, and a
+correction it prepares for a reported fact changes nothing until a person accepts it.
 `off` stops the pass. The mode records the namespace's choice: a pass also needs the
 deployment's own switch. A person's own namespace takes only `off`.
 
@@ -470,6 +484,7 @@ _NEEDED_FOR = {
     "pass": "a pass",
     "opinions": "model opinions",
     "drafts": "a draftable question",
+    "repeated_questions": "a draft from a repeated question",
 }
 _CHANGED_BY = {
     "operator": "an operator",
@@ -554,7 +569,7 @@ def _state(answer: Mapping[str, Any]) -> list[str]:
             f"{_line(last.get('status'))}{outcome}{took}{counted}"
         )
         out += _model(last) + _questions(last)
-    return out + _budget(answer)
+    return out + _mirrored(answer) + _budget(answer)
 
 
 # What the model line says after each `model` code of the newest pass; a code this build
@@ -600,6 +615,28 @@ def _questions(last: Mapping[str, Any]) -> list[str]:
             for e in entries
         )
     ]
+
+
+def _mirrored(answer: Mapping[str, Any]) -> list[str]:
+    """For a namespace in `assist` mode with a mirrored source: the server's note on
+    which searches count there, then how many questions of the newest pass wait for
+    searches recorded before the rule to expire. No line in another mode, without a
+    mirrored source, or from a server that sends no note; no waiting line at 0."""
+    note = answer.get("mirrored_source_note")
+    if answer.get("mode") != "assist" or not answer.get("mirrored_source") or not note:
+        return []
+    last = answer.get("last_pass")
+    counted = last.get("questions") if isinstance(last, Mapping) else None
+    waiting = sum(
+        int(e.get("count") or 0)
+        for e in (counted if isinstance(counted, list) else ())
+        if isinstance(e, Mapping) and e.get("code") == "older_misses"
+    )
+    out = [_line(note)]
+    if waiting > 0:
+        said = _plural(waiting, "question")
+        out.append(f"Waiting for {said} recorded before this rule to expire.")
+    return out
 
 
 def _titled(code: object) -> str:
@@ -671,34 +708,88 @@ def _request(section: Mapping[str, Any]) -> list[str]:
     return [said]
 
 
+def _drafts_decided(section: Mapping[str, Any], *, zeros: bool = True) -> list[str]:
+    """The line of the drafts decided in the last 30 days: accepted, rejected and
+    rewritten by their reviewer. No line from a server that sends no such counts, and
+    without `zeros` none when no draft was decided."""
+    if "accepted_30d" not in section:
+        return []
+    accepted, rejected, rewritten = (
+        _count(section.get(name)) for name in ("accepted_30d", "rejected_30d", "rewritten_30d")
+    )
+    if not (zeros or accepted or rejected or rewritten):
+        return []
+    return [
+        f"  decided: {accepted} accepted, {rejected} rejected, {rewritten} rewritten "
+        f"in the last {DECISION_WINDOW_DAYS} days"
+    ]
+
+
 def _drafts(section: Mapping[str, Any]) -> list[str]:
-    """The drafted answers that wait for review, against the most that may: one line a
-    draft with its key, whether its question is still kept and the verdict of the quote
-    check, with the reason of one that is not `found`. A namespace with none prints no
-    line. The question and the passage are left to `--json`."""
+    """The drafted answers that wait for review, against the most that may, then the
+    drafts decided in the last 30 days, then one line a
+    draft with its key, whether its question is still kept, or the report it answers,
+    and the verdict of the quote check, with the reason of one that is not `found`. A
+    namespace with none that waits and none decided prints no line. The question and
+    the passage are left to `--json`."""
     items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
     waiting = _count(section.get("open"))
-    if not waiting and not items:
+    if not waiting and not items and not _drafts_decided(section, zeros=False):
         return []
-    out = [f"drafts: {waiting} of {_count(section.get('cap'))} waiting for review"]
+    out = [
+        f"drafts: {waiting} of {_count(section.get('cap'))} waiting for review",
+        *_drafts_decided(section),
+    ]
     for item in items:
         evidence = item.get("evidence")
         checked = evidence if isinstance(evidence, Mapping) else {}
         reason = f" ({_line(checked['reason'])})" if checked.get("reason") else ""
+        asked = (
+            f"report {_line(item['report_id'])}"
+            if item.get("report_id")
+            else f"question {_line(item.get('question_state') or 'unknown')}"
+        )
         out.append(
-            f"  {_line(item.get('memory_key'))}: question "
-            f"{_line(item.get('question_state') or 'unknown')}, evidence "
+            f"  {_line(item.get('memory_key'))}: {asked}, evidence "
             f"{_line(checked.get('verdict') or 'unchecked')}{reason}"
         )
     return out
 
 
-def _proposals(section: Mapping[str, Any]) -> list[str]:
+def _decided(section: Mapping[str, Any], now: datetime) -> list[str]:
+    """The line under the proposals line: the proposals accepted and rejected in the
+    last 7 and the last 30 days, then the decisions people made against the model's
+    opinion, with the time they are counted from when the stored opinions reach back
+    less than 30 days before `now`, or why they were not counted. A namespace with no
+    stored opinion gets no clause on them, and a server that sends no such counts no
+    line."""
+    if "accepted_30d" not in section:
+        return []
+    said = (
+        f"  decided: {_count(section.get('accepted_7d'))} accepted, "
+        f"{_count(section.get('rejected_7d'))} rejected in the last 7 days; "
+        f"{_count(section.get('accepted_30d'))} accepted, "
+        f"{_count(section.get('rejected_30d'))} rejected in the last {DECISION_WINDOW_DAYS} days"
+    )
+    code, since = section.get("overridden_unavailable"), section.get("overridden_since")
+    against = _count(section.get("overridden_30d"))
+    if code:
+        said += f"; decisions against the model's opinion not computed ({_line(code)})"
+    elif since or against > 0:
+        said += f"; {against} against the model's opinion"
+        counted_from = _time(since)
+        if counted_from and counted_from > now - timedelta(days=DECISION_WINDOW_DAYS):
+            said += f" since {_line(since)}"
+    return [said]
+
+
+def _proposals(section: Mapping[str, Any], now: datetime) -> list[str]:
     out = [
         f"proposals: {section.get('pending', 0)} pending, oldest "
         f"{section.get('oldest_days', 0)} days; {section.get('filed_7d', 0)} filed and "
         f"{section.get('decided_7d', 0)} decided in the last 7 days"
     ]
+    out += _decided(section, now)
     if section.get("over_scan_cap"):
         out.append("  more are pending than memory.proposals lists at once")
     return out
@@ -734,18 +825,23 @@ def _finding(item: Mapping[str, Any]) -> str:
     )
 
 
-def _age_days(at: object, now: datetime) -> int | None:
-    """The whole days from `at`, a time in UTC as the server sends it, to `now`; None for
-    no time and for text that is no time."""
+def _time(at: object) -> datetime | None:
+    """`at`, a time in UTC as the server sends it; None for no time and for text that
+    is no time."""
     if not isinstance(at, str) or not at:
         return None
     try:
-        filed = datetime.fromisoformat(at.replace("Z", "+00:00"))
+        sent = datetime.fromisoformat(at.replace("Z", "+00:00"))
     except ValueError:
         return None
-    if filed.tzinfo is None:
-        filed = filed.replace(tzinfo=UTC)
-    return max((now - filed).days, 0)
+    return sent if sent.tzinfo is not None else sent.replace(tzinfo=UTC)
+
+
+def _age_days(at: object, now: datetime) -> int | None:
+    """The whole days from `at`, a time in UTC as the server sends it, to `now`; None for
+    no time and for text that is no time."""
+    filed = _time(at)
+    return None if filed is None else max((now - filed).days, 0)
 
 
 def _reports(reports: object, now: datetime) -> list[str]:
@@ -842,7 +938,8 @@ def render(
 ) -> str:
     """The report as lines: the state and the newest pass, then each section the
     answer holds with its findings. `now` is the time the oldest open report's age is
-    counted to: this machine's clock in UTC unless given."""
+    counted to, and the one the reach of the stored opinions is compared with: this
+    machine's clock in UTC unless given."""
     out = _state(answer)
     at = now or datetime.now(UTC)
     listed = 0
@@ -862,9 +959,12 @@ def render(
             # the newest request with opinions that were not computed.
             out += _reports(section.get("reports"), at) if name == "flagged" else []
             out += _request(section) if name == "opinions" else []
+            # The decided drafts are counted apart from the drafts that wait. Counts
+            # of 0 are not printed here: a failed read of them sends zeros too.
+            out += _drafts_decided(section, zeros=False) if name == "drafts" else []
             continue
         if name == "proposals":
-            out += _proposals(section)
+            out += _proposals(section, at)
             continue
         if name == "drafts":
             out += _drafts(section)

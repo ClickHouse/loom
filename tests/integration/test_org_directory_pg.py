@@ -121,7 +121,11 @@ async def test_the_seed_feeds_every_placement_made_before_the_directory(router_d
             "INSERT INTO loom_router.placements (org, cell) VALUES ('zeta', $1), ('Acme', $1)",
             FIRST,
         )
-        assert await directory.migrate() == ["006_org_directory.sql", "007_org_owner_claim.sql"]
+        assert await directory.migrate() == [
+            "006_org_directory.sql",
+            "007_org_owner_claim.sql",
+            "008_org_suspension.sql",
+        ]
         assert sorted(await _feed(conn)) == ["Acme", "zeta"]
         answer = await orgs.changes(FIRST, hashlib.sha256(TOKENS[FIRST].encode()).hexdigest(), 0)
         assert [c["org"] for c in answer["changes"]] == ["Acme", "zeta"]
@@ -1125,3 +1129,78 @@ async def test_a_carry_with_the_claim_columns_writes_them_and_keeps_a_recorded_r
     held = await first_cell.fetchrow("SELECT * FROM loom_router.org_directory")
     assert (held["version"], held["owner_claim_version"]) == (10, 3)
     assert held["claimed_at"] is None
+
+
+async def test_a_suspension_reaches_the_cells_gate_and_a_reactivation_clears_it(
+    first_cell: Any,
+) -> None:
+    from server.auth import tenancy
+    from server.core.errors import OrgSuspendedError
+
+    await org_directory_sync.sync(FIRST)
+    await _create("acme")
+    with acting_as(principal(Role.PLATFORM_ADMIN, org="ops")):
+        held = await handlers.handle_update(
+            OrgUpdateInput(name="acme", version=1, state="suspended")
+        )
+        assert (held.state, held.version) == ("suspended", 2) and held.suspended_at
+        # A repeated suspension keeps the first time; a rename keeps the state.
+        again = await handlers.handle_update(
+            OrgUpdateInput(name="acme", version=2, state="suspended")
+        )
+        assert again.suspended_at == held.suspended_at
+        renamed = await handlers.handle_update(
+            OrgUpdateInput(name="acme", version=3, display_name="Acme")
+        )
+        assert renamed.state == "suspended" and renamed.suspended_at == held.suspended_at
+        listed = await handlers.handle_list(OrgListInput(state="suspended"))
+        assert [o.name for o in listed.orgs] == ["acme"]
+    await org_directory_sync.sync(FIRST)
+    assert await pg.fetchval("SELECT state FROM loom.orgs WHERE org = 'acme'") == "suspended"
+    with pytest.raises(OrgSuspendedError):
+        await tenancy.ensure_held("acme", None)
+    assert await org_registry.work_refused() == ["acme"]
+    with acting_as(principal(Role.PLATFORM_ADMIN, org="ops")):
+        back = await handlers.handle_update(OrgUpdateInput(name="acme", version=4, state="active"))
+    assert (back.state, back.suspended_at) == ("active", None)
+    await org_directory_sync.sync(FIRST)
+    await tenancy.ensure_held("acme", None)
+    audit = await first_cell.fetch(
+        "SELECT detail FROM loom_router.audit WHERE action = 'org_update' ORDER BY id"
+    )
+    states = [json.loads(a["detail"]).get("state") for a in audit]
+    assert states == ["suspended", "suspended", None, "active"]
+
+
+async def test_only_an_active_or_suspended_org_changes(first_cell: Any) -> None:
+    await org_directory_sync.sync(FIRST)
+    await _create("acme")
+    await first_cell.execute("UPDATE loom_router.org_directory SET state = 'deleting'")
+    with (
+        acting_as(principal(Role.PLATFORM_ADMIN, org="ops")),
+        pytest.raises(PreconditionFailedError),
+    ):
+        await handlers.handle_update(OrgUpdateInput(name="acme", version=1, display_name="X"))
+    row = await first_cell.fetchrow("SELECT state, version FROM loom_router.org_directory")
+    assert tuple(row) == ("deleting", 1)
+
+
+async def test_a_restore_that_rewound_a_suspension_carries_it_back(first_cell: Any) -> None:
+    await org_directory_sync.sync(FIRST)
+    await _create("acme")
+    with acting_as(principal(Role.PLATFORM_ADMIN, org="ops")):
+        await handlers.handle_update(OrgUpdateInput(name="acme", version=1, state="suspended"))
+    await org_directory_sync.sync(FIRST)
+    # The restore: the directory's row is back at version 1, active, and every generation
+    # turns.
+    await first_cell.execute(
+        "UPDATE loom_router.org_directory SET state = 'active', suspended_at = NULL, version = 1"
+    )
+    await first_cell.execute("UPDATE loom_router.cells SET mutation_generation = gen_random_uuid()")
+    await org_directory_sync.sync(FIRST)  # reload: the cell's suspended version 2 is carried
+    held = await first_cell.fetchrow(
+        "SELECT state, suspended_at, version FROM loom_router.org_directory"
+    )
+    assert (held["state"], held["version"]) == ("suspended", 3) and held["suspended_at"]
+    await org_directory_sync.sync(FIRST)
+    assert await pg.fetchval("SELECT state FROM loom.orgs WHERE org = 'acme'") == "suspended"

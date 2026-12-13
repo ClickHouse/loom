@@ -64,20 +64,26 @@ def served_status_sql(
     return f"{_c(alias, 'status')} IN ({', '.join(repr(x) for x in statuses)})"
 
 
-# An entity edge's holder: a `loom.memory` row live, not deleted, not expired and its
-# validity not ended. A 'high' row counts: the only edges linked to it are those of the
-# entities its writer declared (its value is never mined).
-EDGE_HOLDER_SQL = (
+# A `loom.memory` row live, not deleted and not expired: the base of the holder tests.
+_LIVE_UNEXPIRED_SQL = (
     f"tombstoned_at IS NULL AND status IN ({', '.join(repr(s) for s in LIVE_STATUSES)})"
     " AND (expires_at IS NULL OR expires_at > now())"
-    " AND (valid_to IS NULL OR valid_to > now())"
 )
+
+# An entity edge's holder: a live, unexpired row whose validity has not ended. A 'high'
+# row counts: the only edges linked to it are those of the entities its writer declared
+# (its value is never mined).
+EDGE_HOLDER_SQL = _LIVE_UNEXPIRED_SQL + " AND (valid_to IS NULL OR valid_to > now())"
 
 # A row whose current value may hold graph facts mined or stated from its text: an edge
 # holder that is not 'high' (a 'high' row's content stays out of the shared graph). Every
 # path that keeps or reopens a row's triples asks this; a point write asks its Python twin
 # (`graph_holders.holds_graph_facts`) of the row it just wrote.
 GRAPH_HOLDER_SQL = EDGE_HOLDER_SQL + " AND sensitivity != 'high'"
+
+# A row whose entity types count: a graph holder whatever its validity window, since a
+# type belongs to the entity, not to the dated fact that named it.
+TYPE_HOLDER_SQL = _LIVE_UNEXPIRED_SQL + " AND sensitivity != 'high'"
 
 # The statuses of a row that holds its value: live, or proposed.
 VALUE_STATUSES: tuple[str, ...] = (*LIVE_STATUSES, PROPOSED_STATUS)

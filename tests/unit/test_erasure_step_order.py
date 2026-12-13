@@ -33,6 +33,8 @@ U, D, L = "UPDATE", "DELETE", "LIGHTWEIGHT"
 _DROP = ("DROP PARTITION", "loom.chunk_vectors")
 _CHUNK_VECTORS_USER = ("chunk_vectors.drop", (("OTHER", "INSERT"), _DROP, ("OTHER", "INSERT")))
 _CHUNK_VECTORS_NS = ("chunk_vectors.drop", (_DROP, (L, "loom.chunk_vector_state")))
+# The postings of the chunks: term rows, then chunk rows, lightweight in every mode.
+_CHUNK_TERMS = ("chunk_terms.erase", ((L, "loom.chunk_terms"), (L, "loom.chunk_terms")))
 # The same for the memory index table and its state.
 _MEMORY_DROP = ("DROP PARTITION", "loom.memory_vectors")
 _MEMORY_VECTORS_USER = (
@@ -53,7 +55,9 @@ _SILENT: tuple[tuple[str, str], ...] = ()
 _CODE_LINKS = (
     ("OTHER", "INSERT"),
     (D, "loom.memory_code_links"),
+    (D, "loom.memory_event_refs"),
     (D, "loom.memory_code_link_queue"),
+    (D, "loom.memory_instruction_refs"),
     (D, "loom._migration_lock"),
 )
 
@@ -85,7 +89,12 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("memory_embeddings.tombstone", ((U, "loom.memory_embeddings"),)),
     (
         "consolidated.tombstone",
-        ((U, "loom.memory_embeddings"), (U, "loom.memory"), (D, "loom.memory_code_links")),
+        (
+            (U, "loom.memory_embeddings"),
+            (U, "loom.memory"),
+            (D, "loom.memory_code_links"),
+            (D, "loom.memory_event_refs"),
+        ),
     ),
     ("code_links.delete", _CODE_LINKS),
     ("working_memory.tombstone", ((U, "loom.working_memory"),)),
@@ -124,6 +133,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.entity_triple_rows"),
             (D, "loom.entity_edge_rows"),
             (D, "loom.entity_edge_rows"),
+            (D, "loom.entity_type_rows"),
+            (D, "loom.entity_type_rows"),
             (D, "loom.entity_triple_memories"),
             (D, "loom.entity_edge_memories"),
         ),
@@ -149,6 +160,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (U, "loom.memory_embeddings"),
             (U, "loom.memory"),
             (D, "loom.memory_code_links"),
+            (D, "loom.memory_event_refs"),
             # a shared copy promoted since
             (U, "loom.memory_embeddings"),
             (U, "loom.shared"),
@@ -160,6 +172,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("chunks.supersede", ((U, "loom.chunks"),)),
+    _CHUNK_TERMS,
     _CHUNK_VECTORS_USER,
     (
         "documents.tombstone",
@@ -207,7 +220,14 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("session_briefs.delete", ((D, "loom.session_briefs"), (D, "loom.session_brief_revisions"))),
     ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
-    ("code_search_trace.delete", ((D, "loom.code_search_trace"),)),
+    (
+        "code_search_trace.delete",
+        (
+            (D, "loom.code_search_trace"),
+            (D, "loom.code_search_outcome"),
+            (L, "loom.code_hook_events"),
+        ),
+    ),
     ("search_misses.delete", ((D, "loom.knowledge_gaps"), (D, "loom.search_misses"))),
     (
         "knowledge_reports.delete",
@@ -272,6 +292,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.entity_edge_memories"),
             (D, "loom.entity_triple_rows"),
             (D, "loom.entity_edge_rows"),
+            (D, "loom.entity_type_rows"),
         ),
     ),
     (
@@ -305,9 +326,15 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     (
         "term_aggregates.delete",
-        ((D, "loom.memory_term_freq"), (D, "loom.memory_doc_stats"), (D, "loom.chunk_term_freq")),
+        (
+            (D, "loom.memory_term_freq"),
+            (D, "loom.memory_doc_stats"),
+            (D, "loom.chunk_term_freq"),
+            (D, "loom.session_term_freq"),
+        ),
     ),
     ("chunks.supersede", ((U, "loom.chunks"),)),
+    _CHUNK_TERMS,
     _CHUNK_VECTORS_NS,
     _MEMORY_VECTORS_NS,
     (
@@ -338,7 +365,14 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
-    ("code_search_trace.delete", ((D, "loom.code_search_trace"), (D, "loom.code_search_outcome"))),
+    (
+        "code_search_trace.delete",
+        (
+            (D, "loom.code_search_trace"),
+            (D, "loom.code_search_outcome"),
+            (L, "loom.code_hook_events"),
+        ),
+    ),
     ("search_misses.delete", ((D, "loom.search_misses"),)),
     ("knowledge_gaps.delete", ((D, "loom.knowledge_gaps"),)),
     (
@@ -442,6 +476,7 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.entity_edge_memories"),
             (D, "loom.entity_triple_rows"),
             (D, "loom.entity_edge_rows"),
+            (D, "loom.entity_type_rows"),
         ),
     ),
     (
@@ -475,9 +510,15 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     (
         "term_aggregates.delete",
-        ((D, "loom.memory_term_freq"), (D, "loom.memory_doc_stats"), (D, "loom.chunk_term_freq")),
+        (
+            (D, "loom.memory_term_freq"),
+            (D, "loom.memory_doc_stats"),
+            (D, "loom.chunk_term_freq"),
+            (D, "loom.session_term_freq"),
+        ),
     ),
     ("chunks.supersede", ((L, "loom.chunks"),)),
+    _CHUNK_TERMS,
     _CHUNK_VECTORS_NS,
     _MEMORY_VECTORS_NS,
     (
@@ -497,7 +538,7 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     (
         "conversations.tombstone",
         (
-            (D, "loom.conversations"),
+            (L, "loom.conversations"),
             (D, "loom.conversation_threads"),
             (L, "loom.conversation_embeddings"),
         ),
@@ -508,7 +549,14 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
-    ("code_search_trace.delete", ((D, "loom.code_search_trace"), (D, "loom.code_search_outcome"))),
+    (
+        "code_search_trace.delete",
+        (
+            (D, "loom.code_search_trace"),
+            (D, "loom.code_search_outcome"),
+            (L, "loom.code_hook_events"),
+        ),
+    ),
     ("search_misses.delete", ((D, "loom.search_misses"),)),
     ("knowledge_gaps.delete", ((D, "loom.knowledge_gaps"),)),
     (
@@ -601,6 +649,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.memory_embeddings"),
             (U, "loom.memory"),
             (D, "loom.memory_code_links"),
+            (D, "loom.memory_event_refs"),
         ),
     ),
     ("code_links.delete", _CODE_LINKS),
@@ -649,6 +698,8 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.entity_triple_rows"),
             (D, "loom.entity_edge_rows"),
             (D, "loom.entity_edge_rows"),
+            (D, "loom.entity_type_rows"),
+            (D, "loom.entity_type_rows"),
             (D, "loom.entity_triple_memories"),
             (D, "loom.entity_edge_memories"),
         ),
@@ -683,6 +734,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.memory_embeddings"),
             (U, "loom.memory"),
             (D, "loom.memory_code_links"),
+            (D, "loom.memory_event_refs"),
             (D, "loom.llm_response_cache"),
             (D, "loom.memory_ask_precedents"),
             (L, "loom.code_answers"),
@@ -700,6 +752,8 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.entity_triple_rows"),
             (D, "loom.entity_edge_rows"),
             (D, "loom.entity_edge_rows"),
+            (D, "loom.entity_type_rows"),
+            (D, "loom.entity_type_rows"),
             (D, "loom.entity_triple_memories"),
             (D, "loom.entity_edge_memories"),
             (D, "loom.memory_versions"),
@@ -709,6 +763,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("chunks.supersede", ((L, "loom.chunks"),)),
+    _CHUNK_TERMS,
     _CHUNK_VECTORS_USER,
     (
         "documents.tombstone",
@@ -754,7 +809,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     (
         "conversations.tombstone",
         (
-            (D, "loom.conversations"),
+            (L, "loom.conversations"),
             (D, "loom.conversation_threads"),
             (L, "loom.conversation_embeddings"),
         ),
@@ -769,7 +824,14 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
-    ("code_search_trace.delete", ((D, "loom.code_search_trace"),)),
+    (
+        "code_search_trace.delete",
+        (
+            (D, "loom.code_search_trace"),
+            (D, "loom.code_search_outcome"),
+            (L, "loom.code_hook_events"),
+        ),
+    ),
     ("search_misses.delete", ((D, "loom.knowledge_gaps"), (D, "loom.search_misses"))),
     (
         "knowledge_reports.delete",

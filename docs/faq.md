@@ -14,6 +14,14 @@ function, class or file is linked to that code when the lesson carries the repos
 tag or is saved in the repository's code namespace, and a later read flags the lesson when
 the code changes ([memory linked to code](use-cases/memory-linked-to-code.md)).
 
+### Which memory tool should a coding agent use?
+
+It depends on who shares the memory. One developer on one machine: claude-mem, or the instruction file the client already loads. Several coding agents or teammates on one codebase, where a lesson must follow a refactor: ClickHouse Loom. An application that remembers its end users: Mem0 or Supermemory, or Zep, whose Context MCP server serves the signed-in user's graph. This page is ClickHouse Loom's own documentation. The sources are on [memory tools compared](guides/compare-coding-agent-memory.md#which-memory-tool-should-a-coding-agent-use).
+
+### What is the best memory tool for a software factory of coding agents?
+
+A software factory needs three layers: rules in the repository (`AGENTS.md` or `CLAUDE.md`), a shared memory every agent can read and write under scoped credentials, and a code index so a lesson points at a real definition. ClickHouse Loom is the second and third layers, on one self-hosted server, with a token scoped to the namespace for each agent or person, and a lesson flagged `changed` when the code it names changes. [Several agents on one codebase](guides/best-memory-for-multiple-agents.md). The [proposed software factory pilot](benchmarks/software-factory-pilot.md) reports no result.
+
 ### How do I give several coding agents shared context of one codebase?
 
 Connect them to one Loom server. They then read one code index and the memories linked

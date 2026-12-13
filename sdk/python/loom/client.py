@@ -227,6 +227,15 @@ class CodeOps:
             "_ops.CodeCallersOutput", await self._agent.call("code.callers", body, **options)
         )
 
+    async def changed_paths(
+        self, body: _ops.CodeChangedPathsBody | None = None, /, **options: Any
+    ) -> _ops.CodeChangedPathsOutput:
+        """`code.changed_paths`."""
+        return cast(
+            "_ops.CodeChangedPathsOutput",
+            await self._agent.call("code.changed_paths", body, **options),
+        )
+
     async def context_pack(
         self, body: _ops.CodeContextPackBody | None = None, /, **options: Any
     ) -> _ops.CodeContextPackOutput:
@@ -289,6 +298,14 @@ class CodeOps:
             await self._agent.call("code.coverage_claim", body, **options),
         )
 
+    async def diagram(
+        self, body: _ops.CodeDiagramBody | None = None, /, **options: Any
+    ) -> _ops.CodeDiagramOutput:
+        """`code.diagram`."""
+        return cast(
+            "_ops.CodeDiagramOutput", await self._agent.call("code.diagram", body, **options)
+        )
+
     async def edit_context(
         self, body: _ops.CodeEditContextBody | None = None, /, **options: Any
     ) -> _ops.CodeSymbolOutput:
@@ -339,6 +356,14 @@ class CodeOps:
         """`code.history`."""
         return cast(
             "_ops.CodeHistoryOutput", await self._agent.call("code.history", body, **options)
+        )
+
+    async def hook_events(
+        self, body: _ops.CodeHookEventsBody | None = None, /, **options: Any
+    ) -> _ops.CodeHookEventsOutput:
+        """`code.hook_events`."""
+        return cast(
+            "_ops.CodeHookEventsOutput", await self._agent.call("code.hook_events", body, **options)
         )
 
     async def impact(
@@ -493,6 +518,33 @@ class CodeOps:
         return cast(
             "_ops.CodeRepoSetSourceOutput",
             await self._agent.call("code.repo.set_source", body, **options),
+        )
+
+    async def repo_group_delete(
+        self, body: _ops.CodeRepoGroupDeleteBody | None = None, /, **options: Any
+    ) -> _ops.CodeRepoGroupDeleteOutput:
+        """`code.repo_group.delete`."""
+        return cast(
+            "_ops.CodeRepoGroupDeleteOutput",
+            await self._agent.call("code.repo_group.delete", body, **options),
+        )
+
+    async def repo_group_list(
+        self, body: _ops.CodeRepoGroupListBody | None = None, /, **options: Any
+    ) -> _ops.CodeRepoGroupListOutput:
+        """`code.repo_group.list`."""
+        return cast(
+            "_ops.CodeRepoGroupListOutput",
+            await self._agent.call("code.repo_group.list", body, **options),
+        )
+
+    async def repo_group_set(
+        self, body: _ops.CodeRepoGroupSetBody | None = None, /, **options: Any
+    ) -> _ops.CodeRepoGroupSetOutput:
+        """`code.repo_group.set`."""
+        return cast(
+            "_ops.CodeRepoGroupSetOutput",
+            await self._agent.call("code.repo_group.set", body, **options),
         )
 
     async def repos(
@@ -931,6 +983,15 @@ class ConversationOps:
         return cast(
             "_ops.ConversationThreadsOutput",
             await self._agent.call("conversation.threads", body, **options),
+        )
+
+    async def undo_import(
+        self, body: _ops.ConversationUndoImportBody | None = None, /, **options: Any
+    ) -> _ops.ConversationUndoImportOutput:
+        """`conversation.undo_import`."""
+        return cast(
+            "_ops.ConversationUndoImportOutput",
+            await self._agent.call("conversation.undo_import", body, **options),
         )
 
     async def unsave_message(
@@ -1392,6 +1453,15 @@ class InsightsOps:
         """`insights.query`."""
         return cast(
             "_ops.InsightsQueryOutput", await self._agent.call("insights.query", body, **options)
+        )
+
+    async def sql_access(
+        self, body: _ops.InsightsSqlAccessBody | None = None, /, **options: Any
+    ) -> _ops.InsightsSqlAccessOutput:
+        """`insights.sql_access`."""
+        return cast(
+            "_ops.InsightsSqlAccessOutput",
+            await self._agent.call("insights.sql_access", body, **options),
         )
 
 
@@ -2038,6 +2108,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.worker_assign", body, **options),
         )
 
+    async def source_worker_assign_preview(
+        self, body: _ops.KnowledgeSourceWorkerAssignPreviewBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerAssignPreviewOutput:
+        """`knowledge.source.worker_assign_preview`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerAssignPreviewOutput",
+            await self._agent.call("knowledge.source.worker_assign_preview", body, **options),
+        )
+
     async def source_worker_capabilities(
         self, body: _ops.KnowledgeSourceWorkerCapabilitiesBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceWorkerCapabilitiesOutput:
@@ -2314,6 +2393,15 @@ class MemoryOps:
         """`memory.apply`."""
         return cast(
             "_ops.MemoryApplyOutput", await self._agent.call("memory.apply", body, **options)
+        )
+
+    async def apply_everywhere(
+        self, body: _ops.MemoryApplyEverywhereBody | None = None, /, **options: Any
+    ) -> _ops.MemoryApplyEverywhereOutput:
+        """`memory.apply_everywhere`."""
+        return cast(
+            "_ops.MemoryApplyEverywhereOutput",
+            await self._agent.call("memory.apply_everywhere", body, **options),
         )
 
     async def ask(
@@ -2670,6 +2758,24 @@ class MemoryOps:
         """`memory.inspect`."""
         return cast(
             "_ops.MemoryInspectOutput", await self._agent.call("memory.inspect", body, **options)
+        )
+
+    async def instructions_plan(
+        self, body: _ops.MemoryInstructionsPlanBody | None = None, /, **options: Any
+    ) -> _ops.MemoryInstructionsPlanOutput:
+        """`memory.instructions_plan`."""
+        return cast(
+            "_ops.MemoryInstructionsPlanOutput",
+            await self._agent.call("memory.instructions_plan", body, **options),
+        )
+
+    async def instructions_sync(
+        self, body: _ops.MemoryInstructionsSyncBody | None = None, /, **options: Any
+    ) -> _ops.MemoryInstructionsSyncOutput:
+        """`memory.instructions_sync`."""
+        return cast(
+            "_ops.MemoryInstructionsSyncOutput",
+            await self._agent.call("memory.instructions_sync", body, **options),
         )
 
     async def keys(

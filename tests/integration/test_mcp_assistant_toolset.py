@@ -288,6 +288,7 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
             ("report", "role"),
             ("curator_draft", "role"),
             ("skill_draft", "role"),
+            ("correction", "role"),
         ]
 
         # Two kinds in one call are refused before the handler.
@@ -303,7 +304,7 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
         # The kinds that are not memory rows are counted and, unnamed, list no entry.
         assert out["entries"] == []
         assert kinds["definition_dispute"]["total"] == 0
-        assert not {"report", "curator_draft", "skill_draft"} & set(kinds)
+        assert not {"report", "curator_draft", "skill_draft", "correction"} & set(kinds)
         assert (kinds["conflict"]["total"], kinds["conflict"]["truncated"]) == (10, True)
         assert (kinds["proposal"]["total"], kinds["proposal"]["truncated"]) == (0, False)
         # No read was served: the order is the oldest write first.

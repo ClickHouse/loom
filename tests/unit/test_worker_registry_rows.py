@@ -35,6 +35,7 @@ _POSTGRES_ROWS = {
     "pg_payload_clear",
     "org_usage_recount",
     "usage_reconcile",
+    "worker_account_link_sweep",
 }
 _CELL_ROWS = {"org_directory_sync", "org_backfill"}
 
@@ -141,6 +142,7 @@ def test_the_memory_expiry_sweep_row() -> None:
 
 
 _DEADLINE_SETTINGS = {
+    "entity_extractor": "entity_extract_max_pass_seconds",
     "extraction_queue": "extraction_queue_max_pass_seconds",
     "instance_transfers": "instance_transfer_max_pass_seconds",
     "memory_code_links": "memory_code_links_max_pass_seconds",
@@ -256,7 +258,6 @@ def test_a_clickhouse_only_deployment_starts_no_postgres_or_cell_worker(
     and LOOM_CELL (test_chdb.py)."""
     names = _deployment(monkeypatch, "clickhouse", "")
     assert names.isdisjoint(_POSTGRES_ROWS | _CELL_ROWS)
-    assert "org_usage_measure" in names
 
 
 def test_a_postgres_cell_starts_every_postgres_and_cell_worker(
@@ -264,7 +265,6 @@ def test_a_postgres_cell_starts_every_postgres_and_cell_worker(
 ) -> None:
     names = _deployment(monkeypatch, "postgres", "c1")
     assert _POSTGRES_ROWS | _CELL_ROWS <= names
-    assert "org_usage_measure" not in names
 
 
 def test_a_postgres_deployment_off_a_cell_starts_no_cell_worker(
@@ -272,7 +272,7 @@ def test_a_postgres_deployment_off_a_cell_starts_no_cell_worker(
 ) -> None:
     names = _deployment(monkeypatch, "postgres", "")
     assert _POSTGRES_ROWS <= names
-    assert names.isdisjoint(_CELL_ROWS | {"org_usage_measure"})
+    assert names.isdisjoint(_CELL_ROWS)
 
 
 def test_worker_meta_reports_a_row_outside_its_mode_as_disabled(
@@ -284,7 +284,7 @@ def test_worker_meta_reports_a_row_outside_its_mode_as_disabled(
     assert settings.pg_delivery_enabled
     meta = registry.worker_meta()["pg_delivery"]
     assert meta["enabled"] is False and meta["outside_mode"] == "postgres"
-    assert registry.worker_meta()["org_usage_measure"]["outside_mode"] is None
+    assert registry.worker_meta()["keeper_sweep"]["outside_mode"] is None  # every mode
 
 
 def test_a_spec_is_built_by_name_outside_its_mode(monkeypatch: pytest.MonkeyPatch) -> None:

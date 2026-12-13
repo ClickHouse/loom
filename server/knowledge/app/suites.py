@@ -21,14 +21,17 @@ read of the current revision serves the pending ones, and a publish takes one by
 holding a case under its id, with the origin its drafter stored.
 
 A revision also states whether the suite is required: whether accepting a proposal on
-a key it covers needs satisfied checks (`server/memory/app/proposals.py`). A publish
-that omits `required` keeps the requirement in force.
+a key it covers needs satisfied checks (`server/memory/app/proposals.py`), and whether
+a write of new text under a document address it covers does
+(`server/knowledge/app/document_gate.py`). A publish that omits `required` keeps the
+requirement in force.
 
 A publish's audit row records counts, the document's length and a keyed hash of it
 (`publish_audit_subject`): the audit log is read by every reader of the namespace and
 outlives an erasure, so no case text or id reaches it. A publish that changes the
-requirement, or takes a key, a prefix or a case out of a required suite, writes one
-more row first, `knowledge.suites.requirement`, and fails when that row is not written.
+requirement, or takes a key, a document address, a prefix of either or a case out of a
+required suite, writes one more row first, `knowledge.suites.requirement`, and fails
+when that row is not written.
 """
 
 from __future__ import annotations
@@ -141,13 +144,6 @@ async def handle_knowledge_suites_publish(
             return KnowledgeSuitesPublishOutput(
                 written=False, conflict=True, revision=current, required=was
             )
-        if required and any(documents):
-            # Nothing holds a document write for a required suite, so none is stored.
-            raise ValidationError(
-                "a required suite cannot select documents: this server does not hold a "
-                "document write for a required suite; turn the requirement off or remove "
-                "the document selection"
-            )
         _check_namespace(input.suite, heads, (keys, prefixes), documents)
         states = input.source_uris is not None or input.source_uri_prefixes is not None
         change = suites.requirement_change(
@@ -156,6 +152,8 @@ async def handle_knowledge_suites_publish(
             (head["memory_keys"] if head else (), keys),
             (head["memory_key_prefixes"] if head else (), prefixes),
             ([c["case_id"] for c in head_cases], [c["case_id"] for c in cases]),
+            addresses=(had[0], documents[0]),
+            address_prefixes=(had[1], documents[1]),
         )
         if change is not None:
             await _record_requirement(input, current, change)
@@ -214,7 +212,8 @@ async def _record_requirement(
     input: KnowledgeSuitesPublishInput, current: int, change: dict[str, Any]
 ) -> None:
     """The audit row of a publish that turns the requirement on or off, or takes a key, a
-    prefix or a case out of a required suite. Written under the claim, before the
+    document address, a prefix of either or a case out of a required suite. Written
+    under the claim, before the
     revision, and waited for: a requirement is never lowered without its record."""
     try:
         await audit.emit_strict(

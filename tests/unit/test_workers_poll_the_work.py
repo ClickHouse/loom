@@ -26,7 +26,7 @@ from server.core.hashing import sha256_value
 from server.settings import settings
 from server.workers import pass_context
 from server.workers import supervisor as sup
-from server.workers.registry import WorkerSpec, enabled_workers
+from server.workers.registry import WorkerSpec, enabled_workers, worker_spec
 
 # ---------------------------------------------------------------- supervisor
 
@@ -105,6 +105,19 @@ def test_a_failed_leg_on_a_long_interval_worker_retries_within_the_hour_then_bac
     assert sup.next_interval_seconds(weekly, ctx, partial=True, streak=3) == 4 * 3600.0
     assert sup.next_interval_seconds(weekly, ctx, partial=True, streak=20) == 7 * 24 * 3600.0
     assert sup.next_interval_seconds(weekly, ctx) == 7 * 24 * 3600.0  # a clean pass waits the week
+
+
+def test_a_partial_pass_whose_worker_retries_its_failed_legs_itself_waits_the_interval() -> None:
+    async def _noop() -> None:
+        pass
+
+    weekly = WorkerSpec("w", 7 * 24 * 3600, _noop, behind_interval_seconds=60)
+    with pass_context.ensure_pass("w") as ctx:
+        pass_context.skip_partial_retry()
+    assert sup.next_interval_seconds(weekly, ctx, partial=True) == 7 * 24 * 3600.0
+    # It never lengthens the behind interval of a pass that moved work.
+    ctx.behind = ctx.behind_despite_failures = True
+    assert sup.next_interval_seconds(weekly, ctx, partial=True) == 60.0
 
 
 async def test_the_supervisor_sleeps_the_idle_interval_after_an_idle_pass_and_the_interval_after_work(
@@ -192,6 +205,12 @@ def test_the_three_workers_carry_their_idle_interval_in_the_registry(
     copy_rules = by_name["copy_rule_runs"]
     assert copy_rules.behind_interval_seconds == settings.copy_rule_runs_behind_interval_seconds
     assert copy_rules.behind_interval_seconds < copy_rules.interval_seconds
+    # the community pass comes back soon while it is behind
+    communities = worker_spec("entity_communities")
+    assert (
+        communities.behind_interval_seconds == settings.entity_communities_behind_interval_seconds
+    )
+    assert communities.behind_interval_seconds < communities.interval_seconds
 
 
 # ------------------------------------------------------- code_embed_recovery
@@ -581,7 +600,7 @@ async def test_the_cap_is_read_once_per_pass_for_every_namespace_and_the_rows_ar
 ) -> None:
     from server.memory.workers import entity_extractor as ee
 
-    r = await ee.run_pass(ee.EntityExtractorConfig(batch_size=25))
+    r = await ee.run_pass()
     assert ee_env["cap_calls"] == [[("o", "ns0"), ("o", "ns1")]]
     assert len(ee_env["batches"]) == 1 and len(ee_env["batches"][0]) == 6
     assert ee_env["batches"][0][0]["entities"] == ["alice"]
@@ -592,7 +611,7 @@ async def test_rows_of_a_namespace_over_its_cap_are_skipped_without_a_call_per_r
     from server.memory.workers import entity_extractor as ee
 
     ee_env["over"] = {("o", "ns1")}
-    r = await ee.run_pass(ee.EntityExtractorConfig(batch_size=25))
+    r = await ee.run_pass()
     assert r.skipped_over_budget == 3 and len(r.extracted) == 3
     assert {i["namespace"] for i in ee_env["batches"][0]} == {"ns0"}
     assert len(ee_env["cap_calls"]) == 1

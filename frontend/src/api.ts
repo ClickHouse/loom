@@ -236,7 +236,26 @@ export async function whoami(asToken?: string): Promise<WhoAmI> {
   return readJson(r);
 }
 
-export interface MemoryListEntry {
+/** `undecided`: an idea put forward in a session and never decided, which session start
+ *  leaves out. `decided` or "" for any other row. */
+export type MemoryStage = "" | "decided" | "undecided";
+/** Where a memory applies: everywhere, or only in one session, on one branch or for one
+ *  person (its `scope:` tag). */
+export type FactScope = "everywhere" | "session" | "branch" | "person";
+
+/** Where a row applies, as memory.list and memory.get send it: the scope, the branch of a
+ *  branch row, and whose a person row is ("(applies to you)"). Absent for a row that
+ *  applies everywhere and from a server a release behind. */
+export interface FactScopeFields {
+  fact_scope?: FactScope;
+  fact_branch?: string;
+  fact_scope_label?: string;
+  /** A session row whose session idled, or a branch row written before its branch merged
+   *  (memory.list only; memory.get does not tell). */
+  fact_scope_ended?: boolean;
+}
+
+export interface MemoryListEntry extends FactScopeFields {
   version_text?: string;
   memory_key: string;
   memory_type: string; // semantic/episodic/procedural/preference + custom types
@@ -272,6 +291,11 @@ export interface MemoryListEntry {
   // This row's status (`active`, `conflicted`, ...): another row under the same key, an
   // other agent's or user's, has its own.
   status?: string;
+  // Who said it (`user`, `assistant`, `mixed`, or "" for a row with no role tag), and
+  // whether it is an idea put forward and never decided. Both come with every entry; a
+  // replica a release behind sends neither.
+  said_by?: string;
+  stage?: MemoryStage;
   // Only on a list with `known_as_of` or `as_of`: `value` or `redacted`, when the version
   // listed was recorded, what happened to the key since (`current`, `changed`, `deleted`),
   // and `refused` when the text matches a deletion and is not served.
@@ -279,6 +303,23 @@ export interface MemoryListEntry {
   recorded_at?: string | null;
   since?: string | null;
   withheld?: string | null;
+  /** The repositories whose instruction files carry this memory, or whose review declined
+   *  its line; absent when there is none and from a server a release behind. */
+  instruction_refs?: InstructionRef[];
+}
+
+/** One repository's instruction-file state of a memory: `present` while a line on its
+ *  default branch carries the memory, `kept` when a reviewer kept a line Loom proposed to
+ *  remove, `declined` when a review refused it. `current`: the line holds the memory's
+ *  current wording. `rewrite_declined`: a review refused the rewrite to that wording. */
+export interface InstructionRef {
+  repo: string;
+  repo_name?: string;
+  path?: string;
+  commit?: string;
+  state: "present" | "kept" | "declined";
+  current: boolean;
+  rewrite_declined?: boolean;
 }
 
 /** human | process: attested and unchanged since. stale: attested, then
@@ -586,15 +627,18 @@ async function readJson<T>(r: Response): Promise<T> {
 
 /** POST an op's JSON body and parse the answer. `idempotencyKey` goes as the
  *  `Idempotency-Key` header: a call sent again with the same key and body answers what the
- *  first one did, so a retry after a lost answer writes nothing twice. */
+ *  first one did, so a retry after a lost answer writes nothing twice. `onRequestId` hears
+ *  the answer's `X-Request-Id`, "" without the header: a report of a search names it. */
 export async function post<T>(
   path: string,
   body: unknown,
   signal?: AbortSignal,
-  opts: { idempotencyKey?: string } = {},
+  opts: { idempotencyKey?: string; onRequestId?: (id: string) => void } = {},
 ): Promise<T> {
   const headers = opts.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : undefined;
-  return readJson(await request("POST", path, body, signal, headers));
+  const r = await request("POST", path, body, signal, headers);
+  opts.onRequestId?.(r.headers.get("X-Request-Id") ?? "");
+  return readJson(r);
 }
 
 /** POST JSON and answer the ok Response unread, for a body that streams (the assistant's
@@ -640,7 +684,7 @@ export async function countMemories(id: Identity, opts: RequestOpts = {}): Promi
 
 /** Wire shape returned by /v1/memory.get. `found=false` means the row
  *  doesn't exist; gate on it before reading the other fields. */
-export interface MemoryDetail {
+export interface MemoryDetail extends FactScopeFields {
   found: boolean;
   memory_id?: string;
   value: unknown;
@@ -708,6 +752,12 @@ export interface MemoryDetail {
   resolved_from?: string;
   /** The code the memory is linked to; `symbol` is "" for a file link. */
   code?: CodeLink[];
+  /** The PRs and issues the memory's current text names, in repositories the caller may
+   *  read; absent when there is none. */
+  events?: EventRef[];
+  /** The repositories whose instruction files carry this memory, or whose review declined
+   *  its line; absent when there is none. */
+  instruction_refs?: InstructionRef[];
   /** Only on a read with `known_as_of` or `as_of`: what the key answers at that time
    *  (`value`, `no_recorded_assertion`, `not_retained`, `withdrawn`, `ended`, `redacted`,
    *  `pending`), the served version's times, and what the answer covers. An answer to
@@ -722,6 +772,12 @@ export interface MemoryDetail {
   withheld?: string | null;
   /** Who wrote the version served. */
   actor?: string;
+  /** Who said it and its stage, as on a list entry. */
+  said_by?: string;
+  stage?: MemoryStage;
+  /** The tags a person's edit or pin writes to decide a row that reads undecided by its
+   *  tags; empty for any other row. */
+  kept_tags?: string[];
 }
 
 /** One reason an answer about the past may leave something out. */
@@ -786,6 +842,24 @@ export interface CodeLink {
   was_symbol?: string;
 }
 
+/** One PR, issue or branch a memory names (`memory.get`'s `events`; the generated `EventRef`). */
+export interface EventRef {
+  /** "#4127", or a branch name. */
+  ref: string;
+  kind: "unknown" | "pr" | "issue" | "branch";
+  state: "unknown" | "open" | "merged" | "closed";
+  /** "not_planned" for an issue closed as not planned. */
+  state_reason?: string;
+  /** When the item merged or closed. */
+  at?: string | null;
+  cue?: string;
+  /** This item makes the memory out of date now: the memory calls it unfinished, and it
+   *  merged or closed after the memory was written and after its last attestation. */
+  marks?: boolean;
+  /** For a branch: the PR that merged it; 0 otherwise. */
+  pr?: number;
+}
+
 /** One memory by its org-wide id (`memory.get_by_id`), the shape a conflict's
  *  `conflict_with` names its peer by. `found` is false when no live row carries the id
  *  or the caller cannot read its namespace. */
@@ -805,6 +879,18 @@ export interface MemoryById {
   created_at: string | null;
   /** '' | low | medium | high; a high row is read by key in Memories, not shown here. */
   sensitivity?: string;
+}
+
+/** POST /v1/memory.apply_everywhere: whether a new version was written, and why not
+ *  (`not_found`, `not_scoped`, `nothing_to_undo`, `history_behind`). */
+export interface ApplyEverywhereResult {
+  applied: boolean;
+  reason: "" | "not_found" | "not_scoped" | "nothing_to_undo" | "history_behind";
+  memory_id: string;
+  memory_key: string;
+  scope_before: string;
+  scope_after: string;
+  content_sha256: string;
 }
 
 export interface VerifyResult {
@@ -944,6 +1030,9 @@ export interface ConflictRow {
   pinned: boolean;
   created_at: string;
   conflict_with: string[];
+  // The caller's read scope left out a peer the row names (absent from a server that does
+  // not say).
+  conflict_with_hidden?: boolean;
   content_sha256: string;
   // A high row comes without its value; the inspector reads it by key.
   sensitivity?: string;
@@ -1124,7 +1213,7 @@ export interface MemoryProvenance {
   source_kind: string; // conversation | learning | run | contrast | document | extracted | observed | consolidated | app | manual | other
   source_label: string;
   thread_id: string;
-  thread_exists: boolean; // is the source transcript retained where the caller's read scope reads it?
+  thread_exists: boolean; // is the source conversation live for the caller (retained, in read scope and session reach)?
   thread_title: string;
   agent: string;
   session_id: string;
@@ -1240,6 +1329,8 @@ export interface TokenCreated {
   expires_at: string | null;
   mcp_url: string;
   capture_origin?: "claude-code" | "codex" | null;
+  /** Set by `createToken` for a "My coding agent" token; the server does not send it. */
+  personal?: boolean;
 }
 
 export interface BrowseEntry {

@@ -494,6 +494,42 @@ def test_versions_diff_command(
     assert "@@" not in out and "ship on Monday" not in out
 
 
+def test_versions_prints_why_a_revision_was_rejected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The line of a rejected revision ends with the reason the server answers, named as
+    the rejection's, on one terminal line, and `--json` prints the answer as served. A
+    delete of the rejected key copies the reason, and its line names it the same way.
+    Fails when the reason is not printed, when its label reads as the delete's reason,
+    when a line break in it starts a new line, or when a revision with no reason gains
+    the label."""
+    stamp = 1893488400000000000
+    row = {
+        "version": stamp,
+        "version_text": str(stamp),
+        "written_at": "2029-12-30T10:00:00Z",
+        "actor": "human:ana",
+        "status": "rejected",
+        "held_for": {"start": "2029-12-30T10:00:00Z", "end": None},
+        "rejection_reason": "the board withdrew it\nsee the minutes",
+    }
+    deleted = {**row, "tombstoned_at": "2029-12-30T10:00:00Z"}
+    bare = {**row, "rejection_reason": None}
+    answer = {"rows": [deleted, row, bare]}
+    _wired(monkeypatch, tmp_path, _Ops(history=[answer, answer]))
+    code, out, err = _run_history(capsys, "versions", "deploy/window")
+    assert (code, err) == (0, "")
+    line = f"{stamp}  2029-12-30T10:00:00Z  human:ana  rejected  held 2029-12-30T10:00:00Z to now"
+    named = "rejection reason: the board withdrew it\\nsee the minutes"
+    assert out.splitlines() == [
+        f"{line.replace('rejected', 'deleted')}  {named}",
+        f"{line}  {named}",
+        line,
+    ]
+    code, out, _ = _run_history(capsys, "versions", "deploy/window", "--json")
+    assert code == 0 and json.loads(out) == answer
+
+
 class _Coverage:
     """A server that answers namespace.history_coverage with its next reply and keeps
     what it was sent."""
@@ -1406,6 +1442,41 @@ def test_history_run_of_a_run_id_alone_prints_an_answer_with_no_coverage(
 
     code, out, _ = _history_run(capsys, "r1", "--json")
     assert code == 0 and json.loads(out) == older
+
+
+def test_history_run_prints_the_version_a_report_named(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a `reported` item whose report names a version the run was not served
+    prints the line of one whose report names none, or when an item with no named
+    version prints one."""
+    served = {
+        "namespace": "team",
+        "kind": "memory",
+        "state": "reported",
+        "last_served_at": "2029-12-30T10:00:05.000Z",
+        "revisions": [{"versions": ["1893488400000000000"], "past_time": False}],
+    }
+    answer = {
+        **RUN_ANSWER,
+        "items": [
+            {**served, "key": "named", "reported_version": "1893488400000000256"},
+            {**served, "key": "unnamed", "reported_version": ""},
+            # A build one release behind sends no such field.
+            {**served, "key": "older"},
+        ],
+    }
+    _wired(monkeypatch, tmp_path, _Wire(answer))
+
+    code, out, err = _history_run(capsys, "r1")
+
+    assert (code, err) == (0, "")
+    served_at = "  versions 1893488400000000000  last served 2029-12-30T10:00:05.000Z"
+    assert out.splitlines()[:3] == [
+        "memory  named  reported  reported version 1893488400000000256" + served_at,
+        "memory  unnamed  reported" + served_at,
+        "memory  older  reported" + served_at,
+    ]
 
 
 def test_history_run_served_key_lists_runs(

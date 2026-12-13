@@ -1952,9 +1952,10 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "conflicts.resolve",
         "admin",
     )
+    # A writer decides the session memories it wrote where the namespace is its own.
     assert (by_kind["proposal"].settle_op, by_kind["proposal"].settle_role) == (
         "memory.proposal_decide",
-        "admin",
+        "writer",
     )
     stale = by_kind["stale_verification"]
     assert (stale.settle_op, stale.settle_role) == ("memory.verify", "writer")
@@ -3024,9 +3025,9 @@ def test_a_curator_draft_entry_names_the_candidate_and_key_and_no_text(
     assert (kind.total, kind.capped, kind.listing_role) == (2, False, "admin")
     assert (kind.settle_op, kind.settle_role) == ("learnings.review", "admin")
     assert kind.reason == (
-        "The curator drafted an answer to a repeated question from a shared document. It is "
-        "a candidate, not a fact, and no reader is served it until an admin accepts or "
-        "rejects it."
+        "The curator drafted an answer to a repeated question or to a missing-knowledge "
+        "report from a shared document. It is a candidate, not a fact, and no reader is "
+        "served it until an admin accepts or rejects it."
     )
 
 
@@ -3116,6 +3117,22 @@ def test_a_writer_with_no_principal_lists_no_correction_and_sends_no_statement(
     _as(monkeypatch, "admin", subject="")
     assert _correction_kind(_run()).total == 1
     assert corrections.asked[-1] == (None, 10)
+
+
+def test_a_writer_spelled_as_a_pipeline_actor_lists_no_correction(
+    monkeypatch: pytest.MonkeyPatch, corrections: _CorrectionReads
+) -> None:
+    """Fails when a service account named as a pipeline is listed the corrections that
+    pipeline opened, or their count."""
+    corrections.rows.append(_correction(1))
+    _ch([]).install(monkeypatch)
+    monkeypatch.setattr(knowledge_worklist, "acting_actor", lambda: "process:curator")
+    _as(monkeypatch, "writer", subject="curator")
+    out = _run()
+    kind = _correction_kind(out)
+    assert (kind.total, kind.truncated, kind.capped) == (0, False, False)
+    assert _corrections(out) == []
+    assert corrections.asked == []
 
 
 def test_a_partly_applied_plan_is_labelled_with_its_counts(

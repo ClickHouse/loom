@@ -8,12 +8,13 @@ import logging
 import time
 from contextlib import AsyncExitStack, nullcontext
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError
 from server.core.hashing import sha256_value_json as _sha256
+from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.api.models_conflicts import (
@@ -36,12 +37,13 @@ from server.memory.api.models_conflicts import (
     _ConflictRevisionSuggestion,
     _ConflictRow,
 )
-from server.memory.app import definition_allow, webhooks
+from server.memory.app import capture_review, definition_allow, webhooks
 from server.memory.app.review_routes import refuse_non_person
 from server.memory.domain import conflict_resolution as cr
 from server.memory.domain import review_policy
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.sensitivity import HIGH
+from server.memory.domain.temporal_sql import PROPOSED_STATUS, SERVED_STATUSES
 from server.memory.store.rows import stored_value_text
 from server.observability import degradations
 from server.operations.read_projection import project_rows
@@ -49,15 +51,28 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
+# The statuses of a row whose text an allow can bind: served, or on trial.
+_CLAIM_STATUSES: Final = (*SERVED_STATUSES, PROPOSED_STATUS)
+
 # Each count read takes the next ticket when it starts; a cached entry keeps its read's ticket.
 _count_tickets = itertools.count(1)
-# Keyed by (org, namespace, scope, with the backlog split).
-_count_cache: dict[
-    tuple[str, str, ReadFilters, bool],
+# Keyed by (org, namespace, scope, with the backlog split, the caller's credential): (read
+# at, ticket, counts), kept the TTL from the read's start; the setting is live, so a reader
+# checks the age too. The proposals counted leave out the captures another writer's review
+# holds, unless the namespace is the caller's own (`capture_review.visible_to`).
+_count_cache: TtlCache[
+    tuple[str, str, ReadFilters, bool, tuple[str, str]],
     tuple[float, int, tuple[int, int, dict[str, dict[str, int]] | None]],
-] = {}
-# A read whose ticket is at or below its namespace's drop, or the last full reset, caches nothing.
-_counts_dropped_at: dict[tuple[str, str], int] = {}
+] = TtlCache(
+    lambda: settings.memory_conflicts_count_ttl_s, name="memory.review_counts", maxsize=1024
+)
+# (org, namespace) -> the ticket of its last decision. A read whose ticket is at or below
+# it, or the last full reset, caches nothing. A read slower than the count TTL caches
+# nothing either, so a drop is kept as long, unless the cap drops it first: see
+# forget_review_counts.
+_counts_dropped_at: TtlCache[tuple[str, str], int] = TtlCache(
+    lambda: settings.memory_conflicts_count_ttl_s, name="memory.review_drops", maxsize=1024
+)
 _counts_reset_at = 0
 
 
@@ -72,11 +87,13 @@ def reset_conflicts_count_cache() -> None:
 def forget_review_counts(org: str, namespace: str) -> None:
     """Drop the namespace's cached badge counts, one per read scope, after a decision. A count
     of that namespace read before the decision that returns after it is not cached."""
-    if len(_counts_dropped_at) >= 1024:
-        reset_conflicts_count_cache()  # empties the cache too, so no refused read leaves a count
-    _counts_dropped_at[(org, namespace)] = next(_count_tickets)
-    for key in [k for k in _count_cache if k[:2] == (org, namespace)]:
-        _count_cache.pop(key, None)
+    global _counts_reset_at
+    key = (org, namespace)
+    if key not in _counts_dropped_at and len(_counts_dropped_at) >= _counts_dropped_at.maxsize:
+        # The put drops another namespace's ticket, so no read in flight may cache.
+        _counts_reset_at = next(_count_tickets)
+    _counts_dropped_at.put(key, next(_count_tickets))
+    _count_cache.pop_where(lambda k, _: k[:2] == key)
 
 
 async def _review_counts_cached(
@@ -88,25 +105,27 @@ async def _review_counts_cached(
     fresh: bool = False,
     backlog: bool = False,
 ) -> tuple[int, int, dict[str, dict[str, int]] | None]:
-    """Review counts per read scope, with the row backlog split when `backlog` asks for it
-    (`conflicts.list count_only`); a decision's count reads no split."""
-    key = (org, namespace, scope, backlog)
+    """Review counts per read scope and caller, with the row backlog split when `backlog`
+    asks for it (`conflicts.list count_only`); a decision's count reads no split. Whose
+    captures the caller sees is read on a miss only, so a cached count costs no read."""
+    key = (org, namespace, scope, backlog, capture_review.credential())
     hit = _count_cache.get(key)
     now = time.monotonic()
     if not fresh and hit is not None and now - hit[0] < settings.memory_conflicts_count_ttl_s:
         return hit[2]
     ticket = next(_count_tickets)
+    visible_to = await capture_review.visible_to(org, namespace)
     with sequential_reads() if fresh else nullcontext():
-        conflicted, proposed = await repo.count_review(org, namespace, scope=scope)
+        conflicted, proposed = await repo.count_review(
+            org, namespace, scope=scope, visible_to=visible_to
+        )
         split = await conflict_backlog(org, namespace, scope=scope, repo=repo) if backlog else None
     counts = (int(conflicted), int(proposed), split)
     hit = _count_cache.get(key)
     dropped = max(_counts_reset_at, _counts_dropped_at.get((org, namespace), 0))
     if ticket <= dropped or (hit is not None and hit[1] > ticket):
         return counts  # a decision came after this read began, or a newer read is cached
-    if len(_count_cache) > 1024:
-        _count_cache.clear()
-    _count_cache[key] = (now, ticket, counts)
+    _count_cache.put(key, (now, ticket, counts), started=now)
     return counts
 
 
@@ -134,6 +153,22 @@ async def conflict_backlog(
         degradations.partial(op, "backlog_unread", e)
         log.warning("conflicts backlog read failed for %s/%s: %s", org, namespace, e)
         return None
+
+
+async def conflicted_count(org: str, namespace: str) -> int | None:
+    """The live conflicted rows in the caller's read scope: the count the session primer's
+    conflicts line and the Review queue badge read, cached per read scope for
+    `memory_conflicts_count_ttl_s` in an entry of its own (theirs holds the backlog
+    split too). None when it cannot be read, noted as `conflicted_unread`."""
+    from server.memory.store import conflicts as conflicts_repo
+
+    try:
+        total, _, _ = await _review_counts_cached(conflicts_repo, org, namespace, request_scope())
+    except Exception as e:  # noqa: BLE001 — memory.health answers without the count
+        degradations.partial("memory.health", "conflicted_unread", e)
+        log.warning("memory.health: conflicted count failed for %s/%s: %s", org, namespace, e)
+        return None
+    return total
 
 
 async def handle_conflicts_list(
@@ -171,6 +206,8 @@ async def handle_conflicts_list(
     has_next = len(rows) > input.limit
     if has_next:
         rows = rows[: input.limit]
+    # The cursor is the located page's, whichever of its rows are served.
+    next_before = int(rows[-1]["version"]) if has_next else None
     out_rows = [
         _ConflictRow(
             memory_id=str(r["memory_id"]),
@@ -181,13 +218,16 @@ async def handle_conflicts_list(
             pinned=bool(r["pinned"]),
             created_at=r["created_at"],
             conflict_with=[str(p) for p in r["conflict_with"]],
+            conflict_with_hidden=bool(r.get("conflict_with_hidden")),
             content_sha256=_sha256(r["value"]) if r["value"] else "",
             sensitivity=r["sensitivity"],
             capture_origin=str(r.get("capture_origin") or ""),
         )
         for r in rows
+        # A row that is not high and has no value: its located version was gone before
+        # its value was read. The next read lists it at its head.
+        if r["sensitivity"] == HIGH or r["value"] is not None
     ]
-    next_before = out_rows[-1].version if has_next and out_rows else None
     project_rows(
         out_rows, _ConflictRow, input.fields, always=frozenset({"memory_key", "sensitivity"})
     )
@@ -376,17 +416,21 @@ async def _sides(
 ) -> tuple[Any, dict[str, Any], list[str]] | None:
     """What a resolve acts on: `target`, the target's head as the handler read it (None
     when it is gone), the heads of the live peers it fans out to (every peer the target
-    names, or the one in `peer_id`) and, of those peers, the ids that await a decision
-    too. None when there is nothing to decide: the target is gone or is outside an
-    unresolved conflict, or the peer in `peer_id` is not named by it, is gone, or is
-    settled. The peers are keyed by their heads' own ids, as the target's side is: a
+    names, or the one in `peer_id`) and, of those peers, the ids flagged against the
+    target: awaiting a decision and naming the target in their own `conflict_with`. None
+    when there is nothing to decide: the target is gone or is outside an unresolved
+    conflict, or the peer in `peer_id` is not named by it, is gone, or is not flagged
+    against it. The peers are keyed by their heads' own ids, as the target's side is: a
     request may spell the target's id another way, and the write knows a row by the id
     it reads. A `peer_id` is matched as the target names it.
 
     An ordinary fact is not a resolve's to tombstone, and a proposal awaiting review is
     not a resolve's to serve. A row keeps its `conflict_with` once its conflict is
     settled, so a target names peers settled earlier beside the ones flagged now: a
-    resolve writes the flagged ones and leaves the others as they are.
+    resolve writes the flagged ones and leaves the others as they are. A peer flagged
+    only against other rows (a restatement names the value that replaced it, which names
+    nothing back) is left as it is too: a resolve decides the target's conflict, never
+    another.
 
     Refuses a writer who is not a person where the namespace requires independent
     review and the target or a peer it would write is shared."""
@@ -400,7 +444,7 @@ async def _sides(
     heads = [await _head(input, p) for p in ([input.peer_id] if input.peer_id else named)]
     # A row is not its own peer, whatever its `conflict_with` says.
     peers = {str(h.memory_id): h for h in heads if h is not None and str(h.memory_id) != own}
-    flagged = [p for p, head in peers.items() if _awaits_decision(head)]
+    flagged = [p for p, head in peers.items() if _awaits_decision(head) and own in _named(head)]
     if input.peer_id and not flagged:
         return None
     if any(review_policy.shared_scope(head) for head in (target, *(peers[p] for p in flagged))):
@@ -769,12 +813,15 @@ async def _allow_pairs(
     pair that holds no hash, or a live pair bound to other texts that one writer's rows
     still hold. One row serves every identity's rows under its two keys, so the second
     pair of texts allowed under one key pair makes it an exception by key until an
-    administrator removes it."""
+    administrator removes it. A peer that holds no claim (superseded or a duplicate) is
+    left out, so a replaced text never turns the pair into an exception by key."""
     from server.memory.store import conflicts as conflicts_repo
 
     target_key = str(getattr(target, "memory_key", "") or "")
     wanted: dict[tuple[str, str], tuple[str, str] | None] = {}
     for head in peers.values():
+        if str(getattr(head, "status", "") or "") not in _CLAIM_STATUSES:
+            continue  # the value a later row replaced holds no claim
         peer_key = str(getattr(head, "memory_key", "") or "")
         if not target_key or not peer_key or peer_key == target_key:
             continue

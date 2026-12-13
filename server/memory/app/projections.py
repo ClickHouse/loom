@@ -4,9 +4,11 @@ A memory write lands its memory row first; its projections are the rows
 derived from it afterwards — verbatim conversation chunks
 (loom.memory_chunks, written by server/memory/app/chunk_projection.py),
 entity edges, entity triples (with their interval repairs and supersession
-closes) and entity vectors. They are best-effort:
+closes), entity vectors and entity types. They are best-effort:
 a projection that fails is logged to loom.memory_projection_failures and retried
-from server.memory.app.projection_failures, which calls these same writers.
+from server.memory.app.projection_failures, which calls these same writers. Entity
+types are the exception: `write_entity_types` records no replay, since a failure loses
+that write's votes only and an entity keeps its type while another live row gives it.
 """
 
 from __future__ import annotations
@@ -36,8 +38,10 @@ from server.memory.domain.graph_quality import (
     restates_current,
 )
 from server.memory.domain.memory_types import is_definition
+from server.memory.domain.past_time import start_before_end
 from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL, GRAPH_HOLDER_SQL
 from server.memory.domain.triples_follow_rows import SortKey
+from server.memory.store import entity_type_rows
 
 log = logging.getLogger(__name__)
 
@@ -312,6 +316,51 @@ def _row_key(input: Any, result: Any) -> SortKey:
     )
 
 
+async def write_entity_types(
+    input: MemoryBulkSetInput,
+    results: list[_BulkSetResult],
+    types: Mapping[str, Mapping[str, str]],
+    *,
+    ch: Any,
+    entity_map: dict[str, str],
+) -> None:
+    """The `entity_type_rows` of the entries `types` names (memory key -> {entity: an
+    accepted type}): one per entity the entry's row names, as resolved there, with the
+    value the row holds and the row's identity, which the type read checks it by. Mentions
+    that resolve to one entity give it the type of the first by name, so each row a write
+    stores gives each entity one vote."""
+    from server.memory.app.entity_resolution import apply_entity_resolution
+
+    rows: list[dict[str, Any]] = []
+    for entry, result in zip(input.entries, results, strict=True):
+        given = types.get(entry.memory_key)
+        if not given or not result.memory_id:
+            continue
+        named = set(resolved_entity_list(list(entry.entities or []), entity_map))
+        typed: dict[str, str] = {}
+        for entity, entity_type in sorted(given.items()):
+            typed.setdefault(apply_entity_resolution(entity, entity_map), entity_type)
+        key = _row_key(input, result)
+        for resolved, entity_type in typed.items():
+            if resolved in named:
+                rows.append(
+                    {
+                        "org": input.org,
+                        "namespace": input.namespace,
+                        "entity": resolved,
+                        "entity_type": entity_type,
+                        "memory_id": result.memory_id,
+                        "user_id": key.user_id,
+                        "content_sha256": value_sha256(entry),
+                        "agent": key.agent,
+                        "session_id": key.session_id,
+                        "memory_key": key.memory_key,
+                    }
+                )
+    if rows:
+        await entity_type_rows.insert_rows(ch, rows)
+
+
 def edge_row_link(
     org: str,
     namespace: str,
@@ -487,11 +536,13 @@ async def write_entity_triples(
         _conf = float(getattr(entry, "confidence", 1.0) or 1.0)
         # Triple validity from the parent's valid_at/valid_to, falling back to
         # temporal_anchor (an event triple is valid from the date it's ABOUT,
-        # and non-pipeline writers often carry only the anchor). NULL = always.
-        _entry_valid_from = parse_iso_dt(getattr(entry, "valid_at", "") or "") or parse_iso_dt(
-            getattr(entry, "temporal_anchor", "") or ""
-        )
+        # and non-pipeline writers often carry only the anchor). NULL = always,
+        # and NULL for an anchor that is not before the end: a fact said to have
+        # ended on a date anchors to that date.
         _entry_valid_to = parse_iso_dt(getattr(entry, "valid_to", "") or "")
+        _entry_valid_from = parse_iso_dt(getattr(entry, "valid_at", "") or "") or start_before_end(
+            parse_iso_dt(getattr(entry, "temporal_anchor", "") or ""), _entry_valid_to
+        )
         kept = 0
 
         # Bind per-iteration values as defaults so the closure captures THIS
@@ -906,13 +957,22 @@ async def _recorded_close_states(
 
 
 async def repair_intervals(
-    input: Any, triples: list[dict[str, Any]], *, ch: Any, at: datetime, on_fly: bool = False
+    input: Any,
+    triples: list[dict[str, Any]],
+    *,
+    ch: Any,
+    at: datetime,
+    on_fly: bool = False,
+    unheld: frozenset[tuple[str, str, str]] = frozenset(),
 ) -> list[IntervalRepair]:
     """Close the triples and edges the new `triples` contradict on a single-valued
     relation, as of their arrival `at`; no memory row retires. Returns the repairs
     made. `on_fly`: read the triples with pending mutations applied, for a caller whose
-    own closes may still be queued (a follow, an Undo)."""
-    repairs = await _repair_contradictory_triples(input, triples, at=at, ch=ch, on_fly=on_fly)
+    own closes may still be queued (a follow, an Undo). `unheld`: stored values left out
+    of the judgment, because no live row holds them (a deleted row's value stays open)."""
+    repairs = await _repair_contradictory_triples(
+        input, triples, at=at, ch=ch, on_fly=on_fly, unheld=unheld
+    )
     if repairs:
         try:
             await _repair_contradictory_edges(input, repairs, ch=ch)
@@ -1491,6 +1551,12 @@ async def open_triples_among(
     return {(r["subject"], r["relation"], r["object"]) for r in rows}
 
 
+# The repair read without the values a caller found no live row holding.
+_HELD_ONLY = """  AND (subject, relation, object)
+              NOT IN {unheld:Array(Tuple(String, String, String))}
+        """
+
+
 def _repair_read_settings(on_fly: bool) -> str:
     # A close still queued would read as an open value, and a current one at that.
     return "SETTINGS select_sequential_consistency = 1" + (
@@ -1505,6 +1571,7 @@ async def _repair_contradictory_triples(
     ch: Any,
     at: datetime,
     on_fly: bool = False,
+    unheld: frozenset[tuple[str, str, str]] = frozenset(),
 ) -> list[IntervalRepair]:
     """Close open intervals contradicted by new single-valued triples.
 
@@ -1513,13 +1580,15 @@ async def _repair_contradictory_triples(
     `seen_at` arrived at `at`, this write's arrival. An older value closes when the
     newer starts, a late-arriving older value closes the new row, and every close
     stamps `invalid_at` (the second of `at`) so the supersession axis records when
-    loom learned it.
+    loom learned it. The stored values in `unheld` are not read: they close nothing
+    and are not closed.
     """
 
     from server.identity.app.namespace_ontology import load_relation_cardinality
     from server.memory.domain.graph_quality import (
         is_single_valued_relation,
         triple_interval_repairs,
+        triple_start,
     )
 
     declared = await load_relation_cardinality(input.org, input.namespace)
@@ -1553,6 +1622,7 @@ async def _repair_contradictory_triples(
           AND relation IN {relations:Array(String)}
           AND (valid_to IS NULL OR invalid_at = {at:DateTime})
         """
+        + (_HELD_ONLY if unheld else "")
         + _repair_read_settings(on_fly),
         params={
             "org": input.org,
@@ -1560,6 +1630,7 @@ async def _repair_contradictory_triples(
             "subjects": subjects,
             "relations": relations,
             "at": second,
+            **({"unheld": sorted(unheld)} if unheld else {}),
         },
     )
 
@@ -1574,6 +1645,7 @@ async def _repair_contradictory_triples(
 
     all_repairs: list[IntervalRepair] = []
     for i, triple in enumerate(dated):
+        seen = triple.get("seen_at") or at
         # A later triple in this same write for the same subject + relation
         # is the value that should survive; leave its row to its own repair.
         repairs = triple_interval_repairs(
@@ -1581,11 +1653,11 @@ async def _repair_contradictory_triples(
             new_subject=str(triple["subject"]),
             new_relation=str(triple["relation"]),
             new_object=str(triple["object"]),
-            new_valid_at=triple.get("valid_from"),
+            new_valid_at=triple_start(triple.get("valid_from"), triple.get("valid_to"), seen),
             superseded_at=second,
             declared=declared,
             later_batch_objects=other_values(triple, dated[i + 1 :]),
-            new_seen_at=triple.get("seen_at") or at,
+            new_seen_at=seen,
         )
         all_repairs.extend(repairs)
     # One close per start of a value, at its EARLIEST end: a batch carrying the

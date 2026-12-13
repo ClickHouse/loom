@@ -1,6 +1,8 @@
 """The residue census runs whether or not the steps did, a
 failed saga names its step, the recovery worker's terminal row keeps both,
-and `loom.entity_vectors` joins the saga and the census. CH-free."""
+and `loom.entity_vectors` joins the saga and the census. CH-free, but for the count
+of a curator's draft whose report is gone, which runs the census's statement on
+clickhouse-local."""
 
 from __future__ import annotations
 
@@ -21,6 +23,9 @@ from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_memory as memory_steps
+from server.memory.domain import curator as curator_codes
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 pytestmark = pytest.mark.usefixtures("no_mirrors")
 
@@ -635,6 +640,61 @@ def test_entity_vectors_is_in_the_census_for_both_scopes() -> None:
         "loom.instance_transfers",
     }:
         assert t in erasure_census.census_tables("namespace"), t
+
+
+def test_code_hook_events_are_counted_in_both_scopes_and_deleted_lightweight() -> None:
+    assert "loom.code_hook_events" in erasure_census.census_tables("namespace")
+    assert "loom.code_hook_events" in erasure_census.census_tables("user_id")
+    assert "loom.code_hook_events" in erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
+    # the two code telemetry MergeTree tables keep their mutation
+    assert not {"loom.code_search_trace", "loom.code_search_outcome"} & (
+        erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_census_counts_a_draft_of_an_erased_report(tmp_path) -> None:
+    """Fails when a draft stored by a pass that raced the erasure is not residue: the
+    census would pass with the answer to an erased report still in the review queue,
+    and no step would be reopened to remove it. A draft whose report is held, and a
+    decided one that already lost its text, are not counted."""
+
+    def draft(n: int, report_id: str, value: str = '"a drafted answer"') -> str:
+        return (
+            f"('o', 'ns', '00000000-0000-0000-0000-00000000000{n}', '{value}', "
+            f"'{CURATOR_DRAFT_KIND}', '{curator_codes.report_source(report_id)}', 'pending', 1)"
+        )
+
+    run(
+        [
+            ddl("learnings_queue"),
+            ddl("learnings_supporters"),
+            ddl("knowledge_reports"),
+            "INSERT INTO loom.learnings_queue (org, namespace, candidate_id, proposed_value, "
+            "source_kind, source_resource_id, status, version) VALUES "
+            + ", ".join([draft(1, "erased"), draft(2, "held"), draft(3, "erased-before", "")]),
+            "INSERT INTO loom.knowledge_reports (org, namespace, report_id, version, kind) "
+            "VALUES ('o', 'ns', 'held', 1, 'missing')",
+        ],
+        "SELECT 1",
+        path=tmp_path,
+    )
+
+    class _Local(_CH):
+        """The census's count of the review queue runs on the tables above; every
+        other table counts none."""
+
+        async def query_one(self, sql, params=None):
+            if "FROM loom.learnings_queue" not in sql:
+                return {"n": 0}
+            named = {k: v for k, v in (params or {}).items() if f"{{{k}:" in sql}
+            return run([], sql, named, path=tmp_path)[0]
+
+    residue = await erasure_census.table_residue(
+        "o", "user_id", "alice", ch=_Local(rows=[]), spellings=["alice"]
+    )
+    assert residue["loom.learnings_queue"] == 1
+    assert "learnings_queue.delete" in erasure_census.steps_to_reopen(residue, "user_id")
 
 
 def test_the_namespace_census_counts_a_code_answer_row_holding_only_its_question() -> None:
@@ -1741,3 +1801,53 @@ async def test_re_verify_run_reports_an_unread_directory_and_goes_on(monkeypatch
     assert await hygiene._re_verify_run(object(), args) == 1
     out = capsys.readouterr().out
     assert "e1 o/user_id: directory unreadable" in out and "e2 o/namespace_list" in out
+
+
+_SESSION = '{"namespace": "team", "session_id": "s1"}'
+
+
+async def test_re_verify_counts_session_tables(monkeypatch) -> None:
+    """A failed session saga is counted by its session, purging, as its saga counted."""
+    from server.cli import hygiene
+
+    row = _ledger_row(scope_type="session", scope_value=_SESSION, purge=1)
+    assert hygiene._re_verify_scope(row) == ("session", _SESSION, True, True)
+    counted: list[Any] = []
+
+    async def fake_list(*, org=None, ch=None):
+        return [row]
+
+    async def fake_census(org, st, sv, *, ch=None, spellings=()):
+        counted.append((st, sv, erasure_mutations.purge_mode(), list(spellings)))
+        return {"loom.memory_evidence": 2}
+
+    async def fake_counts(*, ch=None):
+        return {"orphan_entity_vectors": 0, "orphan_graph_namespaces": 0}
+
+    monkeypatch.setattr(erasure_ledger, "list_failed_requests", fake_list)
+    monkeypatch.setattr(erasure_census, "table_residue", fake_census)
+    monkeypatch.setattr(erasure_health, "integrity_counts", fake_counts)
+    args = argparse.Namespace(
+        org="o",
+        id=None,
+        resume=False,
+        skip_external=False,
+        orphan_graph=False,
+        erase=False,
+        batch=200,
+        show=20,
+        requester="t",
+        completed_since=None,
+    )
+    assert await hygiene._re_verify_run(object(), args) == 1
+    assert counted == [("session", _SESSION, True, [])]
+
+
+async def test_re_verify_completed_skips_session_saga(capsys) -> None:
+    """A completed session saga is never re-checked: its checks are of tables a session
+    saga never reaches, and its session may hold turns written after it."""
+    from server.cli import hygiene
+
+    row = _ledger_row(scope_type="session", scope_value=_SESSION, status="completed")
+    assert await hygiene._re_verify_completed(object(), row, resume=True) == 0
+    assert "o/session completed: nothing to re-check" in capsys.readouterr().out

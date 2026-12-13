@@ -4,8 +4,10 @@
  * last sync. Shown on a repository's card (for its docs namespace) and on the Library
  * (for the namespace in view): a reader sees them. An admin manages the shared-credential
  * sources, and a writer manages the sources they added from their own connected account.
- * A worker source is paused, resumed, refreshed and retired from its row. Where the
- * server answers a member's own worker accounts, the Library's open section shows "Worker
+ * A worker source is paused, resumed, refreshed and retired from its row; the owner of a
+ * registered one edits its selection there and opens what the server behind its account
+ * supports, and the subject that assigned one edits its assignment there. Where the server
+ * answers a member's own worker accounts, the Library's open section shows "Worker
  * accounts"; whatever they answer, it says once how a connection the person started there
  * ended.
  * Read once when the card is opened (a folded card asks nothing) or the Library's place
@@ -17,7 +19,12 @@ import { createPortal } from "react-dom";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
-import { listKnowledgeSources, listWorkerAccounts, syncKnowledgeSourceNow } from "../api/knowledgeSources";
+import {
+  listKnowledgeSources,
+  listWorkerAccounts,
+  syncKnowledgeSourceNow,
+  type WorkerAccountIds,
+} from "../api/knowledgeSources";
 import { setViewParam, urlParam, useStore } from "../lib/state";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { ApiError } from "../lib/errors";
@@ -92,6 +99,15 @@ const PauseSourceDialog = lazy(() =>
 const WorkerAccountsDialog = lazy(() =>
   import("../flows/WorkerAccounts").then((m) => ({ default: m.WorkerAccountsDialog })),
 );
+const WorkerCapabilitiesDialog = lazy(() =>
+  import("../flows/WorkerCapabilities").then((m) => ({ default: m.WorkerCapabilitiesDialog })),
+);
+const WorkerSourceEditDialog = lazy(() =>
+  import("../flows/WorkerSourceEdit").then((m) => ({ default: m.WorkerSourceEditDialog })),
+);
+const AssignedSourceEditDialog = lazy(() =>
+  import("../flows/AssignedSourceEdit").then((m) => ({ default: m.AssignedSourceEditDialog })),
+);
 
 /** How a returned connection ended, said once. A live region announces a change to its
  *  text, not the text it mounts with: it mounts empty and takes its text once it is on the
@@ -128,7 +144,19 @@ type State =
   | { kind: "refused" }
   | { kind: "error"; error: unknown };
 
-type Verb = "check" | "sync" | "rotate" | "retire" | "push" | "edit" | "pause" | "resume";
+// `edit` edits a native source's items; `edit-selection` a registered worker source's
+// selection; `edit-assignment` an assigned source's documents and document limit.
+type Verb =
+  | "check"
+  | "sync"
+  | "rotate"
+  | "retire"
+  | "push"
+  | "edit"
+  | "edit-selection"
+  | "edit-assignment"
+  | "pause"
+  | "resume";
 
 function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuItem[]; onOpen: () => void }) {
   // The server shows a connected source's sync state only to its verified owner, a
@@ -170,7 +198,8 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
           {/* Every reader of the place is answered whether a worker source is paused. */}
           {s.paused === true && <Badge text="Paused" state="neutral" size="sm" />}
           {assigned && (
-            // Who syncs it, and the subject that assigned it, which pauses and retires it.
+            // Who syncs it, and the subject that assigned it, which alone edits, pauses and
+            // retires it, here, from the API or from the CLI.
             <span className="flex flex-wrap items-center gap-x-1 text-xs text-text-muted">
               Synced by <NameBadge name={s.worker_subject ?? ""} quiet />. Managed by{" "}
               <NameBadge name={s.managed_by ?? ""} quiet />.
@@ -200,6 +229,12 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
               {turn.requested_at && (
                 <span className="text-xs text-text-muted">
                   refresh requested <ListTime time={turn.requested_at} quiet />
+                </span>
+              )}
+              {/* A turn read a resource before its interval because its server said it had changed. */}
+              {turn.hinted_at && (
+                <span className="text-xs text-text-muted">
+                  refreshed early after a change notice <ListTime time={turn.hinted_at} quiet />
                 </span>
               )}
             </>
@@ -341,6 +376,9 @@ function ScopedSourcesList({
   const [itemsStale, setItemsStale] = useState(false);
   const [adding, setAdding] = useState(false);
   const [acting, setActing] = useState<{ verb: Verb; source: KnowledgeSource } | null>(null);
+  // A review found that this server knows no assignment preview: Edit assignment is not
+  // offered again while the section stays mounted. No call says it before the first review.
+  const [previewUnserved, setPreviewUnserved] = useState(false);
   // An ended session keeps open dialogs and their input; no new action starts until sign-in.
   const expired = useStore((s) => s.sessionExpired);
   const blocked = busy || reloadingItems || expired;
@@ -361,6 +399,8 @@ function ScopedSourcesList({
   // a server without the op and a failed read all hide it without a message.
   const [accountsEntry, setAccountsEntry] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
+  // The account of a registered worker source whose server's capabilities are open.
+  const [supports, setSupports] = useState<WorkerAccountIds | null>(null);
   const id = { org, namespace };
   const reload = () => {
     // A fresh read shows the source's current state, so the connection hint has done its job.
@@ -429,10 +469,14 @@ function ScopedSourcesList({
         disabled: busy || reloadingItems,
         reason: item.reason ?? (expired ? "Sign in again to use this." : null),
       }));
-    // A worker source is paused, resumed, refreshed and retired, and nothing else of it is
-    // changed here: `sourceActions` says which of the four this caller is offered.
+    // A worker source is paused, resumed, refreshed and retired, a registered one's
+    // selection is edited by its owner and an assigned one's assignment by the subject that
+    // assigned it; nothing else of it is changed here. `sourceActions` says which of them
+    // this caller is offered.
     if (isWorkerSource(s)) {
       const item: Record<SourceAction["action"], RowMenuItem> = {
+        "edit-assignment": { label: "Edit assignment", icon: "pencil", onSelect: act("edit-assignment") },
+        "edit-selection": { label: "Edit selection", icon: "pencil", onSelect: act("edit-selection") },
         pause: { label: "Pause", icon: "pause", onSelect: act("pause") },
         resume: { label: "Resume", icon: "play", onSelect: act("resume") },
         sync,
@@ -445,7 +489,27 @@ function ScopedSourcesList({
         platformAdmin: hasPlatformAdminClaim(whoami),
         closed,
       });
-      return disable(offered.map(({ action, reason }) => ({ ...item[action], reason })));
+      const shown = offered.filter(({ action }) => action !== "edit-assignment" || !previewUnserved);
+      const items: RowMenuItem[] = shown.map(({ action, reason }) => ({ ...item[action], reason }));
+      // What the server behind a registration's account supports: a read, not an action on
+      // the source, so `sourceActions` does not list it. The entry carries the connection
+      // only for its owner, and an assigned source reads through no account of the caller's.
+      const account = isAssignedSource(s) ? null : s.worker;
+      if (account?.worker_id && account.profile_digest && account.connection_id) {
+        const ids = {
+          workerId: account.worker_id,
+          profileDigest: account.profile_digest,
+          connectionId: account.connection_id,
+        };
+        // Before Retire, which stays last.
+        const last = shown.findIndex(({ action }) => action === "retire");
+        items.splice(last < 0 ? items.length : last, 0, {
+          label: "What this server supports",
+          icon: "info-in-circle",
+          onSelect: () => setSupports(ids),
+        });
+      }
+      return disable(items);
     }
     // The namespace's admin may check, sync or retire another person's connected source; only
     // its owner edits its items or manages its connection.
@@ -608,7 +672,19 @@ function ScopedSourcesList({
       )}
       {accountsOpen && (
         <Suspense fallback={null}>
-          <WorkerAccountsDialog org={org} namespace={namespace} onClose={() => setAccountsOpen(false)} />
+          <WorkerAccountsDialog
+            org={org}
+            namespace={namespace}
+            // Where this section offers Add a source, a connected account offers it too.
+            canAdd={state.kind === "ready" && canAdd && state.accepts && state.selfService}
+            onAdded={reload}
+            onClose={() => setAccountsOpen(false)}
+          />
+        </Suspense>
+      )}
+      {supports && (
+        <Suspense fallback={null}>
+          <WorkerCapabilitiesDialog org={org} namespace={namespace} {...supports} onClose={() => setSupports(null)} />
         </Suspense>
       )}
       {details && (
@@ -727,6 +803,29 @@ function ScopedSourcesList({
               worker={workerKind(acting.source)}
               onOpenChange={close}
               onRequested={reload}
+            />
+          )}
+          {acting.verb === "edit-selection" && (
+            <WorkerSourceEditDialog
+              open
+              org={org}
+              namespace={namespace}
+              name={acting.source.name}
+              noun={place.noun}
+              onOpenChange={close}
+              onSaved={reload}
+            />
+          )}
+          {acting.verb === "edit-assignment" && (
+            <AssignedSourceEditDialog
+              open
+              org={org}
+              namespace={namespace}
+              name={acting.source.name}
+              noun={place.noun}
+              onOpenChange={close}
+              onSaved={reload}
+              onUnserved={() => setPreviewUnserved(true)}
             />
           )}
           {(acting.verb === "pause" || acting.verb === "resume") && (

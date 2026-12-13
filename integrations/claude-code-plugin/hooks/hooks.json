@@ -7,11 +7,6 @@
             "type": "command",
             "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-session-start.mjs", "SessionStart"]
-          },
-          {
-            "type": "command",
-            "command": "node",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-review-notice.mjs", "SessionStart"]
           }
         ]
       }
@@ -62,6 +57,16 @@
             "type": "command",
             "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-file-context.mjs", "PreToolUse"]
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__(?:[a-z0-9]+[_-])*loom(?:[_-][a-z0-9]+)*__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-tool-hold.mjs", "PreToolUse"]
           }
         ]
       }

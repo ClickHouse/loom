@@ -29,6 +29,7 @@ import {
   deepLinkNamespace,
   isCollectionName,
   isMemoryNamespace,
+  landableClaims,
   landingTarget,
   needsMemoryNamespace,
   needsNamespace,
@@ -67,7 +68,6 @@ import { Sidebar } from "./layout/Sidebar";
 import { Header } from "./layout/Header";
 import { MobileNav } from "./layout/MobileNav";
 import { ToastViewport, toast, toastError } from "./components/Toast";
-import { ConfirmViewport } from "./components/ConfirmDialog";
 import { PendingRequestBanner } from "./components/PendingRequestBanner";
 import {
   assistantAddress,
@@ -155,6 +155,14 @@ const sessionCard = import("./components/SessionExpiredBar").catch(() => ({
 const SessionExpiredBar = optionalLazy(
   () => sessionCard,
   (m) => m.default,
+);
+// The confirm dialog and Click UI's Modal load apart from the shell, asked for at the first
+// render. Every caller of confirmAction is in a chunk that imports this one, so the viewport's
+// code has arrived before a caller's has. Should the chunk not load, confirmAction asks with
+// the browser's own confirm.
+const ConfirmViewport = optionalLazy(
+  () => import("./components/ConfirmDialog"),
+  (m) => m.ConfirmViewport,
 );
 // The health problems banner shows on a degraded deployment only, from its own chunk.
 const ProblemsBanner = optionalLazy(
@@ -513,7 +521,10 @@ export default function App() {
         // first (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot
         // needs it, and a failed load leaves the link as the claims and grants decided.
         const savedUnreached =
-          !!known && !!saved && !isCollectionName(saved) && !reachableNamespaces(claims, known).has(saved);
+          !!known &&
+          !!saved &&
+          !isCollectionName(saved) &&
+          !reachableNamespaces(landableClaims(claims, known), known).has(saved);
         if (known && hasPlatformAdminClaim(w) && !readable && (linked !== null || savedUnreached)) {
           readable = await import("./lib/platformReach").then(
             (m) => m.reachAtBoot(effectiveOrg, linked, savedUnreached ? saved : null),
@@ -530,7 +541,7 @@ export default function App() {
         const denied = linked !== null && !readable && !collectionLink ? linked : null;
         const opened = readable ? linked : null;
         const pick = opened ?? saved;
-        const reach = opened ? [opened] : claims;
+        const reach = opened ? [opened] : membershipRead ? landableClaims(claims, mine) : claims;
         // URL routing: an explicit path (e.g. /memories) always wins — the landing rule decides a
         // view only for the bare root. A deep link keeps its view; its namespace is the
         // default-namespace chain's answer, else the first reachable namespace of the
@@ -653,7 +664,9 @@ export default function App() {
           <TokenGate onLogin={() => location.reload()} reason={gateReason} ssoAsked={ssoAsked} />
         </Suspense>
         <ToastViewport />
-        <ConfirmViewport />
+        <Suspense fallback={null}>
+          <ConfirmViewport />
+        </Suspense>
       </>
     );
   }
@@ -764,7 +777,9 @@ export default function App() {
           ) : null
         }
       />
-      <ConfirmViewport />
+      <Suspense fallback={null}>
+        <ConfirmViewport />
+      </Suspense>
     </div>
   );
 }

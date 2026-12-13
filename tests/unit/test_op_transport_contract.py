@@ -84,7 +84,15 @@ _BODIES: dict[str, dict[str, Any]] = {
     "run.revision_runs": {"key": "k"},
     # A version is decimal text, and the two name different versions.
     "run.compare_revisions": {"key": "k", "baseline": "1", "compared": "2"},
+    # A search names something to search by: words, a phrase, a time window or a thread.
+    "conversation.search": {"query": "q"},
+    # A get names a thread or a search hit's ref: one of the two.
+    "conversation.get": {"thread_id": "t"},
+    # A delete names a session by its id or a ref, and confirms the id.
+    "conversation.delete": {"thread_id": "t", "confirm_thread_id": "t"},
     "code.outcome": {"action": "opened_file", "trace_run_id": "r"},
+    # A commit is 40 lower-case hex characters.
+    "code.changed_paths": {"base_commit": "a" * 40},
     "code.scip_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
     # A content hash is 64 lower-case hex characters, and a result names one target.
@@ -111,6 +119,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     },
     # A rule's conditions state at least one selecting predicate.
     "memory.copy_rule.set": {"conditions": {"pinned": True}},
+    # An import batch id is the one `loom ingest-transcript` prints.
+    "conversation.undo_import": {"batch_id": "imp_0123456789abcdef"},
     # A snapshot id is a UUID, as the snapshot mints it.
     "namespace.restore": {"payload": {"snapshot_id": "00000000-0000-4000-8000-000000000002"}},
     "conflicts.bulk_accept": {

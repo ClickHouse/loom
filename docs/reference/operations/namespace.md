@@ -127,7 +127,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `found` | `bool` | False when the namespace has no registry row; every other field is then None. |
+| `found` | `bool` | False when the namespace has no registry row; every other field is then None, or 0 and false for the recording change time and the ownership fields. |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `kind` | `str \| None` | `memory`, `code` (an indexed repository branch) or `bench` (a throwaway harness). |
 | `owner_email` | `str \| None` | The subject named as owner when the namespace was registered. |
@@ -135,6 +135,10 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `tags` | `list[str] \| None` | The namespace's labels, including markers such as `auto-registered`. |
 | `active` | `bool \| None` | False once the namespace is soft-deleted (its data stays in place). |
 | `conversation_logging_enabled` | `bool \| None` | True when conversation transcripts are captured; false when off or never set. |
+| `conversation_logging_set_at` | `int` | When a build that records it last changed `conversation_logging_enabled`, in epoch milliseconds; 0 when no such build changed it. |
+| `logging_never_set` | `bool` | True only when the namespace is `own`, its recording is off and nobody ever set the switch: the one case a coding-agent plugin may turn recording on by itself. |
+| `own` | `bool` | True when this namespace is the caller's own: a personal or sign-up namespace this credential's person owns, an agent sign-up's namespace to its agent, or any namespace of a server without sign-in. |
+| `own_with_personal_token` | `bool` | True when `own` is false but the person who made this token (or whom a default `loom mint-token` token names) owns the namespace: a "My coding agent" token would be own here. |
 | `capture_generation_io` | `bool \| None` | Whether prompt/completion text goes to Langfuse; None inherits the server default. |
 | `coverage_sweep` | `bool \| None` | Forces the extraction coverage sweep on or off; None lets the density gates decide. |
 | `consolidation_enabled` | `bool \| None` | True when background `memory.consolidate` runs on this namespace. |
@@ -488,7 +492,7 @@ Register an entity type or relation verb for a namespace.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `kind` | `Literal['entity_type', 'relation_verb', 'attribute']` | required | `entity_type`, `relation_verb` or `attribute` (a memory-key attribute). |
 | `name` | `str` | required | The name the extractor should prefer; registering it again replaces the entry. |
-| `description` | `str` | `''` | Free text on what the name means. |
+| `description` | `str` | `''` | Free text on what the name means; the extraction prompt shows an accepted entity type's first 160 characters. |
 | `status` | `Literal['accepted', 'pending', 'tombstoned']` | `'accepted'` | `accepted` names are read by the extractor; `pending` ones are on file only; `tombstoned` retires a name. |
 | `cardinality` | `Literal['', 'one', 'many']` | `''` | relation_verb and attribute. "one": a subject holds ONE current object — a newer value closes the older interval on write (employer, location, status). "many": never auto-closed, even if the seed list would ("addresses" the verb vs the… |
 
@@ -649,7 +653,7 @@ The de-facto taxonomy of a namespace — tags + entities across its memories.
 
 ## `namespace.tune`
 
-Draft changes to a namespace's extraction rules, categories and guide from what its rows and the audit show, and to the chunking and extractor settings from what its documents show.
+Draft changes to a namespace's rules, categories, guide, ontology and document settings.
 
 `POST /v1/namespace.tune` · MCP `loom_namespace_tune` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -659,22 +663,24 @@ Draft changes to a namespace's extraction rules, categories and guide from what 
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `window_seconds` | `int` | `604800` | Ledger window the audit's usage checks cover, in seconds (default 7 days, 1 hour to 90 days). |
 | `sample_limit` | `int` | `5` | Supporting rows cited per proposal, 1 to 20 (default 5). |
-| `min_rows` | `int` | `5` | A tag or key prefix on at least this many live rows is drafted: a tag with no category of its name as a category, a prefix the guide does not name into the guide (default 5). |
+| `min_rows` | `int` | `5` | Least support for a draft (default 5): live rows for a tag or key prefix, memories and distinct facts for a relation verb, members for an entity type. |
 | `max_category_proposals` | `int` | `5` | Category drafts returned, most used tags first, 0 to 20 (default 5). |
+| `max_ontology_proposals` | `int` | `5` | Ontology drafts returned of each kind, relation verbs on the most memories first, 0 to 10 (default 5); at most 8 entity types. |
+| `draft_entity_types` | `bool` | `False` | Also draft entity types: one model call over the entities the namespace's facts are most about, for the org's admin or an admin of the namespace, under its spend cap (default false). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `computed_at` | `datetime` | When the drafts were read (UTC). |
-| `proposals` | `list[TuneProposal]` | The drafts, extraction instructions first, then categories, the guide, chunking and extractor routes. |
+| `proposals` | `list[TuneProposal]` | The drafts, extraction instructions first, then categories, the guide, ontology entries, chunking and extractor routes. |
 | `guide_revision` | `int \| None` | The guide's current revision (0: none written), which a guide draft's `expected_revision` carries; None when the guide could not be read. |
 | `categories_registered` | `int \| None` | Categories registered in the namespace now; None when they could not be read. |
 | `extraction_policy` | `str \| None` | The operator extraction policy the namespace's extractions run under (the org's, then the namespace's), for the org's admin or an admin of the namespace; None otherwise. |
 | `extraction_policy_unavailable` | `str` | Why `extraction_policy` is None, or "". |
 | `chunking` | `ChunkingSample \| None` | The namespace's documents re-chunked at the current values, the evidence a chunking draft is judged on; null when the namespace has no live document or the sample could not be read. |
 | `skipped` | `list[str]` | Sections that drafted nothing, as "section: reason": a read that failed, or evidence that rules the draft out. |
-| `model_used` | `bool` | Proposals use no model: every draft is built from the rows, the documents, the audit and the current settings. |
+| `model_used` | `bool` | True when `draft_entity_types` called the model. |
 
 ## `namespace.tune_apply`
 
@@ -726,7 +732,7 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 | `warnings` | `int` | Rows flagged by warning-severity checks, summed across findings. |
 | `infos` | `int` | Rows flagged by info-severity checks, summed across findings. |
 | `findings` | `list[_NamespaceValidateFinding]` | One entry per check that ran, including checks whose count is 0. |
-| `skipped` | `list[str]` | Rules that could not run (checks, the evidence read), as "name: reason". |
+| `skipped` | `list[str]` | Rules that could not run (checks, the evidence read), then rules that do not apply here (`event_stale` where no reference can mark), as "name: reason". |
 | `keys_scoped` | `int` | How many keys the report was scoped to (0 = whole namespace), so a caller can tell a per-task report from a full one. |
 | `coverage` | `ReportCoverage` | Which rules ran and which were skipped: the checks and the evidence read. |
 | `checked_at` | `datetime` | When the report started (UTC, to the second): a cited revision updated at or after it may have changed mid-report. |

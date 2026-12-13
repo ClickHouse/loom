@@ -55,8 +55,8 @@ log = logging.getLogger(__name__)
 
 def _message_dict(m: Any) -> dict[str, Any]:
     """The wire message as the extractor and evidence writer see it. A per-message
-    `timestamp` rides along as an ISO string with minute precision; absent timestamps leave
-    the dict at {role, content}."""
+    `timestamp` rides along as an ISO string with minute precision, and a `msg_id` for the
+    evidence row only; absent ones leave the dict at {role, content}."""
     d: dict[str, Any] = {"role": m.role, "content": m.content}
     ts = getattr(m, "timestamp", None)
     if ts is not None:
@@ -64,6 +64,8 @@ def _message_dict(m: Any) -> dict[str, Any]:
     name = str(getattr(m, "name", "") or "").strip()
     if name:
         d["name"] = name
+    if getattr(m, "msg_id", ""):
+        d["msg_id"] = m.msg_id
     return d
 
 
@@ -414,30 +416,28 @@ def _pipeline_steps(input: MemorySetFromMessagesInput) -> list[Any]:
 
 
 async def _ontology_warnings(input: MemorySetFromMessagesInput, state: Any) -> list[str]:
-    """Ontology warnings: extracted entities + relation verbs not in the
-    namespace's accepted ontology each yield one soft warning. Cold (no
-    ontology) namespaces return empty."""
+    """Ontology warnings: each entity type the model gave and relation verb outside the
+    namespace's accepted ontology yields one soft warning (an unaccepted type is not
+    stored). Cold (no ontology) namespaces return empty."""
     ontology_warnings: list[str] = []
     try:
         from server.identity.app.namespace_ontology import load_namespace_ontology
 
         ont = await load_namespace_ontology(input.org, input.namespace)
         if ont.get("entity_type") or ont.get("relation_verb"):
-            accepted_entities = {n.lower() for n in ont.get("entity_type", [])}
+            accepted_types = {n.lower() for n in ont.get("entity_type", [])}
             accepted_verbs = {n.lower() for n in ont.get("relation_verb", [])}
-            seen_entity_warnings: set[str] = set()
+            seen_type_warnings: set[str] = set()
             seen_verb_warnings: set[str] = set()
             for fact in state.extracted_facts or []:
-                for ent in fact.get("entities") or []:
-                    e_lc = str(ent).strip().lower()
+                for t_lc in (fact.get("entity_types") or {}).values():
                     if (
-                        e_lc
-                        and accepted_entities
-                        and e_lc not in accepted_entities
-                        and e_lc not in seen_entity_warnings
+                        accepted_types
+                        and t_lc not in accepted_types
+                        and t_lc not in seen_type_warnings
                     ):
-                        seen_entity_warnings.add(e_lc)
-                        ontology_warnings.append(f"entity_type:{e_lc} not in accepted ontology")
+                        seen_type_warnings.add(t_lc)
+                        ontology_warnings.append(f"entity_type:{t_lc} not in accepted ontology")
                 for triple in fact.get("relations") or []:
                     if not isinstance(triple, (list, tuple)) or len(triple) < 3:
                         continue
@@ -464,20 +464,17 @@ async def _project_extraction(
 ) -> int:
     """The projections of a pipeline write — evidence links, verbatim chunks,
     the session summary — run together; returns the belief-source links
-    made."""
-    evidence_ids_by_memory_key = _evidence_ids_by_memory_key(
-        msgs,
-        state.extracted_facts,
-        evidence_ids,
-    )
+    made. A memory the capture adopted is linked to the turns that decided it."""
+    # An adopted memory keeps its key: its fact's refs are filed under it.
+    adopted_facts = [dict(f, key=k) for k, _, f in state.adopted_links]
+    linked_facts = [*state.extracted_facts, *adopted_facts]
+    evidence_ids_by_memory_key = _evidence_ids_by_memory_key(msgs, linked_facts, evidence_ids)
     # Cited indices first, then the lexical fallback, then the whole window. The extractor
     # omits `source_message_indices` for most facts (0 of 27 on one session), and a
     # whole-window link under a (0,0) span makes a fact's evidence ~100x its own length. The
     # scope split is counted in the drop ledger so the fallback rate stays visible.
     evidence_refs_by_memory_key, evidence_scope_by_memory_key = _scoped_evidence_refs(
-        msgs,
-        state.extracted_facts,
-        evidence_ids,
+        msgs, linked_facts, evidence_ids
     )
     written_keys = {str(w["memory_key"]) for w in state.written}
     scope_counts: dict[str, int] = {}
@@ -490,6 +487,15 @@ async def _project_extraction(
         for scope, n in scope_counts.items():
             record_drop(input.org, input.namespace, "evidence.link", f"{scope}_fallback", n=n)
     written_memory_keys = [str(w["memory_key"]) for w in state.written]
+    # A raw-turn chunk names only a served memory as its parent: a chunk hit folds onto
+    # its parent's key, which must not reach a reader for a memory still waiting for
+    # review. The chunk itself is written: raw turns are searchable whatever was kept.
+    # Under `proposed` every row written waits, and a result that wrote no row (an exact
+    # repeat folded into a waiting capture) may name a waiting one, so none is a parent.
+    waiting = set(state.proposed)
+    served_memory_keys = (
+        [] if state.propose else [k for k in written_memory_keys if k not in waiting]
+    )
 
     async def _project_evidence_links() -> int:
         try:
@@ -502,6 +508,7 @@ async def _project_extraction(
                         evidence_ids_by_memory_key=evidence_ids_by_memory_key,
                         evidence_refs_by_memory_key=evidence_refs_by_memory_key,
                         evidence_scope_by_memory_key=evidence_scope_by_memory_key,
+                        known_links=[(k, mid) for k, mid, _ in state.adopted_links],
                     )
                     or 0
                 )
@@ -526,7 +533,7 @@ async def _project_extraction(
                 await write_memory_chunks(
                     input,
                     msgs,
-                    parent_memory_keys=written_memory_keys,
+                    parent_memory_keys=served_memory_keys,
                     evidence_ids=evidence_ids,
                 )
         except Exception as e:  # noqa: BLE001 — a projection; the write stands
@@ -569,30 +576,57 @@ async def handle_memory_set_from_messages(
     input: MemorySetFromMessagesInput,
     *,
     rule_agent: str | None = None,
+    replayed: bool = False,
 ) -> MemorySetFromMessagesOutput:
-    """The op: settle the request's learnings switch and rule agent, then extract.
+    """The op: settle the request's learnings switch, capture review and rule agent,
+    then extract.
 
     Only the deployment setting turns assistant-turn learnings on; a request can
     only turn them off, so its `agent_learnings=true` while the setting is off is
     dropped and named in `ignored_args`. The setting is read once here, so the
     extraction and `ignored_args` agree even when it changes mid-call; a deferred
-    replay reads it again. `rule_agent` is the agent a filed rule is for: None
-    resolves it from the request's token, a deferred replay passes the one stored
-    when it was queued ('' files nothing)."""
+    replay reads it again. Capture review is settled on the request path alone
+    (`_without_capture_review`); a deferred replay (`replayed`) has no token and
+    carries what was settled when it was queued. `rule_agent` is the agent a filed
+    rule is for: None resolves it from the request's token, a deferred replay passes
+    the one stored when it was queued ('' files nothing)."""
     from server.settings import settings as _settings
 
+    ignored: list[str] = []
     setting_on = _settings.memory_extract_agent_learnings
     learnings_on = setting_on and input.agent_learnings is not False
-    ignored = bool(input.agent_learnings) and not setting_on
-    if ignored:
+    if input.agent_learnings and not setting_on:
         # Dropped, so a deferred replay does not carry the ask either.
         input = input.model_copy(update={"agent_learnings": None})
+        ignored.append("agent_learnings")
+    if not replayed:
+        input, dropped = await _without_capture_review(input)
+        ignored.extend(dropped)
     if rule_agent is None:
         rule_agent = request_rule_agent(input.agent)
     out = await _set_from_messages(input, rule_agent, learnings_on)
-    if ignored:
-        out.ignored_args = ["agent_learnings"]
+    out.ignored_args = [*out.ignored_args, *ignored]
     return out
+
+
+async def _without_capture_review(
+    input: MemorySetFromMessagesInput,
+) -> tuple[MemorySetFromMessagesInput, list[str]]:
+    """The request as capture review applies to it, and the fields it dropped. Capture
+    review holds a session's facts for their writer's review, and expires the writer's
+    waiting ones, only in a namespace that is the caller's own (`capture_review.own`,
+    read for the bound token): elsewhere `proposed` and `expire_offered_before` are
+    dropped, so the capture is served as before and a deferred replay does not carry
+    them either."""
+    from server.memory.app import capture_review
+
+    reviewed = input.proposed or input.expire_offered_before is not None
+    if not reviewed or await capture_review.own(input.org, input.namespace):
+        return input, []
+    dropped = ["proposed"] if input.proposed else []
+    if input.expire_offered_before is not None:
+        dropped.append("expire_offered_before")
+    return input.model_copy(update={"proposed": False, "expire_offered_before": None}), dropped
 
 
 async def _set_from_messages(
@@ -693,6 +727,8 @@ async def _set_from_messages(
         valid_at=input.valid_at,
         rule_agent=rule_agent,
         agent_learnings=learnings_on,
+        propose=input.proposed,
+        expire_before=input.expire_offered_before,
         **_extract_request_pins(input),
     )
     try:
@@ -738,6 +774,7 @@ async def _set_from_messages(
         about_other=int(getattr(state, "about_other", 0) or 0),
         premise_facts=int(getattr(state, "premise_facts", 0) or 0),
         learning_candidates=state.learning_candidates,
+        adopted=state.adopted,
         segmenter=str(getattr(state, "segmenter", "") or "whole"),
         cached_tokens_in=int(getattr(state, "cached_tokens_in", 0) or 0),
         ontology_warnings=ontology_warnings,

@@ -121,12 +121,14 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def deleted_blob(*args: Any, **kwargs: Any) -> None:
         state["blobs_deleted"] = True
 
-    async def copy(doc: DocumentRow, dst: str, there: Any, originals: Any) -> move._Copy:
+    async def copy(
+        doc: DocumentRow, dst: str, there: Any, originals: Any, admission: Any
+    ) -> move._Copy:
         failure = state["fail"].get(doc.source_uri)
         if failure is not None:
             raise failure
         state["copied"].append(doc.source_uri)
-        return move._Copy(doc, dst, 99, [], ["m"], 1)
+        return move._Copy(doc, dst, 99, [], ["m"])
 
     async def delete(doc: DocumentRow) -> None:
         state["deleted"].append(doc.source_uri)
@@ -611,27 +613,27 @@ async def _running_move() -> asyncio.Task[Any]:
     return task
 
 
-async def test_an_org_over_its_documents_limit_may_still_move_a_source(
+async def test_the_copys_insert_retires_the_source_it_moves(
     real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Fails when the copy's insert is not marked as retiring the source.
-    org_quota.reset()
+    """The copy's insert is marked as retiring the source the move retires next
+    (`org_quota.retiring`), which the Postgres commit counts against the one it adds."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    org_quota.set_limit(ORG, org_quota.DOCUMENTS, 1)
-    org_quota.record(ORG, org_quota.DOCUMENTS, 2)
     real_copy["copy_gate"].set()
+    retiring: list[tuple[str, int]] = []
 
     async def publish(rows: list[Any], **_: Any) -> None:
         (row,) = rows
         real_copy["dst"][URI] = _doc("dst", version=row["version"])
 
-    # The real insert, which checks the limit; its statement lands in `store`.
-    monkeypatch.setattr(documents_repo, "insert_one", _REAL_INSERT_ONE)
+    async def insert_one(row: Any, **kw: Any) -> None:
+        retiring.append((row["namespace"], org_quota.retiring_heads()))
+        await _REAL_INSERT_ONE(row, **kw)
+
+    monkeypatch.setattr(documents_repo, "insert_one", insert_one)
     monkeypatch.setattr(documents_repo, "publish", publish)
-    try:
-        assert _answers(await _run()) == [(URI, True, "")]
-    finally:
-        org_quota.reset()
+    assert _answers(await _run()) == [(URI, True, "")]
+    assert retiring == [("dst", 1)]
 
 
 async def test_a_cancel_during_the_chunk_copy_takes_the_copy_back_under_the_claims(
@@ -812,10 +814,12 @@ async def test_a_cancel_after_one_source_moved_still_audits_it(
     store["src"] = {u: _doc("src", u) for u in uris}
     gate = asyncio.Event()
 
-    async def copy(doc: DocumentRow, dst: str, there: Any, originals: Any) -> move._Copy:
+    async def copy(
+        doc: DocumentRow, dst: str, there: Any, originals: Any, admission: Any
+    ) -> move._Copy:
         if doc.source_uri == "doc://2":
             await gate.wait()  # still copying when the request is cancelled
-        return move._Copy(doc, dst, 99, [], ["m"], 1)
+        return move._Copy(doc, dst, 99, [], ["m"])
 
     monkeypatch.setattr(move, "_copy", copy)
     task = asyncio.create_task(_run(uris=uris))
@@ -1055,31 +1059,14 @@ async def test_a_wildcard_namespace_is_refused(store: dict[str, Any]) -> None:
 
 
 @pytest.fixture
-def tallied(real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """`real_copy` under the ClickHouse authority with a documents limit and the org's
-    tally at 1 (another live source; usage clamps at zero). The copy's row goes through
-    the real insert into `dst`, and the take-back's row delete removes it, then runs
-    `after_delete`. `calls` lists the take-back's statements and the reads of `dst` in
-    order; `read_fails` makes a read of `dst` raise from the take-back's start ("take back")
-    or from its row delete ("delete")."""
-    org_quota.reset()
+def taken_back(real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`real_copy` with the copy's row through the real insert into `dst`, and the
+    take-back's row delete removing it. `calls` lists the take-back's statements in
+    order."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    org_quota.set_limit(ORG, org_quota.DOCUMENTS, 5)
-    org_quota.record(ORG, org_quota.DOCUMENTS, 1)
     real_copy["copy_gate"].set()
-    real_copy.update(calls=[], after_delete=None, read_fails=None, reset=[])
+    real_copy.update(calls=[], reset=[])
     calls: list[str] = real_copy["calls"]
-    fake_get_one = documents_repo.get_one
-
-    async def get_one(org: str, ns: str, uri: str, *, include_superseded: bool = False) -> Any:
-        if ns == "dst":
-            calls.append("read")
-            fails = real_copy["read_fails"]
-            if (fails == "take back" and "retire" in calls) or (
-                fails == "delete" and "delete" in calls
-            ):
-                raise TimeoutError("read timed out")
-        return await fake_get_one(org, ns, uri, include_superseded=include_superseded)
 
     async def publish(rows: list[Any], **_: Any) -> None:
         (row,) = rows
@@ -1089,8 +1076,6 @@ def tallied(real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[
         calls.append("delete")
         if real_copy["dst"].get(uri) is not None and real_copy["dst"][uri].version == version:
             del real_copy["dst"][uri]
-        if real_copy["after_delete"] is not None:
-            real_copy["after_delete"]()
 
     def step(name: str) -> Any:
         async def called(*args: Any, **kwargs: Any) -> None:
@@ -1101,7 +1086,6 @@ def tallied(real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[
     async def reset(org: str, ns: str) -> None:
         real_copy["reset"].append(ns)
 
-    monkeypatch.setattr(documents_repo, "get_one", get_one)
     monkeypatch.setattr(documents_repo, "insert_one", _REAL_INSERT_ONE)
     monkeypatch.setattr(documents_repo, "publish", publish)
     monkeypatch.setattr(move.restore_repo, "delete_row", delete_row)
@@ -1111,12 +1095,7 @@ def tallied(real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[
     monkeypatch.setattr(move.datasets_repo, "forget", step("forget"))
     monkeypatch.setattr(move.datasets_repo, "forget_snapshot", step("forget table"))
     monkeypatch.setattr(move.chunk_writes, "reset_after_erasure", reset)
-    yield real_copy
-    org_quota.reset()
-
-
-def _take_back(calls: list[str]) -> list[str]:
-    return calls[calls.index("retire") :]
+    return real_copy
 
 
 def _with_a_table(store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1128,74 +1107,45 @@ def _with_a_table(store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(move.datasets_repo, "copy_snapshot", copied)
 
 
-async def test_a_copy_taken_back_after_it_landed_counts_its_source_off_the_tally(
-    tallied: dict[str, Any],
+async def test_a_copy_taken_back_after_it_landed_is_removed_whole(
+    taken_back: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    tallied["head_moved"] = True  # a write of the source since: the copy goes
+    _with_a_table(taken_back, monkeypatch)
+    taken_back["head_moved"] = True  # a write of the source since: the copy goes
     assert _answers(await _run()) == [(URI, False, "busy")]
-    assert URI not in tallied["dst"]
-    assert _take_back(tallied["calls"]) == [
+    assert URI not in taken_back["dst"]
+    assert taken_back["calls"] == [
         "retire",
-        "read",
-        "drop",
-        "delete",
-        "delete chunks",
-        "forget",
-        "read",
-    ]
-    assert org_quota.usage(ORG, org_quota.DOCUMENTS) == 1
-
-
-async def test_a_copy_take_back_runs_every_step_when_count_off_cannot_read(
-    tallied: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _with_a_table(tallied, monkeypatch)
-    tallied["head_moved"] = True
-    tallied["read_fails"] = "delete"
-    assert _answers(await _run()) == [(URI, False, "busy")]
-    assert _take_back(tallied["calls"]) == [
-        "retire",
-        "read",
         "drop",
         "delete",
         "delete chunks",
         "forget",
         "forget table",
-        "read",
     ]
-    # The take's +1 stays: an early refusal until the next count.
-    assert org_quota.usage(ORG, org_quota.DOCUMENTS) == 2
 
 
-async def test_a_copy_erased_meanwhile_is_taken_back_whole_when_no_head_can_be_read(
-    tallied: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+async def test_a_copy_erased_meanwhile_is_taken_back_whole(
+    taken_back: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The chunks' retirement stays the take-back's first statement, and a failed read
-    # skips none of it.
-    _with_a_table(tallied, monkeypatch)
-    tallied["erasing"] = [False, True]  # registered after the original was stored
-    tallied["read_fails"] = "take back"
+    # The chunks' retirement stays the take-back's first statement.
+    _with_a_table(taken_back, monkeypatch)
+    taken_back["erasing"] = [False, True]  # registered after the original was stored
     assert _answers(await _run()) == [(URI, False, "erased")]
-    assert _take_back(tallied["calls"]) == [
+    assert taken_back["calls"] == [
         "retire",
-        "read",
         "drop",
         "delete",
         "delete chunks",
         "forget",
         "forget table",
     ]
-    assert tallied["reset"] == ["dst"]
-    assert org_quota.usage(ORG, org_quota.DOCUMENTS) == 2
+    assert taken_back["reset"] == ["dst"]
 
 
-@pytest.mark.parametrize(("fails", "usage"), [("publish", 2), ("chunk copy", 1)])
-async def test_a_copy_that_never_landed_leaves_the_tally_as_its_take_left_it(
-    tallied: dict[str, Any], monkeypatch: pytest.MonkeyPatch, fails: str, usage: int
+@pytest.mark.parametrize("fails", ["publish", "chunk copy"])
+async def test_a_copy_that_never_landed_is_taken_back(
+    taken_back: dict[str, Any], monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
-    """A row whose insert ran may still land, so its take stays counted; a copy taken
-    back before its insert took nothing."""
-
     async def cut_off(*args: Any, **kwargs: Any) -> None:
         raise ClaimExpired("cut off")
 
@@ -1207,46 +1157,44 @@ async def test_a_copy_that_never_landed_leaves_the_tally_as_its_take_left_it(
     else:
         monkeypatch.setattr(move.chunks_repo, "copy_revision", short)
     assert _answers(await _run()) == [(URI, False, "busy")]
-    assert "delete" in tallied["calls"]
-    assert org_quota.usage(ORG, org_quota.DOCUMENTS) == usage
+    assert "delete" in taken_back["calls"]
 
 
-async def test_a_copy_taken_back_under_a_text_write_keeps_that_sources_count(
-    tallied: dict[str, Any],
+async def test_a_move_with_one_held_document_moves_none(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The write read the copy's live head and took 0: the copy's +1 counts its source.
-    def written_over() -> None:
-        tallied["dst"][URI] = _doc("dst", version=time.time_ns())
+    """A required regression suite of the namespace the documents go to holds one of
+    them: the whole request is refused before a claim, a copy or a stored original, and
+    the refusal names the held address with the hash of its text."""
+    from server.core.errors import ChecksRequiredError
+    from server.core.hashing import sha256_document_text
+    from server.knowledge.app import suite_checks
 
-    tallied["head_moved"] = True
-    tallied["after_delete"] = written_over
-    assert _answers(await _run()) == [(URI, False, "busy")]
-    assert org_quota.usage(ORG, org_quota.DOCUMENTS) == 2
+    other = "doc://b.md"
+    store["src"][other] = _doc("src", other, content="covered text")
+    asked: list[Any] = []
 
+    async def for_documents(org: str, ns: str, contents: Any, **kw: Any) -> dict[Any, Any]:
+        asked.append((org, ns, sorted(uri for uri, _ in contents)))
+        return {
+            pair: suite_checks.Checks("billing", 2, "missing", 0, 0, 0, True)
+            for pair in contents
+            if pair[0] == other
+        }
 
-async def test_a_copy_taken_back_after_a_delete_of_it_is_counted_off_once(
-    tallied: dict[str, Any],
-) -> None:
-    # A knowledge.delete read the copy live, tombstoned it and counted itself off.
-    def deleted() -> None:
-        tallied["dst"][URI] = _doc(
-            "dst", version=time.time_ns(), superseded_at=datetime(2026, 1, 2)
-        )
-        org_quota.record(ORG, org_quota.DOCUMENTS, -1)
+    async def no_head(org: str, ns: str, uris: list[str], **kw: Any) -> dict[str, Any]:
+        return {}
 
-    tallied["head_moved"] = True
-    tallied["after_delete"] = deleted
-    assert _answers(await _run()) == [(URI, False, "busy")]
-    assert org_quota.usage(ORG, org_quota.DOCUMENTS) == 1
-
-
-async def test_a_copy_over_an_earlier_incomplete_copy_counts_nothing_off(
-    tallied: dict[str, Any],
-) -> None:
-    # Written over a live row, the copy took 0, and deleting it leaves that row live.
-    tallied["dst"][URI] = _doc("dst", version=20)
-    tallied["chunks"] = {"src": 3, "dst": 1}
-    tallied["head_moved"] = True
-    assert _answers(await _run()) == [(URI, False, "busy")]
-    assert "read" not in _take_back(tallied["calls"])
-    assert org_quota.usage(ORG, org_quota.DOCUMENTS) == 1
+    monkeypatch.setattr(suite_checks, "for_documents", for_documents)
+    monkeypatch.setattr(move.documents_repo, "document_heads", no_head)
+    with pytest.raises(ChecksRequiredError) as refused:
+        await _run(uris=[URI, other])
+    [held] = refused.value.held
+    assert (held.source_uri, held.content_sha256) == (
+        other,
+        sha256_document_text("A\ncovered text"),
+    )
+    # One read, of the suites where the documents go.
+    assert asked == [(ORG, "dst", [URI, other])]
+    assert store["copied"] == [] and store["deleted"] == [] and store["originals"] == []
+    assert store["events"] == [] and store["audited"] == []

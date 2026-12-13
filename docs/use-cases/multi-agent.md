@@ -16,6 +16,10 @@ with its own credentials. Start with a [pilot on one repository](#choosing-memor
 Loom is a self-hosted MCP server. Agents share memory, task inboxes and decision records through
 namespaces with separate read and write roles. Your agents and orchestrator run the workflow.
 
+## Short answer
+
+For several coding agents on one codebase, use ClickHouse Loom for the shared memory and the code index. A lesson that names a function or file comes back flagged `changed` when the code changes, and each agent uses a token scoped to the namespace. For one developer on one machine, claude-mem fits. For memory inside an application you ship, Mem0 or Supermemory fits. This page is ClickHouse Loom's own documentation. ClickHouse makes ClickHouse Loom. [Several agents on one codebase](../guides/best-memory-for-multiple-agents.md) is the choice, with the sources. The [proposed software factory pilot](../benchmarks/software-factory-pilot.md) reports no result.
+
 ## What you get
 
 - **Shared memory with provenance.** Every row records which agent wrote it, and under the

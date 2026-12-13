@@ -10,6 +10,10 @@ Under the Lite harness (`LOOM_IT_LITE=1`, set by `tests/integration/_lite_server
 a test marked `lite_differs(reason)` skips with its reason: it needs what Loom Lite does
 not have by design.
 
+A file marked `oldest_clickhouse` asserts behaviour that depends on the ClickHouse
+release. It runs in the ordinary parts, and CI's `integration-oldest` job runs it once
+more (`-m oldest_clickhouse`) on the oldest release Loom runs on.
+
 Prerequisites: an unset LOOM_BASE_URL skips the suite; a set but unhealthy
 one fails it, because a configured server that does not answer is a broken
 environment, not a missing one. ClickHouse is reached only at an explicit
@@ -26,8 +30,9 @@ At session end every org minted by `unique_org` is purged from ClickHouse and
 the residue is counted; LOOM_IT_KEEP_ROWS=1 keeps the rows for debugging.
 Without LOOM_CH_HOST there is no store to purge from, and the run warns.
 A source registry row written for a source worker is deleted when its test
-ends (`worker_source_org`): `loom reconcile` refuses a deployment that holds
-one, and the restore drills run before the purge.
+ends (`worker_source_org`): after a ClickHouse restore `loom reconcile` removes
+one whose account Postgres does not hold and refuses one no account can vouch
+for, and the restore drills run before the purge.
 
 Every async test and fixture runs on one event loop (pyproject.toml). A test that
 leaves this process's Postgres pool or ClickHouse client on another loop (one
@@ -92,6 +97,11 @@ def pytest_configure(config: pytest.Config) -> None:
         "lite_zero_server_uuid: starts a second Loom process on the store, whose "
         "session-protection proof refuses while the engine reports a zero serverUUID(); "
         "skips under the Lite harness while it does",
+    )
+    config.addinivalue_line(
+        "markers",
+        "oldest_clickhouse: asserts behaviour that depends on the ClickHouse release; "
+        "CI runs it once more on the oldest release Loom runs on",
     )
 
 

@@ -60,9 +60,12 @@ _KEY_COLS = "agent, user_id, session_id, memory_key"
 # Where a statement takes the caller's read scope.
 _SCOPE = "/*scope*/"
 
+# The projection names the stored text by its table (`memory.value`), so the history's
+# names it by its own.
+_STORED_TEXT = "memory_versions.value"
 _VERSION_PROJECTION = _MEMORY_FINAL_PROJECTION.replace(
     "FROM loom.memory FINAL", "FROM loom.memory_versions FINAL"
-)
+).replace("memory.value AS value_text", f"{_STORED_TEXT} AS value_text")
 
 # The versions at or below the record bound, newest first: a primary-key range per key.
 # Every predicate is on the sort key, so PREWHERE reads the value columns of the
@@ -97,7 +100,7 @@ _NAMED = (
 _VERSIONS_NAMED_TEXT_SQL = _VERSIONS_SQL.replace(
     _TEXT_COLUMNS,
     f"""if({_NAMED}, {SERVED_VALUE}, '') AS value,
-            if({_NAMED}, value, '') AS value_text,
+            if({_NAMED}, {_STORED_TEXT}, '') AS value_text,
             if({_NAMED}, toString(value_json), '') AS value_json,
             """,
 )

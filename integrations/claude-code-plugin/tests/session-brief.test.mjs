@@ -14,6 +14,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
+import { durablePath, readDurable } from "../lib/durable-state.mjs";
 import { writeRecording } from "../lib/recording.mjs";
 import {
   MAX_EVENTS,
@@ -23,6 +24,7 @@ import {
   briefEnabled,
   briefPrimerEnabled,
   journalEvents,
+  lastCheck,
   outputPointers,
   primerLine,
   transcriptEvents,
@@ -262,6 +264,88 @@ test("both transcripts keep the check summary without copying its raw output", (
     assert.ok(note.length <= 400);
     assert.match(note, / — 9 passed in 0\.12s$/);
   }
+});
+
+/** A Claude Code transcript of shell commands and edits, in order: a
+ *  `[command, output, failed]` row is a run, a string an edited path. */
+function runs(...steps) {
+  return steps.flatMap((step, i) => {
+    const id = `t${i}`;
+    const use = (name, input) => ({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } });
+    if (typeof step === "string") return [use("Edit", { file_path: step })];
+    const [command, content, failed] = step;
+    return [
+      use("Bash", { command }),
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error: !!failed }] } },
+    ];
+  });
+}
+
+test("the last check is the session's last recognised run, passed or failed", () => {
+  assert.equal(lastCheck([]), "");
+  assert.equal(lastCheck(runs(["ls", "a.py\nb.py\n"])), "", "no runner summary, no check");
+  const passed = runs("src/calc.py", ["pytest -q", "..\n2 passed in 0.19s\n"]);
+  assert.equal(lastCheck(passed), "pytest -q — 2 passed in 0.19s");
+  const failed = runs(
+    ...[
+      ["pytest -q", "2 passed in 0.19s\n"],
+      ["pytest tests -q", "F.\n1 failed, 1 passed in 0.24s\n", true],
+    ],
+  );
+  assert.equal(lastCheck(failed), "pytest tests -q — 1 failed, 1 passed in 0.24s");
+  // A run of a minute or more prints its time twice.
+  const slow = runs(["pytest -q", "..\n===== 2 passed in 62.27s (0:01:02) =====\n"]);
+  assert.equal(lastCheck(slow), "pytest -q — 2 passed in 62.27s (0:01:02)");
+  assert.equal(transcriptEvents(slow).at(-1).text, "verification: pytest -q — 2 passed in 62.27s (0:01:02)");
+  // A run that could not start its tests, or ran none, is the last check too.
+  const broken = runs(["pytest -q", "5 passed in 1.20s\n"], ["pytest -q", "E   ImportError\n1 error in 0.52s\n", true]);
+  assert.equal(lastCheck(broken), "pytest -q — 1 error in 0.52s");
+  // One command that runs two checks names both results, the failure with the pass.
+  const two = runs(["pytest -q; ruff check .", "1 failed, 1 passed in 0.24s\nAll checks passed!\n"]);
+  assert.equal(lastCheck(two), "pytest -q; ruff check . — 1 failed, 1 passed in 0.24s; All checks passed!");
+  // pytest prints warnings before errors: a summary that opens with them is a run too.
+  const warned = runs(["pytest a.py", "5 passed in 1.20s\n"], ["pytest b.py", "1 warning, 1 error in 0.52s\n", true]);
+  assert.equal(lastCheck(warned), "pytest b.py — 1 warning, 1 error in 0.52s");
+  for (const summary of [
+    "no tests ran in 0.01s",
+    "3 deselected in 0.10s",
+    "1 xfailed, 1 xpassed in 0.20s",
+    "2 errors in 1.10s",
+  ]) {
+    assert.equal(
+      lastCheck(runs(["pytest -q", "5 passed in 1.20s\n"], ["pytest -k x", `${summary}\n`])),
+      `pytest -k x — ${summary}`,
+    );
+  }
+  // A check that passed and then failed shows the failure, in each runner's own words.
+  for (const [command, passed, failedLine] of [
+    ["ruff check .", "All checks passed!", "Found 3 errors."],
+    [
+      "mypy server",
+      "Success: no issues found in 12 source files",
+      "Found 2 errors in 1 file (checked 12 source files)",
+    ],
+    ["npx vitest run", " Tests  4 passed (4)", " Tests  1 failed | 3 passed (4)"],
+  ]) {
+    const twice = runs([command, `${passed}\n`], [command, `src/a.ts: wrong\n${failedLine}\n`, true]);
+    // A summary is kept on one line with single spaces.
+    assert.equal(lastCheck(twice), `${command} — ${failedLine.trim().replace(/\s+/g, " ")}`);
+  }
+  assert.equal(
+    lastCheck(runs(["ruff check .", "Found 1 error.\n[*] 1 fixable with the `--fix` option.\n", true])),
+    "ruff check . — Found 1 error.",
+  );
+  // Only a line that is a summary from its first word to its last.
+  assert.equal(lastCheck(runs(["make", "the build hit 1 error in 0.52s of work\nno tests ran here\n"])), "");
+  assert.equal(
+    lastCheck(runs(["make", "Found 3 errors. See the log\nI found 2 errors in 1 file (checked 12 source files)\n"])),
+    "",
+  );
+  // A result older than the last edit does not describe the tree any more.
+  const stale = runs(["pytest -q", "2 passed in 0.19s\n"], "src/calc.py");
+  assert.equal(lastCheck(stale), "pytest -q — 2 passed in 0.19s (files were edited after it)");
+  const long = runs(["pytest " + "tests/integration/test_feature.py ".repeat(30), "9 passed in 0.12s\n"]);
+  assert.ok(lastCheck(long).length <= 390, String(lastCheck(long).length));
 });
 
 test("a window over the cap keeps its head and tail", () => {
@@ -611,6 +695,45 @@ test("with recording off the hook sends nothing and moves past the window", asyn
     assert.equal(fs.readFileSync(cursorPath("s-rec", tmp), "utf8").trim(), String(fs.statSync(transcript).size));
   });
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+/** A brief hook run on `rows` in a fresh home; the posts it made, its cursor and the transcript. */
+async function briefRun(rows) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-brief-off-"));
+  const transcript = path.join(tmp, "t.jsonl");
+  fs.writeFileSync(transcript, rows.map((o) => JSON.stringify(o)).join("\n") + "\n");
+  try {
+    return await withServer(200, async (url, posts) => {
+      const env = hostEnv({ ...process.env, TMPDIR: tmp, LOOM_BASE_URL: url, LOOM_API_KEY: fakeToken(), HOME: tmp });
+      await runHook(env, { session_id: "s-off", transcript_path: transcript, cwd: tmp });
+      await until(() => posts.some((p) => p.url === "/v1/session.brief_save"), 1500);
+      const record = readDurable(durablePath("sessions", "s-off", { env: { HOME: tmp } }));
+      return { posts, cursor: fs.readFileSync(cursorPath("s-off", tmp), "utf8").trim(), record, transcript };
+    });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+const said = (ms, role, text) =>
+  role === "user"
+    ? { type: "user", timestamp: new Date(ms).toISOString(), message: { role, content: text } }
+    : { type: "assistant", timestamp: new Date(ms).toISOString(), message: { content: [{ type: "text", text }] } };
+
+test("a brief leaves out every switch row, and passes over an off-record line the prompt hook did not see", async () => {
+  const t0 = Date.parse("2026-09-26T09:00:00Z");
+  const kept = await briefRun([...claude, said(t0, "user", "loom: help"), said(t0 + 1000, "user", "Fix the parser.")]);
+  const save = kept.posts.find((p) => p.url === "/v1/session.brief_save").body;
+  assert.ok(save.events.some((e) => e.text === "Fix the parser."));
+  assert.ok(!JSON.stringify(save.events).includes("loom: help"));
+  const off = await briefRun([
+    ...claude,
+    said(t0, "user", "loom: off-record\nOFF-SECRET"),
+    said(t0 + 1000, "assistant", "OFF-SECRET reply"),
+  ]);
+  assert.deepEqual(off.posts, [], "the window touches the line's span: no brief");
+  assert.notEqual(off.cursor, "0", "and the cursor moves past it");
+  assert.deepEqual(off.record.value.spans, [[t0, null]], "the line is kept as a span");
 });
 
 test("the list is numbered so the person can pick; a small number selects from it", () => {

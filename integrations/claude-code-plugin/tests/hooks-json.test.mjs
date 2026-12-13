@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { RECORDERS, WAITED, matchesTool, waitedScripts } from "../hooks/loom-record.mjs";
 import { READ_LOOKUP_TIMEOUT_MS } from "../lib/file-context.mjs";
+import { isLoomTool } from "../lib/mentor-hint.mjs";
 import { parsePayload } from "../lib/loom-client.mjs";
 import { hostStarts } from "./hook-if.mjs";
 
@@ -43,19 +44,19 @@ const TOOLS = [
   "mcp__other__tool",
 ];
 
-test("the host starts at most one process per event, except the two SessionStart notices", () => {
+test("the host starts at most one process per event", () => {
   // Hooks of one event run side by side, each a node process the host waits
-  // for: a second one costs a session a process start whatever it does.
+  // for: a second one costs a session a process start whatever it does. The
+  // person's SessionStart notice is the primer hook's systemMessage.
   for (const event of Object.keys(manifest.hooks)) {
     const perTool = /ToolUse/.test(event);
     for (const tool of perTool ? TOOLS : [undefined]) {
-      const limit = event === "SessionStart" ? 2 : 1;
       // A handler with an `if` is counted by the next test.
       const always = wired(event, tool);
-      assert.ok(always.length <= limit, `${event} ${tool || ""}: ${always}`);
+      assert.ok(always.length <= 1, `${event} ${tool || ""}: ${always}`);
     }
   }
-  assert.deepEqual(wired("SessionStart"), ["loom-session-start", "loom-review-notice"]);
+  assert.deepEqual(wired("SessionStart"), ["loom-session-start"]);
   for (const event of ["UserPromptSubmit", "PostToolUseFailure", "PreCompact", "Stop", "SessionEnd"]) {
     assert.deepEqual(wired(event), ["loom-record"], event);
   }
@@ -309,5 +310,34 @@ test("the Codex hooks.json carries only the fields Codex's strict parser accepts
         assert.match(h.command, / codex$/, "every Codex hook names its client as the third argument");
       }
     }
+  }
+});
+
+test("Loom MCP tools are matched by the hold", () => {
+  // Every server isLoomTool takes, also one registered under another name.
+  for (const tool of [
+    "mcp__plugin_clickhouse-loom_loom__loom_memory_set",
+    "mcp__loom__loom_search",
+    "mcp__loom-prod__loom_search",
+  ]) {
+    assert.ok(isLoomTool(tool), tool);
+    assert.deepEqual(wired("PreToolUse", tool), ["loom-tool-hold"], tool);
+  }
+  for (const tool of ["mcp__github__create_issue", "mcp__bloomy__get_quote", "mcp__heirloom__x", "Read", "Bash"]) {
+    assert.equal(isLoomTool(tool), false, tool);
+    assert.equal(wired("PreToolUse", tool).includes("loom-tool-hold"), false, tool);
+  }
+  // Codex runs PreToolUse for an MCP tool and honours its deny
+  // (e2e/agent-session.mjs --switch); its wiring holds the same tools.
+  const codex = JSON.parse(fs.readFileSync(path.join(here, "..", "..", "codex-plugin", "hooks", "hooks.json"), "utf8"));
+  const codexWired = (tool) =>
+    codex.hooks.PreToolUse.filter((g) => matchesTool(g.matcher, tool))
+      .flatMap((g) => g.hooks)
+      .map((h) => h.command.match(/hooks\/(loom-[a-z-]+)\.mjs/)[1]);
+  for (const tool of ["mcp__loom__loom_search", "mcp__loom-prod__loom_memory_set"]) {
+    assert.deepEqual(codexWired(tool), ["loom-tool-hold"], tool);
+  }
+  for (const tool of ["mcp__github__create_issue", "mcp__bloomy__get_quote", "shell", "apply_patch"]) {
+    assert.equal(codexWired(tool).includes("loom-tool-hold"), false, tool);
   }
 });

@@ -24,7 +24,11 @@ contract between the two. Running the worker is in its
   the binding record, redeems the code at the profile's token endpoint and stores the
   token.
 - `source_worker/loom_source_worker/read_service.py` (`ReadService.admitted_read`)
-  holds a read slot, checks the connection record and runs the read.
+  holds a read slot, checks the connection record and runs the read;
+  `ReadService.admitted_watch` does the same for one source's watch call.
+- `source_worker/loom_source_worker/watch.py` (`WatchRegistry`) keeps the watching
+  session of each connection and what each source was told since its last call, in
+  memory only.
 - `source_worker/loom_source_worker/credential_store.py` (`VaultCredentialStore.get`)
   reads a connection's record from the KV v2 backend and `get_token` its token record;
   `create_binding`, `put_token`, `delete_token` and `mark_revoked` are its only writes.
@@ -59,6 +63,10 @@ contract between the two. Running the worker is in its
 - An authorization calls only the token endpoint the profile's block names, at a public
   address, and follows no redirect. The audience it asks for, stores and reads with is
   the profile's one `bearer_audience`.
+- A change notice proves nothing: the worker remembers that the server named an id,
+  reads no resource for it, retires nothing and confirms no access. The only requests a
+  watching session sends are `initialize`, `ping`, `resources/subscribe` and
+  `resources/unsubscribe`, which the transport enforces.
 - Loom's own credentials never reach the remote server, and the worker keeps, indexes
   and logs no document content.
 
@@ -69,7 +77,11 @@ routes on a private Unix socket behind a TLS proxy that admits only the Loom ser
 `POST /v1/live` returns the document, `POST /v1/check-access` returns its content
 digest and fetch time without the body, `POST /v1/list` returns one page of the ids
 and titles an account sees, and `POST /v1/capabilities` returns what the server behind an
-account supports. None of the four takes a query string or a body. When `enrollment` is on, which requires the enrollment key, `POST /v1/enroll`
+account supports. None of the four takes a query string or a body.
+`POST /v1/watch` names the resources of one source to watch and returns which of them
+the server said changed. It takes no query string, and its body is the one that carries
+data: a JSON array of 1 to 240 ids in at most 524,288 bytes, as `application/json`,
+whose SHA-256 the grant signs. When `enrollment` is on, which requires the enrollment key, `POST /v1/enroll`
 returns a signed statement that a connection is provisioned; it takes exactly the body
 `{}` as `application/json` and no query string, and with `enrollment` off the worker
 does not serve it. When a profile carries an authorization block,
@@ -77,7 +89,9 @@ does not serve it. When a profile carries an authorization block,
 authorization and `POST /v1/authorize/revoke` ends it; they take no body and no query
 string, and a worker with no block does not serve them. The worker answers a query string, a body on a read, listing, capabilities or authorization
 route, or a transfer encoding with `400` and `invalid`, and on the enrollment route also
-a body other than `{}`, another content type or a content encoding; the proxy refuses
+a body other than `{}`, another content type or a content encoding, and on the watch
+route a body past a bound, of another shape or with another digest than its grant's,
+another content type or a content encoding; the proxy refuses
 most of these first with its own non-JSON error page, whose statuses the
 [README](../../source_worker/README.md#responses) lists.
 
@@ -89,7 +103,9 @@ identity or the connection record. The grant also carries the namespace, source 
 selection generation, which only the issuer can check: it must check them, the
 selection and the requester's authority before it issues a grant and again before it
 delivers a result. A listing grant names the account in the same way and, in place of
-a source, a selection and a resource, carries the query and the cursor. Each kind of
+a source, a selection and a resource, carries the query and the cursor. A watch grant
+names the account in the same way, with the source, its selection generation, a lease of
+at most an hour and the digest of the body's ids. Each kind of
 grant is refused on the other's routes. A grant never authorizes a stored write.
 
 ## Enrollment
@@ -260,6 +276,21 @@ search refuses it. The
 [boundary page](mcp-source-worker-boundary.md#what-a-server-supports) has the rule for
 each word.
 
+A watch keeps one session a connection open to hear the server's change notices, for
+the sources Loom names and at most an hour. It is opened with the credential a read
+resolves and under the same pinned address, header allowlist and record check before
+every request, the keep-alive `ping` every 30 seconds included, so a revoked, replaced
+or expired record ends it at the next keep-alive at the latest. Its transport refuses
+every request but `initialize`, `ping`, `resources/subscribe` and
+`resources/unsubscribe` before it is sent: a watching session reads no resource, lists
+none and calls no tool, whatever the code above it asks. It may send 4,096 HTTP requests
+and receive the profile's `max_wire_bytes` in its whole life, and a session past either
+is closed. A resource-updated notification is remembered for each
+source that holds exactly that address and dropped otherwise; a list-changed
+notification sets one flag a source. The
+[boundary page](mcp-source-worker-boundary.md#change-notices) has the call and the ends
+of a session.
+
 A profile digest covers every parsed field and default, so a worker version that adds a
 profile field or changes a profile default, like a profile edit, can change a profile's
 digest. Each record and grant names one digest, so only the records of a profile whose
@@ -282,3 +313,10 @@ store or cache what it reads, and it does not log request or document content. A
 listing is held to the same rule: no page, cursor, query, id or title is stored,
 indexed or logged, and nothing is kept in memory between two calls. Neither is a
 capability answer: each call asks the server again.
+
+A watch is the one thing the worker keeps in memory between two calls, and it holds no
+document: for each watched source its ids, which of them the server named since the
+source's last call and whether the resource list changed, for at most the source's
+lease. None of it is written to a disk, the credential backend or Loom, and a restart
+loses it. The worker pushes nothing to Loom and reopens no session on its own: Loom asks
+at its next call.

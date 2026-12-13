@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any
 
 from server.auth import authz, org_claims, revocation, subject_revocation
-from server.auth.context import current_auth
+from server.auth.context import current_auth, current_caller
 from server.core import cell, org_admins, org_names
 from server.core.errors import (
     AuthInsufficientError,
@@ -76,7 +76,8 @@ def _admin(*, any_cell: bool = False) -> str:
 
 
 def _org(row: dict[str, Any]) -> Org:
-    return Org(name=row["org"], **{k: row[k] for k in Org.model_fields if k != "name"})
+    # A router of the build before suspension answers no `suspended_at`.
+    return Org(name=row["org"], **{k: row[k] for k in Org.model_fields if k in row})
 
 
 def _claim_url(row: dict[str, Any]) -> str:
@@ -110,14 +111,30 @@ async def handle_get(inp: OrgGetInput) -> Org:
 
 
 async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
-    """At its version: rename an org's display name, reissue its owner claim, or revoke an
-    org admin a claim made, ending its org admin tokens in the org. One change a call."""
+    """At its version: rename an org's display name, reissue its owner claim, revoke an
+    org admin a claim made, ending its org admin tokens in the org, or suspend or reactivate
+    the org. One change a call."""
     actor = _admin(any_cell=bool(inp.remove_org_admin))
-    changes = [inp.display_name is not None, inp.reissue_owner_claim, bool(inp.remove_org_admin)]
+    changes = [
+        inp.display_name is not None,
+        inp.reissue_owner_claim,
+        bool(inp.remove_org_admin),
+        inp.state is not None,
+    ]
     if sum(changes) != 1:
         raise ValidationError(
-            "an update makes one change: display_name, reissue_owner_claim or remove_org_admin"
+            "an update makes one change: display_name, reissue_owner_claim, remove_org_admin "
+            "or state"
         )
+    if inp.state is not None:
+        _, token_org = current_caller()
+        if inp.state == "suspended" and token_org == inp.name:
+            raise ValidationError(
+                f"this token acts in org {inp.name!r}, so it could not reactivate it: "
+                "suspend it with a token of another org"
+            )
+        changed = await org_claims.update_row(inp.name, inp.version, actor, state=inp.state)
+        return _with_claim(changed, "")
     if inp.remove_org_admin:
         removed = await _remove_admin(inp.name, inp.version, inp.remove_org_admin, actor)
         return _with_claim(removed, "")

@@ -162,9 +162,9 @@ class _World(_AuthorityWorld):
 
     async def insert_document(self, row: dict[str, Any], **kw: Any) -> None:
         self.assert_storage_leases()
+        assert kw.pop("admission").admits(row)
         assert kw == {
             "over": 0,
-            "sources_added": 1,
             "retire_older": True,
             "built_from": "",
             "chunked": True,

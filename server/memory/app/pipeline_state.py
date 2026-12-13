@@ -36,9 +36,9 @@ class WorkflowState:
     operator_policy: str = ""
     max_tokens: int = 4096
     extra_tags: list[str] = field(default_factory=list)
-    # Per-call fallback for bi-temporal `valid_at`. Applied to every
-    # emitted fact that the extractor didn't anchor itself. None =
-    # leave the row's valid_at NULL.
+    # Per-call fallback for bi-temporal `valid_at`: the first stand-in start for a fact
+    # the extractor gave no start, or one on a later day than its end, unless the fact
+    # ended on or before it (`_stand_in_start`). None = no call default.
     valid_at: datetime | None = None
 
     # Populated by fetch_existing_memories step
@@ -48,6 +48,10 @@ class WorkflowState:
     # {name, description, summary}. The extractor sees these so emitted
     # tags anchor to the registered taxonomy instead of inventing synonyms.
     namespace_categories: list[dict[str, str]] = field(default_factory=list)
+    # The namespace's accepted entity types, (name, description) in name order, and its
+    # accepted verbs: the extraction prompt offers them, the write keeps only those types.
+    namespace_entity_types: list[tuple[str, str]] = field(default_factory=list)
+    namespace_verbs: list[str] = field(default_factory=list)
 
     # Populated by llm_extract step
     extracted_facts: list[dict[str, Any]] = field(default_factory=list)
@@ -62,6 +66,13 @@ class WorkflowState:
     # The agent a filed rule is for (`agent_rules.request_rule_agent`):
     # a pinned token's signed agent, else the body's; '' files nothing.
     rule_agent: str = ""
+    # Capture review, settled on the request path (`extract.handler`): every fact waits
+    # for its writer's review (`proposed`).
+    propose: bool = False
+    # The latest offer of a review made in an earlier session (`expire_offered_before`):
+    # before writing, the writer's waiting captures offered before it are expired as the
+    # rule says (`capture_review.expire`), also when the batch is served.
+    expire_before: datetime | None = None
     # Rules that wrote a new candidate or this session's support of one.
     learning_candidates: int = 0
     segments: int = 1
@@ -94,8 +105,16 @@ class WorkflowState:
     llm_cache_hits: int = 0
     llm_cache_misses: int = 0
 
+    # Populated by verify_durable step: (fact, memory_id) of each stored undecided
+    # memory a user's decision adopts, one fact per memory.
+    adopting: list[tuple[dict[str, Any], str]] = field(default_factory=list)
+
     # Populated by bulk_write step
     written: list[dict[str, Any]] = field(default_factory=list)
+    # Stored undecided memories revised into the decision a user turn made (adopted),
+    # and (memory_key, memory_id, fact) of each, for its evidence links.
+    adopted: int = 0
+    adopted_links: list[tuple[str, str, dict[str, Any]]] = field(default_factory=list)
     # The facts not written: {memory_key, verdict} for each entry bulk_set refused and
     # each one skipped before it for a value its writer deleted.
     refused: list[dict[str, str]] = field(default_factory=list)

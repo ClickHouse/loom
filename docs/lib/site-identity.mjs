@@ -1,7 +1,25 @@
 export const siteUrl = "https://loom.clickhouse.com/";
 export const repositoryUrl = "https://github.com/ClickHouse/loom";
 export const siteDescription =
-  "A team of coding agents shares one codebase's memory and code index. Self-hosted MCP server for Claude Code, Codex, Cursor, Gemini CLI and other clients: long-term memory, document search with citations, and a code index in ClickHouse.";
+  "ClickHouse Loom is memory for coding agents, linked to your code. It is an open-source, self-hosted server that a team's coding agents share: long-term memory, document search with citations, and a code index in ClickHouse. A lesson that names a function or file is linked to that code.";
+
+export const application = {
+  "@type": "SoftwareApplication",
+  "@id": `${siteUrl}#application`,
+  name: "ClickHouse Loom",
+  applicationCategory: "DeveloperApplication",
+  description: siteDescription,
+  url: siteUrl,
+  license: "https://www.apache.org/licenses/LICENSE-2.0",
+  isAccessibleForFree: true,
+  sameAs: [
+    repositoryUrl,
+    "https://pypi.org/project/clickhouse-loom/",
+    "https://www.npmjs.com/package/@clickhouse/loom",
+    "https://glama.ai/mcp/servers/ClickHouse/loom",
+  ],
+  publisher: { "@id": `${siteUrl}#publisher` },
+};
 
 export const publisher = {
   "@type": "Organization",

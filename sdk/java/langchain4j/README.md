@@ -57,8 +57,9 @@ per new message, and the evicted turns stay searchable. Each turn's `msg_id` is
 `<memoryId>:<log>:<position>`; `loom_log` changes when a deleted memory id is used again,
 so its new turns never collide with the deleted ones.
 
-`deleteMessages` (and `ChatMemory.clear()`) calls `conversation.delete`, which needs the
-`admin` role: with a writer token the server answers 403 and the store throws
+`deleteMessages` (and `ChatMemory.clear()`) calls `conversation.delete`, which deletes the
+thread for good when the token wrote all of it. When another writer wrote part of the thread,
+the server answers 403 (an admin of the namespace can delete it) and the store throws
 `LoomException`. See [the conversation operations](../../../docs/reference/operations/conversation.md).
 
 ## Build and test

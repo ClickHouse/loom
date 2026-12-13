@@ -14,6 +14,7 @@ from server.memory.app import proposals
 from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.principals import NAMESPACE, ORG, acting_as, principal
+from tests.unit.proposal_caller import decide_as_caller, own_namespace
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 
 ALICE = principal("admin", subject="Alice", service_account=False)
@@ -112,13 +113,18 @@ def test_a_person_is_signed_in_and_not_a_service_account() -> None:
 
 @pytest.mark.parametrize(("reason", "auth", "actor"), REFUSALS, ids=REFUSAL_IDS)
 async def test_proposal_refusal_is_unchanged(
-    alias_reads: list[bool], reason: str, auth: AuthInfo | None, actor: str
+    alias_reads: list[bool],
+    monkeypatch: pytest.MonkeyPatch,
+    reason: str,
+    auth: AuthInfo | None,
+    actor: str,
 ) -> None:
-    """`memory.proposal_decide` answers every reason with one 403, and the refused call
-    runs no statement."""
+    """`memory.proposal_decide` answers every reason with one 403 in a namespace that is
+    not the caller's own, and the refused call runs no statement."""
     ch = RecordingCH()
+    own_namespace(monkeypatch, False)
     with acting_as(auth), pytest.raises(HTTPException) as refused:
-        await proposals.decide(ORG, NAMESPACE, ["candidate"], "accept", actor=actor, ch=ch)
+        await decide_as_caller(ORG, NAMESPACE, ["candidate"], "accept", actor=actor, ch=ch)
     assert refused.value.status_code == 403
     assert refused.value.detail == {
         "code": "AUTH_INSUFFICIENT",
@@ -195,7 +201,9 @@ async def test_the_reviewer_alone_decides_the_waiver(
         return type("Row", (), {"actor": actor, "value_truncated": False, "value": "v"})()
 
     sent = sha256_value("v")
-    assert [proposals._refusal(proposal(a), you, sent) for a in ("", "human:you")] == (
+    decider = proposals.Decider(reviewer=you, admin=True)
+    refusals = [proposals._refusal(proposal(a), "accept", decider, sent) for a in ("", "human:you")]
+    assert [code for code, _ in refusals] == (
         ["", ""] if waived else [triage.PROPOSER_UNKNOWN, triage.NOT_INDEPENDENT]
     )
 

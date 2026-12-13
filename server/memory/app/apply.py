@@ -69,6 +69,7 @@ from server.memory.api.models_lock import MemoryLockInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust
+from server.memory.domain.request_repo import without_request_repo
 from server.memory.domain.resolved_head import (
     NO_LIVE_HEAD_DETAIL,
     ROW_CHANGED_DETAIL,
@@ -272,17 +273,20 @@ async def resolve(input: Any) -> tuple[list[Any], bool]:
     # No `session_id`: a session filter would leave out a long value's set chunks. One row
     # past `limit` says `truncated`.
     top_k = per_key_fetch(limit + 1)
-    out = await handle_memory_search(
-        MemorySearchInput(
-            org=input.org,
-            namespace=input.namespace,
-            agent=input.agent,
-            user_id=input.user_id,
-            query=target.search.query,
-            top_k=top_k,
-            namespace_scope="this",
+    # Every match, those an instruction file of the request's repository carries
+    # included: a wide write reaches each row it matched.
+    with without_request_repo():
+        out = await handle_memory_search(
+            MemorySearchInput(
+                org=input.org,
+                namespace=input.namespace,
+                agent=input.agent,
+                user_id=input.user_id,
+                query=target.search.query,
+                top_k=top_k,
+                namespace_scope="this",
+            )
         )
-    )
     rows = []
     seen: set[str] = set()
     mine = (input.agent, input.user_id, input.session_id)

@@ -21,13 +21,17 @@ from server.identity.domain.read_scope import (
     scope_and,
     scope_where,
 )
+from server.memory.domain import fact_scope, memory_stage
+from server.memory.domain.capture_review import SIBLING_SUFFIX
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
+from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
-from server.memory.domain.temporal_sql import served_status_sql, served_statuses
+from server.memory.domain.temporal_sql import LIVE_STATUSES, served_status_sql, served_statuses
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL
 from server.memory.store import pg_memory
+from server.memory.store.instructions import REF_STATE_IDS_SQL
 from server.memory.store.relocate import fetch_located
 from server.memory.store.rows import (
     LIVE_HEADS_IDS_MAX,
@@ -627,8 +631,9 @@ async def memory_rows_by_identity_keys(
     if not include_tombstoned:
         where.append("tombstoned_at IS NULL")
     if max_value_chars is not None:
+        # The stored text, named by its table: a bare `value` here reads the served alias.
         where.append(
-            "length(value) <= {value_cap:UInt64} AND "
+            "length(memory.value) <= {value_cap:UInt64} AND "
             "length(toString(value_json)) <= {value_cap:UInt64}"
         )
     rows = await query_all_sliced(
@@ -666,6 +671,8 @@ _GUIDANCE_COLUMNS = (
     "source_trace",
     # The recorded writer, which a taken-up search hit names as its `author`.
     "actor",
+    # A pin decides an undecided row (`memory_stage.row_stage`).
+    "pinned",
 )
 
 
@@ -687,6 +694,30 @@ async def count_belief_support(ch: _CHClient, org: str, keys: list[tuple[str, st
         params={"org": org, "keys": keys},
     )
     return int(rows[0]["n"]) if rows else 0
+
+
+async def evidence_turn_rows(
+    ch: _CHClient, org: str, namespace: str, ids: list[str], scope: ReadFilters
+) -> list[dict[str, Any]]:
+    """The live `loom.memory_evidence` rows of `ids` in the caller's read `scope`, each
+    with the session (`ev_session`) and the metadata `msg_id` (`turn_id`) of the turn it
+    copies. Versioned, not FINAL: the latest row per id."""
+    params: dict[str, Any] = {"o": org, "n": namespace, "ids": ids}
+    return await ch.query_all(
+        "SELECT toString(evidence_id) AS eid, argMax(role, created_at) AS role, "
+        "argMax(observed_at, created_at) AS observed_at, "
+        "argMax(content, created_at) AS content, "
+        # Not aliased `session_id`: a narrowed scope filters that column in WHERE.
+        "argMax(session_id, created_at) AS ev_session, "
+        "JSONExtractString(argMax(metadata, created_at), 'msg_id') AS turn_id, "
+        "argMax(tombstoned_at, created_at) AS tomb_latest "
+        "FROM loom.memory_evidence "
+        "WHERE org = {o:String} AND namespace = {n:String} "
+        "AND evidence_id IN {ids:Array(UUID)}"
+        + scope_and(scope, params)
+        + " GROUP BY evidence_id HAVING tomb_latest IS NULL",
+        params,
+    )
 
 
 async def guidance_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
@@ -860,31 +891,68 @@ async def keys_holding_facts(
     org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
 ) -> set[str]:
     """The keys of `keys` that any identity of the namespace holds as a live, accepted
-    fact (active, conflicted or duplicate). Read with sequential consistency: it gates a
-    write; under Postgres, from the authority's heads. No key issues no statement."""
-    wanted = sorted(set(keys))
-    if not wanted:
-        return set()
+    fact (active, conflicted or duplicate), as `fact_ids_by_keys` reads them."""
+    return set(await fact_ids_by_keys(org, namespace, keys, ch=ch))
+
+
+# The sibling keys of one base key `fact_ids_by_keys` returns at most: a keep replaces
+# its writer's siblings, so a base key holds few live ones.
+_SIBLINGS_READ = 32
+# `fact_ids_by_keys`' leg for the sibling keys of the base keys it is given.
+_SIBLING_LEG = (
+    " OR (match(memory_key, {sibling:String})"
+    " AND replaceRegexpOne(memory_key, {sibling:String}, '') IN {bases:Array(String)})"
+)
+
+
+async def fact_ids_by_keys(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    bases: Sequence[str] = (),
+    ch: _CHClient | None = None,
+) -> dict[str, list[str]]:
+    """Each key of `keys`, and each sibling key of a base key of `bases` (the base, `_r`
+    and 6 hex digits, `capture_review.is_sibling`), that any identity of the namespace
+    holds as a live, accepted fact (active, conflicted or duplicate), with the ids of the
+    rows that hold it. Read with sequential consistency: it gates a write; under
+    Postgres, from the authority's heads. No key and no base issues no statement."""
+    wanted, families = sorted(set(keys)), sorted(set(bases))
+    if not wanted and not families:
+        return {}
     if pg.enabled():
-        heads = await pg_memory.live_key_heads(org, namespace, wanted, scope=WHOLE_NAMESPACE)
-        return {
-            str(h["memory_key"])
-            for h in heads
-            if h.get("status") in ("active", "conflicted", "duplicate")
-        }
+        heads = [
+            *await pg_memory.live_key_heads(org, namespace, wanted, scope=WHOLE_NAMESPACE),
+            *await pg_memory.live_sibling_heads(org, namespace, families, SIBLING_SUFFIX),
+        ]
+        held: dict[str, list[str]] = {}
+        for h in heads:
+            if h.get("status") in LIVE_STATUSES:
+                ids = held.setdefault(str(h["memory_key"]), [])
+                if str(h["memory_id"]) not in ids:
+                    ids.append(str(h["memory_id"]))
+        return held
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT DISTINCT memory_key
+        SELECT memory_key, groupArray(toString(memory_id)) AS ids
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
-          AND status IN ('active', 'conflicted', 'duplicate')
+          AND (memory_key IN {{keys:Array(String)}}{_SIBLING_LEG if families else ""})
+          AND tombstoned_at IS NULL AND status IN ('active', 'conflicted', 'duplicate')
+        GROUP BY memory_key
         LIMIT {{n:UInt32}}
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
         """,
-        params={"org": org, "ns": namespace, "keys": wanted, "n": len(wanted)},
+        params={
+            "org": org,
+            "ns": namespace,
+            "keys": wanted,
+            "n": len(wanted) + _SIBLINGS_READ * len(families),
+            **({"sibling": SIBLING_SUFFIX, "bases": families} if families else {}),
+        },
     )
-    return {str(r["memory_key"]) for r in rows}
+    return {str(r["memory_key"]): [str(i) for i in r["ids"]] for r in rows}
 
 
 async def rows_at_keys(
@@ -925,35 +993,37 @@ async def pending_heads_by_keys(
     memory_keys: Sequence[str],
     *,
     cap: int,
+    status: str = "proposed",
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Every pending proposal under `memory_keys`, of every identity of the namespace: the
-    key columns and the stored `content_sha256`, with no value. At most `cap + 1` rows, so
-    the caller can tell that the keys hold more than `cap`. Sequentially consistent, since
-    a decision is written from the answer; under Postgres, the authority's heads, which
-    are whole rows."""
+    """Every live row in `status` (pending proposals by default; `rejected` for a reopen)
+    under `memory_keys`, of every identity of the namespace: the key columns, the stored
+    `content_sha256`, the writer's `actor` and the row's `source_class`, with no value. At
+    most `cap + 1` rows, so the caller can tell that the keys hold more than `cap`.
+    Sequentially consistent, since a decision is written from the answer; under Postgres,
+    the authority's heads, which are whole rows."""
     keys = sorted({k for k in memory_keys if k})
     if not keys:
         return []
     if pg.enabled():
         rows = await pg_memory.live_key_heads(
-            org, namespace, keys, scope=WHOLE_NAMESPACE, status="proposed"
+            org, namespace, keys, scope=WHOLE_NAMESPACE, status=status
         )
     else:
         ch = ch or _default_client()
         rows = await ch.query_all(
             f"""
-            SELECT {_LOCATE_COLUMNS}, content_sha256
+            SELECT {_LOCATE_COLUMNS}, content_sha256, actor, source_class
             FROM loom.memory FINAL
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
               AND memory_key IN {{keys:Array(String)}}
               AND tombstoned_at IS NULL
-              AND status = 'proposed'
+              AND status = {{status:String}}
             LIMIT {{cap:UInt32}}
             {_SEQUENTIAL if read_your_writes_enabled() else ""}
             """,
-            params={"org": org, "ns": namespace, "keys": keys, "cap": cap + 1},
+            params={"org": org, "ns": namespace, "keys": keys, "status": status, "cap": cap + 1},
         )
     for r in rows:
         r["content_sha256"] = hash_text(r.get("content_sha256"))
@@ -1341,7 +1411,8 @@ async def find_related_by_entities(
         overlap_count, shared_entities} for matches. Self is excluded.
 
     If source_entities is empty, related_rows is also empty (no query).
-    Both statements stay inside `scope`.
+    Both statements stay inside `scope`. The scan and the excerpt fetch are not one
+    snapshot: a match whose scanned version is gone before the fetch is left out.
     """
     ch = ch or _default_client()
     source_params: dict[str, Any] = {
@@ -1432,13 +1503,14 @@ async def find_related_by_entities(
         },
     )
     by_pair = {(str(e["memory_id"]), int(e["version"])): e["content_excerpt"] for e in excerpts}
-    return (
-        source_entities,
-        [
-            {**r, "content_excerpt": by_pair.get((str(r["memory_id"]), int(r["version"])), "")}
-            for r in rows
-        ],
-    )
+    # A hit whose version the fetch did not return was merged away under a newer version
+    # of its key, or erased, after the scan: it is left out, and the rest keep their order.
+    hits: list[dict[str, Any]] = []
+    for r in rows:
+        pair = (str(r["memory_id"]), int(r["version"]))
+        if pair in by_pair:
+            hits.append({**r, "content_excerpt": by_pair[pair]})
+    return (source_entities, hits)
 
 
 # OFFSET pages need a total order: created_at is whole-second (a bulk write
@@ -1463,6 +1535,35 @@ CONTAINS_PREDICATE = (
 )
 
 
+def memory_id_where(
+    where: list[str],
+    params: dict[str, Any],
+    *,
+    ref_states: Sequence[str] | None = None,
+    id_prefix: str = "",
+    applies: str = "",
+    ended_lineages: Sequence[str] = (),
+    merged: Sequence[tuple[str, str, datetime]] = (),
+) -> None:
+    """memory.list's id filters: only memories whose newest instruction-file ref is in one of
+    `ref_states` (None = no such filter), read in ClickHouse (`REF_STATE_IDS_SQL`, which takes
+    the statement's `org` and `ns`), only ids whose text starts with `id_prefix` ('' = no
+    filter), and only memories kept for the scope `applies` names ('' = any,
+    `fact_scope.applies_sql`); `ended` takes the lineages that ended and the merged
+    branches as (repo tag, branch tag, merged at)."""
+    if ref_states is not None:
+        where.append(f"memory_id IN ({REF_STATE_IDS_SQL})")
+        params["ref_states"] = list(ref_states)
+    if id_prefix:
+        where.append("startsWith(toString(memory_id), {id_prefix:String})")
+        params["id_prefix"] = id_prefix
+    if applies:
+        where.append(fact_scope.applies_sql(applies))
+    if applies == "ended":
+        params["fs_ended_lineages"] = list(ended_lineages)
+        params["fs_merged"] = list(merged)
+
+
 def _identity_where(identity: Identity, where: list[str], params: dict[str, Any]) -> None:
     """The identity axes `list_by_namespace` and `count_by_namespace` share: `*` on an axis
     drops it from WHERE."""
@@ -1477,6 +1578,43 @@ def _identity_where(identity: Identity, where: list[str], params: dict[str, Any]
         params["sid"] = identity.session_id
 
 
+def _content_where(
+    where: list[str],
+    params: dict[str, Any],
+    *,
+    memory_type: str | None,
+    pinned_only: bool,
+    conflicted_only: bool,
+    undecided_only: bool,
+    key_prefix: str | None,
+    source_trace: str | None,
+    tag_filter: TagFilter | None,
+    contains: str | None,
+) -> None:
+    """The content filters `list_by_namespace` and `count_by_namespace` share, added to
+    `where` and `params`, so a page and its count match the same rows."""
+    if memory_type is not None:
+        where.append("memory_type = {mt:String}")
+        params["mt"] = memory_type
+    if pinned_only:
+        where.append("pinned = 1")
+    if conflicted_only:
+        where.append("status = 'conflicted'")
+    if undecided_only:
+        where.append(memory_stage.UNDECIDED_SQL)
+    if key_prefix is not None:
+        where.append("startsWith(memory_key, {prefix:String})")
+        params["prefix"] = key_prefix
+    if source_trace is not None:
+        where.append("source_trace = {st:String}")
+        params["st"] = source_trace
+    if tag_filter is not None:
+        where.append(tag_where(tag_filter, params))
+    if contains:
+        where.append(CONTAINS_PREDICATE)
+        params["contains"] = contains
+
+
 async def list_by_namespace(
     identity: Identity,
     *,
@@ -1484,10 +1622,16 @@ async def list_by_namespace(
     memory_type: str | None = None,
     pinned_only: bool = False,
     conflicted_only: bool = False,
+    undecided_only: bool = False,
     key_prefix: str | None = None,
     source_trace: str | None = None,
     tag_filter: TagFilter | None = None,
     contains: str | None = None,
+    ref_states: Sequence[str] | None = None,
+    id_prefix: str = "",
+    applies: str = "",
+    ended_lineages: Sequence[str] = (),
+    merged: Sequence[tuple[str, str, datetime]] = (),
     order_by: str = "created_at_desc",
     limit: int = 200,
     offset: int = 0,
@@ -1501,6 +1645,8 @@ async def list_by_namespace(
     include_lapsed: bool = True,
     exclude_transcripts: bool = False,
     exclude_memory_types: Sequence[str] = (),
+    exclude_undecided: bool = False,
+    line: ServeLine | None = None,
 ) -> list[MemoryRow]:
     """List active memories under (org, namespace, agent, user, session).
 
@@ -1508,17 +1654,23 @@ async def list_by_namespace(
       - memory_type: exact match (e.g. "preference", "procedural")
       - pinned_only: only rows where pinned=1
       - conflicted_only: only rows whose status is 'conflicted'
+      - undecided_only: only rows that read undecided (`memory_stage.UNDECIDED_SQL`)
       - key_prefix:  startsWith(memory_key, prefix) — for hierarchical key spaces
       - tag_filter:  its tags matched as its `match` says: any one or every one in
                      any case, or any one exactly as memory.search matches
       - contains:    case-insensitive substring of the value or the key — the
                      keyword filter a browse page's search box applies; a
                      'high' row matches by its key only
+      - ref_states, id_prefix, applies, ended_lineages, merged: memory.list's id
+                     filters (`memory_id_where`)
       - include_lapsed: False leaves out a row past its `expires_at` or its
                      `valid_to`, and the shell an `anonymize` expiry left, none of
                      which search serves
       - exclude_transcripts: no trajectory transcript rows (`TRANSCRIPT_ROW_SQL`)
       - exclude_memory_types: none of these types
+      - exclude_undecided: no row that reads undecided, as session start lists
+      - line: only rows an automatic surface serves on that line of work
+                     (`fact_scope.in_line_sql`); None = every row
 
     Ordering:
       - "created_at_desc" (default) — recent-first feed shape
@@ -1563,26 +1715,34 @@ async def list_by_namespace(
         where.append("(valid_to IS NULL OR valid_to > now())")
         where.append("NOT startsWith(redaction_reason, {anonymized:String})")
         params["anonymized"] = ANONYMIZED_REASON
+    if exclude_undecided:
+        where.append("NOT " + memory_stage.UNDECIDED_SQL)
+    if line is not None:
+        where.append(fact_scope.in_line_sql())
+        params.update(fact_scope.in_line_params(line))
     _identity_where(identity, where, params)
     where.extend(scope_where(scope, params))
-    if memory_type is not None:
-        where.append("memory_type = {mt:String}")
-        params["mt"] = memory_type
-    if pinned_only:
-        where.append("pinned = 1")
-    if conflicted_only:
-        where.append("status = 'conflicted'")
-    if key_prefix is not None:
-        where.append("startsWith(memory_key, {prefix:String})")
-        params["prefix"] = key_prefix
-    if source_trace is not None:
-        where.append("source_trace = {st:String}")
-        params["st"] = source_trace
-    if tag_filter is not None:
-        where.append(tag_where(tag_filter, params))
-    if contains:
-        where.append(CONTAINS_PREDICATE)
-        params["contains"] = contains
+    _content_where(
+        where,
+        params,
+        memory_type=memory_type,
+        pinned_only=pinned_only,
+        conflicted_only=conflicted_only,
+        undecided_only=undecided_only,
+        key_prefix=key_prefix,
+        source_trace=source_trace,
+        tag_filter=tag_filter,
+        contains=contains,
+    )
+    memory_id_where(
+        where,
+        params,
+        ref_states=ref_states,
+        id_prefix=id_prefix,
+        applies=applies,
+        ended_lineages=ended_lineages,
+        merged=merged,
+    )
     if exclude_transcripts:
         where.append("NOT " + TRANSCRIPT_ROW_SQL)
     if exclude_memory_types:
@@ -1613,7 +1773,7 @@ async def list_by_namespace(
             memory_key, memory_type, value, 0 AS value_truncated, confidence, version, pinned,
             char_limit,
             created_at, updated_at, expires_at, valid_at, tombstoned_at, redacted_at,
-            status, requires_review, run_id, source_trace, tags, entities,
+            status, requires_review, run_id, source_trace, tags, entities, files,
             evidence_count, recall_count, last_recalled_at, sensitivity,
             content_sha256, verified_by, verified_at, verified_sha256, actor, source_class
         FROM loom.memory FINAL
@@ -1639,7 +1799,12 @@ async def _locate_then_preview(
     before it keeps a page — and `value_preview` would be most of what it
     reads (3.8 MB of 4.7 MB, 2,962 rows for 101). The key and card columns
     locate the page (0.7 MB); the previews come by (memory_id, version)
-    pairs without FINAL, from the page's own granules."""
+    pairs without FINAL, from the page's own granules.
+
+    The two statements are not one snapshot. Every located row is returned, so a
+    caller that pages by the rows read stays on the located page; a row whose version
+    the fetch did not return (merged away under a newer version of its key, or erased,
+    after the locate) carries no value and `value_unread`."""
     located = await ch.query_all(
         f"""
         SELECT
@@ -1675,9 +1840,8 @@ async def _locate_then_preview(
     by_pair = {(str(p["memory_id"]), int(p["version"])): p["value_preview"] for p in previews}
     out: list[MemoryRow] = []
     for r in located:
-        row = dict(r)
-        row["value"] = by_pair.get((str(r["memory_id"]), int(r["version"])))
-        out.append(_hydrate(row))
+        pair = (str(r["memory_id"]), int(r["version"]))
+        out.append(_hydrate({**r, "value": by_pair.get(pair), "value_unread": pair not in by_pair}))
     return out
 
 
@@ -1796,10 +1960,16 @@ async def count_by_namespace(
     memory_type: str | None = None,
     pinned_only: bool = False,
     conflicted_only: bool = False,
+    undecided_only: bool = False,
     key_prefix: str | None = None,
     source_trace: str | None = None,
     tag_filter: TagFilter | None = None,
     contains: str | None = None,
+    ref_states: Sequence[str] | None = None,
+    id_prefix: str = "",
+    applies: str = "",
+    ended_lineages: Sequence[str] = (),
+    merged: Sequence[tuple[str, str, datetime]] = (),
     include_tombstoned: bool = False,
     created_since: datetime | None = None,
     ch: _CHClient | None = None,
@@ -1832,24 +2002,27 @@ async def count_by_namespace(
         where.append("status != 'proposed'")  # as list_by_namespace
     _identity_where(identity, where, params)
     where.extend(scope_where(scope, params))
-    if memory_type is not None:
-        where.append("memory_type = {mt:String}")
-        params["mt"] = memory_type
-    if pinned_only:
-        where.append("pinned = 1")
-    if conflicted_only:
-        where.append("status = 'conflicted'")
-    if key_prefix is not None:
-        where.append("startsWith(memory_key, {prefix:String})")
-        params["prefix"] = key_prefix
-    if source_trace is not None:
-        where.append("source_trace = {st:String}")
-        params["st"] = source_trace
-    if tag_filter is not None:
-        where.append(tag_where(tag_filter, params))
-    if contains:
-        where.append(CONTAINS_PREDICATE)
-        params["contains"] = contains
+    _content_where(
+        where,
+        params,
+        memory_type=memory_type,
+        pinned_only=pinned_only,
+        conflicted_only=conflicted_only,
+        undecided_only=undecided_only,
+        key_prefix=key_prefix,
+        source_trace=source_trace,
+        tag_filter=tag_filter,
+        contains=contains,
+    )
+    memory_id_where(
+        where,
+        params,
+        ref_states=ref_states,
+        id_prefix=id_prefix,
+        applies=applies,
+        ended_lineages=ended_lineages,
+        merged=merged,
+    )
     if created_since is not None:
         where.append("created_at >= {since:DateTime}")
         params["since"] = created_since

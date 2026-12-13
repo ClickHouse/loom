@@ -372,8 +372,8 @@ async def admin_events_tail(
 async def admin_budget_violations(
     input: BudgetViolationsInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> BudgetViolationsOutput:
-    """Aggregate recent `budget.violated` events (loom.events)
-    for ops alerting."""
+    """Aggregate recent `budget.violated` events (loom.events): a sampled
+    per-namespace drill-down of the requests over their latency budget."""
     since_seconds = input.since_seconds
     orgs = await _orgs_to_read(
         auth,
@@ -722,12 +722,23 @@ async def admin_tenant_quota_set(
     Body shapes:
       {org, unit, limit}        — install: the org is held to `limit` in `unit`
       {org, unit, clear: true}  — remove: the deployment's default applies again
+
+    Setting a memories or documents limit needs the Postgres memory authority; a clear and
+    a code_repos limit are taken in both modes.
     """
-    from server.core import org_quota
+    from server.core import org_quota, pg
     from server.core import runtime_overrides as ro
+    from server.core.errors import PreconditionFailedError
 
     set_query_tag("admin.tenant_quota_set")
     await admit_org(info, input.org, "set a quota for")
+    # A clear is taken in both modes: it removes a row an earlier build stored, which a
+    # later move to the Postgres authority would otherwise adopt.
+    if input.limit is not None and input.unit in org_quota.COUNTED_UNITS and not pg.enabled():
+        raise PreconditionFailedError(
+            f"a {input.unit} limit needs the Postgres memory authority: a ClickHouse-only "
+            "deployment holds no org to one; nothing was changed"
+        )
     key = (input.org, input.unit)
     # The stored row, not this process's view: another process may have changed it.
     stored = (await ro.load()).get(ro.TENANT_QUOTA, {}).get(key)

@@ -280,9 +280,7 @@ def _count_done(key: tuple[str, str], started: float, task: asyncio.Task[int]) -
     if e is not None:
         log.warning("policy live-row count of %s/%s failed: %s", key[0], key[1], e)
         return
-    left = 2 * settings.policy_namespace_rows_ttl_seconds - (time.monotonic() - started)
-    if left > 0:
-        _row_counts.put(key, (started, task.result()), ttl_s=left)
+    _row_counts.put(key, (started, task.result()), started=started)
 
 
 # --------------------------------------------------------------------------
@@ -327,9 +325,7 @@ async def rules_for(org: str, namespace: str, ch: Any | None = None) -> list[Pol
                 str(e)[:200],
             )
             continue
-    left = settings.policy_cache_ttl_seconds - (time.monotonic() - started)
-    if left > 0:
-        _cache.put((org, namespace), rules, ttl_s=left)
+    _cache.put((org, namespace), rules, started=started)
     return rules
 
 

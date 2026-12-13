@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
@@ -12,6 +12,7 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { colorFor, HOP_COLORS, HOP_EMPHASIS } from "./Canvas";
 import {
   asOfInstant,
+  edgeSource,
   relationLabel,
   shorten,
   type Provenance,
@@ -187,6 +188,7 @@ function FactList({
       <ul ref={listRef} className="space-y-1">
         {shown.map((f) => {
           const rel = relationLabel(f.relation);
+          const deleted = f.sources.filter((sref) => sref.status === "deleted").length;
           const link = (e: string) => (
             <Link
               component="button"
@@ -227,20 +229,24 @@ function FactList({
                     <Icon name="warning" size="xs" color="var(--color-warn)" aria-hidden="true" /> stale —{" "}
                     {f.sources.length} source row
                     {f.sources.length === 1 ? "" : "s"}, none active
+                    {deleted > 0 && ` · ${deleted} deleted`}
                   </span>
                 ) : f.sources.length > 0 ? (
                   <span className="flex items-center gap-1 min-w-0">
                     {f.sources.slice(0, 2).map((sref) => (
-                      <Chip
-                        key={sref.memory_key}
-                        label={sref.memory_key}
-                        mono
-                        outline
-                        tip={`${sref.memory_key} · ${sref.status || "status unknown"}`}
-                        ariaLabel={`Open ${sref.memory_key} (${sref.status || "status unknown"})`}
-                        onClick={() => onOpenMemory(sref.memory_key)}
-                        className={`max-w-[110px] ${sref.status === "active" || sref.status === "conflicted" ? "" : "line-through"}`}
-                      />
+                      <Fragment key={sref.memory_key}>
+                        <Chip
+                          label={sref.memory_key}
+                          mono
+                          outline
+                          tip={`${sref.memory_key} · ${sref.status || "status unknown"}`}
+                          ariaLabel={`Open ${sref.memory_key} (${sref.status || "status unknown"})`}
+                          onClick={() => onOpenMemory(sref.memory_key)}
+                          className={`max-w-[110px] ${sref.status === "active" || sref.status === "conflicted" ? "" : "line-through"}`}
+                        />
+                        {/* The struck key alone does not say why: a deleted memory is named. */}
+                        {sref.status === "deleted" && <span className="shrink-0">deleted</span>}
+                      </Fragment>
                     ))}
                     {f.sources.length > 2 && <span>+{f.sources.length - 2}</span>}
                   </span>
@@ -425,7 +431,7 @@ export function Inspector({
             <div className="min-w-0 flex-1">
               <SectionHeading level={2} label="Edge" />
               <div className="text-sm font-semibold font-mono break-words">
-                {edge.parent} — {c.entity}
+                {edgeSource(c) ?? edge.parent} — {c.entity}
               </div>
             </div>
             <IconButton label="Clear selection" onClick={() => onSelect(null)} icon="cross" size="sm" />
@@ -443,7 +449,9 @@ export function Inspector({
           </MetaRow>
           {c.via_relation && (
             <MetaRow label="direction" mono>
-              {c.via_direction === "in" ? `${c.entity} → ${edge.parent}` : `${edge.parent} → ${c.entity}`}
+              {c.via_direction === "in"
+                ? `${c.entity} → ${edgeSource(c) ?? edge.parent}`
+                : `${edgeSource(c) ?? edge.parent} → ${c.entity}`}
             </MetaRow>
           )}
           <MetaRow label="co-mentions">{c.via_co_occur}×</MetaRow>
@@ -477,7 +485,11 @@ export function Inspector({
           />
           <IconButton
             label="Copy the pair"
-            onClick={() => copy(`${edge.parent} ${c.via_relation ? relationLabel(c.via_relation) : "—"} ${c.entity}`)}
+            onClick={() =>
+              copy(
+                `${edgeSource(c) ?? edge.parent} ${c.via_relation ? relationLabel(c.via_relation) : "—"} ${c.entity}`,
+              )
+            }
             icon="copy"
             size="sm"
           />
@@ -537,7 +549,8 @@ export function Inspector({
             walks from it
           </li>
           <li>
-            a typed fact with no active row left is marked <span className="text-warn">stale</span>
+            a typed fact with no active row left is marked <span className="text-warn">stale</span>; a source whose
+            memory was deleted is labeled deleted
           </li>
           <li>the outline under the picture reads the same tree by keyboard</li>
         </ul>
@@ -555,10 +568,10 @@ export function Inspector({
     typed && n.via_relation ? (
       <>
         <DirectionIcon direction={n.via_direction} />
-        {relationLabel(n.via_relation)} with {n.parent}
+        {relationLabel(n.via_relation)} with {edgeSource(n)}
       </>
     ) : (
-      `co-mentioned ${n.via_co_occur}× with ${n.parent}`
+      `co-mentioned ${n.via_co_occur}× with ${edgeSource(n)}`
     );
   return (
     <Panel
@@ -694,7 +707,7 @@ export function Inspector({
                         type="button"
                         size="sm"
                         weight="mono"
-                        onClick={() => onSelect({ kind: "node", entity: e })}
+                        onClick={() => onSelect({ kind: "node", entity: i === 0 ? model.seed : e })}
                         className="min-w-0 break-words text-left"
                       >
                         {e}

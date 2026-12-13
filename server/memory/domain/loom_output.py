@@ -1,9 +1,10 @@
 """Loom's own words, recognised when they come back as input.
 
 The plugin and the server print fixed prefixes into a session (the primer,
-the test gate, the recall block, the duplicate-check verdicts). A transcript
-chunk or a hit that carries one is Loom quoting itself: never evidence, so
-capture's junk classifier and loom_search's answer assembly both drop it.
+the test gate, the recall block, the duplicate-check verdicts, the answers to
+an off-the-record switch). A transcript chunk or a hit that carries one is
+Loom quoting itself: never evidence, so capture's junk classifier and
+loom_search's answer assembly both drop it.
 """
 
 from __future__ import annotations
@@ -14,7 +15,8 @@ from typing import Any
 # The fixed prefixes Loom's plugin and server print into a session. A
 # transcript chunk carrying one is Loom quoting itself.
 LOOM_OUTPUT_RE = re.compile(
-    r"loom-code-shunt:|Loom test gate|Loom validate gate:|Loom task inbox:|"
+    r"loom-code-shunt:|Answered from the Loom code index at |"
+    r"Loom test gate|Loom validate gate:|Loom task inbox:|"
     r"# Loom memory primer|# Loom code index|Loom mentor [—(]|Loom recall for this prompt|"
     r"Loom index pointers for this prompt|tracker record \(qa-|"
     # The two lines a bug report carries with or without pointers
@@ -23,7 +25,26 @@ LOOM_OUTPUT_RE = re.compile(
     r"has no likely duplicate in the tracker index|"
     r"no likely duplicate in the indexed records|"
     # The nearest rows' header (server and plugin)
-    r"nearest reported issues, below the related line"
+    r"nearest reported issues, below the related line|"
+    # The off-the-record switches: their answers to the person and the agent, the
+    # start notices and primer line, the tool hold and `loom: help`. A chunk holding a
+    # relayed answer is dropped whole, the agent's answer to the prompt included.
+    r"Loom: off the record|Loom: still off the record|Loom: back on the record|"
+    r"Loom: recall and file context skipped|Loom: no-recall not applied|"
+    r"is not a switch; nothing changed|Off the record: not sent to Loom|"
+    r"Loom could not record this durably|so every session is off the record|"
+    r"Loom switches:|Keep the rest of a session out of Loom|"
+    r"# Loom: asked not to save or recall something|"
+    # The session-start attention section's header
+    r"## Loom: needs attention|"
+    # The native memory line and notice session start prints
+    r"Claude Code auto memory notes? for this project sits? beside Loom;|"
+    r"Codex memory summar(?:y|ies) \(all projects\) sits? beside Loom;|"
+    r"(?:Claude Code auto memory was|Codex memories were) written although settings say off;|"
+    r"Loom: Claude Code auto memory (?:keeps|was written)|"
+    r"Loom: Codex memories (?:keep|were written)|"
+    # The session-start line on ended session and branch memories, one or several
+    r"session or branch notes? ended since"
 )
 
 

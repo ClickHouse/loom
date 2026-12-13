@@ -74,6 +74,25 @@ export function branchState(
   });
 }
 
+const TOKEN_SCOPE_HINT = "Restricted, and this token does not name it";
+export const CREATOR_HINT = "Not joinable with this token — the account that created it joins";
+
+/** A branch closed to a delegated token where its creator's join admits it; a branch's chip,
+ *  its card's summary and a repository group's member ask this. */
+export function branchCreatorJoins(b: CodeRepoSummary, delegated: boolean): boolean {
+  return (
+    branchState(b, delegated) === "closed" &&
+    b.unreadable_reason !== "token_scope" &&
+    creatorJoins(b.join_policy, b.classification, delegated)
+  );
+}
+
+/** Why a closed branch takes no join, where its row says more than its rule. */
+export function closedHint(b: CodeRepoSummary, delegated: boolean): string | undefined {
+  if (b.unreadable_reason === "token_scope") return TOKEN_SCOPE_HINT;
+  return branchCreatorJoins(b, delegated) ? CREATOR_HINT : undefined;
+}
+
 /** Whether a request of the caller's own waits on a branch where it holds no grant of its
  *  own (`my_status` pending), which Withdraw ends; an inheriting account may read the
  *  branch through its creator meanwhile. */

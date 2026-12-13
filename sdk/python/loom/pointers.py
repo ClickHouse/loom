@@ -403,13 +403,19 @@ def search_request(
 # Source held to definitions: the general-purpose languages whose functions and classes
 # the index chunks one by one. There a `function`, a `class_skeleton` and the `symbol` an
 # exact-name search returns name a place to edit; a file's leading comments and imports
-# and its module-level code do not. A unit of any other file is that file's content and
-# counts whatever its kind.
+# and its module-level code do not. A unit of any other file but the C#, PHP, Kotlin and
+# Swift source below is that file's content and counts whatever its kind.
 _DEFINITION_KINDS = frozenset({"function", "class_skeleton", "symbol"})
 _DEFINITION_SOURCE = _js(
     r"\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$",
     re.I,
 )
+# C#, PHP, Kotlin and Swift source: the `file_header` (leading comments, imports and
+# usings, a package or namespace line) is no place, and every other unit is. These
+# languages' lanes write a `function` per bodied member and no `class_skeleton`, so the
+# lines between members (a class's head, its fields, constants and properties) are
+# `other`, as top-level code is. A file indexed as text is line windows, all `other`.
+_LANE_SOURCE = _js(r"\.(?:cs|php|kt|kts|swift)$", re.I)
 # A test path: a test, tests, __tests__, spec, specs or test data directory, or a
 # test-named file.
 _TEST_PATH = _js(
@@ -540,7 +546,8 @@ def _is_place(unit: Mapping[str, Any], *, tests: bool, docs: bool, text: str) ->
     when the query asks for documentation or `text` names it; any other file a fix is
     not made in only when `text` names it. In source held to definitions a place is a
     definition: not a file's preamble and, unless the query asks for tests, not its
-    module-level code."""
+    module-level code. In C#, PHP, Kotlin and Swift source a place is any unit but the
+    file's preamble (`_LANE_SOURCE`)."""
     path = str(unit.get("path") or "")
     if not path:
         return False
@@ -555,9 +562,14 @@ def _is_place(unit: Mapping[str, Any], *, tests: bool, docs: bool, text: str) ->
         or any(p.search(path) for p in _NOT_SOURCE)
     ):
         return False
-    if unit.get("kind") in _DEFINITION_KINDS or not _DEFINITION_SOURCE.search(path):
+    kind = unit.get("kind")
+    if kind in _DEFINITION_KINDS:
         return True
-    return tests and unit.get("kind") == "other"
+    if _LANE_SOURCE.search(path):
+        return kind != "file_header"
+    if not _DEFINITION_SOURCE.search(path):
+        return True
+    return tests and kind == "other"
 
 
 def _first(unit: Mapping[str, Any]) -> int:

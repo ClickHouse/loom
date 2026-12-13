@@ -10,7 +10,7 @@ import { confirmAction } from "../../components/ConfirmDialog";
 import { ChoiceGroup, fieldError } from "../../components/ui";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { caseErrors, sameCase, type CaseErrors } from "../../lib/suiteChanges";
-import { KINDS } from "./SuiteCase";
+import { KINDS } from "../../lib/suiteCaseWords";
 
 const KIND_HINTS: Record<SuiteCaseKind, string> = {
   expect: "The answer must show the expected behaviour.",

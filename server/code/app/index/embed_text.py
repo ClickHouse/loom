@@ -52,7 +52,8 @@ def clip_for_embedding(
 # url ..." — the provider's "maximum context length" body never reaches the
 # message. An embeddings endpoint's 400 is, in practice, a length rejection
 # (the model name and key are fixed per process), so treat it as one: a
-# genuinely different 400 shrinks a few times and then raises unchanged.
+# genuinely different 400 shrinks a few times and then raises unchanged. A
+# refused key is not (Gemini answers one with a 400): it raises at once.
 _TOO_LONG_MARKERS = (
     "context length",
     "maximum context",
@@ -81,7 +82,9 @@ async def embed_shrinking(embedder: Any, text: str, *, attempts: int = 5) -> lis
                 raise RuntimeError(f"embed_many returned {len(vecs)} vectors for 1 input")
             return vecs[0]
         except Exception as e:
-            if not looks_too_long(e) or len(text) <= 256:
+            from server.clients._http_errors import refused_credentials
+
+            if refused_credentials(e) or not looks_too_long(e) or len(text) <= 256:
                 raise
             last = e
             text = text[: max(256, len(text) // 2)] + _MARK

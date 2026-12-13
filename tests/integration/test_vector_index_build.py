@@ -41,6 +41,8 @@ from server.knowledge.store import restore as restore_repo
 from server.knowledge.store import vector_index as repo
 from tests.integration._resources import unique_org
 
+pytestmark = pytest.mark.oldest_clickhouse
+
 MODEL = "idx-build-model"
 CHUNKS_PER_DOC = 10
 

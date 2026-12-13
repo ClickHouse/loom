@@ -11,8 +11,10 @@ unit suite shadows the `.env` loader and the token seeding here
 from __future__ import annotations
 
 import asyncio
+import gc
 import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -91,6 +93,15 @@ def _platform_seams_wired() -> None:
     from server.wiring import wire
 
     wire()
+
+
+@pytest.fixture(autouse=True)
+def _heap_unfrozen() -> Iterator[None]:
+    """The server's startup freezes the heap (`boot.freeze_startup_heap`), and a test that
+    runs it in this process would leave every later test on a frozen heap: each test ends
+    with nothing frozen."""
+    yield
+    gc.unfreeze()
 
 
 @pytest.fixture(scope="session", autouse=True)

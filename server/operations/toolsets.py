@@ -37,6 +37,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # A person accepts a correction plan over HTTP or an SDK: a session that read a
         # plan must not publish it.
         "knowledge.corrections.apply",
+        # A person undoes their own import from the CLI; an agent never removes imported history.
+        "conversation.undo_import",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
@@ -117,10 +119,15 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # indecision. SDK + HTTP keep the per-store endpoints reachable.
         "memory.search",
         "knowledge.search",
-        "conversation.search",
+        # Raw turns: loom_search's conversation section and conversation.search read them.
+        "memory.recall",
         # ---- Code plane ----
         # Feedback telemetry (plugin hooks/bots call it; chat never should).
         "code.outcome",
+        # The code hook's post of what it checked.
+        "code.hook_events",
+        # The code hook's check of which files changed since the indexed commit.
+        "code.changed_paths",
         # Ingest + admin surface: CI/operator only.
         "code.refresh",
         # Coverage watches: a consumer's bot subscribes its inbox.
@@ -138,6 +145,10 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.repo.add_branch",
         # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
+        # Group edits are a maintainer's action with loom repo-group; code.repo_group.list
+        # stays callable by name.
+        "code.repo_group.set",
+        "code.repo_group.delete",
         # A copy rule feeds a namespace from another one under a person's name: a
         # person saves and deletes it. memory.copy_rule.list stays callable.
         "memory.copy_rule.set",
@@ -257,7 +268,7 @@ _MCP_CODING_OPS: frozenset[str] = frozenset(
 
 # What a coding-agent plugin's connection leaves out of the `coding` roster: the ops
 # its hooks run for the session. The session-start and prompt hooks load the context
-# pack, and the Stop and PreCompact hooks write the working-memory note. A client that
+# pack, and the Stop, PreCompact and SessionEnd hooks write the working-memory note. A client that
 # defers schemas still sends every listed tool's name with a session's first request,
 # so the listing carries no call a hook has made. Each stays callable through
 # `loom_op`, and a roster joined to `coding` that names one still lists it.
@@ -437,6 +448,10 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     # the built-in chat's default bound on one tool result
     # (`assistant_max_tool_result_chars`, 20,000) and still say how many wait.
     "namespace.worklist": {"limit": 5},
+    # No ontology drafts: five of them citing five rows each nearly fill that bound, and a
+    # person accepts or rejects them on the tune card, which calls namespace.tune itself.
+    # No chat turn waits on the entity-type model call either.
+    "namespace.tune": {"max_ontology_proposals": 0, "draft_entity_types": False},
 }
 
 # Per op, the list arguments an assistant call bounds, with the most values each takes:

@@ -182,20 +182,22 @@ def test_outside_the_deployment_the_setting_alone_counts(monkeypatch: pytest.Mon
 def test_live_buckets_follow_a_replica_joining(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "ratelimit_shared", "off")
     lim = Limiter()
-    lim.set_namespace_limit("ns", "write", Limit(capacity=100, rate=10))
+    lim.set_namespace_limit("ns", "memory", Limit(capacity=100, rate=10))
     assert lim.check("ns", "memory.set").limit == 100
+    bucket = lim._ns_buckets[("", "ns", "memory")]
+    assert bucket.rate == 10
     monkeypatch.setattr(instances, "live_hosts", lambda: 2)
     res = lim.check("ns", "memory.set")
-    assert res.limit == 50
-    assert res.remaining <= 50
+    assert bucket.rate == 5  # the rate is shared, the capacity is each replica's
+    assert res.limit == 100
 
 
 @pytest.mark.parametrize("shared", ["off", "on"])
 def test_a_one_request_limit_stays_usable_when_a_replica_joins(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, shared: str
 ) -> None:
-    """Halved, a 1/1 limit would hold half a token and refuse every request
-    forever; it keeps a one-request burst, refilled at the halved rate."""
+    """A 1/1 limit keeps its one-request burst when a replica joins, refilled at
+    half the rate."""
     now = [1000.0]
     monkeypatch.setattr(settings, "ratelimit_shared", shared)
     monkeypatch.setattr(settings, "ratelimit_shared_path", str(tmp_path / "rl"))

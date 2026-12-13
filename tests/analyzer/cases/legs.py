@@ -315,6 +315,13 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         scope=WHOLE_NAMESPACE,
     )
     await M.list_history(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
+    await M.list_history(
+        ident,
+        "k1",
+        without=[("00000000-0000-0000-0000-000000000001", 1)],
+        ch=ch,
+        scope=WHOLE_NAMESPACE,
+    )
     await M.find_related_by_entities(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
     # the head of each key that carries an id, and the consolidation run that names a
     # deleted id as a source at its tombstone's second
@@ -758,10 +765,12 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.slice_end(ORG, after, rows=50_000, namespace_filter=ns, ch=ch)
     await key_slices.agent_keys_through(ORG, after, (NS, AGENT, "-", "-", "k9"), ch=ch)
     await key_slices.agent_key_at(ORG, NS, AGENT, 7, ch=ch)
-    # memory.reindex's read, with and without the missing-model filter
-    await M.find_memories_to_reindex(
-        ORG, NS, embedding_model="m", force=not c["filters"], limit=10, ch=ch
-    )
+    # memory.reindex's read, with and without the missing-model filter, from the
+    # newest memory and below a cursor's position
+    for below in (None, M.ReindexPosition(1_700_000_000, AGENT, "-", "-", "k9")):
+        await M.find_memories_to_reindex(
+            ORG, NS, embedding_model="m", force=not c["filters"], limit=10, after=below, ch=ch
+        )
     await M.find_unentitied_keys(
         batch_size=10,
         org_filter=org,
@@ -953,6 +962,64 @@ async def _unlinked_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await code_links.link_states(ORG, NS, ["00000000-0000-0000-0000-000000000001"], ch=ch)
 
 
+_REF_MID = "00000000-0000-0000-0000-000000000001"
+_REF = {"org": ORG, "namespace": NS, "memory_id": _REF_MID, "code_namespace": "code-a", "ref": "12"}
+# The ref sweep reads a page and finds its memory gone and one ref long tombstoned; an
+# insert lands in an org with an erasure under way.
+_REF_ROWS = rows_by_substring(
+    {
+        "ORDER BY org, namespace, memory_id, code_namespace, ref LIMIT": [_REF],
+        "FROM loom.memory_event_refs FINAL WHERE (": [_REF | {"version": 3}],
+        "version FROM loom.memory_event_refs WHERE": [_REF | {"version": 2}],
+        "FROM loom.erasure_requests": [{"org": ORG}],
+    }
+)
+
+
+async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store import code_links, event_refs
+
+    keys = [(NS, _REF_MID)]
+    await event_refs.refs_for_memories(ORG, keys, ch=ch)
+    await event_refs.cued_for_memories(ORG, keys, ch=ch)
+    await event_refs.cued_in_namespace(
+        ORG,
+        NS,
+        cns="code-a" if c["scoped"] else "",
+        keys=["k"] if c["scoped"] else (),
+        limit=5,
+        ch=ch,
+    )
+    await event_refs.code_namespaces_of(ORG, NS, ch=ch)
+    await event_refs.ref_repos(ch=ch)
+    head = {"namespace": NS, "agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": "k"}
+    await event_refs.first_written(ORG, [head | {"mid": _REF_MID, "sha": "a" * 64}], ch=ch)
+    after = (ORG, NS, _REF_MID, "code-a", "12") if c["scoped"] else None
+    await code_links.sweep_page(after, 5, table=event_refs.TABLE, ch=ch)
+    row = event_refs.ref_row(_REF, written_at=datetime(2026, 1, 1))
+    await event_refs.insert([row], ch=ch)
+
+
+async def _instruction_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store import instructions
+
+    own = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    await instructions.locate_repo_keys(
+        ORG,
+        [NS],
+        "repo:0123456789",
+        scope=own if c["narrowed"] else WHOLE_NAMESPACE,
+        prefixes=["01234567-89ab"] if c["prefixes"] else (),
+        ch=ch,
+    )
+    await instructions.refs_for_repo(ORG, "0123456789", ch=ch)
+    await instructions.refs_for_memories(ORG, NS, ["00000000-0000-0000-0000-000000000001"], ch=ch)
+    await instructions.org_has_refs(ORG, ch=ch)
+    # Under an erasure (the rows below answer one), a ref of a gone memory is deleted again.
+    ref = instructions.RefRow(namespace=NS, memory_id="00000000-0000-0000-0000-000000000001")
+    await instructions.insert_refs(ORG, "0123456789", [ref], ch=ch)
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -1110,5 +1177,19 @@ def cases() -> list[Case]:
             "server.memory.store.code_links",
             _unlinked_reads,
             {"scoped": (False, True)},
+        ),
+        Case(
+            "event_refs.reads",
+            "server.memory.store.event_refs",
+            _event_refs,
+            {"scoped": (False, True)},
+            rows=_REF_ROWS,
+        ),
+        Case(
+            "instruction_refs.reads",
+            "server.memory.store.instructions",
+            _instruction_refs,
+            {"prefixes": (False, True), "narrowed": (False, True)},
+            rows_by_substring({"loom.erasure_requests": [{"org": ORG}]}),
         ),
     ]

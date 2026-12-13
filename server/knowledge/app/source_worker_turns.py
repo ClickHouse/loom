@@ -33,6 +33,11 @@ so the transport requires the writer role there first. A claim names none: acros
 org it starts a turn only where the caller holds that role, so it hands out no turn
 its caller cannot commit.
 
+A put a required regression suite refuses is recorded in the source's sync state
+(`domain.source_worker_held`), so the source's status lists the address and the hash
+results are recorded under; a later put of the document that is admitted removes the
+entry (`_record`). The record is a report: the refusal never depends on it.
+
 A claim is `w1.<row version>.<32 random bytes>`. Only its SHA-256 is kept, as the holder
 of the lease row and, beside the row version, as the state's `turn`. A turn ends by its
 last commit, by its age (the lease's TTL, never renewed), and by any rewrite of the
@@ -61,6 +66,7 @@ from server.core import leases
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import (
+    ChecksRequiredError,
     ClaimLostError,
     ModelCallDeferred,
     ModelCallRefused,
@@ -86,11 +92,18 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerStoredOutput,
     KnowledgeSourceWorkerTurn,
 )
-from server.knowledge.app import copy_freshness, source_exclusions, source_retirements, writes
+from server.knowledge.app import (
+    copy_freshness,
+    document_gate,
+    source_exclusions,
+    source_retirements,
+    writes,
+)
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.domain import convert
 from server.knowledge.domain import source_exclusions as exclusions
+from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_observations as observations
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
@@ -122,6 +135,9 @@ MIN_RETRY_SECONDS = 15  # not a setting: the claim op's wire contract
 # What a commit that reports revoked access spends retiring copies before it answers;
 # the retirement worker finishes from the queued entry.
 REVOKED_RETIRE_SECONDS = 10.0  # not a setting: bounds the commit's answer
+# How long a put waits for the namespace's sources lease to record what a suite holds;
+# past it the record is left to the next put of the document.
+RECORD_LEASE_WAIT_SECONDS = 1.0  # not a setting: bounds what a record adds to a put's answer
 # The end of a copy's address, which a page of `stored` names as its cursor.
 _ADDRESS_END = re.compile(r"[0-9a-f]{64}")
 # Why the audit row of a retirement a commit's observations asked for says it happened.
@@ -623,6 +639,10 @@ async def handle_knowledge_source_worker_commit(
                 claimed_at=turn.claimed_at,
                 now=now,
             )
+        # A document reported gone, denied or absent is no longer one a suite holds.
+        after = holds.observed(
+            after, [assigned_uri(src.source_id, seen.document_id) for seen in input.observations]
+        )
         after.update(
             checkpoint=input.checkpoint,
             turn=turn_id,
@@ -945,9 +965,11 @@ async def _keeps_chunks(
         version=documents_repo.version_past(live.version),
         metadata=json.dumps(kept, sort_keys=True),
     )
+    # The row holds the copy's title and text, and so its hash: the read admits it.
+    admission = await document_gate.admit(src.org, src.namespace, [(uri, live.content_sha256)])
     async with _commit_guard(turn):
         with contextlib.suppress(PublicationPending):  # committed; the worker publishes it
-            await documents_repo.insert_one(row, over=live.version, sources_added=0)
+            await documents_repo.insert_one(row, admission=admission, over=live.version)
     return True
 
 
@@ -970,6 +992,7 @@ async def handle_knowledge_source_worker_put(
     uri = assigned_uri(src.source_id, input.document_id)
     if await _excluded(turn, uri):
         # No status of its own: a worker that does not know one fails its turn on it.
+        await _admitted(turn, uri)
         return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
     tags = [
         "source-kind:design_doc",
@@ -1007,6 +1030,7 @@ async def handle_knowledge_source_worker_put(
                 (title, text, tags),
                 {**metadata, "source_worker_subject": src.worker_subject},
             ):
+                await _admitted(turn, uri)
                 return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
         if held is None and (
             await store.count_assigned_copies(src.org, src.namespace, src.source_id)
@@ -1038,7 +1062,76 @@ async def handle_knowledge_source_worker_put(
         # The model gateway refused the embedding call for the namespace's identity,
         # over its budget or not allowed: nothing was written.
         return KnowledgeSourceWorkerPutOutput(status="over_budget")
+    except ChecksRequiredError as e:
+        # The entry is the refusal's own, with the state and counts a narrowed request
+        # is not served; the worker is answered the refusal whatever the record does.
+        entry = e.held[0]
+        await _record(turn, lambda detail, full: holds.hold(detail, entry, full=full))
+        raise
+    await _admitted(turn, uri)
     return KnowledgeSourceWorkerPutOutput(status="stored", source_uri=uri)
+
+
+async def _admitted(turn: Turn, uri: str) -> None:
+    """Drop the record's entry of the document at `uri`, whose put was admitted. A
+    document the record does not name costs no statement."""
+    await _record(turn, lambda detail, full: holds.admit(detail, uri))
+
+
+async def _record(
+    turn: Turn, change: Callable[[dict[str, Any], bool], dict[str, Any] | None]
+) -> None:
+    """Apply `change` to the source's record of the puts a required suite holds.
+    `change` answers the sync detail it leaves, or None for none, from a detail and
+    whether the turn lists everything.
+
+    The change is computed first on the state the turn's proof read, with no statement:
+    one that leaves it as it is takes no lease. Otherwise the state is read again under
+    the sources lease, which every writer of it holds, with the turn proved again, and
+    the change is applied to that read: a commit may have landed since the proof, and a
+    removal or an erasure may have retired the source.
+
+    The record is a report, so nothing here reaches the caller: a lease busy past a
+    second, a lost claim, a lease store or a ClickHouse that cannot answer are logged by
+    type and the put answers what it would have. The next put of the document, or the
+    next full listing that completes, sets the record right."""
+    src = turn.src
+    claimed_at = turn.claimed_at
+    if claimed_at is None:  # an ended turn puts nothing
+        return
+
+    def changed(stored: dict[str, str]) -> dict[str, Any] | None:
+        detail = domain.json_object(stored.get("detail", ""))
+        full = schedule.claimed_full(
+            schedule.turn_state(detail),
+            version=src.version,
+            full_interval=int(settings.knowledge_source_sync_full_interval_seconds),
+            claimed_at=claimed_at,
+        )
+        return change(detail, full)
+
+    if changed(turn.stored) is None:
+        return
+    try:
+        async with source_ops.sources_lease(
+            src.org, src.namespace, wait_s=RECORD_LEASE_WAIT_SECONDS
+        ):
+            await _still_current(turn)
+            stored = await source_ops._read_state(src)
+            after = changed(stored)
+            if after is not None:
+                await store.write_state(
+                    src.org,
+                    src.namespace,
+                    src.name,
+                    state_value=stored.get("state_value", ""),
+                    detail=after,
+                )
+    except Exception as e:  # noqa: BLE001 — the put's answer does not depend on its record
+        log.warning(
+            "knowledge.source.worker: the record of a held put was not written: %s",
+            type(e).__name__,
+        )
 
 
 def worker_commit_audit_subject(

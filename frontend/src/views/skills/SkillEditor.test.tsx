@@ -953,4 +953,173 @@ describe("The skill editor", () => {
     await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
     expect(vi.mocked(saveSkill).mock.calls[1]).toEqual([TEAM, FILES, 3, { evidence: [named(MEMORY)] }]);
   });
+
+  describe("started from memories", () => {
+    const BUILT =
+      "---\nname:\ndescription:\n---\n\n## deploy-steps\n\nRun the migration first.\n\n## rollback\n\nRevert, then tell the channel.\n";
+    const SEED = {
+      text: BUILT,
+      entries: [
+        { kind: "memory", namespace: "team", id: "id-deploy", memoryKey: "deploy-steps" },
+        { kind: "memory", namespace: "team", id: "id-rollback", memoryKey: "rollback" },
+      ],
+      leftOut: "",
+    };
+    const CITED = SEED.entries.map(({ kind, namespace, id }) => ({ kind, namespace, id }));
+    const NAMED = BUILT.replace("name:", "name: deploy-notes").replace("description:", "description: How we deploy.");
+
+    // Fails if the save sends another text than the seed's as the person left it, or an
+    // evidence list other than the seed's ids, or if an entry is drawn without its key.
+    it("opens with the seed's text and evidence", async () => {
+      const closed = vi.fn();
+      const user = userEvent.setup();
+      render(<SkillEditor namespace="team" name={null} seed={SEED} onClose={closed} />);
+      const dialog = await screen.findByRole("dialog", { name: "New skill" });
+      expect(field().value).toBe(BUILT);
+      // The check is of the seed's text, and no skill is read first.
+      await waitFor(() => expect(vi.mocked(checkSkill).mock.calls[0][1]).toEqual([{ path: "SKILL.md", text: BUILT }]));
+      expect(vi.mocked(getLatestSkill)).not.toHaveBeenCalled();
+      const boxes = within(dialog).getAllByRole("checkbox");
+      expect(boxes.map((b) => b.getAttribute("aria-label"))).toEqual([
+        "Memory team deploy-steps id-deploy",
+        "Memory team rollback id-rollback",
+      ]);
+      for (const b of boxes) expect(b).toHaveAttribute("aria-checked", "true");
+      expect(await axeViolations(dialog)).toEqual([]);
+
+      type(NAMED);
+      await live();
+      await user.click(saveButton());
+      await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+      expect(vi.mocked(saveSkill).mock.calls[0]).toEqual([
+        TEAM,
+        [{ path: "SKILL.md", text: NAMED }],
+        0,
+        { evidence: CITED },
+      ]);
+    });
+
+    it("says how many memories were left out and why", async () => {
+      const leftOut = "3 memories were left out: 2 are filed under a user, 1 is past the 50 a draft may cite.";
+      render(<SkillEditor namespace="team" name={null} seed={{ ...SEED, leftOut }} onClose={vi.fn()} />);
+      const dialog = await screen.findByRole("dialog", { name: "New skill" });
+      expect(
+        within(dialog).getByText("Started from 2 memories of team. They are named as the draft's evidence."),
+      ).toBeInTheDocument();
+      expect(within(dialog).getByText(leftOut)).toBeInTheDocument();
+      cleanup();
+
+      // One memory, none left out: the singular, and no sentence on what was left out.
+      const one = { ...SEED, entries: SEED.entries.slice(0, 1) };
+      render(<SkillEditor namespace="team" name={null} seed={one} onClose={vi.fn()} />);
+      const single = await screen.findByRole("dialog", { name: "New skill" });
+      expect(
+        within(single).getByText("Started from 1 memory of team. It is named as the draft's evidence."),
+      ).toBeInTheDocument();
+      expect(within(single).queryByText(/left out/)).toBeNull();
+    });
+
+    it("says the text is the namespace's copy", async () => {
+      render(<SkillEditor namespace="team" name={null} seed={SEED} onClose={vi.fn()} />);
+      const dialog = await screen.findByRole("dialog", { name: "New skill" });
+      expect(
+        within(dialog).getByText(
+          "The draft's text is a copy that team owns. Erasing a memory it was built from blocks the draft until it is saved again, and does not change the text.",
+        ),
+      ).toBeInTheDocument();
+    });
+
+    // Fails if the seed's text counts as unsent work: the person typed none of it.
+    it("closes an untouched seeded editor without asking", async () => {
+      const closed = vi.fn();
+      render(
+        <>
+          <SkillEditor namespace="team" name={null} seed={SEED} onClose={closed} />
+          <ConfirmViewport />
+        </>,
+      );
+      const dialog = await screen.findByRole("dialog", { name: "New skill" });
+      await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(closed).toHaveBeenCalledWith(false);
+      expect(screen.queryByRole("dialog", { name: "Discard changes?" })).toBeNull();
+    });
+
+    // Fails if a seed changes the editor a plain New skill opens, or the editor of a skill
+    // that exists.
+    it("starts from the starter text without a seed", async () => {
+      const closed = vi.fn();
+      const user = userEvent.setup();
+      render(<SkillEditor namespace="team" name={null} onClose={closed} />);
+      const dialog = await screen.findByRole("dialog", { name: "New skill" });
+      expect(field().value).toBe("---\nname:\ndescription:\n---\n\n");
+      expect(within(dialog).queryByText(/^Started from/)).toBeNull();
+      expect(within(dialog).queryByText(/is a copy that/)).toBeNull();
+      expect(within(dialog).queryByRole("checkbox")).toBeNull();
+      type(TEXT);
+      await live();
+      await user.click(saveButton());
+      await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+      expect(vi.mocked(saveSkill).mock.calls[0]).toEqual([TEAM, [{ path: "SKILL.md", text: TEXT }], 0]);
+      cleanup();
+
+      render(<SkillEditor namespace="team" name="deploy-notes" seed={SEED} onClose={vi.fn()} />);
+      const existing = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+      await waitFor(() => expect(field().value).toBe(TEXT));
+      expect(within(existing).queryByText(/^Started from/)).toBeNull();
+    });
+
+    // Fails if a conflict swaps the seed's evidence for the evidence of the revision that
+    // holds the name (the saved text would copy memories the draft does not name), or if
+    // the dialog does not say that the next save drops what that revision cites.
+    it("keeps the seed's evidence when the name is held", async () => {
+      vi.mocked(saveSkill).mockResolvedValueOnce({
+        ...SAVED,
+        written: false,
+        conflict: true,
+        revision: 2,
+        current: { revision: 2, content_sha256: "c".repeat(64) },
+      });
+      const theirs = { kind: "run", namespace: "team", id: "run-1", position: 1, available: true };
+      vi.mocked(getSkill).mockResolvedValueOnce({ ...DRAFT, evidence: [theirs], evidence_count: 1 });
+      const closed = vi.fn();
+      const user = userEvent.setup();
+      render(<SkillEditor namespace="team" name={null} seed={SEED} onClose={closed} />);
+      const dialog = await screen.findByRole("dialog", { name: "New skill" });
+      type(NAMED);
+      await live();
+      await user.click(saveButton());
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(/The latest revision of deploy-notes is/);
+      expect(within(dialog).getAllByRole("checkbox")).toHaveLength(2);
+      expect(
+        within(dialog).getByText(
+          "Revision 2 cites 1 entry; a draft started from memories cites those memories instead.",
+        ),
+      ).toBeInTheDocument();
+
+      await live();
+      await user.click(saveButton());
+      await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+      expect(vi.mocked(saveSkill).mock.calls[1].slice(2)).toEqual([2, { evidence: CITED }]);
+    });
+
+    // Fails if a held revision that cites nothing is said to lose evidence.
+    it("says nothing of the held revision's evidence when it cites none", async () => {
+      vi.mocked(saveSkill).mockResolvedValueOnce({
+        ...SAVED,
+        written: false,
+        conflict: true,
+        revision: 2,
+        current: { revision: 2, content_sha256: "c".repeat(64) },
+      });
+      vi.mocked(getSkill).mockResolvedValueOnce({ ...DRAFT, evidence: [], evidence_count: 0 });
+      const user = userEvent.setup();
+      render(<SkillEditor namespace="team" name={null} seed={SEED} onClose={vi.fn()} />);
+      const dialog = await screen.findByRole("dialog", { name: "New skill" });
+      type(NAMED);
+      await live();
+      await user.click(saveButton());
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(/The latest revision of deploy-notes is/);
+      expect(within(dialog).queryByText(/a draft started from memories cites those memories instead/)).toBeNull();
+    });
+  });
 });

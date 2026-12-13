@@ -1,3 +1,4 @@
+import json
 import time
 import unittest
 from uuid import uuid4
@@ -11,10 +12,13 @@ from loom_source_worker.protocol import (
     ReadBinding,
     ReadGrant,
     ReadGrantRefused,
+    WatchGrant,
     issue_account_grant,
     issue_read_grant,
+    issue_watch_grant,
     verify_account_grant,
     verify_read_grant,
+    verify_watch_grant,
 )
 
 
@@ -299,6 +303,154 @@ class TestAccountGrant(unittest.TestCase):
             {"profile_digest": "b" * 64},
         )
         for values in variants:
+            with self.subTest(fields=tuple(values)), self.assertRaises(ReadGrantRefused):
+                connection.model_copy(update=values).authorize(self.grant)
+
+
+class TestWatchGrant(unittest.TestCase):
+    def setUp(self) -> None:
+        self.key = Ed25519PrivateKey.generate()
+        self.binding = AccountBinding(
+            worker_id=uuid4(),
+            org="org",
+            namespace="collection",
+            requester="alice",
+            connection_id=uuid4(),
+            connection_generation=3,
+            profile_digest="a" * 64,
+        )
+        self.grant = WatchGrant(
+            request_id=uuid4(),
+            operation="watch",
+            binding=self.binding,
+            source_id=uuid4(),
+            selection_generation=7,
+            lease_seconds=3600,
+            ids_sha256="c" * 64,
+        )
+
+    def _verify(self, token: str) -> tuple[WatchGrant, int]:
+        return verify_watch_grant(
+            token, issuer="loom", worker_id=self.binding.worker_id, key=self.key.public_key()
+        )
+
+    def _sign(self, **claims: object) -> str:
+        issued_at = int(time.time())
+        return jwt.encode(
+            {
+                "iss": "loom",
+                "aud": f"urn:loom:source-worker:{self.binding.worker_id}",
+                "iat": issued_at,
+                "exp": issued_at + 20,
+                "grant": self.grant.model_dump(mode="json"),
+                **claims,
+            },
+            self.key,
+            algorithm="EdDSA",
+        )
+
+    def test_round_trips_the_source_its_generation_the_lease_and_the_digest(self) -> None:
+        token = issue_watch_grant(self.grant, issuer="loom", key=self.key, lifetime_seconds=30)
+        actual, expires_at = self._verify(token)
+        self.assertEqual(actual, self.grant)
+        self.assertLessEqual(expires_at - int(time.time()), 30)
+        shortest = self.grant.model_copy(update={"lease_seconds": 1})
+        token = issue_watch_grant(shortest, issuer="loom", key=self.key, lifetime_seconds=1)
+        self.assertEqual(self._verify(token)[0].lease_seconds, 1)
+
+    def test_refuses_a_lease_a_generation_or_a_digest_outside_its_bound(self) -> None:
+        fields = (
+            {"lease_seconds": 0},
+            {"lease_seconds": 3601},
+            {"lease_seconds": 60.0},
+            {"selection_generation": 0},
+            {"ids_sha256": "c" * 63},
+            {"ids_sha256": "C" * 64},
+            {"operation": "live"},
+            {"version": 2},
+            {"resource_id": "urn:fixture:doc"},
+        )
+        for changed in fields:
+            grant = self.grant.model_dump(mode="json") | changed
+            with self.subTest(fields=changed), self.assertRaises(ValueError):
+                WatchGrant.model_validate_json(json.dumps(grant))
+            with self.subTest(signed=changed), self.assertRaises(ReadGrantRefused):
+                self._verify(self._sign(grant=grant))
+
+    def test_refuses_a_lifetime_outside_its_bound(self) -> None:
+        for lifetime in (0, 31, 5.0, True):
+            with self.subTest(lifetime=lifetime), self.assertRaises(ValueError):
+                issue_watch_grant(
+                    self.grant,
+                    issuer="loom",
+                    key=self.key,
+                    lifetime_seconds=lifetime,  # type: ignore[arg-type]
+                )
+        now = int(time.time())
+        for claims in ({"exp": now - 1}, {"iat": now + 3}, {"exp": now + 90}, {"iat": now + 20}):
+            with self.subTest(claims=claims), self.assertRaises(ReadGrantRefused):
+                self._verify(self._sign(**claims))
+
+    def test_refuses_another_audience_signer_issuer_or_worker(self) -> None:
+        other = uuid4()
+        elsewhere = self.grant.model_dump(mode="json")
+        elsewhere["binding"]["worker_id"] = str(other)
+        alien_key = Ed25519PrivateKey.generate()
+        for token in (
+            self._sign(aud="urn:loom:source-worker:other"),
+            self._sign(aud=f"urn:loom:source-worker:{self.binding.worker_id}:enrollment"),
+            self._sign(iss="another-loom"),
+            issue_watch_grant(self.grant, issuer="loom", key=alien_key, lifetime_seconds=20),
+            # Signed for this worker's audience, bound to another worker.
+            self._sign(grant=elsewhere),
+        ):
+            with self.assertRaises(ReadGrantRefused):
+                self._verify(token)
+        # A grant issued for another worker carries that worker's audience.
+        bound_elsewhere = self.grant.model_copy(
+            update={"binding": self.binding.model_copy(update={"worker_id": other})}
+        )
+        token = issue_watch_grant(bound_elsewhere, issuer="loom", key=self.key, lifetime_seconds=20)
+        with self.assertRaises(ReadGrantRefused):
+            self._verify(token)
+
+    def test_each_kind_of_grant_fails_the_other_kinds_verification(self) -> None:
+        worker, key = self.binding.worker_id, self.key.public_key()
+        listing = AccountGrant(
+            request_id=uuid4(), operation="list", binding=self.binding, query="", cursor=None
+        )
+        read = ReadGrant(
+            request_id=uuid4(),
+            operation="live",
+            binding=ReadBinding(
+                **self.binding.model_dump(),
+                source_id=uuid4(),
+                selection_generation=1,
+                resource_id="urn:fixture:doc",
+            ),
+        )
+        for token in (
+            issue_account_grant(listing, issuer="loom", key=self.key, lifetime_seconds=20),
+            issue_read_grant(read, issuer="loom", key=self.key, lifetime_seconds=20),
+        ):
+            with self.assertRaises(ReadGrantRefused):
+                self._verify(token)
+        token = issue_watch_grant(self.grant, issuer="loom", key=self.key, lifetime_seconds=20)
+        for verify in (verify_read_grant, verify_account_grant):
+            with self.subTest(verify=verify.__name__), self.assertRaises(ReadGrantRefused):
+                verify(token, issuer="loom", worker_id=worker, key=key)
+
+    def test_a_record_authorizes_only_its_own_account(self) -> None:
+        connection = ConnectionBinding(
+            worker_id=self.binding.worker_id,
+            org=self.binding.org,
+            owner=self.binding.requester,
+            connection_id=self.binding.connection_id,
+            generation=self.binding.connection_generation,
+            profile_digest=self.binding.profile_digest,
+        )
+        connection.authorize(self.grant)
+        for values in ({"owner": "bob"}, {"generation": 4}, {"org": "other"}):
             with self.subTest(fields=tuple(values)), self.assertRaises(ReadGrantRefused):
                 connection.model_copy(update=values).authorize(self.grant)
 

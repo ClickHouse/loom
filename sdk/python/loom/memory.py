@@ -2286,7 +2286,8 @@ class MemoryClient:
         from `valid_from` up to, not including, `valid_to`. The head keeps its text
         and stays the newest version, so a read with no time field answers as before;
         a read about a date inside the span answers `value`. When the span ends after
-        the head's stated start, that start moves to the span's end.
+        the head's start, or the head has no known start, that start moves to the
+        span's end.
 
         The key is resolved as `update()` resolves it. `valid_to` may not be in the
         future or after the head's own end. A time with no zone is UTC.
