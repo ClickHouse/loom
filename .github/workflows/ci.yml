@@ -716,6 +716,19 @@ jobs:
           [ "$(count 'claimName: "ci"' "$out")" = 1 ] && [ "$(count 'claimName: "ci-workers"' "$out")" = 1 ] || { echo "two differently named claims do not render as two claims"; exit 1; }
           [ "$(count 'claimName: " ci"' "$out")" = 0 ] && [ "$(count 'claimName: "ci-workers "' "$out")" = 0 ] || { echo "a claim mounts its name with surrounding whitespace"; exit 1; }
           echo "an existing claim renders as expected"
+          # A value `--set` types as a number is compared in its string form. A digits-only
+          # Secret name is a legal name, and trustedProxies is a string; neither aborts the render.
+          if ! out=$(render --set secrets.existingSecret=12345 --show-only templates/hooks.yaml 2>&1); then
+            echo "a numeric secrets.existingSecret does not render: $out"; exit 1
+          fi
+          [ "$(count 'name: 12345' "$out")" -ge 1 ] || { echo "the hook Jobs do not read the numeric Secret"; exit 1; }
+          if ! out=$(render --set ingress.enabled=true --set trustedProxies=10 2>&1); then
+            echo "a numeric trustedProxies does not render: $out"; exit 1
+          fi
+          [ "$(count 'value: "10"' "$out")" -ge 1 ] || { echo "a numeric trustedProxies is not passed on"; exit 1; }
+          refused "ingress.enabled needs trustedProxies" --set ingress.enabled=true
+          # A numeric cache.volume reaches the chart's own refusal, not Helm's comparison error.
+          refused "cache.volume must be emptyDir, ephemeral or existingClaim" --set cache.volume=1
       - name: install PyYAML for the render gates
         run: |
           python3 -m pip install --quiet --user --require-hashes --only-binary=:all: -r scripts/gates/requirements.txt

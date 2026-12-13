@@ -73,7 +73,7 @@ spec:
           command: [sh, -c, {{ .command | quote }}]
           envFrom:
             - secretRef:
-                name: {{ ternary $.Values.secrets.existingSecret $name (ne $.Values.secrets.existingSecret "") }}
+                name: {{ ternary $.Values.secrets.existingSecret $name (ne (toString $.Values.secrets.existingSecret) "") }}
             {{- with $.Values.envFrom }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
