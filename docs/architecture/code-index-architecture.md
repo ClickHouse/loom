@@ -1534,10 +1534,11 @@ server stored or refused it:
 Lines are posted in chunks of 200 per scope, and a line older than seven days is dropped.
 Posting a chunk again unchanged lets the server drop what it already stored. A flush
 takes each retry file by a rename, as it takes a spool, oldest first, and once a post
-fails (no answer, 408, 429 or 5xx) it posts nothing more: the rest of its claims go back
-to their spools, so an outage costs one post and at most one new retry file per flush. A
-spool keeps its newest 2,000 lines, and a user's retry files at most 2,000 lines together,
-dropping the oldest files, so a server that never answers costs bounded files.
+fails (no answer, 408, 429 or 5xx) or answers 404 it posts nothing more: the rest of its
+claims go back to their spools, so an outage costs one post and at most one new retry file
+per flush. A spool keeps its newest 2,000 lines, and a user's retry files at most 2,000
+lines together, dropping the oldest files, so a server that never answers costs bounded
+files.
 
 The hook runs on its own too: `scripts/codegen/agent_plugin_sync.py` writes
 `integrations/code-hook/`, the closure of the entry's and the flusher's imports with a

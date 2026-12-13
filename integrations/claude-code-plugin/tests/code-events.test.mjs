@@ -27,6 +27,8 @@ import {
 import { READ_CAPS as CLAUDE_CAPS } from "../lib/adapters/claude-code.mjs";
 import { READ_CAPS as CODEX_CAPS } from "../lib/adapters/codex.mjs";
 import { TOKENS_MAX } from "../lib/code-contract.mjs";
+import { resolveServerUrl } from "../lib/loom-client.mjs";
+import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import { tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
 
@@ -367,6 +369,31 @@ test("a flush stops at the first post that fails, oldest retry first; its claims
   }
 });
 
+test("a 404 stops the flush at its first post: every line it claimed waits in its spool, and the later retry files stay", async () => {
+  const ids = (events) => events.map((e) => e.event_id).sort();
+  for (const retries of [0, 2]) {
+    await inTmp(async ({ tmp, jobs, spawn }) => {
+      const [oldest, newer] = Array.from({ length: retries }, (_, i) => retryFile(tmp, (2 - i) * 1000));
+      // Two chunks: without a retry file the first is posted, and the second is not.
+      const events = Array.from({ length: CHUNK_EVENTS + 50 }, () => event());
+      const claims = claimed(tmp, jobs, spawn, events);
+      const { posts, post } = server(404);
+      await postClaims(claims, { tmp, post });
+      assert.deepEqual(
+        postedIds(posts),
+        (oldest ?? events.slice(0, CHUNK_EVENTS)).map((e) => e.event_id),
+      );
+      assert.equal(fs.existsSync(claims[0]), false);
+      assert.deepEqual(
+        ids(linesOf(tmp, RETRY_RE).map((l) => l.ev)),
+        ids(newer ?? []),
+        `${retries}: the next file is not taken`,
+      );
+      assert.deepEqual(ids(spoolLines(tmp).map((l) => l.ev)), ids([...(oldest ?? []), ...events]));
+    });
+  }
+});
+
 test("an outage leaves one retry file however many flushes it sees, and every line waits in it or a spool", async () => {
   await inTmp(async ({ tmp, jobs, spawn }) => {
     const { posts, post } = server(503);
@@ -484,4 +511,24 @@ test("the idle sweep: at most once per ten minutes, it drops week-old files, flu
       [],
     );
   });
+});
+
+test("the idle sweep never throws: with an unresolvable server it drops week-old files and starts no flusher", async () => {
+  await inTmp(
+    ({ tmp, jobs, spawn }) => {
+      const line = (ev, session_id) =>
+        `${JSON.stringify({ v: 1, srv: URL_, tid: tokenId("t"), ...SCOPE, ...CALL, session_id, hook_version: "1.0.0", ev })}\n`;
+      const idle = spoolOf(tmp);
+      const old = spoolOf(tmp, SCOPE, { ...CALL, session_id: "s2" });
+      fs.writeFileSync(idle, line(event(), "s1"), { mode: 0o600 });
+      fs.writeFileSync(old, line(event(Date.now() - MAX_AGE_MS - 1000), "s2"), { mode: 0o600 });
+      assert.throws(() => resolveServerUrl(), EndpointError);
+      assert.equal(sweepIdleSpools({ tmp, now: Date.now() + 1000, idleMs: 0, spawn }), false);
+      assert.deepEqual(jobs, []);
+      assert.ok(fs.existsSync(idle), "the idle spool waits");
+      assert.equal(fs.existsSync(old), false, "the week-old spool went");
+    },
+    // Under Claude Code an origin-only server_url is no MCP endpoint.
+    { CLAUDE_PLUGIN_OPTION_SERVER_URL: URL_ },
+  );
 });

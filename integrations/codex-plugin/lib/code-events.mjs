@@ -294,7 +294,7 @@ const sweepDue = (name, st, now, idleMs) =>
  * user's spool, claim and retry files whose newest line is older than
  * MAX_AGE_MS, and markers and jobs older than that; then flush every spool
  * not written for `idleMs`, whatever its session, and take over every claim
- * older than CLAIM_STALE_MS. True when a flusher started.
+ * older than CLAIM_STALE_MS. True when a flusher started. Never throws.
  */
 export function sweepIdleSpools({ idleMs = IDLE_MS, tmp = os.tmpdir(), now = Date.now(), spawn } = {}) {
   const marker = tmpStatePath("code-events-sweep", UID ?? "", { tmp });
@@ -307,17 +307,26 @@ export function sweepIdleSpools({ idleMs = IDLE_MS, tmp = os.tmpdir(), now = Dat
     if (old) removeFile(file);
     else if (sweepDue(name, st, now, idleMs)) due.push(file);
   }
-  if (oldServer(resolveServerUrl(), tmp, now)) return false;
+  try {
+    if (oldServer(resolveServerUrl(), tmp, now)) return false;
+  } catch {
+    return false; // an unresolvable server: the spools wait, never the verdict
+  }
   return startFlusher(due.map((file) => claim(file, tmp)).filter(Boolean), { tmp, spawn });
 }
 
+// How a post settled its chunk, and so whether the flush posts on.
+const SETTLED = "settled";
+const FAILED = "failed";
+const ABSENT = "absent";
+
 /**
- * Post one chunk of lines that share `head`, and settle them by the answer;
- * true when it did. Stored (2xx) or never storable (another 4xx): done. 404
- * (a server without the op): back to the spool, and the server is left alone
- * for an hour. 401 or 403: back to the spool, posted again by the identity
- * that judged them. No answer, 408, 429 or 5xx: false, the server may have
- * stored them, and the caller keeps them unchanged in a retry file.
+ * Post one chunk of lines that share `head`, and settle them by the answer:
+ * SETTLED when stored (2xx) or never storable (another 4xx), or back in the
+ * spool on 401 or 403, posted again by the identity that judged them; ABSENT
+ * on 404, a server without the op: back in the spool, and the server is left
+ * alone for an hour; FAILED on no answer, 408, 429 or 5xx: the server may
+ * have stored them, and the caller keeps them unchanged in a retry file.
  */
 async function postChunk(head, lines, { tmp, now, post }) {
   const body = {
@@ -329,10 +338,10 @@ async function postChunk(head, lines, { tmp, now, post }) {
     events: lines.map((l) => l.line.ev),
   };
   const { status } = await post("code.hook_events", body, { timeoutMs: POST_TIMEOUT_MS });
-  if (status === 0 || status === 408 || status === 429 || status >= 500) return false;
+  if (status === 0 || status === 408 || status === 429 || status >= 500) return FAILED;
   if (status === 404) writeJsonFile(oldServerPath(head.srv, tmp), { ts: now });
   if (status === 404 || status === 401 || status === 403) reappend(head, lines, tmp);
-  return true;
+  return status === 404 ? ABSENT : SETTLED;
 }
 
 /** A retry file of `lines` (the chunk's own bytes, so a post of it again
@@ -372,8 +381,9 @@ const ownedBy = (head, current) => head.srv === current.srv && head.tid === curr
 /**
  * Post this user's retry files of the `current` identity, oldest first, each
  * as the one chunk it holds and taken by a rename, so of two flushers only
- * one posts it. Stops at the first that fails again, which keeps its name:
- * false then.
+ * one posts it. Stops at the first post that does not settle: one that fails
+ * again keeps its name, one a 404 answers is back in its spool, and the files
+ * after it are not taken. The answer that stopped it, else SETTLED.
  */
 async function postRetries(current, opts) {
   const retries = ownFiles(opts.tmp, RETRY_RE).sort((a, b) => a.st.mtimeMs - b.st.mtimeMs);
@@ -387,13 +397,12 @@ async function postRetries(current, opts) {
       putBack(taken, file);
       continue;
     }
-    if (!(await postChunk(head, lines, opts))) {
-      putBack(taken, file);
-      return false;
-    }
-    removeFile(taken);
+    const answer = await postChunk(head, lines, opts);
+    if (answer === FAILED) putBack(taken, file);
+    else removeFile(taken);
+    if (answer !== SETTLED) return answer;
   }
-  return true;
+  return SETTLED;
 }
 
 /** The lines of claim `file` not older than MAX_AGE_MS, in groups that
@@ -414,17 +423,17 @@ function claimGroups(file, now) {
  * line of `claims` (paths of claim files in `tmp`) in chunks of CHUNK_EVENTS
  * per scope. A line older than MAX_AGE_MS is dropped; one of another server
  * or token goes back to its spool. Once a post fails (no answer, 408, 429 or
- * 5xx) nothing more is posted to the failing server: the claims' other lines
- * go back to their spools, which SPOOL_MAX_LINES bounds, so an outage leaves
- * at most one new retry file per flush. A claim is removed once each of its
- * chunks is settled. `post` is for tests.
+ * 5xx) or answers 404, nothing more is posted to that server: the claims'
+ * other lines go back to their spools, which SPOOL_MAX_LINES bounds, so an
+ * outage leaves at most one new retry file per flush. A claim is removed once
+ * each of its chunks is settled. `post` is for tests.
  */
 export async function postClaims(claims, { tmp = os.tmpdir(), now = Date.now(), post = postBoundedResult } = {}) {
   const token = resolveToken();
   if (!token) return;
   const current = { srv: resolveServerUrl(), tid: tokenId(token) };
   const opts = { tmp, now, post };
-  let answering = await postRetries(current, opts);
+  let answer = await postRetries(current, opts);
   for (const file of claims) {
     // A job names claims of this tmp only; anything else is not this module's to read or remove.
     if (path.dirname(file) !== tmp || !CLAIM_RE.test(path.basename(file))) continue;
@@ -436,12 +445,12 @@ export async function postClaims(claims, { tmp = os.tmpdir(), now = Date.now(), 
       }
       for (let i = 0; i < lines.length; i += CHUNK_EVENTS) {
         const chunk = lines.slice(i, i + CHUNK_EVENTS);
-        if (!answering) {
+        if (answer !== SETTLED) {
           reappend(head, chunk, tmp);
           continue;
         }
-        answering = await postChunk(head, chunk, opts);
-        if (!answering) keepForRetry(chunk, tmp);
+        answer = await postChunk(head, chunk, opts);
+        if (answer === FAILED) keepForRetry(chunk, tmp);
       }
     }
     removeFile(file);
