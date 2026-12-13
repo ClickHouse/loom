@@ -37,6 +37,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.api.models_citations import CitationAnswer
 from server.knowledge.app import gap_drafts, gaps
 from server.knowledge.app.citation_passage import Passage
+from server.knowledge.app.corrections import CorrectionLink
 from server.knowledge.app.document_state import HeadState
 from server.knowledge.app.report_counts import OpenReportCounts, ReportedTarget, ReportedTargets
 from server.knowledge.domain.citations import EXCERPT_BREAK, joined_passages
@@ -677,6 +678,8 @@ def _store(
 
     monkeypatch.setattr(curator_status, "open_report_counts", open_report_counts)
     monkeypatch.setattr(curator_status, "reported_targets", reported_targets)
+    # No replica stores corrections, until a test says otherwise.
+    _correction_reads(monkeypatch, fleet=False)
 
     async def rows_tagged(
         org: str, ns: str, tag: str, *, statuses: tuple[str, ...], limit: int, **_: Any
@@ -743,6 +746,36 @@ def _store(
     monkeypatch.setattr(curator_status, "stale_links", stale_links)
     monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
     return report_reads
+
+
+def _correction_reads(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fleet: bool = True,
+    links: dict[str, CorrectionLink] | Exception | None = None,
+) -> list[Any]:
+    """Answer the reads behind a reported fact's correction: `fleet` as whether every
+    live replica stores corrections, `links` as the newest correction on each report by
+    report id, or the error that read raises. Returns the reads made, in order:
+    `fleet`, then the list of report ids the correction read was asked for."""
+    made: list[Any] = []
+
+    async def every_replica_stores_corrections() -> bool:
+        made.append("fleet")
+        return fleet
+
+    async def newest_for_reports(org: str, ns: str, ids: list[str]) -> dict[str, CorrectionLink]:
+        assert (org, ns) == (ORG, NS)
+        made.append(list(ids))
+        if isinstance(links, Exception):
+            raise links
+        return {i: link for i, link in (links or {}).items() if i in ids}
+
+    monkeypatch.setattr(
+        curator_status, "every_replica_stores_corrections", every_replica_stores_corrections
+    )
+    monkeypatch.setattr(curator_status, "newest_for_reports", newest_for_reports)
+    return made
 
 
 def _link(n: int, key: str, path: str, symbol: str = "") -> dict[str, Any]:
@@ -858,6 +891,8 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
                 "not_listed": 0,
                 "unavailable": "",
             },
+            # No reported fact is listed, so no correction was looked for.
+            "corrections_unavailable": False,
         },
         "stale": {"items": [], "unavailable": "", "partial": None, "citing_unavailable": ""},
         "primer": {
@@ -2381,6 +2416,7 @@ async def test_a_memory_with_an_open_report_is_flagged_problem_reported(
         "readers": None,
         "sessions": None,
         "ref": "r-9",
+        "correction": None,
     }
     assert item.apply is not None and item.apply.op == "memory.update_by_id"
     assert item.apply.args == {"org": ORG, "memory_id": _id(1), "if_match_sha256": _sha(1)}
@@ -2390,6 +2426,112 @@ async def test_a_memory_with_an_open_report_is_flagged_problem_reported(
         "outdated": 1,
         "oldest_at": "2026-01-05T09:30:00.123Z",
     }
+
+
+def _prepared(correction_id: str, opened_by: str = "process:curator") -> CorrectionLink:
+    """A closed correction whose plan awaits review, as the correction read answers it."""
+    return CorrectionLink(correction_id, "closed", "awaiting_review", "awaiting_review", opened_by)
+
+
+async def test_a_reported_fact_carries_the_newest_correction_on_its_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the reported fact lacks the correction on its newest report, when a
+    correction another opener made reads as the curator's, when a reported fact no
+    correction names or a fact of another code carries one, or when the corrections are
+    read in more than one call."""
+    _store(
+        monkeypatch,
+        rows=[_row(1, "refund-window"), _row(2, "tone"), _row(3, "limit"), _row(4, "harmful")],
+        harmed=[(4, 1)],
+        open_reports=(0, 3, 0),
+        targets=[
+            _reported("refund-window", 1, "r-1"),
+            _reported("tone", 1, "r-2"),
+            _reported("limit", 1, "r-3"),
+        ],
+    )
+    made = _correction_reads(
+        monkeypatch,
+        # A correction that names the report of no listed fact is not asked for.
+        links={
+            "r-1": _prepared("c-1"),
+            "r-2": _prepared("c-2", "sa:desk-bot"),
+            "r-9": _prepared("c-9"),
+        },
+    )
+    flagged = (await _status(sections=["flagged"])).flagged
+    assert flagged is not None and flagged.corrections_unavailable is False
+    assert made == ["fleet", ["r-1", "r-2", "r-3"]]
+    served = {
+        i.memory_key: None if i.correction is None else i.correction.model_dump()
+        for i in flagged.items
+    }
+    plan = {"state": "closed", "result": "awaiting_review", "plan_state": "awaiting_review"}
+    assert served == {
+        "refund-window": {"correction_id": "c-1", **plan, "by_curator": True},
+        "tone": {"correction_id": "c-2", **plan, "by_curator": False},
+        "limit": None,
+        "harmful": None,
+    }
+
+
+async def test_the_correction_read_is_skipped_without_a_reported_row_and_before_the_fleet_is_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a status that lists no reported fact reads the fleet or a correction,
+    when a correction is read while a replica runs a build without them, when a section
+    that was not asked for reads either, or when the scheduled pass's count of the
+    sections reads either."""
+    # A harmed fact and no reported one: neither read is made.
+    _store(monkeypatch, rows=[_row(1, "harmful")], harmed=[(1, 2)])
+    made = _correction_reads(monkeypatch, links={"r-1": _prepared("c-1")})
+    flagged = (await _status(sections=["flagged"])).flagged
+    assert flagged is not None and [i.code for i in flagged.items] == ["harm_reported"]
+    assert flagged.items[0].correction is None and flagged.corrections_unavailable is False
+    assert made == []
+
+    # A reported fact on a fleet with a replica that stores no correction: the fleet
+    # is read and the corrections are not.
+    reported = {
+        "rows": [_row(1, "refund-window")],
+        "open_reports": (0, 1, 0),
+        "targets": [_reported("refund-window", 1, "r-1")],
+    }
+    _store(monkeypatch, **reported)
+    made = _correction_reads(monkeypatch, fleet=False, links={"r-1": _prepared("c-1")})
+    flagged = (await _status(sections=["flagged"])).flagged
+    assert flagged is not None and [i.code for i in flagged.items] == ["problem_reported"]
+    assert flagged.items[0].correction is None and flagged.corrections_unavailable is False
+    assert made == ["fleet"]
+
+    # The other sections alone, and the pass's count of every section.
+    made = _correction_reads(monkeypatch, links={"r-1": _prepared("c-1")})
+    assert (await _status(sections=["stale", "pin"])).flagged is None
+    counted = await curator_status.count_sections(ORG, NS, ("flagged",), 20)
+    assert counted == {"flagged": (1, "")}
+    assert made == []
+
+
+async def test_a_failed_correction_read_serves_no_link_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a correction read that raises fails the status, leaves the section
+    saying its links were read, or is not named in `degraded`."""
+    _store(
+        monkeypatch,
+        rows=[_row(1, "refund-window")],
+        open_reports=(0, 1, 0),
+        targets=[_reported("refund-window", 1, "r-1")],
+    )
+    _correction_reads(monkeypatch, links=BackendUnavailableError("down"))
+    degradations.begin()
+    flagged = (await _status(sections=["flagged"])).flagged
+    assert flagged is not None and flagged.corrections_unavailable is True
+    assert [(i.code, i.correction) for i in flagged.items] == [("problem_reported", None)]
+    assert [note.split(" (")[0] for note in degradations.current()] == [
+        "curator.status: corrections_unread"
+    ]
 
 
 async def test_a_report_on_one_user_s_row_flags_no_other_row_at_the_key(

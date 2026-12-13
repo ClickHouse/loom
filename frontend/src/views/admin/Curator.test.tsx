@@ -20,6 +20,7 @@ import {
 } from "../../api";
 import {
   curatorStatus,
+  type CuratorCorrectionLink,
   type CuratorDraft,
   type CuratorFinding,
   type CuratorFlagged,
@@ -167,6 +168,24 @@ const unread = (code: string): CuratorReports => ({ ...NO_REPORTS, unavailable: 
 const REPORTED = "Reported incorrect or outdated";
 /** A fact with `count` open reports, the newest of them `ref`. */
 const problem = (key: string, count: number, ref: string) => finding(key, "problem_reported", REPORTED, { count, ref });
+/** The newest correction on a report as the server sends it: closed, with no plan, opened
+ *  by the curator's pass. */
+const correction = (over: Partial<CuratorCorrectionLink> = {}): CuratorCorrectionLink => ({
+  correction_id: "cor-41",
+  state: "closed",
+  result: "",
+  plan_state: "",
+  by_curator: true,
+  ...over,
+});
+/** A fact with one open report and `link` as the newest correction on it. */
+const corrected = (key: string, link: CuratorCorrectionLink | null) => ({
+  ...problem(key, 1, "r-1"),
+  correction: link,
+});
+/** The address of one correction in the Corrections tab for the namespace on screen. */
+const correctionHref = (id: string) => `/admin/review_queue?namespace=team&tab=corrections&correction=${id}`;
+const OPEN_CORRECTION = "Open the correction on refund-window";
 /** Every section, with `flagged` as given over a section that lists nothing. */
 const reported = (flagged: Partial<CuratorFlagged>): CuratorStatus => ({
   ...FULL,
@@ -723,6 +742,112 @@ describe("CuratorPanel", () => {
     expect(new URLSearchParams(window.location.search).get("report")).toBe("r-1");
   });
 
+  it("links a flagged fact to its prepared correction", async () => {
+    // Fails when a reported fact with a plan that awaits review does not say so, when the
+    // address lacks `tab=corrections` and `correction=<id>`, when a plain click reloads the
+    // page in place of moving, or when a fact with no correction grows the line.
+    const prepared = correction({ result: "awaiting_review", plan_state: "awaiting_review" });
+    const { container } = await show({
+      ...reported({ items: [corrected("refund-window", prepared), corrected("sla-hours", null)] }),
+      mode: "assist",
+    });
+    const row = within(rowOf("Needs a second look", "refund-window"));
+    expect(row.getByText(/^Correction prepared/)).toBeInTheDocument();
+    const link = row.getByRole("link", { name: OPEN_CORRECTION });
+    expect(link).toHaveTextContent(/^Open the correction$/);
+    expect(link).toHaveAttribute("href", correctionHref("cor-41"));
+    const none = within(rowOf("Needs a second look", "sla-hours"));
+    expect(none.queryByText(/correction/i)).toBeNull();
+    expect(none.getAllByRole("link")).toHaveLength(1);
+    expect(await axeViolations(container)).toEqual([]);
+    // A click with a modifier is the browser's; a plain one moves without a page load.
+    const query = () => new URLSearchParams(window.location.search);
+    expect(fireEvent.click(link, { ctrlKey: true })).toBe(true);
+    expect(query().get("tab")).toBe("curator");
+    expect(fireEvent.click(link)).toBe(false);
+    expect(useStore.getState().view).toBe("admin:review_queue");
+    expect([query().get("tab"), query().get("correction")]).toEqual(["corrections", "cor-41"]);
+  });
+
+  it("says what would change an unavailable result", async () => {
+    // Fails when a fact no shared document covers does not say what to add, or links to
+    // a correction that holds no plan to review.
+    const unavailable = correction({ result: "evidence_unavailable" });
+    await show({ ...reported({ items: [corrected("refund-window", unavailable)] }), mode: "assist" });
+    const row = within(rowOf("Needs a second look", "refund-window"));
+    expect(row.getByText("No shared document covers this; add one and the next pass tries again.")).toBeInTheDocument();
+    expect(row.queryByRole("link", { name: OPEN_CORRECTION })).toBeNull();
+  });
+
+  it("drops the next-pass clause outside assist", async () => {
+    // Fails when a namespace where no pass prepares a correction is promised one: in
+    // `findings` or `off` mode, or from a server that sends no mode.
+    const stale = correction({ result: "awaiting_review", plan_state: "stale" });
+    const items = [
+      corrected("refund-window", stale),
+      corrected("sla-hours", correction({ result: "evidence_unavailable" })),
+    ];
+    for (const mode of ["findings", "off", undefined]) {
+      await showNext({ ...reported({ items }), mode });
+      const changed = within(rowOf("Needs a second look", "refund-window"));
+      expect(changed.getByText("The source changed.")).toBeInTheDocument();
+      expect(changed.getByRole("link", { name: OPEN_CORRECTION })).toHaveAttribute("href", correctionHref("cor-41"));
+      const uncovered = within(rowOf("Needs a second look", "sla-hours"));
+      expect(uncovered.getByText("No shared document covers this; add one.")).toBeInTheDocument();
+      expect(screen.queryByText(/next pass/)).toBeNull();
+    }
+    await showNext({ ...reported({ items }), mode: "assist" });
+    expect(
+      within(rowOf("Needs a second look", "refund-window")).getByText(
+        "The source changed; the next pass prepares it again.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says each other state in its own words", async () => {
+    // Fails when a state of a correction is said in another state's words, when a plan's
+    // state does not win over how the correction ended, or when a row other than the one
+    // no document covers lacks the link.
+    const plan = { result: "awaiting_review" };
+    const cases: [Partial<CuratorCorrectionLink>, string][] = [
+      [{ ...plan, plan_state: "partly_applied" }, "Correction prepared"],
+      [{ ...plan, plan_state: "rejected" }, "A prepared correction was rejected."],
+      [{ ...plan, plan_state: "applied" }, "A correction was accepted; the report is still open."],
+      [{ state: "open" }, "A correction is being prepared."],
+      [{ result: "no_correction_needed" }, "The curator found nothing to correct."],
+      [{ result: "no_correction_needed", by_curator: false }, "A correction pass found nothing to correct."],
+      [{ result: "budget_exhausted" }, "The correction stopped at its spending limit."],
+      [{ state: "cancelled" }, "The last try did not finish."],
+      [{ result: "a_later_result" }, "The last try did not finish."],
+      // A plan state this build has no words for falls to the correction's own state.
+      [{ state: "open", plan_state: "a_later_state" }, "A correction is being prepared."],
+    ];
+    for (const [over, words] of cases) {
+      await showNext({ ...reported({ items: [corrected("refund-window", correction(over))] }), mode: "assist" });
+      const row = within(rowOf("Needs a second look", "refund-window"));
+      expect(row.getByText(words), JSON.stringify(over)).toBeInTheDocument();
+      expect(row.getByRole("link", { name: OPEN_CORRECTION })).toHaveAttribute("href", correctionHref("cor-41"));
+    }
+  });
+
+  it("says when the corrections could not be read", async () => {
+    // Fails when a section whose corrections were not read draws no line that says so,
+    // or when a section whose corrections were read, or a server that sends no such
+    // field, draws it.
+    const line = "The prepared corrections could not be read, so the rows show none.";
+    const items = [corrected("refund-window", null)];
+    await show(reported({ items, corrections_unavailable: true }));
+    expect(within(card("Needs a second look")).getByText(line)).toBeInTheDocument();
+    expect(within(rowOf("Needs a second look", "refund-window")).getAllByRole("link")).toHaveLength(1);
+    for (const flagged of [
+      { items, corrections_unavailable: false },
+      { items: [problem("refund-window", 1, "r-1")] },
+    ]) {
+      await showNext(reported(flagged));
+      expect(screen.queryByText(line)).toBeNull();
+    }
+  });
+
   it("lists a reported document with no apply control", async () => {
     // Fails when a reported document is not listed, when its address does not open it, when
     // its count does not link to its reports, or when the row grows a control that changes it.
@@ -1034,6 +1159,27 @@ describe("CuratorPanel's scheduled pass", () => {
 
   // Fails when a state or an outcome a later server names breaks the tab or is shown as one
   // this build knows.
+  it("prints the last pass's correction counts", async () => {
+    // Fails when the counts of the correction step are not printed with the server's
+    // words in the order served, or when a pass that took up no reported fact, or a
+    // server that sends no counts, draws the line.
+    const corrections = [
+      { code: "prepared", title: "A correction was prepared", count: 2 },
+      { code: "evidence_unavailable", title: "No shared document covers the fact", count: 1 },
+      // A code a later server sends without words is printed as it is.
+      { code: "held", title: "", count: 4 },
+    ];
+    const assist = { ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5) };
+    await show({ ...assist, last_pass: lastPass({ mode: "assist", corrections }) });
+    expect(passCard().getByText(/^Corrections:/)).toHaveTextContent(
+      /^Corrections: A correction was prepared \(2\), No shared document covers the fact \(1\), held \(4\)\.$/,
+    );
+    for (const pass of [lastPass({ mode: "assist", corrections: [] }), lastPass({ mode: "assist" })]) {
+      await showNext({ ...assist, last_pass: pass });
+      expect(passCard().queryByText(/^Corrections:/)).toBeNull();
+    }
+  });
+
   it("shows a state and an outcome it has no words for without guessing", async () => {
     await show({ ...FULL, mode: "assist", state: "paused", last_pass: lastPass({ outcome: "budget_spent" }) });
     expect(passCard().queryByText("On")).toBeNull();

@@ -12087,6 +12087,7 @@ class CuratorFlagged(TypedDict, total=False):
     partial: NotRequired[Optional["CuratorCode"]]
     citing_unavailable: NotRequired[str]
     reports: NotRequired[Optional["CuratorReports"]]
+    corrections_unavailable: NotRequired[bool]
 
 
 class CuratorFinding(TypedDict, total=False):
@@ -12101,6 +12102,7 @@ class CuratorFinding(TypedDict, total=False):
     sessions: NotRequired[Optional[int]]
     ref: NotRequired[str]
     apply: NotRequired[Optional["TuneApply"]]
+    correction: NotRequired[Optional["CuratorCorrectionLink"]]
 
 
 class TuneApply(TypedDict, total=False):
@@ -12112,6 +12114,16 @@ class TuneApply(TypedDict, total=False):
     args_complete: NotRequired[bool]
     required_role: Required[str]
     guard: Required[str]
+
+
+class CuratorCorrectionLink(TypedDict, total=False):
+    "The newest correction that names a reported fact's report: its id and where it"
+
+    correction_id: Required[str]
+    state: Required[str]
+    result: NotRequired[str]
+    plan_state: NotRequired[str]
+    by_curator: NotRequired[bool]
 
 
 class CuratorCode(TypedDict, total=False):

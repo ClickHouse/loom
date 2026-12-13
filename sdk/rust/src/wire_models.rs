@@ -24379,6 +24379,19 @@ pub struct TuneApply {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CuratorCorrectionLink {
+    pub correction_id: String,
+    pub state: String,
+    #[serde(default = "default_curator_correction_link_result")]
+    pub result: String,
+    #[serde(default = "default_curator_correction_link_plan_state")]
+    pub plan_state: String,
+    #[serde(default = "default_curator_correction_link_by_curator")]
+    pub by_curator: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CuratorFinding {
     pub memory_id: String,
     pub memory_key: String,
@@ -24394,6 +24407,8 @@ pub struct CuratorFinding {
     pub r#ref: String,
     #[serde(default = "default_curator_finding_apply")]
     pub apply: Option<TuneApply>,
+    #[serde(default = "default_curator_finding_correction")]
+    pub correction: Option<CuratorCorrectionLink>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24444,6 +24459,8 @@ pub struct CuratorFlagged {
     pub citing_unavailable: String,
     #[serde(default = "default_curator_flagged_reports")]
     pub reports: Option<CuratorReports>,
+    #[serde(default = "default_curator_flagged_corrections_unavailable")]
+    pub corrections_unavailable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85424,6 +85441,18 @@ fn default_tune_apply_args_complete() -> bool {
 fn default_curator_finding_apply() -> Option<TuneApply> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_curator_correction_link_result() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_correction_link_plan_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_correction_link_by_curator() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_curator_finding_correction() -> Option<CuratorCorrectionLink> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_curator_flagged_items() -> Vec<CuratorFinding> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -85459,6 +85488,9 @@ fn default_curator_reports_unavailable() -> String {
 }
 fn default_curator_flagged_reports() -> Option<CuratorReports> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_flagged_corrections_unavailable() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_curator_status_output_flagged() -> Option<CuratorFlagged> {
     serde_json::from_str("null").expect("schema default")

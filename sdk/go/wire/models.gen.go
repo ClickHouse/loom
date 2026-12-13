@@ -4578,6 +4578,15 @@ type CuratorCorrectionCount struct {
 	Count int64  `json:"count"`
 }
 
+// CuratorCorrectionLink is a model used by Loom operations.
+type CuratorCorrectionLink struct {
+	CorrectionID string  `json:"correction_id"`
+	State        string  `json:"state"`
+	Result       *string `json:"result,omitempty"`
+	PlanState    *string `json:"plan_state,omitempty"`
+	ByCurator    *bool   `json:"by_curator,omitempty"`
+}
+
 // CuratorDraft is a model used by Loom operations.
 type CuratorDraft struct {
 	CandidateID      string               `json:"candidate_id"`
@@ -4623,15 +4632,16 @@ type CuratorEstimate struct {
 
 // CuratorFinding is a model used by Loom operations.
 type CuratorFinding struct {
-	MemoryID  string              `json:"memory_id"`
-	MemoryKey string              `json:"memory_key"`
-	Code      string              `json:"code"`
-	Title     string              `json:"title"`
-	Count     *int64              `json:"count,omitempty"`
-	Readers   Optional[int64]     `json:"readers,omitempty"`
-	Sessions  Optional[int64]     `json:"sessions,omitempty"`
-	Ref       *string             `json:"ref,omitempty"`
-	Apply     Optional[TuneApply] `json:"apply,omitempty"`
+	MemoryID   string                          `json:"memory_id"`
+	MemoryKey  string                          `json:"memory_key"`
+	Code       string                          `json:"code"`
+	Title      string                          `json:"title"`
+	Count      *int64                          `json:"count,omitempty"`
+	Readers    Optional[int64]                 `json:"readers,omitempty"`
+	Sessions   Optional[int64]                 `json:"sessions,omitempty"`
+	Ref        *string                         `json:"ref,omitempty"`
+	Apply      Optional[TuneApply]             `json:"apply,omitempty"`
+	Correction Optional[CuratorCorrectionLink] `json:"correction,omitempty"`
 }
 
 // CuratorFindings is a model used by Loom operations.
@@ -4644,11 +4654,12 @@ type CuratorFindings struct {
 
 // CuratorFlagged is a model used by Loom operations.
 type CuratorFlagged struct {
-	Items             *[]CuratorFinding        `json:"items,omitempty"`
-	Unavailable       *string                  `json:"unavailable,omitempty"`
-	Partial           Optional[CuratorCode]    `json:"partial,omitempty"`
-	CitingUnavailable *string                  `json:"citing_unavailable,omitempty"`
-	Reports           Optional[CuratorReports] `json:"reports,omitempty"`
+	Items                  *[]CuratorFinding        `json:"items,omitempty"`
+	Unavailable            *string                  `json:"unavailable,omitempty"`
+	Partial                Optional[CuratorCode]    `json:"partial,omitempty"`
+	CitingUnavailable      *string                  `json:"citing_unavailable,omitempty"`
+	Reports                Optional[CuratorReports] `json:"reports,omitempty"`
+	CorrectionsUnavailable *bool                    `json:"corrections_unavailable,omitempty"`
 }
 
 // CuratorLastPass is a model used by Loom operations.
