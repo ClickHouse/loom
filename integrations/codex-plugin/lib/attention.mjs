@@ -209,7 +209,7 @@ function noticeMarkerPath(notice, { scopeKey, tmp, durable }) {
 }
 
 /** writeJsonFile into a directory that may not exist yet, created 0700. */
-function writeDurableJson(file, value, dir) {
+export function writeDurableJson(file, value, dir) {
   try {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   } catch {

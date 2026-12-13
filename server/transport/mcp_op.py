@@ -116,6 +116,12 @@ def _routed(op: Operation, writes: bool) -> bool:
     return not is_hidden(op.name) and (op.read_only or writes)
 
 
+def callable_on_listing(op: Operation, listed: Set[str], *, writes: bool) -> bool:
+    """Whether a client of the listing whose tool names are ``listed`` can call ``op``:
+    the listing carries its tool, or carries `loom_op`, which routes it."""
+    return op.mcp_tool_name in listed or (LOOM_OP_TOOL_NAME in listed and _routed(op, writes))
+
+
 # Tool name → op: how a `tools/call` resolves its op, and how prose naming a
 # tool is read back to its op.
 TOOLS_BY_NAME: dict[str, Operation] = {op.mcp_tool_name: op for op in ALL_OPERATIONS}
@@ -271,8 +277,8 @@ _COPY_RULE_PERSON = (
 )
 # One text for both group edits: a maintainer makes them outside the chat.
 _REPO_GROUP_EDIT = (
-    "a maintainer of every member edits repository groups with loom repo-group set; "
-    "list them with code.repo_group.list"
+    "a maintainer of every member edits repository groups on the Repositories page or "
+    "with loom repo-group set; list them with code.repo_group.list"
 )
 _INSTEAD: dict[str, str] = {
     "memory.append_batch": "a native session client appends its history; nothing to call",
@@ -304,6 +310,9 @@ _INSTEAD: dict[str, str] = {
     # Ops a client program calls, not a person: the agent's nearest op, or nothing to call.
     "ui.vitals": "the dashboard posts its own paint timings; nothing to call",
     "code.outcome": "the plugin's hooks report what was done with a code answer; nothing to call",
+    "code.changed_paths": (
+        "the code hook asks which files changed between two commits; nothing to call"
+    ),
     "code.coverage.watch": (
         "a bot's watch on its own inbox; for the commit the index has reached, call "
         "code.index_status"

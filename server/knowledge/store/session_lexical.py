@@ -370,6 +370,42 @@ def _evidence_turns(sessions: str, carried: str) -> str:
         )"""
 
 
+async def session_writers(
+    org: str, pairs: list[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], set[str]]:
+    """S11: (namespace, session id) -> the writers of every row of that session, recorded,
+    embedded or kept for extraction, live or deleted: who may delete it (`delete_verdict`).
+    The embeddings count on their own: retention expires a turn's row but not its embedding,
+    which keeps part of the turn's text. A row with no writer adds ''. A session with no
+    rows is left out."""
+    if not pairs:
+        return {}
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        """
+        SELECT DISTINCT namespace, thread_id AS session_id, writer
+        FROM loom.conversations
+        WHERE org = {org:String}
+          AND (namespace, thread_id) IN {pairs:Array(Tuple(String, String))}
+        UNION ALL
+        SELECT DISTINCT namespace, thread_id AS session_id, writer
+        FROM loom.conversation_embeddings
+        WHERE org = {org:String}
+          AND (namespace, thread_id) IN {pairs:Array(Tuple(String, String))}
+        UNION ALL
+        SELECT DISTINCT namespace, session_id, writer
+        FROM loom.memory_evidence
+        WHERE org = {org:String}
+          AND (namespace, session_id) IN {pairs:Array(Tuple(String, String))}
+        """,
+        params={"org": org, "pairs": sorted(set(pairs))},
+    )
+    writers: dict[tuple[str, str], set[str]] = {}
+    for r in rows:
+        writers.setdefault((str(r["namespace"]), str(r["session_id"])), set()).add(str(r["writer"]))
+    return writers
+
+
 async def conversation_turn_numbers(
     org: str, keys: list[tuple[str, str, str]], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:

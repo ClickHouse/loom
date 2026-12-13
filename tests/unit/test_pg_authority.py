@@ -2294,7 +2294,10 @@ async def test_a_hit_made_from_a_chunk_is_judged_by_its_row_and_its_chunk(
     from server.settings import settings
 
     monkeypatch.setattr(settings, "storage_authority", "postgres")
-    live = {("n", "a", "u", "s1", "long", "", 7), ("n", "a", "u", "s1", "long", "semantic", 7)}
+    live = {
+        ("n", "a", "u", "s1", "long", "", 7, ""),
+        ("n", "a", "u", "s1", "long", "semantic", 7, ""),
+    }
     asked: list[Any] = []
 
     async def _live(org: str, ids: list[Any]) -> set[Any]:
@@ -2345,6 +2348,47 @@ async def test_a_hit_made_from_a_chunk_is_judged_by_its_row_and_its_chunk(
         ("s1", "long", "semantic"),
         ("s2", "long", ""),
     ]
+
+
+async def test_a_hit_is_judged_by_the_content_hash_its_document_carries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hit's document hash goes to the authority with its version, so the document of
+    a commit the authority lost is refused though the journal holds an older revision
+    under its version. A hit showing a chunk's passage is judged by the chunk, and a
+    value that is no content hash is not sent."""
+    from server.memory.app.search import pg_validation
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    head, lost = "a" * 64, "b" * 64
+    asked: list[Any] = []
+
+    async def _live(org: str, ids: list[Any]) -> set[Any]:
+        asked.extend(ids)
+        return {i for i in ids if i[7] != lost}
+
+    async def _heads(org: str, ids: list[Any]) -> dict[Any, Any]:
+        return {i: [("the long value", "semantic")] for i in ids}
+
+    monkeypatch.setattr(pg_memory, "live_versions", _live)
+    monkeypatch.setattr(pg_memory, "chunk_heads", _heads)
+    monkeypatch.setattr(
+        pg_validation, "set_chunk_identities", lambda v, t, k, at_least=0: {(0, "sha")}
+    )
+    hits = [_hit(key) for key in ("held", "lost", "unhashed", "placeholder", "lifted")]
+    hits[0]._row_content_sha256 = head
+    hits[1]._row_content_sha256 = lost
+    hits[3]._row_content_sha256 = "0"
+    hits[4]._row_content_sha256, hits[4]._row_chunk = lost, ("a", "u", 0, "sha")
+    assert await pg_validation.stale_flags("o", "n", hits) == [False, True, False, False, False]
+    assert {i[4]: i[7] for i in asked} == {
+        "held": head,
+        "lost": lost,
+        "unhashed": "",
+        "placeholder": "",
+        "lifted": "",
+    }
 
 
 def test_a_parked_page_keeps_what_its_hits_are_checked_by(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2513,6 +2557,74 @@ async def test_a_parked_page_keeps_each_hits_chunk_and_version(
     (back,), _, _ = await _parked_slice(_page_input(1), payload, 0, {"n"})
     assert (back._row_version, back._row_chunk) == (42, ("a", "u", 3, "sha"))
     assert "row_version" not in back.model_dump() and back.version == 0
+
+
+@pytest.mark.parametrize("held_when_parked", [True, False])
+@pytest.mark.asyncio
+async def test_a_later_page_drops_a_hit_whose_document_hash_is_not_its_heads(
+    monkeypatch: pytest.MonkeyPatch, held_when_parked: bool
+) -> None:
+    """A parked hit keeps the content hash of its document's row, and a later page serves
+    it only while the head that page reads holds that hash. The document of a commit the
+    authority lost is dropped and counted, whether its key's head is an older revision
+    or holds another body under the document's version. A page parked after the loss
+    holds only the first: the head read at parking keeps a hit whose head holds another
+    body under its version off the page, uncounted. The journal alone passes all of
+    them: it holds a revision at or below each document's version."""
+    from server.core import pg
+    from server.memory.app.search import guidance
+    from server.memory.app.search.output import _parked_slice
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    head, lost = "a" * 64, "b" * 64
+    # Per key: its document's version and hash, and its head's version after the loss.
+    docs = {"held": (9, head, 9), "older": (9, lost, 5), "reused": (9, lost, 9)}
+
+    async def _live(org: str, ids: list[Any]) -> set[Any]:
+        return {i for i in ids if i[7] in ("", head)}
+
+    async def _chunks(org: str, ids: list[Any]) -> dict[Any, Any]:
+        return {}
+
+    def _heads(*, after_the_loss: bool) -> Any:
+        async def read(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+            held = {k: docs[k[-1]] for k in keys}
+            return {
+                k: {
+                    "version": at if after_the_loss else version,
+                    "content_sha256": head if after_the_loss else sha,
+                    "status": "active",
+                }
+                for k, (version, sha, at) in held.items()
+            }
+
+        return read
+
+    async def _unknown(org: str, rows: list[Any]) -> list[str]:
+        return ["unknown"] * len(rows)
+
+    monkeypatch.setattr(pg_memory, "live_versions", _live)
+    monkeypatch.setattr(pg_memory, "chunk_heads", _chunks)
+    monkeypatch.setattr(guidance, "guidance_code_states", _unknown)
+    monkeypatch.setattr(guidance, "guidance_source_states", _unknown)
+    hits = []
+    for key, (version, sha, _) in docs.items():
+        hit = _hit(key, version=version)
+        hit._row_content_sha256 = sha
+        hits.append(hit)
+    # The tail as a search parks it: after the head read that records what it served.
+    monkeypatch.setattr(guidance, "guidance_heads", _heads(after_the_loss=not held_when_parked))
+    tail = await guidance.attach_search_guidance(_page_input(3), hits, snapshot_only=True)
+    payload = _parked_page(tail)
+    parked = {row["memory_key"]: row["guidance_content_sha256"] for row in payload["hits"]}
+    # A head that holds another body under the document's version refuses it at parking.
+    lost_keys = ["older", "reused"] if held_when_parked else ["older"]
+    assert parked == {"held": head} | dict.fromkeys(lost_keys, lost)
+
+    monkeypatch.setattr(guidance, "guidance_heads", _heads(after_the_loss=True))
+    served, nxt, dropped = await _parked_slice(_page_input(3), payload, 0, {"n"})
+    assert [h.memory_key for h in served] == ["held"]
+    assert (nxt, dropped) == (-1, len(lost_keys))
 
 
 @pytest.mark.asyncio
@@ -2910,13 +3022,76 @@ async def test_a_trace_leaves_out_the_candidates_the_authority_no_longer_serves(
             content_excerpt=k,
             distance=0.1,
             version=7,
+            content_sha256="c" * 64,
             identity=("a", "u", "s"),
         )
         for k in ("kept", "gone")
     ]
     out = await trace._served(SimpleNamespace(org="o", namespace="n"), hits)
     assert [h.memory_key for h in out] == ["kept"]
-    assert [(h._row_identity, h.version) for h in seen] == [(("a", "u", "s"), 7)] * 2
+    assert [(h._row_identity, h.version, h._row_content_sha256) for h in seen] == [
+        (("a", "u", "s"), 7, "c" * 64)
+    ] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_trace_leaves_out_the_document_of_a_rewrite_the_authority_lost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The trace's statement reads each candidate's content hash and the check sends it
+    to the authority, so ClickHouse's document of a lost rewrite is left out though the
+    journal holds an older revision under its version."""
+    from server.memory.app.retrieval import SearchQuery, vector_search_trace
+    from server.memory.app.search import trace
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    head, lost = "a" * 64, "b" * 64
+    asked: list[Any] = []
+
+    async def _live(org: str, ids: list[Any]) -> set[Any]:
+        asked.extend(ids)
+        return {i for i in ids if i[7] != lost}
+
+    async def _heads(org: str, ids: list[Any]) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(pg_memory, "live_versions", _live)
+    monkeypatch.setattr(pg_memory, "chunk_heads", _heads)
+
+    class _Ch:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return [
+                {
+                    "memory_key": key,
+                    "memory_type": "semantic",
+                    "content_excerpt": key,
+                    "status": "active",
+                    "version": 7,
+                    "content_sha256": sha,
+                    "agent": "a",
+                    "user_id": "u",
+                    "session_id": "s",
+                    "distance": 0.1,
+                    "entity_boost": 0.0,
+                    "rank_score": 0.9,
+                }
+                for key, sha in (("held", head), ("rewritten", lost))
+            ]
+
+    q = SearchQuery(
+        org="o",
+        namespace="n",
+        scope="private",
+        agent="a",
+        embedding_model="m",
+        query_vec=[0.1] * 8,
+        top_k=10,
+    )
+    hits = await vector_search_trace(q, ch=_Ch())
+    out = await trace._served(SimpleNamespace(org="o", namespace="n"), hits)
+    assert [h.memory_key for h in out] == ["held"]
+    assert {i[4]: i[6:] for i in asked} == {"held": (7, head), "rewritten": (7, lost)}
 
 
 @pytest.mark.asyncio

@@ -56,9 +56,11 @@ _EXPECTED_MUTATIONS = Counter(
         ("server/memory/app/extraction_queue.py", "memory_extraction_queue", "UPDATE"): 2,
         ("server/memory/store/blacklist.py", "blacklist", "UPDATE"): 1,
         ("server/memory/store/conflicts.py", "conflict_allowlist", "UPDATE"): 1,
-        ("server/knowledge/store/conversations.py", "conversation_threads", "UPDATE"): 1,
-        # tombstone_thread and conversation.compact's tombstone_messages.
-        ("server/knowledge/store/conversations.py", "conversations", "UPDATE"): 2,
+        # conversation.compact's tombstone_messages.
+        ("server/knowledge/store/conversations.py", "conversations", "UPDATE"): 1,
+        # conversation.undo_import tombstones one page of an import batch per call (<=10 threads,
+        # keys in one bound parameter) and waits, so the next page's read does not return it again.
+        ("server/knowledge/store/conversation_batches.py", "conversations", "UPDATE"): 1,
         # tombstone_by_id writes a versioned row + embeddings cascade, not an
         # ALTER UPDATE.
         # Task inbox plane: the lease table is KeeperMap, so

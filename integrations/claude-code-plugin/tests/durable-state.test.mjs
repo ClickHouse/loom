@@ -52,7 +52,7 @@ test("fixture session id maps to its pinned record file name", () => {
   assert.throws(() => durablePath("other", "x"), /unknown durable state kind/);
 });
 
-test("the fixture is a readable session record: off, two spans, a copied-history bound, no closes", (t) => {
+test("the fixture is a readable session record: off, two spans, a copied-history bound, no closes, a main root", (t) => {
   const env = home(t);
   const fixture = JSON.parse(fs.readFileSync(FIXTURE, "utf8"));
   const file = durablePath("sessions", fixture.session, { env });
@@ -64,6 +64,20 @@ test("the fixture is a readable session record: off, two spans, a copied-history
   assert.equal(got.value.spans.length, 2);
   assert.ok(got.value.inherited_before_ms > 0);
   assert.deepEqual(got.value.closes, []);
+  assert.equal(got.value.main_root, "/home/u/acme");
+});
+
+test("a non-string main_root is unreadable; a record without one, or with an unknown key, reads", (t) => {
+  const env = home(t);
+  const file = durablePath("sessions", "s1", { env });
+  for (const bad of [null, 1, ["/w"], { path: "/w" }]) {
+    assert.equal(writeDurable(file, { ...record("s1"), main_root: bad }), true);
+    assert.equal(readDurable(file).state, "unreadable", JSON.stringify(bad));
+  }
+  assert.equal(writeDurable(file, record("s1")), true);
+  assert.equal(readDurable(file).state, "ok");
+  assert.equal(writeDurable(file, { ...record("s1"), main_root: "", later_field: { x: 1 } }), true);
+  assert.equal(readDurable(file).state, "ok");
 });
 
 test("a missing record reads missing; torn JSON or a wrong shape reads unreadable", (t) => {

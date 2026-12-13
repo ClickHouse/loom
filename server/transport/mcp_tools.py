@@ -41,7 +41,7 @@ from server.memory.domain.context_layout import (
 )
 from server.memory.domain.cut_mark import rest_mark
 from server.operations.base import Operation
-from server.operations.registry import ALL_OPERATIONS
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
@@ -74,13 +74,14 @@ from server.transport.mcp_descriptions import (
 from server.transport.mcp_descriptions import (
     CODING_TOOL_DESCRIPTIONS as _CODING_TOOL_DESCRIPTIONS,
 )
+from server.transport.mcp_descriptions import OP_POINTERS, coding_search_description
 from server.transport.mcp_descriptions import (
     TOOL_DESCRIPTIONS as _TOOL_DESCRIPTIONS,
 )
-from server.transport.mcp_descriptions import coding_search_description
 from server.transport.mcp_op import DESCRIPTOR as LOOM_OP_DESCRIPTOR
 from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
+    callable_on_listing,
     loom_op_description,
     name_ops_for_listing,
     routes_writes,
@@ -183,8 +184,8 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "it before answering any 'what do I / what did we decide / "
                 "why did we / have we discussed X' question.\n\n"
                 "**One call per question.** If the answer is in the response, "
-                "use it; if it is empty, fall through to native memory rather "
-                "than declaring 'nothing in Loom'. Re-call on a NEW question, "
+                "use it; if it is empty, say Loom had nothing and answer from "
+                "this conversation. Re-call on a NEW question, "
                 "never on the same question in the same turn. Cite a knowledge "
                 "hit by its link when it has one, else by its `source_uri`.\n\n"
                 "**Paging.** When `memory.next_page` is set AND the answer is "
@@ -731,6 +732,15 @@ def tools_follow_loading_header(schema_profile: str | None) -> bool:
     return names_plugin_profile(schema_profile)
 
 
+def _without_dead_pointers(text: str, op_name: str, listed: Set[str], *, writes: bool) -> str:
+    """``text`` without each clause pointing at an op (`OP_POINTERS`) the listing's client
+    cannot call."""
+    for target, clause in OP_POINTERS.get(op_name, ()):
+        if not callable_on_listing(OPERATIONS_BY_NAME[target], listed, writes=writes):
+            text = text.replace(clause, "")
+    return text
+
+
 async def _tools_descriptor(
     *, schema_profile: str | None = None, toolset: str | None = None
 ) -> list[dict[str, Any]]:
@@ -757,7 +767,7 @@ async def _tools_descriptor(
     for op in ops:
         custom = _curated_description(toolset, op.name)
         if custom:
-            desc = custom
+            desc = _without_dead_pointers(custom, op.name, listed, writes=writes)
         else:
             desc = (
                 f"Loom operation `{op.name}` "

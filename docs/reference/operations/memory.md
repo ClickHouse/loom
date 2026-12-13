@@ -2525,7 +2525,7 @@ Read loom.search_trace_log for a namespace (requires the telemetry flag).
 
 ## `memory.set`
 
-Save a fact to Loom — shared across every AI tool the user runs; native memory is the Claude-only scratchpad.
+Save a durable fact to Loom, which teammates and the user's other tools share.
 
 `POST /v1/memory.set` · MCP `loom_memory_set` · role `writer` · idempotent
 
@@ -2836,7 +2836,7 @@ Remove the write-time pin from one live memory.
 
 ## `memory.update`
 
-Key-addressed update: the fact changed or got more specific.
+Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call.
 
 `POST /v1/memory.update` · MCP `loom_memory_update` · role `writer` · write
 
@@ -2875,7 +2875,7 @@ Key-addressed update: the fact changed or got more specific.
 
 ## `memory.update_by_id`
 
-Update a memory by UUID with an optimistic concurrency check.
+Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call.
 
 `POST /v1/memory.update_by_id` · MCP `loom_memory_update_by_id` · role `writer` · idempotent
 

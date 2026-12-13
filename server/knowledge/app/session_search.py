@@ -125,6 +125,9 @@ class SessionPage:
     lexical_truncated: bool = False
     # Why the page is empty, in one sentence; '' when it has hits.
     empty_note: str = ""
+    # The caller's writer list the page was read with (`my_writer_list`): whose sessions
+    # the caller may delete (`conversations.deletable_sessions`).
+    mine: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -152,7 +155,9 @@ async def search(q: SessionQuery) -> SessionPage:
         reach = await session_reach(q.org, q.namespaces)
         everyone, mine_only = reach.split(mine=q.mine)
         if not everyone and not mine_only:
-            return SessionPage(hits=[], empty_note=await _empty_note(q, reach, None))
+            return SessionPage(
+                hits=[], empty_note=await _empty_note(q, reach, None), mine=reach.mine
+            )
         window = leg_window(q.top_k)
         turns = _turn_filter(q, reach)
         reachable = [ns for ns in q.namespaces if ns in everyone or ns in mine_only]
@@ -183,7 +188,9 @@ async def search(q: SessionQuery) -> SessionPage:
         hits = await _page(q, reach, ranked=_fused(words.hits, semantic, q))
         metrics.record_session_hits(Counter((h.source, h.match) for h in hits))
         note = "" if hits else await _empty_note(q, reach, words.stats)
-        return SessionPage(hits=hits, lexical_truncated=words.truncated, empty_note=note)
+        return SessionPage(
+            hits=hits, lexical_truncated=words.truncated, empty_note=note, mine=reach.mine
+        )
 
 
 def _turn_filter(q: SessionQuery, reach: Reach) -> TurnFilter:
