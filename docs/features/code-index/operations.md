@@ -822,11 +822,11 @@ before it answers, and escapes every label.
   it imports, labelled `HTTP`, `IDL` or `package` with the call sites summed over the
   routes, types or packages it reaches. A `namespace` you set must be a member, and its
   node is highlighted. A repository node carries no path or line, `as_of` lists each
-  member's indexed commit, and `tier` is `contract`. The diagram is always a lower bound
-  (`contract_match`, `deployment_unknown`): a gateway, a rewrite, a dynamic URL or a
-  client the index does not extract hides an edge. A group with a member you cannot read
-  is refused as for the other group reads
-  ([repository groups](repository-groups.md#a-groups-services)).
+  member's indexed commit, and `tier` is `contract` when an edge is drawn, `""` for a
+  group with none. The diagram is always a lower bound (`contract_match`,
+  `deployment_unknown`): a gateway, a rewrite, a dynamic URL or a client the index does
+  not extract hides an edge. A group with a member you cannot read is refused as for the
+  other group reads ([repository groups](repository-groups.md#a-groups-services)).
 
 `max_nodes` (default 60, at most 200) and `max_edges` (default 120, at most 400) cap the
 drawing. The nodes past the cap fold into one "N more not shown" node, and `omitted_nodes`

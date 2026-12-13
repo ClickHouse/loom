@@ -41,7 +41,6 @@ from server.code.domain.scope import apply_code_scope, set_code_scope
 from server.code.store import repo_groups as group_store
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.observability import degradations
-from server.observability.budget_shape import current_budget_shape
 from server.settings import settings
 
 ORG = "acme"
@@ -264,22 +263,22 @@ def env(monkeypatch):
     return {"repo": repo, "gates": gates, "reads": reads, "traces": traces, "built": built}
 
 
-def _call(**body: Any) -> tuple[CodeDiagramOutput, list[str], str]:
-    """The reply, the request's degradation notes and its budget shape."""
+def _call(**body: Any) -> tuple[CodeDiagramOutput, list[str]]:
+    """The reply and the request's degradation notes."""
     body = {"namespace": API, "kind": "service", "repo_group": "platform", **body}
     return _run(CodeDiagramInput(org=ORG, **body))
 
 
-def _run(inp: CodeDiagramInput, scope: str = "") -> tuple[CodeDiagramOutput, list[str], str]:
+def _run(inp: CodeDiagramInput, scope: str = "") -> tuple[CodeDiagramOutput, list[str]]:
     """`_call` of a validated input, under the MCP connection's code scope naming
     `scope` of ORG when it is set."""
 
-    async def main() -> tuple[CodeDiagramOutput, list[str], str]:
+    async def main() -> tuple[CodeDiagramOutput, list[str]]:
         if scope:
             set_code_scope(f"{ORG}/{scope}")
         degradations.begin()
         out = await h.handle_code_diagram(inp)
-        return out, degradations.current(), current_budget_shape()
+        return out, degradations.current()
 
     return contextvars.copy_context().run(asyncio.run, main())
 
@@ -336,7 +335,7 @@ def test_the_default_a_transport_filled_is_neither_refused_nor_highlighted(env):
     # Over HTTP the transport fills an absent namespace with the deployment's default code
     # namespace only after validation (`gates.with_target`); that one is outside the group.
     bare = CodeDiagramInput(org=ORG, kind="service", repo_group="platform")
-    out, degraded, _ = _run(bare.model_copy(update={"namespace": "code-docs"}))
+    out, degraded = _run(bare.model_copy(update={"namespace": "code-docs"}))
     assert out.nodes == 3 and not any(n.touched for n in out.node_index) and degraded == []
     assert env["traces"][0]["ns"] == "code-docs"
     # another default highlights nothing either, so it is served the same entry
@@ -349,17 +348,17 @@ def test_the_connections_code_scope_is_highlighted_only_when_it_is_a_member(env)
     # named in the arguments it is passed over the same way, since the request cannot
     # tell it from the namespace the scope filled.
     for named in ({}, {"namespace": "code-docs"}):
-        out, _, _ = _run(_over_mcp("code-docs", **named), scope="code-docs")
+        out, _ = _run(_over_mcp("code-docs", **named), scope="code-docs")
         assert out.nodes == 3 and not any(n.touched for n in out.node_index)
     # Any other namespace the arguments name is still checked.
     with pytest.raises(ValidationError, match="'code-other' is not an indexed member"):
         _run(_over_mcp("code-docs", namespace="code-other"), scope="code-docs")
-    out, _, _ = _run(_over_mcp(WEB), scope=WEB)
+    out, _ = _run(_over_mcp(WEB), scope=WEB)
     assert [n.label for n in out.node_index if n.touched] == [WEB]
 
 
 def test_the_reply_draws_every_member_from_one_edge_read(env):
-    out, degraded, shape = _call()
+    out, degraded = _call()
     assert env["reads"] == [{"org": ORG, "members": list(MEMBERS), "limit": service.EDGE_ROWS + 1}]
     assert out.summary == (
         "Service diagram of platform: 3 repositories, 5 contract edges (a lower bound)."
@@ -377,7 +376,7 @@ def test_the_reply_draws_every_member_from_one_edge_read(env):
         ("n2", BILLING, "", 0, False),
         ("n3", WEB, "", 0, False),
     ]
-    assert (out.nodes, out.edges, out.cached, degraded, shape) == (3, 5, False, [], "service")
+    assert (out.nodes, out.edges, out.cached, degraded) == (3, 5, False, [])
     (trace,) = env["traces"]
     assert (trace["route"], trace["query"], trace["ns"], trace["abstain"]) == (
         "diagram_service",
@@ -396,8 +395,8 @@ def test_the_reply_draws_every_member_from_one_edge_read(env):
 
 
 def test_a_second_identical_call_is_served_from_the_process_cache(env):
-    first, _, _ = _call()
-    second, _, _ = _call()
+    first, _ = _call()
+    second, _ = _call()
     assert second.cached and second.mermaid == first.mermaid
     # each call is served a copy of the entry, with its own trace run
     assert not first.cached and second.trace_run_id != first.trace_run_id
@@ -425,7 +424,7 @@ def test_the_group_is_authorized_on_every_call_before_the_cache(env):
 )
 def test_the_requests_namespace_and_caps_key_the_entry(env, change):
     _call()
-    out, _, _ = _call(**change)
+    out, _ = _call(**change)
     assert not out.cached and len(env["reads"]) == 2
 
 
@@ -433,7 +432,7 @@ def test_the_requests_namespace_and_caps_key_the_entry(env, change):
 def test_a_member_whose_graph_stamp_moved_is_a_miss(env, key):
     _call()
     env["repo"].state[WEB][key] = {**env["repo"].state[WEB][key], "value": "d" * 40}
-    out, _, _ = _call()
+    out, _ = _call()
     assert not out.cached and len(env["reads"]) == 2
 
 
@@ -442,7 +441,7 @@ def test_a_stamp_that_moved_during_the_build_is_served_and_not_stored(env):
         env["repo"].state[API]["git_head"]["value"] = "e" * 40
 
     env["built"]["during"] = ingest
-    out, _, _ = _call()
+    out, _ = _call()
     # the reply names the heads it was drawn from, read before the build
     assert out.as_of.split(", ")[0] == f"{API}@{'a' * 12}"
     env["built"]["during"] = None
@@ -455,7 +454,7 @@ def test_a_degraded_build_is_served_with_its_notes_and_not_stored(env):
         degradations.partial("code_index", "contract_edges_capped")
 
     env["built"]["during"] = capped
-    out, degraded, _ = _call()
+    out, degraded = _call()
     assert out.nodes == 3 and degraded == ["code_index: contract_edges_capped"]
     env["built"]["during"] = None
     assert not _call()[0].cached
@@ -464,13 +463,13 @@ def test_a_degraded_build_is_served_with_its_notes_and_not_stored(env):
 def test_an_edge_read_past_its_row_bound_is_noted_and_not_stored(env, monkeypatch):
     # FIVE holds one row more than the bound, the one row the read takes to know it cut some
     monkeypatch.setattr(service, "EDGE_ROWS", len(FIVE) - 1)
-    out, degraded, _ = _call()
+    out, degraded = _call()
     assert out.edges == 5 and degraded == ["code_index: contract_edges_capped"]
     assert not _call()[0].cached
 
 
 def test_an_edge_read_that_fills_its_row_bound_exactly_is_stored(env, monkeypatch):
     monkeypatch.setattr(service, "EDGE_ROWS", len(FIVE))
-    out, degraded, _ = _call()
+    out, degraded = _call()
     assert out.edges == 5 and degraded == []
     assert _call()[0].cached

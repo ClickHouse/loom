@@ -61,7 +61,6 @@ from server.code.domain.units import MCP_REPLY_MAX_CHARS, estimate_tokens, reply
 from server.code.store.index import CodeRepo
 from server.core.errors import LoomServerError, NotFoundError, ValidationError
 from server.observability import degradations
-from server.observability.budget_shape import note_budget_shape
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +106,8 @@ async def handle_code_diagram(input: CodeDiagramInput) -> CodeDiagramOutput:
         graph, input.kind, as_of=at, comment=f"code.diagram {input.kind} at {at[:7]}"
     )
     if keepable and stamp == parts["stamp"]:
-        await DIAGRAM_CACHE.put(org, ns, parts, commit=at, payload=_payload(out))
+        payload = out.model_dump(exclude={"cached", "trace_run_id"})
+        await DIAGRAM_CACHE.put(org, ns, parts, commit=at, payload=payload)
     return _served(input, org, ns, args, out, cached=False, started=started)
 
 
@@ -118,7 +118,6 @@ async def _service(
     before its cache is read, the member `groups.lead_of` picks highlighted, and the
     reply kept only when nothing degraded the build and no member's graph stamp moved
     during it."""
-    note_budget_shape("service")
     group = str(args["repo_group"])
     members = await groups.authorize(org, group, op="code.diagram")
     lead = groups.lead_of(org, group, members, input.named_namespace, op="code.diagram")
@@ -153,11 +152,6 @@ async def _drawn(graph: DiagramGraph, kind: str, *, as_of: str, comment: str) ->
         logger.error("code.diagram %s failed its grammar check: %s", kind, problems[:5])
         raise LoomServerError("diagram failed its grammar check; reported")
     return out
-
-
-def _payload(out: CodeDiagramOutput) -> dict[str, Any]:
-    """What a cache keeps of a reply: all but what each call sets."""
-    return out.model_dump(exclude={"cached", "trace_run_id"})
 
 
 def normalized_args(input: CodeDiagramInput, org: str, ns: str) -> dict[str, Any]:

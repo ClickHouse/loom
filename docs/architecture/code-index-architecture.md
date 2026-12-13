@@ -913,10 +913,11 @@ statements.
   without one. `server/code/app/diagram/service.py` reads every member's index state in
   one statement and folds `contract_edges` (the repository groups architecture) per
   consumer, provider and contract kind, summing the sites of each key. The edge read
-  takes a row for each of the 20,000 provider keys the fold reads, so an edge's count is
-  not cut by another edge's keys, and one row more: a read that returns it notes
-  `code_index: contract_edges_capped`. Every edge is dotted and the reply is a lower
-  bound with tier `contract`.
+  takes up to 20,000 (consumer, provider, kind, key) rows, the size of the provider key
+  cap, plus one: a read that returns the extra row notes
+  `code_index: contract_edges_capped`, and the reply is served but not kept. Every edge
+  is dotted and the reply is a lower bound, with tier `contract` when an edge is drawn
+  and `""` for a group with none.
 - **Reply size.** `fit_to_reply` measures the whole reply as the transport writes it
   (`units.reply_chars`), with the 32-character `trace_run_id` the handler adds, and the
   text in UTF-16 units. It drops nodes and edges from the end of their keep order by the
