@@ -204,7 +204,7 @@ async function main() {
   }
   // The native memory folder as the session found it, and the log of which
   // store each tool call saved to, for the run's close (lib/store-writes.mjs).
-  if (planeEnabled("ledger") && runLedgerEnabled()) startStoreWrites(payload);
+  if (planeEnabled("ledger") && runLedgerEnabled()) startStoreWrites(payload, { forked: view.forked });
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
     scheduleExit(0);

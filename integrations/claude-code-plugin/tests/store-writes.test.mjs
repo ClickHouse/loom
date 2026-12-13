@@ -13,10 +13,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { durablePath, writeDurable } from "../lib/durable-state.mjs";
-import { newRecord } from "../lib/session-lineage.mjs";
+import { newRecord, startSession } from "../lib/session-lineage.mjs";
 import { noteStoreWrite, startStoreWrites, storeWritesAtEnd } from "../lib/store-writes.mjs";
 import { STALE_STATE_MS, sessionStatePath, sweepStaleStateFiles } from "../lib/tmp-state.mjs";
-import { hostEnv } from "./host-env.mjs";
+import { hostEnv, withTmpdir } from "./host-env.mjs";
 
 const SESSION = "store-writes-1";
 const LOOM = "mcp__plugin_clickhouse-loom_loom__";
@@ -186,6 +186,28 @@ test("a resumed session with no files stays no data", (t) => {
   b.begin("resume");
   b.call(`${LOOM}loom_memory_set`);
   assert.deepEqual(fs.readdirSync(b.tmp), []);
+  assert.deepEqual(b.end(), { client: "claude-code", loom: null, native: null, harness: null });
+});
+
+test("a fork its host starts as a resume counts from its own start", (t) => {
+  // Claude Code starts `--resume <id> --fork-session` under a new id with
+  // source "resume", the parent's rows first in its transcript.
+  const b = box(t);
+  const transcript = path.join(b.home, "fork.jsonl");
+  fs.writeFileSync(transcript, `${JSON.stringify({ type: "user", sessionId: "parent" })}\n`);
+  const resume = { session_id: SESSION, cwd: b.start, source: "resume", transcript_path: transcript };
+  const begin = () => {
+    const { forked } = withTmpdir(b.tmp, () => startSession(resume, { env: b.env }));
+    startStoreWrites(resume, { ...b.opts, forked });
+  };
+  begin();
+  assert.equal(fs.readdirSync(b.tmp).length, 2);
+  b.call(`${LOOM}loom_memory_set`);
+  assert.deepEqual(b.end(), { client: "claude-code", loom: 1, native: 0, harness: 0 });
+  // The fork's own resume continues it: with its files gone it stays no data.
+  for (const name of fs.readdirSync(b.tmp)) fs.rmSync(path.join(b.tmp, name));
+  begin();
+  b.call(`${LOOM}loom_memory_set`);
   assert.deepEqual(b.end(), { client: "claude-code", loom: null, native: null, harness: null });
 });
 

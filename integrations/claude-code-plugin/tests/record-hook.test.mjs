@@ -567,6 +567,28 @@ test("PostToolUse notes a store write", async () => {
   }
 });
 
+test("the SessionEnd close carries the session's store-write counts", async () => {
+  // loom-run reads the log at SessionEnd (lib/store-writes.mjs): one Loom
+  // save, and no native folder, so the native counts are not known.
+  const box = sandbox();
+  writeRunBegun(SESSION, `cc-${SESSION}`, { tmp: box.tmp });
+  const log = sessionStatePath("store-writes", SESSION, { ext: ".log", tmp: box.tmp });
+  fs.writeFileSync(log, "v1 \nl\n", { mode: 0o600 });
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const r = await runHook("SessionEnd", box, loom.url);
+    assert.equal(r.code, 0, r.stderr);
+    await arrived(loom, ["run.complete"]);
+    const done = JSON.parse(loom.bodies.find((b) => b.op === "run.complete").raw);
+    assert.deepEqual(done.metadata.store_writes, { client: "claude-code", loom: 1, native: null, harness: null });
+    await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 const SEARCH = {
   abstain: false,
   retrieval_confidence: 0.6,

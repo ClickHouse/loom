@@ -1572,17 +1572,18 @@ they had already run; none had the flag on its first <program> run.` The
   `harness` without the snapshot or when the folder holds more than the scan
   reads, and Codex's `loom` until its hooks saw a Loom tool.
   `lib/store-writes.mjs` keeps two tmp state files per session, both
-  written by a new session's start (a resume or compact writes none, so a
-  session that has none stays no data): the native folder's file list
-  (`loom-native-snap-<hash>.json`, from session start's one read of the
-  folder) and a log whose header names the folder, with one line per counted
-  call (`loom-store-writes-<hash>.log`), appended after a tool call by
-  loom-record under Claude Code and by loom-capture under Codex. Every tool
-  call refreshes both files' times, so the stale-state sweep removes them
-  only after a day without one. A failed call and a call made while the
-  session is off are not counted, and a session that ever went off the
-  record sends no counts. Counting reads file times and sizes and sends
-  nothing; `LOOM_RUN_LEDGER=off` turns it off.
+  written by a new session's start, a fork's included, which Claude Code
+  starts as a resume under a new id (a resume or compact of the same
+  session writes none, so a session that has none stays no data): the
+  native folder's file list (`loom-native-snap-<hash>.json`, from session
+  start's one read of the folder) and a log whose header names the folder,
+  with one line per counted call (`loom-store-writes-<hash>.log`), appended
+  after a tool call by loom-record under Claude Code and by loom-capture
+  under Codex. Every tool call refreshes both files' times, so the
+  stale-state sweep removes them only after a day without one. A failed
+  call and a call made while the session is off are not counted, and a
+  session that ever went off the record sends no counts. Counting reads
+  file times and sizes and sends nothing; `LOOM_RUN_LEDGER=off` turns it off.
 - **loom-validate-gate.** Collects the memory keys this session wrote
   (assistant tool_use blocks naming memory.set / update / update_by_id /
   apply), asks namespace.validate for a report scoped to exactly those keys,

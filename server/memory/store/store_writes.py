@@ -2,7 +2,8 @@
 
 Each closed run of a coding plugin carries `metadata.store_writes` (`server.tasks.app.
 run_privacy`): the agent's saves to Loom, its saves to the client's native memory, and
-the native files the client wrote itself, each a count or null where it was not known.
+the native files new or changed during the session that no edit of its agent names, each
+a count or null where it was not known.
 """
 
 from __future__ import annotations

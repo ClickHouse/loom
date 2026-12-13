@@ -58,9 +58,10 @@ under one of those names can be replaced.
 
 A coding-agent plugin's close sends `store_writes`, which store the session saved to:
 `client` (`claude-code` or `codex`), `loom` (the agent's saves to Loom), `native` (its
-edits to Claude Code auto memory or Codex memories) and `harness` (the native files the
-client wrote itself), each count an integer from 0 to 10,000 or `null` where the plugin
-could not know it ([what Loom counts](../guides/use-loom-with-native-memory.md#what-loom-counts)).
+edits to Claude Code auto memory or Codex memories) and `harness` (native files new or
+changed during the session that no edit of its own agent names), each count an integer
+from 0 to 10,000 or `null` where the plugin could not know it
+([what Loom counts](../guides/use-loom-with-native-memory.md#what-loom-counts)).
 The close keeps that shape, stores an out-of-shape count as `null`, drops counts of
 another client, and sets `owner` to the caller's person tag over any the client sent. A
 `run.begin` that sends the key stores none, and a close that sends none keeps the stored

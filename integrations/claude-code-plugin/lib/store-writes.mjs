@@ -12,9 +12,10 @@
 //                                            counted call: `l` a Loom save, `r` any other
 //                                            Loom tool, `n <rel>` a native file the agent edited
 //
-// A new session's start writes both; a resumed or compacted one counts on in
-// them, and one that has none (it started before counting did, or went a day
-// without a tool call and the stale-state sweep removed them) stays no data.
+// A new session's start writes both, a fork's included; a resumed or
+// compacted one counts on in them, and one that has none (it started before
+// counting did, or went a day without a tool call and the stale-state sweep
+// removed them) stays no data.
 // Each tool call refreshes both files' times, as readRunState does the run's.
 
 import fs from "node:fs";
@@ -61,10 +62,14 @@ function listing(files) {
 }
 
 /** At a new session's start: the native folder's files and the log's header
- *  naming the folder, each written only when the session has none yet. */
-export function startStoreWrites(payload, { client = hookClient(), env = process.env, tmp = os.tmpdir() } = {}) {
+ *  naming the folder, each written only when the session has none yet.
+ *  `forked` (startSession's) marks a fork, which a host may start as a resume. */
+export function startStoreWrites(
+  payload,
+  { client = hookClient(), env = process.env, tmp = os.tmpdir(), forked = false } = {},
+) {
   const sessionId = String(payload?.session_id || "");
-  if (!sessionId || !CLIENTS.has(client) || CONTINUED.has(payload.source)) return;
+  if (!sessionId || !CLIENTS.has(client) || (CONTINUED.has(payload.source) && !forked)) return;
   // One read of the folder, which session start's attention item shares (nativeState's memo).
   const state = nativeState(client, { start: checkoutDir(payload), env });
   const dir = state.known ? state.dir : "";
