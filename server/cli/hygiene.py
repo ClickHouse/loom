@@ -480,7 +480,7 @@ def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     """Re-verify the sagas the ledger holds as `failed`, or with `--completed-since`
     instead the `completed` ones verified since then: the orphan row links, the event
     refs, the rows of the history of shared copies and the parse records and anchors of
-    documents a rollout left (rules 14, 158, 202 and 245 of
+    documents a rollout left (rules 14, 158, 202 and 246 of
     docs/architecture/rolling-upgrades.md) and the read receipts that landed after their
     census (docs/architecture/read-receipts.md).
 
