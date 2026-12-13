@@ -30,6 +30,12 @@ AGENT_NO_TOKEN = (
 )
 
 
+def toml_table(doc: object, key: str) -> dict[str, Any]:
+    """`doc[key]` when both are TOML tables, else an empty one."""
+    value = doc.get(key) if isinstance(doc, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
 def refused_for_agent(source: str) -> bool:
     """Print `AGENT_NO_TOKEN` and answer True when `resolve_token` found no
     token because this is an agent; a command that needs a token then exits 2."""

@@ -42,6 +42,7 @@ from server.cli._client import (
     loom_config,
     resolve_server_url,
     resolve_token,
+    toml_table,
 )
 
 PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
@@ -773,8 +774,18 @@ def codex_checks(
     if not (home / ".codex").is_dir():
         return []
     out: list[Check] = []
-    text = _read(cfg)
-    config = _codex_config(text)
+    try:
+        config = tomllib.loads(_read(cfg))
+    except tomllib.TOMLDecodeError as e:
+        # Codex refuses to start on it, so nothing else here holds.
+        return [
+            (
+                "client:codex:config",
+                FAIL,
+                f"~/.codex/config.toml does not parse ({e}), and Codex does not start "
+                "with it. Fix: correct that line.",
+            )
+        ]
     # With the `loom` marketplace added (a deployment's own included), the
     # plugin add alone installs or turns on the plugin; a cached copy outlives
     # `codex plugin marketplace remove`, so it is no sign of one.
@@ -785,14 +796,15 @@ def codex_checks(
     )
     env = dict(os.environ if env is None else env)
     plugin_url = codex_plugin_mcp_url(home, config)
-    # Codex reads each [mcp_servers.*] entry on its own, so any that reaches this
-    # server serves it, with its own bearer variable.
-    servers = config.get("mcp_servers")
+    # Codex starts each [mcp_servers.*] entry not marked `enabled = false` on its own,
+    # so any of them that reaches this server serves it, with its own bearer variable.
     entry = next(
         (
             e
-            for e in (servers.values() if isinstance(servers, dict) else ())
-            if isinstance(e, dict) and _same_server(str(e.get("url") or ""), base_url)
+            for e in toml_table(config, "mcp_servers").values()
+            if isinstance(e, dict)
+            and e.get("enabled") is not False
+            and _same_server(str(e.get("url") or ""), base_url)
         ),
         None,
     )
@@ -884,16 +896,13 @@ def _codex_config(text: str) -> dict[str, Any]:
 
 def _codex_has_loom(config: dict[str, Any], table: str) -> bool:
     """Whether `table` (`marketplaces`, `mcp_servers`) has a `loom` entry."""
-    entries = config.get(table)
-    return isinstance(entries, dict) and "loom" in entries
+    return "loom" in toml_table(config, table)
 
 
 def _codex_marketplace_is_ours(config: dict[str, Any]) -> bool:
     """Whether the added `loom` marketplace comes from ClickHouse/loom: the
     `owner/name` given, or the git URL Codex records for it."""
-    marketplaces = config.get("marketplaces")
-    entry = marketplaces.get("loom") if isinstance(marketplaces, dict) else None
-    source = entry.get("source") if isinstance(entry, dict) else None
+    source = toml_table(toml_table(config, "marketplaces"), "loom").get("source")
     if not isinstance(source, str):
         return False
     name = source.strip().lower().removesuffix("/").removesuffix(".git")
@@ -901,9 +910,7 @@ def _codex_marketplace_is_ours(config: dict[str, Any]) -> bool:
 
 
 def codex_plugin_enabled(config: dict[str, Any]) -> bool:
-    plugins = config.get("plugins", {})
-    entry = plugins.get("loom@loom", {}) if isinstance(plugins, dict) else {}
-    return isinstance(entry, dict) and entry.get("enabled") is True
+    return toml_table(toml_table(config, "plugins"), "loom@loom").get("enabled") is True
 
 
 def codex_plugin_mcp_url(home: Path, config: dict[str, Any]) -> str:

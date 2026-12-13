@@ -11,7 +11,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from server.cli._client import DEFAULT_BASE_URL, agent_mode, default_base_url, resolve_token
+from server.cli._client import (
+    DEFAULT_BASE_URL,
+    agent_mode,
+    default_base_url,
+    resolve_token,
+    toml_table,
+)
 from server.cli._paths import write_private
 from server.cli.jsonc_edit import JsoncEditError, upsert_nested_key
 from server.code.domain.units import LARGE_REPLY_TOOLS
@@ -291,11 +297,6 @@ def _codex_config_path() -> Path:
     return Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser() / "config.toml"
 
 
-def _toml_table(doc: object, key: str) -> dict[str, Any]:
-    value = doc.get(key) if isinstance(doc, dict) else None
-    return value if isinstance(value, dict) else {}
-
-
 def _indented(toml: str) -> str:
     """TOML text indented for the terminal, its blank rows left empty."""
     return "\n".join(f"    {row}" if row else "" for row in toml.strip("\n").splitlines())
@@ -312,10 +313,10 @@ def _add_codex_tool_limits(path: Path, name: str) -> None:
 
     try:
         text = path.read_bytes().decode("utf-8")
-        server = _toml_table(_toml_table(tomllib.loads(text), "mcp_servers"), name)
+        server = toml_table(toml_table(tomllib.loads(text), "mcp_servers"), name)
         if not server.keys() & {"url", "command"}:
             raise ValueError(f"it holds no [mcp_servers.{name}] server")
-        tools = _toml_table(server, "tools")
+        tools = toml_table(server, "tools")
         missing = [tool for tool in LARGE_REPLY_TOOLS if tool not in tools]
         if not missing:
             return

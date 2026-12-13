@@ -937,11 +937,11 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
     assert _detail(checks, "client:codex:plugin").endswith(
         "Fix: `codex plugin marketplace add ClickHouse/loom && codex plugin add loom@loom`."
     )
-    # A config that does not parse keeps the step.
-    config.write_text("[marketplaces.loom\n")
-    assert "marketplace add ClickHouse/loom && " in _detail(
-        dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:plugin"
-    )
+    # Codex does not start on a config that does not parse, so that is the one line.
+    config.write_text('[mcp_servers.loom]\nurl = "https://loom.test/mcp"\n[marketplaces.loom\n')
+    broken = dc.codex_checks(tmp_path, "https://loom.test")
+    assert _grades(broken) == {"client:codex:config": "FAIL"}
+    assert "does not parse" in _detail(broken, "client:codex:config")
     # With the marketplace added, the plugin add alone turns the plugin on.
     for header in ("[marketplaces.loom]", '  [marketplaces."loom"]'):
         config.write_text(
@@ -1076,6 +1076,14 @@ def test_codex_registration_env_var_is_checked_and_probed(tmp_path: Path) -> Non
     )
     none = dc.codex_checks(tmp_path, "https://loom.test", env={}, post_json=accepted, now=NOW)
     assert "client:codex:mcp-token" not in _grades(none)
+    # An entry marked `enabled = false` is one Codex does not start.
+    (tmp_path / ".codex" / "config.toml").write_text(
+        '[mcp_servers.loom]\nurl = "https://loom.test/mcp"\nenabled = false\n'
+        'bearer_token_env_var = "LOOM_API_KEY"\n'
+    )
+    off = dc.codex_checks(tmp_path, "https://loom.test", env={}, post_json=accepted, now=NOW)
+    assert _grades(off)["client:codex:mcp"] == "WARN"
+    assert "client:codex:mcp-token" not in _grades(off)
     # Another server's entry first: the one that reaches this server is read,
     # with its own bearer variable.
     (tmp_path / ".codex" / "config.toml").write_text(
