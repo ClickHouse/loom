@@ -345,6 +345,11 @@ commits a transactional logical message with the prefix `loom.durable`, so a
 change-data-capture consumer of the database receives one per such read; the boot
 refuses a role that may not write one.
 
+Every Loom connection to this database also turns `jit` off. Its statements are index
+lookups that run in milliseconds, and one that binds a page's worth of users or
+fingerprints is estimated past `jit_above_cost`: compiling it would take longer than
+running it.
+
 `GET /v1/health` reports `storage_authority` and, under Postgres, `pg_ok`; with
 `?include=postgres` also a `postgres` block of `standby`, `parked_deliveries`,
 `parked_audits`, `parked_knowledge_deliveries` and `backlog` (each source's pending

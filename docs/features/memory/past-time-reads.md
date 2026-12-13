@@ -368,9 +368,14 @@ figures of these two tables are single requests on a machine that ran other work
 
 The other statements of a request read the page's own keys: their versions without
 text, the text of the one version each entry serves, the bounds and heads, and the
-erasure ledger with the refusal check. The refusal check reads the refusal scopes of
-every user of the page in the statement that reads the erasure ledger, and sends one
-more statement for the page when any of those users holds a deletion. The figures come
+erasure ledger with the refusal check. With ClickHouse alone, the refusal check reads
+the refusal scopes of every user of the page in the statement that reads the erasure
+ledger, and sends one more statement for the page when any of those users holds a
+deletion, two more when a scope holds a deleted text longer than eight tokens. Under the
+Postgres memory authority the ledger is read alone; the check then sends one statement
+for the sizes of the scopes of every user of the page and, when a scope holds a
+deletion, one statement for each 2,000 pairs of user and fingerprint, with at most one
+round for anchors and one for passages, all on one pooled connection. The figures come
 from `system.query_log`:
 
 ```sql

@@ -563,8 +563,8 @@ transaction: a session-level `SET`, advisory lock or `LISTEN`, or a `WITH HOLD` 
 on a connection of its own. `tests/unit/test_pg_pooled_session_state.py` counts these
 statements in each file; it does not see a `SET` built elsewhere and passed by name, and a
 temporary table without `ON COMMIT DROP` and an SQL `PREPARE` are left to review. The driver
-turns `jit` off for its type lookups and restores it after them, so a lookup cut off between
-the two outside a transaction leaves `jit` off for that session.
+turns `jit` off for its type lookups and restores the session's value after them; every
+Loom session starts with `jit` off, so neither changes it.
 
 Since a release sends nothing, a checkout costs no round trip, and the cost of a request's
 Postgres work is its statements. A request's `Server-Timing` `pg` metric and its ledger

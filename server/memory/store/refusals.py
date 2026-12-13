@@ -4,7 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -1091,6 +1099,246 @@ async def refused_sized(
     for at, position in enumerate(scans):
         matched[position] = at in found
     return matched
+
+
+# Under the Postgres authority a read of the past probes every served key at once
+# (`refused_values_many`). A user's own scopes (`identity`, `erased_identity`) are read
+# through the primary key. The `user_id` and namespace scopes hold each recorded row's
+# own user, so they are read without it, through memory_refusals_by_fingerprint and
+# memory_refusals_by_anchor; their text keys are in the C collation, so a comparison
+# names it. Each lookup is a subquery that descends one index once per scope or tuple:
+# a min() or an aggregate over a key prefix, or a LIMIT 1 under the whole key. An EXISTS
+# or a LIMIT 1 under a prefix lets the planner read a scope's whole range instead.
+
+# Each refusal scope of the users $3 that holds a row, its literal lengths and its
+# shortest anchor no longer than the longest text $4, as `sizes_of` reads them. A length
+# costs one index descent: any up to ANCHOR ($5), and a longer one only where an
+# 'unmarked' hint says the scope holds such a literal without its mark
+# (docs/architecture/memory-consent.md).
+_PG_SIZES = """
+WITH RECURSIVE
+own AS MATERIALIZED (
+    SELECT k AS scope_kind, u AS holder
+    FROM unnest($3::text[]) AS u CROSS JOIN unnest(ARRAY['identity', 'erased_identity']) AS k
+    WHERE (SELECT min(r.kind) FROM loom.memory_refusals r
+        WHERE r.org = $1 AND r.scope_kind = k AND r.scope_value = $2
+        AND r.user_id = u) IS NOT NULL
+),
+wide AS MATERIALIZED (
+    SELECT s.scope_kind, s.scope_value, s.holder
+    FROM (SELECT 'user_id'::text, u, u FROM unnest($3::text[]) AS u
+        UNION ALL SELECT 'namespace', $2::text, '') AS s(scope_kind, scope_value, holder)
+    WHERE (SELECT min(r.kind COLLATE "C") FROM loom.memory_refusals r
+        WHERE r.org = $1 AND r.scope_kind COLLATE "C" = s.scope_kind
+        AND r.scope_value COLLATE "C" = s.scope_value) IS NOT NULL
+),
+bands(kind, after, upto) AS (
+    VALUES ('literal'::text, 0, least($4::integer, $5::integer)),
+        ('unmarked', $5::integer, $4::integer)
+),
+own_lengths(scope_kind, holder, kind, upto, units) AS (
+    SELECT o.scope_kind, o.holder, b.kind, b.upto, (SELECT min(r.units)
+        FROM loom.memory_refusals r WHERE r.org = $1 AND r.scope_kind = o.scope_kind
+        AND r.scope_value = $2 AND r.user_id = o.holder AND r.kind = b.kind
+        AND r.units > b.after AND r.units <= b.upto)
+    FROM own o CROSS JOIN bands b
+    UNION ALL
+    SELECT l.scope_kind, l.holder, l.kind, l.upto, (SELECT min(r.units)
+        FROM loom.memory_refusals r WHERE r.org = $1 AND r.scope_kind = l.scope_kind
+        AND r.scope_value = $2 AND r.user_id = l.holder AND r.kind = l.kind
+        AND r.units > l.units AND r.units <= l.upto)
+    FROM own_lengths l WHERE l.units IS NOT NULL
+),
+wide_lengths(scope_kind, scope_value, holder, kind, upto, units) AS (
+    SELECT w.scope_kind, w.scope_value, w.holder, b.kind, b.upto, (SELECT min(r.units)
+        FROM loom.memory_refusals r WHERE r.org = $1
+        AND r.scope_kind COLLATE "C" = w.scope_kind
+        AND r.scope_value COLLATE "C" = w.scope_value AND r.kind COLLATE "C" = b.kind
+        AND r.units > b.after AND r.units <= b.upto)
+    FROM wide w CROSS JOIN bands b
+    UNION ALL
+    SELECT l.scope_kind, l.scope_value, l.holder, l.kind, l.upto, (SELECT min(r.units)
+        FROM loom.memory_refusals r WHERE r.org = $1
+        AND r.scope_kind COLLATE "C" = l.scope_kind
+        AND r.scope_value COLLATE "C" = l.scope_value AND r.kind COLLATE "C" = l.kind
+        AND r.units > l.units AND r.units <= l.upto)
+    FROM wide_lengths l WHERE l.units IS NOT NULL
+)
+SELECT scope_kind AS held_kind, holder, 'value' AS kind, 0 AS units FROM own
+UNION ALL SELECT scope_kind, holder, 'value', 0 FROM wide
+UNION ALL SELECT scope_kind, holder, 'literal', units FROM own_lengths WHERE units IS NOT NULL
+UNION ALL SELECT scope_kind, holder, 'literal', units FROM wide_lengths WHERE units IS NOT NULL
+UNION ALL SELECT o.scope_kind, o.holder, 'anchor', a.units FROM own o
+    CROSS JOIN LATERAL (SELECT min(r.units) AS units FROM loom.memory_refusals r
+        WHERE r.org = $1 AND r.scope_kind = o.scope_kind AND r.scope_value = $2
+        AND r.user_id = o.holder AND r.kind = 'anchor' AND r.units <= $4) AS a
+    WHERE a.units IS NOT NULL
+UNION ALL SELECT w.scope_kind, w.holder, 'anchor', a.units FROM wide w
+    CROSS JOIN LATERAL (SELECT min(r.units) AS units FROM loom.memory_refusals r
+        WHERE r.org = $1 AND r.scope_kind COLLATE "C" = w.scope_kind
+        AND r.scope_value COLLATE "C" = w.scope_value AND r.kind COLLATE "C" = 'anchor'
+        AND r.units <= $4) AS a
+    WHERE a.units IS NOT NULL
+"""
+
+# The fingerprints a scope holds, each lookup stopping at its first entry: per (scope,
+# user, fingerprint) in a user's own scopes, by the whole primary key; per (user,
+# fingerprint) in the scope of a deletion of that user everywhere; per fingerprint in
+# the namespace's own scope.
+_PG_CANDIDATES = """
+SELECT t.scope_kind AS held_kind, t.user_id AS holder, t.kind, t.units, t.digest
+FROM unnest($3::text[], $4::text[], $5::text[], $6::integer[], $7::text[])
+    AS t(scope_kind, user_id, kind, units, digest)
+CROSS JOIN LATERAL (SELECT 1 FROM loom.memory_refusals r
+    WHERE r.org = $1 AND r.scope_kind = t.scope_kind AND r.scope_value = $2
+    AND r.user_id = t.user_id AND r.kind = t.kind AND r.units = t.units
+    AND r.digest = t.digest
+    LIMIT 1) AS hit
+UNION ALL
+SELECT 'user_id', t.scope_value, t.kind, t.units, t.digest
+FROM unnest($8::text[], $9::text[], $10::integer[], $11::text[])
+    AS t(scope_value, kind, units, digest)
+CROSS JOIN LATERAL (SELECT 1 FROM loom.memory_refusals r
+    WHERE r.org = $1 AND r.scope_kind COLLATE "C" = 'user_id'
+    AND r.scope_value COLLATE "C" = t.scope_value AND r.kind COLLATE "C" = t.kind
+    AND r.units = t.units AND r.digest COLLATE "C" = t.digest
+    LIMIT 1) AS hit
+UNION ALL
+SELECT 'namespace', '', t.kind, t.units, t.digest
+FROM unnest($12::text[], $13::integer[], $14::text[]) AS t(kind, units, digest)
+CROSS JOIN LATERAL (SELECT 1 FROM loom.memory_refusals r
+    WHERE r.org = $1 AND r.scope_kind COLLATE "C" = 'namespace'
+    AND r.scope_value COLLATE "C" = $2 AND r.kind COLLATE "C" = t.kind
+    AND r.units = t.units AND r.digest COLLATE "C" = t.digest
+    LIMIT 1) AS hit
+"""
+
+# The lengths of the anchors no longer than the longest text ($3) a scope holds under
+# each digest, the same three lookups through memory_refusals_by_anchor: its digest
+# leads the units, which the lookup bounds only from above. `kind = 'anchor'` is in the
+# column's own collation, so the planner proves the index's predicate from it.
+_PG_ANCHORS = """
+SELECT t.scope_kind AS held_kind, t.user_id AS holder, t.digest, a.units
+FROM unnest($4::text[], $5::text[], $6::text[]) AS t(scope_kind, user_id, digest)
+CROSS JOIN LATERAL (SELECT array_agg(r.units) AS units FROM loom.memory_refusals r
+    WHERE r.org = $1 AND r.scope_kind COLLATE "C" = t.scope_kind
+    AND r.scope_value COLLATE "C" = $2 AND r.digest COLLATE "C" = t.digest
+    AND r.user_id = t.user_id AND r.kind = 'anchor' AND r.units <= $3) AS a
+WHERE a.units IS NOT NULL
+UNION ALL
+SELECT 'user_id', t.scope_value, t.digest, a.units
+FROM unnest($7::text[], $8::text[]) AS t(scope_value, digest)
+CROSS JOIN LATERAL (SELECT array_agg(r.units) AS units FROM loom.memory_refusals r
+    WHERE r.org = $1 AND r.scope_kind COLLATE "C" = 'user_id'
+    AND r.scope_value COLLATE "C" = t.scope_value AND r.digest COLLATE "C" = t.digest
+    AND r.kind = 'anchor' AND r.units <= $3) AS a
+WHERE a.units IS NOT NULL
+UNION ALL
+SELECT 'namespace', '', t.digest, a.units
+FROM unnest($9::text[]) AS t(digest)
+CROSS JOIN LATERAL (SELECT array_agg(r.units) AS units FROM loom.memory_refusals r
+    WHERE r.org = $1 AND r.scope_kind COLLATE "C" = 'namespace'
+    AND r.scope_value COLLATE "C" = $2 AND r.digest COLLATE "C" = t.digest
+    AND r.kind = 'anchor' AND r.units <= $3) AS a
+WHERE a.units IS NOT NULL
+"""
+
+# The (user, fingerprint) or (user, anchor) pairs one statement binds, the fingerprints
+# `_found_postgres` binds for one scope; each pair binds up to four tuples.
+# not a setting: it bounds one statement's parameters.
+_PG_PAIRS = 2000
+
+_Pair = tuple[str, tuple[Any, ...]]
+
+
+def _pairs(
+    probes: Sequence[ReadProbe], items: Sequence[Iterable[tuple[Any, ...]]]
+) -> dict[_Pair, bool]:
+    """Each (user, item) of the probes' own `items`, and whether a probe of that user
+    that holds it is not erasure-only, so a point deletion's row can refuse it."""
+    pairs: dict[_Pair, bool] = {}
+    for probe, own in zip(probes, items, strict=True):
+        for item in own:
+            pair = (probe.key[2], item)
+            pairs[pair] = pairs.get(pair, False) or not probe.erasure_only
+    return pairs
+
+
+def _chunked(pairs: dict[_Pair, bool]) -> Iterator[list[_Pair]]:
+    ordered = sorted(pairs)
+    for start in range(0, len(ordered), _PG_PAIRS):
+        yield ordered[start : start + _PG_PAIRS]
+
+
+def _legs(pairs: dict[_Pair, bool], chunk: list[_Pair]) -> list[list[Any]]:
+    """The arrays `_PG_CANDIDATES` and `_PG_ANCHORS` bind for `chunk`: (scope, user, item)
+    of the users' own scopes, (user, item) of their scopes everywhere, and each distinct
+    item once for the namespace's scope."""
+    own = [("erased_identity", user, *item) for user, item in chunk]
+    own += [("identity", user, *item) for user, item in chunk if pairs[(user, item)]]
+    wide = [(user, *item) for user, item in chunk]
+    shared = sorted({item for _, item in chunk})
+    return [list(column) for rows in (own, wide, shared) for column in zip(*rows, strict=True)]
+
+
+async def _found_many_postgres(
+    conn: Any,
+    probes: Sequence[ReadProbe],
+    scope: tuple[str, str],
+    candidates: Sequence[Sequence[refusals.Fingerprint]],
+) -> set[int]:
+    """The positions of the probes whose scope holds one of the probe's own `candidates`:
+    `_found_in_scopes` on Postgres, a statement per `_PG_PAIRS` (user, fingerprint)
+    pairs."""
+    own = [set(mine) for mine in candidates]
+    pairs = _pairs(probes, own)
+    found: set[int] = set()
+    for chunk in _chunked(pairs):
+        for r in await conn.fetch(_PG_CANDIDATES, *scope, *_legs(pairs, chunk)):
+            fingerprint = (str(r["kind"]), int(r["units"]), str(r["digest"]))
+            found.update(
+                at
+                for at in _reached(probes, str(r["held_kind"]), str(r["holder"]))
+                if fingerprint in own[at]
+            )
+    return found
+
+
+async def _matched_postgres(conn: Any, probes: Sequence[ReadProbe]) -> list[bool]:
+    """For each of `probes`, what `_matches_postgres` answers for its key without waiting:
+    one statement reads the sizes of every probe's scopes, then, for the probes whose
+    scopes hold a row, their candidates, the anchors of those still unmatched and the
+    passages the anchors found, `_matched_in_scopes` on Postgres."""
+    params = _scopes_params(probes, sorted({probe.key[2] for probe in probes}))
+    scope = (params["org"], params["ns"])
+    rows = await conn.fetch(_PG_SIZES, *scope, params["uids"], params["max"], refusals.ANCHOR)
+    sizes = sizes_of(probes, [(r["held_kind"], r["holder"], r["kind"], r["units"]) for r in rows])
+    scans = [
+        _scans(list(probe.inspected), own) if own else []
+        for probe, own in zip(probes, sizes, strict=True)
+    ]
+    found = await _found_many_postgres(conn, probes, scope, [_candidates(own) for own in scans])
+    unmatched = [[] if at in found else own for at, own in enumerate(scans)]
+    anchors = _pairs(probes, [[(digest,) for digest in _anchors(own)] for own in unmatched])
+    hits: list[set[tuple[int, str]]] = [set() for _ in probes]
+    for chunk in _chunked(anchors):
+        for r in await conn.fetch(_PG_ANCHORS, *scope, params["max"], *_legs(anchors, chunk)):
+            for at in _reached(probes, str(r["held_kind"]), str(r["holder"])):
+                hits[at].update((int(units), str(r["digest"])) for units in r["units"])
+    passages = [_passages(own, hits[at]) for at, own in enumerate(unmatched)]
+    found |= await _found_many_postgres(conn, probes, scope, passages)
+    return [at in found for at in range(len(probes))]
+
+
+async def refused_values_many(probes: Sequence[ReadProbe]) -> list[bool]:
+    """For each of `probes`, all of one namespace, whether the Postgres refusal policy of
+    its key matches any of its values: `refused_values` for many keys on one connection,
+    in a number of statements bounded by the pairs of user and fingerprint, not by the
+    users. No connection is taken when no probe has a value."""
+    if not any(probe.inspected for probe in probes):
+        return [False] * len(probes)
+    async with pg.connection() as conn:
+        return await _matched_postgres(conn, probes)
 
 
 async def without_forgotten[T](

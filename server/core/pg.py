@@ -519,6 +519,10 @@ def _session_settings(statement_timeout_ms: int) -> dict[str, str]:
         "default_transaction_isolation": "read committed",
         "statement_timeout": str(statement_timeout_ms),
         "idle_in_transaction_session_timeout": idle_timeout_ms(),
+        # Loom's statements are index lookups that run in milliseconds. One that binds a
+        # few hundred tuples is estimated past `jit_above_cost`, and compiling it would
+        # take longer than running it, on every execution.
+        "jit": "off",
         **DEAD_CLIENT_CHECKS,
     }
 
