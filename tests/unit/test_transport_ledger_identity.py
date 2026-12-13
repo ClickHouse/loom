@@ -3,10 +3,11 @@ ledger row, on both transports.
 
 The op ledger row is filed under `ledger_identity`: the agent, user and session the
 request names, and for a token pinned to a user that user, whatever the request names.
-Each transport publishes the same agent, user and session for the request's spans and
-its model calls, with the token's subject for a request whose ledger user is unset. The
-tenant of the published identity is the one the gate authorized. The budget row of a
-call names the ledger row's agent.
+Over HTTP the request's spans and its model calls carry that row's agent, user and
+session; over MCP the validated input's fields come first and the row's fill what the
+input leaves out. A request whose ledger user is unset is published under the token's
+subject. The tenant of the published identity is the one the gate authorized. The budget
+row of a call names the ledger row's agent.
 """
 
 from __future__ import annotations
