@@ -120,7 +120,7 @@ async def handle_set(input: OrgSsoSetInput) -> OrgSsoSetOutput:
     if written is None:
         raise NotFoundError(f"the org has no connection {input.connection_id!r}")
     out = await _output(org)
-    return OrgSsoSetOutput(**out.model_dump(), connection_id=written.connection_id)
+    return OrgSsoSetOutput(**dict(out), connection_id=written.connection_id)
 
 
 async def handle_get(input: OrgSsoGetInput) -> OrgSsoOutput:
