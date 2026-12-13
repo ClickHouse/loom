@@ -54,7 +54,6 @@ def stub_writes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         *,
         admission,
         over=0,
-        sources_added=0,
         retire_older=False,
         built_from="",
         chunked=False,

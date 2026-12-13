@@ -564,17 +564,14 @@ class AuthSettings(BaseModel):
     # Hours an org's owner claim stays redeemable, from 1 to 720 (30 days); a platform
     # admin reissues an expired one (org.update reissue_owner_claim).
     org_owner_claim_ttl_hours: Annotated[int, LIVE] = Field(default=72, ge=1, le=720)
-    # Live memories one org may hold; 0 = no limit. A per-org limit set through
-    # /v1/admin/tenant_quota.set replaces it. Org sign-up needs this and the next one set.
+    # Live memories one org may hold under the Postgres memory authority; 0 = no limit. A
+    # per-org limit set through /v1/admin/tenant_quota.set replaces it. Org sign-up there
+    # needs this and the next one set.
     org_default_max_memories: Annotated[int, LIVE] = Field(default=0, ge=0)
-    # Live knowledge sources one org may hold, each at most knowledge_ingest_max_chunks
-    # chunks; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set replaces it.
+    # Live knowledge sources one org may hold under the Postgres memory authority, each at
+    # most knowledge_ingest_max_chunks chunks; 0 = no limit. A per-org limit set through
+    # /v1/admin/tenant_quota.set replaces it.
     org_default_max_documents: Annotated[int, LIVE] = Field(default=0, ge=0)
-    # Seconds between counts of every org's live memories and sources, with no router
-    # under the ClickHouse authority; counted only while a limit is set. At least 60.
-    org_usage_measure_interval_s: int = Field(default=300, ge=60)
-    # Seconds between each process's reads of those counts, at least 5.
-    org_usage_refresh_s: int = Field(default=30, ge=5)
     # Seconds between recounts of an org's live memories and sources under the Postgres
     # authority, which correct its usage counters; at least 3600. An org is first counted
     # once it changes what it holds, and its limit is checked from then on.
@@ -846,6 +843,9 @@ class ClickHouseSettings(BaseModel):
     ch_cluster: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]*$")] = "default"
     # Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off).
     ch_secure: bool | None = None
+    # Set to true for replicated MergeTree tables. Create both databases as `Replicated` first.
+    # When unset, follow the `_migrations` engine or use the original DDL on a fresh install.
+    ch_replicated_mergetree: bool | None = None
     # Append `sql:<shape12> <first 200 chars>` of each statement to its
     # `log_comment` ("<op> <request_id>"), so query_log rows group by shape.
     # A statement that carries a secret, or one run as the analyst, gets its
@@ -7078,6 +7078,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # replica-restart worst case). `message` also ranks templates in Python.
     "code.grep": 600,
     "code.history": 300,
+    # <= 200 events checked in memory + the hook-events insert wait
+    "code.hook_events": 300,
     # Two edge hops + test map + PR co-change.
     "code.impact": 1500,
     "code.index_errors": 400,
@@ -7213,9 +7215,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # of the ids are not pinned and the served days of the facts listed for their
     # readers; the pinned rows, the lengths of their values,
     # the guide, the usage probe and the pins' `used` labels of the last 30 days. Then
-    # the revisions and hashed values of the facts the lists show. For a namespace in
-    # `assist` mode, four more: the mode, the pending proposals without their values,
-    # the guide and the namespace's last 100 pass rows.
+    # the revisions and hashed values of the facts the lists show. In every mode, three
+    # more: the namespace's last 100 pass rows and its last 100 request rows, which hold
+    # the stored opinions, and one count over the namespace's decided drafts; a
+    # namespace with stored opinions adds one read of the audit log for each slice of
+    # their proposals' ids. For a namespace in `assist` mode, three more: the mode, the
+    # pending proposals without their values and the guide.
     "curator.status": 1500,
     "decision.chain": 500,
     "decision.outcome": 1500,
@@ -7912,6 +7917,15 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # runs in no definition answered, read eight at a time: about 2 x the 9.9 s maximum
     # measured with the setting at its largest (64), `at_commit` and lessons.
     "code.edit_context": {"diff_batch": 19200, "named_batch": 1600},
+    # "group": code.callers and code.impact given `repo_group`: the group's authorization,
+    # then the walk beside the cross-repository leg (two facet reads, one match and one
+    # chunk read, and up to three chunk reads for a handler registered by name), which is
+    # cut at 1.5 s (`cross_repo.CROSS_REPO_DEADLINE_S`) and then answers `deadline`.
+    # 200 warm calls on the acceptance fixture measured p99 164 ms for code.callers and
+    # 86 ms for code.impact, the leg's own p99 51 and 75 ms, and each leg statement's p99
+    # at most 15 ms. The fixture's statements read at most 52 rows, so each shape is the
+    # op's own budget plus 500 ms for the leg over a larger group.
+    "code.callers": {"group": 900},
     # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
     # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in
     # `latency_budget_overrides` (`{"code.symbol": "2x"}`), which scales every shape.
@@ -7924,6 +7938,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
         "lead": 1000,
         "message": 2000,
     },
+    # "group": as code.callers' above.
+    "code.impact": {"group": 2000},
     "code.search": {
         "group": 3500,
         "hybrid": 1500,

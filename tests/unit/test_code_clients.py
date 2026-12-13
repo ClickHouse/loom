@@ -4,6 +4,7 @@ is attributed to, the six clients with a code hook, and the docs table built fro
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from server.code.domain import clients
 from server.observability import invocation
@@ -69,7 +70,7 @@ def test_the_plugin_clients_get_their_hook_from_the_plugin():
 
 
 def test_the_client_table_has_one_aligned_row_per_hook_client():
-    text = clients.render_client_table()
+    text = clients.render_client_table(clients.HOOK_CLIENTS)
     rows = text.splitlines()
     assert len(rows) == 2 + len(clients.HOOK_CLIENTS)
     assert rows[0].startswith("| Client ") and "| Versions checked |" in rows[0]
@@ -88,4 +89,18 @@ def test_the_client_table_has_one_aligned_row_per_hook_client():
     ]
     assert by_label["Cursor (Grok Build)"][1:4] == ["experimental", "`Shell`, `Grep`", "`Read`"]
     assert by_label["Codex"][5] == "0.177.3"
-    assert text == clients.render_client_table(), "the render is deterministic"
+    assert text == clients.render_client_table(clients.HOOK_CLIENTS), "the render is deterministic"
+    only = clients.render_client_table({"codex"}).splitlines()
+    assert len(only) == 3 and only[2].startswith("| Codex "), "only the clients named"
+
+
+def test_the_docs_hold_the_rendered_client_table():
+    """The page lists the clients whose hook ships: those with a plugin adapter."""
+    root = Path(__file__).resolve().parents[2]
+    adapters = root / "integrations" / "claude-code-plugin" / "lib" / "adapters"
+    shipped = {p.stem for p in adapters.glob("*.mjs")}
+    assert shipped and shipped <= set(clients.HOOK_CLIENTS), shipped
+    page = (root / "docs" / "features" / "code-index" / "agent-use.md").read_text()
+    between = page.split("<!-- client-table:start -->", 1)[1].split("<!-- client-table:end -->")[0]
+    rendered = clients.render_client_table(shipped)
+    assert between.strip() == rendered, f"paste between the client-table markers:\n{rendered}"

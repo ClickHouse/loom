@@ -33,6 +33,7 @@ from typing import Any, Literal
 
 from server.core import readiness
 from server.core.errors import caller_text
+from server.core.ttl_cache import TtlCache
 from server.llm import customer
 from server.memory.store.rows import next_version
 from server.observability import degradations
@@ -410,11 +411,14 @@ _calibration_hash = ""
 # CH down): one WARNING per process, then the local probe serves.
 _shared_read_warned = False
 
-# Per-namespace overrides, populated lazily by get_namespace_calibration.
-_ns_overrides: dict[tuple[str, str], CalibrationResult | None] = {}
-# (org, namespace) -> (cached None at, the failed read's text or "" for no row)
-_ns_negative_at: dict[tuple[str, str], tuple[float, str]] = {}
-_ns_found_at: dict[tuple[str, str], float] = {}
+# Per-namespace overrides, populated lazily by get_namespace_calibration: (org, namespace)
+# -> (read at, the override or None, the failed read's text or ""). A None (no row, or a
+# failed read) is kept for the miss TTL; each reader checks the stamp against the live TTL.
+_ns_calibrations: TtlCache[tuple[str, str], tuple[float, CalibrationResult | None, str]] = TtlCache(
+    lambda: settings.memory_calibration_namespace_ttl_s,
+    name="memory.namespace_calibrations",
+    maxsize=50_000,
+)
 
 
 def get_calibration() -> CalibrationResult | None:
@@ -624,10 +628,7 @@ def stop_refresh_loop() -> None:
 
 def clear_ns_overrides() -> None:
     """Drop the per-NS cache so the next read fetches fresh from CH."""
-    global _ns_overrides
-    _ns_overrides = {}
-    _ns_negative_at.clear()
-    _ns_found_at.clear()
+    _ns_calibrations.clear()
 
 
 def namespace_calibration_row(org: str, namespace: str, c: CalibrationResult) -> dict[str, Any]:
@@ -716,20 +717,17 @@ async def get_namespace_calibration(org: str, namespace: str) -> CalibrationResu
     `memory_calibration_namespace_ttl_s`, so a row written on another replica serves here within it.
     """
     key = (org, namespace)
-    if key in _ns_overrides:
-        cached = _ns_overrides[key]
+    hit = _ns_calibrations.get(key)
+    if hit is not None:
+        at, cached, failure = hit
+        age = time.monotonic() - at
         if cached is not None:
-            if (
-                time.monotonic() - _ns_found_at.get(key, 0.0)
-                < settings.memory_calibration_namespace_ttl_s
-            ):
+            if age < settings.memory_calibration_namespace_ttl_s:
                 return cached
-        else:
-            at, failure = _ns_negative_at.get(key, (0.0, ""))
-            if time.monotonic() - at < settings.memory_calibration_namespace_miss_ttl_s:
-                if failure:  # each read served from a failed lookup names it
-                    degradations.partial("memory", "namespace_calibration_unread", failure)
-                return None
+        elif age < settings.memory_calibration_namespace_miss_ttl_s:
+            if failure:  # each read served from a failed lookup names it
+                degradations.partial("memory", "namespace_calibration_unread", failure)
+            return None
 
     try:
         from server.core.ch import get_client
@@ -756,8 +754,7 @@ async def get_namespace_calibration(org: str, namespace: str) -> CalibrationResu
         # on every search.
         log.debug("ns calibration lookup failed (%s); caching None briefly", e)
         degradations.partial("memory", "namespace_calibration_unread", e)
-        _ns_overrides[key] = None
-        _ns_negative_at[key] = (time.monotonic(), caller_text(e))
+        _miss(key, caller_text(e))
         return None
 
     # A row written under another embedding space (another model, or the same label at
@@ -765,8 +762,7 @@ async def get_namespace_calibration(org: str, namespace: str) -> CalibrationResu
     # the cluster calibration serves until the namespace is recalibrated.
     served = _served_model()
     if row is None or not _row_names_served_space(str(row["embedder_model"]), served):
-        _ns_overrides[key] = None
-        _ns_negative_at[key] = (time.monotonic(), "")
+        _miss(key, "")
         return None
 
     result = CalibrationResult(
@@ -788,9 +784,13 @@ async def get_namespace_calibration(org: str, namespace: str) -> CalibrationResu
         embedder_model=served,
         is_fake=False,
     )
-    _ns_overrides[key] = result
-    _ns_found_at[key] = time.monotonic()
+    _ns_calibrations.put(key, (time.monotonic(), result, ""))
     return result
+
+
+def _miss(key: tuple[str, str], failure: str) -> None:
+    ttl = settings.memory_calibration_namespace_miss_ttl_s
+    _ns_calibrations.put(key, (time.monotonic(), None, failure), ttl_s=ttl)
 
 
 # Effective-threshold helpers. Resolution: per-namespace override →

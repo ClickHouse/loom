@@ -791,7 +791,6 @@ async def test_refresh_writes_last_refresh_breadcrumb(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(refresh_mod, "CodeRepo", _R)
     monkeypatch.setattr(refresh_mod, "_settle_links", _no_links)
-    monkeypatch.setattr(refresh_mod, "_REFRESH_LOCKS", {})
     monkeypatch.setattr(refresh_mod, "_take_lease", _no_lease)
     monkeypatch.setattr(worker_mod, "run_pass", _pass)
     out = await refresh_mod.handle_code_refresh(

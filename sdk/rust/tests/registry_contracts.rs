@@ -11679,6 +11679,11 @@ fn code_callers() {
         "code.callers:candidate_sites"
     );
     assert_eq!(
+        encoded["cross_repo"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.callers:cross_repo"
+    );
+    assert_eq!(
         encoded["trace_run_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.callers:trace_run_id"
@@ -11789,6 +11794,11 @@ fn code_callees() {
         "code.callees:candidate_sites"
     );
     assert_eq!(
+        encoded["cross_repo"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.callees:cross_repo"
+    );
+    assert_eq!(
         encoded["trace_run_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.callees:trace_run_id"
@@ -11869,6 +11879,11 @@ fn code_impact() {
         encoded["causes"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.impact:causes"
+    );
+    assert_eq!(
+        encoded["cross_repo"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.impact:cross_repo"
     );
     assert_eq!(
         encoded["by_hop_counts"],
@@ -14702,6 +14717,22 @@ fn code_diagram() {
         encoded["trace_run_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.diagram:trace_run_id"
+    );
+}
+#[test]
+fn code_hook_events() {
+    let value: clickhouse_loom::CodeHookEventsInput =
+        serde_json::from_str("{\"session_id\":\"sample\",\"events\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeHookEventsOutput =
+        serde_json::from_str("{\"recorded\":1,\"dropped\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["dropped_reasons"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.hook_events:dropped_reasons"
     );
 }
 #[test]

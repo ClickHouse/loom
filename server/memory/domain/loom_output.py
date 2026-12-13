@@ -15,7 +15,8 @@ from typing import Any
 # The fixed prefixes Loom's plugin and server print into a session. A
 # transcript chunk carrying one is Loom quoting itself.
 LOOM_OUTPUT_RE = re.compile(
-    r"loom-code-shunt:|Loom test gate|Loom validate gate:|Loom task inbox:|"
+    r"loom-code-shunt:|Answered from the Loom code index at |"
+    r"Loom test gate|Loom validate gate:|Loom task inbox:|"
     r"# Loom memory primer|# Loom code index|Loom mentor [—(]|Loom recall for this prompt|"
     r"Loom index pointers for this prompt|tracker record \(qa-|"
     # The two lines a bug report carries with or without pointers

@@ -1432,7 +1432,7 @@ when the newer starts. Every triple row is placed by one key,
 microsecond per triple stated before it in that write (`last_seen`, `invalid_at`,
 `valid_from` and `valid_to` stay whole seconds, the arrival's for the first two). A new
 undated triple whose `valid_to` had passed when it arrived starts a second before that
-end instead (`conflict_date`), so a fact said to have ended never closes a value that
+end instead (`triple_start`), so a fact said to have ended never closes a value that
 began on a later day than that second.
 
 Values on different days order by day: Rome from July, imported after London was stated
@@ -1806,6 +1806,15 @@ again, whose tombstone carries a later time), a run whose row is missing, not ye
 flushed, older than the ledger's 180 days or written without ids, and a chain of more
 than three merges. A failed read raises and answers no id. The reader authorizes
 nothing: its caller asks only about namespaces it may read.
+
+`memory_code_links` follows each repository's links with the code plane's follow engine
+(`server/code/app/anchor_follow.py`), which decides how the linked code moved, changed or
+went between two commits. Memories' links are one subject of that engine
+(`code_link_recheck.MEMORY_LINKS`): the subject reads and writes `loom.memory_code_links`
+and keeps the engine's cursors under `memory_code_links` and the checked head under
+`memory_links_checked` in `loom.code_index_state`. The pass itself settles pending
+names, re-hashes links after a rules change and runs the policies
+([following code](living-documents.md#following-code)).
 
 `memory_code_links` calls the model only under a namespace's `revise` policy. It is the
 one worker that revises a memory's text unasked: when a link follows a definition

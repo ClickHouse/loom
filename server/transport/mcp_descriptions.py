@@ -1183,10 +1183,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "session.brief_save": (
         "Save where this line of work stands so a later session (after a "
         "compaction, tomorrow, a teammate, another client) can resume it. Pass "
-        "`sections` you write from your own context: goal, status, decisions "
-        "(what + why), dead_ends (tried + why_not), open_questions, next_steps, "
+        "`sections` you write from your own context: goal, status, "
+        "verification (last check + result), decisions (what + why), dead_ends "
+        "(tried + why_not), done (what + ref), open_questions, next_steps, "
         "files, constraints, pointers. Filled sections replace the stored ones; "
-        "decisions and dead ends append. `brief_key` names it (default "
+        "constraints and pointers merge, and decisions, dead ends and done "
+        "items append. `brief_key` names it (default "
         "auto/<project>/<branch>). Not for facts; those belong in memory.set."
     ),
     "session.brief_get": (
@@ -1779,7 +1781,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Use code.impact for tests and co-change history. "
         "`by_hop_counts` gives totals when results are truncated. "
         "`resolved_by` discloses alternate naming, including factory registrations. "
-        "`pr_number` overlays an open change's source and call sites."
+        "`pr_number` overlays an open change's source and call sites. "
+        "`repo_group` adds `cross_repo`: callers in the group's other repositories "
+        "through HTTP routes, IDL and packages, a lower bound."
     ),
     "code.diagram": (
         "Draw a Mermaid diagram of code from the index. kind=module: directories under "
@@ -1910,6 +1914,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "seeds (`via: 'added'`, tier 'overlay') and the call sites inside the "
         "PR count as callers; `overlay: true` / `overlay_head_sha` / "
         "`overlay_added` disclose it, `overlay_note` why not or what it skipped."
+        " `repo_group` adds `cross_repo`: sites in the group's other repositories that "
+        "consume the touched symbols through an HTTP route, IDL type or published package "
+        "(a lower bound)."
     ),
     "code.outcome": (
         "Tell loom what you did with a code answer, by its trace_run_id: "
@@ -1919,6 +1926,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "preference (anything else records as 'unattributed'; never an "
         "error). Free relevance labels: the ranking fold and the weekly "
         "eval read them."
+    ),
+    "code.hook_events": (
+        "Record what a code hook decided about local reads and searches in one session: "
+        "up to 200 events, each kept or dropped on its own; the reply counts both."
     ),
     "code.examples": (
         "Real call sites of a symbol, ranked test-covered-first — a "
@@ -2548,7 +2559,8 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Change impact for a symbol or diff: callers up to two hops, linked tests, "
         "and files that co-change. `epistemic` distinguishes exact and lower-bound results. "
         "Grep before deleting or renaming when `risk` is 'unknown'. Empty results carry a "
-        "`verdict` and `paths_seen` classifies touched paths. Pass `pr_number` for an open PR."
+        "`verdict` and `paths_seen` classifies touched paths. Pass `pr_number` for an open PR. "
+        "`repo_group` adds `cross_repo`, the group's repositories that consume it."
     ),
     # Every save / don't-save / revision / TTL sentence is the core text; the
     # chat confirmation habit goes: the coding client shows the tool result

@@ -461,6 +461,7 @@ export interface CodeCallersInput {
   candidate_min_confidence?: number | null;
   pr_number?: number;
   edge_kinds?: string[];
+  repo_group?: string;
 }
 
 export interface CodeLesson {
@@ -566,6 +567,26 @@ export interface CodeCandidateSiteWire {
   candidates?: number;
 }
 
+export interface CrossRepoBlock {
+  rows: CrossRepoRow[];
+  per_member: Record<string, number>;
+  truncated: boolean;
+  epistemic?: "lower_bound";
+  causes: string[];
+  keys?: number;
+  note?: string;
+}
+
+export interface CrossRepoRow {
+  namespace: string;
+  repo: string;
+  site: string;
+  line_text: string;
+  match: "http_route" | "idl" | "package_export";
+  key: string;
+  hint: string;
+}
+
 export interface CodeCallersOutput {
   lessons?: CodeLesson[];
   lessons_left_out?: number;
@@ -588,6 +609,7 @@ export interface CodeCallersOutput {
   causes?: string[];
   by_hop_counts?: Record<string, number>;
   candidate_sites?: CodeCandidateSitesWire | null;
+  cross_repo?: CrossRepoBlock | null;
   trace_run_id?: string;
 }
 
@@ -1261,6 +1283,31 @@ export interface CodeHistoryOutput {
   trace_run_id?: string;
 }
 
+export interface CodeHookEventsInput {
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  /** The client's session id; required. */
+  session_id: string;
+  /** The hook client id, in any letter case; a value that names no hook client lets the X-Loom-Client header decide, and the row stores unknown when neither does. */
+  client?: string;
+  /** The plugin or bundle version that wrote the events. */
+  hook_version?: string;
+  /** Up to 200 events of this session, each checked on its own; the event fields are listed on the agent-use page. */
+  events: Array<Record<string, unknown>>;
+}
+
+export interface CodeHookEventsOutput {
+  /** Events stored. */
+  recorded: number;
+  /** Events not stored; recorded + dropped = events posted. */
+  dropped: number;
+  /** Events not stored, by reason: invalid, stale_ts, future_ts, unknown_reason, log_off (the deployment records no code telemetry). */
+  dropped_reasons?: Record<string, number>;
+}
+
 export interface CodeImpactInput {
   include_lessons?: boolean;
   lesson_namespaces?: string[];
@@ -1285,6 +1332,7 @@ export interface CodeImpactInput {
   pr_number?: number;
   new_side_sha?: string;
   touched_ids?: boolean;
+  repo_group?: string;
 }
 
 export interface CodeImpactOutput {
@@ -1304,6 +1352,7 @@ export interface CodeImpactOutput {
   ambiguous_calls?: number;
   epistemic?: string;
   causes?: string[];
+  cross_repo?: CrossRepoBlock | null;
   by_hop_counts?: Record<string, number>;
   truncated?: boolean;
   resolved_by?: string;
@@ -3375,6 +3424,13 @@ export interface CuratorProposals {
   with_opinion?: number;
   opinion_withheld?: number;
   unavailable?: string;
+  accepted_7d?: number;
+  rejected_7d?: number;
+  accepted_30d?: number;
+  rejected_30d?: number;
+  overridden_30d?: number;
+  overridden_since?: string | null;
+  overridden_unavailable?: string;
 }
 
 export interface CuratorFlagged {
@@ -3508,6 +3564,9 @@ export interface CuratorDrafts {
   cap?: number;
   items?: CuratorDraft[];
   unavailable?: string;
+  accepted_30d?: number;
+  rejected_30d?: number;
+  rewritten_30d?: number;
 }
 
 export interface CuratorDraft {
@@ -15753,6 +15812,7 @@ export type OpName =
   | "code.first_build"
   | "code.grep"
   | "code.history"
+  | "code.hook_events"
   | "code.impact"
   | "code.index_errors"
   | "code.index_status"
@@ -16241,6 +16301,7 @@ export interface OpMap {
   "code.first_build": { input: CodeFirstBuildInput; output: CodeFirstBuildOutput };
   "code.grep": { input: CodeGrepInput; output: CodeGrepOutput };
   "code.history": { input: CodeHistoryInput; output: CodeHistoryOutput };
+  "code.hook_events": { input: CodeHookEventsInput; output: CodeHookEventsOutput };
   "code.impact": { input: CodeImpactInput; output: CodeImpactOutput };
   "code.index_errors": { input: CodeIndexErrorsInput; output: CodeIndexErrorsOutput };
   "code.index_status": { input: CodeIndexStatusInput; output: CodeIndexStatusOutput };
@@ -16729,6 +16790,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.first_build", group: "code", method: "firstBuild", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2500, audit: false, readOnly: true },
   { name: "code.grep", group: "code", method: "grep", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 600, audit: false, readOnly: true },
   { name: "code.history", group: "code", method: "history", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "code.hook_events", group: "code", method: "hookEvents", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "code.impact", group: "code", method: "impact", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "code.index_errors", group: "code", method: "indexErrors", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "code.index_status", group: "code", method: "indexStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },

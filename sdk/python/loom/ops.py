@@ -76,6 +76,7 @@ OpName = Literal[
     "code.first_build",
     "code.grep",
     "code.history",
+    "code.hook_events",
     "code.impact",
     "code.index_errors",
     "code.index_status",
@@ -564,6 +565,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.first_build",
     "code.grep",
     "code.history",
+    "code.hook_events",
     "code.impact",
     "code.index_errors",
     "code.index_status",
@@ -1414,6 +1416,18 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         True,
+    ),
+    "code.hook_events": OpSpec(
+        "code.hook_events",
+        "CodeHookEventsInput",
+        "CodeHookEventsBody",
+        "CodeHookEventsOutput",
+        True,
+        "viewer",
+        "stable",
+        300,
+        False,
+        False,
     ),
     "code.impact": OpSpec(
         "code.impact",
@@ -7576,6 +7590,7 @@ class CodeCallersInput(TypedDict, total=False):
     candidate_min_confidence: NotRequired[Optional[float]]
     pr_number: NotRequired[int]
     edge_kinds: NotRequired[list[str]]
+    repo_group: NotRequired[str]
 
 
 class CodeCallersBody(TypedDict, total=False):
@@ -7599,6 +7614,7 @@ class CodeCallersBody(TypedDict, total=False):
     candidate_min_confidence: NotRequired[Optional[float]]
     pr_number: NotRequired[int]
     edge_kinds: NotRequired[list[str]]
+    repo_group: NotRequired[str]
 
 
 class CodeCallersOutput(TypedDict, total=False):
@@ -7623,6 +7639,7 @@ class CodeCallersOutput(TypedDict, total=False):
     causes: NotRequired[list[str]]
     by_hop_counts: NotRequired[dict[str, int]]
     candidate_sites: NotRequired[Optional["CodeCandidateSitesWire"]]
+    cross_repo: NotRequired[Optional["CrossRepoBlock"]]
     trace_run_id: NotRequired[str]
 
 
@@ -7784,6 +7801,28 @@ class CodeCandidateSiteWire(TypedDict, total=False):
     confidence: Required[float]
     disposition: Required[str]
     candidates: NotRequired[int]
+
+
+class CrossRepoBlock(TypedDict, total=False):
+    "Callers in the repository group's other members, found through contract facts."
+
+    rows: Required[list["CrossRepoRow"]]
+    per_member: Required[dict[str, int]]
+    truncated: Required[bool]
+    epistemic: NotRequired[Literal["lower_bound"]]
+    causes: Required[list[str]]
+    keys: NotRequired[int]
+    note: NotRequired[str]
+
+
+class CrossRepoRow(TypedDict, total=False):
+    namespace: Required[str]
+    repo: Required[str]
+    site: Required[str]
+    line_text: Required[str]
+    match: Required[Literal["http_route", "idl", "package_export"]]
+    key: Required[str]
+    hint: Required[str]
 
 
 class CodeChangedPathsInput(TypedDict, total=False):
@@ -8690,6 +8729,40 @@ class CodeHistoryOutput(TypedDict, total=False):
     trace_run_id: NotRequired[str]
 
 
+class CodeHookEventsInput(TypedDict, total=False):
+    "Record what a code hook decided about the local reads and searches of one session."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    session_id: Required[str]
+    client: NotRequired[str]
+    hook_version: NotRequired[str]
+    events: Required[list[dict[str, Any]]]
+
+
+class CodeHookEventsBody(TypedDict, total=False):
+    "Record what a code hook decided about the local reads and searches of one session."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    session_id: NotRequired[str]
+    client: NotRequired[str]
+    hook_version: NotRequired[str]
+    events: Required[list[dict[str, Any]]]
+
+
+class CodeHookEventsOutput(TypedDict, total=False):
+    recorded: Required[int]
+    dropped: Required[int]
+    dropped_reasons: NotRequired[dict[str, int]]
+
+
 class CodeImpactInput(TypedDict, total=False):
     "Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast"
 
@@ -8716,6 +8789,7 @@ class CodeImpactInput(TypedDict, total=False):
     pr_number: NotRequired[int]
     new_side_sha: NotRequired[str]
     touched_ids: NotRequired[bool]
+    repo_group: NotRequired[str]
 
 
 class CodeImpactBody(TypedDict, total=False):
@@ -8744,6 +8818,7 @@ class CodeImpactBody(TypedDict, total=False):
     pr_number: NotRequired[int]
     new_side_sha: NotRequired[str]
     touched_ids: NotRequired[bool]
+    repo_group: NotRequired[str]
 
 
 class CodeImpactOutput(TypedDict, total=False):
@@ -8763,6 +8838,7 @@ class CodeImpactOutput(TypedDict, total=False):
     ambiguous_calls: NotRequired[int]
     epistemic: NotRequired[str]
     causes: NotRequired[list[str]]
+    cross_repo: NotRequired[Optional["CrossRepoBlock"]]
     by_hop_counts: NotRequired[dict[str, int]]
     truncated: NotRequired[bool]
     resolved_by: NotRequired[str]
@@ -12070,6 +12146,13 @@ class CuratorProposals(TypedDict, total=False):
     with_opinion: NotRequired[int]
     opinion_withheld: NotRequired[int]
     unavailable: NotRequired[str]
+    accepted_7d: NotRequired[int]
+    rejected_7d: NotRequired[int]
+    accepted_30d: NotRequired[int]
+    rejected_30d: NotRequired[int]
+    overridden_30d: NotRequired[int]
+    overridden_since: NotRequired[Optional[str]]
+    overridden_unavailable: NotRequired[str]
 
 
 class CuratorFlagged(TypedDict, total=False):
@@ -12235,6 +12318,9 @@ class CuratorDrafts(TypedDict, total=False):
     cap: NotRequired[int]
     items: NotRequired[list["CuratorDraft"]]
     unavailable: NotRequired[str]
+    accepted_30d: NotRequired[int]
+    rejected_30d: NotRequired[int]
+    rewritten_30d: NotRequired[int]
 
 
 class CuratorDraft(TypedDict, total=False):
@@ -27046,7 +27132,7 @@ class SessionBriefGetOutput(TypedDict, total=False):
 
 
 class BriefSections(TypedDict, total=False):
-    "The structured brief. State sections describe now and are replaced on"
+    "The structured brief. State sections describe now: a revision replaces"
 
     goal: NotRequired[str]
     status: NotRequired[str]

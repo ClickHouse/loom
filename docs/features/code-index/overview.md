@@ -219,6 +219,29 @@ call such as `Auth::user()` binds the repository's only `user()` method. A name 
 `Controller`, not the repository's own `BaseController`. PHP names bind as written, though
 PHP itself reads function and class names whatever their case.
 
+C# and PHP files carry the HTTP routes they serve as `http_route` facets named
+`<METHOD> <path>`, as TypeScript, JavaScript and Python files do, which `code.tests_for`
+reads:
+
+- C#: ASP.NET Core attribute routes under their controller's `[Route]`, with `[controller]`
+  and `[action]` filled in lower case, and minimal-API `MapGet` … `MapMethods` calls under
+  their `MapGroup` prefixes.
+- PHP: Laravel registrations under their group prefixes (`routes/api.php` under `/api`),
+  a resource route as each of its actions, its parameter written `{id}`
+  (`GET /photos/{id}`), and Symfony route attributes and annotations under their class
+  prefix.
+
+A parameter keeps its name without its constraint or optional mark (`{id:int}`, `{id?}` and
+`{id<\d+>}` are `{id}`), and a route whose path is not a string literal is left out. A C#
+controller with no `[Route]` of its own that derives from a class other than `Controller` or
+`ControllerBase` keeps only its absolute templates, since the `[Route]` it may inherit is not
+read; an abstract or generic C# class's routes that name `[controller]`, and an abstract
+Symfony class's routes, are left out, since each class derived from it serves them under its
+own name or prefix, which is not read; a `Map*` call on a `RouteGroupBuilder` parameter is
+left out, since the prefix its caller gives the group is not read; and a Laravel resource
+route expands to every action whatever `only` or `except` keep. A file keeps its first 400
+routes.
+
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run
 `loom code backfill --org <org> --namespace <ns> --languages <lane> --embed` once per
@@ -264,8 +287,10 @@ Clients:
   In an indexed checkout their code hook, by default, refuses two kinds of call with
   the index's answer: a whole-file read of a file over 800 lines, with the file's
   declarations, and a one-file grep for a symbol, with its definition, once per symbol
-  per session; targeted reads, tree-wide greps, files with uncommitted changes or that
-  git does not track, and any call the index does not answer in full run locally. With
+  per session. It answers only for files unchanged since the indexed commit: a file
+  changed by a commit since then, by an edit or that git does not track runs locally,
+  and so do targeted reads, tree-wide greps and any call the index does not answer in
+  full. With
   `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused with the
   declarations in its span, at most twice per file per session. The index holds merged
   commits, never uncommitted or unpushed work.
@@ -367,8 +392,15 @@ generated from the same schemas.
   `lower_bound`, with `causes`:
   `unresolved_calls`, `ambiguous_calls`, `dispatch_seeds_missing`,
   `treesitter_only_files`, `external_calls`, `ctor_edges_absent`, `scip_stale_files`,
-  `truncated`. History answers are always `lower_bound`. No static index sees dispatch
-  through function pointers.
+  `truncated`, `contract_match`, `cross_repo_not_searched:<group>`. The last two come
+  from a target with a contract key (an HTTP route it serves, an IDL type or method it
+  defines, a published package it is in), which makes the answer `lower_bound` even when
+  the conditions above hold: given `repo_group`, the causes end with `contract_match`;
+  without it, in a namespace a group holds beside another repository, they end with
+  `cross_repo_not_searched:<group>`
+  ([callers in other repositories](repository-groups.md#callers-in-other-repositories)).
+  History answers are always `lower_bound`. No static index sees dispatch through
+  function pointers.
 - **Enclosing unit.** Grep hits carry `scope`, `scope_start_line`, `scope_end_line`;
   search hits carry `symbol`, `start_line`, `end_line`.
 - **Literal cost.** Literals are answered from a 3-gram index. A rare identifier is
@@ -378,7 +410,10 @@ generated from the same schemas.
 
 ## Limits
 
-- Only merged code on configured branches. Your working tree is yours to grep.
+- Only merged code on configured branches. Your working tree is yours to grep: the
+  code hook answers only for files unchanged since the indexed commit, and never lays
+  your changes over the index.
+- The index does not check code as you edit: your editor's diagnostics do.
 - The fast-tier graph binds by name and declines ambiguous sites. Languages without a
   compiler tier never answer `exact`.
 - Open pull requests are not indexed. `pr_number` on `code.callers` / `code.impact`
@@ -413,6 +448,7 @@ Operator signals (tier lag, stale files, failed passes) are in
 - [freshness.md](freshness.md): `as_of`, commit coverage, CI refresh
 - [repositories.md](repositories.md): adding a repository, branches, who can read
 - [repository-groups.md](repository-groups.md): named sets of an org's repositories and who edits them
+- [agent-use.md](agent-use.md): what a code hook records and which clients have one
 - [history-and-prs.md](history-and-prs.md): PR history, backports, bisect
 - [tracker/overview.md](../tracker/overview.md): issue, test and incident records linked to a repository
 - [operations reference](../../reference/operations.md#code): generated arguments

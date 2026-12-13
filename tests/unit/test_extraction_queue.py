@@ -1323,11 +1323,16 @@ async def test_a_held_replay_is_marked_held_with_its_reason_until_its_hold_ends(
 
 @pytest.fixture
 def at_limit(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Org `o` under the ClickHouse authority, with a memories limit of 1."""
-    from server.core import org_quota, pg
+    """Org `o` with a memories limit of 1, counted at 1, its early check run as under the
+    Postgres authority (the queue here is the ClickHouse fake)."""
+    from server.core import org_quota
+
+    async def counted(org: str, unit: str) -> int:
+        return 1
 
     org_quota.reset()
-    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(org_quota, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(org_quota, "counted_usage", counted)
     org_quota.set_limit("o", org_quota.MEMORIES, 1)
     yield org_quota
     org_quota.reset()
@@ -1339,8 +1344,9 @@ async def test_a_refusal_after_the_extraction_spends_an_attempt(
 ) -> None:
     from server.core.errors import QuotaExceededError
 
-    # The org had room for one more: the extraction ran and its facts did not fit.
-    error = QuotaExceededError("memories", 1, 0, 3, None)
+    # No commit of this process found the org at its limit: the extraction ran, and its
+    # facts did not fit.
+    error = QuotaExceededError("memories", 1, 0, 3, "2026-01-01T00:00:00+00:00")
     ch = _replaying(monkeypatch, error)
     res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
     written = ch.inserts[-1][1][0]
@@ -1354,7 +1360,7 @@ async def test_an_org_with_no_room_makes_no_extraction_call(
     monkeypatch: pytest.MonkeyPatch, at_limit: Any
 ) -> None:
     ch = _replaying(monkeypatch, AssertionError("the extraction ran"))
-    at_limit.record("o", at_limit.MEMORIES, 1)
+    at_limit.hold("o", at_limit.MEMORIES)  # a commit of this process was refused
     res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
     written = ch.inserts[-1][1][0]
     assert (res.skipped, res.failures) == (1, [])

@@ -73,7 +73,7 @@ async function main() {
   const adapter = await import(ADAPTERS[client]);
   const call = adapter.parse(payload);
   if (!call) return finish(adapter.ALLOW_OUTPUT);
-  const ctx = { deadline: START + DEADLINE_MS, segments: [] };
+  const ctx = { deadline: START + DEADLINE_MS, segments: [], mcpTool: adapter.mcpTool };
   if (call.kind === "shell") {
     const search = ghIssueSearchInCommand(call.shell.command);
     if (search) {

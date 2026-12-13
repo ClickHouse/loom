@@ -22,7 +22,7 @@ import pytest
 import pytest_asyncio
 
 from server.auth.jwt import mint_token
-from tests.integration._eventually import eventually, overrides_adopted
+from tests.integration._eventually import eventually, overrides_adopted, term_leg_joined
 from tests.integration._resources import (
     decided_nothing_for_a_writer,
     memory_rows,
@@ -345,7 +345,7 @@ async def test_the_reads_of_the_guide_show_what_the_result_says(
     assert (own["reports"], own["truncated"]) == ([], False)
 
     search = {**example.SEARCH, "query": example.QUESTION}
-    served = await first.call("reporter", "memory.search", **search)
+    served = await term_leg_joined(lambda: first.call("reporter", "memory.search", **search))
     assert served["term_leg"] == "complete" and example.governed_definition(served) == amended
     listed = (await first.call("reviewer", "memory.definitions.list"))["definitions"]
     assert [d["verdict"] for d in listed if d["memory_key"] == example.DEFINITION_KEY] == [
@@ -404,9 +404,14 @@ async def searched_and_closed(setup: Setup, example: ModuleType, number: int) ->
     body = {**identity, **example.SEARCH, "query": example.QUESTION}
     headers = {"Authorization": f"Bearer {setup.keys['reporter']}", example.RUN_HEADER: run_id}
     async with httpx.AsyncClient(base_url=setup.base, timeout=120, headers=headers) as client:
-        served = await past_rate_limit(lambda: client.post("/v1/memory.search", json=body))
-    assert served.status_code == 200, served.text
-    assert served.json()["results"][0]["governed"] is True
+
+        async def searched() -> dict[str, Any]:
+            got = await past_rate_limit(lambda: client.post("/v1/memory.search", json=body))
+            assert got.status_code == 200, got.text
+            return dict(got.json())
+
+        served = await term_leg_joined(searched)
+    assert served["results"][0]["governed"] is True
     closing = {"status": "completed", "outcome": "none", "memories_used": [example.DEFINITION_KEY]}
     await setup.call("reporter", "run.complete", session_id=session, run_id=run_id, **closing)
     return run_id
@@ -873,7 +878,9 @@ async def test_term_forms_are_served_or_miss_silently(example: ModuleType, first
     amended = fixture["curation.json"]["amended"]
 
     async def searched(query: str) -> dict[str, Any]:
-        return await first.call("reporter", "memory.search", **example.SEARCH, query=query)
+        return await term_leg_joined(
+            lambda: first.call("reporter", "memory.search", **example.SEARCH, query=query)
+        )
 
     alias = f"How many {amended['aliases'][0]} signed in?"
     for query in (alias, example.QUESTION.upper()):
@@ -920,7 +927,7 @@ async def test_harm_and_a_fail_grade_on_the_key_leave_the_governed_hit_first(
     assert graded["graded"] == 1
 
     search = {**example.SEARCH, "query": example.QUESTION}
-    found = await first.call("reporter", "memory.search", **search)
+    found = await term_leg_joined(lambda: first.call("reporter", "memory.search", **search))
     amended = example.load_fixture()[0]["curation.json"]["amended"]
     assert found["results"][0]["governed"] is True
     assert example.governed_definition(found) == amended

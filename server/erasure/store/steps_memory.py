@@ -1026,7 +1026,7 @@ _CODE_LINK_TABLES = (
 
 
 _CURSORS = "loom.code_index_state"
-_LINK_CURSOR_NS = "memory_code_links"  # the link worker's cursors (`code_link_pass.Cursor`)
+_LINK_CURSOR_NS = "memory_code_links"  # the link worker's cursors (`memory_links.MEMORY_CURSOR_NS`)
 _LINK_CURSOR_KEYS = ("queue", "backfill", "sweep", "event_backfill", "event_sweep")
 _SEEN_PREFIX = "seen/"  # one checkpoint per repository, its name the org and namespace
 _NO_MEMORY = "00000000-0000-0000-0000-000000000000"

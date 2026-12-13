@@ -373,10 +373,10 @@ async def _link_pass(monkeypatch: pytest.MonkeyPatch) -> tuple[list[Any], list[A
     linked: list[tuple[str, str, list[str]]] = []
     rechecked: list[tuple[str, str]] = []
 
-    async def link_cursor(name: str) -> str:
+    async def link_cursor(name: str, *, namespace: str) -> str:
         return cursors[name]
 
-    async def set_link_cursor(name: str, value: str) -> None:
+    async def set_link_cursor(name: str, value: str, *, namespace: str) -> None:
         cursors[name] = value
 
     async def queue_horizon() -> int:

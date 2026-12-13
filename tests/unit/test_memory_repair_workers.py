@@ -11,6 +11,7 @@ state, and each test swaps in its own copy.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
@@ -36,8 +37,6 @@ def _own_registry(monkeypatch: pytest.MonkeyPatch) -> Iterator[worker_status.Wor
 @pytest.fixture(autouse=True)
 def _calibration_left_as_found(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ec, "_calibration", ec.get_calibration())
-    monkeypatch.setattr(ec, "_ns_overrides", {})
-    monkeypatch.setattr(ec, "_ns_negative_at", {})
 
 
 # --- projection_repair -----------------------------------------------------------
@@ -346,10 +345,10 @@ async def test_a_pass_drops_the_cached_per_namespace_thresholds(
 
     ec.set_calibration(_calibration())
     calls = _wire_probe(monkeypatch, [_calibration()])
-    ec._ns_overrides[("acme", "shop")] = None
+    ec._ns_calibrations.put(("acme", "shop"), (time.monotonic(), None, ""))
     result = await recalibration.run_pass()
     assert result.ran is True and calls == [{}]
-    assert ec._ns_overrides == {}
+    assert len(ec._ns_calibrations) == 0
 
 
 # --- reflection_distill ----------------------------------------------------------

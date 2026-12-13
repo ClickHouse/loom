@@ -88,19 +88,6 @@ def no_blacklisted_values(monkeypatch):
     monkeypatch.setattr("server.memory.store.refusals.check_clickhouse", no_refusal)
 
 
-@pytest.fixture
-def org_over_its_memories_limit(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Org "o" holds three live memories under a limit of two, on the ClickHouse-only path."""
-    from server.core import org_quota, pg
-
-    org_quota.reset()
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    org_quota.set_limit("o", org_quota.MEMORIES, 2)
-    org_quota.record("o", org_quota.MEMORIES, 3)
-    yield
-    org_quota.reset()
-
-
 @pytest.fixture(autouse=True)
 def auth_account_lifecycle(monkeypatch):
     """Direct auth unit calls receive the same mandatory implementation as HTTP/CLI."""
@@ -1562,27 +1549,6 @@ def _model_call_holds_left_empty() -> Iterator[None]:
     from server.core import errors
 
     errors._logged_at.clear()  # each test sees its own tokenless failures logged
-
-
-@pytest.fixture(autouse=True)
-def _identity_caches_left_cold() -> Iterator[None]:
-    """Leave the search plane's per-namespace caches empty after every test.
-
-    `memory_search._KEY_AXIS_AUTO` remembers the key-reuse probe per
-    (org, namespace) for ten minutes, and `_SUMMARY_ENTITY_CACHE` the summary
-    vocabulary per (org, namespaces) for one minute. A cold entry costs the
-    search one extra `query_all` (the probe), which in a stub client with a
-    queued list of returns shifts every later read by one, so whether a test
-    ran cold would depend on the order. Every test starts cold, so a test
-    that wants no probe says so
-    (`memory_search_key_axis="off"` or `key_axis=` on the query) instead of
-    inheriting a neighbour's decision.
-    """
-    yield
-    from server.memory.app.retrieval import key_axis, summaries
-
-    key_axis._KEY_AXIS_AUTO.clear()
-    summaries._SUMMARY_ENTITY_CACHE.clear()
 
 
 @pytest.fixture(autouse=True)

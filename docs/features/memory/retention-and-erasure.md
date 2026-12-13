@@ -39,8 +39,8 @@ idle keeps them
 ([what happens to the rows a run wrote](../runs.md#what-happens-to-the-rows-a-run-wrote)).
 
 Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.read_receipts` 190
-days; `loom.search_trace_log`, `loom.memory_exposures`, `loom.code_search_trace` and
-`loom.code_search_outcome` 180 days;
+days; `loom.search_trace_log`, `loom.memory_exposures`, `loom.code_search_trace`,
+`loom.code_search_outcome` and `loom.code_hook_events` 180 days;
 `loom.erasure_requests` and
 `loom.policy_decisions` 90 days; `loom.memory_drops`, `loom.memory_extraction_queue`,
 `loom.events` and `loom.embedding_cache` 30 days; `loom.llm_response_cache` 7 days. The
@@ -60,16 +60,20 @@ under the repository's code namespace. A coding-agent plugin with its prompt poi
 sends a prompt's text as that query. A restricted namespace's row holds a digest of the
 query and no path. A code search outcome row (`loom.code_search_outcome`) records what an
 agent did after an answer, or a code hook's decision on a local read or search, with the
-same session, client and caller, and the agent and `user_id` the request named. A
-`namespace` erasure deletes the namespace's rows in both tables; a `user_id` erasure
-deletes the rows that carry the user id or were made with that user's token
-([agent-use telemetry](../../architecture/agent-use-telemetry.md#erasure)).
-`LOOM_CODE_TRACE_LOG_ENABLED=false` writes neither.
+same session, client and caller, and the agent and `user_id` the request named. A code
+hook event row (`loom.code_hook_events`) records what a coding agent's code hook decided
+about one local read or search: the client, the session, a repository-relative path and
+line span, the search pattern with secrets redacted, and token counts, never file
+content. A `namespace` erasure deletes the namespace's rows in the three tables; a
+`user_id` erasure deletes the rows that carry the user id or were made with that user's
+token ([agent-use telemetry](../../architecture/agent-use-telemetry.md#erasure)).
+`LOOM_CODE_TRACE_LOG_ENABLED=false` writes none of them.
 
 A user who keeps making code calls after asking to be erased writes new trace and outcome
-rows. The erasure deletes the rows it finds, and its census counts those stamped up to the
-second the erasure was requested in, so calls after that second do not fail it; their rows
-expire after 180 days or leave with the user's next erasure.
+rows, and their code hook posts new events. The erasure deletes the rows it finds, and its
+census counts the calls stamped, and the events stored, up to the second the erasure was
+requested in, so later ones do not fail it; their rows expire after 180 days or leave with
+the user's next erasure.
 
 The server stores no chat with the assistant and caches no answer: a question carries its
 earlier turns, and they are discarded when the request ends. The dashboard keeps a person's

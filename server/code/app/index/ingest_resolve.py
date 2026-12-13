@@ -30,31 +30,30 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.code.domain.extract.lang_typescript_imports import Manifest
+    from server.code.domain.extract.py_layouts import Layout
 
 logger = logging.getLogger("loom.code_index.ingest")
 
-_PY_LAYOUT_CACHE: TtlCache[tuple[str, ...], Any] = TtlCache(
+_PY_LAYOUT_CACHE: TtlCache[tuple[str, ...], Layout] = TtlCache(
     lambda: settings.code_ingest_sibling_text_ttl_s, name="code.py_layout"
 )
 
 
-async def _py_layout(repo: CodeRepo, org: str, ns: str, present: set[str]) -> Any:
-    """The namespace's Python layout — the roots its manifests declare (`pyproject.toml`
-    / `setup.py` / `setup.cfg` / `pytest.ini` / `tox.ini`, read the way package.json is:
-    from the mirror in a pass, up to `PACKAGE_JSON_MAX_BYTES`) and its entry points —
-    cached ten minutes; None when the set is not live. A manifest read before it is
+async def _py_layout(repo: CodeRepo, org: str, ns: str, present: set[str]) -> Layout:
+    """The namespace's Python layout — the roots its manifests declare (`pyproject.toml` /
+    `setup.py` / `setup.cfg` / `pytest.ini` / `tox.ini`, read the way package.json is: from
+    the mirror in a pass, up to `PACKAGE_JSON_MAX_BYTES`) and its entry points — from
+    `present`, the namespace's live set, cached ten minutes. A manifest read before it is
     indexed (a first backfill) is not cached, unless every one is known over its cap or
     empty."""
     from server.code.domain.extract import py_layouts as pl
 
-    if _LIVE_PATHS_CACHE.get((org, ns)) is None:
-        return None
     key = _source_key(org, ns)
     hit = _PY_LAYOUT_CACHE.get(key)
     if hit is not None:
         return hit
 
-    async def _read() -> Any:
+    async def _read() -> Layout:
         manifests = sorted(
             (p for p in present if pl.is_manifest_path(p)), key=lambda p: (p.count("/"), p)
         )[: pl.MAX_MANIFESTS]
@@ -71,7 +70,7 @@ async def _py_layout(repo: CodeRepo, org: str, ns: str, present: set[str]) -> An
         return layout
 
     # One read for every file that misses the cache at once, not a thread each.
-    return await single_flight(("py_layout", *key), _read)
+    return cast("Layout", await single_flight(("py_layout", *key), _read))
 
 
 async def _py_roots_for(
@@ -84,7 +83,7 @@ async def _py_roots_for(
     """The manifest roots this importer may start an absolute specifier
     from (a vendored root only for the files under it)."""
     layout = await _py_layout(repo, org, ns, present)
-    return layout.roots_for(pf.path) if layout is not None else ()
+    return layout.roots_for(pf.path)
 
 
 _MAX_INCLUDE_PROBES = 3000  # one bloom-filtered membership read per file
@@ -92,10 +91,13 @@ _MAX_INCLUDE_PROBES = 3000  # one bloom-filtered membership read per file
 # not a setting: each is a store read, and changing it changes the stored include edges
 _MAX_GO_LISTINGS = 256
 
-# (org, ns) -> (read at, live path set). The probing form — every candidate a file's
-# specifiers might name, one `IN` read of at most 500 of them — drops the imports of
-# any file with more than about ten. The set is the whole oracle.
-_LIVE_PATHS_CACHE: dict[tuple[str, str], tuple[float, set[str]]] = {}
+# (org, ns) -> live path set. The probing form — every candidate a file's specifiers might
+# name, one `IN` read of at most 500 of them — drops the imports of any file with more than
+# about ten. The set is the whole oracle. A reader gets the set from `_live_paths`, never
+# from here, so a set the cap or its TTL dropped is read again rather than missed.
+_LIVE_PATHS_CACHE: TtlCache[tuple[str, str], set[str]] = TtlCache(
+    lambda: settings.code_ingest_live_paths_ttl_s, name="code.live_paths", maxsize=256
+)
 
 
 async def _live_paths(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> set[str] | None:
@@ -105,26 +107,24 @@ async def _live_paths(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> set[
     has no set read (a fake in tests): the caller probes instead."""
     import time
 
-    from server.settings import settings as _settings
-
     reader = getattr(repo, "live_path_set", None)
     if reader is None:
         return None
     key = (org, ns)
-    now = time.monotonic()
-    hit = _LIVE_PATHS_CACHE.get(key)
-    if hit is None or now - hit[0] >= float(_settings.code_ingest_live_paths_ttl_s):
+    live = _LIVE_PATHS_CACHE.get(key)
+    if live is None:
         # One reload for every caller that saw it expire — otherwise concurrent
         # dependents each reload it, and each reload replaces the set the others have
         # just added paths to.
-        async def _reload() -> tuple[float, set[str]]:
-            fresh = (time.monotonic(), set(await reader(org, ns)))
-            _LIVE_PATHS_CACHE[key] = fresh
+        async def _reload() -> set[str]:
+            started = time.monotonic()
+            fresh = set(await reader(org, ns))
+            _LIVE_PATHS_CACHE.put(key, fresh, started=started)
             return fresh
 
-        hit = cast(tuple[float, set[str]], await single_flight(("live_paths", *key), _reload))
-    hit[1].add(pf.path)
-    return hit[1]
+        live = cast(set[str], await single_flight(("live_paths", *key), _reload))
+    live.add(pf.path)
+    return live
 
 
 def forget_index_reads() -> None:
@@ -159,19 +159,14 @@ def _probes(wanted: Callable[[str], list[str]], specs: list[str]) -> list[str]:
     return list(out)
 
 
-async def _present_for(
+async def _probed(
     repo: CodeRepo,
     org: str,
     ns: str,
-    pf: ParsedFile,
     wanted: Callable[[str], list[str]],
     specs: list[str],
 ) -> set[str]:
-    """The membership oracle for the specifiers' candidates (`wanted`): the live set or,
-    without one, the probing membership read; the candidates are built only for it."""
-    live = await _live_paths(repo, org, ns, pf)
-    if live is not None:
-        return live
+    """The probing membership read over the specifiers' candidates, built only for it."""
     probes = _probes(wanted, specs)
     if not probes:
         return set()
@@ -182,10 +177,10 @@ async def _resolve_lane_includes(repo: CodeRepo, org: str, ns: str, pf: ParsedFi
     """A TypeScript import specifier or a Rust `use` path names a repository file only
     through a probing ladder; the namespace's live paths are the oracle, read once per
     file. A specifier nothing indexed satisfies (a package, `std`) is not an edge."""
-    if (live := _LIVE_PATHS_CACHE.get((org, ns))) is not None:
+    if (cached := _LIVE_PATHS_CACHE.get((org, ns))) is not None:
         # Every file joins a set already read, also one whose own lane reads none: a
         # Kotlin import names a Java file
-        live[1].add(pf.path)
+        cached.add(pf.path)
     if pf.lang in CODE_ISLAND_LANGS and pf.lang not in LANE_UNIT_LANGS:
         await _resolve_code_lane_imports(repo, org, ns, pf)
         return
@@ -202,20 +197,23 @@ async def _resolve_lane_includes(repo: CodeRepo, org: str, ns: str, pf: ParsedFi
             present = await repo.live_paths_present(org, ns, wanted) if wanted else set()
             pf.includes = [c for c in wanted if c in present]
         return
+    live = None
     if pf.lang in TS_LANGS or pf.lang in ("rust", "python") or pf.lang in LANE_UNIT_LANGS:
-        await _live_paths(repo, org, ns, pf)  # This file joins the set now
+        live = await _live_paths(repo, org, ns, pf)  # This file joins the set now
     if not pf.includes:
         return
     if pf.lang == "python":
-        await _resolve_py_includes(repo, org, ns, pf)
+        await _resolve_py_includes(repo, org, ns, pf, live)
         return
     if pf.lang in LANE_UNIT_LANGS:
         # A proto import's root is protoc's `-I`, unknown here — the file's directory and
         # its nearest ancestors (`MAX_ANCESTOR_DIRS` in all), then the root, + the specifier
         unit_lane = _lane_module(pf.lang)
         specs = list(pf.includes)
-        present = await _present_for(
-            repo, org, ns, pf, lambda s: unit_lane.wanted_paths(pf.path, [s]), specs
+        present = (
+            live
+            if live is not None
+            else await _probed(repo, org, ns, lambda s: unit_lane.wanted_paths(pf.path, [s]), specs)
         )
         pf.includes = unit_lane.resolve_imports(pf.path, specs, present)
         return
@@ -237,14 +235,16 @@ async def _resolve_lane_includes(repo: CodeRepo, org: str, ns: str, pf: ParsedFi
         from server.code.domain.extract import lang_rust as lane  # type: ignore[no-redef]
     else:
         return
-    present = await _present_for(
-        repo, org, ns, pf, lambda s: lane.wanted_paths(pf.path, [s]), pf.includes
+    present = (
+        live
+        if live is not None
+        else await _probed(repo, org, ns, lambda s: lane.wanted_paths(pf.path, [s]), pf.includes)
     )
     if pf.lang in TS_LANGS:
         # The governing tsconfig's paths / baseUrl, exact, first; A workspace member's
         # real directory before the guesses
-        extra = await _tsconfig_candidates(repo, org, ns, pf, present)
-        for spec, cands in (await _workspace_candidates(repo, org, ns, pf, present)).items():
+        extra = await _tsconfig_candidates(repo, org, ns, pf, live)
+        for spec, cands in (await _workspace_candidates(repo, org, ns, pf, live)).items():
             extra[spec] = [*extra.get(spec, []), *cands]
         resolved = lane.resolve_imports(pf.path, pf.includes, present, extra)
     else:
@@ -252,28 +252,28 @@ async def _resolve_lane_includes(repo: CodeRepo, org: str, ns: str, pf: ParsedFi
     if pf.lang in TS_LANGS:
         # A workspace package's subpath export resolves only through its package.json
         # `exports` table
-        exports = await _resolve_package_exports(repo, org, ns, pf.path, pf.includes, present)
+        exports = await _resolve_package_exports(repo, org, ns, pf.path, pf.includes, present, live)
         resolved = list(dict.fromkeys([*resolved, *exports]))
     pf.includes = resolved
 
 
-async def _resolve_py_includes(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> None:
+async def _resolve_py_includes(
+    repo: CodeRepo, org: str, ns: str, pf: ParsedFile, live: set[str] | None
+) -> None:
     """An import names a repository module through the interpreter's own ladder (`a.b` → `a/b.py`,
     `a/b/__init__.py` under the importer's ancestors, the root and their `src/`; a relative
     specifier under its package), plus the roots the checkout's manifests declare. A specifier
-    nothing indexed satisfies (the standard library, a dependency) is not an edge."""
+    nothing indexed satisfies (the standard library, a dependency) is not an edge. `live` is
+    the namespace's live path set; without one, the specifiers' candidates are probed."""
     from server.code.domain.extract import lang_python as py_lane
 
     specs = list(pf.includes)
-    live = await _live_paths(repo, org, ns, pf)
     roots: tuple[str, ...] = ()
     if live is not None:
         roots = await _py_roots_for(repo, org, ns, pf, live)
         present = live
     else:
-        present = await _present_for(
-            repo, org, ns, pf, lambda s: py_lane.wanted_paths(pf.path, [s]), specs
-        )
+        present = await _probed(repo, org, ns, lambda s: py_lane.wanted_paths(pf.path, [s]), specs)
     pf.includes = [
         p for p in py_lane.resolve_imports(pf.path, specs, present, roots) if p != pf.path
     ]
@@ -551,15 +551,15 @@ async def _workspace_registry(
     repo: CodeRepo,
     org: str,
     ns: str,
-    present: set[str],
+    live: set[str] | None,
 ) -> dict[str, str]:
     """{package name: directory} for the namespace's workspace members, from
-    `pnpm-workspace.yaml` / the root `package.json` `workspaces` expanded against the
-    live paths; cached ten minutes; {} when the repository declares no workspace or the
-    set is not live."""
+    `pnpm-workspace.yaml` / the root `package.json` `workspaces` expanded against the live
+    set; cached ten minutes; {} when the repository declares no workspace or there is no
+    live set (None)."""
     from server.code.domain.extract import ts_workspace as tw
 
-    if _LIVE_PATHS_CACHE.get((org, ns)) is None:
+    if live is None:
         return {}
     key = _source_key(org, ns)
     hit = _WORKSPACE_CACHE.get(key)
@@ -568,7 +568,7 @@ async def _workspace_registry(
     read: dict[str, str] = {}
 
     async def _opt(path: str) -> str:
-        if path in present:
+        if path in live:
             read[path] = await _package_json_text(repo, org, ns, path)
         return read.get(path, "")
 
@@ -579,7 +579,7 @@ async def _workspace_registry(
         await _opt("rush.json"),
         await _opt("nx.json"),
     )
-    dirs = tw.member_dirs(globs, present)
+    dirs = tw.member_dirs(globs, live)
     texts = {d: await _package_json_text(repo, org, ns, f"{d}/package.json") for d in dirs[:200]}
     read.update((f"{d}/package.json", t) for d, t in texts.items())
     reg = tw.registry(texts)
@@ -618,7 +618,7 @@ async def _tsconfig_candidates(
     org: str,
     ns: str,
     pf: ParsedFile,
-    present: set[str],
+    live: set[str] | None,
 ) -> dict[str, list[str]]:
     """Per import specifier, the repository files the governing tsconfig / jsconfig maps
     it to — `paths` (longest prefix, `*` substituted, fallbacks in order, relative to
@@ -629,9 +629,9 @@ async def _tsconfig_candidates(
     from server.code.domain.extract import ts_config as tc
     from server.code.domain.extract.lang_typescript_imports import stem_forms
 
-    if _LIVE_PATHS_CACHE.get((org, ns)) is None:
+    if live is None:
         return {}
-    configs = {p for p in present if p.endswith(tc.CONFIG_NAMES)}
+    configs = {p for p in live if p.endswith(tc.CONFIG_NAMES)}
     d = tc.config_dir_for(pf.path, configs)
     cp = tc.config_path_in(d, configs) if d is not None else None
     if cp is None:
@@ -641,15 +641,15 @@ async def _tsconfig_candidates(
     if cfg is None:
         texts: dict[str, str] = {}
         cur: str | None = cp
-        reg = await _workspace_registry(repo, org, ns, present)
+        reg = await _workspace_registry(repo, org, ns, live)
 
         def dirs_for(spec: str) -> list[str]:
             return _registry_dirs(reg, spec)
 
         while cur is not None and cur not in texts and len(texts) < 8:
             texts[cur] = await _package_json_text(repo, org, ns, cur)
-            cur = tc.next_extends(cur, texts[cur], dirs_for, present)
-        cfg = tc.resolve_config(cp, texts, dirs_for, present)
+            cur = tc.next_extends(cur, texts[cur], dirs_for, live)
+        cfg = tc.resolve_config(cp, texts, dirs_for, live)
         # one read before it is indexed is not cached
         if texts.get(cp) or _is_empty_verdict(org, ns, cp, PACKAGE_JSON_MAX_BYTES):
             _TSCONFIG_CACHE.put(key, cfg)
@@ -666,7 +666,7 @@ async def _workspace_candidates(
     org: str,
     ns: str,
     pf: ParsedFile,
-    present: set[str],
+    live: set[str] | None,
 ) -> dict[str, list[str]]:
     """Per specifier naming a workspace member, the files it may mean under the member's
     REAL directory — the subpath as written and under `src/`, the entry (`src/index`,
@@ -675,7 +675,7 @@ async def _workspace_candidates(
     from server.code.domain.extract.lang_typescript_imports import exports_candidates, stem_forms
     from server.code.domain.extract.ts_workspace import package_name_of
 
-    reg = await _workspace_registry(repo, org, ns, present)
+    reg = await _workspace_registry(repo, org, ns, live)
     if not reg:
         return {}
     out: dict[str, list[str]] = {}
@@ -761,10 +761,11 @@ async def _resolve_package_exports(
     from_path: str,
     specs: list[str],
     present: set[str],
+    live: set[str] | None,
 ) -> list[str]:
     """For every package-shaped specifier the ladder left unresolved, find the workspace
     package's package.json among the live paths, read its `exports` table and probe the
-    mapped target."""
+    mapped target. `present` is `live`, or the probing read's answer without a live set."""
     from server.code.domain.extract.lang_typescript_imports import (
         exports_candidates,
         unresolved_package_specs,
@@ -773,13 +774,12 @@ async def _resolve_package_exports(
     pending = unresolved_package_specs(from_path, specs, present)
     if not pending:
         return []
-    reg = await _workspace_registry(repo, org, ns, present)
+    reg = await _workspace_registry(repo, org, ns, live)
     manifests = [f"{d}/package.json" for spec in pending for d in _registry_dirs(reg, spec)]
-    # Under the live set, `present` answers membership itself
-    complete = _LIVE_PATHS_CACHE.get((org, ns)) is not None
+    # The live set answers membership itself
     live_manifests = (
-        {m for m in manifests if m in present}
-        if complete
+        {m for m in manifests if m in live}
+        if live is not None
         else await repo.live_paths_present(org, ns, list(dict.fromkeys(manifests)))
     )
     out: dict[str, None] = {}
@@ -795,8 +795,8 @@ async def _resolve_package_exports(
         if not cands:
             continue
         found = (
-            {c for c in cands if c in present}
-            if complete
+            {c for c in cands if c in live}
+            if live is not None
             else set(await repo.live_paths_present(org, ns, cands[:64]))
         )
         hit = next((c for c in cands if c in found), None)

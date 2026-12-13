@@ -16,6 +16,9 @@ from datetime import date, datetime, timedelta
 from functools import cache
 from pathlib import Path
 
+from server.core.datetimes import as_aware_utc
+from server.memory.domain.conflicts import conflict_date
+
 _SPACE_RE = re.compile(r"\s+")
 _VOWELS = frozenset("aeiouy")
 _PUNCT_RE = re.compile(r"[^\w\s:/.-]+")
@@ -798,6 +801,23 @@ def canonical_edge_pair(entity_a: str, entity_b: str) -> tuple[str, str]:
     a = canonical_entity_text(entity_a)
     b = canonical_entity_text(entity_b)
     return (a, b) if a <= b else (b, a)
+
+
+def triple_start(
+    valid_from: datetime | None, valid_to: datetime | None, seen_at: datetime
+) -> datetime | None:
+    """The start a new triple takes in its relation's order (`observation_key`), and so
+    when it closes the older value: its `valid_from`; else, for one whose `valid_to` had
+    passed when it was seen, a second before that end (`conflict_date`), so it never
+    closes a value that began on a later day than that; else None: it holds when it
+    arrives, and starts then."""
+    if (
+        valid_from is None
+        and valid_to is not None
+        and as_aware_utc(valid_to) > as_aware_utc(seen_at)
+    ):
+        return None
+    return conflict_date(valid_from, valid_to)
 
 
 def observation_key(
