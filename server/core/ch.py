@@ -394,10 +394,13 @@ _sequential_site_var: ContextVar[str] = ContextVar("ch_sequential_site", default
 
 
 def _scope_site() -> str:
-    """`<module>.<function>` of the code that entered a sequential scope: the frame
-    above the scope's generator and the `contextlib` frames that run it."""
-    frame = sys._getframe(2)
-    while frame.f_back is not None and frame.f_globals.get("__name__", "").startswith("contextlib"):
+    """`<module>.<function>` of the code that entered a sequential scope: the first frame
+    outside this module and `contextlib`."""
+    frame = sys._getframe(1)
+    while frame.f_back is not None and (
+        frame.f_globals.get("__name__") == __name__
+        or str(frame.f_globals.get("__name__", "")).startswith("contextlib")
+    ):
         frame = frame.f_back
     module = str(frame.f_globals.get("__name__", "?")).removeprefix("server.")
     return f"{module}.{frame.f_code.co_name}"
@@ -405,9 +408,13 @@ def _scope_site() -> str:
 
 @contextmanager
 def sequential_reads() -> Iterator[None]:
-    """Every CH query in this block reads with sequential consistency."""
+    """Every CH query in this block reads with sequential consistency. With
+    LOOM_CH_LOG_COMMENT_SEQ_SITE the code that entered the outermost scope names the
+    block's reads: an inner scope changes nothing."""
+    site = None
+    if settings.ch_log_comment_seq_site and not sequential_reads_var.get():
+        site = _sequential_site_var.set(_scope_site())
     token = sequential_reads_var.set(True)
-    site = _sequential_site_var.set(_scope_site()) if settings.ch_log_comment_seq_site else None
     try:
         yield
     finally:
@@ -430,17 +437,8 @@ def own_write_reads() -> Iterator[None]:
     the old value without it). On these small point reads the Keeper round-trip costs
     ~10 ms, so the scope is unconditional rather than a per-process window
     that a request on another worker would never see."""
-    if sequential_reads_var.get():
+    with sequential_reads():
         yield
-        return
-    token = sequential_reads_var.set(True)
-    site = _sequential_site_var.set(_scope_site()) if settings.ch_log_comment_seq_site else None
-    try:
-        yield
-    finally:
-        sequential_reads_var.reset(token)
-        if site is not None:
-            _sequential_site_var.reset(site)
 
 
 # Every statement belongs to a class with its own deadline.

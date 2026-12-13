@@ -11,28 +11,31 @@ repository, each case and the rewrite fail with one message and write no file
 repository is configured.
 
 Under the Postgres authority the rules of `tests/mode_shapes.py` then run over every
-request the test sent for the op: each KeeperMap statement, FINAL read and sequential
-read must match an entry of `P_ALLOWED` or `P_KEPT`, and each entry must still match a
-statement and not have expired. The server runs with `LOOM_CH_LOG_COMMENT_SEQ_SITE`, so
-a sequential read names its site. A registry's refresh read and a read a process caches
-by org (`_CACHED_READS`) are not flagged, except the blacklist's watermark
-(`_WATERMARK`): the test waits out its interval, so each write that checks the
-blacklist sends it. Under the ClickHouse authority `memory.set` must show its insert
-fences, the control that the rules see a KeeperMap statement. A ClickHouse-authority
-server has no `LOOM_PG_DSN` in CI, so a Postgres statement on one of these paths fails
-its request, and every request must answer 200.
+request the test sent, each judged as the op it sent: each KeeperMap statement, FINAL
+read and sequential read must match an entry of `P_ALLOWED` or `P_KEPT`, and each entry
+of the case's op must still match a statement and not have expired. The server runs
+with `LOOM_CH_LOG_COMMENT_SEQ_SITE`, so a sequential read names its site. A registry's
+refresh read is not flagged, except the blacklist's watermark (`_WATERMARK`). Under the
+ClickHouse authority `memory.set` must show its insert fences, the control that the
+rules see a KeeperMap statement. A ClickHouse-authority server has no `LOOM_PG_DSN` in
+CI, so a Postgres statement on one of these paths fails its request, and every request
+must answer 200.
 
 A queued insert is one line, its own; the flush ClickHouse runs later for the queue,
 and the views that flush fires, belong to no single request and are not in a file.
 Neither is the read of a registry that a process refreshes by time (`_REFRESH_READS`):
 it is left out by the shape of its statement, so another read of the same table is a
 line. So is a delete a request sends only while ClickHouse has not merged a row away
-(`_UNMERGED_PURGES`): the count before it is a line of every request.
+(`_UNMERGED_PURGES`): the count before it is a line of every request. A read an erasure
+repeats until ClickHouse has finished its mutation (`_POLLS`) is one line, whatever its
+count: the count is the mutation's time.
 
-A request that retires an orphan row or reads a shared row's consent replaces its
-query tag (`_SWITCHED_TAGS`), and its later statements carry no request id. They are
-read by the tag and by the time between the send and the answer, so `memory.demote`'s
-file holds its writes.
+A request that retires an orphan row, reads a shared row's consent or captures an
+erasure's refusals replaces its query tag (`_SWITCHED_TAGS`), and its later statements
+carry no request id. They are read by the tag and by the time between the send and the
+answer, so `memory.demote`'s file holds its writes. The request must not have run more
+statements than were read: its `Server-Timing` header counts them, so a tag missing from
+`_SWITCHED_TAGS` fails the case.
 
 An op is sent in a fresh org: once to fill the per-process caches (a table's column
 types are read once per process), then again with a request id of its own. A cache
@@ -55,6 +58,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import os
+import re
 import secrets
 import time
 from collections import Counter
@@ -124,13 +128,25 @@ _SETTLE_S = 30.0
 # are taken: a statement the request sends in the background (the served-reads insert
 # of a search) starts after its answer, up to most of a second later on a busy host.
 _QUIET_S = 2.0
-# Under the Postgres authority a write reaches ClickHouse after its answer, from a
-# publisher that marks the namespace in its own process until the marks' next flush
-# (`namespace_write_marks_flush_interval_s`, 5 s). A search in that window runs again
-# under sequential reads, one after it reads under the barrier: the search waits past
-# the flush, so each of its requests takes the barrier's path.
+# Under the Postgres authority a search right after a write runs again under sequential
+# reads, while the write's publisher holds a mark for the namespace (flushed every
+# `namespace_write_marks_flush_interval_s`, 5 s). The search waits for the flush, so each
+# of its requests reads under the barrier instead.
 _MARKED_READS = {"memory.search"}
 _MARKS_FLUSHED_S = 8.0
+# Under the Postgres authority a write reaches ClickHouse after its answer, and an
+# erasure's statements hold the keys of the user it finds there, so the erasure case
+# waits until ClickHouse holds every row its setup wrote.
+_ERASED_USERS = ["erased-0", "erased-1"]
+_UNPUBLISHED = """
+SELECT countIf(n < {rows:UInt64}) FROM (
+    SELECT uniqExact(user_id, memory_key) AS n FROM loom.memory WHERE org = {org:String}
+    UNION ALL
+    SELECT uniqExact(user_id, memory_key) FROM loom.memory_versions WHERE org = {org:String}
+    UNION ALL
+    SELECT uniqExact(user_id, memory_key) FROM loom.memory_embeddings WHERE org = {org:String}
+)
+"""
 
 Call = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 Bodies = Callable[[Call, dict[str, str]], Awaitable[list[dict[str, Any]]]]
@@ -247,8 +263,7 @@ async def _delete_version(call: Call, ident: dict[str, str]) -> list[dict[str, A
 
 async def _erase_user(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
     """Two users who hold the same keys: each body erases one."""
-    users = ["erased-0", "erased-1"]
-    for user in users:
+    for user in _ERASED_USERS:
         await _stored(call, {**ident, "user_id": user}, _KEYS)
     return [
         {
@@ -257,8 +272,17 @@ async def _erase_user(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]
             "scope_value": user,
             "requester": "ops@example.com",
         }
-        for user in users
+        for user in _ERASED_USERS
     ]
+
+
+async def _erased_rows_published(ch_client: Any, org: str) -> None:
+    """Wait until ClickHouse holds each row `_erase_user` wrote in `org`."""
+    params = {"org": org, "rows": len(_ERASED_USERS) * len(_KEYS)}
+    deadline = time.monotonic() + _SETTLE_S
+    while ch_client.query(_UNPUBLISHED, parameters=params).first_row[0]:
+        assert time.monotonic() < deadline, f"{org}: the setup's rows are not in ClickHouse"
+        await asyncio.sleep(0.5)
 
 
 def _bulk_entries(c: int) -> list[dict[str, str]]:
@@ -417,26 +441,14 @@ _REFRESH_READS = frozenset(
         "SELECT org FROM loom.org_model_calls FINAL WHERE enabled = 0",
     )
 )
-# The blacklist's version watermark, which a write reads at most once a check interval
-# (`blacklist_version_check_interval_seconds`, 2 s). Under the Postgres authority the
-# policy generation in Postgres tells a write the patterns moved, so this read is a
-# ClickHouse-only step: the test waits out the interval before the request it reads,
-# and the rules see the watermark read of every write that checks the blacklist.
+# The blacklist's version watermark, read at most once a check interval
+# (`blacklist_version_check_interval_seconds`, 2 s), is a ClickHouse-only step under the
+# Postgres authority, so it is flagged: the test waits out the interval before the
+# request it reads, so every write that checks the blacklist sends it.
 _WATERMARK = statement_shape(
     "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version FORMAT Native"
 )
 _WATERMARK_WAIT_S = 2.5
-# Reads a process caches by org for a while: a fresh org's first request in each process
-# sends them, so they are in some of an op's requests and not in others. They drop out
-# of a file as an expiring cache's reads do, and the rules do not flag them.
-_CACHED_READS = frozenset(
-    statement_shape(f"{sql} FORMAT Native")
-    for sql in (
-        "SELECT namespace, kind, active FROM loom.namespaces FINAL WHERE org = 'o'",
-        "SELECT capture_generation_io FROM loom.namespaces FINAL"
-        " WHERE (org = 'o') AND (namespace = 'n') LIMIT 1",
-    )
-)
 # A redaction deletes the vector rows of the key's older texts. One stays beside the
 # head's row until a merge folds it, so the delete is sent by the requests that come
 # before that merge and not by the others; the count before it is sent by all.
@@ -452,16 +464,30 @@ _UNMERGED_PURGES = frozenset(
         " AND empty(entities) AND empty(concepts))) SETTINGS lightweight_deletes_sync = 2",
     )
 )
-# Tags a request replaces its own with (`set_query_tag` in
-# server/memory/store/refusals.py): its statements from there on hold no request id.
+# An erasure step reads system.mutations until ClickHouse has finished the mutation it
+# started, so how many times depends on how long the mutation takes.
+_POLLS = frozenset(
+    {
+        statement_shape(
+            "SELECT mutation_id, is_done, parts_to_do, latest_fail_reason, create_time"
+            " FROM system.mutations WHERE (database = 'loom') AND (`table` = 'memory')"
+            " AND (command LIKE '%erasure:1:2%') ORDER BY create_time DESC LIMIT 1 FORMAT Native"
+        )
+    }
+)
+# Tags a request replaces its own with (`set_query_tag` in server/memory/store/refusals.py
+# and server/erasure/store/refusals.py): its statements from there on hold no request id.
 _SWITCHED_TAGS = [
     "memory.retire_orphan_vector",
     "memory.shared_consent",
     "memory.retire_orphan_shared",
+    "erasure.memory_refusals",
+    "erasure.memory_refusals_delivered",
 ]
 # The ClickHouse-authority control: a set takes its insert fences in Keeper, a step the
 # Postgres authority does not run.
-_CONTROL = ("memory.set", "keeper:memory_insert/")
+_CONTROL_OP = "memory.set"
+_CONTROL_TARGET = "keeper:memory_insert/"
 
 
 def _tagged(q: str = "") -> str:
@@ -498,6 +524,24 @@ SELECT countIf(type = 'QueryStart')
 FROM system.query_log
 WHERE {_tagged()}
 """
+# The statements of the sends before the one read, under their own tags: long ended by
+# the time it is read.
+_EARLIER = """
+SELECT splitByChar(' ', log_comment)[2] AS request_id, query_kind, tables,
+       Settings AS settings, query, log_comment
+FROM system.query_log
+WHERE type != 'QueryStart' AND query_kind != 'AsyncInsertFlush'
+  AND splitByChar(' ', log_comment)[2] IN {ids:Array(String)}
+"""
+# `ch;dur=…;desc="<n> statements, <size>"`: the statements the request ran.
+_COUNTED = re.compile(r'\bch;[^,]*desc="(\d+) statements?')
+
+
+def _lost_claim(row: dict[str, Any]) -> bool:
+    """A graph mark's strict KeeperMap insert that found its slot taken: the mark tries a
+    random slot first, and another projection of the namespace may hold it. Its caller
+    takes another slot, so the request sends other lines and is sent again."""
+    return "loom.graph_projections" in row["tables"] and "Node exists" in row["exception"]
 
 
 def _micros(seconds: float) -> int:
@@ -509,7 +553,7 @@ async def _logged(ch_client: Any, tag: str, sent: float, answered: float) -> lis
     at `answered`, once none is running and none was added for `_QUIET_S`: a request
     may leave statements running after its answer, and start others."""
     # A statement digest may follow the tag.
-    params = {"tag": tag, "tag_sp": f"{tag} ", "switched": _SWITCHED_TAGS}
+    params: dict[str, Any] = {"tag": tag, "tag_sp": f"{tag} ", "switched": _SWITCHED_TAGS}
     params.update(sent=_micros(sent), answered=_micros(answered))
     deadline = time.monotonic() + _SETTLE_S
     seen, quiet_since = -1, time.monotonic()
@@ -528,44 +572,66 @@ async def _logged(ch_client: Any, tag: str, sent: float, answered: float) -> lis
 
 @pytest.fixture
 async def http(control_plane_url: str) -> AsyncIterator[httpx.AsyncClient]:
-    # A Postgres-authority user erasure answers once the publishers of the deliveries it
-    # removed can land nothing more, a minute or more after the user's writes.
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=180.0) as client:
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as client:
         yield client
+
+
+Earlier = list[tuple[str, list[dict[str, Any]]]]
 
 
 async def _sent_once(
     op: str, http: httpx.AsyncClient, ch_client: Any, authority: str
-) -> tuple[list[dict[str, Any]], Counter[str]]:
-    """The statements of the op's second send in a fresh org, and their counted lines."""
+) -> tuple[list[dict[str, Any]], Counter[str], Earlier]:
+    """The statements of the op's second send in a fresh org, their counted lines, and
+    the statements of each send before it with the op it is judged as."""
     ident = {"org": unique_org("shapes"), "namespace": _NS, "agent": "bot"}
+    judged_as: dict[str, str] = {}
 
-    async def call(name: str, body: dict[str, Any], request_id: str = "") -> dict[str, Any]:
+    async def post(name: str, body: dict[str, Any], request_id: str) -> httpx.Response:
         r = await http.post(f"/v1/{name}", json=body, headers={"X-Request-Id": request_id})
         assert r.status_code == 200, f"{name}: {r.status_code} {r.text[:400]}"
-        return dict(r.json())
+        return r
+
+    async def call(name: str, body: dict[str, Any], case: str = "") -> dict[str, Any]:
+        request_id = secrets.token_hex(8)
+        judged_as[request_id] = case or name
+        return dict((await post(name, body, request_id)).json())
 
     fills_caches, read = await _BODIES[op](call, ident)
     if authority == "postgres" and op in _MARKED_READS:
         await asyncio.sleep(_MARKS_FLUSHED_S)
+    if authority == "postgres" and op == "erasure.request.user_id":
+        await _erased_rows_published(ch_client, ident["org"])
     wire_op = _WIRE_OP.get(op, op)
-    await call(wire_op, fills_caches)
+    await call(wire_op, fills_caches, op)
     if authority == "postgres":
         await asyncio.sleep(_WATERMARK_WAIT_S)
     request_id = secrets.token_hex(8)
     sent = time.time()
-    await call(wire_op, read, request_id)
+    answer = await post(wire_op, read, request_id)
     rows = await _logged(ch_client, f"{wire_op} {request_id}", sent, time.time())
-    # A strict KeeperMap insert that finds its key taken is a claim that lost, which its
-    # caller handles: a graph mark tries a random slot first, and another projection of
-    # the namespace may hold it. The request then sends other lines, so it is sent again.
-    failed = [
-        r["query"][:200]
-        for r in rows
-        if r["type"] != "QueryFinish" and "Node exists" not in r["exception"]
-    ]
+    counted = _COUNTED.search(answer.headers.get("Server-Timing", ""))
+    ran = int(counted[1]) if counted else 0
+    assert len(rows) >= ran, (
+        f"{op}: the request ran {ran} statements and {len(rows)} were read; a tag it "
+        "switched to is missing from _SWITCHED_TAGS"
+    )
+    failed = [r["query"][:200] for r in rows if r["type"] != "QueryFinish" and not _lost_claim(r)]
     assert not failed, f"{op}: a statement of the request failed: {failed}"
-    return rows, shape_counts(rows, _REFRESH_READS | _UNMERGED_PURGES)
+    by_request: dict[str, list[dict[str, Any]]] = {rid: [] for rid in judged_as}
+    for row in ch_client.query(_EARLIER, parameters={"ids": list(judged_as)}).named_results():
+        by_request[row["request_id"]].append(row)
+    earlier = [(judged_as[rid], statements) for rid, statements in by_request.items()]
+    return rows, _counted(rows), earlier
+
+
+def _counted(rows: list[dict[str, Any]]) -> Counter[str]:
+    """The lines of a request's statements, each poll's once."""
+    counts = shape_counts(rows, _REFRESH_READS | _UNMERGED_PURGES)
+    for line in counts:
+        if line.rpartition(" shape=")[2] in _POLLS:
+            counts[line] = 1
+    return counts
 
 
 def _keepermap_tables(ch_client: Any) -> set[str]:
@@ -575,16 +641,37 @@ def _keepermap_tables(ch_client: Any) -> set[str]:
     return {str(r[0]) for r in rows}
 
 
-def _check_targets(op: str, health: dict[str, Any], sent: set[str]) -> None:
-    """The no-impact rules for a Postgres-authority server, the control for the other."""
+def _flag(
+    sent: dict[str, set[str]],
+    op: str,
+    rows: list[dict[str, Any]],
+    earlier: Earlier,
+    keepermap: set[str],
+) -> None:
+    """Add the targets of the read send, as `op`, and of each send before it to `sent`."""
+    unflagged = _REFRESH_READS - {_WATERMARK}
+    sent.setdefault(op, set()).update(mode_shapes.flagged(rows, keepermap, unflagged))
+    for name, statements in earlier:
+        sent.setdefault(name, set()).update(mode_shapes.flagged(statements, keepermap, unflagged))
+
+
+def _check_targets(op: str, health: dict[str, Any], sent: dict[str, set[str]]) -> None:
+    """The no-impact rules for a Postgres-authority server, the control for the other.
+    Every entry of `op` is judged; of the other ops its setup sent, a target no entry
+    names."""
     if health["storage_authority"] == "postgres":
         build = mode_shapes.build_offset(str(health["version"]))
-        broken = mode_shapes.problems(op, sent, build)
+        broken = mode_shapes.problems(op, sent[op], build)
+        for other, targets in sorted(sent.items()):
+            if other != op:
+                broken += mode_shapes.unlisted(other, targets)
         assert not broken, f"{op} breaks the Postgres-mode rules (tests/mode_shapes.py):\n" + (
             "\n".join(broken)
         )
-    elif op == _CONTROL[0]:
-        assert _CONTROL[1] in sent, f"{op} sent no {_CONTROL[1]}: the rules would miss one"
+    elif op == _CONTROL_OP:
+        assert _CONTROL_TARGET in sent[op], (
+            f"{op} sent no {_CONTROL_TARGET}: the rules would miss one"
+        )
 
 
 async def _require_code_repository(http: httpx.AsyncClient) -> None:
@@ -618,16 +705,16 @@ async def _check(op: str, http: httpx.AsyncClient, ch_client: Any) -> None:
     )
     stored = None if update else path.read_text(encoding="utf-8")
     keepermap = _keepermap_tables(ch_client)
-    unflagged = (_REFRESH_READS | _CACHED_READS) - {_WATERMARK}
-    rows, common = await _sent_once(op, http, ch_client, authority)
-    sent = mode_shapes.flagged(rows, keepermap, unflagged)
+    sent: dict[str, set[str]] = {}
+    rows, common, earlier = await _sent_once(op, http, ch_client, authority)
+    _flag(sent, op, rows, earlier, keepermap)
     text = "\n".join(shape_lines(common)) + "\n"
     for _ in range((_UPDATE_REPEATS if update else _REPEATS) - 1):
         if text == stored:
             break
-        rows, counts = await _sent_once(op, http, ch_client, authority)
+        rows, counts, earlier = await _sent_once(op, http, ch_client, authority)
         common &= counts
-        sent |= mode_shapes.flagged(rows, keepermap, unflagged)
+        _flag(sent, op, rows, earlier, keepermap)
         text = "\n".join(shape_lines(common)) + "\n"
     if update:
         folder.mkdir(parents=True, exist_ok=True)

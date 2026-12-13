@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from server.core.ch_statement_text import statement_shape
+from server.core.leases import LOCK_TABLE
 from tests import mode_shapes
 from tests.integration.test_write_statement_shapes import READS, WRITES
 from tests.mode_shapes import Allowed, Kept
@@ -41,7 +42,7 @@ def test_each_kind_of_statement_is_flagged_by_its_target() -> None:
         _row(
             "SELECT name FROM loom._migration_lock WHERE name IN ['memory_key/ab/3']",
             seq=True,
-            tables=["loom._migration_lock"],
+            tables=[LOCK_TABLE],
             log_comment=f"memory.pin 1f2e {site}",
         ),
         _row(
@@ -69,19 +70,54 @@ def test_each_kind_of_statement_is_flagged_by_its_target() -> None:
     }
 
 
-def test_a_lease_insert_is_flagged_by_the_names_its_request_reads() -> None:
-    # Fails when an insert that sends its lease names as data adds a target of its own
-    # beside the named one, or goes unflagged when no statement names its lease.
-    insert = _row(
-        "INSERT INTO loom._migration_lock (name) VALUES", "Insert", tables=[mode_shapes.LEASES]
+_INSERT = _row(
+    "INSERT INTO loom._migration_lock (name, holder) VALUES", "Insert", tables=[LOCK_TABLE]
+)
+
+
+def _lease(query: str, kind: str = "Alter") -> dict[str, Any]:
+    return _row(query, kind, tables=[LOCK_TABLE])
+
+
+def test_a_lease_statement_is_flagged_by_its_name_predicate_alone() -> None:
+    # Fails when a holder literal, which carries the host name, is taken for a lease name,
+    # or when a statement that names two prefixes is flagged by one.
+    takeover = _lease(
+        "ALTER TABLE loom._migration_lock UPDATE holder = 'fv-az123-456:7:ab12', ttl_s = 30 "
+        "WHERE name = 'memory_key/ab/3' AND holder = 'fv-az9-1:8:cd34'"
     )
-    named = _row(
-        "ALTER TABLE loom._migration_lock (DELETE WHERE name = 'knowledge-source:o:n:doc')",
-        "Alter",
-        tables=[mode_shapes.LEASES],
+    both = _lease(
+        "SELECT name FROM loom._migration_lock WHERE name IN "
+        "_CAST(['memory_refusal/ab/4', 'memory_key/cd/3'], 'Array(String)')",
+        "Select",
     )
-    assert mode_shapes.flagged([insert, named], KEEPERMAP, REFRESH) == {"keeper:knowledge-source:"}
-    assert mode_shapes.flagged([insert], KEEPERMAP, REFRESH) == {"keeper:_migration_lock"}
+    wave = _lease(
+        "INSERT INTO loom._migration_lock (name, holder) SELECT "
+        "arrayJoin(_CAST(['knowledge-source:o:n:doc'], 'Array(String)')), 'fv-az9-1:8:cd34'",
+        "Insert",
+    )
+    assert mode_shapes.flagged([takeover], KEEPERMAP, REFRESH) == {"keeper:memory_key/"}
+    assert mode_shapes.flagged([both], KEEPERMAP, REFRESH) == {
+        "keeper:memory_refusal/",
+        "keeper:memory_key/",
+    }
+    assert mode_shapes.flagged([wave], KEEPERMAP, REFRESH) == {"keeper:knowledge-source:"}
+
+
+def test_a_lease_insert_that_sends_its_names_as_data_takes_the_one_prefix_named() -> None:
+    # Fails when such an insert adds a target beside the one prefix its request names, or
+    # is folded into one of two prefixes, or goes unflagged when its request names none.
+    named = _lease(
+        "ALTER TABLE loom._migration_lock (DELETE WHERE name = 'knowledge-source:o:n:doc')"
+    )
+    other = _lease("ALTER TABLE loom._migration_lock (DELETE WHERE name = 'memory_key/ab/3')")
+    assert mode_shapes.flagged([_INSERT, named], KEEPERMAP, REFRESH) == {"keeper:knowledge-source:"}
+    assert mode_shapes.flagged([_INSERT, named, other], KEEPERMAP, REFRESH) == {
+        "keeper:knowledge-source:",
+        "keeper:memory_key/",
+        "keeper:_migration_lock",
+    }
+    assert mode_shapes.flagged([_INSERT], KEEPERMAP, REFRESH) == {"keeper:_migration_lock"}
 
 
 def test_a_sequential_read_without_its_site_is_named_for_the_setting() -> None:
@@ -116,12 +152,38 @@ def test_an_entry_for_a_target_the_op_no_longer_sends_is_stale() -> None:
     ]
 
 
-def test_an_entry_dated_n_expires_against_a_build_at_n_plus_one() -> None:
-    dated_n = (Allowed(("memory.set",), "keeper:graph_projections", "a branch", "N"),)
-    assert mode_shapes.problems("memory.set", SENT, -1, dated_n, KEPT) == []
-    assert mode_shapes.problems("memory.set", SENT, 1, dated_n, KEPT) == [
-        "expired: memory.set still sends keeper:graph_projections, due off the path in N (a branch)"
+def test_an_entry_a_cache_may_keep_out_of_every_request_is_never_stale() -> None:
+    # Fails when a read only a request that finds the cache cold sends fails as stale in
+    # a run where every request found it warm, or passes unlisted when it is sent.
+    cached = (
+        Allowed(("memory.set",), "final:namespaces", "settings", "N+1", in_every_request=False),
+    )
+    assert mode_shapes.problems("memory.set", SENT, -1, (*ALLOWED, *cached), KEPT) == []
+    sent = SENT | {"final:namespaces"}
+    assert mode_shapes.problems("memory.set", sent, -1, ALLOWED, KEPT) == [
+        "unlisted: memory.set sends final:namespaces"
     ]
+
+
+def test_an_entry_for_any_op_names_the_target_for_every_op() -> None:
+    # Fails when a cached read whose entry names every op is unlisted for one of them.
+    cached = (Kept(mode_shapes.ANY, "final:agent_runs", "a profile", in_every_request=False),)
+    sent = {"final:agent_runs"}
+    assert mode_shapes.problems("knowledge.get", sent, -1, (), cached) == []
+    assert mode_shapes.unlisted("memory.pin", sent, (), cached) == []
+
+
+def test_an_entry_dated_n_expires_against_a_build_at_n_plus_one() -> None:
+    # Fails when an entry outlives its release, whether or not the op still sends it.
+    dated_n = (Allowed(("memory.set",), "keeper:graph_projections", "a branch", "N"),)
+    expired = (
+        "expired: the entry for memory.set and keeper:graph_projections was due off the "
+        "path in N (a branch); take the statement off the path and delete the entry"
+    )
+    assert mode_shapes.problems("memory.set", SENT, -1, dated_n, KEPT) == []
+    assert mode_shapes.problems("memory.set", SENT, 1, dated_n, KEPT) == [expired]
+    gone = {"final:memory_embeddings"}
+    assert expired in mode_shapes.problems("memory.set", gone, 1, dated_n, KEPT)
 
 
 @pytest.mark.parametrize(("release", "offset"), [("N", 0), ("N+1", 1), ("N+3", 3)])
@@ -134,12 +196,17 @@ def test_a_release_not_counted_from_n_is_refused() -> None:
         mode_shapes.release_offset("W+1")
 
 
-def test_a_build_reaches_n_past_the_last_release_before_it(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_build_is_at_n_plus_k_past_k_plus_one_cut_releases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a build reaches a release before the one below it is cut, or stays at N
+    # once N's own version is cut.
     assert mode_shapes.build_offset("1.4.1") == -1
     assert mode_shapes.build_offset("1.4.2") == -1
+    assert mode_shapes.build_offset("1.5.0.dev3") == 0
+    monkeypatch.setattr(mode_shapes, "CUT", ((1, 4, 2), (1, 5, 0)))
     assert mode_shapes.build_offset("1.5.0") == 0
-    monkeypatch.setattr(mode_shapes, "AFTER_N", ((1, 6, 0),))
-    assert mode_shapes.build_offset("1.5.3") == 0
+    assert mode_shapes.build_offset("1.5.1") == 1
     assert mode_shapes.build_offset("1.6.0") == 1
 
 
@@ -157,7 +224,10 @@ def test_every_entry_names_ops_the_shape_test_sends_and_a_release() -> None:
     # Fails on an entry nothing checks: its op is no case of the statement-shape test, so
     # the stale rule never reads it.
     cases = set(WRITES) | set(READS)
-    for e in (*mode_shapes.P_ALLOWED, *mode_shapes.P_KEPT):
-        assert set(e.ops) <= cases, e
+    entries: list[Allowed | Kept] = [*mode_shapes.P_ALLOWED, *mode_shapes.P_KEPT]
+    for e in entries:
+        assert e.ops == mode_shapes.ANY or set(e.ops) <= cases, e
+        # An entry for every op holds a read only the request that finds a cache cold sends.
+        assert e.ops != mode_shapes.ANY or not e.in_every_request, e
     for e in mode_shapes.P_ALLOWED:
         mode_shapes.release_offset(e.release)
