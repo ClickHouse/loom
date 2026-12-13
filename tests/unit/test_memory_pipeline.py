@@ -301,11 +301,11 @@ async def test_bulk_write_disambiguates_colliding_keys(
 
 
 def test_disambiguate_key_respects_length_cap() -> None:
-    from server.memory.domain.extracted_facts import _KEY_MAX_LEN, _disambiguate_key
+    from server.memory.domain.extracted_facts import KEY_MAX_LEN, _disambiguate_key
 
-    long_key = "k" * _KEY_MAX_LEN
+    long_key = "k" * KEY_MAX_LEN
     out = _disambiguate_key(long_key, {long_key})
-    assert len(out) <= _KEY_MAX_LEN
+    assert len(out) <= KEY_MAX_LEN
     assert out.endswith("_2")
     # Deterministic and skips taken candidates.
     assert _disambiguate_key("a", {"a", "a_2"}) == "a_3"

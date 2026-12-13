@@ -810,13 +810,18 @@ async def test_conflicts_list_drops_peers_outside_the_scope() -> None:
     ]
     ch = _CH(located, [{"mid": "p-in"}], [])
     rows = await conflicts.list_conflicted("o", "n", scope=U1, ch=ch)
-    assert rows[0]["conflict_with"] == ["p-in"]
+    # The peer left out is not named, but that one was is said.
+    assert (rows[0]["conflict_with"], rows[0]["conflict_with_hidden"]) == (["p-in"], True)
     _bound_to_u1(ch, every=False)
     assert "{scope_uid:String}" in ch.calls[1][0]
+    ch = _CH([{**located[0], "conflict_with": ["p-in"]}], [{"mid": "p-in"}], [])
+    rows = await conflicts.list_conflicted("o", "n", scope=U1, ch=ch)
+    assert (rows[0]["conflict_with"], rows[0]["conflict_with_hidden"]) == (["p-in"], False)
     # Unbounded, no lookup: every peer stays.
     ch = _CH([dict(located[0])], [])
     rows = await conflicts.list_conflicted("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
     assert rows[0]["conflict_with"] == ["p-in", "p-out"] and len(ch.calls) == 2
+    assert not rows[0].get("conflict_with_hidden")
 
 
 def test_code_symbol_attaches_no_lessons_under_a_narrowed_scope() -> None:

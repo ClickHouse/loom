@@ -3275,6 +3275,9 @@ type OpsIncidentsInput = wire.OpsIncidentsInput
 // OpsIncidentsOutput is the response from ops.incidents.
 type OpsIncidentsOutput = wire.OpsIncidentsOutput
 
+// OpsObjective is a model used by Loom operations.
+type OpsObjective = wire.OpsObjective
+
 // OpsProjectionFailuresListInput is the request to ops.projection_failures.list.
 type OpsProjectionFailuresListInput = wire.OpsProjectionFailuresListInput
 
@@ -3673,6 +3676,9 @@ type RelatedEntity = wire.RelatedEntity
 
 // RelatedGrepEvidence is a model used by Loom operations.
 type RelatedGrepEvidence = wire.RelatedGrepEvidence
+
+// ReplacedMemory is a model used by Loom operations.
+type ReplacedMemory = wire.ReplacedMemory
 
 // RepoGroup is a model used by Loom operations.
 type RepoGroup = wire.RepoGroup

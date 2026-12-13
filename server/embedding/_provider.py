@@ -69,13 +69,20 @@ def count_tokens(text: str) -> int:
     return len(enc.encode(text)) if enc is not None else len(text) // 4 + 1
 
 
-def check_size(text: str, limit: int, model: str) -> None:
+def check_size(text: str, limit: int, model: str) -> int:
+    """Refuses `text` past `limit` tokens by `count_tokens`; returns the tokens the request
+    budget counts for it: tiktoken's count, else its UTF-8 bytes.
+
+    Without tiktoken the bytes are an upper bound on the cl100k count, because a byte-level
+    BPE token holds at least one byte, where the len/4 estimate counts Chinese, Japanese or
+    Korean text at about a quarter of its tokens."""
     n = count_tokens(text)
     if n > limit:
         raise EmbedderInputTooLarge(
             f"input is {n} tokens; {model} max is {limit}. "
             "Chunk the text or use a model with a larger context window."
         )
+    return n if _encoder() is not None else len(text.encode())
 
 
 def split_cached(

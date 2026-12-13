@@ -45,13 +45,15 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   - A 5xx from the handler of an op that is not idempotent is not retryable, since the
     call may have written, unless the error says itself that the call stored nothing: a
     working-memory write that waited too long for another write of its block (503
-    `BACKEND_UNAVAILABLE`), and a `procedure.revise` or `procedure.evolve` that other
+    `BACKEND_UNAVAILABLE`), a `procedure.revise` or `procedure.evolve` that other
     writers of the procedure beat six times, or whose write
     [gave up before its commit](../architecture/storage-authority.md#admission-under-concurrency)
-    under the Postgres memory authority (503 `ADMISSION_CONTENDED`). The rule covers the
-    op endpoints (`POST /v1/<op>` and MCP). A route outside the registry (sign-in, an
-    admin route, SCIM) is classed by code and status alone, so treat a 5xx from a write
-    there as possibly applied.
+    under the Postgres memory authority (503 `ADMISSION_CONTENDED`), and a
+    `memory.update` whose row, or under the Postgres memory authority a policy its
+    blacklist check ran at, changed between its read and its write (503
+    `ADMISSION_CONTENDED`). The rule covers the op endpoints (`POST /v1/<op>` and MCP).
+    A route outside the registry (sign-in, an admin route, SCIM) is classed by code and
+    status alone, so treat a 5xx from a write there as possibly applied.
   - An access refusal whose check could not run (a grant or a history policy's trace
     that could not be read) is `dependency` and retryable, since the caller may be
     allowed. For `POLICY_FORBIDDEN` this is a best guess: a history rule's read can also

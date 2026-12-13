@@ -3547,6 +3547,11 @@ fn memory_health() {
         .unwrap(),
         "memory.health:footprint"
     );
+    assert_eq!(
+        encoded["conflicted"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.health:conflicted"
+    );
 }
 #[test]
 fn memory_reindex() {
@@ -8838,6 +8843,11 @@ fn ops_incidents() {
         )
         .unwrap(),
         "ops.incidents:sources"
+    );
+    assert_eq!(
+        encoded["objectives"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "ops.incidents:objectives"
     );
 }
 #[test]

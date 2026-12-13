@@ -313,8 +313,10 @@ than `namespace`:
 - `user_id="*"` is refused with `AUTH_INSUFFICIENT`, and so is `session_id="*"` under
   `own_session`.
 - A token pinned with `read_user_id` acts only as that user, on writes too: a body naming
-  another `user_id` is refused with `AUTH_INSUFFICIENT` on every op, and a body that names
-  none (or `-`) runs as the pinned user.
+  another `user_id` is refused with `AUTH_INSUFFICIENT` on every op whose input has a
+  `user_id`, and a body that names none (or `-`) runs as the pinned user. An op whose
+  input has no `user_id` ignores the name: the call runs and is recorded as the pinned
+  user.
 - A write's answer names no row outside the scope: a merge into, a duplicate of or a
   pinned conflict with another user's row reports the verdict without that row's id,
   hash or key, and `conflicts.list` drops such peers from `conflict_with`. A pinned row

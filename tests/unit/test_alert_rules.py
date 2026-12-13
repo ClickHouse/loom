@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 import yaml
 
-from scripts.gates.alerts_promtool import RENDERED
+from scripts.gates.alerts_promtool import FAST_BURN, RENDERED, at_critical
 from scripts.gates.server_fault_promtool import PAGE, expression
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,6 +42,8 @@ CLOSED = {
     "state",
     "holder",
     "loom_status_class",
+    "loom_slo_class",
+    "loom_over_budget",
     "loom_error_code",
     "loom_surface",
     "loom_transport",
@@ -368,9 +370,47 @@ def test_every_test_series_and_expected_job_is_the_rendered_release() -> None:
                     assert alert["exp_labels"]["job"] == TEST_JOB, (file, check["alertname"])
 
 
-def test_the_server_fault_rule_is_the_ratio_monitoring_states() -> None:
-    (rule,) = [r for r in _rules() if r["alert"] == "LoomServerFaultRatio"]
-    block = expression(PAGE)
+@pytest.mark.parametrize(
+    ("alert", "long", "short"),
+    [("LoomServerFaultFastBurn", "1h", "5m"), ("LoomServerFaultSlowBurn", "6h", "30m")],
+)
+def test_the_server_fault_burns_read_the_ratio_monitoring_states(
+    alert: str, long: str, short: str
+) -> None:
+    """Each burn compares the page's ratio over its long window, then over its short one."""
+    (rule,) = [r for r in _rules() if r["alert"] == alert]
+    block = expression(PAGE).replace("[10m]", f"[{long}]")
     assert ratio_matches(rule["expr"], block)
+    assert _flat(block.replace(f"[{long}]", f"[{short}]")) in _flat(rule["expr"])
+    assert not ratio_matches(rule["expr"], expression(PAGE))
     no_process = block.split("+ (sum(rate(loom_process_refusals_total")[0]
     assert not ratio_matches(rule["expr"], no_process + block[block.index("/\n") :])
+
+
+def test_the_objectives_cases_move_only_the_latency_fast_burn_to_critical() -> None:
+    groups = {"groups": [{"rules": _groups()["objectives.rules.yaml"]}]}
+    cases = _tests()["objectives.test.yaml"]
+    expected = [
+        a["exp_labels"]["severity"]
+        for case in cases["tests"]
+        for check in case["alert_rule_test"]
+        if check["alertname"] == FAST_BURN
+        for a in check["exp_alerts"]
+    ]
+    assert expected and set(expected) == {"warning"}
+    at_critical(groups, cases)
+    severities = {r["alert"]: r["labels"]["severity"] for r in groups["groups"][0]["rules"]}
+    assert severities == {
+        FAST_BURN: "critical",
+        "LoomLatencyBudgetSlowBurn": "warning",
+        "LoomServerFaultFastBurn": "critical",
+        "LoomServerFaultSlowBurn": "warning",
+    }
+    raised = {
+        (check["alertname"], a["exp_labels"]["severity"])
+        for case in cases["tests"]
+        for check in case["alert_rule_test"]
+        for a in check["exp_alerts"]
+    }
+    assert (FAST_BURN, "critical") in raised and (FAST_BURN, "warning") not in raised
+    assert ("LoomLatencyBudgetSlowBurn", "warning") in raised

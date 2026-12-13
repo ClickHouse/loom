@@ -763,7 +763,8 @@ class MemoryAutoRetirement(BaseModel):
     # When the retirement was recorded.
     ts: datetime
     # Why it retired: `conflict_resolver`, `same_key_newest_wins`,
-    # `newest_wins_contradiction` or `value_update`.
+    # `newest_wins_contradiction`, `value_update`, or `kept_in_review` (its writer kept a
+    # session memory that replaces it).
     reason: str
     memory_id: str
     memory_key: str
@@ -1277,6 +1278,9 @@ class MemoryGetByIdOutput(PastTimeItem):
 
 
 class MemoryUpdateByIdInput(BaseModel):
+    """Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call.
+    That refusal writes no memory version; read the current row before retrying."""
+
     org: str
     # The row's stable id (from `memory.set` or a read), org-wide.
     memory_id: str
@@ -1391,7 +1395,9 @@ class MemoryApplyEverywhereOutput(BaseModel):
 
 
 class MemoryUpdateInput(BaseModel):
-    """Key-addressed update: the fact changed or got more specific.
+    """Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call.
+    That refusal writes no memory version; read the current row before retrying. The op
+    for "the fact changed or got more specific".
 
     Resolves `memory_key` namespace-wide when no identity field is given —
     the row's agent / user_id / session_id are whatever wrote it, which the

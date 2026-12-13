@@ -315,6 +315,13 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         scope=WHOLE_NAMESPACE,
     )
     await M.list_history(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
+    await M.list_history(
+        ident,
+        "k1",
+        without=[("00000000-0000-0000-0000-000000000001", 1)],
+        ch=ch,
+        scope=WHOLE_NAMESPACE,
+    )
     await M.find_related_by_entities(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
     # the head of each key that carries an id, and the consolidation run that names a
     # deleted id as a source at its tombstone's second

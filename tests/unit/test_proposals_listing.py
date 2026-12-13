@@ -226,7 +226,7 @@ def _answer(
     **fields: Any,
 ) -> dict[str, Any]:
     """One proposal as the one-statement listing answers it, with the advice on it."""
-    return {
+    answer = {
         "memory_key": key,
         "memory_id": mid,
         "content_sha256": _sha(mid),
@@ -262,7 +262,11 @@ def _answer(
         # Only a `mine` listing serves the tags a keep writes, and what expires.
         "kept_tags": [],
         "expiring": False,
+        # No row of the fixture is a capture: an accept flags every peer it names.
+        "replaces": [],
+        "replaces_total": 0,
     } | fields
+    return answer | {"flagged_total": len(answer["conflict_with"])}
 
 
 # The one-statement listing's answer for the namespace `n`, read by the whole namespace
@@ -317,7 +321,7 @@ _ANSWERS = {
 }
 # A row of another user is not named to a caller bound to user `u`, and a run in the
 # caller's other session is not counted under `own_session`.
-_OWN_USER_DEPLOY = _ANSWERS["lesson_deploy"] | {"conflict_with": [_MINE]}
+_OWN_USER_DEPLOY = _ANSWERS["lesson_deploy"] | {"conflict_with": [_MINE], "flagged_total": 1}
 _OWN_SESSION_DEPLOY = _OWN_USER_DEPLOY | {
     "graded_passes": 1,
     "ready": "",

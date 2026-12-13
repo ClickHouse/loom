@@ -3155,17 +3155,18 @@ type ConflictRevisionSuggestion struct {
 
 // ConflictRow is a model used by Loom operations.
 type ConflictRow struct {
-	MemoryID      *string         `json:"memory_id,omitempty"`
-	MemoryKey     *string         `json:"memory_key,omitempty"`
-	MemoryType    *string         `json:"memory_type,omitempty"`
-	Value         json.RawMessage `json:"value,omitempty"`
-	Version       *uint64         `json:"version,omitempty"`
-	Pinned        *bool           `json:"pinned,omitempty"`
-	CreatedAt     *string         `json:"created_at,omitempty"`
-	ConflictWith  *[]string       `json:"conflict_with,omitempty"`
-	ContentSHA256 *string         `json:"content_sha256,omitempty"`
-	Sensitivity   *string         `json:"sensitivity,omitempty"`
-	CaptureOrigin *string         `json:"capture_origin,omitempty"`
+	MemoryID           *string         `json:"memory_id,omitempty"`
+	MemoryKey          *string         `json:"memory_key,omitempty"`
+	MemoryType         *string         `json:"memory_type,omitempty"`
+	Value              json.RawMessage `json:"value,omitempty"`
+	Version            *uint64         `json:"version,omitempty"`
+	Pinned             *bool           `json:"pinned,omitempty"`
+	CreatedAt          *string         `json:"created_at,omitempty"`
+	ConflictWith       *[]string       `json:"conflict_with,omitempty"`
+	ConflictWithHidden *bool           `json:"conflict_with_hidden,omitempty"`
+	ContentSHA256      *string         `json:"content_sha256,omitempty"`
+	Sensitivity        *string         `json:"sensitivity,omitempty"`
+	CaptureOrigin      *string         `json:"capture_origin,omitempty"`
 }
 
 // ConflictSourceCounts is a model used by Loom operations.
@@ -10244,6 +10245,7 @@ type MemoryHealthOutput struct {
 	TopRecalled     *[]MemoryHealthTopRow  `json:"top_recalled,omitempty"`
 	Staleness       *MemoryHealthStaleness `json:"staleness,omitempty"`
 	Footprint       *MemoryHealthFootprint `json:"footprint,omitempty"`
+	Conflicted      Optional[int64]        `json:"conflicted,omitempty"`
 }
 
 // MemoryHealthStaleness is a model used by Loom operations.
@@ -10924,6 +10926,9 @@ type MemoryProposal struct {
 	SameTextKeys   *[]string                       `json:"same_text_keys,omitempty"`
 	SameTextTotal  *int64                          `json:"same_text_total,omitempty"`
 	KeptTags       *[]string                       `json:"kept_tags,omitempty"`
+	Replaces       *[]ReplacedMemory               `json:"replaces,omitempty"`
+	ReplacesTotal  *int64                          `json:"replaces_total,omitempty"`
+	FlaggedTotal   *int64                          `json:"flagged_total,omitempty"`
 	Expiring       *bool                           `json:"expiring,omitempty"`
 }
 
@@ -13431,15 +13436,26 @@ type OpsIncidentsInput struct {
 
 // OpsIncidentsOutput is the response from ops.incidents.
 type OpsIncidentsOutput struct {
-	IgnoredArgs   *[]string           `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string  `json:"did_you_mean,omitempty"`
-	Mirrored      *bool               `json:"mirrored,omitempty"`
-	Degraded      *[]string           `json:"degraded,omitempty"`
-	Status        string              `json:"status"`
-	Incidents     *[]OpsIncident      `json:"incidents,omitempty"`
-	WindowMinutes int64               `json:"window_minutes"`
-	Requests      string              `json:"requests"`
-	Sources       *OpsIncidentSources `json:"sources,omitempty"`
+	IgnoredArgs   *[]string                `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string       `json:"did_you_mean,omitempty"`
+	Mirrored      *bool                    `json:"mirrored,omitempty"`
+	Degraded      *[]string                `json:"degraded,omitempty"`
+	Status        string                   `json:"status"`
+	Incidents     *[]OpsIncident           `json:"incidents,omitempty"`
+	WindowMinutes int64                    `json:"window_minutes"`
+	Requests      string                   `json:"requests"`
+	Sources       *OpsIncidentSources      `json:"sources,omitempty"`
+	Objectives    Optional[[]OpsObjective] `json:"objectives,omitempty"`
+}
+
+// OpsObjective is a model used by Loom operations.
+type OpsObjective struct {
+	Objective string  `json:"objective"`
+	SloClass  string  `json:"slo_class"`
+	Calls     int64   `json:"calls"`
+	Missed    int64   `json:"missed"`
+	Burn      float64 `json:"burn"`
+	State     string  `json:"state"`
 }
 
 // OpsProjectionFailuresListInput is the request to ops.projection_failures.list.
@@ -14767,6 +14783,15 @@ type RelatedGrepEvidence struct {
 	DefinitionsNote    *string                       `json:"definitions_note,omitempty"`
 	Truncated          *bool                         `json:"truncated,omitempty"`
 	Dependencies       *[]GrepDependency             `json:"dependencies,omitempty"`
+}
+
+// ReplacedMemory is a model used by Loom operations.
+type ReplacedMemory struct {
+	MemoryID      string    `json:"memory_id"`
+	ContentSHA256 *string   `json:"content_sha256,omitempty"`
+	ValuePreview  *string   `json:"value_preview,omitempty"`
+	ByEdit        *bool     `json:"by_edit,omitempty"`
+	KeptTags      *[]string `json:"kept_tags,omitempty"`
 }
 
 // RepoGroup is a model used by Loom operations.

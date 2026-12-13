@@ -10497,6 +10497,7 @@ class ConflictRow(TypedDict, total=False):
     pinned: Required[bool]
     created_at: Required[str]  # date-time as ISO-8601 text
     conflict_with: Required[list[str]]
+    conflict_with_hidden: NotRequired[bool]
     content_sha256: NotRequired[str]
     sensitivity: NotRequired[str]
     capture_origin: NotRequired[str]
@@ -20261,6 +20262,7 @@ class MemoryHealthOutput(TypedDict, total=False):
     top_recalled: NotRequired[list["MemoryHealthTopRow"]]
     staleness: NotRequired["MemoryHealthStaleness"]
     footprint: NotRequired["MemoryHealthFootprint"]
+    conflicted: NotRequired[Optional[int]]
 
 
 class MemoryHealthTypeRow(TypedDict, total=False):
@@ -21685,6 +21687,9 @@ class MemoryProposal(TypedDict, total=False):
     same_text_keys: NotRequired[list[str]]
     same_text_total: NotRequired[int]
     kept_tags: NotRequired[list[str]]
+    replaces: NotRequired[list["ReplacedMemory"]]
+    replaces_total: NotRequired[int]
+    flagged_total: NotRequired[int]
     expiring: NotRequired[bool]
 
 
@@ -21710,6 +21715,14 @@ class ProposalSource(TypedDict, total=False):
     kind: NotRequired[str]
     refs: NotRequired[list[str]]
     state: NotRequired[Literal["readable", "unavailable", "none", "not_recorded", ""]]
+
+
+class ReplacedMemory(TypedDict, total=False):
+    memory_id: Required[str]
+    content_sha256: NotRequired[str]
+    value_preview: NotRequired[str]
+    by_edit: NotRequired[bool]
+    kept_tags: NotRequired[list[str]]
 
 
 class ProposalPolicy(TypedDict, total=False):
@@ -23091,7 +23104,7 @@ class MemoryUnpinOutput(TypedDict, total=False):
 
 
 class MemoryUpdateInput(TypedDict, total=False):
-    "Key-addressed update: the fact changed or got more specific."
+    "Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call."
 
     org: Required[str]
     namespace: Required[str]
@@ -23113,7 +23126,7 @@ class MemoryUpdateInput(TypedDict, total=False):
 
 
 class MemoryUpdateBody(TypedDict, total=False):
-    "Key-addressed update: the fact changed or got more specific."
+    "Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -23157,6 +23170,8 @@ class MemoryUpdateCandidate(TypedDict, total=False):
 
 
 class MemoryUpdateByIdInput(TypedDict, total=False):
+    "Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call."
+
     org: Required[str]
     memory_id: Required[str]
     value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
@@ -23170,6 +23185,8 @@ class MemoryUpdateByIdInput(TypedDict, total=False):
 
 
 class MemoryUpdateByIdBody(TypedDict, total=False):
+    "Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call."
+
     org: NotRequired[str]
     memory_id: Required[str]
     value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
@@ -25050,6 +25067,7 @@ class OpsIncidentsOutput(TypedDict, total=False):
     window_minutes: Required[int]
     requests: Required[Literal["read", "not_permitted", "unread"]]
     sources: NotRequired["OpsIncidentSources"]
+    objectives: NotRequired[Optional[list["OpsObjective"]]]
 
 
 class OpsIncident(TypedDict, total=False):
@@ -25072,6 +25090,17 @@ class OpsFailingSource(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     status: Required[str]
+
+
+class OpsObjective(TypedDict, total=False):
+    "One request objective by the chart's thresholds and windows, for the caller's org."
+
+    objective: Required[Literal["latency", "server_faults"]]
+    slo_class: Required[str]
+    calls: Required[int]
+    missed: Required[int]
+    burn: Required[float]
+    state: Required[Literal["within", "slow_burn", "fast_burn"]]
 
 
 class OpsProjectionFailuresListInput(TypedDict, total=False):

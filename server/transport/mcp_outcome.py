@@ -172,7 +172,11 @@ async def _success_response(
         # else the plane default a code.* / tracker.* op was admitted under.
         org=rl_org or "-",
         namespace=rl_ns or "-",
-        agent=str(getattr(input_obj, "agent", "-") or "-"),
+        # The agent of the call's op ledger row, as HTTP records it: the one the
+        # arguments name, whether or not the op's input has an agent field. A call
+        # that names none, or an empty one (a `memory.update` on a connection with
+        # an agent default), writes "-".
+        agent=ledger_identity(arguments)["agent"] or "-",
         actor=op_audit_actor(auth),
         input_obj=input_obj,
         elapsed_ms=elapsed_ms,
@@ -399,18 +403,22 @@ def _span_identity(
     a code.* / tracker.* op's plane default), as HTTP's span and capture
     consent read them; the input's own fields only when none is given.
     `agent`, `user_id` and `session_id` are the validated input's. A field the
-    input lacks (`knowledge.get`'s has none of the three) is the one the call's
-    op ledger row names (`ledger_identity`): what `arguments` name, and for the
-    bound token (`current_auth()`, one object with `auth` in a call) pinned to a
-    user that user, whatever they name.
-    An empty or "-" user falls back to `auth.subject`, as in transport/http.py —
-    that fallback exists so federated tokens still tag traces with the real user;
-    without it every MCP request from a federated-JWT agent would carry no
-    `enduser.id`, and per-user trace filtering would cover HTTP traffic only.
+    input lacks (`knowledge.get`'s has none of the three), and a user the input
+    leaves empty or "-", is the one the call's op ledger row names
+    (`ledger_identity`): what `arguments` name, and for the bound token
+    (`current_auth()`, one object with `auth` in a call) pinned to a user that
+    user, whatever they name.
+    A user the ledger row leaves empty or "-" too falls back to `auth.subject`, as
+    in transport/http.py — that fallback exists so federated tokens still tag
+    traces with the real user; without it every MCP request from a federated-JWT
+    agent would carry no `enduser.id`, and per-user trace filtering would cover
+    HTTP traffic only.
     """
     # Only the ledger identity's agent, user and session are read: the tenant is the gate's.
     filed = ledger_identity(arguments)
-    uid = str(getattr(input_obj, "user_id", filed["user_id"]) or "")
+    uid = str(getattr(input_obj, "user_id", None) or "")
+    if not uid or uid == "-":
+        uid = filed["user_id"]
     if (not uid or uid == "-") and auth is not None:
         uid = str(getattr(auth, "subject", "") or "")
     # The conversation session the caller sent. "-" is the unset sentinel and must

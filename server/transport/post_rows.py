@@ -1,8 +1,8 @@
 """The rows a successful call leaves after its handler.
 
-A budget violation when the call ran over its budget (SLO alerts hang off
-these), the op's audit row when it declares one, and the idempotency replay
-row when the call carried a key. They are independent, so they go out in one
+A budget violation when the call ran over its budget (a sampled drill-down per
+namespace), the op's audit row when it declares one, and the idempotency replay row
+when the call carried a key. They are independent, so they go out in one
 concurrent round instead of three awaited writes in a row. Both transports
 write them through `post_handler_rows`. Each row is best-effort: a failure
 is logged and never fails the call. Past the call's write deadline none is

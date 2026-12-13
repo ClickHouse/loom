@@ -112,6 +112,13 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
   toast,
   toastError,
 }));
+// The restate flags the queue reads (restates.test.ts reads them through audit.list):
+// none unless a test gives some.
+vi.mock("./restates", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./restates")>();
+  return { ...actual, useRestates: vi.fn(() => actual.NO_RESTATES) };
+});
+import { NO_RESTATES, RESTATES_EVENT, restatesFrom, useRestates } from "./restates";
 import { hasAutoResolved } from "../../api/audit";
 import { countSkillDrafts } from "../../api/skillDrafts";
 import { listStewardship } from "../../api/stewardship";
@@ -1880,6 +1887,177 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(within(table).getByRole("button", { name: "k/three" })).toBeInTheDocument(), WAIT);
     // The open conflict is still k/one: the page that joined did not move it.
     expect(within(table).getByRole("button", { name: "k/one" })).toHaveAttribute("aria-current", "true");
+  });
+
+  describe("a row that restates a replaced value", () => {
+    const SUCCESSOR = "s-0000000000000000";
+    const OTHER = "x-0000000000000000";
+    // Epoch-nanosecond versions, as the server writes them: a later write's lands at + 1.
+    const FLAG_VERSION = 1765000000000000000;
+    const restater = (conflictWith: string[]): ConflictRow => ({
+      ...conflict("deploy_schedule_note"),
+      version: FLAG_VERSION,
+      content_sha256: "a".repeat(64),
+      conflict_with: conflictWith,
+    });
+    const flagged = (wasConflicted: boolean, conflictWith: string[]) =>
+      restatesFrom([
+        {
+          ts: "2026-11-01T10:00:00Z",
+          event_type: RESTATES_EVENT,
+          actor: "process:loom",
+          request_id: "rq",
+          subject: JSON.stringify({
+            memory_id: SUCCESSOR,
+            memory_key: "staging_deploy_day",
+            count: 1,
+            flagged: [
+              {
+                memory_id: "id-deploy_schedule_note",
+                value_sha256: "a".repeat(64),
+                version: FLAG_VERSION,
+                conflict_with: conflictWith,
+                was_conflicted: wasConflicted,
+              },
+            ],
+            already: [],
+          }),
+        },
+      ]);
+
+    afterEach(() => {
+      vi.mocked(useRestates).mockReturnValue(NO_RESTATES);
+    });
+
+    it("a restating row names the replaced key and offers only allow and contract, sent with no peer_id", async () => {
+      vi.mocked(listConflicts).mockResolvedValue({ rows: [restater([SUCCESSOR])], next_before_version: null });
+      vi.mocked(useRestates).mockReturnValue(flagged(false, [SUCCESSOR]));
+      vi.mocked(resolveConflict).mockReset().mockResolvedValue({ resolved: true, affected_memory_ids: [] });
+      vi.mocked(getMemoryById).mockResolvedValue({
+        found: true,
+        memory_id: SUCCESSOR,
+        namespace: "ns-a",
+        memory_key: "staging_deploy_day",
+        value: "Staging deploys now go out on Tuesday mornings",
+        version: 9,
+        pinned: false,
+        created_at: "2026-11-01T10:00:00Z",
+      });
+      seed("ns-a", "admin");
+      const user = userEvent.setup();
+      render(<ReviewQueue />);
+      const line = await screen.findByText(/This memory restates the replaced value of/, {}, WAIT);
+      expect(within(line).getByText("staging_deploy_day")).toBeInTheDocument();
+      expect(await screen.findByText("B · the value that replaced it", {}, WAIT)).toBeInTheDocument();
+      expect(await screen.findByText("Staging deploys now go out on Tuesday mornings", {}, WAIT)).toBeInTheDocument();
+      expect(vi.mocked(getMemoryById).mock.calls.at(-1)?.[1]).toBe(SUCCESSOR);
+      for (const name of [/Allow both/, /Drop A/, /Keep A/, /Suggest a decision/]) {
+        expect(screen.queryByRole("button", { name })).toBeNull();
+      }
+      await user.click(screen.getByRole("button", { name: "Remove this restatement" }));
+      await waitFor(() => expect(resolveConflict).toHaveBeenCalledTimes(1), WAIT);
+      expect(vi.mocked(resolveConflict).mock.calls[0]).toEqual([
+        expect.anything(),
+        "id-deploy_schedule_note",
+        "contract",
+        {},
+      ]);
+      expect(screen.queryByRole("button", { name: "Both still hold" })).toBeNull();
+    });
+
+    it("a restater flagged against another memory too keeps the three decisions and shows the note", async () => {
+      vi.mocked(listConflicts).mockResolvedValue({
+        rows: [restater([OTHER, SUCCESSOR])],
+        next_before_version: null,
+      });
+      vi.mocked(useRestates).mockReturnValue(flagged(true, [OTHER, SUCCESSOR]));
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      const line = await screen.findByText(/This memory also restates the replaced value of/, {}, WAIT);
+      expect(line).toHaveTextContent("Deciding it here clears that flag too.");
+      expect(screen.getByText("B · conflicting peer")).toBeInTheDocument();
+      for (const name of [/Allow both/, /Drop A/, /Keep A/]) {
+        expect(screen.getByRole("button", { name })).toBeInTheDocument();
+      }
+      expect(screen.queryByRole("button", { name: "Both still hold" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Suggest a decision" })).toBeInTheDocument();
+    });
+
+    it("a restater flagged again by a later write shows that write as side B, not the replacing row", async () => {
+      // Flagged against OTHER at the restate flag's version + 1, which a JSON number does not
+      // tell from the flag's; it names the replacing row first.
+      vi.mocked(listConflicts).mockResolvedValue({
+        rows: [{ ...restater([SUCCESSOR, OTHER]), version: FLAG_VERSION + 1 }],
+        next_before_version: null,
+      });
+      vi.mocked(useRestates).mockReturnValue(flagged(false, [SUCCESSOR]));
+      vi.mocked(getMemoryById).mockImplementation(async (_org, id) => ({
+        found: true,
+        memory_id: id,
+        namespace: "ns-a",
+        memory_key: id === OTHER ? "later_write" : "staging_deploy_day",
+        value: `value of ${id}`,
+        version: 3,
+        pinned: false,
+        created_at: "2026-11-01T10:00:00Z",
+      }));
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      await screen.findByText(/This memory also restates the replaced value of/, {}, WAIT);
+      expect(await screen.findByText("later_write", {}, WAIT)).toBeInTheDocument();
+      expect(screen.getByText("B · conflicting peer")).toBeInTheDocument();
+      expect(getMemoryById).not.toHaveBeenCalledWith(ORG, SUCCESSOR, expect.anything());
+    });
+
+    it.each([
+      ["names only the replacing row", [SUCCESSOR]],
+      ["names a peer in scope too", [OTHER, SUCCESSOR]],
+    ])("a restater whose conflict_with the read scope cut %s: no side B and no decision", async (_, served) => {
+      // A peer outside the scope is cut from conflict_with; it may be a later flag, which
+      // a decision would write unseen.
+      vi.mocked(listConflicts).mockResolvedValue({
+        rows: [{ ...restater(served), conflict_with_hidden: true }],
+        next_before_version: null,
+      });
+      vi.mocked(useRestates).mockReturnValue(flagged(false, served));
+      vi.mocked(resolveConflict).mockClear();
+      seed("ns-a", "admin");
+      const user = userEvent.setup();
+      render(<ReviewQueue />);
+      const line = await screen.findByText(/This memory also restates the replaced value of/, {}, WAIT);
+      expect(line).toHaveTextContent("It names a memory outside your read scope.");
+      const peer = screen.getByText("B · a memory outside your read scope").parentElement as HTMLElement;
+      expect(peer.textContent).not.toContain("Peer:");
+      const why =
+        "It names a memory outside your read scope, which a decision may change. Decide it with a token that reads the whole namespace.";
+      for (const name of [/Allow both/, /Drop A/, /Keep A/]) {
+        const button = screen.getByRole("button", { name });
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        expect(button).toHaveAccessibleDescription(why);
+        await user.click(button);
+      }
+      expect(resolveConflict).not.toHaveBeenCalled();
+      expect(getMemoryById).not.toHaveBeenCalled();
+    });
+
+    it("a note row shows as side B the peer flagged against it, not a settled one it names first", async () => {
+      // R named the row it superseded (RETIRED) and SUCCESSOR when flagged; a later write W
+      // flagged it two-sided since. The resolve writes W alone, so side B is W.
+      const RETIRED = "o-0000000000000000";
+      const later = { ...conflict("later_write"), conflict_with: ["id-deploy_schedule_note"] };
+      vi.mocked(listConflicts).mockResolvedValue({
+        rows: [restater([RETIRED, SUCCESSOR, later.memory_id]), later],
+        next_before_version: null,
+      });
+      vi.mocked(useRestates).mockReturnValue(flagged(false, [RETIRED, SUCCESSOR]));
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      await screen.findByText(/This memory also restates the replaced value of/, {}, WAIT);
+      const peer = screen.getByText("B · conflicting peer").parentElement as HTMLElement;
+      expect(peer.textContent).toContain("later_write");
+      expect(peer.textContent).toContain("value of later_write");
+      expect(getMemoryById).not.toHaveBeenCalled();
+    });
   });
 
   it("clears the decision reason and advances after resolving a middle conflict", async () => {

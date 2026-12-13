@@ -36,6 +36,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _in_process
 from tests.integration._eventually import (
     ACL_OPS,
     acl_change_adopted,
@@ -50,6 +51,19 @@ from tests.integration._resources import (
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _server_requires_a_bearer(control_plane_url: str) -> None:
+    """Every case here runs against a server that requires a bearer, as the
+    tenant-isolation job's do: one that admits a call without a token has no tenant
+    boundary to check."""
+    r = httpx.get(f"{control_plane_url}/v1/me/service_accounts", timeout=10.0)
+    assert r.status_code == 401, (
+        f"a call without a bearer got {r.status_code}: run this file against a server "
+        "with LOOM_AUTH_REQUIRED=true"
+    )
+
 
 # Ops that mutate on behalf of the caller's own namespace or are not reads;
 # probing them as B against A only tests the writer gate, which test_grants
@@ -645,6 +659,17 @@ def test_every_read_only_op_is_probed_or_exempt() -> None:
 _SEED_CACHE: dict[str, _Seed] = {}
 
 
+async def _idle_for_an_hour(org: str, namespace: str, correction_id: str) -> None:
+    """The next version of the correction, last written an hour ago: the record of a host
+    that wrote nothing since."""
+    from server.knowledge.store import corrections
+
+    row = await corrections.latest(org, namespace, correction_id)
+    assert row is not None, correction_id
+    idle = {"version": row["version"] + 1, "updated_at": row["updated_at"] - timedelta(hours=1)}
+    await corrections.insert_version({**row, **idle})
+
+
 @pytest.fixture
 def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
     # mint_test_token is function-scoped; seed once per server and reuse.
@@ -1113,13 +1138,7 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
     )
     assert r.status_code == 200, r.text
     s.interrupted_correction_id = str(r.json()["correction"]["correction_id"])
-    # The record of a host that wrote nothing for an hour: the next version of the row.
-    ch_client.command(
-        "INSERT INTO loom.corrections SELECT * REPLACE (version + 1 AS version,"
-        " now64(3) - toIntervalSecond(3600) AS updated_at) FROM loom.corrections FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String} AND correction_id = {id:String}",
-        parameters={"org": org, "ns": s.ns_a, "id": s.interrupted_correction_id},
-    )
+    _in_process.run(lambda: _idle_for_an_hour(org, s.ns_a, s.interrupted_correction_id))
     s.nonces.append(s.interrupted_correction_id)
     # One read under the run, left open, so run.reliance lists an item that holds a nonce.
     n_read = _canary()
@@ -2762,8 +2781,7 @@ def test_a_proposal_is_not_decided_with_another_namespaces_token(
     unchanged = "the attacker's decision changed the victim's proposal"
     for decision in ("reject", "accept"):
         own = _decide(attacker, ns_x, decision)
-        # An acceptance by a service account is refused before any read, but where the
-        # namespace is its own (every namespace of a server without sign-in).
+        # An acceptance by a service account is refused before any read.
         if decision == "accept":
             assert decided_nothing_for_a_writer(own, "not_found"), own.text[:300]
         else:
@@ -5201,29 +5219,20 @@ def test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy(
     assert after.json()["sync"]["status"] == "ok"
 
 
-def _sign_in_enforced(base: str) -> bool:
-    """Whether the server requires a bearer: a read route answers 401 without one."""
-    return httpx.get(f"{base}/v1/me/service_accounts", timeout=10.0).status_code == 401
-
-
 async def _registered_sources(*found: Any) -> None:
     """Write each of `found` as a registry row, the way a registration leaves it: a
     connected one without a connection id gets one minted as an account's is, the only
     kind the connected-account cleanup of `loom reconcile` accepts."""
-    from server.core.ch import get_client, set_query_tag
+    from server.core.ch import set_query_tag
     from server.knowledge.app import connected_accounts as accounts
     from server.knowledge.store import sources
 
-    ch = get_client()
     set_query_tag("test.source_evidence")
-    try:
-        await ch.connect()
+    async with _in_process.stores():
         for src in found:
             if src.credential_mode == "connected" and not src.connection_id:
                 src = dataclasses.replace(src, connection_id=accounts._next_connection())
             await sources.insert_source(src)
-    finally:
-        await ch.disconnect()
 
 
 def _source_answers(base: str, token: str, at: dict[str, str], name: str) -> list[dict[str, Any]]:
@@ -5241,7 +5250,7 @@ async def test_a_sources_owner_is_named_to_the_collections_administrators_only(
 ) -> None:
     """A source connected with one person's account names that person to the
     collection's administrators and to no other reader, and shows neither what it reads
-    nor how its sync went. A server with sign-in off names the owner to nobody."""
+    nor how its sync went."""
     from server.knowledge.domain.sources import KnowledgeSource
 
     org, ns = unique_org("source-owner"), f"team-{uuid.uuid4().hex[:6]}"
@@ -5264,9 +5273,8 @@ async def test_a_sources_owner_is_named_to_the_collections_administrators_only(
     )
     at = {"org": org, "namespace": ns}
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="adele")
-    enforced = _sign_in_enforced(control_plane_url)
     for answer in _source_answers(control_plane_url, admin, at, "handbook"):
-        assert answer["owner_subject"] == (owner if enforced else ""), answer
+        assert answer["owner_subject"] == owner, answer
         assert answer["owned_by_caller"] is False and answer["items"] == []
         assert answer["created_by"] == "" and answer["sync"]["status"] == ""
         assert item not in json.dumps(answer)
@@ -5281,8 +5289,7 @@ async def test_an_administrator_reads_stale_on_a_shared_permission_checked_sourc
 ) -> None:
     """A source read with a shared credential whose copies the provider's permissions
     decide has no listing here, so the read check admits nobody to them: the
-    collection's administrator reads `stale` and a reader reads no state. A server with
-    sign-in off answers no state to anyone."""
+    collection's administrator reads `stale` and a reader reads no state."""
     from server.knowledge.domain.sources import KnowledgeSource
 
     org, ns = unique_org("source-state"), f"team-{uuid.uuid4().hex[:6]}"
@@ -5301,11 +5308,10 @@ async def test_an_administrator_reads_stale_on_a_shared_permission_checked_sourc
     at = {"org": org, "namespace": ns}
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="adele")
     reader = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="rita")
-    enforced = _sign_in_enforced(control_plane_url)
     listed, seen = _source_answers(control_plane_url, admin, at, "policies")
-    rule = "source_permission_checked" if enforced else "unavailable"
+    rule = "source_permission_checked"
     assert seen["access_rule"]["reader_policy"] == rule, seen
-    assert seen["permission_evidence"] == ("stale" if enforced else ""), seen
+    assert seen["permission_evidence"] == "stale", seen
     # The list answers no state to anyone.
     assert "permission_evidence" not in listed
     listed, seen = _source_answers(control_plane_url, reader, at, "policies")
@@ -7961,8 +7967,6 @@ def test_an_indexed_namespace_answers_no_other_principal(
     role on it gets the answer a namespace that does not exist gives; and a caller of
     another org that holds a namespace of the same name gets none of its rows and no
     word of its index."""
-    import asyncio
-
     from tests.integration import _vector_index
 
     org, other_org = unique_org("leak-idx"), unique_org("leak-idx-other")
@@ -7972,12 +7976,13 @@ def test_an_indexed_namespace_answers_no_other_principal(
     at = {"org": org, "namespace": ns}
     search = {"query": text, "search_mode": "semantic", "namespace_scope": "this", "top_k": 5}
     owner = mint_test_token(org=org, namespaces=[ns], roles=["admin", "writer"], subject="alice")
-    asyncio.run(_vector_index.set_method(org, ns))
+    _in_process.run(lambda: _vector_index.set_method(org, ns))
     put = _post(
         control_plane_url, owner, "knowledge.add", {**at, "source_uri": "doc://v", "content": text}
     )
     assert put.status_code == 200, put.text[:300]
-    asyncio.run(_vector_index.build_until_ready(org, ns, model=put.json()["embedding_model"]))
+    model = put.json()["embedding_model"]
+    _in_process.run(lambda: _vector_index.build_until_ready(org, ns, model=model))
 
     # Positive control: the namespace's own reader finds the canary through the index.
     found = _post(control_plane_url, owner, "knowledge.search", {**at, **search})
@@ -8024,8 +8029,6 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     a caller with no role on a namespace anything of its method or its index, lets a
     caller below `admin` or a caller of another org set it, or answers another org's
     namespace of the same name with this one's state."""
-    import asyncio
-
     from tests.integration import _vector_index
 
     org, other_org = unique_org("leak-vs"), unique_org("leak-vs-other")
@@ -8040,7 +8043,7 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         {**at, "source_uri": "doc://v", "content": f"{_canary()} ledger of the north vault"},
     )
     assert put.status_code == 200, put.text[:300]
-    asyncio.run(_vector_index.set_method(org, ns))
+    _in_process.run(lambda: _vector_index.set_method(org, ns))
 
     def held() -> tuple[str, int]:
         """Positive control: the namespace's admin reads its method and its size."""
@@ -8155,7 +8158,6 @@ async def test_a_mirrored_copy_is_read_at_no_past_time(control_plane_url, mint_t
     and the present-time read is the control: it serves the copy to the caller the list
     admits, on a server that requires auth, and to nobody once the list is narrowed."""
     from server.knowledge.domain.access_list import AccessList
-    from server.settings import settings
     from tests.integration import _mirrored_copy
     from tests.integration._consolidation import process_stores
 
@@ -8200,8 +8202,7 @@ async def test_a_mirrored_copy_is_read_at_no_past_time(control_plane_url, mint_t
         assert found.status_code == 200, (who, found.text[:300])
         assert found.json()["results"] == [], (who, found.text[:300])
 
-    # A server with auth off reads mirrored copies for nobody.
-    assert served_today(owner) is settings.auth_actually_required()
+    assert served_today(owner) is True
     assert served_today(outsider) is False
     nothing_then(owner, "admitted today")
     nothing_then(outsider, "never admitted")
@@ -9117,31 +9118,8 @@ def test_a_viewer_a_writer_and_an_admin_of_another_namespace_get_no_plan(
         assert "request_id" not in detail, detail
 
 
-def _require_review(ch_client: Any, org: str, namespace: str) -> None:
-    """Turn the namespace's review rule on in its registry row, as the store holds it.
-    The op that turns it on answers only on a server that requires sign-in."""
-    columns = [
-        str(r[0])
-        for r in ch_client.query(
-            "SELECT name FROM system.columns WHERE database = 'loom' AND table = 'namespaces' "
-            "AND default_kind NOT IN ('MATERIALIZED', 'ALIAS') ORDER BY position"
-        ).result_rows
-    ]
-    replaced = {
-        "updated_at": "updated_at + INTERVAL 1 SECOND AS updated_at",
-        "review_policy": "'independent' AS review_policy",
-    }
-    assert set(replaced) <= set(columns)
-    ch_client.command(
-        f"INSERT INTO loom.namespaces ({', '.join(f'`{c}`' for c in columns)}) "
-        f"SELECT {', '.join(replaced.get(c, f'`{c}`') for c in columns)} "
-        "FROM loom.namespaces FINAL WHERE org = {org:String} AND namespace = {ns:String}",
-        parameters={"org": org, "ns": namespace},
-    )
-
-
 def test_a_route_the_review_rule_refuses_tells_another_tenants_service_account_nothing(
-    control_plane_url, mint_test_token, ch_client
+    control_plane_url, mint_test_token
 ) -> None:
     """Namespace V requires independent review. A service account that administers
     namespace X calls each op the rule refuses at the op itself, addressed at V. Fails
@@ -9153,7 +9131,14 @@ def test_a_route_the_review_rule_refuses_tells_another_tenants_service_account_n
         f"{name}-{uuid.uuid4().hex[:6]}" for name in ("victim", "plain", "attacker", "absent")
     )
     owned = [ns_v, ns_plain]
-    owner = mint_test_token(org=org, namespaces=owned, roles=["admin", "writer"], subject="vic")
+    # A person: only a signed-in person turns the review rule on.
+    owner = mint_test_token(
+        org=org,
+        namespaces=owned,
+        roles=["admin", "writer"],
+        subject="vic",
+        is_service_account=False,
+    )
     own_bot = mint_test_token(
         org=org, namespaces=owned, roles=["admin"], subject="vic-bot", is_service_account=True
     )
@@ -9163,9 +9148,10 @@ def test_a_route_the_review_rule_refuses_tells_another_tenants_service_account_n
     for ns in (*owned, ns_x):
         token = bot if ns == ns_x else owner
         registered = {"org": org, "namespace": ns, "owner_email": "owner@loom.test"}
+        if ns == ns_v:
+            registered["review_policy"] = "independent"
         r = _post(control_plane_url, token, "namespace.register", registered)
         assert r.status_code == 200, r.text
-    _require_review(ch_client, org, ns_v)
     guide = {"content": "Keys are `facts/<topic>`.", "expected_revision": 0}
 
     def _own_save() -> httpx.Response:
@@ -9225,34 +9211,19 @@ _NO_SQL_USERS = pytest.mark.lite_differs(
 def _sql_user(org: str, *namespaces: str) -> typing.Iterator[str]:
     """A SQL user `loom sql-access` granted the runs view on `namespaces` of `org`,
     revoked and dropped when the block ends. Its name is a nonce."""
-    import asyncio
-
     from server.cli.sql_access import _login_check
-    from server.core.ch import get_client
     from server.insights.app import sql_access
     from server.insights.domain.sql_surface import Scope
 
     user = f"it_sqlleak_{uuid.uuid4().hex[:10]}"
-
-    async def change(grant: bool) -> None:
-        ch = get_client()
-        await ch.connect()
-        try:
-            if grant:
-                scope = Scope(org, namespaces)
-                await sql_access.grant(
-                    user, scope, login_check=_login_check, views=("runs",), ch=ch
-                )
-            else:
-                await sql_access.revoke(user, ch=ch)
-        finally:
-            await ch.disconnect()
-
+    scope = Scope(org, namespaces)
     try:
-        asyncio.run(change(True))
+        _in_process.run(
+            lambda: sql_access.grant(user, scope, login_check=_login_check, views=("runs",))
+        )
         yield user
     finally:
-        asyncio.run(change(False))
+        _in_process.run(lambda: sql_access.revoke(user))
 
 
 def _sql_users(r: httpx.Response) -> list[str | None]:
@@ -9340,8 +9311,6 @@ def test_an_admin_minted_token_reads_none_of_the_admins_sessions(control_plane_u
     never the admin's. Recording on reads both (the positive control)."""
     from server.auth.jwt import mint_token
 
-    if not _sign_in_enforced(control_plane_url):
-        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
     nonce = _canary()
     org, ns = unique_org("leak-admin-minted"), f"team-{nonce}"
     admin_subject = f"admin-{nonce}@example.com"
@@ -9384,8 +9353,6 @@ def test_a_session_erasure_in_a_restricted_namespace_shows_only_to_its_readers(
     without the restricted namespace's grant neither lists it nor reads its status, while
     its requester, the namespace's admin named as the person behind their token, does both
     (the positive control)."""
-    if not _sign_in_enforced(control_plane_url):
-        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
     nonce = _canary()
     org, ns = unique_org("leak-session-erasure"), f"vault-{nonce}"
     admin_subject = f"admin-{nonce}@example.com"
@@ -9462,8 +9429,6 @@ def test_a_ref_is_never_read_in_a_namespace_the_caller_cannot_read(control_plane
     control)."""
     from server.auth.jwt import mint_token
 
-    if not _sign_in_enforced(control_plane_url):
-        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
     nonce = _canary()
     org = unique_org("leak-ref")
     ns_a, ns_b = f"a-{uuid.uuid4().hex[:8]}", f"b-{uuid.uuid4().hex[:8]}"
