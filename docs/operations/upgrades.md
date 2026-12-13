@@ -426,8 +426,10 @@ Upgrading to the first release after 1.4 does not roll: it is
    rows of the history of shared copies stamped before that census
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158), and the parse
    records and anchors of documents written before it, which an old replica's erasure
-   left (rule 247). Without `--resume` it counts them and exits 1 if any are left. Data
-   written after the erasure stays. A run that stops on a store error has not checked the
+   left (rule 247). Under the Postgres authority it also deletes a namespace's regression
+   suite rows in Postgres whose ClickHouse twin an old replica's erasure deleted (rule
+   249). Without `--resume` it counts them and exits 1 if any are left. Data written
+   after the erasure stays. A run that stops on a store error has not checked the
    erasures after it ([maintenance](./maintenance.md#erasure)).
 8. Turn on a feature the previous build cannot honour only once every replica runs
    the new build: `memory_extract_agent_learnings`, since the previous build does not
