@@ -549,7 +549,8 @@ async def _successors_from_heads(
     org: str, rows: list[RowKey], scope: ReadFilters
 ) -> list[SupersededSuccessor]:
     """`superseded_successors` from the heads: the pooled rows' heads by key, then the
-    successors' keys by id, both inside `scope`."""
+    successors' keys by id, both inside `scope`. `superseded_at` becomes the string
+    ClickHouse's toString writes, as the ClickHouse read returns it."""
     old = await pg_memory.superseded_heads(org, rows, scope=scope)
     successors = await pg_memory.keys_by_ids(
         org,
@@ -559,7 +560,11 @@ async def _successors_from_heads(
     )
     return [
         SupersededSuccessor.from_row(
-            {**h, "successor_key": successors.get((h["namespace"], h["superseded_by"]), "")}
+            {
+                **h,
+                "superseded_at": str(h["superseded_at"]),
+                "successor_key": successors.get((h["namespace"], h["superseded_by"]), ""),
+            }
         )
         for h in old
     ]

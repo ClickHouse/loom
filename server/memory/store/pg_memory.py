@@ -2309,7 +2309,7 @@ async def active_heads_by_ids(
 async def superseded_heads(org: str, rows: Sequence[RowKey], *, scope: Any) -> list[dict[str, Any]]:
     """The live `superseded` head of each row a search pooled in `scope`: its identity, the
     `superseded_by` id and when it was retired (`invalid_at`, else `updated_at`, else
-    `created_at`), as ClickHouse's toString writes a DateTime."""
+    `created_at`)."""
     keys = sorted({(org, *r) for r in rows if r.memory_key and not pg.unstorable((org, *r))})
     if not keys:
         return []
@@ -2324,7 +2324,7 @@ async def superseded_heads(org: str, rows: Sequence[RowKey], *, scope: Any) -> l
         + _scope_sql(scope, args),
         *args,
     )
-    return [{**r, "superseded_at": str(datetime.fromisoformat(r["superseded_at"]))} for r in found]
+    return [{**r, "superseded_at": datetime.fromisoformat(r["superseded_at"])} for r in found]
 
 
 async def high_entities_by_ids(

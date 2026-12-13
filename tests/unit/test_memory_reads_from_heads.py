@@ -133,11 +133,11 @@ async def test_successors_under_postgres_name_the_successor_key_read_in_scope(
 ) -> None:
     old = [
         {**RowKey("n", "a", "u", "s", "old1")._asdict(), "superseded_by": _mid(11),
-         "superseded_at": "2026-03-01 12:00:00"},
+         "superseded_at": datetime(2026, 3, 1, 12)},
         {**RowKey("n", "a", "u", "s", "old2")._asdict(), "superseded_by": _mid(12),
-         "superseded_at": "2026-02-03 04:05:06"},
+         "superseded_at": datetime(2026, 2, 3, 4, 5, 6)},
         {**RowKey("m", "a", "u", "s", "old5")._asdict(), "superseded_by": "not-an-id",
-         "superseded_at": "2026-02-03 04:05:06"},
+         "superseded_at": datetime(2026, 2, 3, 4, 5, 6)},
     ]  # fmt: skip
     calls = _postgres(monkeypatch, superseded_heads=old, keys_by_ids={("n", _mid(11)): "new1"})
     pooled = [RowKey("n", "a", "u", "s", f"old{n}") for n in (1, 2)]

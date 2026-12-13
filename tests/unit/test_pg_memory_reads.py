@@ -348,7 +348,9 @@ async def test_superseded_heads_read_each_row_on_its_exact_key(fake: _PG) -> Non
          "superseded_at": "2026-03-01T12:00:00"},
     ]  # fmt: skip
     found = await pg_memory.superseded_heads("o", _DUP_ROWS, scope=OWN_USER)
-    assert [(h["memory_key"], h["superseded_at"]) for h in found] == [("k2", "2026-03-01 12:00:00")]
+    assert [(h["memory_key"], h["superseded_at"]) for h in found] == [
+        ("k2", datetime(2026, 3, 1, 12))
+    ]
     sql, args = fake.only()
     assert list(zip(*args[:6], strict=True)) == [("o", *r) for r in sorted(set(_DUP_ROWS))]
     assert pg_memory._EXACT_KEYS in sql
