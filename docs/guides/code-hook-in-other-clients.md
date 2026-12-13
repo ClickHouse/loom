@@ -127,11 +127,11 @@ client's environment.
 For each client it prints a `client:code-hook:<client>` line: the hook configuration, the
 bundle and the Node that runs it, a FAIL when either is gone or the Node is older than 18,
 and a WARN when the bundle is older than this `loom` or the client has Loom's MCP entry and
-no hook (Cursor: no fix yet; `loom install` adds its hook once a recorded session confirms
-its output). Lines named `client:code-hook:checkout`, `base`, `local-files`, `principal` and
-`reporting` follow: the index the hook matched for the checkout, whether it can tell which
-files are unchanged since the indexed commit, who it records as, and the events waiting to
-be posted. [The agent got a wrong answer from the index](code-hook-wrong-answer.md) says
+no hook. Cursor's line passes with no hook, since `loom install` adds it only once a
+recorded session confirms its output. Lines named `client:code-hook:checkout`, `base`,
+`local-files`, `principal` and `reporting` follow: the index the hook matched for the
+checkout, whether it can tell which files are unchanged since the indexed commit, who it
+records as, and the events waiting to be posted. [The agent got a wrong answer from the index](code-hook-wrong-answer.md) says
 what each line means and what to do about it.
 
 ## Remove the hook

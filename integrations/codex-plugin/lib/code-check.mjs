@@ -53,7 +53,8 @@ const STUCK_S = 60 * 60;
  * locally in modes local and server: changed in a commit since the base or
  * in the working tree, ignored files left out; `sample` names the first
  * SAMPLE_FILES; `worktree` is false when `git status` did not answer in time,
- * so only the committed changes are counted. `principal` is read from the
+ * so only the committed changes are counted, and null where `git status` was
+ * not asked (no lookup, or mode unknown or capped). `principal` is read from the
  * token, unverified, for display. `off` names each switch that stands the
  * hook down; in memory mode (`off.mode`) nothing is looked up. `reporting`
  * says whether it records (LOOM_SHUNT_REPORT) and what waits to be posted.
@@ -71,7 +72,7 @@ export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) 
     lookup: { reason: "", repo: "", namespace: "" },
     indexedCommit: "",
     base: { mode: "unknown", commit: "", ref: "", reason: "" },
-    localFiles: { count: 0, sample: [], worktree: false },
+    localFiles: { count: 0, sample: [], worktree: null },
     principal: {
       subject: String(sub || ""),
       delegatedBy: creator && creator !== sub ? String(creator) : "",
@@ -100,8 +101,8 @@ export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) 
     lookup: { reason, repo: String(refused.repo || ""), namespace: String(refused.namespace || "") },
   });
   if (!token) return missed("no_token");
-  if (!checkoutRemotes(root).length) return missed("no_remote");
   const entry = await checkoutEntry(root, token, deadline);
+  if (!entry) return missed("no_remote");
   if (entry.unresolved) return missed("unanswered");
   if (!entry.indexed || !entry.namespace)
     return missed(entry.unreadable ? "unreadable" : "not_indexed", entry.unreadable);
@@ -122,15 +123,22 @@ export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) 
     },
     indexedCommit: asOf,
     base: { mode: state.mode, commit: state.mode === "local" ? asOf : state.base, ref: state.ref, reason: state.cause },
-    localFiles: { count: local.length, sample: local.slice(0, SAMPLE_FILES), worktree: worktree != null },
+    localFiles: {
+      count: local.length,
+      sample: local.slice(0, SAMPLE_FILES),
+      worktree: counted ? worktree != null : null,
+    },
   };
 }
 
-/** The hooks' fresh, definite entry for `root`, else a lookup of this
- *  process's own that writes no cache. */
+/** The hooks' fresh, definite entry for `root`, read before the remotes: it
+ *  may have matched through a `code_repo` this process lacks. Else a lookup
+ *  of this process's own that writes no cache; null when the checkout has no
+ *  remote to match an index by. */
 async function checkoutEntry(root, token, deadline) {
   const cached = readCache(root);
   if (cached && !cached.unresolved) return cached;
+  if (!checkoutRemotes(root).length) return null;
   const timeoutMs = Math.max(500, Math.floor((deadline - Date.now()) * LOOKUP_SHARE));
   return (await lookupIndexedRepo(root, { token, cache: false, consumer: CONSUMER, timeoutMs })).entry;
 }

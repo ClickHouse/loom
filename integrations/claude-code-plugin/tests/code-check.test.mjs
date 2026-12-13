@@ -174,7 +174,7 @@ test("unknown and capped modes warn that nothing is answered, with the push or p
       const r = await codeCheck({ cwd: dir });
       assert.equal(r.base.mode, mode);
       assert.equal(r.base.reason, reason);
-      assert.deepEqual(r.localFiles, { count: 0, sample: [], worktree: false });
+      assert.deepEqual(r.localFiles, { count: 0, sample: [], worktree: null }, "git status was not asked");
       const l = lines(r);
       assert.equal(l.base[0], "WARN");
       assert.match(l.base[1], new RegExp(`^${mode}: every read and search here runs locally \\(${code}\\): `));
@@ -230,6 +230,23 @@ test("a lookup of its own leaves the repository cache the hooks share as they wr
     ]);
     const cached = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp, { serverUrl: url, token: TOKEN }), "utf8"));
     assert.equal(cached.unresolved, true);
+  });
+});
+
+test("a checkout with no remote answers from the hooks' entry matched through code_repo", async (t) => {
+  // The hooks match the configured `code_repo`, which reaches them alone; this
+  // process sees no remote, and the hooks' cached entry stands for their match.
+  const { dir, sha } = repository(t);
+  git(dir, "remote", "remove", "origin");
+  await session(t, { roots: { [dir]: { asOf: sha, matchedVia: "configured" } } }, async ({ seen }) => {
+    const r = await codeCheck({ cwd: dir });
+    assert.equal(r.lookup.reason, "");
+    assert.equal(r.repository.repo, "x/y");
+    assert.equal(r.base.mode, "local");
+    assert.deepEqual(seen, []);
+    const l = lines(r);
+    assert.equal(l.checkout[0], "PASS");
+    assert.match(l.checkout[1], /x\/y branch main in o\/code-x, matched through the configured code_repo; indexed at /);
   });
 });
 

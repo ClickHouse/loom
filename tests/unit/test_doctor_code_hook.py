@@ -31,7 +31,10 @@ PLUGIN = ROOT / "integrations" / "claude-code-plugin"
 FAKE_NODE = """#!/bin/sh
 case "$1" in
   --version) echo "${FAKE_NODE_VERSION:-v20.11.1}" ;;
-  *) printf '%s\\n' "${FAKE_CHECK-}" ;;
+  *)
+    printf '%s\\n' "${FAKE_CHECK-}"
+    [ -z "${FAKE_STDERR-}" ] || printf '%s\\n\\n' "$FAKE_STDERR" >&2
+    ;;
 esac
 """
 CHECKOUT = {"name": "checkout", "grade": "PASS", "detail": "/w: x/y branch main in o/code-x"}
@@ -164,14 +167,14 @@ def test_an_mcp_entry_install_wrote_without_its_hook_warns_and_no_entry_says_not
     lines = _checks(home)
     assert lines["client:code-hook:copilot"] == (
         "WARN",
-        "not installed; GitHub Copilot CLI agents are not steered to the index "
-        "(loom install --client copilot).",
+        "not installed; GitHub Copilot CLI agents are not steered to the index. "
+        "Fix: `loom install --client copilot`.",
     )
     assert lines["client:code-hook:cursor"] == (
-        "WARN",
+        "PASS",
         "not installed; Cursor (Grok Build) agents are not steered to the index "
         f"({ALLOW_UNVERIFIED}).",
-    )
+    ), "loom install puts no Cursor hook yet: nothing to fix"
     assert "client:code-hook:gemini" not in lines, "an entry without the header is not ours"
 
 
@@ -206,13 +209,29 @@ def test_the_checkout_lines_come_from_the_installed_bundle_check(home: Path) -> 
     assert lines[1:] == [(f"client:code-hook:{c['name']}", c["grade"], c["detail"]) for c in checks]
 
 
-def test_a_check_that_prints_no_json_is_one_warn(home: Path) -> None:
+def test_an_opencode_only_hook_runs_its_bundle_check_with_the_node_on_path(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenCode loads the bundle in its own process, so its hook names no Node: the
+    Node 18+ on PATH runs the bundle's check."""
+    _install("opencode")
+    assert hooks.hook_state("opencode").node == ""
+    lines = _checks(home, FAKE_CHECK=json.dumps({"checks": [CHECKOUT]}))
+    assert lines["client:code-hook:checkout"] == ("PASS", CHECKOUT["detail"])
+    monkeypatch.setenv("FAKE_NODE_VERSION", "v16.20.0")
+    assert _checks(home)["client:code-hook:checkout"][1].startswith("skipped: needs Node 18+")
+
+
+def test_a_check_that_prints_no_json_is_one_warn_naming_its_error(home: Path) -> None:
     _install("gemini")
-    grade, detail = _checks(home, FAKE_CHECK="Error: cannot find module")[
+    grade, detail = _checks(home, FAKE_CHECK="")["client:code-hook:checkout"]
+    assert grade == "WARN"
+    assert detail.startswith("could not run ") and "loom-code-check.mjs: Expecting value" in detail
+    grade, detail = _checks(home, FAKE_CHECK="", FAKE_STDERR="Error: cannot find module 'x'")[
         "client:code-hook:checkout"
     ]
     assert grade == "WARN"
-    assert detail.startswith("could not run ") and "loom-code-check.mjs" in detail
+    assert detail.endswith("loom-code-check.mjs: Error: cannot find module 'x'")
 
 
 def test_a_check_that_hangs_is_one_warn(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -301,19 +320,32 @@ def test_a_codex_entry_without_output_limits_warns(tmp_path: Path) -> None:
         f"\n[mcp_servers.loom.tools.{t}]\noutput_token_limit = 25000\n"
         for t in ("loom_code_read", "loom_code_rename_plan")
     )
-    (detail,) = [
-        d for _, _, d in dc.codex_limits_check(tomllib.loads(entry + tables), "https://loom.test")
-    ]
+
+    def limits(toml: str) -> list[str]:
+        return [
+            d for _, _, d in dc.codex_limits_check(list(tomllib.loads(toml)["mcp_servers"].items()))
+        ]
+
+    (detail,) = limits(entry + tables)
     assert detail.startswith(
         "[mcp_servers.loom] in ~/.codex/config.toml sets no output_token_limit for loom_op,"
     )
-    own = tomllib.loads(entry + tables + "\n[mcp_servers.loom.tools.loom_op]\nenabled = true\n")
-    assert dc.codex_limits_check(own, "https://loom.test") == [], "a table there is the user's"
-    assert dc.codex_limits_check(tomllib.loads(entry), "https://elsewhere.test") == []
-    off = tomllib.loads(entry + "enabled = false\n")
-    assert dc.codex_limits_check(off, "https://loom.test") == [], "Codex does not start it"
+    assert "Fix: `loom install --client codex` again, or add a [mcp_servers.loom.tools." in detail
+    own = entry + tables + "\n[mcp_servers.loom.tools.loom_op]\nenabled = true\n"
+    assert limits(own) == [], "a table there is the user's"
+    (detail,) = limits('[mcp_servers.myloom]\nurl = "https://loom.test/mcp"\n')
+    assert "Fix: `loom install --client codex --name myloom` again" in detail, (
+        "install's --name defaults to loom: the fix names the entry"
+    )
     home = tmp_path
     (home / ".codex").mkdir()
-    (home / ".codex" / "config.toml").write_text(entry)
-    names = [n for n, _, _ in dc.codex_checks(home, "https://loom.test", env={})]
-    assert "client:codex:mcp-limits" in names
+    config = home / ".codex" / "config.toml"
+
+    def warned(toml: str) -> bool:
+        config.write_text(toml)
+        lines = dc.codex_checks(home, "https://loom.test", env={})
+        return "client:codex:mcp-limits" in [n for n, _, _ in lines]
+
+    assert warned(entry)
+    assert not warned(entry.replace("loom.test", "elsewhere.test")), "another server's entry"
+    assert not warned(entry + "enabled = false\n"), "Codex does not start it"
