@@ -29,6 +29,7 @@ from server.core.cursors import (
 )
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.errors import ChecksRequiredError, QuotaExceededError, caller_text
+from server.core.hashing import served_row_value, sha256_value
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
@@ -430,6 +431,14 @@ def _history_below(input: MemoryHistoryInput) -> int | None:
     return int(extra)
 
 
+def _served_sha256(r: HistoryVersion) -> str:
+    """The hash of the value the version serves: what memory.get answers for it as the
+    head, and what a required suite's results for a restore of it are recorded under.
+    The stored text can hold a null member, an empty object or a whole float that the
+    served value drops or renders otherwise, so its own hash can differ."""
+    return sha256_value(served_row_value({"value": r.value, "value_json": r.value_json}))
+
+
 def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
     import server.memory.store as memory_repo
 
@@ -451,7 +460,7 @@ def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
         tombstoned_at=r.tombstoned_at,
         redacted_at=guard.redacted_at(r),
         redaction_reason=guard.redaction_reason(r),
-        content_sha256=_content_sha256_of_stored(r.value) if r.value and not withheld else "",
+        content_sha256=_served_sha256(r) if r.value and not withheld else "",
         withheld="refused" if guard.refused(r) else None,
         actor=r.actor,
         source_class=r.source_class,
