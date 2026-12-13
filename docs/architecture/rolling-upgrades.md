@@ -4595,6 +4595,16 @@ full stop covers it.
      a stored `rewritten:` reason with an id as rewritten whoever wrote it, and
      `tests/integration/test_curator.py` that N refuses such a reason from a caller;
      the mixed-version gate does not check this rule.
+235. **Code hook events** (`loom.code_hook_events`, migration `212_code_hook_events.sql`):
+     N-1 neither reads nor writes the table and answers `code.hook_events` with the
+     unknown-op error, so a batch it refused is stored only when its caller posts it
+     again to N. N-1's saga and census do not know the table, so an erasure N-1 runs
+     leaves the hook events in its scope and still records `completed`; file every
+     erasure completed since the rollout began again once N serves alone
+     ([agent-use telemetry](agent-use-telemetry.md#rolling-upgrade)). A rollback leaves
+     the table and its rows, which age out under its 180-day TTL.
+     `tests/unit/test_code_agent_use_migration.py` checks the table, and the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

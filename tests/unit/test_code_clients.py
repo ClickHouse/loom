@@ -4,6 +4,7 @@ is attributed to, the six clients with a code hook, and the docs table built fro
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from server.code.domain import clients
 from server.observability import invocation
@@ -89,3 +90,12 @@ def test_the_client_table_has_one_aligned_row_per_hook_client():
     assert by_label["Cursor (Grok Build)"][1:4] == ["experimental", "`Shell`, `Grep`", "`Read`"]
     assert by_label["Codex"][5] == "0.177.3"
     assert text == clients.render_client_table(), "the render is deterministic"
+
+
+def test_the_docs_hold_the_rendered_client_table():
+    page = (
+        Path(__file__).resolve().parents[2] / "docs" / "features" / "code-index" / "agent-use.md"
+    ).read_text()
+    between = page.split("<!-- client-table:start -->", 1)[1].split("<!-- client-table:end -->")[0]
+    rendered = clients.render_client_table()
+    assert between.strip() == rendered, f"paste between the client-table markers:\n{rendered}"

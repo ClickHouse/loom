@@ -133,6 +133,7 @@ REQUEST_TRACES: frozenset[str] = frozenset(
         "loom.search_trace_log",
         "loom.code_search_trace",
         "loom.code_search_outcome",
+        "loom.code_hook_events",
     }
 )
 

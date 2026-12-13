@@ -1,0 +1,49 @@
+"""Wire models of `code.hook_events`: a code hook's post of the local reads and searches
+it checked. Each event is validated on its own (`server.code.domain.hook_events`), so a
+bad event is dropped and counted, never a 422."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from server.code.api.models_common import _CodeIdentity
+from server.code.domain.clients import ID_RE
+from server.code.domain.hook_events import MAX_EVENTS
+
+
+class CodeHookEventsInput(_CodeIdentity):
+    """org, namespace: the repository branch the events belong to."""
+
+    session_id: str = Field(pattern=ID_RE, description="The client's session id; required.")
+    client: str = Field(
+        "unknown",
+        max_length=32,
+        description="The hook client id; a value that names no hook client is stored as unknown.",
+    )
+    hook_version: str = Field(
+        "", max_length=32, description="The plugin or bundle version that wrote the events."
+    )
+    events: list[dict[str, Any]] = Field(
+        max_length=MAX_EVENTS,
+        description=(
+            "Up to 200 events, each validated on its own: event_id, ts_ms, tool, path, "
+            "start_line, end_line, pattern, decision, reason, tokens, answer_tokens, "
+            "answer_op, answer_tool, as_of_commit, base_commit, follows_event, "
+            "follows_trace, follow, trace_run_id."
+        ),
+    )
+
+
+class CodeHookEventsOutput(BaseModel):
+    recorded: int = Field(description="Events stored.")
+    dropped: int = Field(description="Events not stored; recorded + dropped = events posted.")
+    # keys from DROPPED_REASONS (server/code/domain/hook_events.py)
+    dropped_reasons: dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            "Events not stored, by reason: invalid, stale_ts, future_ts, unknown_reason, "
+            "log_off (the deployment records no code telemetry)."
+        ),
+    )
