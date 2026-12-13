@@ -13,6 +13,7 @@ from server.memory.store import user_corrections as store
 
 KIND = "user_contradicted"
 # Q8 answers at most this many rows: past it, the count is a floor.
+# not a setting: it repeats Q8's LIMIT, and the answer says when a read reaches it
 _CONTRADICTED_ROWS = 2000
 
 

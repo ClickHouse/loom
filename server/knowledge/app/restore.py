@@ -115,8 +115,9 @@ async def _record(doc: DocumentRow, at: datetime, restored_version: int) -> None
 async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestoreOutput:
     org, ns, uri = input.org, input.namespace, input.source_uri
     # Sequential from the first read: a restore right after the caller's delete must see it.
+    # Under the Postgres authority the document's head answers for the delete instead.
     with own_write_reads():
-        doc = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+        doc = await documents_repo.get_one(org, ns, uri, include_superseded=True, own_write=True)
         if doc is None:
             return KnowledgeRestoreOutput(restored=False, reason="not_found")
         if doc.superseded_at is None:
@@ -150,7 +151,9 @@ async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRest
             raise BackendUnavailableError(
                 "another write of this source holds it", operation="knowledge.restore"
             )
-        current = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+        current = await documents_repo.get_one(
+            org, ns, uri, include_superseded=True, own_write=True
+        )
         if current is None or current.version != doc.version:
             raise PreconditionFailedError(
                 "the document changed while it was restored; call knowledge.restore again"
@@ -232,7 +235,7 @@ async def _write_back(
             ) from e
         raise
     if covering or caller_gone.is_set():
-        await _undo(doc, ingestions, restored_version, at, purge=_purging(covering))
+        await _undo(doc, ingestions, restored_version, at, erased=bool(covering))
         if covering:  # the erasure may have passed the index rows this restore filled
             await chunk_writes.reset_after_erasure(org, ns)
         return _answer(doc, restored=False, reason="not_restorable")
@@ -243,15 +246,11 @@ async def _write_back(
     return _answer(doc, restored=True, chunks_restored=live, original=original)
 
 
-def _purging(covering: list[dict[str, Any]]) -> bool:
-    return any(ledger_reads.purges(r) for r in covering)
-
-
-async def _purge_found(doc: DocumentRow, *, signed: bool) -> bool:
-    """Whether a purge may cover the document, for an undo after a failure; an unreadable
-    ledger counts as none, so the row goes back retired rather than deleted."""
+async def _erasure_found(doc: DocumentRow, *, signed: bool) -> bool:
+    """Whether an erasure may cover the document, for an undo after a failure; an
+    unreadable ledger counts as none, so the row goes back retired rather than deleted."""
     try:
-        return _purging(await _ledger_covering(doc, signed=signed))
+        return bool(await _ledger_covering(doc, signed=signed))
     except Exception:  # noqa: BLE001 — the undo must run; the row goes back retired
         return False
 
@@ -259,16 +258,17 @@ async def _purge_found(doc: DocumentRow, *, signed: bool) -> bool:
 async def _undo_after_failure(
     doc: DocumentRow, ingestions: list[int], restored: int, at: datetime, *, signed: bool
 ) -> None:
-    await _undo(doc, ingestions, restored, at, purge=await _purge_found(doc, signed=signed))
+    await _undo(doc, ingestions, restored, at, erased=await _erasure_found(doc, signed=signed))
 
 
 async def _undo(
-    doc: DocumentRow, ingestions: list[int], restored: int, at: datetime, *, purge: bool
+    doc: DocumentRow, ingestions: list[int], restored: int, at: datetime, *, erased: bool
 ) -> None:
     """Take back what this call wrote and retire its ingestions again at the delete's time:
-    its row deleted under a purge, else the newest row written back retired."""
+    its row deleted when an erasure may cover it, as the erasure deletes every row it
+    reaches, else the newest row written back retired."""
     org, ns, uri = doc.org, doc.namespace, doc.source_uri
-    if purge:
+    if erased:
         # Under the Postgres authority the restored head and any delivery of it go first,
         # so no publication brings the row back.
         await documents_repo.drop_committed(org, ns, uri, restored)

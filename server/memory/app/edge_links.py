@@ -10,6 +10,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
+from server.core import pg
 from server.core.ch import get_client
 from server.core.repo_base import query_all_sliced
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
@@ -29,7 +30,7 @@ from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.graph_quality import canonical_entity_text
 from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL
 from server.memory.domain.triples_follow_rows import SortKey
-from server.memory.store import edge_row_links
+from server.memory.store import edge_row_links, pg_memory
 from server.memory.store.rows import version_time
 
 log = logging.getLogger(__name__)
@@ -140,7 +141,12 @@ async def drop_undeclared_links(
 
 
 async def _rows_still_high(input: Any, ids: list[str], *, ch: Any) -> dict[str, set[str]]:
-    """Of the rows `ids`, those 'high' now, each with the entities whose edges it keeps."""
+    """Of the rows `ids`, those 'high' now, each with the entities whose edges it keeps.
+    Under Postgres, read from the heads, deleted ones included (the ClickHouse read has
+    no tombstone filter), and durably: the answer decides which links ClickHouse deletes."""
+    if pg.enabled():
+        high = await pg_memory.high_entities_by_ids(input.org, input.namespace, ids)
+        return {mid: set(set_entities.declared_entities(e)) for mid, e in high.items()}
     current = await query_all_sliced(
         ch,
         """

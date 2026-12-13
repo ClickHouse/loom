@@ -34,6 +34,11 @@ from server.knowledge.domain.anchor_grammar import ScopeVia
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
+from server.knowledge.domain.frontmatter import (
+    PROPERTY_FILTERS_MAX,
+    PROPERTY_KEY_CHARS_MAX,
+    PROPERTY_VALUE_CHARS_MAX,
+)
 from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
 from server.knowledge.domain.write_outcome import (
     REVISION_MAX,
@@ -154,6 +159,9 @@ class KnowledgeAddOutput(_TextWriteAnswer):
     source_uri: str = ""
     # Anchors the write could not track; the document is stored either way.
     anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
+    # Frontmatter values not served as properties, each `key: why`; the document is
+    # stored either way.
+    properties_skipped: list[str] = Field(default_factory=list)
 
 
 class KnowledgeUpsertInput(KnowledgeAddInput):
@@ -186,6 +194,9 @@ class KnowledgeUpsertOutput(_TextWriteAnswer):
     source_uri: str = ""
     # Anchors the write could not track; the document is stored either way.
     anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
+    # Frontmatter values not served as properties, each `key: why`; the document is
+    # stored either way.
+    properties_skipped: list[str] = Field(default_factory=list)
 
 
 class _SyncedFrom(BaseModel):
@@ -633,6 +644,9 @@ class _KnowledgeBulkEntryOutcome(BaseModel):
     refused: _KnowledgeEntryRefusal | None = None
     # Anchors the written entry could not track; the entry is stored either way.
     anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
+    # Frontmatter values of the written entry not served as properties, each `key: why`;
+    # the entry is stored either way.
+    properties_skipped: list[str] = Field(default_factory=list)
 
 
 class DocumentChecksHeld(BaseModel):
@@ -921,6 +935,9 @@ class KnowledgeGetOutput(BaseModel):
     source_uri: str
     # Document title.
     title: str | None = None
+    # The document's description; '' when it has none. An upsert replaces it whole: send
+    # it back with the title, tags and metadata to keep it.
+    description: str | None = None
     # The document's full extracted text; with `lines`, only those lines, joined by "\n".
     content: str | None = None
     # With `lines`: how many lines the document's text holds; null otherwise.
@@ -954,9 +971,13 @@ class KnowledgeGetOutput(BaseModel):
     # When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds
     # it under `source_modified_at`; None when it holds none, or no such time.
     source_modified_at: str | None = None
+    # The scalar values of the document's YAML frontmatter, as text, by key: up to 32
+    # keys of 64 characters, values of up to 256. None for a copy of a source and on an
+    # `identified` answer, which returns no text.
+    properties: dict[str, str] | None = None
     # With `known_as_of` or `revision`: `exact` when the answer is the document's current
-    # row, unchanged since the time asked; `identified` when it is the passages an
-    # earlier ingestion wrote, with today's title, tags and metadata. '' otherwise.
+    # row, unchanged since the time asked; `identified` when it is an earlier ingestion's
+    # passages, with today's title, description, tags and metadata; else ''.
     as_recorded: Literal["", "exact", "identified"] = ""
     # On an `identified` answer: the passages in document order. `content`, `format`,
     # `parser`, `coverage` and `content_sha256` are then null: the full text of an
@@ -1011,6 +1032,13 @@ class KnowledgeListInput(BaseModel):
     uri_prefix: list[str] = Field(default_factory=list, max_length=8)
     # Also list soft-deleted and superseded documents (their `superseded` is True).
     include_superseded: bool = False
+    # Only documents whose frontmatter property equals the value exactly, for every pair
+    # (up to 4); reads no document text. Empty (the default) filters nothing. Does not
+    # combine with `delimiter`.
+    property_equals: dict[
+        Annotated[str, Field(min_length=1, max_length=PROPERTY_KEY_CHARS_MAX)],
+        Annotated[str, Field(min_length=1, max_length=PROPERTY_VALUE_CHARS_MAX)],
+    ] = Field(default_factory=dict, max_length=PROPERTY_FILTERS_MAX)
     # Newest first by write time (`ingested`, the default) or by the date `since` compares
     # (`recent`), so an import written in one hour lists by its sources' dates.
     order: Literal["ingested", "recent"] = "ingested"
@@ -1024,13 +1052,15 @@ class KnowledgeListInput(BaseModel):
     # "/" lists one folder: the documents directly under `uri_prefix` (one prefix; none
     # lists the top) and, in `prefixes`, each next path segment with its document count,
     # in path order and cursor pages. Combines with the tag, date, namespace and
-    # include_superseded filters, not with `order` (filter_combination).
+    # include_superseded filters, not with `order` or `property_equals`
+    # (filter_combination).
     delimiter: Literal["/"] | None = None
     # The output fields the caller reads (a whitelist
     # resolved against the row model, as memory.list's is); unset,
     # every field. `namespace` and `source_uri` always ride, and so do the
-    # `source_link` and `source_modified_at` a document has. The Library page names the
-    # eleven fields its rows render and drops the 24 kB of content_preview.
+    # `source_link`, `source_modified_at`, `anchor_warnings` and `properties` a document
+    # has. The Library page names the eleven fields its rows render and drops the 24 kB of
+    # content_preview.
     fields: list[str] | None = None
 
 
@@ -1061,6 +1091,11 @@ class _KnowledgeListEntry(ProjectedRow):
     # How many anchor warnings the document's latest parse record holds, 0 without one;
     # the record can be of an older text (knowledge.outline's `anchors_current`).
     anchor_warnings: int = 0
+    # The document's frontmatter properties, as `knowledge.get` serves them, `{}` when it
+    # has none; None while its text is not parsed yet (written by an older server), for a
+    # deleted document and for a copy of a source. Rides whatever `fields` names unless
+    # None.
+    properties: dict[str, str] | None = None
 
 
 class DirectoryPrefix(BaseModel):

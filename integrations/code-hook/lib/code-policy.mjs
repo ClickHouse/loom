@@ -25,7 +25,10 @@
 //
 // Fail-open: no token, no repository or an unindexed one, a lookup the index
 // did not answer in full, a file that may differ from the indexed commit, a
-// targeted read, a shell command of several parts → the call runs.
+// targeted read, a shell command of several parts → the call runs. A call the
+// adapter does not mark `enforce: true` (such as a Code Mode program's call
+// under OpenCode) is never refused: where it would be, it is recorded as
+// observed and runs.
 // Bounds: the repository lookup (cached 10 min, 1 min when unanswered) gives
 // code.repos 2 s (LOOKUP_BOUND_MS), or LOOM_SHUNT_RESOLVE_TIMEOUT_MS when
 // lower, and can hold a call about 3 s; a symbol or outline answer
@@ -63,6 +66,7 @@ import {
   DEFAULT_READ_CAP,
   DEFINITION_KINDS,
   SYMBOL_GREP_DENIALS_PER_SYMBOL,
+  UNCOUNTED_LINES,
   capBudgetSpent,
   classifyGrep,
   classifyRead,
@@ -84,6 +88,11 @@ import { isCompoundCommand } from "./shell-command.mjs";
 import { readJsonFile, readSessionState, tmpStatePath, writeJsonFile, writeSessionState } from "./tmp-state.mjs";
 
 export * from "./code-contract.mjs";
+// A host that runs the policy in its own process (opencode/plugin.mjs) marks
+// it as the host's, so an agent token is renewed there with no child, and
+// posts the spool there.
+export { markHostProcess } from "./loom-client.mjs";
+export { startInlineFlush } from "./code-events.mjs";
 
 /** `consumer` of every request the code hook sends. */
 export const SHUNT_CONSUMER = "claude-code-shunt";
@@ -122,6 +131,15 @@ const INDEX_AMBIGUOUS = noFullAnswer("index_ambiguous");
 // Neither spends a denial budget nor is kept as a whole file's miss.
 const NO_TIME = Object.freeze({ ...INDEX_TIMEOUT, unasked: true });
 const INDEX_MOVED = Object.freeze({ ...INDEX_ERROR, unasked: true });
+// What an answered event records when the answer came only past the
+// deadline: the client has let the call run, so the index gave none in time.
+const LATE_ANSWER = Object.freeze({
+  ...INDEX_TIMEOUT,
+  answer_tokens: 0,
+  answer_op: "",
+  answer_tool: "",
+  trace_run_id: "",
+});
 /** Why a lookup gave no answer: none in time (status 0), else an error status. */
 const unanswered = (res) => (res.status === 0 ? INDEX_TIMEOUT : INDEX_ERROR);
 /** The reply body of a request that succeeded, else null. */
@@ -175,7 +193,8 @@ const LOOKUP_BOUND_MS = 2000;
  *  loom.codeShunt`, and then only the cached entry is read, with no request);
  *  null outside a checkout or in one no index holds. `deadline` (epoch ms)
  *  bounds the git config call. Every request this process makes from here on
- *  names the call's session, prompt and tool call. */
+ *  names the call's session, prompt and tool call, save the posts of an
+ *  inline flush (startInlineFlush), which name none. */
 export function indexedCheckout(call, deadline) {
   if (!checkouts.has(call)) checkouts.set(call, lookUpCheckout(call, deadline));
   return checkouts.get(call);
@@ -188,6 +207,9 @@ async function lookUpCheckout(call, deadline) {
     tool_use_id: call.tool_use_id,
     hook_event_name: "PreToolUse",
     client: call.client,
+    // The line of work is the call's checkout's, not the process's: a host
+    // that runs the hook in its own process started elsewhere.
+    cwd: call.cwd,
   });
   const root = gitToplevel(call.cwd);
   if (!root) return null;
@@ -633,13 +655,15 @@ function judgeToolCall(call) {
 
 /**
  * The verdict on one call. `ctx.deadline` is the epoch ms by which the client
- * must have its reply; `ctx.segments` the read and search segments of a shell
- * command (parseBashBulkSegments), which the caller has already parsed;
- * `ctx.mcpTool` the adapter's name of an op's tool as the model sees it;
- * `ctx.readCaps` the adapter's READ_CAPS, what the client shows of one call
- * of each tool; `ctx.shellPrefix` the adapter's SHELL_PREFIX, which names a
- * shell segment's tool (`Bash:cat`). A call without `enforce: true` is never
- * refused (REFUSAL_UNVERIFIED).
+ * must have its reply: a verdict ready only past it is allow, its answer
+ * recorded as LATE_ANSWER and not kept, and the denial budget the answer spent
+ * given back. `ctx.segments` the read and search segments of a shell command
+ * (parseBashBulkSegments), which the caller has already parsed; `ctx.mcpTool`
+ * the adapter's name of an op's tool as the model sees it; `ctx.readCaps` the
+ * adapter's READ_CAPS, what the client shows of one call of each tool;
+ * `ctx.shellPrefix` the adapter's SHELL_PREFIX, which names a shell segment's
+ * tool (`Bash:cat`). A call without `enforce: true` is never refused
+ * (REFUSAL_UNVERIFIED).
  */
 export async function judge(call, ctx) {
   if (!planeEnabled("code")) return ALLOW;
@@ -685,6 +709,13 @@ export async function judge(call, ctx) {
   else if (call.kind === "grep") items = [await grepItem(job, call)];
   else items = await shellItems(job, call, bulks);
   items = items.filter(Boolean);
+  // The call may have run by now: neither an answer nor a rewrite reaches it,
+  // and the model saw no refusal to spend a denial on.
+  if (Date.now() >= ctx.deadline) {
+    const spent = items.find((item) => item.text)?.answer.spent;
+    if (spent) writeCapCounts(sessionId, spendCapBudget(readCapCounts(sessionId), spent, -1));
+    items = items.map(({ event, text }) => ({ event: text ? { ...event, ...LATE_ANSWER } : event }));
+  }
   const events = items.map((item) => item.event);
   const scope = { org: repo.org || "", namespace: repo.namespace };
   // Only a call that is one read or one search is refused, so at most one item answers.
@@ -706,7 +737,8 @@ export async function judge(call, ctx) {
 /** One judged read or search: its event, and for an answer its refusal `text`
  *  and what the answer stash keeps of it (`answer`: kind, path, sym, spans,
  *  lineCount, the op that answered, the ops it names with the one to call
- *  first leading, and the answer's trace). A verdict carries its decision
+ *  first leading, and the answer's trace), with the denial budget key the
+ *  answer spent (`spent`, "" for none). A verdict carries its decision
  *  (ran_locally when it names none), its reason and its follow-up fields. */
 function decided(job, tool, verdict, { tokens = 0, path: rel = "", span = { start: 0, end: 0 }, pattern = "" }) {
   const { text = "", answer = null } = verdict;
@@ -734,16 +766,43 @@ function decided(job, tool, verdict, { tokens = 0, path: rel = "", span = { star
   return text ? { event, text, answer } : { event };
 }
 
-/** The line count of the regular file `abs`, `size` bytes long; 0 when it cannot be read. */
-function countLines(abs, size) {
-  if (size > 4 * 1024 * 1024) return Number.MAX_SAFE_INTEGER; // huge: certainly bulk
+// A file over COUNT_MAX_BYTES is not read whole to count its lines
+// (UNCOUNTED_LINES): its first LINE_SAMPLE_BYTES measure a line's length.
+const COUNT_MAX_BYTES = 4 * 1024 * 1024;
+const LINE_SAMPLE_BYTES = 64 * 1024;
+
+/** The newlines in `buf`. */
+function newlines(buf) {
+  let n = 0;
+  for (let i = buf.indexOf(10); i !== -1; i = buf.indexOf(10, i + 1)) n++;
+  return n;
+}
+
+/** The first `size` bytes of file `abs`. */
+function fileHead(abs, size) {
+  const fd = fs.openSync(abs, "r");
   try {
+    const buf = Buffer.alloc(size);
+    return buf.subarray(0, fs.readSync(fd, buf, 0, size, 0));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** The lines of the regular file `abs`, `size` bytes long, as a read prices
+ *  them (estimateTokensRead): `lineCount`, 0 when it cannot be read; for a
+ *  file over COUNT_MAX_BYTES, UNCOUNTED_LINES and `lineBytes`, the mean length
+ *  of a line in its first LINE_SAMPLE_BYTES. */
+function countLines(abs, size) {
+  try {
+    if (size > COUNT_MAX_BYTES) {
+      const head = fileHead(abs, LINE_SAMPLE_BYTES);
+      return { lineCount: UNCOUNTED_LINES, lineBytes: head.length / Math.max(1, newlines(head)) };
+    }
     const buf = fs.readFileSync(abs);
-    let n = 0;
-    for (let i = 0; i < buf.length; i++) if (buf[i] === 10) n++;
-    return n + (buf.length && buf[buf.length - 1] !== 10 ? 1 : 0);
+    return { lineCount: newlines(buf) + (buf.length && buf[buf.length - 1] !== 10 ? 1 : 0) };
   } catch {
-    return 0;
+    return { lineCount: 0 };
   }
 }
 
@@ -894,13 +953,13 @@ async function readShapedItem(job, opts) {
     return null;
   }
   if (!st.isFile()) return null;
-  const lineCount = countLines(abs, st.size);
+  const { lineCount, lineBytes } = countLines(abs, st.size);
   const offset = fromEnd ? Math.max(1, lineCount - limit + 1) : opts.offset;
   const ranged = offset != null || limit != null;
   const span = readSpan({ lineCount, offset, limit });
   // What the read lets into the context: the whole file, or the span of a
   // ranged read, cut to what the client shows of one call.
-  const read = estimateTokensRead({ bytes: st.size, lineCount, offset, limit, cap: job.readCap });
+  const read = estimateTokensRead({ bytes: st.size, lineCount, lineBytes, offset, limit, cap: job.readCap });
   const ran = (verdict, follow = {}) =>
     decided(job, tool, { ...verdict, ...follow }, { tokens: read, path: rel, span });
   const shape = { rel, abs, span, ranged, lineCount };
@@ -947,7 +1006,17 @@ async function readShapedItem(job, opts) {
   return ran({
     text,
     ...follow,
-    answer: { kind: "read", path: rel, sym: "", spans, lineCount, op: "code.outline", tools: ["code.symbol"], trace },
+    answer: {
+      kind: "read",
+      path: rel,
+      sym: "",
+      spans,
+      lineCount,
+      op: "code.outline",
+      tools: ["code.symbol"],
+      trace,
+      spent: verdict.capped ? rel : "",
+    },
   });
 }
 
@@ -962,9 +1031,10 @@ async function readShapedItem(job, opts) {
  * single definition or does not answer in time; where the client may not show
  * a refusal it is only observed, asking nothing; a lookup or confirming outline
  * the deadline leaves no time for spends nothing, and neither does an outline
- * read at another commit: the renewed entry gets the symbol's answer. A
- * verdict that a changed file decided names it as `path`. `word` names the
- * tool in the refusal.
+ * read at another commit: the renewed entry gets the symbol's answer. An answer
+ * records its spend (`answer.spent`) for judge to give back when it comes past
+ * the deadline. A verdict that a changed file decided names it as `path`.
+ * `word` names the tool in the refusal.
  */
 async function grepVerdict(job, ctx, { compound, word }) {
   const symbol = ctx.isFile ? symbolInPattern(ctx.pattern) : "";
@@ -1036,6 +1106,7 @@ async function grepVerdict(job, ctx, { compound, word }) {
       op: "code.symbol",
       tools: ["code.symbol", "code.callers"],
       trace: String(result.trace_run_id || "").slice(0, 64),
+      spent: key,
     },
   };
 }

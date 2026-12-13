@@ -11,13 +11,13 @@ import logging
 import time
 import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence, Set
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 
-from server.core.ch import own_write_reads, sequential_reads, sequential_reads_active
+from server.core.ch import own_write_reads, plain_reads, sequential_reads
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import hash_text, sha256_document_text
 from server.core.repo_base import _CHClient, _default_client
@@ -28,6 +28,7 @@ from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.list_order import PathBound, Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.store import document_parses
 from server.observability.store.event_reads import MASKED_EVENTS
 
 log = logging.getLogger(__name__)
@@ -117,6 +118,7 @@ async def get_one(
     source_uri: str,
     *,
     include_superseded: bool = False,
+    own_write: bool = False,
     ch: _CHClient | None = None,
 ) -> DocumentRow | None:
     """Fetch one document by (org, namespace, source_uri).
@@ -124,10 +126,15 @@ async def get_one(
     include_superseded=False returns only the live row; True returns the
     latest row regardless of supersede state (audit/replay). Under the Postgres
     authority the newer of the source's head and ClickHouse's row answers
-    (`get_many_by_uris`).
+    (`get_many_by_uris`, which says what `own_write` does).
     """
     found = await get_many_by_uris(
-        org, namespace, [source_uri], include_superseded=include_superseded, ch=ch
+        org,
+        namespace,
+        [source_uri],
+        include_superseded=include_superseded,
+        own_write=own_write,
+        ch=ch,
     )
     return found[0] if found else None
 
@@ -240,10 +247,8 @@ async def get_many_by_uris(
     holds no row at its version, read with sequential consistency, was erased by such a
     build: it is dropped, not served.
 
-    With `own_write` the read sees the caller's own acknowledged write on any replica:
-    under the ClickHouse authority it reads with sequential consistency; under the
-    Postgres authority the head answers for the write, and a live source with no head
-    is read again with sequential consistency (`_headless`)."""
+    With `own_write` the read sees the caller's own acknowledged write on any replica
+    (`_first_read`)."""
     newest = await _newest(org, namespace, source_uris, include_superseded, ch, own_write=own_write)
     return [
         _hydrate(r) for r in newest.values() if include_superseded or r.get("superseded_at") is None
@@ -306,17 +311,17 @@ async def _newest(
     if not source_uris:
         return {}
     if not pg.enabled():
-        with own_write_reads() if own_write else nullcontext():
+        with _first_read(own_write, postgres=False):
             rows = await _read(org, namespace, source_uris, include_superseded, ch, columns)
         return {str(r["source_uri"]): r for r in rows}
     from server.knowledge.store import pg_documents
 
     heads = await pg_documents.heads(org, namespace, source_uris, columns=columns)
-    newest = {
-        r["source_uri"]: r for r in await _read(org, namespace, source_uris, True, ch, columns)
-    }
+    with _first_read(own_write, postgres=True):
+        rows = await _read(org, namespace, source_uris, True, ch, columns)
+    newest = {r["source_uri"]: r for r in rows}
     # A head that owes nothing is published: a replica showing nothing at its version is
-    # behind, or a build that keeps no heads erased it (a purge leaves older writers'
+    # behind, or a build that keeps no heads erased it (an erasure leaves older writers'
     # rows). Confirmed with sequential consistency, then dropped.
     unbacked = [
         u
@@ -354,13 +359,23 @@ async def _newest(
     return newest
 
 
+def _first_read(own_write: bool, *, postgres: bool) -> AbstractContextManager[None]:
+    """The scope of a document read's first ClickHouse statement. An `own_write` read
+    sees the caller's own acknowledged write on any replica: under the ClickHouse
+    authority it reads with sequential consistency; under the Postgres authority the
+    source's head answers for the write, so it reads without, inside a caller's
+    sequential scope too, and a live source with no head is read again (`_headless`)."""
+    if not own_write:
+        return nullcontext()
+    return plain_reads() if postgres else own_write_reads()
+
+
 def _headless(own_write: bool, live: Iterable[str], heads: Collection[str]) -> list[str]:
     """The live sources no head backs, which an own-write read under the Postgres
     authority reads again with sequential consistency: a lagging replica may still show
     one erased or taken back. Without a head a source only moves toward deleted, absent
-    or an earlier row, so a stale deleted or absent answer is left as missing. None
-    inside a sequential scope: the first read already was sequential."""
-    if not own_write or sequential_reads_active():
+    or an earlier row, so a stale deleted or absent answer is left as missing."""
+    if not own_write:
         return []
     return [uri for uri in live if uri not in heads]
 
@@ -560,7 +575,7 @@ async def revision_heads(
         return {}
     ch = ch or _default_client()
     authority = pg.enabled()
-    with own_write_reads() if own_write and not authority else nullcontext():
+    with _first_read(own_write, postgres=authority):
         newest = await _revision_rows(ch, org, namespace, source_uris, authority)
     if authority:
         from server.knowledge.store import pg_documents
@@ -628,6 +643,7 @@ async def document_heads(
     source_uris: list[str],
     *,
     deleted: bool = False,
+    own_write: bool = False,
     ch: _CHClient | None = None,
 ) -> dict[str, DocumentHead]:
     """Each source's live document as a `DocumentHead`, read without its title or text;
@@ -637,32 +653,16 @@ async def document_heads(
     Under the Postgres authority the newer of the source's head and its latest
     ClickHouse row answers, as in `revision_heads`, so a commit ClickHouse does not
     have yet counts, and Postgres reads the row of such a head alone. A head that
-    ClickHouse no longer backs is not dropped here: the text read drops it."""
+    ClickHouse no longer backs is not dropped here: the text read drops it. `own_write`
+    is as in `get_many_by_uris`."""
     from server.core import pg
 
     if not source_uris:
         return {}
     ch = ch or _default_client()
     authority = pg.enabled()
-    rows = await ch.query_all(
-        "SELECT source_uri, version, content_sha256, user_id, revision,"
-        " superseded_at IS NOT NULL AS deleted FROM loom.documents FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND source_uri IN {uris:Array(String)}"
-        + ("" if authority or deleted else " AND superseded_at IS NULL")
-        + " LIMIT {n:UInt32}",
-        params={"org": org, "ns": namespace, "uris": source_uris, "n": len(source_uris)},
-    )
-    newest = {
-        str(r["source_uri"]): DocumentHead(
-            int(r["version"]),
-            hash_text(r["content_sha256"]),
-            str(r["user_id"]),
-            int(r["revision"]),
-            bool(r["deleted"]),
-        )
-        for r in rows
-    }
+    with _first_read(own_write, postgres=authority):
+        newest = await _head_rows(ch, org, namespace, source_uris, authority or deleted)
     if authority:
         from server.knowledge.store import pg_documents
 
@@ -675,7 +675,39 @@ async def document_heads(
                 newest[uri] = DocumentHead(
                     head.version, head.content_sha256, head.user_id, head.revision, head.deleted
                 )
+        live = (u for u, head in newest.items() if not head.deleted)
+        headless = _headless(own_write, live, heads)
+        if headless:
+            with sequential_reads():
+                confirmed = await _head_rows(ch, org, namespace, headless, True)
+            _adopt(newest, headless, confirmed)
     return {uri: head for uri, head in newest.items() if deleted or not head.deleted}
+
+
+async def _head_rows(
+    ch: _CHClient, org: str, namespace: str, uris: list[str], deleted: bool
+) -> dict[str, DocumentHead]:
+    """Each source's latest loom.documents row as a `DocumentHead`; live rows alone
+    unless `deleted`."""
+    rows = await ch.query_all(
+        "SELECT source_uri, version, content_sha256, user_id, revision,"
+        " superseded_at IS NOT NULL AS deleted FROM loom.documents FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND source_uri IN {uris:Array(String)}"
+        + ("" if deleted else " AND superseded_at IS NULL")
+        + " LIMIT {n:UInt32}",
+        params={"org": org, "ns": namespace, "uris": uris, "n": len(uris)},
+    )
+    return {
+        str(r["source_uri"]): DocumentHead(
+            int(r["version"]),
+            hash_text(r["content_sha256"]),
+            str(r["user_id"]),
+            int(r["revision"]),
+            bool(r["deleted"]),
+        )
+        for r in rows
+    }
 
 
 async def committed_lists(org: str, namespace: str, source_uris: list[str]) -> dict[str, str]:
@@ -768,6 +800,9 @@ class DocumentListRow(TypedDict):
     source_link: str
     source_modified_at: str
     chunk_count: int
+    # Internal, never served: what the row's parse record must match to be current.
+    version: int
+    content_sha256: str
 
 
 # What a knowledge.list row reads of loom.documents (DocumentListRow without chunk_count).
@@ -778,7 +813,8 @@ _LIST_COLUMNS = """namespace, source_uri, title, description, tags, ingested_at,
                superseded_at, blob_path, blob_size,
                toString(blob_content_type) AS blob_content_type,
                original_filename, content_preview, source_link,
-               JSONExtractString(metadata, 'source_modified_at') AS source_modified_at"""
+               JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
+               version, content_sha256"""
 
 
 def list_filters_sql(
@@ -855,6 +891,7 @@ async def list_with_chunk_counts(
     cursor: Position | None = None,
     limit: int = 50,
     exclude: Callable[[dict[str, Any]], str] | None = None,
+    property_equals: Mapping[str, str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[DocumentListRow]:
     """Paginated listing of the documents of one or more namespaces, newest first,
@@ -863,6 +900,8 @@ async def list_with_chunk_counts(
     source's date, or the write time of a document without one) is inside the range.
     `exclude` sets its values in the statement's parameters and returns a term over
     `namespace` and `source_uri` that the documents read must also hold; '' adds none.
+    `property_equals` keeps the documents whose current parse record holds every pair,
+    read from the records alone: no document text is read.
 
     `order` names the time that is newest first: the write time (`ingested`) or
     `dated_at` (`recent`). The sort and the keyset are the order's three keys
@@ -896,6 +935,10 @@ async def list_with_chunk_counts(
         params["cur_ts"] = cur_ts.strftime("%Y-%m-%d %H:%M:%S")
         params["cur_ns"] = cur_ns
         params["cur_uri"] = cur_uri
+    if property_equals:
+        held = document_parses.property_terms(property_equals, params)
+        parsed = document_parses.current_semi_join(params, namespaces=namespaces, where=held)
+        extra_where += f" AND {parsed}"
     extra_where += excluded_sql(params, exclude)
     page = await ch.query_all(
         f"""
