@@ -416,6 +416,7 @@ async def health(
     opts in to per-subsystem checks, each reported independently: only `clickhouse` makes
     the whole response degraded. `capacity` answers only an unscoped platform admin.
     """
+    from server.core import pg
     from server.core.provider_process import process_identity
     from server.observability import instance as _instance
 
@@ -431,8 +432,6 @@ async def health(
         response.headers["Cache-Control"] = "no-store"
     if not ch_ok:
         response.status_code = 503
-    from server.core import pg
-
     out: dict[str, object] = {
         # The server's release, which a coding-agent plugin compares with its
         # MIN_SERVER_VERSION (lib/server-version.mjs).

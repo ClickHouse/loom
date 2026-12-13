@@ -6,12 +6,14 @@ reaches every mode decision, and the two reads cannot drift apart. The scan read
 module under server/ with ast and fails on:
 
 - a read of `storage_authority` outside server/core/pg.py and server/settings/;
-- `pg.authority()` compared with a literal, a second spelling of `pg.enabled()`;
+- `from server.core.pg import enabled`, a binding a patch of `pg.enabled` misses;
+- `pg.authority()` compared or matched with a literal, a second spelling of
+  `pg.enabled()`;
 - `pg.enabled()` or `pg.authority()` in an `api/` or `domain/` package, which hold no
   mode.
 
-The tests after it patch `pg.enabled` against the setting and check that one rewritten
-site of each module follows the patch.
+The tests after it patch `pg.enabled` against the setting and check that one mode
+decision in each module that makes one follows the patch.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from __future__ import annotations
 import argparse
 import ast
 import asyncio
+from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -41,7 +44,8 @@ from server.settings import settings
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "server"
-MODE_CALLS = ("server.core.pg.enabled", "server.core.pg.authority")
+ENABLED = "server.core.pg.enabled"
+AUTHORITY = "server.core.pg.authority"
 
 
 def _imports(tree: ast.Module) -> dict[str, str]:
@@ -87,26 +91,40 @@ def _reads_setting(node: ast.AST) -> bool:
     )
 
 
+def _calls_authority(node: ast.AST, names: dict[str, str]) -> bool:
+    return isinstance(node, ast.Call) and _dotted(node.func, names) == AUTHORITY
+
+
 def _problems(rel: str, source: str) -> list[str]:
     if rel == "server/core/pg.py" or rel.startswith("server/settings/"):
+        return []
+    # Every rule needs one of these words in the text, so most modules skip the parse.
+    if "authority" not in source and "enabled" not in source:
         return []
     tree = ast.parse(source)
     names = _imports(tree)
     modeless = {"api", "domain"} & set(rel.split("/")[:-1])
     found = []
-    for node in ast.walk(tree):
+    for node in sorted(ast.walk(tree), key=lambda n: getattr(n, "lineno", 0)):
         where = f"{rel}:{getattr(node, 'lineno', 0)}"
         if _reads_setting(node):
             found.append(f"{where} reads storage_authority: call pg.enabled() or pg.authority()")
+        elif (
+            isinstance(node, ast.ImportFrom)
+            and node.module == "server.core.pg"
+            and any(a.name == "enabled" for a in node.names)
+        ):
+            found.append(f"{where} imports enabled, which a patch misses: call pg.enabled()")
         elif isinstance(node, ast.Compare):
             sides = [node.left, *node.comparators]
-            calls = [s for s in sides if isinstance(s, ast.Call)]
-            if any(_dotted(c.func, names) == MODE_CALLS[1] for c in calls) and any(
+            if any(_calls_authority(s, names) for s in sides) and any(
                 _is_literal(s) for s in sides
             ):
                 found.append(f"{where} compares pg.authority() with a literal: call pg.enabled()")
-        elif modeless and _dotted(node, names) in MODE_CALLS:
-            found.append(f"{where} reads the mode in an {sorted(modeless)[0]}/ package")
+        elif isinstance(node, ast.Match) and _calls_authority(node.subject, names):
+            found.append(f"{where} matches pg.authority() with literals: call pg.enabled()")
+        elif modeless and _dotted(node, names) in (ENABLED, AUTHORITY):
+            found.append(f"{where} reads the mode in a {sorted(modeless)[0]}/ package")
     return found
 
 
@@ -127,6 +145,12 @@ def test_the_mode_is_read_through_pg_alone() -> None:
         ("server/x/app/a.py", "from server.core import pg\npg.authority() == 'postgres'\n"),
         ("server/x/app/a.py", "from server.core import pg as p\n'clickhouse' != p.authority()\n"),
         ("server/x/app/a.py", "from server.core.pg import authority\nauthority() in ('a',)\n"),
+        ("server/x/app/a.py", "from server.core.pg import enabled\nif enabled():\n    pass\n"),
+        (
+            "server/x/app/a.py",
+            "from server.core import pg\nmatch pg.authority():\n    case 'postgres':\n"
+            "        pass\n",
+        ),
         ("server/x/domain/a.py", "from server.core import pg\npg.enabled()\n"),
         ("server/x/api/a.py", "import server.core.pg\nserver.core.pg.authority()\n"),
     ],
@@ -154,7 +178,7 @@ def test_the_scan_passes_the_one_way(rel: str, source: str) -> None:
     assert _problems(rel, source) == []
 
 
-# -- each rewritten module follows a patched pg.enabled ---------------------------------
+# -- a mode decision in each module follows a patched pg.enabled -----------------------
 
 
 @pytest.fixture
@@ -225,7 +249,9 @@ async def test_a_cli_command_checks_a_postgres_record_under_a_patched_postgres(
     assert expected == [(deployment, 3)]
 
 
-def test_health_names_a_patched_postgres(postgres: None, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_health_names_a_patched_postgres(
+    postgres: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import server.core.ch as ch_mod
     from server import health
 
@@ -238,7 +264,7 @@ def test_health_names_a_patched_postgres(postgres: None, monkeypatch: pytest.Mon
 
     monkeypatch.setattr(ch_mod, "get_client", lambda: _Up())
     monkeypatch.setattr(health, "_pg_ok", _pg_ok)
-    body = asyncio.run(health.health(Request({"type": "http", "headers": []}), Response()))
+    body = await health.health(Request({"type": "http", "headers": []}), Response())
     assert (body["storage_authority"], body["pg_ok"]) == ("postgres", True)
 
 
@@ -268,7 +294,7 @@ def test_a_postgres_worker_runs_under_a_patched_postgres(postgres: None) -> None
     assert registry._outside_mode(delivery) is None
 
 
-async def test_retirement_asks_a_patched_postgres_for_its_record(
+async def test_retirement_under_a_patched_postgres_waits_for_an_unrecorded_authority(
     postgres: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.insights.app import provider_barrier
@@ -280,7 +306,8 @@ async def test_retirement_asks_a_patched_postgres_for_its_record(
     end = asyncio.get_running_loop().time() + 5
     # Under ClickHouse an unrecorded authority is uncertifiable; under Postgres it is
     # only not settled yet.
-    assert not await provider_barrier._authority_settled(object(), uuid4(), "", end=end, own=True)
+    settled = await provider_barrier._authority_settled(object(), uuid4(), "", end=end, own=True)
+    assert settled is False
 
 
 async def test_adoption_telemetry_reads_a_patched_postgres(
@@ -302,8 +329,6 @@ async def test_adoption_telemetry_reads_a_patched_postgres(
 async def test_the_audit_verifier_holds_windows_a_patched_postgres_owes(
     postgres: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from datetime import UTC, datetime
-
     from server.insights.workers import audit_verifier
     from server.memory.app import pg_delivery
 
