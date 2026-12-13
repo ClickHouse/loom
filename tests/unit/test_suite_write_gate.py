@@ -318,25 +318,33 @@ def test_the_hash_is_the_served_one_for_a_value_with_a_null_field(
 def test_the_gate_pair_is_the_token_a_read_and_a_proposal_bind_in_both_modes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the write gate hashes the JSON column's rendering while a read and a
-    proposal hash the full served object (a float normalizes, a null member drops):
-    result sets are recorded under the gate's pair, so the pair must be the token a
-    read and a proposal bind in every mode — the satisfied check a write recorded is
-    the one the read of that content finds."""
+    """Fails when the write gate hashes a different projection than a read and a
+    proposal: result sets are recorded under the gate's pair, so the pair must be the
+    token they bind in every mode — the satisfied check a write recorded is the one
+    the read of that content finds."""
     from server.core.hashing import served_content_sha256
     from server.memory.domain.trust import row_content_hash
     from server.settings import settings
 
-    value = {"count": 1.0, "note": None}
+    value = {"count": 1.0, "note": None}  # complete mode keeps every member
     row = {"value": json.dumps(value), "value_json": '{"count":1}'}
-
     monkeypatch.setattr(settings, "memory_content_hash_mode", "complete")
     assert gate.served_hash(row) == row_content_hash(row)
     assert gate.served_hash(row) == served_content_sha256(value)
 
+    # A write row carries the caller's serialization in value_json; the committed row
+    # serves the rendered column, which drops a null member the model reproduces.
+    value = {"count": 1, "note": None}
+    write_row = {"value": json.dumps(value), "value_json": json.dumps(value)}
+    served_row = {"value": json.dumps(value), "value_json": '{"count":1}'}
     monkeypatch.setattr(settings, "memory_content_hash_mode", "projection")
-    assert gate.served_hash(row) == row_content_hash(row)
-    assert gate.served_hash(row) == served_content_sha256({"count": 1})
+    assert gate.served_hash(served_row) == row_content_hash(served_row)
+    assert gate.served_hash(served_row) == served_content_sha256({"count": 1})
+    # The write records under the hash its committed row will serve, not the raw
+    # serialization it carries.
+    assert gate.served_hash(write_row) == served_content_sha256({"count": 1})
+    assert gate.served_hash(write_row) == row_content_hash(served_row)
+    assert gate.served_hash(write_row) != row_content_hash(write_row)
 
 
 def test_the_suite_check_runs_after_the_review_permit() -> None:
