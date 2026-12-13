@@ -414,7 +414,9 @@ export function stopHandsOff(turns, { everyTurns, idleMinutes, since, now = Date
  *  soon as the request is queued; the extraction worker does the model work.
  *  The tags carry the session's line of work (`opts.line`, else the hook's:
  *  lib/line-of-work.mjs), so a fact the user tied to this branch or session is
- *  stored with the branch and lineage it applies to. */
+ *  stored with the branch and lineage it applies to. `opts.review` holds
+ *  capture review's fields (`captureFields` in lib/capture-review.mjs), sent
+ *  as they are. */
 export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   const maxTurns = opts.maxTurns || MAX_TURNS;
   const maxTotal = opts.maxTotalChars || MAX_TOTAL_CHARS;
@@ -465,5 +467,6 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
     defer: true,
     // The text this session's Loom calls carried: restating it is an echo.
     ...(opts.echoes && opts.echoes.values && opts.echoes.values.length ? { session_values: opts.echoes.values } : {}),
+    ...opts.review,
   };
 }

@@ -27096,7 +27096,7 @@ class SessionBriefGetOutput(TypedDict, total=False):
 
 
 class BriefSections(TypedDict, total=False):
-    "The structured brief. State sections describe now and are replaced on"
+    "The structured brief. State sections describe now: a revision replaces"
 
     goal: NotRequired[str]
     status: NotRequired[str]
