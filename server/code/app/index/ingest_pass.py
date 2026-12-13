@@ -212,9 +212,23 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
         if plan is not None:
             plans.append(plan)
     await ingest_round_robin(plans, result, commit_budget)
-    # The first indexes take the time the commits left, less what the walk and the documents
-    # are owed: a first index is hours of slices, and the pass's whole budget in the one
-    # entry that comes first starved the next first index and the heal for every pass.
+    await _run_legs(result, budget, plans, starts)
+    for plan in plans:
+        pass_context.set_namespace(plan.cfg.namespace)
+        await _post_steps(plan, result)
+        _ingest_served(plan.cfg, result)
+    result.elapsed_s = round(budget.elapsed(), 1)
+    if result.partial:
+        pass_context.set_cursor(result.resume)
+
+
+async def _run_legs(
+    result: CodeIngestResult, budget: PassBudget, plans: list[RepoPass], starts: dict[str, str]
+) -> None:
+    """The bootstrap, walk and documents legs, each over the entries that owe it. The first
+    indexes take the time the commits left, less what the walk and the documents are owed:
+    a first index is hours of slices, and the pass's whole budget in the one entry that comes
+    first starved the next first index and the heal for every pass."""
     later_legs_owed = any(p.walk or p.documents for p in plans)
     for leg, run, owing in (
         ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
@@ -233,13 +247,6 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
             run,
             equal_parts=first_index,
         )
-    for plan in plans:
-        pass_context.set_namespace(plan.cfg.namespace)
-        await _post_steps(plan, result)
-        _ingest_served(plan.cfg, result)
-    result.elapsed_s = round(budget.elapsed(), 1)
-    if result.partial:
-        pass_context.set_cursor(result.resume)
 
 
 def _without_unread_seeds(repos: list[Any], result: CodeIngestResult) -> list[Any]:
