@@ -494,9 +494,9 @@ def test_a_loom_at_loom_install_is_told_to_reinstall(tmp_path: Path, ids: list[s
     checks = dc.claude_code_checks(tmp_path, "https://loom.test")
     assert _grades(checks)["client:claude-code:plugin"] == "WARN"
     assert _detail(checks, "client:claude-code:plugin").endswith(
-        "Fix: `claude plugin marketplace update loom && claude plugin uninstall loom@loom "
-        "&& claude plugin install clickhouse-loom@loom "
-        '--config "server_url=https://loom.test/mcp?toolset=coding&schema_profile=plugin"`.'
+        "Fix: `claude plugin marketplace update loom && claude plugin install "
+        'clickhouse-loom@loom --config "server_url=https://loom.test/mcp?toolset=coding'
+        '&schema_profile=plugin" && claude plugin uninstall loom@loom`.'
     )
     # A disabled loom@loom does not load. With nothing else installed the
     # doctor says so; clickhouse-loom@loom beside it still counts.
@@ -591,7 +591,7 @@ def test_a_plugin_the_managed_settings_turn_off_asks_whoever_sets_them(tmp_path:
     assert "`claude plugin enable clickhouse-loom@loom`" in detail()
     assert "managed settings" not in detail()
     # Beside a loom@loom that loads, the move to clickhouse-loom@loom waits for
-    # whoever keeps it off: moving first would leave no plugin.
+    # whoever keeps it off: the install would be refused.
     both = {"clickhouse-loom@loom": install, "loom@loom": install}
     record.write_text(json.dumps({"version": 2, "plugins": both}))
     (tmp_path / ".claude" / "settings.json").write_text("{}")

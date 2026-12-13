@@ -1242,8 +1242,8 @@ def _claude_move(
     endpoint: str = "<endpoint>",
 ) -> str:
     """The fix that replaces `plugin_id` with clickhouse-loom@loom. When the
-    managed settings turn that id off, moving first would leave no plugin, so
-    whoever sets them comes first."""
+    managed settings turn that id off, the install is refused, so whoever sets
+    them comes first."""
     reinstall = _claude_reinstall(plugin_id, endpoint)
     off_in = _claude_managed_off(home, project, env, "clickhouse-loom@loom")
     if off_in is None:
@@ -1334,15 +1334,18 @@ def _claude_install(endpoint: str) -> str:
 
 
 def _claude_reinstall(plugin_id: str, endpoint: str = "<endpoint>") -> str:
-    """The command that replaces `plugin_id`. Installing `clickhouse-loom@loom`
-    beside a `loom@loom` that still loads runs both, so the old id is removed first, and a
-    marketplace cloned before it listed `clickhouse-loom` is refreshed. Options
-    are stored per plugin id, so `server_url` is given again."""
-    return (
-        "`claude plugin marketplace update loom && claude plugin uninstall "
-        f"{plugin_id} && claude plugin install clickhouse-loom@loom "
-        f'--config "server_url={endpoint}"`'
+    """The command that replaces `plugin_id`, after refreshing a marketplace
+    cloned before it listed `clickhouse-loom`. Options are stored per plugin
+    id, so `server_url` is given again. `loom@loom` is removed only once
+    `clickhouse-loom@loom` installs, so a refused or failed install leaves it."""
+    install = f'claude plugin install clickhouse-loom@loom --config "server_url={endpoint}"'
+    uninstall = f"claude plugin uninstall {plugin_id}"
+    steps = (
+        f"{uninstall} && {install}"
+        if plugin_id == "clickhouse-loom@loom"
+        else f"{install} && {uninstall}"
     )
+    return f"`claude plugin marketplace update loom && {steps}`"
 
 
 def _launcher_check(sh: str, launcher: Path, env: dict[str, str]) -> tuple[int, str]:
