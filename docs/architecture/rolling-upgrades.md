@@ -4421,18 +4421,15 @@ full stop covers it.
      `recheck_due_keys` on `memory.ask`, `freshness.recheck` in the use guidance and the
      worklist kind `recheck_due`).
      N-1 has none of the three fields: a write it serves names them in `ignored_args`
-     and sets no recheck time. Its version of a row N gave one keeps both columns
-     (rule 2) and moves neither, so a restatement, a new value or a `memory.verify` N-1
-     serves confirms nothing, and a due row stays due until N confirms it. Under the
-     Postgres authority a head is stored as the build that writes it builds it: N-1's
-     version drops both columns from the head, so the row has no recheck time from then
-     on, and a writer sets it again after the rollout. Its ClickHouse copy keeps them
-     only when an N-1 process publishes it (rule 2), so N's worklist, which reads
-     ClickHouse, can list such a row as due until it is written again. An N-1 delivery
-     worker cannot publish a head N stored with either column: its insert check refuses
-     the two columns it does not know, so such a delivery fails each attempt and parks.
-     Once N serves alone, retry the parked deliveries
-     ([Postgres operations](../operations/postgres.md#what-the-boot-checks)). N-1 stores
+     and sets no recheck time. Under the ClickHouse authority its version of a row N gave
+     one keeps both columns (rule 2) and moves neither, so a restatement, a new value or
+     a `memory.verify` N-1 serves confirms nothing, and a due row stays due until N
+     confirms it. Under the Postgres authority a head is stored as the build that writes
+     it builds it, so N-1's next version of a row would drop both columns: while a live
+     replica runs a build without this migration (`instances.every_live_replica_at`), N
+     refuses a write that sets a recheck time with a 503 and a 30-second retry, and
+     serves one that only clears it. No head holds a time while N-1 serves, so N-1 drops
+     none, and its delivery workers never meet a head with the two columns. N-1 stores
      and reuses a `memory.ask` precedent over a row that carries a recheck time, which N
      does neither; with precedents on, N's fast path, which reads no window, can serve
      such a precedent without `recheck_due_keys` for up to
@@ -4444,10 +4441,19 @@ full stop covers it.
      knows no such field. A due row's guidance is derived per read and adds no value to
      a closed enum: its step `recheck_source` and its reason `source_recheck_needed` are
      values N-1's clients know, and `freshness.recheck` is a field they ignore, so a
-     client generated before this rule, the Rust SDK included, parses the hit. A snapshot N-1 takes carries no recheck time, and neither
-     does a restore it writes. A rollback needs no step: N-1 never reads the columns.
+     client generated before this rule, the Rust SDK included, parses the hit
+     (`sdk/rust/tests/compatibility.rs`). A snapshot N-1 takes carries no recheck time,
+     and neither does a restore it writes. A rollback under the ClickHouse authority
+     needs no step: N-1 never reads the columns. Under the Postgres authority a rollback
+     loses the times N set: N-1's next version of such a row drops both columns from the
+     head, and an N-1 delivery worker cannot publish a head N stored with either column
+     (its insert check refuses the two columns it does not know), so such a delivery
+     parks; once N serves again, retry the parked deliveries
+     ([Postgres operations](../operations/postgres.md#what-the-boot-checks)) and set the
+     lost times again.
      `tests/unit/test_memory_recheck.py` and `tests/integration/test_memory_recheck.py`
-     check N's side, and the mixed-version gate does not check this rule.
+     check N's side and the refusal, and the mixed-version gate checks that a time N set
+     survives N-1's version write on ClickHouse (`recheck_time_survives`).
 
 ## What checks them
 
@@ -4462,6 +4468,8 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   through the other build's version write read back whole across builds;
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
+- a recheck time this build set survives a tags write by a base build without the
+  recheck columns (rule 227);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

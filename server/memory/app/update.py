@@ -53,6 +53,7 @@ from server.memory.app.set_entities import (
     stored_entities,
 )
 from server.memory.app.triple_projections import project_stated_relations
+from server.memory.app.write import refuse_recheck_before_rollout
 from server.memory.domain import lock as _lock
 from server.memory.domain import memory_stage, recheck
 from server.memory.domain.delete_marks import copied_trace
@@ -848,6 +849,7 @@ async def _update_live_row(
     whose `files` are not `if_match_files`. With `same_head` the update is conditional on
     `existing`'s version: a revision since, of the tags alone included (which keeps the
     content hash), refuses it. `owed_ok`: as `revise_as_pipeline`'s."""
+    refuse_recheck_before_rollout(input)
     if not (input.if_match_sha256 or same_head):
         return await _write_revision(input, existing, ch, op=op, pipeline=pipeline)
     import server.memory.store as memory_repo

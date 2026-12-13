@@ -12,10 +12,10 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import org_quota, pg
+from server.core import instances, org_quota, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
-from server.core.errors import ChecksRequiredError, ValidationError
+from server.core.errors import ChecksRequiredError, OverloadedError, ValidationError
 from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.vectors import codes_state
@@ -92,6 +92,22 @@ _WRITE_OUTCOME_UNMAPPED = "error"
 def served_sha256(row: Any) -> str:
     """The hash `if_match_sha256` is checked against: the one memory.get serves for the row."""
     return "" if row is None else served_content_sha256(row.value)
+
+
+def refuse_recheck_before_rollout(input: Any) -> None:
+    """A write that sets a recheck time is refused (503, retry in 30 s) under the Postgres
+    authority while a live replica runs a build without the recheck columns: such a build
+    stores a head as it builds it, so its next version of the row would drop the time
+    (docs/architecture/rolling-upgrades.md, rule 227)."""
+    if (
+        recheck.sets_time(input)
+        and pg.enabled()
+        and not instances.every_live_replica_at(recheck.MIGRATION)
+    ):
+        raise OverloadedError(
+            "not every replica keeps a recheck time yet; retry once the rollout is done",
+            retry_after_s=30,
+        )
 
 
 def _guard_existing_row(
@@ -680,6 +696,7 @@ async def _handle_memory_set(
     to their insert, as a resolver write does, so a retirement never lands between them."""
     if input.if_match_sha256 == "absent" and input.agent == "*":
         raise ValidationError("if_match_sha256='absent' requires a concrete agent")
+    refuse_recheck_before_rollout(input)
     if input.citations:
         # Once, before any lock and any retry: the checked references ride the input.
         from server.memory.app import proposal_citations

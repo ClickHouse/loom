@@ -26,6 +26,9 @@ from server.core.datetimes import to_naive_utc, to_naive_utc_second
 
 RecheckState = Literal["due", "not_due", "not_set"]
 
+# The migration that adds the two columns: tests/unit/test_memory_recheck.py ties it to the file.
+MIGRATION = 209
+
 # The longest cadence a writer may set: ten years.
 MAX_RECHECK_SECONDS = 10 * 365 * 86_400
 # What a text line of a due row says beside its key.
@@ -87,6 +90,14 @@ def names_recheck(request: Any) -> bool:
     return (
         bool(getattr(request, "clear_recheck", False))
         or getattr(request, "recheck_at", None) is not None
+        or getattr(request, "recheck_after_seconds", None) is not None
+    )
+
+
+def sets_time(request: Any) -> bool:
+    """Whether a write request sets a recheck time (a date or a cadence), not only clears it."""
+    return not getattr(request, "clear_recheck", False) and (
+        getattr(request, "recheck_at", None) is not None
         or getattr(request, "recheck_after_seconds", None) is not None
     )
 
