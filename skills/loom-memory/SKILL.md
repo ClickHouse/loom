@@ -74,8 +74,9 @@ one of those conventions, update it: "Namespace guide" in `reference.md`.
   correction (`knowledge.corrections.open` via `loom_op`), which an admin
   accepts. When the user corrects you, fix the work: Loom counts it as a
   user correction and offers a pin once it repeats.
-- What `abstain`, `verified: false`, `canonical_key` and `code_state` mean:
-  "Reading what Loom hands back" in `reference.md`.
+- What `abstain`, `below_threshold`, `verified: false`, a stale `valid_at`,
+  `canonical_key` and `code_state` mean: "Reading what Loom hands back" in
+  `reference.md`.
 - To change a document, send the `revision` your `knowledge.get` returned as
   `expected_revision`, and the `title`, `tags` and `metadata` it answered: an
   upsert replaces them. `outcome`, `revision` 0 and the whole loop:
