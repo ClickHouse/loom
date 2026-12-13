@@ -161,7 +161,9 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   no time field (`READS`), with the files under `tests/snapshots/mode_shapes/`, one
   folder for each storage authority: after a change to one of those statements, run
   `make write-shapes` against a server from the changed tree under each authority, and
-  commit the rewritten files with the change. Against a server that lists no code
+  commit the rewritten files with the change. Start that server from the virtualenv that
+  `uv sync --locked` builds: clickhouse-connect renders some inserts itself, and another
+  version of it renders those inserts differently. Against a server that lists no code
   repository (`code.repos`), each case and `make write-shapes` fail with one message and
   write no file: `memory.search` reads a hit's code links only where a repository is
   configured. CI's servers have one through `LOOM_CODE_ORG`, `LOOM_CODE_NAMESPACE` and
