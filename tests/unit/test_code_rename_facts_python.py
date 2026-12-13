@@ -1,0 +1,379 @@
+"""Pass A over Python: each occurrence of a searched name gets its role, the scope its
+lookup starts in and the variable it resolves to, by Python's own scoping rules."""
+
+from __future__ import annotations
+
+import pytest
+
+from server.code.domain.declaration import parser_for
+from server.code.domain.rename.facts import ROOT_UNREAD, FileFacts, failed_facts, file_facts
+from server.code.domain.rename.limits import MAX_RECEIVER_ROOTS
+
+pytest.importorskip("tree_sitter_python")
+
+
+def _facts(source: str, *names: str, path: str = "pkg/m.py") -> FileFacts:
+    data = source.encode()
+    return file_facts(path, "blob", "python", data, parser_for("python").parse(data), names)
+
+
+def _where(ff: FileFacts, var: int) -> str:
+    """The scope a variable binds in, as `kind:owner`; `free` for no variable."""
+    if var < 0:
+        return "free"
+    scope = ff.scopes[ff.variables[var].scope]
+    return f"{scope.kind}:{scope.owner}"
+
+
+def _occs(source: str, name: str = "Foo") -> list[tuple[int, int, str, str]]:
+    """(line, col, role, where its variable binds) of every occurrence of `name`."""
+    ff = _facts(source, name, "Bar")
+    return [(o.line, o.col, o.role, _where(ff, o.var)) for o in ff.occs if o.name == name]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        # a def's name, decorators, defaults, annotations and a class's bases are read
+        # outside the scope the def or class opens; its parameters bind inside
+        (
+            "@Foo\ndef f(Foo, a: Foo = Foo) -> Foo:\n    return Foo\n",
+            [
+                (1, 1, "ref", "free"),
+                (2, 6, "decl", "function:f"),
+                (2, 14, "ref", "free"),
+                (2, 20, "ref", "free"),
+                (2, 28, "ref", "free"),
+                (3, 11, "ref", "function:f"),
+            ],
+        ),
+        (
+            "class Foo(Foo):\n    def Foo(self):\n        return Foo\n",
+            [
+                (1, 6, "decl", "module:"),
+                (1, 10, "ref", "free"),  # the bases run before the class statement binds
+                (2, 8, "decl", "class:Foo"),
+                (3, 15, "ref", "module:"),  # methods skip the class scope
+            ],
+        ),
+        # a comprehension binds its targets; its first iterable is read outside it
+        (
+            "Foo = 1\ndef f():\n    return [Foo for Foo in Foo]\n",
+            [
+                (1, 0, "decl", "module:"),
+                (3, 12, "ref", "comprehension:"),
+                (3, 20, "decl", "comprehension:"),
+                (3, 27, "ref", "module:"),
+            ],
+        ),
+        # a walrus in a comprehension binds in the function around it
+        (
+            "def f(xs):\n    [y for y in xs if (Foo := y)]\n    return Foo\n",
+            [(2, 23, "decl", "function:f"), (3, 11, "ref", "function:f")],
+        ),
+        # `global` and `nonlocal` move a binding out of the function
+        (
+            "def f():\n    global Foo\n    Foo = 1\n",
+            [(2, 11, "ref", "module:"), (3, 4, "decl", "module:")],
+        ),
+        (
+            "def f():\n    Foo = 0\n    def g():\n        nonlocal Foo\n        Foo += 1\n",
+            [
+                (2, 4, "decl", "function:f"),
+                (4, 17, "ref", "function:f"),
+                (5, 8, "decl", "function:f"),
+            ],
+        ),
+        # any binding in a function makes the name local to all of it
+        (
+            "Foo = 1\ndef f():\n    print(Foo)\n    Foo = 2\n",
+            [
+                (1, 0, "decl", "module:"),
+                (3, 10, "ref", "function:f"),
+                (4, 4, "decl", "function:f"),
+            ],
+        ),
+        # a class body reads by position: before its own binding, the module's
+        (
+            "from m import Foo\nclass C:\n    x = Foo()\n    Foo = 1\n    y = Foo\n",
+            [
+                (1, 14, "decl", "module:"),
+                (3, 8, "ref", "module:"),
+                (4, 4, "decl", "class:C"),
+                (5, 8, "ref", "class:C"),
+            ],
+        ),
+        # a statement's own reads run before its binding takes effect
+        (
+            "Foo = 1\nclass C:\n    Foo = Foo\n",
+            [(1, 0, "decl", "module:"), (3, 4, "decl", "class:C"), (3, 10, "ref", "module:")],
+        ),
+        ("from m import *\nFoo = wrap(Foo)\n", [(2, 0, "decl", "module:"), (2, 11, "ref", "free")]),
+        ("for Foo in Foo: pass\n", [(1, 4, "decl", "module:"), (1, 11, "ref", "free")]),
+        (
+            "with Foo() as Foo: Foo\n",
+            [(1, 5, "ref", "free"), (1, 14, "decl", "module:"), (1, 19, "ref", "module:")],
+        ),
+        (
+            "(Foo := Foo)\nFoo\n",
+            [(1, 1, "decl", "module:"), (1, 8, "ref", "free"), (2, 0, "ref", "module:")],
+        ),
+        # a module body reads by position too; a function reads any module binding
+        (
+            "print(Foo)\ndef f():\n    return Foo\nFoo = 1\n",
+            [
+                (1, 6, "ref", "free"),
+                (3, 11, "ref", "module:"),
+                (4, 0, "decl", "module:"),
+            ],
+        ),
+        # an annotation is evaluated late or never (`from __future__ import annotations`),
+        # so it reads a binding further down
+        (
+            "def f(a: Foo) -> Foo: ...\nx: Foo\nclass Foo: ...\n",
+            [
+                (1, 9, "ref", "module:"),
+                (1, 17, "ref", "module:"),
+                (2, 3, "ref", "module:"),
+                (3, 6, "decl", "module:"),
+            ],
+        ),
+        # bindings of every other statement
+        (
+            "for Foo in x: pass\nwith a as Foo: pass\ntry:\n    pass\n"
+            "except E as Foo:\n    pass\ndel Foo\n",
+            [
+                (1, 4, "decl", "module:"),
+                (2, 10, "decl", "module:"),
+                (5, 12, "decl", "module:"),
+                (7, 4, "decl", "module:"),
+            ],
+        ),
+        (
+            "match v:\n    case [Foo, *rest]: pass\n    case P(Foo=x): pass\n"
+            "    case Color.Foo: pass\n",
+            [
+                (2, 10, "decl", "module:"),
+                (3, 11, "kwarg", "free"),
+                (4, 15, "member", "free"),
+            ],
+        ),
+    ],
+)
+def test_each_occurrence_has_its_role_and_scope(
+    source: str, expected: list[tuple[int, int, str, str]]
+) -> None:
+    assert _occs(source) == expected
+
+
+def test_imports_bind_their_local_names_with_their_modules() -> None:
+    ff = _facts(
+        "import Foo.b\nimport a.Foo as c\nfrom .m import Foo as y, z\nfrom m import Foo\n",
+        "Foo",
+        "y",
+        "c",
+    )
+    rows = [(o.line, o.role, o.spec) for o in ff.occs if o.name == "Foo"]
+    assert rows == [
+        (1, "decl", ""),
+        (2, "import_spec", ""),
+        (3, "import_spec", ".m"),
+        (4, "decl", ""),
+    ]
+    # each import keeps its own module and binding token: `Foo` is bound twice, from two
+    # modules
+    imports = {v.name: (v.kinds, v.imports) for v in ff.variables}
+    assert imports == {
+        "Foo": (
+            ("import", "from_import"),
+            (("import", "Foo.b", "", 0), ("from_import", "m", "Foo", 5)),
+        ),
+        "c": (("import_alias",), (("import_alias", "a.Foo", "", 2),)),
+        "y": (("import_alias",), (("import_alias", ".m", "Foo", 4),)),
+    }
+
+
+def test_a_global_statement_moves_a_receiver_roots_import_to_the_module() -> None:
+    ff = _facts(
+        "pm = None\ndef init():\n    global pm\n    import pkg.models as pm\npm.Foo\n", "Foo"
+    )
+    (pm,) = ff.variables
+    assert (pm.scope, pm.kinds, pm.imports) == (
+        0,
+        ("assign", "import_alias"),
+        (("import_alias", "pkg.models", "", 1),),
+    )
+    assert [o.receiver_var for o in ff.occs if o.role == "member"] == [pm.id]
+
+
+def test_a_name_searched_twice_is_found_once() -> None:
+    ff = _facts("class Foo:\n    def Foo(self): pass\n", "Foo", "Bar", "Foo")
+    assert ff.names == ("Foo", "Bar")
+    assert [(o.line, o.col) for o in ff.occs] == [(1, 6), (2, 8)]
+
+
+def test_strings_name_the_name_by_where_they_stand() -> None:
+    ff = _facts(
+        '__all__ = ["Foo"]\n'
+        'patch("pkg.models.Foo")\n'
+        'def f(x: "Foo", y: "list[Foo]"): pass\n'
+        'getattr(o, "Foo"); globals()["Foo"]\n'
+        '@pytest.mark.usefixtures("Foo")\ndef test(): pass\n'
+        'pytestmark = pytest.mark.usefixtures("Foo")\n'
+        's = f"{Foo} and Foo"  # Foo\n',
+        "Foo",
+    )
+    rows = [(o.line, o.role, o.call_name, o.spec, o.mark_line) for o in ff.occs]
+    assert rows == [
+        (1, "all_entry", "", "", 0),
+        (2, "string_dotted", "patch", "pkg.models", 0),
+        (3, "string_annotation", "", "Foo", 0),
+        (3, "string_annotation", "", "list[Foo]", 0),
+        (4, "string_exact", "getattr", "", 0),
+        (4, "string_exact", "globals", "", 0),
+        (5, "fixture_mark", "pytest.mark.usefixtures", "", 6),  # the line of the test it marks
+        (7, "fixture_mark", "pytest.mark.usefixtures", "", 0),
+        (8, "ref", "", "", 0),  # an f-string's interpolation is code
+        (8, "string", "", "", 0),
+        (8, "comment", "", "", 0),
+    ]
+
+
+def test_a_string_in_literal_or_in_annotated_metadata_is_a_value() -> None:
+    ff = _facts(
+        'class Dog:\n    pet_type: Literal["Foo"]\n    kind: typing.Literal["Foo"]\n'
+        '    owner: Annotated["Foo", Field(description="Foo")]\n'
+        '    best: Optional[Literal["Foo"]]\n',
+        "Foo",
+    )
+    assert [(o.line, o.role) for o in ff.occs] == [
+        (2, "string_exact"),
+        (3, "string_exact"),
+        (4, "string_annotation"),  # Annotated's first argument is the type
+        (4, "string_exact"),
+        (5, "string_exact"),
+    ]
+
+
+def test_a_non_ascii_neighbour_drops_a_match_only_when_it_continues_the_name() -> None:
+    ff = _facts("Fooé = 1\nFoo = 2  # Foo’s value, “Foo”\n", "Foo")
+    assert [(o.line, o.col, o.role) for o in ff.occs] == [
+        (2, 0, "decl"),
+        (2, 11, "comment"),
+        (2, 29, "comment"),
+    ]
+
+
+def test_members_record_their_receiver_and_its_root_binding() -> None:
+    ff = _facts(
+        "import pkg.models as pm\nx = Owner()\n"
+        "def f(y: Optional[Owner], z: Owner | None, w: None | Owner):\n"
+        "    pm.Foo(); x.Foo; y.Foo; self.Foo; C().Foo; z.Foo; w.Foo\n",
+        "Foo",
+    )
+    roots = {v.name: v for v in ff.variables}
+    assert {n: roots[n].value_type for n in "xyzw"} == dict.fromkeys("xyzw", "Owner")
+    rows = [
+        (o.receiver, o.receiver_var, o.call, o.call_name) for o in ff.occs if o.role == "member"
+    ]
+    assert rows == [
+        ("pm", roots["pm"].id, True, ""),
+        ("x", roots["x"].id, False, ""),
+        ("y", roots["y"].id, False, ""),
+        ("self", -1, False, ""),
+        ("C()", -1, False, "C"),  # `C` is bound nowhere; the receiver calls it
+        ("z", roots["z"].id, False, ""),
+        ("w", roots["w"].id, False, ""),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("x = Owner()\nx = Owner()\n", "Owner"),
+        ("x = Owner()\nx = Other()\n", ""),
+        ("x = Owner()\nfor x in others: pass\n", ""),
+        ("x = []\nx = Owner()\n", ""),
+    ],
+)
+def test_a_receiver_root_is_typed_only_when_every_binding_agrees(
+    source: str, expected: str
+) -> None:
+    ff = _facts(f"{source}x.Foo\n", "Foo")
+    (x,) = ff.variables
+    assert x.value_type == expected
+
+
+def test_a_receiver_root_past_the_cap_is_marked_unread() -> None:
+    roots = "".join(f"r{i}.Foo\n" for i in range(MAX_RECEIVER_ROOTS))
+    ff = _facts(f"import pkg.models as pm\n{roots}pm.Foo\n", "Foo")
+    assert ff.occs[-1].receiver == "pm"
+    assert ff.occs[-1].receiver_var == ROOT_UNREAD
+    assert {o.receiver_var for o in ff.occs[:-1]} == {-1}  # free roots
+
+
+def test_the_root_of_a_receivers_type_is_looked_up_for_its_bindings() -> None:
+    ff = _facts(
+        "from lib import Other\nclass Mine: pass\nx = Mine()\ny = Other()\nz = mod.C()\n"
+        "w = []\nx.Foo; y.Foo; z.Foo; w.Foo\n",
+        "Foo",
+    )
+    assert {v.name: (v.kinds, v.value_type) for v in ff.variables} == {
+        "Other": (("from_import",), ""),
+        "Mine": (("class",), ""),
+        "x": (("assign",), "Mine"),
+        "y": (("assign",), "Other"),
+        "z": (("assign",), "mod.C"),  # `mod` is bound nowhere
+        "w": (("assign",), "list"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("roots", "expected"), [(MAX_RECEIVER_ROOTS - 1, "Other"), (MAX_RECEIVER_ROOTS, "")]
+)
+def test_a_variable_typed_by_a_root_past_the_cap_is_untyped(roots: int, expected: str) -> None:
+    reads = "".join(f"r{i}.Foo\n" for i in range(roots - 1))
+    ff = _facts(f"{reads}x = Other()\nx.Foo\n", "Foo")
+    assert next(v.value_type for v in ff.variables if v.name == "x") == expected
+
+
+def test_methods_record_their_receiver_unless_static() -> None:
+    ff = _facts(
+        "class C(Base, metaclass=M):\n    def a(self): pass\n    @classmethod\n"
+        "    def b(cls): pass\n    @staticmethod\n    def c(x): pass\n",
+        "self",
+        "cls",
+        "x",
+    )
+    methods = {s.owner: s.receiver for s in ff.scopes if s.kind == "function"}
+    assert methods == {"a": "self", "b": "cls", "c": ""}
+    assert next(s.bases for s in ff.scopes if s.owner == "C") == ("Base",)
+
+
+def test_a_function_a_fixture_decorator_marks_has_its_scope_marked() -> None:
+    ff = _facts(
+        "@pytest.fixture\ndef a(db): pass\n@fixture(scope='module')\ndef b(db): pass\n"
+        "@other\ndef c(db): pass\ndef d(db): pass\nclass e:\n    db = 1\n",
+        "db",
+    )
+    marked = {s.owner: s.fixture for s in ff.scopes if s.owner}
+    assert marked == {"a": True, "b": True, "c": False, "d": False, "e": False}
+
+
+def test_star_specs_fixture_names_and_line_text() -> None:
+    long = "x" * 200
+    ff = _facts(
+        "from .models import *\nif TYPE_CHECKING:\n    from typing import *\n"
+        f'@pytest.fixture(name="client")\ndef Foo(): pass\nFoo  # {long}\n',
+        "Foo",
+    )
+    assert ff.star_specs == (".models", "typing")
+    assert ff.variables[0].fixture_name == "client"
+    assert ff.line_text[0] == (5, "def Foo(): pass")
+    assert ff.line_text[1][1].endswith("…") and len(ff.line_text[1][1].encode()) <= 163
+    assert not ff.has_error and ff.status == "ok"
+
+
+def test_a_file_that_could_not_be_read_has_its_status_and_nothing_else() -> None:
+    ff = failed_facts("a.py", "blob", "python", ("Foo",), "parse_failed")
+    assert (ff.status, ff.occs, ff.variables, ff.weight()) == ("parse_failed", (), (), 512)
