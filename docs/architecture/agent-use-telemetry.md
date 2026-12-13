@@ -93,8 +93,10 @@ step in the `namespace` and `user_id` scopes, `code_search_trace.delete`
   person, as an end user and as a service account, case-folded as `label_actor` stamps
   them. Most code calls name no user id, so the `actor` match is what reaches the calls a
   person made through a coding agent.
-- The step and the census use the same predicate per table, so the residue census counts
-  exactly what the step deletes.
+- The step deletes every matching row it finds. The census counts the matching rows up to
+  the second the erasure was recorded in (`CODE_CALLER_UP_TO`), so a call the user makes
+  while the saga runs does not fail it, as for
+  [read receipts](read-receipts.md#erasure).
 - Both tables are plain MergeTree tables with no projection, deleted with
   `ALTER TABLE … DELETE`.
 

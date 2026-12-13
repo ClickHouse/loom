@@ -281,6 +281,10 @@ LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
 # A code call the user made: its row is filed under the user id the request named, or
 # stamped with the principal of the token that made it (`actor`, as a usage label's is).
 CODE_CALLER = f"({UID} OR {LABEL_ACTOR})"
+# What a census counts of them: the calls stamped up to the second the erasure was
+# recorded in, as for `RECEIPT_READER_UP_TO`. The step deletes every one it finds; a user
+# who keeps making code calls writes more behind it, and those must not fail the census.
+CODE_CALLER_UP_TO = f"({CODE_CALLER} AND ts <= {{recorded_at:DateTime}})"
 # A stewardship row that names the user: as the steward (an account's subject, stored
 # lower-cased, as `spellings` are bound) or as the principal that assigned or reviewed
 # (`actor`, stamped as a usage label's is). No `user:` arm: an end user is never a steward.

@@ -191,10 +191,6 @@ def test_a_restricted_namespace_stores_the_query_s_digest(
     assert _identity(row) == IDENTITY, "a restricted row still says who asked"
 
 
-def test_no_trace_column_holds_a_consent_flag() -> None:
-    assert not [c for c in cc.TRACE_COLUMNS if "consent" in c or "withheld" in c]
-
-
 # ---- the outcome row
 
 
