@@ -226,6 +226,57 @@ async def test_ordinary_writes_wait_for_the_current_holder(monkeypatch, memory_i
     assert not memory_insert_keeper.keys
 
 
+@pytest.mark.asyncio
+async def test_source_publication_takes_its_source_keys_write_fence(
+    memory_insert_keeper: Any,
+) -> None:
+    """Fails when a promotion on the ClickHouse authority checks its source's head under
+    its refusal stripes alone. A value write of the source key, such as a relabel to
+    `high`, holds that key's `memory_insert/` fence. The promotion takes it too, so the
+    write cannot land between the promotion's head check and its shared send, whichever
+    stripes the two take."""
+    from server.memory.store import refusals, write_fence
+
+    source = _row()
+    head = memory_repo.build_memory_version_row(source)
+    key_fence = write_fence.lease_name(rows.identity_key(head))
+    async with refusals.source_publication(Replica([head]), source, "k"):
+        assert set(memory_insert_keeper.keys) == {key_fence, *refusals.fence_names([head])}
+    memory_insert_keeper.seed(key_fence, "a-value-writer")
+    with pytest.raises(lease_writes.FenceUnavailableError):
+        async with refusals.source_publication(Replica([head]), source, "k"):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_source_publication_takes_no_key_fence_under_postgres(
+    monkeypatch: pytest.MonkeyPatch, memory_insert_keeper: Any
+) -> None:
+    """Under Postgres a value writer takes no `memory_insert/` fence, and the promotion's
+    locked read of its source head orders it after them. The promotion holds its refusal
+    stripes alone when it reads that head."""
+    from server.core import pg
+    from server.memory.store import pg_memory, refusals
+
+    class HeadRead(Exception):
+        """The promotion holds its fences and reads its source's durable head."""
+
+    held: set[str] = set()
+
+    async def heads_by_keys(*args: Any, **kw: Any) -> Any:
+        held.update(memory_insert_keeper.keys)
+        raise HeadRead
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
+    source = _row()
+    head = memory_repo.build_memory_version_row(source)
+    with pytest.raises(HeadRead):
+        async with refusals.source_publication(Replica([head]), source, "k"):
+            pass
+    assert held == set(refusals.fence_names([head]))
+
+
 @pytest.mark.parametrize("change", [{"value": "rejected"}, {"tags": ["revised"]}])
 def test_postgres_exact_check_distinguishes_equal_version_rows(change):
     from server.memory.store import pg_memory

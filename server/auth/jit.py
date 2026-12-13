@@ -1,6 +1,9 @@
 """Just-in-time accounts for OIDC sign-in: a verified email with no account
 in `oidc_jit_org` gets a personal namespace, and an existing one is never
-rebuilt (that would hand back its data and an admin grant)."""
+rebuilt (that would hand back its data and an admin grant). An org's own sign-in
+connection provisions in its own org, for the domains it lists, and tags the account
+`sso_links.ORG_SSO_TAG`; the deployment's IdP provisions in no org with a serving
+connection."""
 
 from __future__ import annotations
 
@@ -11,12 +14,15 @@ import logging
 import secrets
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.auth import login
 from server.core import leases, write_deadline
 from server.core.ch import get_client
 from server.core.naming import SSO_NAMESPACE_PREFIX
+
+if TYPE_CHECKING:
+    from server.auth.org_connections import Connection
 
 log = logging.getLogger(__name__)
 
@@ -115,29 +121,42 @@ def account_name(ident: str) -> str:
     return f"{SSO_NAMESPACE_PREFIX}{slug}-{hashlib.sha256(ident.encode()).hexdigest()[:8]}"
 
 
-async def jit_provision_for_email(email: str) -> login.Identity | None:
+async def jit_provision_for_email(
+    email: str, *, connection: Connection | None = None
+) -> login.Identity | None:
     """Just-in-time provisioning for OIDC: when enabled, a verified email with
-    no loom account gets a personal namespace auto-created (in oidc_jit_org),
+    no loom account gets a personal namespace auto-created (in oidc_jit_org, or in the
+    org of `connection`, its org's own sign-in connection, which always provisions),
     then resolves like any other account. Returns None (the caller then
     rejects the login) when JIT is off or the email's domain isn't allowed,
+    when the deployment's IdP would provision in an org with a serving connection,
     when an account of the person's there is revoked outright, when their
     active account there does not resolve (the cross-org guard), or when no
     free name is found.
     """
+    from server.auth import org_connections
     from server.auth.self_signup import CLAIM_TTL_S, email_claim
+    from server.auth.sso_links import ORG_SSO_TAG
     from server.settings import settings as _settings
 
-    if not _settings.oidc_jit_provision:
-        return None
     ident = email.strip().lower()
     if "@" not in ident:
         return None
-    domain = ident.rsplit("@", 1)[1]
-    allowed = _settings.oidc_jit_email_domains_set
-    if allowed and domain not in allowed:
-        return None
+    if connection is not None:
+        if not connection.admits(ident):
+            return None
+        org, tags, connection_org = connection.org, [JIT_TAG, ORG_SSO_TAG], connection.org
+    else:
+        if not _settings.oidc_jit_provision:
+            return None
+        allowed = _settings.oidc_jit_email_domains_set
+        if allowed and ident.rsplit("@", 1)[1] not in allowed:
+            return None
+        org, tags, connection_org = _settings.oidc_jit_org, [JIT_TAG], ""
+        if org in await org_connections.closed_orgs():
+            log.info("oidc jit: %s signs in through its own connection; no account", org)
+            return None
     base = account_name(ident)
-    org = _settings.oidc_jit_org
     # One sign-up per email at a time on any replica, under self-signup's claim of
     # the email: a second sign-in waits and finds the account the first wrote.
     try:
@@ -147,7 +166,7 @@ async def jit_provision_for_email(email: str) -> login.Identity | None:
             if not held:
                 log.warning("oidc jit: sign-up of %r in %s still running elsewhere", ident, org)
                 raise login.SignInUnavailable
-            return await _provision_jit(org, ident, base)
+            return await _provision_jit(org, ident, base, tags=tags, connection_org=connection_org)
     except login.SignInUnavailable:
         raise
     except Exception as e:  # a read or write that failed or ran out of time: retryable
@@ -155,15 +174,20 @@ async def jit_provision_for_email(email: str) -> login.Identity | None:
         raise login.SignInUnavailable from e
 
 
-async def finish_unfinished_account(email: str) -> None:
+async def finish_unfinished_account(email: str, *, org: str = "") -> None:
     """Before an OIDC sign-in resolves `email`: write the owner grant of its
-    JIT account if that account's provisioning failed before the grant. A
-    no-op when JIT is off. Raises `SignInUnavailable` when it cannot read."""
+    JIT account if that account's provisioning failed before the grant. `org`: the org
+    of the sign-in's own connection; '' for the deployment's IdP, a no-op when its JIT is
+    off or its org has a serving connection. Raises `SignInUnavailable` when it cannot
+    read."""
+    from server.auth import org_connections
     from server.settings import settings as _settings
 
-    if not _settings.oidc_jit_provision:
-        return
-    org, ident = _settings.oidc_jit_org, email.strip().lower()
+    ident = email.strip().lower()
+    if not org:
+        org = _settings.oidc_jit_org
+        if not _settings.oidc_jit_provision or org in await org_connections.closed_orgs():
+            return
     try:
         await _finish_provisioning(org, await accounts_naming(org, ident))
     except Exception as e:  # a read or write that failed or ran out of time: retryable
@@ -171,8 +195,11 @@ async def finish_unfinished_account(email: str) -> None:
         raise login.SignInUnavailable from e
 
 
-async def _provision_jit(org: str, ident: str, base: str) -> login.Identity | None:
-    """`jit_provision_for_email` past its gates, under the email's claim."""
+async def _provision_jit(
+    org: str, ident: str, base: str, *, tags: list[str], connection_org: str
+) -> login.Identity | None:
+    """`jit_provision_for_email` past its gates, under the email's claim. `connection_org`
+    is the org of the connection signing in; '' for the deployment's IdP."""
     from server.auth.self_signup import provision_account
     from server.observability import audit
 
@@ -180,12 +207,12 @@ async def _provision_jit(org: str, ident: str, base: str) -> login.Identity | No
     # A password account naming the email is no proof the person owns it
     # (self-signup never verified the address), so it is not theirs here.
     if any(a["active"] and a["sso"] for a in accounts):
-        return await _resolve_as_written(ident)  # their account, whatever its name
+        return await _resolve_as_written(ident, connection_org)  # their account
     if await refuses_new_account(org, ident, accounts):
         return None
     found, name = await free_name(org, ident, base)
     if found is Name.THEIRS:
-        return await _resolve_as_written(ident)
+        return await _resolve_as_written(ident, connection_org)
     if found is Name.NONE_FREE:
         log.warning("oidc jit: no free name for %r in %s", ident, org)
         return None
@@ -202,18 +229,18 @@ async def _provision_jit(org: str, ident: str, base: str) -> login.Identity | No
         contact_email=ident,
         password_hash="",  # SSO-only account
         description="Auto-provisioned via OIDC SSO.",
-        tags=[JIT_TAG],
+        tags=tags,
     )
     await audit.emit(
         "auth.jit_provisioned",
         org=org,
         namespace=name,
         actor=ident,
-        subject={"provider": "oidc", "namespace": name},
+        subject={"provider": "oidc", "namespace": name, "org_connection": bool(connection_org)},
     )
     # Two processes that both found the name free write the same row, and
     # ReplacingMergeTree keeps one.
-    return await _resolve_as_written(ident)
+    return await _resolve_as_written(ident, connection_org)
 
 
 async def refuses_new_account(org: str, ident: str, accounts: list[dict[str, Any]]) -> bool:
@@ -282,9 +309,10 @@ async def _any_revoked(accounts: list[dict[str, Any]]) -> bool:
     return await subjects_revoked(sorted(subjects - {""}), issued_at=int(time.time()))
 
 
-async def _resolve_as_written(ident: str) -> login.Identity | None:
-    """`resolve_identity_for_email`, reading every write that landed."""
+async def _resolve_as_written(ident: str, org: str) -> login.Identity | None:
+    """`resolve_identity_for_email` (in `org` for its connection), reading every write that
+    landed."""
     from server.core.ch import own_write_reads
 
     with own_write_reads():
-        return await login.resolve_identity_for_email(ident)
+        return await login.resolve_identity_for_email(ident, org=org)

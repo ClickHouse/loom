@@ -62,7 +62,7 @@ _OK = {200, 404}
 # text hash and type, a report's evidence references, a change list's earlier bound,
 # a schema check's declared columns, an amended period's two ends, a consolidation's
 # previewed clusters, a tune's selected drafts, a comparison's two versions, a plan's
-# repository, an import's batch id, a hook's events).
+# repository, an import's batch id, a hook's events, an offer's id).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # A schema's fields, or a record's values by field name (memory.record.write).
     "fields": {list: [{"name": "canary"}], dict: {"canary": {"value": "canary"}}},
@@ -170,6 +170,9 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "batch_id": {str: "imp_" + "0" * 16},
     # code.hook_events: one event; the gate refuses the call before any event is checked.
     "events": {list: [{}]},
+    # memory.user_corrections.accept and decline: an offer id of the shape the list
+    # answers, so each model accepts the body and the answer is the gate's.
+    "offer_id": {str: "uc_" + "0" * 16},
 }
 
 

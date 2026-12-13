@@ -74,8 +74,9 @@ public final class LoomChatMemoryStore implements ChatMemoryStore {
    * Store {@code messages} as the memory's window.
    *
    * @throws LoomException when the server refuses a call, or answers an append with {@code stored:
-   *     false} (recording is off: an admin turns it on with {@code conversation.set_logging}),
-   *     unless the store was built with {@code onNotStored(NotStored.IGNORE)}
+   *     false} (recording is off: an admin of the namespace, or a writer in a namespace of
+   *     their own, turns it on with {@code conversation.set_logging}), unless the store was
+   *     built with {@code onNotStored(NotStored.IGNORE)}
    */
   @Override
   public void updateMessages(Object memoryId, List<ChatMessage> messages) {

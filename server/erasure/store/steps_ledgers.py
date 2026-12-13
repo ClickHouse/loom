@@ -12,8 +12,8 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 
-from server.core import lease_writes, leases, rmt_carry
-from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
+from server.core import lease_writes, leases, pg, rmt_carry
+from server.core.ch import class_timeout_s, sequential_reads, statement_timeout, write_limit_s
 from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import fenced
@@ -64,6 +64,7 @@ from server.knowledge.domain.schema_checks import (
     writer_lease_name as schema_check_writer_lease_name,
 )
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
+from server.knowledge.domain.suites import PG_TABLES
 from server.observability import events_stream
 from server.observability.budget_notifications import writer_lease_name
 from server.settings import settings
@@ -940,23 +941,63 @@ async def delete_skills_by_namespace(
     )
 
 
+# Each ClickHouse suite table and the Postgres table that holds its rows under the
+# Postgres authority.
+_SUITE_TABLES = tuple(PG_TABLES.items())
+
+
 async def delete_knowledge_suites_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Every revision of the namespace's regression suites, whose cases hold the expected
+    """Erase the namespace's regression suites: every revision, with the cases and
     answers its administrators wrote, every result set recorded for them and every draft
     case filed for them, dismissed ones included. Mutations, whose rewrite costs each
     table's size: a suite is a few rows, a result set is one row a run, and a draft is
-    one row and one more when dismissed."""
+    one row and one more when dismissed. Under the Postgres authority, Postgres's rows
+    too, under the namespaces' suite locks (`_erase_suites_locked`)."""
+    names = sorted({namespace} if isinstance(namespace, str) else set(namespace))
+    # A name Postgres cannot store has no Postgres row.
+    storable = (
+        [] if not pg.enabled() or pg.unstorable(org) else [n for n in names if not pg.unstorable(n)]
+    )
     total = 0
-    for table in (
-        "loom.knowledge_suites",
-        "loom.knowledge_suite_results",
-        "loom.knowledge_suite_drafts",
-    ):
-        total += await delete_scoped(
-            table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
-        )
+    if rest := [n for n in names if n not in storable]:
+        # With none storable, `namespace` as given: the ClickHouse authority's statements.
+        ns = rest if storable else namespace
+        for table, _ in _SUITE_TABLES:
+            total += await delete_scoped(
+                table, org=org, scope_where=NS_EQ, params={"ns": ns}, ch=ch
+            )
+    if not storable:
+        return total
+    return total + await _erase_suites_locked(org, storable, ch)
+
+
+async def _erase_suites_locked(org: str, names: list[str], ch: _CHClient | None) -> int:
+    """Under the namespaces' suite locks, the three tables' ClickHouse rows (those a
+    ClickHouse-only deployment wrote before the copy into Postgres), then their Postgres
+    rows, committed. The boot's copy reads and inserts a page under the same lock, so it
+    never brings back a row this deleted."""
+    # The saga's reserved long session: no statement timeout. The transaction sends
+    # nothing to Postgres while the three ClickHouse deletes wait for their mutations,
+    # one after another, so its idle timeout covers all three waits.
+    idle_ms = int((len(_SUITE_TABLES) * erasure_mutations.scoped_delete_bound_s() + 10) * 1000)
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
+        await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = {idle_ms}")
+        await pg.lock_suites(conn, org, names, exclusive=True)
+        total = 0
+        with statement_timeout(write_limit_s()):
+            for ch_table, _ in _SUITE_TABLES:
+                total += await delete_scoped(
+                    ch_table, org=org, scope_where=NS_EQ, params={"ns": names}, ch=ch
+                )
+        for _, pg_table in _SUITE_TABLES:
+            status = await conn.execute(
+                f"DELETE FROM {pg_table} WHERE org = $1 AND namespace = ANY($2::text[])",
+                org,
+                names,
+            )
+            total += int(status.split()[-1])
     return total
 
 

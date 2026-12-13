@@ -212,6 +212,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "Namespaces page shows each namespace's own retention, and the value the org "
         "default gives is in namespace.get's effective retention",
     ),
+    dict.fromkeys(
+        ("org.sso.delete", "org.sso.get", "org.sso.set"),
+        "an org admin sets up the org's own sign-in connection once, from the API or an SDK, "
+        "with values from their identity provider's console",
+    ),
     # ---- a chat client's own feature
     dict.fromkeys(
         (

@@ -511,7 +511,7 @@ describe("the Agent use tab", () => {
 
   it("says there were no hook events once when the report holds code tool calls alone", async () => {
     const hookless =
-      "No code hook events in this window. Claude Code and Codex: install or enable the Loom plugin; Cursor (Grok Build), GitHub Copilot CLI, Gemini CLI and OpenCode: loom install --client cursor|copilot|gemini|opencode.";
+      "No code hook events in this window. Claude Code and Codex: install or enable the Loom plugin; GitHub Copilot CLI, Gemini CLI and OpenCode: loom install --client copilot|gemini|opencode; Cursor (Grok Build): the code hook is not installed until a recorded session confirms the output the hook prints for a call it lets run.";
     const codex = reportRow({
       client: "codex",
       mcp: { calls: 3, sessions: 0, abstained: 0, followed: 1, fell_back: 0, unattributed_calls: 3 },

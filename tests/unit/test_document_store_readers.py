@@ -80,9 +80,12 @@ READS: dict[str, frozenset[str]] = {
             "page_documents",
             "publication_may_land",
             "publications_owed",
+            "reconcile_page",
+            "reconcile_rows",
             "revision_by_ingestion",
             "revision_heads",
             "shared_document_exists",
+            "written_since",
         }
     ),
     "knowledge.store.pg_documents": frozenset(
@@ -156,6 +159,7 @@ NOT_READS: dict[str, frozenset[str]] = {
     "knowledge.store.documents": frozenset(
         {
             "agent_opens",  # the `knowledge.get` calls of the event log, at any address
+            "document_orgs",  # the orgs that hold a document row, no address
             "build_document_row",
             "check_storable",
             "drop_committed",
@@ -270,6 +274,14 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.address_copies.held": "retirement and sync",
     "knowledge.app.address_copies.owed": "retirement and sync",
     "knowledge.app.address_copies.page": "retirement and sync",
+    # the pending sweep reads a stored document's text for the names a section cites
+    "knowledge.app.anchor_pass._cited_names": "writer",
+    # the anchor reconcile re-parses stored documents to keep their derived rows current;
+    # a focus from an erasure names only documents with a live head
+    "knowledge.app.anchor_reconcile._live": "erasure",
+    "knowledge.app.anchor_reconcile._org": "writer",
+    "knowledge.app.anchor_reconcile._probe_if_due": "writer",
+    "knowledge.app.anchor_reconcile._wave": "writer",
     "knowledge.app.datasets._switch": "writer",
     "knowledge.app.document_gate.admit": "writer",
     "knowledge.app.document_reads.document_counts": "count",

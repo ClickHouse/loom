@@ -172,6 +172,20 @@ async def admin_schema_status() -> SchemaStatusOutput:
     )
 
 
+async def _add_anchor_repositories(merged: dict[str, dict[str, Any]]) -> None:
+    """`repositories` under the document anchor worker's entry: each trunk's last pass,
+    failing first, then by lag. Absent when it cannot be read."""
+    from server.knowledge.app import anchor_pass
+
+    entry = merged.get("code_doc_anchors")
+    if entry is None:
+        return
+    try:
+        entry["repositories"] = await anchor_pass.repository_rows()
+    except Exception as e:  # noqa: BLE001 — the status answers without the repositories
+        log.warning("workers.status: anchor repositories not read (%s)", type(e).__name__)
+
+
 async def _add_public_counts(
     merged: dict[str, dict[str, Any]], store_rows: list[dict[str, Any]]
 ) -> None:
@@ -244,6 +258,7 @@ async def admin_workers_status() -> WorkersStatusOutput:
         out[name] = {**base, **snapshot.get(name, {})}
     merged = status_store.merge_status(out, store_rows)
     await _add_public_counts(merged, store_rows)
+    await _add_anchor_repositories(merged)
     return WorkersStatusOutput.model_validate(
         {
             "workers": merged,

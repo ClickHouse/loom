@@ -112,6 +112,7 @@ if TYPE_CHECKING:
     from server.knowledge.store.conversations import (
         ConversationEmbeddingRow,
         MessageInsert,
+        MessageRow,
         StoredEmbedding,
         StoredMessage,
     )
@@ -1265,17 +1266,52 @@ async def _session_turns(
     """The window rows as the answer lists them: each with its ref, who wrote it as a
     search hit labels it, and its text cut to `cut` characters."""
     writers = [_turn_writer(r["writers"], mine) for r in rows]
-    creators = await token_creators(org, {w for w in writers if w not in mine})
+    labels = await _writer_labels(org, set(writers), mine, own=own)
     return [
         _SessionTurn(
             ref=format_ref(session_id, int(r["n"])),
             said=r["said"],
             ts=r["ts"],
-            by=by_label(writer, mine, own=own, creators=creators),
+            by=labels[writer],
             content=str(r["turn_text"])[:cut],
             truncated=len(str(r["turn_text"])) > cut,
         )
         for r, writer in zip(rows, writers, strict=True)
+    ]
+
+
+async def _writer_labels(
+    org: str, writers: set[str], mine: tuple[str, ...], *, own: bool
+) -> dict[str, str]:
+    """writer -> who wrote a turn, as a search hit labels it (`by_label`). Labelled once per
+    distinct writer, so a long page reads the token registry once per other writer's token,
+    not once per turn."""
+    creators = await token_creators(org, writers.difference(mine))
+    return {w: by_label(w, mine, own=own, creators=creators) for w in writers}
+
+
+async def _thread_entries(
+    org: str, namespace: str, rows: list[MessageRow], reach: Reach
+) -> list[_ConversationEntry]:
+    """A thread read's rows as `conversation.get` and `conversation.list` answer them, each
+    with who wrote it, labelled as a search hit and a ref read label it."""
+    own = reach.by_ns[namespace].own
+    labels = await _writer_labels(org, {r.writer for r in rows}, reach.mine, own=own)
+    return [
+        _ConversationEntry(
+            msg_id=r.msg_id,
+            agent=r.agent,
+            by=labels[r.writer],
+            role=r.role,
+            content=r.content,
+            reasoning=r.reasoning,
+            user_id=r.user_id,
+            run_id=r.run_id,
+            metadata=metadata_object(r.metadata),
+            tokens=r.tokens,
+            ts=r.ts,
+        )
+        for r in rows
     ]
 
 
@@ -1349,21 +1385,7 @@ async def _conversation_get_reads(
             next_cursor = _encode_cursor(page[-1].ts, page[-1].msg_id)
         if page and not writer:
             writer = max(page, key=lambda r: r.ts).agent
-        messages = [
-            _ConversationEntry(
-                msg_id=r.msg_id,
-                agent=r.agent,
-                role=r.role,
-                content=r.content,
-                reasoning=r.reasoning,
-                user_id=r.user_id,
-                run_id=r.run_id,
-                metadata=metadata_object(r.metadata),
-                tokens=r.tokens,
-                ts=r.ts,
-            )
-            for r in page
-        ]
+        messages = await _thread_entries(input.org, input.namespace, page, reach)
 
     return ConversationGetOutput(
         found=True,
@@ -1392,6 +1414,7 @@ async def handle_conversation_list(
     from server.knowledge.store import conversations as conversation_repo
 
     after = _decode_cursor(input.cursor) if input.cursor else None
+    reach = await session_reach(input.org, [input.namespace])
     rows = await conversation_repo.list_thread(
         input.org,
         input.namespace,
@@ -1400,26 +1423,12 @@ async def handle_conversation_list(
         run_id=named(input.run_id),
         after=after,
         limit=input.limit + 1,  # +1 to detect "more"
-        reach=await session_reach(input.org, [input.namespace]),
+        reach=reach,
     )
 
     truncated = len(rows) > input.limit
     page = rows[: input.limit]
-    entries = [
-        _ConversationEntry(
-            msg_id=r.msg_id,
-            agent=r.agent,
-            role=r.role,
-            content=r.content,
-            reasoning=r.reasoning,
-            user_id=r.user_id,
-            run_id=r.run_id,
-            metadata=metadata_object(r.metadata),
-            tokens=r.tokens,
-            ts=r.ts,
-        )
-        for r in page
-    ]
+    entries = await _thread_entries(input.org, input.namespace, page, reach)
     next_cursor = _encode_cursor(page[-1].ts, page[-1].msg_id) if page and truncated else None
     return ConversationListOutput(rows=entries, next_cursor=next_cursor)
 

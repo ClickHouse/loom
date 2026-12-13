@@ -1,14 +1,17 @@
-"""Which chunks and document rows a knowledge head serves, under the Postgres authority.
+"""Which chunks and document rows a knowledge read serves.
 
 ClickHouse reads a chunk as live until something retires it, so it also reads as live
 the older version's chunks while their retirement is still owed, a deleted document's
 while its tombstone is, and the chunks a write inserted before its commit (one still to
-commit, one refused, one whose cleanup failed). The head says which of them it serves:
+commit, one refused, one whose cleanup failed). Under the Postgres authority the head
+says which of them it serves; under the ClickHouse authority the newest version among
+the chunks a read ranked is served (`behind_newest`):
 docs/architecture/storage-authority.md, "Knowledge search".
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import NamedTuple
 
 
@@ -50,3 +53,18 @@ def serves_document(head: Serving | None, revision: int) -> bool:
     if head.deleted:
         return False
     return not revision or revision == head.revision
+
+
+def behind_newest(versions: Iterable[tuple[str, str, int]]) -> list[bool]:
+    """For each `(namespace, source_uri, doc_version)`, in order, whether the list holds
+    a higher `doc_version` of the same `(namespace, source_uri)`: a chunk of a version a
+    write is replacing, read as live until its retirement lands. An address keeps the
+    chunks of its highest version, so none loses every chunk, and a chunk that recorded
+    no version (0) is older than any numbered one."""
+    listed = list(versions)
+    newest: dict[tuple[str, str], int] = {}
+    for namespace, source_uri, doc_version in listed:
+        key = (namespace, source_uri)
+        if doc_version > newest.get(key, -1):
+            newest[key] = doc_version
+    return [v < newest[(namespace, source_uri)] for namespace, source_uri, v in listed]

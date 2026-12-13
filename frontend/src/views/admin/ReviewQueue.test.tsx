@@ -2666,6 +2666,7 @@ describe("ReviewQueue", () => {
           ts: "2026-09-30T10:00:00Z",
           unconfirmed: true,
         }),
+        retired("test_runner", { reason: "kept_in_review", superseded_by_key: "test_runner" }),
       ]),
     );
     vi.mocked(restoreMemory).mockResolvedValue({ restored: true, from_status: "superseded" });
@@ -2677,6 +2678,9 @@ describe("ReviewQueue", () => {
     expect(screen.getByText("Replaced by a later statement of the same attribute")).toBeTruthy();
     expect(screen.getByText("user_city_current")).toBeTruthy();
     expect(screen.getByText("Replaced by an updated value")).toBeTruthy();
+    // A keep in review is named, not read as a retirement Loom chose.
+    expect(screen.getByText("Replaced by a session memory kept in review")).toBeTruthy();
+    expect(screen.queryByText("Retired automatically")).toBeNull();
     // No key for the row it retired behind: its id.
     expect(screen.getByText("abc123")).toBeTruthy();
     // A retirement the re-read could not confirm says so.

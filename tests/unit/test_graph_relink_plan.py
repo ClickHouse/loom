@@ -700,3 +700,68 @@ async def test_a_pass_handed_no_cursor_starts_at_zero_when_none_is_stored(
         pass_context.clear()
     assert (store.cursor_reads, len(store.linked)) == (1, 1)
     assert (Cursor.parse(ctx.cursor).sweeps, outcome["sweeps"]) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    ("postgres", "owed", "began"),
+    [
+        (False, datetime(2031, 5, 1, 9, 0, 7, 250000), "2031-05-01T10:00:00"),
+        (True, datetime(2031, 5, 1, 9, 0, 7, 250000), "2031-05-01T09:00:07"),
+        (True, datetime(2031, 5, 1, 10, 2), "2031-05-01T10:00:00"),
+        (True, None, "2031-05-01T10:00:00"),
+    ],
+)
+async def test_a_sweep_under_postgres_begins_at_the_oldest_row_postgres_owes(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool, owed: datetime | None, began: str
+) -> None:
+    # Fails when a sweep under Postgres begins at its own clock while Postgres still owes
+    # ClickHouse an older memory row: published after the sweep passed its namespace, the
+    # row is older than the next sweep's window. Under ClickHouse a write is in ClickHouse
+    # when it answers: the sweep begins now and asks Postgres nothing.
+    from server.core import org_registry, pg
+    from server.memory.app import graph_relink
+    from server.memory.store import pg_memory
+
+    asked = 0
+
+    async def suspended() -> list[str]:
+        return ["paused"]
+
+    async def oldest(refused: list[str]) -> datetime | None:
+        nonlocal asked
+        assert refused == ["paused"]  # the orgs the sweep passes hold nothing back
+        asked += 1
+        return owed
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg_memory, "oldest_owed_row_commit", oldest)
+    monkeypatch.setattr(org_registry, "work_refused", suspended)
+    monkeypatch.setattr(graph_relink, "naive_utc_now", lambda: datetime(2031, 5, 1, 10, 0, 0, 5))
+    _Store(monkeypatch, [_row("m1", JAZZ)])
+    progress = await graph_relink.relink(object(), Cursor(), pages=0)
+    assert (progress.cursor.began, asked) == (began, int(postgres))
+    # A pass that continues a sweep keeps the time it began.
+    progress = await graph_relink.relink(object(), progress.cursor, pages=0)
+    assert (progress.cursor.began, asked) == (began, int(postgres))
+
+
+async def test_a_pass_the_shut_gate_turns_away_asks_postgres_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when the sweep's start is read before the cell gate: a pass that may take
+    # nothing would fail on an unreachable Postgres instead of returning quietly.
+    from server.core import org_registry, pg
+    from server.memory.app import graph_relink
+    from server.memory.store import pg_memory
+
+    async def unreachable(refused: list[str]) -> datetime | None:
+        raise pg.PostgresUnavailableError("Postgres is unreachable")
+
+    async def shut() -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "oldest_owed_row_commit", unreachable)
+    monkeypatch.setattr(org_registry, "work_refused", shut)
+    progress = await graph_relink.relink(object(), Cursor(), pages=0)
+    assert progress.cursor == Cursor()

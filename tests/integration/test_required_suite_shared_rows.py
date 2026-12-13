@@ -37,6 +37,7 @@ from server.memory.store.rows import next_version
 from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS
 from tests.integration._eventually import wait_until
+from tests.integration._suite_reads import SuiteReads
 from tests.integration.test_proposal_checks_requirement import (
     KEY,
     NS,
@@ -430,19 +431,17 @@ async def _none_covered(org: str, namespace: str, pairs: Any, _ch: Any) -> Suite
     return SuiteAnswer(answered=frozenset((org, namespace, k, sha) for k, sha in pairs))
 
 
-async def _statements(ch: Any, tag: str) -> dict[str, int]:
-    """How many statements tagged `tag` read the suites, their result sets and the
-    shared row of a target key."""
-    await ch.execute("SYSTEM FLUSH LOGS query_log")
+async def _statements(ch: Any, reads: SuiteReads, tag: str) -> dict[str, int]:
+    """How many reads tagged `tag` read the suites and their result sets, and how many
+    statements read the shared row of a target key."""
+    counts = await reads.of(ch, tag)  # flushes the query log first
     rows = await ch.query_all(
-        "SELECT countIf(positionCaseInsensitive(query, 'FROM loom.knowledge_suites ') > 0) AS suites, "
-        "countIf(positionCaseInsensitive(query, 'FROM loom.knowledge_suite_results') > 0) AS results, "
-        "countIf(positionCaseInsensitive(query, 'FROM loom.shared FINAL') > 0) AS shared "
+        "SELECT countIf(positionCaseInsensitive(query, 'FROM loom.shared FINAL') > 0) AS shared "
         "FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select' "
         "AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))",
         params={"tag": tag, "tag_sp": f"{tag} "},
     )
-    return {name: int(rows[0][name]) for name in ("suites", "results", "shared")}
+    return {**counts, "shared": int(rows[0]["shared"])}
 
 
 async def test_the_promotion_budgets_hold_with_and_without_a_required_suite(
@@ -454,6 +453,7 @@ async def test_the_promotion_budgets_hold_with_and_without_a_required_suite(
     rounds = 5
     budget = OP_BUDGETS_P99_MS["memory.promote"] * settings.latency_budget_multiplier
     tag = f"suite-shared-{uuid.uuid4().hex}"
+    reads = SuiteReads(monkeypatch)
 
     async def _timed(
         queue: _Queue, label: str, target: str, texts: list[str]
@@ -470,7 +470,7 @@ async def test_the_promotion_budgets_hold_with_and_without_a_required_suite(
             await handle_memory_promote(asked)
             took.append((time.perf_counter() - started) * 1000)
         set_query_tag("")
-        return took, await _statements(connected, f"{tag}-{label}-{rounds - 1}")
+        return took, await _statements(connected, reads, f"{tag}-{label}-{rounds - 1}")
 
     with httpx.Client(base_url=control_plane_url, timeout=120) as http:
         queue = _Queue(http)

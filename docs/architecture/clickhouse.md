@@ -70,7 +70,7 @@ the catalog entry of an object in an S3-compatible bucket, which holds the bytes
 keys (`signing_keys`), admin runtime overrides of rate limits, latency budgets and live
 settings (`runtime_overrides`), sign-in attempt counts (`auth_attempts`), graph-walk
 marks (`graph_projections`: the projections in flight and each namespace's last graph
-write, kept in Postgres beside it under the Postgres authority), each namespace's last
+write, kept in Postgres instead under the Postgres authority), each namespace's last
 write (`namespace_write_keys`) and the supervisor lease are in ClickHouse too, so a new
 Loom pointed at this ClickHouse (and its Postgres, under the Postgres memory authority),
 and the document bucket while rows name objects in it, gets every feature back. On the
@@ -1801,6 +1801,20 @@ the short list (case 3), when a chunk of that group is on the page served: of tw
 merged pages, the group of one can fall below the cut. The leg records its page for the
 request, as the vector leg records its method.
 
+**One version of an address.** A write stores a new version's chunks, and with them
+their postings, before its document row and the retirement of the older version, so for
+a moment both versions rank. Neither ranking decides which is served: the page passes
+through the serving check ([knowledge search](storage-authority.md#knowledge-search)),
+which keeps the head's version under the Postgres authority and, under the ClickHouse
+authority, the passages of the highest `doc_version` of each `(namespace, source_uri)`
+among the ranked hits. A newest-version term in the ranking and row-read statements is
+not used: it costs every search, covers this leg alone, and returns no passage of an
+address whose ranking ran before the new version's postings and whose row read ran after
+them. The page is not built a second time when a row read comes back short either: that
+adds statements and leaves the window open for a faster row read. A page whose ranking
+ran before a replacement's postings and whose row read ran after the retirement holds no
+passage of that document.
+
 **Two rankings.** The text ranking is the read of a namespace whose postings are not
 complete: one that holds chunks stored before the table until the fill has written
 their postings, and one that was reset. It can be removed once no namespace is searched
@@ -2240,7 +2254,9 @@ bundle and older versions.
   serves to the totals by id. That table holds one row per `(agent, user_id, memory_key)`:
   of a key one writer holds in two sessions, only the memory the fold wrote last takes the
   folded totals. The other keeps its own row's counters, its write's values, so the stack's
-  recent section leaves it out and the score list ranks it at its write's counts.
+  recent section leaves it out and the score list ranks it at its write's counts. Under the
+  Postgres authority the score list serves its heads' counter rows, which the same fold
+  writes by memory, and orders its page by them.
 
   A row's counters are those of its last write, so a full-version insert cannot undo a
   fold, and there is nothing to repair. The usage events remain authoritative; the
@@ -2360,9 +2376,8 @@ bundle and older versions.
   graph write raises the namespace's write key with a version-checked UPDATE, one in
   flight per namespace per process. All are Keeper key operations. On a server without a
   Keeper the table is a MergeTree and every begin, end and write is a row under a 1-day
-  TTL. Under the Postgres authority each begin, end and write also goes to Postgres
-  (`loom.graph_inflight`, `loom.graph_writes`) and a walk reads both stores, while a
-  build that knows only this table may serve beside it
+  TTL. Under the Postgres authority each begin, end and write goes to Postgres
+  (`loom.graph_inflight`, `loom.graph_writes`) instead, and a walk reads Postgres alone
   ([rolling upgrades](rolling-upgrades.md), rule 246).
 - **Dead lease and slot keys.** The leader's hourly `keeper_sweep` worker deletes the
   `loom._migration_lock` keys (leases and claims) an hour past their expiry and the

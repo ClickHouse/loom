@@ -5232,6 +5232,57 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::OrgRetentionOutput>, crate::CallFailure> {
         self.call("org.retention", &request, options)
     }
+    /// Call `org.sso.set`.
+    pub fn org_sso_set(
+        &self,
+        request: crate::OrgSsoSetInput,
+    ) -> Result<crate::OrgSsoSetOutput, crate::Error> {
+        self.org_sso_set_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.sso.set` with per-request options and metadata.
+    pub fn org_sso_set_with_options(
+        &self,
+        request: crate::OrgSsoSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgSsoSetOutput>, crate::CallFailure> {
+        self.call("org.sso.set", &request, options)
+    }
+    /// Call `org.sso.get`.
+    pub fn org_sso_get(
+        &self,
+        request: crate::OrgSsoGetInput,
+    ) -> Result<crate::OrgSsoOutput, crate::Error> {
+        self.org_sso_get_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.sso.get` with per-request options and metadata.
+    pub fn org_sso_get_with_options(
+        &self,
+        request: crate::OrgSsoGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgSsoOutput>, crate::CallFailure> {
+        self.call("org.sso.get", &request, options)
+    }
+    /// Call `org.sso.delete`.
+    pub fn org_sso_delete(
+        &self,
+        request: crate::OrgSsoDeleteInput,
+    ) -> Result<crate::OrgSsoDeleteOutput, crate::Error> {
+        self.org_sso_delete_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.sso.delete` with per-request options and metadata.
+    pub fn org_sso_delete_with_options(
+        &self,
+        request: crate::OrgSsoDeleteInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgSsoDeleteOutput>, crate::CallFailure> {
+        self.call("org.sso.delete", &request, options)
+    }
     /// Call `facts.list`.
     pub fn facts_list(
         &self,

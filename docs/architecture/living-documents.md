@@ -2,10 +2,11 @@
 
 A memory that names code holds links to that code, called anchors, and the
 `memory_code_links` worker follows each anchor as the code changes on trunk
-([memories linked to code](../concepts/memory.md#memories-linked-to-code)). This page
-explains how the code plane follows anchors. Memories' code links are the only anchors it
-follows, and the engine reads them through a subject, so another table of anchors can be
-followed by the same rules.
+([memories linked to code](../concepts/memory.md#memories-linked-to-code)). A document's
+anchors are followed by the `code_doc_anchors` worker with the same engine: each table of
+anchors is a subject the engine reads and writes through. This page explains how the code
+plane follows anchors, and [marks](#marks-episodes-states-and-the-fetch-unit) how a
+section whose code changed is marked until someone handles it.
 
 A knowledge document is written by people, agents, document sources, ingests and Loom's
 own workers, often at once. [Concurrent writes](#concurrent-writes) describes how those
@@ -31,6 +32,8 @@ how its frontmatter's values are served and filtered.
 | Parse record | The document's `loom.document_parses` row: its sections, repository scope, properties and anchor warnings, for one revision of its text. |
 | Anchor       | One declaration of the code a section describes, stored as `loom.document_anchors` rows.                                                 |
 | Property     | A scalar value of the document's frontmatter, served by key as text and filtered on exactly.                                             |
+| Mark         | One episode of a section that may be stale: it opens when code its anchors name changes and closes when that is handled.                 |
+| Part         | One anchor's change inside a mark, with its state (`moved`, `changed`, `unresolved`, `missing`, `returned`).                             |
 
 ## Sections and section keys
 
@@ -154,8 +157,11 @@ Every route that publishes or deletes a document calls `document_effects.after_p
 or `after_delete` inside its claim, right after its insert (a route's list:
 `tests/unit/test_document_effects_wiring.py`). A route of many documents hands them over
 at once: they are planned eight at a time and inserted in waves of 100, one insert per
-table a wave, anchors before parse records, since the record names the revision its
-anchors were written for. A failure is logged and counted
+table a wave, in four steps: mark episodes, then open marks, then anchors beside the
+repository's `doc_anchors_written` stamp, then parse records beside the mark events. The
+record comes after the anchors since it names the revision its anchors were written
+for; an open mark comes after its episode, so a reader never finds an open mark whose
+history is missing. A failure is logged and counted
 (`loom.knowledge.anchoring{outcome}`), the write stands and answers no warnings, and the
 next write parses again; a nested claim is raised.
 
@@ -229,7 +235,9 @@ follow columns. `anchor_follow.former_of`, `baseline_moved`, `checked_at` and `a
 compute the follow columns of a moved row the same way for every subject.
 
 Memories' code links are the subject `code_link_recheck.MEMORY_LINKS` over
-`loom.memory_code_links`. `LinkRow` adds the memory's columns to `FollowRow`.
+`loom.memory_code_links`. `LinkRow` adds the memory's columns to `FollowRow`. Documents'
+anchors are the subject `anchor_subject.DocumentAnchors` over `loom.document_anchors`,
+one per repository pass; it writes a move's marks before its anchor rows.
 
 ### Passes and cursors
 
@@ -254,7 +262,8 @@ of its checked head, so two subjects never share a cursor:
 - the checked head, in the code namespace's own state row under the subject's mark.
 
 Memories' links keep their cursors under the namespace `memory_code_links` and their
-checked head under `memory_links_checked`.
+checked head under `memory_links_checked`; documents' anchors under `code_doc_anchors`
+and `doc_anchors_checked`.
 
 ### Repository reads
 
@@ -270,6 +279,118 @@ the mirror's answer to be used. Memories' links read
 `LOOM_MEMORY_CODE_LINKS_MIRROR_CHANGED_FILES` and
 `LOOM_MEMORY_CODE_LINKS_MIRROR_NAMING_FILES` when their pass starts. The log lines of
 `RepoReads` start with its subject's label (`memory links`).
+
+## Marks: episodes, states and the fetch unit
+
+A mark says that a section may describe code that has since changed. Each section has at
+most one open mark per cause (`code` for a change to the code its anchors name; `source`
+for a change to the source it was copied from), held in `loom.document_open_marks`. Each
+opening starts an episode, a row of `loom.document_marks` keyed by a `mark_id` derived
+from the change that opened it (`marks.episode_id`), so a crash retry that reads the same
+rows writes the same episode and a later opening of the same section gets a new one.
+`loom.document_mark_events` holds one row per repository an episode opened or closed in,
+and one per part closed, kept 400 days.
+
+A mark holds one part per anchor whose code changed, with the part's state:
+
+- `moved`: the code moved to another place; the anchor follows it.
+- `changed`: the code's body or signature changed (`change_kind`). A change to whitespace,
+  comments or a docstring only, or to a member of a class the anchor names that the
+  section does not cite, opens no part (`declaration.py`'s doc-blind and own prints).
+- `unresolved`: the name resolves to nothing at the head.
+- `missing`: the file or definition went away.
+- `returned`: the code came back to the text the section was written against before the
+  part closed; the part stays open and records when (`returned_at`).
+
+A part closes when the document is fixed: its section's text changes (`text_changed`; a
+change of whitespace or markup only sets `format_only`), its anchor declaration changes
+(`anchor_changed`), the section or the document is removed (`section_removed`,
+`document_deleted`), or the document moves (`moved`). A renamed or relocated section keeps
+its mark: its parts are re-keyed with its anchors. The mark closes when its last part
+does. Each close records who wrote the change, the commit that last changed a repository
+document's file and its author, and the channel (`worker` for a worker's write).
+
+A move carries the open marks and the anchors to where the document went. A restore less
+than six days after its delete brings back what the delete closed and tombstoned; a later
+one parses the text again, since the tombstone purge, which pages each table on its own,
+may have taken part of it.
+
+Marks are user state, not derived state: a re-parse of unchanged text closes no part and
+opens none, so a rebuild cannot recreate them. A backup and a cell move carry the three
+tables with the documents.
+
+**The fetch unit.** A commit that changes code and the document describing it lands in
+one fetch. If the follow ran before the mirror wrote the document, it would mark a
+section the same fetch fixed. The worker's gate (`anchor_check.gate`) lets a trunk follow
+to its indexed head only once the repository documents leg has written that head or a
+later commit, or when the repository's documents are off. A gate blocked for 600 seconds
+opens anyway (`gate: forced` in the pass detail), so a stuck mirror delays marks, never
+stops them. Rows a write anchored at a fetched tip the index has not reached ("ahead"
+rows) wait for the index; rows whose baseline print is still owed wait for the baselines
+step.
+
+## The anchor worker
+
+Two registry rows run one module, `server/knowledge/workers/doc_anchors.py`, so a
+reconcile backlog never delays the follow:
+
+- **`code_doc_anchors`**, the follow leg (`anchor_pass.follow_all`): each trunk with work,
+  oldest lag first, `LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY` at a time, under the
+  repository's lease, until 0.9 of `LOOM_CODE_DOC_ANCHORS_MAX_PASS_SECONDS`. A trunk has
+  work when its indexed head moved, a write stamped it since its last pass, its last scan
+  is more than an hour old while it holds anchors, a busy document waits on its retry
+  cursor, its daily sweep of names that never resolved is due, or a slice left a backlog.
+  The follow runs first, then the owed baselines and the catch-up of rows no pass has
+  covered, then globs, then the sweep: a name the index now resolves is anchored at the
+  pass's head (a container with the names its section cites) and raises nothing, and an
+  automatic one pending longer than `LOOM_MEMORY_CODE_LINKS_PENDING_DAYS` is dropped. A
+  repository with no mirror on this replica is skipped and says so.
+- **`code_doc_anchors_reconcile`**, the reconcile leg (`anchor_reconcile.reconcile`), with
+  a budget of 300 seconds: turns that each serve every org one page, from
+  `reconcile/{org}`, of up to `LOOM_CODE_DOC_ANCHORS_RECONCILE_BATCH` documents in
+  `(namespace, source_uri)` order, until the org's cycle ends or the budget does. A
+  document whose parse record is missing, not current for its text, of an older parse
+  version, under other rules or inputs, or scoped by a `loom-repo:` name that resolves
+  now, is parsed again; a deleted document whose record is live has its record and marks
+  closed. An org rests `LOOM_CODE_DOC_ANCHORS_RECONCILE_CYCLE_SECONDS` after a cycle that
+  re-parsed nothing; a probe of the documents written since its watermark runs every ten
+  minutes while it rests. The watermark starts two minutes before the cycle that ended
+  started, since that cycle read every document written earlier. A first cycle pages the
+  org's trunk code namespaces first. This is the upgrade backfill, the catch-up of writes
+  no effects followed (a previous build's, or one a crash cut), and the effect of a rules
+  change. An erasure and the Postgres delivery worker ask for documents to be parsed early
+  through focus items (`anchor_reconcile.focus`).
+
+One worker process runs both legs for the whole deployment: raise
+`LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY` when `loom workers status` shows repositories
+trailing for lack of time, up to the CPU one process has for parsing changed files. With
+`LOOM_CODE_DOC_ANCHORS_ENABLED` off neither leg runs, and a document write still closes
+and opens the marks it causes.
+
+Every write of either leg goes through `mark_writes.for_each_claimed_wave` or
+`claimed_wave`: it claims each wave's documents (at most 50 for the follow, and at most
+100 and 32 MiB of text for the reconcile) and writes inside the claim, in the order a
+write uses. A document busy under another writer's claim goes to the repository's
+`retry/` cursor and waits for the next pass, which takes it off only once its recheck has
+finished. A re-parse of unchanged text is quiet: it writes only rows whose content
+differs and raises no mark.
+
+Each repository's last pass is its `doc_anchors_pass` state row (`at`, `outcome`, `gate`,
+`error`, `head`, `checked`, `behind_since`, the counts of what it rechecked, raised,
+returned and baselined, `baselined_at_head`, `anchored` and `backlog`;
+`server/knowledge/domain/anchor_check.py` `PassDetail`), written only when a field other
+than `at` changed. A baseline is taken at the commit the anchor was written at; when a
+history rewrite took that commit from the mirror, it is taken at the pass's head and
+counted in `baselined_at_head`, so a change made between the write and the rewrite marks
+nothing. `loom workers status` shows the detail per repository;
+`anchor_lag.refresh` turns it into the `document_anchors_behind` health problem and the
+`loom.knowledge.anchor_repos_behind`, `anchor_repos_failing` and
+`anchor_mark_lag_p95_seconds` gauges. `knowledge_retired_purge` deletes, a page at a time
+from a cursor per org and table, every version of a parse record, anchor or open mark
+whose newest version is a tombstone older than seven days
+(`server/knowledge/store/document_purge.py`).
+
+No step of either leg calls a model.
 
 ## Concurrent writes
 
@@ -654,6 +775,9 @@ text says, and no model reads it.
   made since that read is kept.
 - A source's claim key is `knowledge-source:{org}:{namespace}:{source_uri}` in every
   build: a rolling upgrade's previous build takes the same key where it takes one.
+- Marks are written only under the document's claim, episodes before open marks, and an
+  "open" read touches `loom.document_open_marks` alone.
+- A re-parse of unchanged text raises no mark: the reconcile can run at any time.
 - `documents.directory_entries` cuts addresses in UTF-8 bytes, and `doc_lines.split_lines`
   is the only definition of a line.
 - Grep's condition, its candidate lines and RE2 come from one `GrepMatcher`
@@ -679,6 +803,17 @@ text says, and no model reads it.
 - `server/code/app/anchor_reads.py`: `RepoReads`, `MirrorLimits`, `Cursor`.
 - `server/code/domain/anchor_rows.py`: `FollowRow`, `Move`, `FileRead`.
 - `server/memory/app/code_link_recheck.py`: `MEMORY_LINKS`, the memory link recheck.
+- `server/knowledge/domain/marks.py`: `raise_parts`, `close_parts`, `episode_id`;
+  `server/knowledge/domain/anchor_check.py`: `gate`, `PassDetail`.
+- `server/knowledge/app/mark_writes.py`: `for_each_claimed_wave`, `claimed_wave`;
+  `server/knowledge/store/document_marks.py`.
+- `server/knowledge/workers/doc_anchors.py`: `run_pass`, `run_reconcile_pass`;
+  `server/knowledge/app/anchor_pass.py`: `follow_all`;
+  `server/knowledge/app/anchor_subject.py`: `DocumentAnchors`;
+  `server/knowledge/app/anchor_baselines.py`; `server/knowledge/app/anchor_reconcile.py`:
+  `reconcile`, `focus`; `server/knowledge/app/anchor_lag.py`: `refresh`.
+- `server/core/tombstone_purge.py`: `purge_tombstones`; `server/core/key_range.py`:
+  `key_range_where`.
 - `server/knowledge/app/source_claims.py`: `claim_source`, `claim_sources`,
   `holding_source`, `heads_under_claim`, `ClaimNested`; `server/core/leases.py`:
   `holding_all`.

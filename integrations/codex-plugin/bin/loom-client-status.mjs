@@ -26,6 +26,7 @@ import {
   tokenLookup,
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
+import { sessionSearchGaps } from "../lib/attention.mjs";
 import { claudeStartDir } from "../lib/claude-start-dir.mjs";
 import { captureReviewCheck, entryKey } from "../lib/capture-review.mjs";
 import { untrustedHooks } from "../lib/hook-trust.mjs";
@@ -123,6 +124,9 @@ export async function clientStatus({
   // (`outOfDateCheck`, from the lookup the hooks cached); unset or null, the
   // check is left out.
   outOfDate,
+  // Whether the memory plane runs; only then do the `session search` lines
+  // name the gaps the health answer reports.
+  memoryPlane = false,
   fetchImpl,
   now = Date.now(),
   tempDirectory = tmpdir(),
@@ -135,6 +139,8 @@ export async function clientStatus({
     // The SessionStart line, here too: a check only when the server is older.
     const older = serverVersionMessage(health.body, { serverUrl });
     if (older) add("server version", "WARN", older);
+    // Each gap on its own line: session start prints only the first, once a week.
+    if (memoryPlane) for (const gap of sessionSearchGaps(health.body)) add("session search", "WARN", gap.line);
   } else {
     add(
       "server",
@@ -301,6 +307,7 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
     // The lookup the hooks cached, and the server their prompts are searched on.
     const asked = { serverUrl: hooksServerUrl() };
     const scope = resolveScope(process.cwd());
+    const memory = planeEnabled("memory", { LOOM_MODE: mode });
     result = await clientStatus({
       serverUrl,
       token,
@@ -348,17 +355,15 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
             }),
       // The state file the SessionStart sync wrote: useHooksServer above made
       // this process name the hooks' server, which keys it.
-      instructionsSync:
-        planeEnabled("memory", { LOOM_MODE: mode }) && scope.repo ? lastSyncOutcome(root, scope.repo.id) : undefined,
+      instructionsSync: memory && scope.repo ? lastSyncOutcome(root, scope.repo.id) : undefined,
       native: nativeLine(fixed ? "codex" : "claude-code"),
       // The entry the hooks keyed by their server; the plugin option the last
       // SessionStart saved stands in for the one that reaches hooks alone.
-      captureReview: planeEnabled("memory", { LOOM_MODE: mode })
+      captureReview: memory
         ? { key: entryKey(exchangeUrl, scope.org, scope.namespace), env: captureReviewEnv(), config }
         : undefined,
-      outOfDate: planeEnabled("memory", { LOOM_MODE: mode })
-        ? outOfDateCheck(lastLookup(root, undefined, asked), scope.repo?.canonical || "")
-        : null,
+      outOfDate: memory ? outOfDateCheck(lastLookup(root, undefined, asked), scope.repo?.canonical || "") : null,
+      memoryPlane: memory,
     });
   } catch (error) {
     if (!(error instanceof EndpointError)) throw error;

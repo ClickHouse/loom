@@ -447,7 +447,7 @@ def _doctor_block_columns_check(settings: Any) -> tuple[str, str, str]:
 # (`fail`) is a WARN, as every other ClickHouse read of the doctor is: session search
 # still answers, and a FAIL makes the doctor's exit code fail a deployment.
 _GRADE_BY_STATUS = {"ok": PASS, "warn": WARN, "fail": WARN}
-_SESSION_SEARCH_READ_S = 10.0  # a bound on a diagnostic read, not on serving
+_SESSION_SEARCH_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
 def _doctor_session_search_checks() -> list[tuple[str, str, str]]:

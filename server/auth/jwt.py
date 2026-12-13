@@ -557,15 +557,12 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
 
 
 class EndUserKeysUnavailable(AuthUnavailable):
-    """An end-user issuer's JWKS has not been fetched in this process yet."""
+    """An end-user issuer's JWKS could not be fetched in this process (`issuer_keys`)."""
 
 
-def _end_user_key(token: str) -> tuple[str, EndUserIssuer, Any] | None:
-    """(issuer, its spec, public key) when `token` names an end-user issuer
-    (its `iss`, checked against the signature after), else None. The key is the
-    issuer's own of the token's `kid`: from its `keys`, or its last fetched JWKS."""
-    from server.auth import end_user_keys
-
+def _end_user_issuer(token: str) -> tuple[str, EndUserIssuer, str] | None:
+    """(issuer, its spec, the token's kid) when `token` names an end-user issuer (its
+    `iss`, checked against the signature after), else None."""
     issuers = settings.end_user_issuers()
     if not issuers:
         return None
@@ -576,13 +573,49 @@ def _end_user_key(token: str) -> tuple[str, EndUserIssuer, Any] | None:
         raise TokenError(f"invalid token: {e}") from e
     if not isinstance(iss, str) or iss not in issuers:
         return None
-    spec = issuers[iss]
-    found = spec.keys.get(kid) if isinstance(kid, str) else None
-    if found is None and isinstance(kid, str):
-        found = end_user_keys.key(iss, kid)
+    return iss, issuers[iss], kid if isinstance(kid, str) else ""
+
+
+async def _fetch_end_user_key(token: str) -> None:
+    """Fetch the key a token of an end-user issuer names from the issuer's `jwks_url` when
+    its `keys` lack it (`issuer_keys`), so `verify_token` finds it in memory."""
+    from server.auth import issuer_keys
+
+    try:
+        named = _end_user_issuer(token)
+    except TokenError:
+        return  # verify_token refuses it
+    if named is None:
+        return
+    iss, spec, kid = named
+    if not spec.jwks_url or kid in spec.keys:
+        return
+    try:
+        await issuer_keys.key_for(spec.jwks_url, kid, sign_in=False)
+    except issuer_keys.KeysUnavailable as e:
+        raise EndUserKeysUnavailable(f"the keys of {iss!r} cannot be fetched; retry shortly") from e
+
+
+def _end_user_key(token: str) -> tuple[str, EndUserIssuer, Any] | None:
+    """(issuer, its spec, public key) when `token` names an end-user issuer, else None. The
+    key is the issuer's own of the token's `kid`: from its `keys`, or the set this process
+    fetched from its `jwks_url` (`_fetch_end_user_key`), never a federated key."""
+    from server.auth import issuer_keys
+
+    named = _end_user_issuer(token)
+    if named is None:
+        return None
+    iss, spec, kid = named
+    found = spec.keys.get(kid)
+    if found is None and spec.jwks_url:
+        try:
+            fetched = issuer_keys.held_key(spec.jwks_url, kid)
+        except issuer_keys.KeysUnavailable as e:
+            raise EndUserKeysUnavailable(
+                f"the keys of {iss!r} are not fetched yet; retry shortly"
+            ) from e
+        found = fetched.key if fetched is not None and not fetched.federated else None
     if found is None:
-        if spec.jwks_url and not end_user_keys.loaded(iss):
-            raise EndUserKeysUnavailable(f"the keys of {iss!r} are not fetched yet; retry shortly")
         raise TokenError(f"token kid {kid!r} is not a key of {iss!r}")
     return iss, spec, found
 
@@ -614,6 +647,8 @@ async def authenticate_token(
     """
     from server.auth import login, scim
 
+    if secret is None:
+        await _fetch_end_user_key(token)
     auth = verify_token(token, secret=secret)
     host = org_host.current()
     if host and auth.org not in (host, "*"):

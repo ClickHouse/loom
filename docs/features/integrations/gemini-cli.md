@@ -52,8 +52,8 @@ gemini mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding"
 ```
 
 Add `--header "Authorization: Bearer <JWT>"` for a team server.
-`loom install --client gemini` writes `httpUrl` and an `Authorization` header into
-`~/.gemini/settings.json`
+`loom install --client gemini` writes `httpUrl`, an `Authorization` header and an
+`X-Loom-Client: gemini` header into `~/.gemini/settings.json`
 ([`loom install`](mcp-clients.md#wire-a-client-with-loom-install)). It requires a token.
 Gemini CLI is a coding client, so the URL includes `?toolset=coding` unless you pass
 another `--toolset`. If that file contains comments, `loom install` writes nothing and
@@ -62,6 +62,23 @@ prints the entry to add by hand.
 On a single-user server, prefer `gemini mcp add` without a header. The extension with an
 empty token still sends `Authorization: Bearer`. Open mode accepts that header and logs
 a warning for each request. A team server answers 401.
+
+## Add the code hook
+
+`loom install --client gemini` also installs Loom's code hook, unless you pass
+`--no-hook`. Before `read_file`, `grep_search`, `search_file_content` or
+`run_shell_command` runs, the hook checks the call, and answers a whole-file read of a
+large file or a one-file symbol search from the code index when the file is unchanged since
+the indexed commit; Gemini CLI gives the model the answer as the call's refusal reason.
+Support is experimental; the version it was checked with is in the
+[client table](../code-index/agent-use.md#clients-with-a-code-hook).
+
+The command copies the hook to `~/.loom/code-hook/<version>/` and adds `BeforeTool` and
+`SessionEnd` entries named `loom-code-hook` under `hooks` in `~/.gemini/settings.json`.
+They run that copy with the Node binary on `PATH`, which must be Node 18 or newer, on macOS
+or Linux. `loom install --remove --client gemini` takes out those entries and the MCP entry
+it wrote. [Code hook in other clients](../../guides/code-hook-in-other-clients.md) covers
+what the hook records and how to turn it off.
 
 ## Tell the agent when to call Loom
 
@@ -83,4 +100,5 @@ across clients, follow
 - [MCP clients](mcp-clients.md#other-editors-and-agents): the client table, including which
   Gemini CLI build was checked.
 - [Code index](../code-index/overview.md).
+- [Code hook in other clients](../../guides/code-hook-in-other-clients.md).
 - [Memory linked to code](../../use-cases/memory-linked-to-code.md).

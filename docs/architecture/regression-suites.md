@@ -79,6 +79,31 @@ so a small granule keeps a read from loading other namespaces' rows. The value i
 when the table is created, because a self-hosted server refuses to change it on a table
 that holds parts.
 
+### Under the Postgres authority
+
+Under the Postgres authority the suites live in Postgres alone, in
+`loom.suite_revisions`, `loom.suite_result_sets` and `loom.suite_drafts`
+(`server/knowledge/store/pg_suites.py`): no read or write sends a ClickHouse statement
+([rolling upgrades](rolling-upgrades.md), "The regression suites in Postgres").
+
+- A write (publish, `submit_results`, `add_draft`, `dismiss_drafts`) runs one Postgres
+  transaction on a short dedicated session that holds the namespace's suite lock, waited
+  for 2 s, then 503. A publish holds it exclusive and takes no claim; the other writes
+  hold it shared, so they do not wait for each other. A cancelled request still runs the
+  transaction to its end.
+- A read is one Postgres statement: a suite's head is its highest revision, and the
+  requirement and the document selection each come from the highest revision at or
+  below it that states one. A draft is pending while no dismissal and no revision of its
+  suite names it.
+- A process that boots under the Postgres authority first copies the rows a
+  ClickHouse-only deployment left in the three ClickHouse tables, once
+  (`server/knowledge/app/suites_boot.py`). It walks the namespaces in key order and
+  copies each a page at a time, each page under the namespace's lock held shared, and
+  records the last namespace it copied, so a boot cut short goes on from there and
+  processes booting together share the walk. A copy's id is derived from the row, so a
+  second copy inserts nothing. Once the walk ends, `loom.suites_backfill` records it and
+  no later boot copies.
+
 ## Publishing
 
 `knowledge.suites.publish` takes the whole document and the revision it was made from.
@@ -94,9 +119,10 @@ In order:
    every live replica stores a document selection
    ([rolling upgrades](#rolling-upgrades)). The highest of the three is the one checked.
 4. A claim on the namespace's suites, held for the rest of the call. A publish that
-   cannot take it within 5 seconds answers 503.
-5. Under the claim, two reads: the current revision of every suite of the namespace
-   (coverage only) and this suite's current row with its cases.
+   cannot take it within 5 seconds answers 503. Under the Postgres authority, the
+   namespace's suite lock held exclusive instead, waited for 2 seconds.
+5. Under the claim or the lock, two reads: the current revision of every suite of the
+   namespace (coverage only) and this suite's current row with its cases.
 6. The coverage rules, on the selections in force after the publish: a first revision
    covers a key, a key prefix, a document address or an address prefix, and a suite
    that covers something holds a case. Then the origin rule (below), which needs the
@@ -814,6 +840,15 @@ A result set about a document holds the document's address and the unkeyed SHA-2
 one revision's title and text, and no title or text. It names no user, so a person's
 erasure leaves it, and so does the deletion of the document: the address and the hash
 stay stored until the namespace is erased.
+
+Under the Postgres authority the step also deletes the Postgres rows, which the census
+counts as `pg:loom.suite_revisions`, `pg:loom.suite_result_sets` and
+`pg:loom.suite_drafts`. It runs on the saga's long session and takes the namespaces'
+suite locks exclusive, so no write and no page of the boot's copy commits beside it. It
+deletes the three tables' ClickHouse rows, which a ClickHouse-only deployment left, each
+mutation waited for to its end, then their Postgres rows, and commits. The transaction
+sends nothing to Postgres until the three mutations are done, so its idle timeout
+covers the three whole waits (`erasure_mutation_wait_s` each).
 
 A user's erasure deletes the reports the user filed. A case written from one keeps that
 report's id, a digest of 32 hexadecimal characters with no text, in a table with no

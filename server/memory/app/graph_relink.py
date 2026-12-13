@@ -42,7 +42,7 @@ from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any
 
-from server.core import org_registry
+from server.core import org_registry, pg
 from server.core.datetimes import naive_utc_now
 from server.memory.app import (
     graph_holders,
@@ -65,6 +65,7 @@ from server.memory.domain.graph_relink import (
     Cursor,
 )
 from server.memory.store import graph_relink as store
+from server.memory.store import pg_memory
 from server.memory.store.rows import parse_memory_value
 from server.workers import pass_context
 
@@ -122,12 +123,11 @@ async def relink(
     pages were read. A sweep that ends leaves the cursor at the start of the next."""
     budget = _Budget(None if seconds is None else time.monotonic() + seconds, pages)
     progress = Progress(cursor)
-    if not cursor.began:
-        began = naive_utc_now().replace(microsecond=0).isoformat()
-        progress.cursor = replace(cursor, began=began)
     refused = await org_registry.work_refused()
     if refused is None:  # a shut cell gate: nothing may be taken
         return progress
+    if not cursor.began:
+        progress.cursor = replace(cursor, began=await _sweep_start(refused))
     while True:
         at = progress.cursor
         names = await store.namespaces_from(
@@ -150,6 +150,20 @@ async def relink(
         pass_context.set_cursor(progress.cursor.text())
         if progress.swept:
             return progress
+
+
+async def _sweep_start(refused: list[str]) -> str:
+    """When a sweep starting now begins: now, or under Postgres the commit of the oldest
+    memory row Postgres still owes ClickHouse when that is earlier, leaving out the orgs
+    the sweep passes (`refused`). A row published after the sweep passed its namespace is
+    then within the next sweep's window; one whose commit the read could not see yet was
+    written just before the read, inside the window's clock margin."""
+    began = naive_utc_now()
+    if pg.enabled():
+        owed = await pg_memory.oldest_owed_row_commit(refused)
+        if owed is not None:
+            began = min(began, owed)
+    return began.replace(microsecond=0).isoformat()
 
 
 # One leg's read of a page: the client, the place, the pass's count and the page size.

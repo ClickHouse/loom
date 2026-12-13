@@ -360,6 +360,74 @@ test("status warns, without failing, about a server older than the plugin's mini
   assert.ok(check.detail.includes("runs 0.0.1") && check.detail.includes("upgrade the server"), check.detail);
 });
 
+test("with the memory plane, status warns of every session-search gap the server reports, after the server line", async () => {
+  const run = async (health, memoryPlane = true) => {
+    const fetchImpl = async (url) => ({
+      status: 200,
+      json: async () =>
+        url.endsWith("/v1/health")
+          ? { build_commit: "abc123", ...health }
+          : { rows: [{ namespace: "work", role: "writer", status: "active" }] },
+    });
+    return clientStatus({ serverUrl, token: token(), scope, now, fetchImpl, memoryPlane });
+  };
+  const both = await run({ extraction_queue_enabled: false, fake_embedding: true });
+  assert.equal(both.ok, true, "a gap warns; it does not fail the check");
+  assert.deepEqual(both.checks.slice(0, 4), [
+    { name: "server", grade: "PASS", detail: `${serverUrl} answers; build abc123` },
+    {
+      name: "session search",
+      grade: "WARN",
+      detail:
+        "unavailable: session search over extracted turns — the server's extraction worker is off; " +
+        "the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true",
+    },
+    {
+      name: "session search",
+      grade: "WARN",
+      detail:
+        "unavailable: session search by meaning — the server has no embedder; the Loom operator sets LOOM_EMBEDDING_MODEL",
+    },
+    { name: "token", grade: "PASS", detail: "tester @ test-org" },
+  ]);
+  // An older server reports neither field, a fake LLM is no gap, and without
+  // the memory plane there is no session search to report on.
+  for (const [health, memoryPlane] of [
+    [{}, true],
+    [{ fake_llm: true, extraction_queue_enabled: true, fake_embedding: false }, true],
+    [{ extraction_queue_enabled: false, fake_embedding: true }, false],
+  ]) {
+    const result = await run(health, memoryPlane);
+    assert.equal(
+      result.checks.some((c) => c.name === "session search"),
+      false,
+      JSON.stringify({ health, memoryPlane }),
+    );
+  }
+});
+
+test("as a process the session search line follows the install's mode", async (t) => {
+  const server = http.createServer((req, res) => {
+    req.resume();
+    const body = req.url === "/v1/health" ? { build_commit: "abc123", fake_embedding: true } : {};
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const config = { url, token: token(Math.floor(Date.now() / 1000) + 3600) };
+  const grades = async (env) =>
+    JSON.parse(await statusProcess("codex-plugin", config, { LOOM_BASE_URL: url, ...env }))
+      .checks.filter((c) => c.name === "session search")
+      .map((c) => c.grade);
+  assert.deepEqual(await grades({}), ["WARN"]);
+  assert.deepEqual(await grades({ LOOM_MODE: "code" }), []);
+});
+
 // ---- the pointers check: why a prompt here gets code pointers, or does not ----
 
 const LISTED = {

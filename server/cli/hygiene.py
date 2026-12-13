@@ -476,8 +476,8 @@ async def _gc_run(
 def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     """Re-verify the sagas the ledger holds as `failed`, or with `--completed-since`
     instead the `completed` ones verified since then: the orphan row links, the event
-    refs, the rows of the history of shared copies and the parse records and anchors of
-    documents a rollout left (rules 14, 158, 202 and 247 of
+    refs, the rows of the history of shared copies and the parse records, anchors and
+    marks of documents a rollout left (rules 14, 158, 202, 247 and 253 of
     docs/architecture/rolling-upgrades.md) and the read receipts that landed after their
     census (docs/architecture/read-receipts.md). With `--purge`, the completed sagas an
     older build may have tombstoned: the rows each one's scope holds stamped at or before
@@ -584,8 +584,8 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
     after it finished. Four things are counted (and with `resume`, deleted): the row links
     an older build's erasure did not know, whose memory has no live row and no row written
     since the census, the read receipts that landed after the census, and the rows of the
-    history of shared copies and the parse records and anchors of documents written
-    before the census, which an older build's erasure did not know either. 1 while any
+    history of shared copies and the parse records, anchors and marks of documents
+    written before the census, which an older build's erasure did not know either. 1 while any
     are left or a user saga's directory cannot be read, else 0."""
     from server.erasure.app.saga_steps import erased_scope
     from server.erasure.store import mutations as erasure_mutations
@@ -631,13 +631,15 @@ async def _living_documents_left(
     *,
     resume: bool,
 ) -> int:
-    """The parse records and anchors in the saga's scope written before its census, which
-    an erasure run by a build with no step for them leaves: counted, and with `resume`
-    deleted up to the census, so a document written since keeps its own. For a user, each
-    key holding one of theirs loses every version before the census, so FINAL serves no
-    other writer's older one. How many are left."""
+    """The parse records, anchors and marks in the saga's scope written before its census,
+    which an erasure run by a build with no step for them leaves: counted, and with
+    `resume` deleted up to the census, so a document written since keeps its own. For a
+    user, each key holding one of theirs loses every version before the census, so FINAL
+    serves no other writer's older one, and the anchor reconcile then parses the touched
+    documents still live again. How many are left."""
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_living_documents
+    from server.knowledge.app import anchor_reconcile
 
     org = str(row["org"])
 
@@ -648,7 +650,7 @@ async def _living_documents_left(
 
     found = await count()
     if not found or not resume:
-        print(f"    parse records and anchors before the census: {found}")
+        print(f"    parse records, anchors and marks before the census: {found}")
         return found
     with (
         erasure_mutations.saga_scope(str(row["id"])),
@@ -659,11 +661,12 @@ async def _living_documents_left(
                 org, scope, before=cut, ch=ch
             )
         else:
-            deleted, _documents = await steps_living_documents.delete_by_user(
+            deleted, documents = await steps_living_documents.delete_by_user(
                 org, spellings, before=cut, ch=ch
             )
+            await anchor_reconcile.focus(org, documents=sorted(documents), live_only=True)
     left = await count()
-    print(f"    parse records and anchors before the census: deleted {deleted}; left {left}")
+    print(f"    parse records, anchors and marks before the census: deleted {deleted}; left {left}")
     return left
 
 
@@ -1087,8 +1090,9 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         "the census (a namespace's stamped before the second the census finished in, a "
         "user's stamped up to the second the erasure was recorded in), the "
         "shared_versions rows of the scope stamped before that second, and the "
-        "document_parses and document_anchors rows of the scope written before the census, "
-        "which a build without those tables left; --resume deletes them",
+        "document_parses, document_anchors, document_open_marks, document_marks and "
+        "document_mark_events rows of the scope written before the census, which a build "
+        "without those tables left; --resume deletes them",
     )
     p_erv.add_argument(
         "--purge",

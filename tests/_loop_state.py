@@ -1,14 +1,14 @@
 """What a test leaves of this process's store clients on an event loop other than the
 one the tests share.
 
-Every async test and fixture runs on the session's loop (pyproject.toml); a unit test
-may run on a loop of its own, which closes when it ends. `server.core.pg` keeps its
-pool and that pool's close and opening per event loop, and `pg.close_pool()` raises
-ProcessStopping ("Another event loop still owns Postgres state") while another loop
-holds any of them. A test that leaves a pool on its own loop (`asyncio.run`, a private
-loop) therefore makes every later close on the shared loop fail, and nothing can close
-that pool from there. The ClickHouse client keeps one driver, whose connections belong
-to the loop it connected on.
+Every async test and fixture runs on the session's loop (pyproject.toml); a unit test may
+run on a loop of its own, which closes when it ends. `server.core.pg` keeps its pool, that
+pool's close and opening, and its idle lock sessions per event loop, and `pg.close_pool()`
+raises ProcessStopping ("Another event loop still owns Postgres state") while another loop
+holds any of them. A test that leaves a pool on its own loop (`asyncio.run`, a private loop)
+therefore makes every later close on the shared loop fail, and nothing can close that pool
+from there. The ClickHouse client keeps one driver, whose connections belong to the loop it
+connected on.
 
 The conftests' guards call `forget_state_off` after each test and fail the test it
 names anything for, so the failure stops at the test that left it.
@@ -68,6 +68,9 @@ def _forget_postgres(shared: asyncio.AbstractEventLoop) -> list[str]:
         "a Postgres pool opening in progress": {
             loop for loop, lock in pg._opening.items() if lock.locked()
         },
+        "an idle Postgres lock session": {
+            loop for loop, stack in pg._idle_locks_by_loop.items() if stack
+        },
     }
     left = [
         f"{what} on {_named(loop)}"
@@ -81,6 +84,7 @@ def _forget_postgres(shared: asyncio.AbstractEventLoop) -> list[str]:
         pg._opening,
         pg._pool_places_by_loop,
         pg._class_places_by_loop,
+        pg._idle_locks_by_loop,
     ):
         for loop in [loop for loop in by_loop if loop is not shared]:
             by_loop.pop(loop, None)
@@ -119,7 +123,7 @@ def forget_state_off(shared: asyncio.AbstractEventLoop, connected: Connected | N
             "ProcessStopping ('Another event loop still owns Postgres state'), and nothing "
             "can close it from there. Await the work in an async test, on the shared loop; a "
             "test that needs a loop of its own patches in a registry of its own "
-            "(monkeypatch pg._pools, pg._opening and pg._closing)."
+            "(monkeypatch pg._pools, pg._opening, pg._closing and pg._idle_locks_by_loop)."
         )
     if clickhouse:
         said.append(

@@ -1227,7 +1227,7 @@ async def test_deleting_an_inactive_user_is_audited_too(world) -> None:
 
 
 async def test_a_deactivated_email_is_refused_where_every_sso_sign_in_ends(monkeypatch) -> None:
-    async def no_account(email: str) -> None:
+    async def no_account(email: str, *, org: str = "") -> None:
         return None
 
     async def deactivated(email: str) -> bool:

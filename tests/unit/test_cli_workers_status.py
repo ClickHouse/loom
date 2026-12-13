@@ -142,3 +142,39 @@ def test_json_prints_the_answer(asked: list[Any], capsys: pytest.CaptureFixture[
     assert cli._cmd_status(_args(json=True, worker=RETIRE)) == 0
     printed = json.loads(capsys.readouterr().out)
     assert printed == {**ANSWER, "workers": {RETIRE: ANSWER["workers"][RETIRE]}}
+
+
+def test_anchor_repositories_print_under_the_worker() -> None:
+    """Each repository the document anchor worker follows prints on its own line under
+    it: its state, gate, lag, why it was skipped or failed, and a day's marks."""
+    row = {
+        **RAN,
+        "last_pass_status": "ok",
+        "repositories": [
+            {
+                "org": "acme",
+                "code_namespace": "acme-billing",
+                "state": "failed",
+                "lag_s": 90,
+                "baselined_at_head": 2,
+                "error": "boom",
+                "raised_24h": 3,
+                "cleared_24h": 1,
+            },
+            {
+                "org": "acme",
+                "code_namespace": "acme-web",
+                "state": "skipped",
+                "skipped_reason": "no git mirror on this host",
+                "gate": "documents",
+            },
+        ],
+    }
+    first, *repos = cli.worker_lines(cli.ANCHOR_WORKER, row)
+    assert first.startswith("code_doc_anchors: ")
+    assert repos == [
+        "  acme/acme-billing: failed, 90 s behind, 2 baselines taken at the head: boom;"
+        " 3 marks raised, 1 cleared in a day",
+        "  acme/acme-web: skipped, gate documents (no git mirror on this host);"
+        " 0 marks raised, 0 cleared in a day",
+    ]
