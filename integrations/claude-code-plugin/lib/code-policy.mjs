@@ -48,6 +48,7 @@ import {
   DEFAULT_MAX_LINES,
   DEFAULT_OUTLINE_BUDGET,
   DEFAULT_READ_CAP,
+  DEFINITION_KINDS,
   SYMBOL_GREP_DENIALS_PER_SYMBOL,
   capBudgetSpent,
   classifyGrep,
@@ -62,7 +63,7 @@ import {
   symbolAnswer,
   symbolInPattern,
 } from "./code-shunt.mjs";
-import { lookupDue, readCache, resolveIndexedRepo } from "./repo-scope.mjs";
+import { lookupDue, readCache, resolveIndexedRepo, writeCache } from "./repo-scope.mjs";
 import { isCompoundCommand } from "./shell-command.mjs";
 import { SHUNT_CONSUMER, estimateTokensRead, estimateTokensSaved, recordDecisions } from "./shunt-ledger.mjs";
 import { readJsonFile, readSessionState, tmpStatePath, writeJsonFile, writeSessionState } from "./tmp-state.mjs";
@@ -356,9 +357,14 @@ export async function localChanges(root, entry, opts = {}) {
 }
 
 /** `git status` of one path, ignored files included: its porcelain line ("" when
- *  the working tree matches HEAD), or null when git did not answer by `deadline`. */
+ *  the working tree matches HEAD), or null when git did not answer by `deadline`.
+ *  The untracked mode is named, since git refuses `--ignored` with the
+ *  `status.showUntrackedFiles=no` a configuration may set, and the call takes
+ *  no optional lock, so a git command the agent runs beside it finds the index
+ *  free. */
 export function worktreeStatus(root, rel, deadline = Date.now() + GIT_TIMEOUT_MS + 150) {
-  return gitBefore(deadline, ["status", "--porcelain", "--ignored=matching", "-z", "--", rel], root, true);
+  const args = ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignored=matching"];
+  return gitBefore(deadline, [...args, "-z", "--", rel], root, true);
 }
 
 /** Why `rel` runs locally under `state` (localChanges) and its `statusLine`
@@ -535,11 +541,12 @@ function lookupMs(job) {
 }
 
 /** The index's declarations in `span` of `rel` at the entry's indexed commit:
- *  one bounded code.outline. [] when it did not answer for the whole span;
- *  null when it answered from another commit than the entry names (the entry
- *  is cached, and the index may have moved since), whose lines the unchanged
- *  proof does not cover. */
-async function indexedDeclarations(job, rel, span, timeoutMs) {
+ *  one bounded code.outline, `ask` (its kinds and token budget) on top of the
+ *  request. [] when it did not answer for the whole span; null when it
+ *  answered at another commit than the entry names, whose lines the unchanged
+ *  proof does not cover. The entry is cached while the index moves on, so it
+ *  is then expired, and the next judged call looks the repository up again. */
+async function indexedDeclarations(job, rel, span, timeoutMs, ask) {
   const { repo } = job;
   if (!repo.namespace) return [];
   const outline = await postBounded(
@@ -548,29 +555,36 @@ async function indexedDeclarations(job, rel, span, timeoutMs) {
       org: repo.org || "",
       namespace: repo.namespace,
       path: rel,
-      token_budget: DEFAULT_OUTLINE_BUDGET,
       include_lessons: false,
       consumer: SHUNT_CONSUMER,
+      ...ask,
     },
     { timeoutMs },
   );
-  if (outline && outline.as_of?.commit !== repo.asOf) return null;
+  if (outline && outline.as_of?.commit !== repo.asOf) {
+    // Another process may have renewed the entry since: that one stands.
+    const cached = readCache(repo.root);
+    if (cached?.asOf === repo.asOf) writeCache(repo.root, { ...cached, ts: 0 });
+    return null;
+  }
   return declarationsInSpan(outline, span);
 }
 
 /** Whether the index's outline of the file of `d` (code.symbol's one
  *  definition), read at the entry's indexed commit, lists it at the same
- *  lines. code.symbol does not say which commit it read, and its answer names
- *  the definition's lines. */
+ *  lines; null when the outline answered at another commit (indexedDeclarations).
+ *  code.symbol does not say which commit it read, and its answer names the
+ *  definition's lines. The outline lists every DEFINITION_KINDS declaration of
+ *  the file, uncut. */
 async function definedAtIndexedCommit(job, d) {
   const timeoutMs = lookupMs(job);
   if (!timeoutMs) return false;
   const start = Number(d.start_line);
   const end = Number(d.end_line) || start;
-  const listed = await indexedDeclarations(job, String(d.path), { start, end: start }, timeoutMs);
-  return Boolean(
-    listed?.some((e) => e.qualified_name === d.symbol && e.start_line === start && (e.end_line || start) === end),
-  );
+  const ask = { kinds: DEFINITION_KINDS, token_budget: 0 };
+  const listed = await indexedDeclarations(job, String(d.path), { start, end: start }, timeoutMs, ask);
+  if (listed == null) return null;
+  return listed.some((e) => e.qualified_name === d.symbol && e.start_line === start && (e.end_line || start) === end);
 }
 
 /** The declarations a refusal of this read would list, [] when the index does
@@ -579,14 +593,14 @@ async function definedAtIndexedCommit(job, d) {
  *  answered with an empty or cut outline or did not answer, is kept in the
  *  counts file under that key, so an unreachable server costs each file one
  *  wait. A lookup the deadline leaves no time for is not made and not kept,
- *  and neither is an answer from another commit: the entry, once renewed,
- *  names it. The counts are read again for the write: another hook of the
+ *  and neither is an answer from another commit: the renewed entry names
+ *  that commit. The counts are read again for the write: another hook of the
  *  session may have spent a budget during the lookup. */
 async function readDeclarations(job, rel, span, missKey) {
   if (missKey && capBudgetSpent(readCapCounts(job.sessionId), missKey, 1)) return [];
   const timeoutMs = lookupMs(job);
   if (!timeoutMs) return [];
-  const declarations = await indexedDeclarations(job, rel, span, timeoutMs);
+  const declarations = await indexedDeclarations(job, rel, span, timeoutMs, { token_budget: DEFAULT_OUTLINE_BUDGET });
   if (missKey && declarations?.length === 0) {
     writeCapCounts(job.sessionId, spendCapBudget(readCapCounts(job.sessionId), missKey));
   }
@@ -662,8 +676,9 @@ async function readShapedItem(job, opts) {
  * at the same lines. It runs when it works around an answer this session just
  * had for the symbol, inside a `compound` command, and when the index holds no
  * single definition or does not answer in time; a lookup the deadline leaves
- * no time for spends nothing. A verdict that a changed file decided names it
- * as `path`. `word` names the tool in the refusal.
+ * no time for spends nothing, and neither does an outline read at another
+ * commit: the renewed entry gets the symbol's answer. A verdict that a changed
+ * file decided names it as `path`. `word` names the tool in the refusal.
  */
 async function grepVerdict(job, ctx, { compound, word }) {
   const symbol = ctx.isFile ? symbolInPattern(ctx.pattern) : "";
@@ -706,7 +721,9 @@ async function grepVerdict(job, ctx, { compound, word }) {
   const defPath = String(definition.path);
   const defLocal = await localReason(job, defPath);
   if (defLocal) return { reason: defLocal, path: defPath };
-  if (!(await definedAtIndexedCommit(job, definition))) return INDEX_UNANSWERED;
+  const defined = await definedAtIndexedCommit(job, definition);
+  if (defined == null) writeCapCounts(job.sessionId, spendCapBudget(readCapCounts(job.sessionId), key, -1));
+  if (!defined) return INDEX_UNANSWERED;
   const answer = symbolAnswer({
     pattern: ctx.pattern,
     symbol,

@@ -2841,7 +2841,8 @@ every call). With no base both hold, a server that cannot tell, or one older tha
 plugin, nothing in the checkout is answered (`index_base_unknown`), nor when more than
 20,000 files are in the checkout's own diff or more than 5,000 in the server's list
 (`base_diff_capped`). An answer also needs the index to have read it at the indexed
-commit, and a symbol answer its definition's file unchanged. Staleness alone does not turn the shunt off: however far the checkout is from
+commit, and a symbol answer its definition's file unchanged. An answer read at another
+commit runs, and the next call looks the repository up again. Staleness alone does not turn the shunt off: however far the checkout is from
 the indexed commit, a file unchanged since that commit is answered, and the refusal names
 it.
 

@@ -292,6 +292,16 @@ test("(7) untracked and ignored files run as untracked", async (t) => {
   });
 });
 
+test("(7) git's untracked mode is named: status.showUntrackedFiles=no changes nothing", async (t) => {
+  const { dir, sha } = repository(t);
+  git(dir, "config", "status.showUntrackedFiles", "no");
+  fs.writeFileSync(path.join(dir, "d.py"), BIG);
+  await session(t, { [dir]: { asOf: sha } }, { "/v1/code.outline": outlineAt(sha) }, async () => {
+    assert.equal(await readDecision(dir, "b.py"), "answered");
+    assert.equal(await readDecision(dir, "d.py"), "untracked");
+  });
+});
+
 test("(8) an edit after the state is cached runs at once: the working tree is asked on every call", async (t) => {
   const { dir, sha } = repository(t);
   await session(t, { [dir]: { asOf: sha } }, { "/v1/code.outline": outlineAt(sha) }, async () => {
@@ -386,26 +396,44 @@ test("(11) a symbol answer whose definition is in a changed file runs", async (t
   });
 });
 
-test("(12) an answer the index read at another commit than the entry names runs", async (t) => {
+test("(12) an answer the index read at another commit than the entry names runs, and the next call renews the entry", async (t) => {
   // The entry is cached while the index moves on: the proof covers the
-  // entry's commit, so only an answer read at that commit is given.
+  // entry's commit, so only an answer read at that commit is given, and the
+  // next call looks the repository up again.
   const { dir, sha } = repository(t);
-  const moved = commit(dir, { "b.py": `${BIG}# merged\n` });
+  git(dir, "remote", "add", "origin", "https://github.com/x/y.git");
+  const moved = commit(dir, { "a.py": `${BIG}# merged\n` });
   git(dir, "reset", "-q", "--hard", sha);
-  let at = moved;
   const answers = {
-    "/v1/code.outline": () => outlineAt(at),
+    "/v1/code.outline": ({ path: rel }) => (rel === "c.py" ? definedAt(moved) : outlineAt(moved)),
     "/v1/code.symbol": { definitions: [{ path: "c.py", start_line: 3, end_line: 4, symbol: "pkg.render_value" }] },
+    "/v1/code.repos": { repos: [{ repo: "x/y", org: "o", namespace: "code-x", branch: "main", readable: true }] },
+    "/v1/code.index_status": { repo: "x/y", git_head: moved, path_prefixes: [] },
   };
+  const urls = (seen) => seen.map((s) => s.url);
+  const renewal = ["/v1/code.repos", "/v1/code.index_status"];
   await session(t, { [dir]: { asOf: sha } }, answers, async ({ seen }) => {
     assert.equal(await readDecision(dir, "b.py", "moved"), "index_unanswered");
-    assert.equal(seen.filter((s) => s.url === "/v1/code.outline").length, 1);
-    const grep = await judge(symbolGrep(dir), ample());
-    assert.deepEqual([grep.action, grep.events[0].reason], ["allow", "index_unanswered"]);
-    // Not remembered as a file the index cannot outline: once the index
-    // answers at the entry's commit, the same session's read is answered.
-    at = sha;
+    assert.deepEqual(urls(seen), ["/v1/code.outline"]);
+    // Not remembered as a file the index cannot outline: the next call renews
+    // the entry, and the same session's read is answered at the new commit,
+    // where a.py has changed.
     assert.equal(await readDecision(dir, "b.py", "moved"), "answered");
+    assert.equal(await readDecision(dir, "a.py", "moved"), "changed_since_index");
+    assert.deepEqual(urls(seen), ["/v1/code.outline", ...renewal, "/v1/code.outline"]);
+  });
+  await session(t, { [dir]: { asOf: sha } }, answers, async ({ seen }) => {
+    const first = await judge(symbolGrep(dir, "sym"), ample());
+    assert.deepEqual([first.action, first.events[0].reason], ["allow", "index_unanswered"]);
+    assert.deepEqual(urls(seen), ["/v1/code.symbol", "/v1/code.outline"]);
+    // The symbol's one answer was not spent on an outline of another commit.
+    const second = await judge(symbolGrep(dir, "sym"), ample());
+    assert.equal(second.action, "deny");
+    assert.match(
+      second.text,
+      new RegExp(`defined at c\\.py:3-4 \\(code-x\\), unchanged since ${moved.slice(0, 7)}\\.`),
+    );
+    assert.deepEqual(urls(seen).slice(2), [...renewal, "/v1/code.symbol", "/v1/code.outline"]);
   });
   // At the entry's commit the outline puts the definition on other lines than
   // code.symbol read: the symbol answer runs too.

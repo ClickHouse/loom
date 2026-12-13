@@ -69,7 +69,7 @@ const headOf = (dir) => execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir })
 /** `fn(ctx)` against a stub server, in a fresh checkout and TMPDIR whose
  *  repository entry (with `entry` on top) is seeded, with the hook's settings
  *  reset and `env` on top. An answer that is a function is called with the
- *  entry's indexed commit. */
+ *  entry's indexed commit and the request body. */
 async function inSession(answers, env, fn, entry = {}) {
   const dir = checkout();
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-policy-tmp-")));
@@ -81,10 +81,11 @@ async function inSession(answers, env, fn, entry = {}) {
       raw += c;
     });
     req.on("end", () => {
-      seen.push({ url: req.url, body: raw ? JSON.parse(raw) : {} });
+      const body = raw ? JSON.parse(raw) : {};
+      seen.push({ url: req.url, body });
       res.setHeader("content-type", "application/json");
       const answer = answers[req.url];
-      res.end(JSON.stringify((typeof answer === "function" ? answer(asOf) : answer) || {}));
+      res.end(JSON.stringify((typeof answer === "function" ? answer(asOf, body) : answer) || {}));
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -348,6 +349,36 @@ test("a one-file grep that asks for lines runs as content, and a symbol grep is 
     const other = await judge(grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.cpp" }), ample());
     assert.deepEqual([other.action, other.events[0].reason], ["allow", "repeat_allowed"]);
   });
+});
+
+test("a symbol answer is confirmed by an outline that lists every definition kind, uncut", async () => {
+  // The outline as the server builds it: only the kinds asked for (by default
+  // functions, methods, classes and structs), and with a token budget only
+  // the first entry, the rest elided.
+  const declared = [
+    { kind: "function", qualified_name: "f0", start_line: 1, end_line: 1 },
+    { kind: "interface", qualified_name: "PartWriterOptions", start_line: 7000, end_line: 7010 },
+    { kind: "function", qualified_name: "DB::renameTempPartAndAdd", start_line: 7327, end_line: 7344 },
+  ];
+  const outline = (asOf, { kinds = ["function", "method", "class", "struct"], token_budget: budget = 0 }) => {
+    const listed = declared.filter((e) => kinds.includes(e.kind));
+    const entries = budget ? listed.slice(0, 1) : listed;
+    const elided = listed.length - entries.length;
+    return { entries, total: listed.length, returned: entries.length, elided, as_of: { commit: asOf } };
+  };
+  // An interface, and a function past the cut of a budgeted outline.
+  for (const { qualified_name: name, start_line, end_line } of declared.slice(1)) {
+    const symbol = { definitions: [{ path: "src/a.cpp", start_line, end_line, symbol: name }] };
+    await inSession({ "/v1/code.outline": outline, "/v1/code.symbol": symbol }, {}, async ({ dir, seen }) => {
+      const pattern = name.split("::").pop();
+      const v = await judge(grepCall(dir, { pattern, path: "src/a.h" }), ample());
+      assert.equal(v.action, "deny", name);
+      assert.match(v.text, new RegExp(`${name} is defined at src/a\\.cpp:${start_line}-${end_line} `));
+      const [ask] = seen.filter((s) => s.url === "/v1/code.outline").map((s) => s.body);
+      assert.equal(ask.token_budget, 0);
+      assert.ok(ask.kinds.length <= 16 && ask.kinds.includes("interface"), ask.kinds.join(","));
+    });
+  }
 });
 
 test("a refused read runs when repeated, and so does another call's whole read of the file it answered", async () => {

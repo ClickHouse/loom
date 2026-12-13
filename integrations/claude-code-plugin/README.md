@@ -867,7 +867,8 @@ committed part is cached in the OS temp dir per checkout, `HEAD` and indexed
 commit: a day, ten minutes when the server could not tell, a minute after a
 failure. `git status` runs on every call, so an edit is seen at once. An
 answer also needs the index to have read it at the indexed commit, and a
-symbol answer its definition's file unchanged.
+symbol answer its definition's file unchanged. An answer read at another
+commit runs, and the next call looks the repository up again.
 
 **The refusal** opens with "Answered from the Loom code index at `<sha7>`
 instead of running `<tool>` on `<path>`; this is the result, not an error.",

@@ -637,6 +637,9 @@ test("read cap: two refusals per file per session", () => {
     assert.equal(spendCapBudget(bad, rel)[rel], 1);
   }
   assert.equal(spendCapBudget({ other: 5 }, rel).other, 5, "other files' counts survive");
+  // A spend given back, never below zero.
+  assert.deepEqual(spendCapBudget(counts, rel, -1), { [rel]: 1 });
+  assert.deepEqual(spendCapBudget({}, rel, -1), { [rel]: 0 });
 });
 
 test("read cap: the answer names the path, the lines, their declarations and the window", () => {

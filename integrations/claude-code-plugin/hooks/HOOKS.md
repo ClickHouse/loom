@@ -892,7 +892,8 @@ in.
   20,000 files in the checkout's own diff or 5,000 in the server's list,
   nothing in the checkout is answered (index_base_unknown,
   base_diff_capped). An answer the index read at another commit than the
-  indexed one runs (index_unanswered). The committed part is cached in
+  indexed one runs (index_unanswered), and the next call looks the
+  repository up again. The committed part is cached in
   $TMPDIR per checkout, HEAD and indexed commit. A refusal opens with
   "Answered from the Loom code index at <sha7> instead of running <tool> on
   <path>; this is the result, not an error." and ends with "To run the

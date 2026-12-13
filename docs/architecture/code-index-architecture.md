@@ -1503,8 +1503,12 @@ The proof covers `asOf` as the hook's repository entry names it, and that entry 
 for up to ten minutes while the index moves on. So an answer must also have been read at
 `asOf`: a read answer is the outline whose `as_of.commit` is `asOf`, and a symbol answer
 needs the outline of its definition's file at `asOf` to list the definition at the same
-lines, since `code.symbol` does not name the commit it read. Any other answer runs as
-`index_unanswered`.
+lines, since `code.symbol` does not name the commit it read. That outline asks for no
+token budget and for the sixteen declaration kinds of `DEFINITION_KINDS` (functions,
+classes, interfaces, type aliases, enums, constants and the like), so a large file's list
+is not cut before the definition. Any other answer runs as `index_unanswered`. An outline
+read at another commit also expires the cached entry, so the next judged call looks the
+repository up again, and a symbol grep it stopped keeps the symbol's one answer.
 
 The committed part depends on commits alone, so it is cached in `$TMPDIR` per checkout,
 `HEAD` and `asOf` (`code-local`): a day when built from commits, ten minutes when the

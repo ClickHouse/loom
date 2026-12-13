@@ -46,6 +46,29 @@ export const READ_CAP_DENIALS_PER_FILE = 2;
 // signatures make a longer refusal.
 export const DEFAULT_OUTLINE_BUDGET = 4000;
 
+// The kinds of the outline that confirms a symbol answer, asked with no token
+// budget so that no entry is cut: the declaration kinds the parsers record for
+// the names a symbol grep finds (code.outline takes at most 16). A definition
+// of another kind runs.
+export const DEFINITION_KINDS = Object.freeze([
+  "function",
+  "method",
+  "fixture",
+  "class",
+  "struct",
+  "record",
+  "interface",
+  "trait",
+  "enum",
+  "union",
+  "type",
+  "module",
+  "const",
+  "var",
+  "macro",
+  "table",
+]);
+
 const BINARY_EXT = new Set([
   ".png",
   ".jpg",
@@ -126,11 +149,12 @@ export function capBudgetSpent(counts, rel, perFile = READ_CAP_DENIALS_PER_FILE)
   return Number.isFinite(n) && n >= perFile;
 }
 
-/** The counts map after one more denial of `rel` (a new object). */
-export function spendCapBudget(counts, rel) {
+/** The counts map after `by` more denials of `rel` (a new object); `by` -1
+ *  gives one back, never below zero. */
+export function spendCapBudget(counts, rel, by = 1) {
   const base = counts && typeof counts === "object" ? counts : {};
   const n = Number(base[rel]);
-  return { ...base, [rel]: (Number.isFinite(n) && n > 0 ? n : 0) + 1 };
+  return { ...base, [rel]: Math.max(0, (Number.isFinite(n) && n > 0 ? n : 0) + by) };
 }
 
 /**
