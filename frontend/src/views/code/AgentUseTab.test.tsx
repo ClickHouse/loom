@@ -382,11 +382,14 @@ describe("the Agent use tab", () => {
     expect(screen.queryByText("The server's own words.")).toBeNull();
     // Nothing recorded, so nothing is recorded per session.
     if (reason === "trace_log_off") expect(screen.queryByText(/recorded per session/)).toBeNull();
-    if (reason === "no_hook_events")
+    // The line says no hook reported only when that is the server's reason.
+    if (reason === "no_hook_events") {
+      expect(screen.getByText(/^No code hook events in this window · /)).toBeInTheDocument();
       expect(screen.getByRole("link", { name: /Make your agent use the index/ })).toHaveAttribute(
         "href",
         "https://loom.clickhouse.com/docs/features/code-index/agent-use#clients-with-a-code-hook",
       );
+    } else expect(screen.queryByText(/No code hook events/)).toBeNull();
   });
 
   it("says a client filter found nothing, and clears it", async () => {
@@ -499,6 +502,24 @@ describe("the Agent use tab", () => {
     expect(screen.getAllByText(/No code hook events in this window/)).toHaveLength(1);
     expect(screen.getByText(hookless).closest('[class*="alert_state_info"]')).not.toBeNull();
     expect(screen.getByText(/^Last 28 days · Code lookups/)).toBeInTheDocument();
+  });
+
+  it("gives the tokens saved figure no hint when no client is measured and none checked a call", async () => {
+    const mcp = reportRow({
+      client: "mcp",
+      tokens_saved_net: null,
+      sessions: 1,
+      mcp: { calls: 4, sessions: 1, abstained: 0, followed: 1, fell_back: 0, unattributed_calls: 0 },
+    });
+    vi.mocked(codeAgentUse).mockResolvedValue(report({ rows: [mcp], totals: [mcp] }));
+    show();
+    await screen.findByText("Code tool calls");
+    const figure = must(
+      screen.getByRole("button", { name: "How tokens saved is estimated" }).closest(".tabular")?.parentElement,
+      "the tokens figure",
+    );
+    expect(figure).toHaveTextContent(/^not measured$/);
+    expect(screen.queryByText(/can be negative|not measured for/)).toBeNull();
   });
 
   it("says a server without the report does not report agent use yet", async () => {

@@ -259,15 +259,16 @@ export function AgentUseTab({ repo, siblings }: { repo: CodeRepoSummary; sibling
 }
 
 /** The line under the intro: the day the data starts when the server places it inside the
- *  window (`data_starts`), the window, and who sees the sessions when lookups are recorded. */
+ *  window (`data_starts`), or that no hook reported when that is why the report is empty; the
+ *  window; and who sees the sessions when lookups are recorded. */
 function windowLine({ data, days }: Shown): string {
   const starts = data.notes.find((n) => n.code === "data_starts")?.detail.first_event;
   const recorded = !data.notes.some((n) => n.code === "trace_log_off");
-  // A report of code tool calls alone draws the no_hook_events note, which opens with these words.
-  const hookNoteDrawn = data.empty_reason !== "no_hook_events" && data.notes.some((n) => n.code === "no_hook_events");
+  // Only an empty report's reason leaves these words to the line: a report of code tool calls
+  // alone draws its no_hook_events note, which opens with them, and no other report says them.
   const parts = [
-    data.first_event === null
-      ? !hookNoteDrawn && "No code hook events in this window"
+    data.empty_reason === "no_hook_events"
+      ? "No code hook events in this window"
       : starts && `Data starts ${utcDay(starts)}`,
     `last ${days} days`,
     recorded &&
@@ -499,13 +500,12 @@ function Report({
   );
 }
 
-/** The funnel's tokens hint: what the figure is, and the clients it leaves out. */
-function tokensHint(sum: AgentUseSum): string {
-  if (sum.unmeasured.length === 0) return "an estimate; it can be negative";
+/** The tokens saved figure's hint: what the figure is, and the clients it leaves out; none when
+ *  no client is measured and none checked a call, as with code tool calls alone. */
+function tokensHint(sum: AgentUseSum): string | undefined {
   const labels = andList(sum.unmeasured.map(clientLabel));
-  return sum.tokens_saved_net === null
-    ? `not measured for ${labels}`
-    : `an estimate; it can be negative; excludes ${labels}`;
+  if (sum.tokens_saved_net === null) return labels ? `not measured for ${labels}` : undefined;
+  return labels ? `an estimate; it can be negative; excludes ${labels}` : "an estimate; it can be negative";
 }
 
 function NoteAlert({ note }: { note: AgentUseNote }) {
