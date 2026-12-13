@@ -26,13 +26,18 @@ needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse bin
 
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_id, memory_key, value, value_json, "
-    "status, requires_review, actor, content_sha256, version, tombstoned_at"
+    "status, requires_review, actor, content_sha256, version, tombstoned_at, created_at"
 )
 _REVIEWER = "human:t"
 
 
 def _id(n: int) -> str:
     return f"00000000-0000-0000-0000-{n:012d}"
+
+
+# Every version of a row carries one `created_at`, as a write does: the table is
+# partitioned by its month, and a merge replaces a version only inside one partition.
+_CREATED_AT = "2001-01-01 00:00:00"
 
 
 def _row(
@@ -56,7 +61,7 @@ def _row(
     return (
         f"('o', 'n', 'a', '{user}', '-', '{_id(n)}', '{key}', '{text}', '{stored}', "
         f"'{status}', {review}, '{actor}', '{sha256_value(value) if sha is None else sha}', "
-        f"{version}, {'now()' if deleted else 'NULL'})"
+        f"{version}, {'now()' if deleted else 'NULL'}, '{_CREATED_AT}')"
     )
 
 
