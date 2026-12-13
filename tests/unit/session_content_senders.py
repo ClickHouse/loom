@@ -167,9 +167,8 @@ def python_sites(text: str, path: str, classes, attrs) -> set[Site]:
         ]
         if not entries:
             raise ValueError(
-                "automatic sender entry point changed: "
+                f"automatic sender entry point not found in {path}: "
                 + ", ".join(sorted(entry_names))
-                + " (update entry_names in tests/unit/session_content_senders.py)"
             )
         nodes = [child for entry_node in entries for child in ast.walk(entry_node)]
     parents = {child: parent for parent in nodes for child in ast.iter_child_nodes(parent)}
@@ -247,9 +246,12 @@ def collect(root: Path) -> set[Site]:
             )
             sites.add(Site(rel, "<shell-entry>", _digest(code), 1))
         else:
-            sites.update(
-                python_sites(text, rel, classes, attrs)
-                if path.suffix == ".py"
-                else javascript_sites(text, rel)
-            )
+            try:
+                sites.update(
+                    python_sites(text, rel, classes, attrs)
+                    if path.suffix == ".py"
+                    else javascript_sites(text, rel)
+                )
+            except ValueError as e:
+                raise ValueError(f"{rel}: {e}") from e
     return sites
