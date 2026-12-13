@@ -413,6 +413,14 @@ P_KEPT: tuple[Kept, ...] = (
         ),
         _BARRIER,
     ),
+    # The memories a user's correction contradicts, an events table of ClickHouse; a
+    # process caches the read for a namespace, so the search that finds it cold sends it.
+    *_kept(
+        ("memory.search",),
+        _seq("memory.app.search.handler._admit", "memory_user_corrections"),
+        _CH_ROWS,
+        sent_by="some_request",
+    ),
     # The census, the refusal capture and the steps of a user erasure, and the leases
     # that fence the writers of the ledgers it rewrites.
     *_kept(
