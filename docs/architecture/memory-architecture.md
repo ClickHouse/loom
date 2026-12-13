@@ -2469,17 +2469,17 @@ treat those summaries as the user's rows, and the census counts them the same wa
 - `memory.retire` also takes a summary written since, its shared copies and the answers
   that quoted it: it runs the chunk, vector, graph-link and history steps again before it
   deletes the rows that name the summary.
-- Once those search rows are deleted, and while the user's rows still name the namespaces,
-  `memory.retire` rebuilds the spelling counts. The spelling roll-up
-  (`loom.memory_spelling_freq`) keeps no user, so it folds each namespace that held a row of
-  the user again from its live rows: no spelling only the user wrote stays counted. Every
-  run of the step rebuilds, so a rerun after a failed rebuild does too. It first runs
-  `memory_spelling_freq_refresh` until a pass has folded past the newest search row of those
-  namespaces. A pass folds a version once it is 10 s old and reads no `FINAL`, so one that
-  was running when the erasure's delete landed may have read the deleted rows.
-  `term_aggregates.delete` waits the same way. The rebuild deletes and folds under each
-  namespace's claim, which every rebuild holds (the `loom lexical-stats-rebuild` command
-  too), so no other rebuild's fold that read the user's rows lands after the delete;
+- `memory.retire` deletes the search rows written since `memory_embeddings.tombstone`, the
+  user's included, and then, while the user's rows still name the namespaces, rebuilds the
+  spelling counts. The spelling roll-up (`loom.memory_spelling_freq`) keeps no user, so it
+  folds each namespace that held a row of the user again from its live rows: no spelling
+  only the user wrote stays counted. Every run of the step rebuilds, so a rerun after a
+  failed rebuild does too. It first waits for a running pass of
+  `memory_spelling_freq_refresh`: a pass reads no `FINAL`, so one that was running when the
+  erasure's delete landed may have read the deleted rows, and one that starts later reads
+  none of them. `term_aggregates.delete` waits the same way. The rebuild deletes and folds
+  under each namespace's claim, which every rebuild holds (the `loom lexical-stats-rebuild`
+  command too), so no other rebuild's fold that read the user's rows lands after the delete;
   `term_aggregates.delete` waits until no rebuild holds the claim of its namespaces. A
   rebuild folds a namespace one range of its sort key a statement, cut at keys sampled from
   the namespace so that each range holds about 200,000 rows, each statement reading only its
@@ -2488,8 +2488,10 @@ treat those summaries as the user's rows, and the census counts them the same wa
   claims to expire instead of releasing them, and a claim's TTL outlasts the deadline. A
   step that finds a claim held past its wait fails as one that finds a credit-retraction
   claim held does (`step_claims.StepClaimBusy`, judged by its holder). The census counts the
-  roll-up rows of a namespace that still holds a live search row of the user, so a write
-  that lands during the saga runs `memory_embeddings.tombstone` and `memory.retire` again.
+  roll-up rows of a namespace that still holds a live search row of the user. In the user
+  scope `memory.retire` owns that row as well as those counts, so a write that lands during
+  the saga runs that step again alone, which reads the namespaces before it deletes the row:
+  once the user's memory rows are gone, the row may be all that names its namespace.
 
 A `src:` tag names a key, not its writer: where two users of a namespace hold the same
 key, erasing one also takes a summary built from the other's row, with its history,

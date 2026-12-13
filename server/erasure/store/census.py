@@ -163,12 +163,14 @@ _CENSUS: tuple[Substrate, ...] = (
         "shared_versions.delete",
     ),
     # In the user scope, the user's search rows, those of the summaries built from the
-    # user's memories and those of the shared copies.
+    # user's memories and those of the shared copies. `memory_embeddings.tombstone` deletes
+    # them early; `memory.retire` owns them, as it reads the namespaces one written since
+    # names before it deletes it, and rebuilds their spelling counts.
     Substrate(
         "loom.memory_embeddings",
         f"({UID} OR {USER_SUMMARIES} OR {USER_SHARED_COPY_ROWS})",
         "memory_embeddings.tombstone",
-        "memory_embeddings.tombstone",
+        "memory.retire",
     ),
     # The user's history and that of the summaries built from the user's memories.
     Substrate(

@@ -198,8 +198,8 @@ COMMUNITY_ROWS_IN = (
 UID = "user_id = {uid:String}"
 # The namespaces where a search row of the user is still live at its latest version: their
 # spelling roll-up (`loom.memory_spelling_freq`, no user axis) may still count it.
-# `memory.retire` rebuilds them after the user's search rows are deleted, so a census that
-# finds such a row re-opens it with `memory_embeddings.tombstone`.
+# `memory.retire` rebuilds them after the user's search rows are deleted, and owns both such
+# a row and these counts, so a census that finds one reruns that step alone.
 USER_LIVE_SEARCH_NAMESPACES = (
     "namespace IN (SELECT namespace FROM loom.memory_embeddings FINAL "
     f"WHERE org = {{org:String}} AND {UID} AND tombstoned_at IS NULL)"

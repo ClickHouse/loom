@@ -114,8 +114,8 @@ is checked, on every boot, for `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`,
 `SYSTEM REFRESH VIEW` on `loom.*`, with boot migrations on or off: besides the migrations,
 it sets retention TTLs, compacts, rebuilds provider tables, refreshes the code views after
 a purge and waits on the spend rollup's refresh in a user erasure
-([cost budgets](../architecture/cost-budgets.md#erasure)), and refreshes the spelling
-roll-up in every erasure.
+([cost budgets](../architecture/cost-budgets.md#erasure)), and waits on the spelling
+roll-up's refresh in every erasure.
 `GRANT CURRENT GRANTS ON loom.*` from an admin covers all of them. The process that
 migrates also needs `CREATE DATABASE`, `CREATE TABLE`, `CREATE VIEW`, `INSERT` and
 `SELECT` on `loom_telemetry.*` (`GRANT CURRENT GRANTS ON loom_telemetry.*`), the database

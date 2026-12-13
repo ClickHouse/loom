@@ -727,9 +727,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("records.tombstone", graph_steps.delete_records_by_user),
     ("session_outcomes.delete", memory_steps.delete_session_outcomes_by_user),
     # Last of the steps that find rows by the user's memory keys: the memory rows are
-    # deleted here, not in `memory.tombstone`, so those steps can read them. It also
-    # rebuilds the spelling counts of the user's namespaces, after the last search row built
-    # from the user's rows is deleted.
+    # deleted here, not in `memory.tombstone`, so those steps can read them. It also deletes
+    # the search rows written since, the user's included, then rebuilds the spelling counts
+    # of the user's namespaces.
     ("memory.retire", graph_steps.retire_memory_by_user),
     # The knowledge the user wrote, in any namespace of the org; chunks first, as for a
     # namespace.

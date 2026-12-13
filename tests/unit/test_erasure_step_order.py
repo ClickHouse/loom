@@ -40,14 +40,13 @@ _MEMORY_VECTORS_USER = (
     (("OTHER", "INSERT"), _MEMORY_DROP, ("OTHER", "INSERT")),
 )
 _MEMORY_VECTORS_NS = ("memory_vectors.drop", (_MEMORY_DROP, (L, "loom.memory_vector_state")))
-# The spelling counts: once a refresh pass has folded past the erased rows, deleted with
-# the other aggregates in a namespace erasure, rebuilt from the live rows of the user's
-# namespaces in a user erasure's `memory.retire`.
+# The spelling counts: once a refresh pass that may have read the erased rows has ended,
+# deleted with the other aggregates in a namespace erasure, rebuilt from the live rows of
+# the user's namespaces in a user erasure's `memory.retire`.
 _REFRESH_WAIT = ("OTHER", "SYSTEM")
 _TERM_AGGREGATES = (
     "term_aggregates.delete",
     (
-        _REFRESH_WAIT,
         _REFRESH_WAIT,
         (D, "loom.memory_term_freq"),
         (D, "loom.memory_doc_stats"),
@@ -58,7 +57,6 @@ _TERM_AGGREGATES = (
 )
 # each namespace's delete and fold under its rebuild claim: taken first, released last
 _SPELLINGS_REBUILD = (
-    _REFRESH_WAIT,
     _REFRESH_WAIT,
     ("OTHER", "INSERT"),
     (D, "loom.memory_spelling_freq"),
@@ -392,14 +390,15 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     (
         "memory.retire",
         (
-            # the user's late rows stamped, the summaries and the shared copies' search
-            # rows deleted and the spelling counts rebuilt, the answers that quoted
-            # either, what a summary written since fed, then the rows
+            # the user's late rows stamped, the summaries', the user's and the shared
+            # copies' search rows deleted and the spelling counts rebuilt, the answers that
+            # quoted either, what a summary written since fed, then the rows
             (U, "loom.memory"),
             (L, "loom.memory_embeddings"),
             (U, "loom.memory"),
             (D, "loom.memory_code_links"),
             (D, "loom.memory_event_refs"),
+            (L, "loom.memory_embeddings"),
             (L, "loom.memory_embeddings"),
             *_SPELLINGS_REBUILD,
             (D, "loom.llm_response_cache"),

@@ -258,8 +258,8 @@ nothing and is recorded.
 ## The refresh grant at boot
 
 Every Loom process refuses to boot when its ClickHouse user lacks `SYSTEM REFRESH VIEW` on
-the Loom database ([deployment](./deployment.md)): an erasure waits on the spend rollup's
-refresh and refreshes the spelling roll-up with it. Before the upgrade, check the grant as
+the Loom database ([deployment](./deployment.md)): an erasure waits on the refresh of the
+spend rollup and of the spelling roll-up. Before the upgrade, check the grant as
 that user: `CHECK GRANT SYSTEM REFRESH VIEW ON loom.*` must answer 1 (name the database
 `LOOM_CH_DATABASE` sets), or run `loom doctor` from the new image with the deployment's
 settings, whose `clickhouse_preflight` line fails with the `GRANT` to run. A

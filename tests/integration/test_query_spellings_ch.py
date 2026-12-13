@@ -22,12 +22,11 @@ from server.core import leases
 from server.erasure.store import census
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_graph as graph_steps
-from server.erasure.store.steps_memory import _fold_spellings_past, rebuild_spellings_by_user
 from server.memory.domain import spelling_rollup_sql
 from server.memory.domain.query_spelling import WORD_PATTERN, pick_spellings
 from server.memory.domain.search_sql import _build_where
 from server.memory.domain.search_types import SearchQuery
-from server.memory.domain.spelling_rollup_sql import TABLE, rebuild_claim
+from server.memory.domain.spelling_rollup_sql import TABLE, VIEW, rebuild_claim
 from server.memory.store import bm25_stats, term_freq
 from server.memory.store.query_spellings import namespace_spelling_rows, spelling_rows
 
@@ -142,6 +141,39 @@ async def _rebuild(ch: Any, ns: str) -> None:
     await term_freq.rebuild(ch, org=ORG, namespace=ns, planes=("spelling",))
 
 
+async def _fold_past(ch: Any, version: int) -> None:
+    """Run refresh passes until one has folded every version up to `version`, which a pass
+    folds once it is 10 s old."""
+    hwm = (
+        "SELECT max(ts_hwm) AS v FROM loom.memory_spelling_freq"
+        " WHERE org = '' AND namespace = '' AND word = '' AND spelling = ''"
+    )
+    for _ in range(60):
+        await ch.execute(f"SYSTEM REFRESH VIEW {VIEW}")
+        await ch.execute(f"SYSTEM WAIT VIEW {VIEW}")
+        if int((await ch.query_one(hwm))["v"] or 0) >= version:
+            return
+        await asyncio.sleep(1)
+    raise AssertionError(f"no refresh pass folded past {version}")
+
+
+def _memory_row(ch: Any, ns: str, user: str, key: str) -> None:
+    ch.insert(
+        "loom.memory",
+        [[ORG, ns, "a", user, "s", key, "fact", "a note", 1, []]],
+        column_names=[*_MEMORY_IDENTITY, "memory_type", "value", "version", "tags"],
+    )
+
+
+async def _residue(ch: Any, user: str) -> dict[str, int]:
+    return await census.table_residue(ORG, "user_id", user, ch=ch, spellings=[user])
+
+
+async def _retire(ch: Any, user: str) -> None:
+    with erasure_mutations.step_scope("memory.retire"):
+        await graph_steps.retire_memory_by_user(ORG, user, ch=ch)
+
+
 def _served_status_rows(ch: Any, ns: str) -> None:
     """Rows of every status and of the types a default search leaves out, deleted
     rows, rows without a vector and re-versioned keys."""
@@ -243,7 +275,7 @@ async def test_the_refresh_folds_the_served_rows(ch_client, ach, ns):
     _insert(
         ch_client, ns, [("e", "the DATALAKECATALOG engine", "u", "s", now)], memory_type="episodic"
     )
-    await _fold_spellings_past(ach, ORG, [ns])
+    await _fold_past(ach, now)
     folded = await _rollup(ach, ns, ["datalakecatalog"])
     assert folded == {"DataLakeCatalog": 3}
     await _rebuild(ach, ns)
@@ -291,32 +323,91 @@ async def test_the_whole_namespace_lookup_is_one_read_of_the_rollup(ch_client, a
 
 
 async def test_a_user_erasure_leaves_no_spelling_only_that_user_wrote(ch_client, ach, ns):
-    # Written just before the erasure: no pass has folded the live versions yet, and
-    # one that runs after the rebuild must not fold them either.
+    # Written just before the erasure: no pass has folded the live versions yet, and one
+    # that runs after the rebuild finds none of them, as the erasure deleted them.
+    user = f"alice-{uuid.uuid4().hex[:6]}"
     now = time.time_ns()
+    _memory_row(ch_client, ns, user, "a0")
     _insert(
         ch_client,
         ns,
-        [(f"a{i}", "the DataLakeCatalog engine", "alice", "s", now) for i in range(2)],
+        [(f"a{i}", "the DataLakeCatalog engine", user, "s", now) for i in range(2)],
     )
-    _insert(ch_client, ns, [("b1", "the PREWHERE clause", "bob", "s", now)])
-    _insert(ch_client, ns, [("b2", "the DataLakeCatalog engine", "bob", "s", now)])
+    # bob's rows are newer than any of alice's: a pass that folds past them reads every
+    # version as old as hers
+    _insert(ch_client, ns, [("b1", "the PREWHERE clause", "bob", "s", now + 2)])
+    _insert(ch_client, ns, [("b2", "the DataLakeCatalog engine", "bob", "s", now + 2)])
     await _rebuild(ach, ns)
     tokens = ["datalakecatalog", "prewhere"]
     assert await _rollup(ach, ns, tokens) == {"DataLakeCatalog": 3, "PREWHERE": 1}
     # alice deleted her keys just before the erasure: each key's newest version is
-    # tombstoned and its older live version is still there for a pass to fold.
-    rows = [(f"a{i}", "the DataLakeCatalog engine", "alice", "s", now + 1) for i in range(2)]
+    # tombstoned and its older live version is still there, which the erasure deletes too.
+    rows = [(f"a{i}", "the DataLakeCatalog engine", user, "s", now + 1) for i in range(2)]
     erased_at = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     _insert(ch_client, ns, rows, status="tombstoned", tombstoned_at=erased_at)
+    with erasure_mutations.step_scope("memory_embeddings.tombstone"):
+        assert await graph_steps.delete_search_rows_by_user(ORG, user, ch=ach) == 4
+    await _retire(ach, user)
     # bob's own DataLakeCatalog row stays; alice's two leave the count.
-    assert await rebuild_spellings_by_user(ORG, "alice", ch=ach) > 0
     assert await _rollup(ach, ns, tokens) == {"DataLakeCatalog": 1, "PREWHERE": 1}
-    # Every pass from here on reads rows old enough to hold alice's live versions.
-    await _fold_spellings_past(ach, ORG, [ns])
+    await _fold_past(ach, now + 2)
     assert await _rollup(ach, ns, tokens) == {"DataLakeCatalog": 1, "PREWHERE": 1}
-    residue = await census.table_residue(ORG, "user_id", "alice", ch=ach, spellings=["alice"])
-    assert residue[TABLE] == 0
+    assert (await _residue(ach, user))[TABLE] == 0
+
+
+async def test_memory_retire_deletes_a_search_row_of_the_user_written_since_before_it_rebuilds(
+    ch_client, ach, ns
+):
+    # A write of alice's that lands after `memory_embeddings.tombstone`: `memory.retire`
+    # deletes her search row before it rebuilds the counts, while her memory row still names
+    # the namespace.
+    user = f"alice-{uuid.uuid4().hex[:6]}"
+    _memory_row(ch_client, ns, user, "a1")
+    _insert(ch_client, ns, [("a1", "the PREWHERE clause", user, "s", 1)])
+    _insert(ch_client, ns, [("b1", "the PREWHERE clause", "bob", "s", 1)])
+    await _rebuild(ach, ns)
+    with erasure_mutations.step_scope("memory_embeddings.tombstone"):
+        await graph_steps.delete_search_rows_by_user(ORG, user, ch=ach)
+    _memory_row(ch_client, ns, user, "a2")
+    _insert(ch_client, ns, [("a2", "a Zyxwvutq note", user, "s", 2)])
+    await _rebuild(ach, ns)  # as a refresh pass folds it
+    await _retire(ach, user)
+    assert await _rollup(ach, ns, ["prewhere", "zyxwvutq"]) == {"PREWHERE": 1}
+    residue = await _residue(ach, user)
+    assert (residue["loom.memory_embeddings"], residue[TABLE]) == (0, 0)
+
+
+async def test_a_search_row_written_during_memory_retire_reruns_it_alone(ch_client, ach, ns):
+    # A write of alice's that lands while `memory.retire` runs, after it deleted her search
+    # rows: her memory row goes with the step's last delete, her search row stays and a pass
+    # folds it. The census reruns `memory.retire` alone, which reads the namespace from that
+    # row before it deletes it, then rebuilds the counts.
+    user = f"alice-{uuid.uuid4().hex[:6]}"
+    _memory_row(ch_client, ns, user, "a1")
+    _insert(ch_client, ns, [("a1", "the PREWHERE clause", user, "s", 1)])
+    _insert(ch_client, ns, [("b1", "the PREWHERE clause", "bob", "s", 1)])
+    await _rebuild(ach, ns)
+    with erasure_mutations.step_scope("memory_embeddings.tombstone"):
+        await graph_steps.delete_search_rows_by_user(ORG, user, ch=ach)
+    await _retire(ach, user)
+    tokens = ["prewhere", "zyxwvutq"]
+    assert await _rollup(ach, ns, tokens) == {"PREWHERE": 1}
+    _insert(ch_client, ns, [("a2", "a Zyxwvutq note", user, "s", 2)])
+    await _rebuild(ach, ns)
+    assert await _rollup(ach, ns, tokens) == {"PREWHERE": 1, "Zyxwvutq": 1}
+    # what `code_links.delete` removed: the link queue row the memory row's insert wrote
+    ch_client.command(
+        "DELETE FROM loom.memory_code_link_queue"
+        " WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": ORG, "ns": ns},
+    )
+    residue = await _residue(ach, user)
+    assert residue["loom.memory_embeddings"] == 1 and residue[TABLE] > 0
+    assert census.steps_to_reopen(residue, "user_id") == {"memory.retire"}
+    await _retire(ach, user)
+    assert await _rollup(ach, ns, tokens) == {"PREWHERE": 1}
+    residue = await _residue(ach, user)
+    assert (residue["loom.memory_embeddings"], residue[TABLE]) == (0, 0)
 
 
 async def test_memory_retire_rebuilds_the_counts_after_deleting_a_summary_written_since(

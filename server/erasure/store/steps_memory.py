@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import datetime
 from itertools import groupby
 from typing import Any, NamedTuple
@@ -223,13 +223,10 @@ class RefreshGrantMissing(Exception):
     """The ClickHouse user lost SYSTEM REFRESH VIEW after boot."""
 
 
-async def _wait_refresh(ch: _CHClient, view: str, *, start: bool = False) -> None:
+async def _wait_refresh(ch: _CHClient, view: str) -> None:
     """Wait until `view`'s running refresh, if any, has finished: a pass that read rows
-    before the step's scope left them has committed by then. With `start`, start a
-    pass first and wait for it."""
+    before the step's scope left them has committed by then."""
     try:
-        if start:
-            await ch.execute(f"SYSTEM REFRESH VIEW {view}")
         await ch.execute(f"SYSTEM WAIT VIEW {view}")
     except DatabaseError as e:
         if error_code(e) == ACCESS_DENIED:
@@ -826,20 +823,6 @@ TERM_AGGREGATE_TABLES: tuple[str, ...] = (
 )
 
 
-# The newest version of the search rows of some namespaces.
-_NEWEST_SEARCH_VERSION = (
-    "SELECT max(version) AS v FROM loom.memory_embeddings WHERE org = {org:String} AND " + NS_IN
-)
-# How long a step waits for the spelling refresh to fold past the erased rows, starting
-# a pass each second: two of the view's one-minute periods (migration 217), so a
-# scheduled pass also runs within it.
-_SPELLING_FOLD_WAIT_S = 120.0  # not a setting: follows the view's schedule
-
-
-class SpellingFoldBehind(Exception):
-    """The spelling refresh did not fold past the erased rows within the wait."""
-
-
 class SpellingClaimBusy(StepClaimBusy):
     """A namespace's spelling rebuild claim stayed taken past the step's wait."""
 
@@ -850,28 +833,6 @@ class SpellingClaimBusy(StepClaimBusy):
             holder=holder,
             saga=saga,
         )
-
-
-async def _fold_spellings_past(ch: _CHClient, org: str, namespaces: list[str]) -> None:
-    """Return once the spelling refresh has folded every search row the namespaces hold. A
-    pass reads rows by version, without FINAL, once they are 10 s old, so one that was
-    running when the erasure's delete landed may have read the deleted rows: each try starts
-    a pass and waits for it, until one has folded past the newest version."""
-    params = {"org": org, "ns": namespaces}
-    # The rows may have been written, and the pass committed, on another replica.
-    with sequential_reads():
-        row = await ch.query_one(_NEWEST_SEARCH_VERSION, params=params)
-    newest = int((row or {}).get("v") or 0)
-    deadline = time.monotonic() + _SPELLING_FOLD_WAIT_S
-    while True:
-        await _wait_refresh(ch, spelling_rollup_sql.VIEW, start=True)
-        with sequential_reads():
-            row = await ch.query_one(spelling_rollup_sql.FOLDED_UP_TO_SQL)
-        if int((row or {}).get("v") or 0) >= newest:
-            return
-        if time.monotonic() > deadline:
-            raise SpellingFoldBehind(f"no spelling refresh folded past {newest}")
-        await asyncio.sleep(1.0)
 
 
 async def _wait_out_rebuilds(ch: _CHClient, org: str, namespaces: list[str]) -> None:
@@ -901,13 +862,14 @@ async def delete_term_aggregates_by_namespace(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Hard-delete a namespace's rows from every term-frequency / doc-stats
-    aggregate and the spelling counts, once the spelling refresh has folded past
-    the namespace's search rows and no rebuild of the spelling counts that may have
-    read them is still running. Returns the total rows deleted across the tables."""
+    """Hard-delete a namespace's rows from every term-frequency / doc-stats aggregate and
+    the spelling counts, once no refresh pass or rebuild of the spelling counts that may
+    have read the namespace's search rows before their delete is still running. Returns the
+    total rows deleted across the tables."""
     ch = ch or _default_client()
     namespaces = [namespace] if isinstance(namespace, str) else list(namespace)
-    await _fold_spellings_past(ch, org, namespaces)
+    # a pass started since the search rows' delete reads none of them
+    await _wait_refresh(ch, spelling_rollup_sql.VIEW)
     await _wait_out_rebuilds(ch, org, namespaces)
     total = 0
     for table in TERM_AGGREGATE_TABLES:
@@ -932,26 +894,35 @@ _USER_NAMESPACES = (
 )
 
 
+async def user_namespaces(org: str, user_id: str, *, ch: _CHClient) -> set[str]:
+    """Every namespace that holds a row of the user (`_USER_NAMESPACES`)."""
+    # A row the census counted may have been written on another replica.
+    with sequential_reads():
+        rows = await ch.query_all(_USER_NAMESPACES, params={"org": org, "uid": user_id})
+    return {str(r["namespace"]) for r in rows}
+
+
 async def rebuild_spellings_by_user(
     org: str,
     user_id: str,
     *,
+    deleted_from: Collection[str] = (),
     ch: _CHClient | None = None,
 ) -> int:
-    """Rebuild the spelling counts of every namespace that holds a row of the user from
-    its live rows, so no spelling only the user wrote stays counted. Runs after the
-    steps that delete the user's search rows and those built from them, once the
-    refresh has folded past those rows: no later pass folds them again. The delete and
-    the fold, one range of a namespace's keys a statement, run under each namespace's
-    claim, which every rebuild holds, so no other rebuild's fold that read the user's
-    rows lands after the delete. Returns the roll-up rows deleted; SpellingClaimBusy
-    when a claim stays taken past the wait."""
+    """Rebuild the spelling counts from the live rows of every namespace that holds a row of
+    the user, and of `deleted_from`, those that held one before the caller deleted the
+    user's search rows, so no spelling only the user wrote stays counted. Runs after the
+    steps that delete the user's search rows and those built from them, once a refresh pass
+    that was running when they were deleted has committed: a pass that starts later reads
+    none of them. The delete and the fold, one range of a namespace's keys a statement, run
+    under each namespace's claim, which every rebuild holds, so no other rebuild's fold that
+    read the user's rows lands after the delete. Returns the roll-up rows deleted;
+    SpellingClaimBusy when a claim stays taken past the wait."""
     ch = ch or _default_client()
-    rows = await ch.query_all(_USER_NAMESPACES, params={"org": org, "uid": user_id})
-    namespaces = sorted(str(r["namespace"]) for r in rows)
+    namespaces = sorted(await user_namespaces(org, user_id, ch=ch) | set(deleted_from))
     if not namespaces:
         return 0
-    await _fold_spellings_past(ch, org, namespaces)
+    await _wait_refresh(ch, spelling_rollup_sql.VIEW)
     params = {"org": org, "ns": namespaces}
     saga, _ = current_saga()
     claims = {spelling_rollup_sql.rebuild_claim(org, ns): ns for ns in namespaces}

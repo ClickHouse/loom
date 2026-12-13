@@ -378,15 +378,20 @@ async def test_a_user_erasure_deletes_the_memory_rows_after_the_steps_that_read_
     """`memory.tombstone` and the summaries' step stamp loom.memory, so the cache steps
     between can read the keys; `memory.retire` deletes the summaries and then the
     user's rows."""
-    # and what a summary written since fed, the copies' search rows and the spelling
-    # rebuild (test_erasure_step_order pins them)
+    # and what a summary written since fed, the user's and the copies' search rows and the
+    # spelling rebuild (test_erasure_step_order pins them)
     monkeypatch.setattr(graph_steps, "_SUMMARY_DERIVED_STEPS", ())
 
-    async def none(org: str, user_id: str, *, ch: Any) -> int:
+    async def none(org: str, user_id: str, *, ch: Any, **_kw: Any) -> Any:
         return 0
 
-    monkeypatch.setattr(graph_steps, "delete_shared_embeddings_by_user", none)
-    monkeypatch.setattr(graph_steps, "rebuild_spellings_by_user", none)
+    for step in (
+        "user_namespaces",
+        "delete_embeddings_by_user",
+        "delete_shared_embeddings_by_user",
+        "rebuild_spellings_by_user",
+    ):
+        monkeypatch.setattr(graph_steps, step, none)
     pairs = ("namespace, memory_key FROM", [{"namespace": "ns", "memory_key": "k1"}])
     ch = StubCH()
     ch.query_one_returns.append({"n": 1})

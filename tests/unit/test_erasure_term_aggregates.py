@@ -15,17 +15,15 @@ import pytest
 from tests.unit.claims_fake import FakeLockTable
 from tests.unit.clock_fake import ManualClock
 
-_REFRESH = "SYSTEM REFRESH VIEW loom.memory_spelling_freq_refresh"
 _WAIT = "SYSTEM WAIT VIEW loom.memory_spelling_freq_refresh"
 _SAMPLE = "SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory_embeddings"
 
 
 class _FakeCH:
     """Counts per table; `search_rows` the search rows per namespace, of which the sample
-    a rebuild reads holds one in `every` (none when not named),
-    `newest` the namespaces' newest search row version, `folded` the refresh's
-    high-water mark at each read, `held` the live rebuild claim each read of the lease
-    table finds (none once they run out) and `holder` who holds it."""
+    a rebuild reads holds one in `every` (none when not named), `held` the live rebuild
+    claim each read of the lease table finds (none once they run out) and `holder` who
+    holds it."""
 
     def __init__(
         self,
@@ -33,16 +31,12 @@ class _FakeCH:
         namespaces: tuple[str, ...] = (),
         *,
         search_rows: dict[str, int] | None = None,
-        newest: int = 0,
-        folded: tuple[int, ...] = (0,),
         held: tuple[str, ...] = (),
         holder: str = "host-b:2:0b1c2d3e",
     ) -> None:
         self.counts = counts
         self.namespaces = namespaces
         self.search_rows = search_rows or {}
-        self.newest = newest
-        self.folded = list(folded)
         self.held = list(held)
         self.holder = holder
         self.executed: list[tuple[str, dict[str, Any]]] = []
@@ -51,10 +45,6 @@ class _FakeCH:
     async def query_one(
         self, sql: str, params: dict[str, Any] | None = None
     ) -> dict[str, Any] | None:
-        if "max(version)" in sql:
-            return {"v": self.newest}
-        if "max(ts_hwm)" in sql:
-            return {"v": self.folded.pop(0) if len(self.folded) > 1 else self.folded[0]}
         if "SELECT holder" in sql and "loom._migration_lock" in sql:
             return {"holder": self.holder, "stale": False}
         if "loom._migration_lock" in sql:
@@ -124,11 +114,6 @@ class _LockedCH(FakeLockTable):
             return []
         return await super().query_all(sql, params)
 
-    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-        if "max(version)" in sql or "max(ts_hwm)" in sql:
-            return {"v": 0}
-        return await super().query_one(sql, params)
-
     async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
         from server.core.ch import statement_timeout_var
 
@@ -169,9 +154,9 @@ def test_every_aggregate_table_is_deleted_by_namespace_and_empty_ones_are_skippe
     n = asyncio.run(delete_term_aggregates_by_namespace("o", "ns", ch=ch))
     assert n == 130
     assert ch.counted == list(TERM_AGGREGATE_TABLES)  # every table counted, in order
-    # A spelling pass that folds past the namespace's rows ends first.
-    refresh, wait, *deletes = ch.executed
-    assert (refresh[0], wait[0]) == (_REFRESH, _WAIT)
+    # A spelling pass that may have read the namespace's deleted rows ends first.
+    wait, *deletes = ch.executed
+    assert wait[0] == _WAIT
     deleted = [sql.split("ALTER TABLE ")[1].split(" ")[0] for sql, _ in deletes]
     assert deleted == [
         "loom.memory_term_freq",
@@ -220,8 +205,8 @@ def test_a_user_erasure_rebuilds_the_spelling_counts_of_the_users_namespaces(
     )
     _claims(monkeypatch, ch)
     assert asyncio.run(rebuild_spellings_by_user("o", "alice", ch=ch)) == 40
-    refresh, wait, take_a, take_b, delete, *folds, release_b, release_a = ch.executed
-    assert (refresh[0], wait[0]) == (_REFRESH, _WAIT)
+    wait, take_a, take_b, delete, *folds, release_b, release_a = ch.executed
+    assert wait[0] == _WAIT
     # After the wait, one delete over every namespace, under every namespace's claim,
     # taken in order, then each namespace's fold, a statement per range of about 200k of
     # its rows, cut at its sampled keys.
@@ -265,6 +250,19 @@ def test_the_user_saga_rebuilds_the_spelling_counts_after_the_search_rows_leave(
         assert names.index(before) < at, before
 
 
+def test_a_live_search_row_of_the_user_reruns_memory_retire_alone() -> None:
+    # `memory_embeddings.tombstone` would delete the row first, and with it what names its
+    # namespace for the rebuild
+    from server.erasure.store import census
+
+    residue = {"loom.memory_embeddings": 1, "loom.memory_spelling_freq": 2}
+    assert census.steps_to_reopen(residue, "user_id") == {"memory.retire"}
+    assert census.steps_to_reopen(residue, "namespace") == {
+        "memory_embeddings.tombstone",
+        "term_aggregates.delete",
+    }
+
+
 def _clocked(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     from server.erasure.store import steps_memory
 
@@ -274,38 +272,17 @@ def _clocked(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     return clock
 
 
-def test_the_spelling_steps_wait_until_the_refresh_folds_past_the_newest_row(
+def test_a_user_rebuild_also_rebuilds_the_namespaces_read_before_the_delete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A pass folds a row once it is 10 s old and reads no FINAL: one running when the
-    # erasure's delete landed could fold the deleted rows after the rebuild's delete unless
-    # a pass got past them.
+    # The user's rows name "a"; "b" was named only by a search row the step has deleted.
     from server.erasure.store.steps_memory import rebuild_spellings_by_user
 
-    clock = _clocked(monkeypatch)
-    ch = _FakeCH({"loom.memory_spelling_freq": 2}, ("a",), newest=10, folded=(5, 9, 10))
+    ch = _FakeCH({"loom.memory_spelling_freq": 4}, namespaces=("a",))
     _claims(monkeypatch, ch)
-    assert asyncio.run(rebuild_spellings_by_user("o", "alice", ch=ch)) == 2
-    sqls = [sql for sql, _ in ch.executed]
-    assert sqls[:6] == [_REFRESH, _WAIT] * 3
-    assert sqls[7].startswith("ALTER TABLE loom.memory_spelling_freq DELETE")
-    assert clock.sleeps == [1.0, 1.0]
-
-
-def test_a_refresh_that_never_folds_past_the_rows_fails_the_step(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.erasure.store.steps_memory import (
-        SpellingFoldBehind,
-        delete_term_aggregates_by_namespace,
-    )
-
-    _clocked(monkeypatch)
-    ch = _FakeCH({"loom.memory_spelling_freq": 2}, newest=10, folded=(5,))
-    with pytest.raises(SpellingFoldBehind):
-        asyncio.run(delete_term_aggregates_by_namespace("o", "ns", ch=ch))
-    # Nothing is deleted: the saga retries the step.
-    assert not any(sql.startswith("ALTER TABLE") for sql, _ in ch.executed)
+    assert asyncio.run(rebuild_spellings_by_user("o", "alice", deleted_from={"b"}, ch=ch)) == 4
+    (delete,) = [p for sql, p in ch.executed if sql.startswith("ALTER TABLE")]
+    assert delete["ns"] == ["a", "b"]
 
 
 def test_a_namespace_erasure_waits_out_a_rebuild_that_holds_the_namespace(
@@ -411,13 +388,16 @@ async def test_a_rebuild_cut_off_mid_fold_leaves_its_claims_to_expire(
 def test_memory_retire_rebuilds_the_spellings_after_the_search_rows_written_since(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A summary written since `consolidated.tombstone`, or a copy promoted since
-    # `memory_embeddings.tombstone`, loses its search row first. Every run rebuilds, so a
-    # rerun after a failed rebuild, which finds nothing left to delete, still does, and
-    # before the user's rows, which name the namespaces, are deleted.
+    # A summary written since `consolidated.tombstone`, a row of the user or a copy written
+    # since `memory_embeddings.tombstone`, loses its search row first. Every run rebuilds,
+    # so a rerun after a failed rebuild, which finds nothing left to delete, still does, and
+    # before the user's rows, which name the namespaces, are deleted. The namespaces are
+    # read first too: on a rerun for a search row written since, that row may be all that
+    # names its namespace.
     from server.erasure.store import steps_graph
 
     calls: list[str] = []
+    rebuilt: dict[str, Any] = {}
 
     def step(name: str, result: Any = 0) -> Any:
         async def run(*_a: Any, **_kw: Any) -> Any:
@@ -426,10 +406,17 @@ def test_memory_retire_rebuilds_the_spellings_after_the_search_rows_written_sinc
 
         return run
 
+    async def rebuild(*_a: Any, deleted_from: Any, **_kw: Any) -> int:
+        calls.append("rebuild_spellings_by_user")
+        rebuilt["deleted_from"] = deleted_from
+        return 0
+
     monkeypatch.setattr(steps_graph, "_retire_summaries", step("summaries", (0, [])))
+    monkeypatch.setattr(steps_graph, "user_namespaces", step("user_namespaces", {"a"}))
+    monkeypatch.setattr(steps_graph, "rebuild_spellings_by_user", rebuild)
     for name in (
+        "delete_embeddings_by_user",
         "delete_shared_embeddings_by_user",
-        "rebuild_spellings_by_user",
         "tombstone_scoped",
         "delete_llm_response_cache_by_user",
         "delete_ask_precedents_by_user",
@@ -440,5 +427,7 @@ def test_memory_retire_rebuilds_the_spellings_after_the_search_rows_written_sinc
     monkeypatch.setattr(steps_graph, "_SUMMARY_DERIVED_STEPS", ())
     asyncio.run(steps_graph.retire_memory_by_user("o", "alice", ch=object()))
     at = calls.index("rebuild_spellings_by_user")
+    assert calls[0] == "user_namespaces" and rebuilt == {"deleted_from": {"a"}}
+    assert calls.index("summaries") < calls.index("delete_embeddings_by_user") < at
     assert calls.index("summaries") < calls.index("delete_shared_embeddings_by_user") < at
     assert calls.index("tombstone_scoped") < at < calls.index("delete_memory_by_user")
