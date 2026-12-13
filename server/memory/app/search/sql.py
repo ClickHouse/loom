@@ -104,20 +104,41 @@ def anchor_pool_sql(where_sql: str) -> str:
     and scope so the post-fusion belt can judge the row in process. `where_sql` is
     `_anchor_pool_where` plus the anchor terms.
 
-    The inner read ranks by the bare distance alone, the one sort the codes-first read
-    serves (`vector_search_settings`); the outer one puts rows that tie on distance in row
-    order. Exact, the inner read takes every row that ties with the pool's last and the
-    outer one cuts the pool, so rows that hold one value are taken in row order. The
-    codes-first read does not serve `WITH TIES`, and it returns the rows its codes kept:
-    of rows that hold one value any number can be missing, wherever they rank, as on
-    every codes-first read. Those it returns come in row order."""
+    Exact, one sort takes the pool: by distance, then in row order, so rows that hold one
+    value, which tie on distance, are taken in row order, and the sort keeps no more rows
+    than the pool has. A second sort key is a shape the codes-first read does not serve
+    (`vector_search_settings`), so where the codes apply the inner read ranks by the bare
+    distance alone and the outer one puts the rows it took in row order where they tie. It
+    returns the rows its codes kept: of rows that hold one value any number can be missing,
+    wherever they rank, as on every codes-first read."""
     codes_sql = vector_search_settings(table="loom.memory_embeddings")
-    if codes_sql:
-        taken, pool = "{limit:UInt32}", ""
-    else:
-        taken, pool = "{limit:UInt32} WITH TIES", "LIMIT {limit:UInt32}"
+    if not codes_sql:
+        return f"""
+                SELECT e.memory_key AS memory_key,
+                       e.memory_type AS memory_type,
+                       e.content_excerpt AS content_excerpt,
+                       1.0 - cosineDistance(e.embedding, {{qv:Array(Float32)}}) AS similarity,
+                       toString(coalesce(e.temporal_anchor, toDateTime(0))) AS temporal_anchor,
+                       e.temporal_confidence AS temporal_confidence,
+                       toString(coalesce(e.valid_at, toDateTime(0))) AS valid_at,
+                       e.session_id AS session_id,
+                       ifNull(e.source_resource_id, '') AS source_resource_id,
+                       e.tags AS tags,
+                       e.agent AS agent,
+                       e.user_id AS user_id,
+                       e.version AS version,
+                       e.status AS status,
+                       e.content_sha256 AS content_sha256,
+                       e.scope AS scope
+                FROM loom.memory_embeddings AS e FINAL
+                WHERE {where_sql}
+                -- rows that hold one value tie on distance: take them in row order
+                ORDER BY cosineDistance(e.embedding, {{qv:Array(Float32)}}) ASC,
+                         e.agent, e.user_id, e.session_id, e.memory_key
+                LIMIT {{limit:UInt32}}
+            """
     return f"""
-                SELECT *
+                SELECT * EXCEPT (distance)
                 FROM (
                     SELECT e.memory_key AS memory_key,
                            e.memory_type AS memory_type,
@@ -139,11 +160,10 @@ def anchor_pool_sql(where_sql: str) -> str:
                     FROM loom.memory_embeddings AS e FINAL
                     WHERE {where_sql}
                     ORDER BY distance ASC
-                    LIMIT {taken}
+                    LIMIT {{limit:UInt32}}
                 )
-                -- rows that hold one value tie on distance: take them in row order
+                -- the rows the codes kept: those that tie on distance go in row order
                 ORDER BY distance ASC, agent, user_id, session_id, memory_key
-                {pool}
                 {codes_sql}
             """
 

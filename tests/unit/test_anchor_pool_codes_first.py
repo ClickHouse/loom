@@ -1,7 +1,6 @@
 """The anchor pool reads the codes first: its inner read ranks by a bare distance, the
 one sort ClickHouse serves from the codes, and its outer read settles the row order of
-rows that tie on distance. Exact, the inner read takes every row that ties with the
-pool's last, so the pool is cut in row order."""
+rows that tie on distance. Exact, it is one read with one sort and one LIMIT."""
 
 from __future__ import annotations
 
@@ -35,7 +34,7 @@ def _text(statement: str) -> str:
     return " ".join(" ".join(lines).split())
 
 
-_INNER = "FROM loom.memory_embeddings AS e FINAL WHERE e.org = {org:String} ORDER BY distance ASC "
+_FROM = "FROM loom.memory_embeddings AS e FINAL WHERE e.org = {org:String} "
 _ROW_ORDER = " ) ORDER BY distance ASC, agent, user_id, session_id, memory_key"
 
 
@@ -45,13 +44,20 @@ def test_codes_first_the_inner_read_has_one_bare_sort_key_and_the_pools_limit(
     text = _text(anchor_pool_sql("e.org = {org:String}"))
     assert "cosineDistance(e.embedding, {qv:Array(Float32)}) AS distance," in text
     # nothing between the sort and the LIMIT, and no WITH TIES: the shape the codes serve
-    assert _INNER + "LIMIT {limit:UInt32}" + _ROW_ORDER + " SETTINGS " in text
+    assert _FROM + "ORDER BY distance ASC LIMIT {limit:UInt32}" + _ROW_ORDER + " SETTINGS " in text
     assert text.endswith(_CODES) and text.count("LIMIT") == 1
+    # the pool's rows have the columns of the exact read: the distance stays inside
+    assert text.startswith("SELECT * EXCEPT (distance) FROM ( SELECT ")
 
 
 def _exact_form(text: str) -> None:
-    assert _INNER + "LIMIT {limit:UInt32} WITH TIES" + _ROW_ORDER + " LIMIT {limit:UInt32}" in text
-    assert "SETTINGS" not in text
+    """One read: the distance, then the row order, then the pool's LIMIT, so the sort
+    keeps no more rows than the pool has however many tie."""
+    assert text.endswith(
+        _FROM + "ORDER BY cosineDistance(e.embedding, {qv:Array(Float32)}) ASC,"
+        " e.agent, e.user_id, e.session_id, e.memory_key LIMIT {limit:UInt32}"
+    )
+    assert text.count("SELECT") == 1 and "WITH TIES" not in text and "SETTINGS" not in text
 
 
 def test_a_server_without_the_codes_setting_reads_the_pool_exact() -> None:
