@@ -50,6 +50,18 @@ test("completeBody never credits memories and maps the end reason", () => {
   assert.equal(statusFor("prompt_input_exit"), "completed");
 });
 
+test("completeBody carries store_writes", () => {
+  // The counts lib/store-writes.mjs kept, which loom-run reads at SessionEnd.
+  const counts = { client: "claude-code", loom: 1, native: null, harness: null };
+  const on = { off: false, everOff: false, spans: [] };
+  const end = { session_id: "sw1", reason: "exit" };
+  assert.deepEqual(completeBody(scope, end, "x", {}, [], on, counts).metadata.store_writes, counts);
+  assert.equal("store_writes" in completeBody(scope, end, "x", {}, [], on, null).metadata, false);
+  // A session that ever went off sends none.
+  const once = { off: false, everOff: true, spans: [[1, 2]] };
+  assert.equal("store_writes" in completeBody(scope, end, "x", {}, [], once, counts).metadata, false);
+});
+
 test("lastAssistantText picks the final non-sidechain text block", () => {
   const objs = [
     { type: "user", message: { content: "hi" } },

@@ -13,7 +13,6 @@ import { switchesShown } from "./shown-notices.mjs";
 import {
   bookmarkBranch,
   buildingLine,
-  checkoutDir,
   codeArbitration,
   codeScopeLine,
   headerMay,
@@ -36,6 +35,7 @@ import { HEADER, tokensOf } from "../lib/attention.mjs";
 import { writeRecording } from "../lib/recording.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { SWITCHES_LINE } from "../lib/session-switches.mjs";
+import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { processIdentity, projectReceiptKey } from "../lib/mcp-project.mjs";
 import {
   dropClaim,
@@ -46,7 +46,7 @@ import {
   readCache,
   writeCache,
 } from "../lib/repo-scope.mjs";
-import { askedStatePath, repoIdentity, writePrivateFile } from "../lib/loom-client.mjs";
+import { askedStatePath, checkoutDir, repoIdentity, writePrivateFile } from "../lib/loom-client.mjs";
 import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { installPointers } from "../lib/plugin-options.mjs";
@@ -621,8 +621,13 @@ function receiptKey(endpoint, session = "s1") {
 
 /** Run the hook for a session in `cwd`; `processCwd` is the hook process's
  *  own folder, which a detached child it starts keeps; `shown` false leaves
- *  the switches notice unshown on the machine. */
-function startSession(url, cwd, home, { client, env = {}, source, processCwd = home, shown = true } = {}) {
+ *  the switches notice unshown on the machine; `payload` adds to its input. */
+function startSession(
+  url,
+  cwd,
+  home,
+  { client, env = {}, source, processCwd = home, shown = true, payload = {} } = {},
+) {
   if (shown) switchesShown(home);
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [HOOK, "SessionStart", ...(client ? [client] : [])], {
@@ -641,7 +646,13 @@ function startSession(url, cwd, home, { client, env = {}, source, processCwd = h
     child.stdout.on("data", (c) => (out += c));
     child.on("close", () => resolve(out));
     child.stdin.end(
-      JSON.stringify({ cwd, session_id: "s1", hook_event_name: "SessionStart", ...(source ? { source } : {}) }),
+      JSON.stringify({
+        cwd,
+        session_id: "s1",
+        hook_event_name: "SessionStart",
+        ...(source ? { source } : {}),
+        ...payload,
+      }),
     );
   });
 }
@@ -2193,4 +2204,24 @@ test("session start passes recordRoot to startSession", async (t) => {
   const codex = checkout(t);
   await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
   assert.equal(record(codex.home).main_root, "", "no reader needs Codex's");
+});
+
+test("session start begins the store-write counts of a new session, a fork its host starts as a resume included", async (t) => {
+  const { home, dir } = checkout(t, null);
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const counted = (sid) => fs.existsSync(sessionStatePath("store-writes", sid, { ext: ".log", tmp: home }));
+  // A resume of a session this machine never counted stays uncounted.
+  await startSession(loom.url, dir, home, { source: "resume" });
+  assert.equal(counted("s1"), false);
+  await startSession(loom.url, dir, home, { source: "startup", payload: { session_id: "s2" } });
+  assert.equal(counted("s2"), true);
+  // `--resume s1 --fork-session`: a new id whose transcript starts with s1's rows.
+  const transcript = path.join(home, "fork.jsonl");
+  fs.writeFileSync(transcript, `${JSON.stringify({ type: "user", sessionId: "s1" })}\n`);
+  await startSession(loom.url, dir, home, {
+    source: "resume",
+    payload: { session_id: "s3", transcript_path: transcript },
+  });
+  assert.equal(counted("s3"), true);
 });

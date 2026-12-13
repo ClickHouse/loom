@@ -577,6 +577,13 @@ function dirOf(cwd) {
   return typeof cwd === "string" && cwd.trim() ? cwd : process.cwd();
 }
 
+/** The directory the session opened (the payload's `cwd`), else `fallback`:
+ *  hooks start in whatever directory the host chose. */
+export function checkoutDir(payload, fallback = process.cwd()) {
+  const cwd = payload && typeof payload.cwd === "string" ? payload.cwd.trim() : "";
+  return cwd || fallback;
+}
+
 /** One bounded git call's stdout, trimmed unless `raw` (a diff or porcelain
  *  output keeps its bytes); `fallback` when git is missing, the directory is not a
  *  repository, or the call fails, times out or writes past `maxBuffer`. */
