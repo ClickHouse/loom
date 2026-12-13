@@ -220,10 +220,10 @@ class CodeSessionTimelineInput(BaseModel):
 
     _client = field_validator("client")(client_filter)
 
+    # The rule that exactly one of session_id and run_id is given is the handler's: a model
+    # rule would answer a caller before the transport's gates refuse it.
     @model_validator(mode="after")
-    def _one_target(self) -> Self:
-        if bool(self.session_id) == bool(self.run_id):
-            raise ValueError("give exactly one of session_id and run_id")
+    def _session_ids(self) -> Self:
         for name in ("session_id", "compare_with"):
             value = getattr(self, name)
             if value and not _ID.fullmatch(value):

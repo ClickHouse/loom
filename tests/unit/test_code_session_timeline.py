@@ -26,6 +26,7 @@ from server.code.domain import session_timeline as tl
 from server.code.domain.agent_use import Window
 from server.core import request_work
 from server.core.errors import CursorFiltersChangedError, CursorInvalidError
+from server.core.errors import ValidationError as RequestInvalid
 from server.observability import degradations
 from server.settings import settings
 
@@ -571,11 +572,23 @@ def test_a_degraded_answer_is_not_cached(wired: Any, monkeypatch: pytest.MonkeyP
     assert len(repo.asked) == 2 * reads  # the second request reads every statement again
 
 
+@pytest.mark.parametrize("body", [{}, {"session_id": "s1", "run_id": "r1"}])
+def test_the_handler_refuses_neither_or_both_of_session_and_run_before_any_read(
+    wired: Any, body: dict[str, Any]
+) -> None:
+    """The model takes a body that names neither a session nor a run, or both, so the
+    transport's gates answer a caller they refuse before this rule does; the handler
+    refuses it. Fails when the rule is a model's again, or when a statement runs first."""
+    repo = wired(admin={"ns-a"}, own=[ALICE])
+    CodeSessionTimelineInput(org=ORG, **body)
+    with pytest.raises(RequestInvalid, match="give exactly one of session_id and run_id"):
+        ask(**body)
+    assert repo.asked == []
+
+
 @pytest.mark.parametrize(
     ("body", "names"),
     [
-        ({}, "exactly one of session_id and run_id"),
-        ({"session_id": "s1", "run_id": "r1"}, "exactly one of session_id and run_id"),
         ({"session_id": "s1\n"}, "session_id must be"),
         ({"session_id": "s1", "compare_with": "a b"}, "compare_with must be"),
         ({"session_id": "-"}, "session_id '-' marks rows of no session"),

@@ -10163,23 +10163,6 @@ def test_session_timeline_is_shown_to_its_owner_and_maintainers_only(
         with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
             assert c.post("/v1/code.search", json=body, headers=headers).status_code == 422
 
-    refused_call(alice, alice_session)
-    refused_call(alice, "")
-    refused_call(bob, "")
-    # After the calls, so each session's span holds its person's calls that named none.
-    ended = int(time.time() * 1000)
-    _hook_batch(control_plane_url, alice, org, ns, alice_session, [_hook_event(ended, path=path)])
-    _hook_batch(control_plane_url, bob, org, ns, bob_session, [_hook_event(ended)])
-    run_id = f"run-{tag}"
-    begun = {"org": org, "namespace": ns, "agent": "a", "goal": "replay check"}
-    r = _post(
-        control_plane_url,
-        alice,
-        "run.begin",
-        {**begun, "run_id": run_id, "session_id": alice_session},
-    )
-    assert r.status_code == 200, r.text
-
     def timeline(token: str, **kw: Any) -> httpx.Response:
         body = {"org": org, "since_hours": 1, **kw}
         return _post(control_plane_url, token, "code.session_timeline", body)
@@ -10194,6 +10177,27 @@ def test_session_timeline_is_shown_to_its_owner_and_maintainers_only(
             return out if len(out["steps"]) == steps and out["unattributed"] else None
 
         return wait_until(ready, max_wait=30.0, description=f"the timeline of {kw}")
+
+    # The calls that name no session first, Alice's call in her session last: a call's row
+    # takes its time when it is stored, which is after the call is answered.
+    refused_call(bob, "")
+    refused_call(alice, "")
+    refused_call(alice, alice_session)
+    whole(alice, 2, session_id=alice_session)
+    # After the calls are stored, so each session's span holds its person's calls that
+    # named none and Alice's call comes before the event that closes her session.
+    ended = int(time.time() * 1000)
+    _hook_batch(control_plane_url, alice, org, ns, alice_session, [_hook_event(ended, path=path)])
+    _hook_batch(control_plane_url, bob, org, ns, bob_session, [_hook_event(ended)])
+    run_id = f"run-{tag}"
+    begun = {"org": org, "namespace": ns, "agent": "a", "goal": "replay check"}
+    r = _post(
+        control_plane_url,
+        alice,
+        "run.begin",
+        {**begun, "run_id": run_id, "session_id": alice_session},
+    )
+    assert r.status_code == 200, r.text
 
     own = whole(alice, 3, session_id=alice_session)
     assert (own["own"], own["session_id"], len(own["unattributed"])) == (True, alice_session, 1)

@@ -17,6 +17,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.identity.domain.read_scope import (
+    NARROW_REFUSED_OPS,
     NARROW_SAFE_OPS,
     SCOPED_OPS,
     WHOLE_NAMESPACE,
@@ -197,6 +198,10 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "knowledge.suites.submit_results",
         "knowledge.suites.add_draft",  # nor does a draft: it is the namespace's
         "knowledge.suites.dismiss_drafts",
+        "code.agent_use",  # an agent-use row carries its principal: no read filters by user
+        "code.agent_sessions",
+        "code.session_timeline",
+        "code.hook_events",  # the one writer of the rows those three read
     ],
 )
 def test_ops_that_cannot_bound_their_answer_are_refused(name: str) -> None:
@@ -906,11 +911,15 @@ def test_a_bounded_token_may_lift_its_own_lock_and_pin() -> None:
 
 
 def test_every_code_op_is_classified_by_name() -> None:
-    # Some code ops read memory, so a new one must be classified on its own.
+    # Some code ops read memory, so a new one must be classified on its own: served as it
+    # is, served under the scope, or refused.
     assert "code." not in NARROW_SAFE_OPS
     code_ops = {op.name for op in ALL_OPERATIONS if op.name.startswith("code.")}
-    unclassified = sorted(n for n in code_ops if n not in NARROW_SAFE_OPS and n not in SCOPED_OPS)
-    assert not unclassified, unclassified
+    served = {n for n in code_ops if n in NARROW_SAFE_OPS or n in SCOPED_OPS}
+    refused = code_ops & NARROW_REFUSED_OPS
+    assert not sorted(code_ops - served - refused)
+    # One class each: a name in both would read as served and be refused.
+    assert not sorted(served & refused)
 
 
 def test_a_narrowed_namespace_admin_cannot_start_an_erasure(

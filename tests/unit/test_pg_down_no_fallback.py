@@ -270,6 +270,12 @@ EXEMPT: dict[str, str] = {
             "memory.reindex",
             "memory.resolve_orphan_duplicates",
             "memory.sweep_expired",
+            # The caller's open offer, its corrections or its declines, in ClickHouse's
+            # events: none is held, so each answers `not_found` or zero.
+            "memory.user_corrections.accept",
+            "memory.user_corrections.decline",
+            "memory.user_corrections.dismiss",
+            "memory.user_corrections.undecline",
         ),
         _NO_ROW_FOUND,
     ),
