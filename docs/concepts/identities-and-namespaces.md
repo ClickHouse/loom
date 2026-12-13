@@ -375,7 +375,9 @@ than `namespace`:
   rather than run as user `-`. Under `own_session`, ops with no session field
   (`cost.summary`, `memory.outcome`) are therefore always refused. The code-index ops
   (`code.*`) carry a user for attribution only and are admitted; a memory read inside
-  them is refused. Namespace-wide rules (`policy.set`, `policy.delete`,
+  them is refused. The agent-use ops (`code.agent_use`, `code.agent_sessions`,
+  `code.session_timeline` and the hook's `code.hook_events`) are refused: their rows
+  belong to a principal, not to one user. Namespace-wide rules (`policy.set`, `policy.delete`,
   `memory_schema.register` / `propose` / `approve`, `blacklist.*`) need a
   namespace-scoped token, and so does `policy.check`, which evaluates the caller's
   rules over every user's calls. The list is
