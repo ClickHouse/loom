@@ -718,19 +718,24 @@ async def test_a_sweep_under_postgres_begins_at_the_oldest_row_postgres_owes(
     # ClickHouse an older memory row: published after the sweep passed its namespace, the
     # row is older than the next sweep's window. Under ClickHouse a write is in ClickHouse
     # when it answers: the sweep begins now and asks Postgres nothing.
-    from server.core import pg
+    from server.core import org_registry, pg
     from server.memory.app import graph_relink
     from server.memory.store import pg_memory
 
     asked = 0
 
-    async def oldest() -> datetime | None:
+    async def suspended() -> list[str]:
+        return ["paused"]
+
+    async def oldest(refused: list[str]) -> datetime | None:
         nonlocal asked
+        assert refused == ["paused"]  # the orgs the sweep passes hold nothing back
         asked += 1
         return owed
 
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     monkeypatch.setattr(pg_memory, "oldest_owed_row_commit", oldest)
+    monkeypatch.setattr(org_registry, "work_refused", suspended)
     monkeypatch.setattr(graph_relink, "naive_utc_now", lambda: datetime(2031, 5, 1, 10, 0, 0, 5))
     _Store(monkeypatch, [_row("m1", JAZZ)])
     progress = await graph_relink.relink(object(), Cursor(), pages=0)
@@ -749,7 +754,7 @@ async def test_a_pass_the_shut_gate_turns_away_asks_postgres_nothing(
     from server.memory.app import graph_relink
     from server.memory.store import pg_memory
 
-    async def unreachable() -> datetime | None:
+    async def unreachable(refused: list[str]) -> datetime | None:
         raise pg.PostgresUnavailableError("Postgres is unreachable")
 
     async def shut() -> None:

@@ -1723,17 +1723,20 @@ async def oldest_owed_audit_ts() -> datetime | None:
     return value if isinstance(value, datetime) else None
 
 
-async def oldest_owed_row_commit() -> datetime | None:
+async def oldest_owed_row_commit(refused: Sequence[str]) -> datetime | None:
     """The commit time (naive UTC) of the oldest revision whose memory row Postgres still
     owes ClickHouse, or None. Every unsettled delivery owing MEMORY_ROW counts, parked ones
     too (an operator's retry sends them), except one parked with PAYLOAD_CLEARED, which
-    never sends. A row lands dated near its commit, so a ClickHouse reader that filters on
-    `updated_at` must start no later than this."""
+    never sends, and those of the `refused` and deleted orgs, which no claim takes. A row
+    lands dated near its commit, so a ClickHouse reader that filters on `updated_at` must
+    start no later than this."""
     value = await pg.fetchval(
         "SELECT min(r.committed_at) FROM loom.memory_deliveries d "
         "JOIN loom.memory_revisions r USING (org, namespace, seq) "
-        f"WHERE NOT d.settled AND d.targets & {MEMORY_ROW} <> 0 AND d.last_error <> $1",
+        f"WHERE NOT d.settled AND d.targets & {MEMORY_ROW} <> 0 AND d.last_error <> $1 "
+        f"AND {org_registry.pg_refused_sql('d.org', 2)}",
         PAYLOAD_CLEARED,
+        list(refused),
     )
     return to_naive_utc(value) if isinstance(value, datetime) else None
 

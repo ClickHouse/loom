@@ -1037,8 +1037,9 @@ ClickHouse (`pg_memory.oldest_owed_row_commit`). A row published after a sweep p
 namespace is then read by the next one. A parked delivery counts too, since a retry sends
 it, and holds every sweep's start back until it is retried or deleted (`parked_deliveries`
 counts them); one parked because its payload was cleared never sends and does not count.
-Under the ClickHouse authority a write is in ClickHouse when it answers, and a sweep begins
-at its own start.
+Deliveries of a suspended, deleting or deleted org do not count either: no claim takes them,
+and the sweep passes that org's namespaces. Under the ClickHouse authority a write is in
+ClickHouse when it answers, and a sweep begins at its own start.
 
 ### Only durable revisions are published
 

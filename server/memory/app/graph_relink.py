@@ -127,7 +127,7 @@ async def relink(
     if refused is None:  # a shut cell gate: nothing may be taken
         return progress
     if not cursor.began:
-        progress.cursor = replace(cursor, began=await _sweep_start())
+        progress.cursor = replace(cursor, began=await _sweep_start(refused))
     while True:
         at = progress.cursor
         names = await store.namespaces_from(
@@ -152,15 +152,15 @@ async def relink(
             return progress
 
 
-async def _sweep_start() -> str:
+async def _sweep_start(refused: list[str]) -> str:
     """When a sweep starting now begins: now, or under Postgres the commit of the oldest
-    memory row Postgres still owes ClickHouse when that is earlier. A row published after
-    the sweep passed its namespace is then within the next sweep's window; one whose commit
-    the read could not see yet was written just before the read, inside the window's clock
-    margin."""
+    memory row Postgres still owes ClickHouse when that is earlier, leaving out the orgs
+    the sweep passes (`refused`). A row published after the sweep passed its namespace is
+    then within the next sweep's window; one whose commit the read could not see yet was
+    written just before the read, inside the window's clock margin."""
     began = naive_utc_now()
     if pg.enabled():
-        owed = await pg_memory.oldest_owed_row_commit()
+        owed = await pg_memory.oldest_owed_row_commit(refused)
         if owed is not None:
             began = min(began, owed)
     return began.replace(microsecond=0).isoformat()

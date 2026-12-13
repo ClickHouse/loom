@@ -388,8 +388,12 @@ ClickHouse (its search document too when it gets one), its audit row there or in
 replaced, which search still finds until they are retired (for a `high` row, its fence
 hides the served model's vectors meanwhile). One out of attempts is not retried; its
 `last_error` in `loom.memory_deliveries` holds the error's type and its ClickHouse code,
-HTTP status or Postgres SQLSTATE, never its text, which may quote the memory. This
-statement retries one (never a reconcile hold, which `loom reconcile` releases itself):
+HTTP status or Postgres SQLSTATE, never its text, which may quote the memory. Until it is
+retried or released, one that still owes its memory row (`targets` holds 1) and has a
+payload to send starts every `graph_relink` sweep no later than its commit, so each sweep
+reads every row written since then
+([delivery](../architecture/storage-authority.md#delivery)). This statement retries one
+(never a reconcile hold, which `loom reconcile` releases itself):
 
 ```sql
 UPDATE loom.memory_deliveries SET attempts = 0, held = false, lease_until = now() WHERE …
