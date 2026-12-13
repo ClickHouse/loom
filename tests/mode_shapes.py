@@ -451,6 +451,7 @@ P_KEPT: tuple[Kept, ...] = (
                     "memory_record_conflicts",
                     "memory_record_fields",
                     "memory_records",
+                    "memory_user_corrections",
                     "session_summaries",
                     "tasks",
                     "working_memory",

@@ -227,6 +227,7 @@ EXEMPT: dict[str, str] = {
             "memory.record.query",
             "memory.record.write",
             "memory.search_trace_log",
+            "memory.user_corrections.list",
         ),
         _CLICKHOUSE_ROWS,
     ),
