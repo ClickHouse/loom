@@ -87,10 +87,8 @@ def test_the_coding_listing_hints_every_long_reply_tool():
     assert set(LARGE_REPLY_TOOLS) <= names
 
 
-# The listed code tools left at the client's default output limit. A code tool the coding
-# listing or the Codex plugin's wider one adds joins this set, or goes on the coding roster
-# and joins LARGE_REPLY_TOOLS, so a reply paged to MCP_REPLY_MAX_CHARS is never cut to that
-# default unnoticed.
+# Listed code tools whose replies fit the client's default output limit; one that pages to
+# MCP_REPLY_MAX_CHARS joins LARGE_REPLY_TOOLS instead (see the assert message).
 DEFAULT_LIMIT_CODE_TOOLS = {
     "loom_code_ask",
     "loom_code_bisect_candidates",
