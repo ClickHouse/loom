@@ -5,9 +5,12 @@ what is left out, and that a store in a format nobody knows is skipped by name."
 from __future__ import annotations
 
 import json
+import nturl2path
 import shutil
 import sqlite3
+import sys
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -15,35 +18,57 @@ import pytest
 
 from server.cli._transcripts import (
     CLIENT_IDS,
+    checkout_root,
     claude_code,
     client,
     codex,
+    copilot_cli,
+    cursor,
     gemini,
     opencode,
     scan_sessions,
     select_sessions,
+    vscode_copilot,
+    vscode_layout,
 )
-from server.cli._transcripts.model import ScanContext, SessionInfo
+from server.cli._transcripts.model import ScanContext, SessionInfo, Skipped
+from server.cli._transcripts.vscode_layout import path_of, uri_path, user_dir
 from server.identity.app.token_clients import CONFIG_PATHS
 from tests.unit.transcript_source_fixtures import (
     clean_client_env,
+    copilot_events,
+    cursor_agent_messages,
+    cursor_composer,
     gemini_messages,
     iso,
+    ms,
     oc_session,
     project_hash,
+    protobuf_children,
     times,
+    vscode_requests,
+    vscode_state,
+    vscode_user,
     write_claude_session,
     write_codex_session,
+    write_copilot_cli_events,
+    write_cursor_agent_store,
+    write_cursor_state_db,
+    write_cursor_workspace_db,
     write_gemini_json,
     write_gemini_jsonl,
     write_gemini_registry,
     write_opencode_db,
     write_opencode_tree,
+    write_vscode_json,
+    write_vscode_jsonl,
+    write_vscode_workspace,
 )
 
 
 def _ctx(home: Path, **env: str) -> ScanContext:
-    return ScanContext(home, env, "linux", [], say=lambda _t: None)
+    # This OS: VS Code and Cursor keep their user folder where the OS says.
+    return ScanContext(home, env, sys.platform, [], say=lambda _t: None)
 
 
 def _texts(info: SessionInfo, ctx: ScanContext) -> list[tuple[str, str]]:
@@ -293,6 +318,436 @@ def test_opencode_db_path_honours_opencode_db_and_xdg(home: Path, tmp_path: Path
     assert set(_oc(home, OPENCODE_DB="missing.db")[1]) == set()
 
 
+# ---- GitHub Copilot in VS Code ----------------------------------------------------------
+
+
+def _vscode(home: Path, **env: str) -> tuple[ScanContext, dict[str, SessionInfo]]:
+    ctx = _ctx(home, **env)
+    return ctx, {i.session_id: i for i in scan_sessions(ctx, ["vscode"])}
+
+
+def test_vscode_json_v3_skips_hidden_requests(home: Path) -> None:
+    at = times(8)
+    requests = [
+        {
+            "requestId": "r0",
+            "timestamp": ms(at[0]),
+            "message": {"text": "explain the cache", "parts": []},
+            "response": [
+                {"kind": "thinking", "value": "hmm"},
+                {"value": "It keeps "},
+                {"kind": "inlineReference", "inlineReference": {"path": "/x"}},
+                {"kind": "markdownContent", "content": {"value": "hot keys."}},
+            ],
+            "responseTimestamp": ms(at[1]),
+            "modelState": {"value": 1, "completedAt": ms(at[1])},
+        },
+        {"requestId": "r1", "timestamp": ms(at[2]), "message": "hidden", "isHidden": True},
+        {
+            "requestId": "r2",
+            "timestamp": ms(at[3]),
+            "message": "dropped",
+            "response": [{"value": "x"}],
+            "shouldBeRemovedOnSend": {"requestId": "r2"},
+        },
+        {
+            "requestId": "r3",
+            "timestamp": ms(at[4]),
+            "message": "a string message",  # versions before the parts
+            "response": "a bare string answer",
+            "modelState": {"value": 1, "completedAt": ms(at[5])},
+        },
+        {
+            "requestId": "r4",
+            "timestamp": ms(at[6]),
+            "message": {"text": "still answering?"},
+            "response": [{"value": "half an ans"}],
+            "modelState": {"value": 0},
+        },
+    ]
+    write_vscode_json(vscode_user(home), "ws1", "v1", requests)
+    ctx, found = _vscode(home)
+    turns = vscode_copilot.turns(found["v1"], ctx)
+    assert [(t.role, t.content) for t in turns] == [
+        ("user", "explain the cache"),
+        ("assistant", "It keeps hot keys."),
+        ("user", "a string message"),
+        ("assistant", "a bare string answer"),
+        ("user", "still answering?"),
+    ]
+    assert [t.timestamp for t in turns] == [iso(at[i]) for i in (0, 1, 4, 5, 6)]
+    assert [t.native_id for t in turns] == ["r0", "r0", "r3", "r3", "r4"]
+    assert (found["v1"].first_ts, found["v1"].last_ts) == (iso(at[0]), iso(at[6]))
+    assert ctx.skipped == []
+
+
+def test_vscode_jsonl_mutation_log_replay(home: Path) -> None:
+    user = vscode_user(home)
+    first, second, third = vscode_requests(
+        [("user", "one"), ("assistant", "1"), ("user", "two"), ("assistant", "2"), ("user", "3")]
+    )
+    answer = [{"value": "the second answer"}]
+    write_vscode_jsonl(
+        user,
+        "ws1",
+        "log",
+        [
+            {"kind": 0, "v": vscode_state("log", [first])},
+            {"kind": 2, "k": ["requests"], "v": [{**second, "response": [], "modelState": {}}]},
+            {"kind": 1, "k": ["requests", 1, "response"], "v": answer},
+            {"kind": 1, "k": ["requests", 1, "modelState"], "v": second["modelState"]},
+            {"kind": 1, "k": ["customTitle"], "v": "a title"},
+            {"kind": 3, "k": ["customTitle"]},
+        ],
+    )
+    # A push with `i` cuts the array first: the second request is replaced.
+    write_vscode_jsonl(
+        user,
+        "ws1",
+        "cut",
+        [
+            {"kind": 0, "v": vscode_state("cut", [first, second])},
+            {"kind": 2, "k": ["requests"], "v": [third], "i": 1},
+        ],
+    )
+    bad = write_vscode_jsonl(
+        user,
+        "ws1",
+        "bad",
+        [
+            {"kind": 0, "v": vscode_state("bad", [first])},
+            {"kind": 1, "k": ["requests", 5, "response"], "v": answer},  # no request 5
+        ],
+    )
+    ctx, found = _vscode(home)
+    assert set(found) == {"log", "cut"}
+    assert _texts(found["log"], ctx) == [
+        ("user", "one"),
+        ("assistant", "1"),
+        ("user", "two"),
+        ("assistant", "the second answer"),
+    ]
+    assert _texts(found["cut"], ctx) == [("user", "one"), ("assistant", "1"), ("user", "3")]
+    assert ctx.skipped == [Skipped(bad, vscode_copilot.UNKNOWN)]
+
+
+def test_vscode_workspace_copies_dedupe(home: Path) -> None:
+    user = vscode_user(home)
+    at = times(4)
+    short = vscode_requests(TURNS, start=at[0])
+    longer = vscode_requests([*TURNS, ("user", "and then")], start=at[0])
+    write_vscode_json(user, "old-ws", "s1", short)
+    copy = write_vscode_json(user, "new-ws", "s1", longer)
+    # A `.json` beside the `.jsonl` of the same session is the copy VS Code left behind.
+    write_vscode_json(user, "log-ws", "s2", longer)
+    log = write_vscode_jsonl(user, "log-ws", "s2", [{"kind": 0, "v": vscode_state("s2", short)}])
+    ctx = _ctx(home)
+    assert len(list(vscode_copilot.scan(ctx))) == 3
+    found = {i.session_id: i for i in scan_sessions(ctx, ["vscode"])}
+    assert (found["s1"].path, found["s2"].path) == (copy, log)
+    assert _texts(found["s1"], ctx)[-1] == ("user", "and then")
+    assert _texts(found["s2"], ctx) == TURNS
+
+
+def test_vscode_project_from_working_directory_or_workspace_json(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = vscode_user(home)
+    requests = vscode_requests(TURNS)
+    write_vscode_json(user, "a", "wd", requests, workingDirectory="/work/wd")
+    write_vscode_workspace(user, "b", folder="file:///work/my%20app")
+    write_vscode_json(user, "b", "folder", requests)
+    write_vscode_workspace(user, "c", workspace="file:///work/multi/team.code-workspace")
+    write_vscode_json(user, "c", "multi", requests)
+    write_vscode_workspace(user, "d", folder="vscode-remote://ssh-remote%2Bbox/srv/app")
+    write_vscode_json(user, "d", "remote", requests)
+    write_vscode_json(user, None, "empty", requests)
+    write_vscode_json(vscode_user(home, "Code - Insiders"), "e", "insiders", requests)
+    _, found = _vscode(home)
+    assert {sid: i.project for sid, i in found.items()} == {
+        "wd": "/work/wd",
+        "folder": "/work/my app",
+        "multi": "/work/multi",
+        "remote": "vscode-remote://ssh-remote%2Bbox/srv/app",  # never a folder here
+        "empty": "",
+        "insiders": "",
+    }
+    # Resolved as a path, the URI would lie under the current directory's checkout.
+    monkeypatch.chdir(tmp_path)
+    for root in (Path("/srv/app"), checkout_root(Path.cwd())):
+        assert select_sessions(list(found.values()), under=root) == []
+    for named in ("app", "vscode-remote://ssh-remote%2Bbox/srv/app"):
+        picked = select_sessions(list(found.values()), projects=[named])
+        assert [i.session_id for i in picked] == ["remote"]
+    appdata = tmp_path / "appdata"
+    win = ScanContext(home, {"APPDATA": str(appdata)}, "win32", [], say=lambda _t: None)
+    mac = ScanContext(home, {}, "darwin", [], say=lambda _t: None)
+    xdg = ScanContext(home, {"XDG_CONFIG_HOME": str(tmp_path)}, "linux", [], say=lambda _t: None)
+    linux = ScanContext(home, {}, "linux", [], say=lambda _t: None)
+    assert user_dir(win, "Code") == appdata / "Code" / "User"
+    assert user_dir(linux, "Code") == home / ".config" / "Code" / "User"
+    assert user_dir(mac, "Cursor") == home / "Library" / "Application Support" / "Cursor" / "User"
+    assert user_dir(xdg, "Code") == tmp_path / "Code" / "User"
+
+
+def test_folder_uris_become_local_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    remote = "vscode-remote://ssh-remote%2Bbox/srv/app"
+    parts = {"scheme": "vscode-remote", "authority": "ssh-remote+box", "path": "/srv/app"}
+    assert path_of({**parts, "fsPath": "/srv/app", "external": remote}) == remote
+    assert path_of({**parts, "fsPath": "/srv/app"}) == ""
+    assert path_of({"scheme": "file", "path": "/work/100%25 done"}) == "/work/100%25 done"
+    # Windows: VS Code writes the drive's colon percent-encoded.
+    monkeypatch.setattr(vscode_layout, "url2pathname", nturl2path.url2pathname)
+    assert uri_path("file:///c%3A/Users/me/proj") == "C:\\Users\\me\\proj"
+    assert path_of({"scheme": "file", "path": "/c:/Users/me/proj"}) == "C:\\Users\\me\\proj"
+
+
+# ---- GitHub Copilot CLI -----------------------------------------------------------------
+
+
+def _event(kind: str, eid: str, at: datetime, **data: Any) -> dict[str, Any]:
+    return {"type": kind, "id": eid, "timestamp": iso(at), "parentId": None, "data": data}
+
+
+def test_copilot_cli_events_apply_rewind_and_skip_subagent(home: Path) -> None:
+    at = times(14)
+    events = [
+        *copilot_events("c1", [("user", "first"), ("assistant", "first answer")], start=at[0]),
+        _event("user.message", "u2", at[3], content="rewound away"),
+        _event("assistant.message", "a2", at[4], messageId="m-a2", content="gone too"),
+        _event("session.snapshot_rewind", "rw1", at[5], upToEventId="u2", eventsRemoved=2),
+        _event("user.message", "u3", at[6], content="second"),
+        {**_event("assistant.message", "sub", at[7], content="subagent"), "agentId": "a-1"},
+        {**_event("session.snapshot_rewind", "sub-rw", at[7], upToEventId="u3"), "agentId": "a-1"},
+        {**_event("user.message", "cp", at[8], content="replayed"), "checkpoint": True},
+        {**_event("assistant.message", "eph", at[9], content="streaming"), "ephemeral": True},
+        _event("user.message", "sk", at[10], content="skill prompt", source="skill-review"),
+        _event("user.message", "ag", at[11], content="agent text", agentAuthored=True),
+        _event("user.message", "ap", at[11], content="continue", isAutopilotContinuation=True),
+        _event("assistant.message", "a3", at[12], messageId="m-a3", content="dropped"),
+        _event("session.snapshot_rewind", "rw2", at[13], upToEventId="u3", eventIds=["a3"]),
+        _event("assistant.message", "a4", at[13], messageId="m-a4", content="second answer"),
+    ]
+    write_copilot_cli_events(home, "c1", events)
+    ctx = _ctx(home)
+    [info] = copilot_cli.scan(ctx)
+    assert (info.client, info.session_id, info.project) == ("copilot-cli", "c1", "/work/app")
+    turns = copilot_cli.turns(info, ctx)
+    assert [(t.role, t.content) for t in turns] == [
+        ("user", "first"),
+        ("assistant", "first answer"),
+        ("user", "second"),
+        ("assistant", "second answer"),
+    ]
+    assert [t.native_id for t in turns] == ["c1-m1", "c1-m2", "u3", "m-a4"]
+    assert [t.timestamp for t in turns] == [iso(at[1]), iso(at[2]), iso(at[6]), iso(at[13])]
+    assert ctx.skipped == []
+
+
+def test_copilot_cli_merges_assistant_chunks(home: Path, tmp_path: Path) -> None:
+    at = times(5)
+    moved = tmp_path / "copilot-home"
+    events = [
+        *copilot_events("flat", [("user", "write it")], start=at[0]),
+        _event("assistant.message", "e2", at[2], messageId="m", content="world", chunkIndex=1),
+        _event("assistant.message", "e3", at[3], messageId="m", content="hello ", chunkIndex=0),
+        _event("user.message", "e4", at[4], content="thanks"),
+        # Answers with neither a `messageId` nor an envelope `id` are joined to no other.
+        {"type": "assistant.message", "timestamp": iso(at[4]), "data": {"content": "one"}},
+        {"type": "assistant.message", "timestamp": iso(at[4]), "data": {"content": "two"}},
+    ]
+    events[0]["data"].pop("sessionId")  # the file name names the session
+    write_copilot_cli_events(home, "flat", events, copilot_home=moved, flat=True)
+    write_copilot_cli_events(home, "in-home", copilot_events("in-home", TURNS))
+    ctx = _ctx(home, COPILOT_HOME=str(moved))
+    [info] = copilot_cli.scan(ctx)
+    assert info.session_id == "flat"
+    turns = copilot_cli.turns(info, ctx)
+    assert [(t.role, t.content) for t in turns] == [
+        ("user", "write it"),
+        ("assistant", "hello world"),
+        ("user", "thanks"),
+        ("assistant", "one"),
+        ("assistant", "two"),
+    ]
+    assert turns[1].timestamp == iso(at[2])
+    assert [t.native_id for t in turns[-2:]] == ["", ""]
+    assert [i.session_id for i in copilot_cli.scan(_ctx(home))] == ["in-home"]
+
+
+# ---- Cursor -----------------------------------------------------------------------------
+
+
+def _cursor(home: Path) -> tuple[ScanContext, dict[str, SessionInfo]]:
+    ctx = _ctx(home)
+    return ctx, {i.session_id: i for i in scan_sessions(ctx, ["cursor"])}
+
+
+def test_cursor_composer_headers_order_bubbles(home: Path) -> None:
+    turns = [("user", "why is it slow"), ("assistant", "an N+1 query"), ("user", "fix it")]
+    at = times(3)
+    composer = cursor_composer("c1", turns, start=at[0])
+    tool = {"bubbleId": "c1-tool", "type": 2, "text": "", "toolFormerData": {}}
+    composer.bubbles.insert(2, tool)
+    last = composer.bubbles[3]
+    last["rawText"] = last.pop("text")
+    last.pop("createdAt")
+    last["timestamp"] = ms(at[2])
+    write_cursor_state_db(
+        vscode_user(home, "Cursor"),
+        [composer],
+        rows=[("bubbleId:c1:orphan", b"null"), ("composerData:broken", b"{not json")],
+    )
+    ctx, found = _cursor(home)
+    assert set(found) == {"c1"}
+    got = cursor.turns(found["c1"], ctx)
+    assert [(t.role, t.content) for t in got] == turns
+    assert [t.native_id for t in got] == ["c1-b3", "c1-b2", "c1-b1"]
+    assert [t.timestamp for t in got] == [iso(t) for t in at]
+    assert found["c1"].first_ts == iso(at[0])
+    assert ctx.skipped == []
+
+
+def test_cursor_legacy_inline_conversation(home: Path) -> None:
+    # A value stored as TEXT: its listed size is its bytes, not its characters.
+    text = json.dumps(
+        {"composerId": "text", "conversation": [{"type": 1, "text": "café ✓"}]},
+        ensure_ascii=False,
+    )
+    write_cursor_state_db(
+        vscode_user(home, "Cursor"),
+        [cursor_composer("old", TURNS, inline=True), cursor_composer("draft", [])],
+        rows=[("composerData:text", text)],
+    )
+    ctx, found = _cursor(home)
+    assert set(found) == {"old", "text"}
+    assert _texts(found["old"], ctx) == TURNS
+    assert _texts(found["text"], ctx) == [("user", "café ✓")]
+    assert found["text"].size_bytes == len(text.encode()) > len(text)
+    assert ctx.skipped == []
+
+
+def test_cursor_project_from_composer_headers(home: Path) -> None:
+    user = vscode_user(home, "Cursor")
+    by_bubble = cursor_composer("by-bubble", TURNS, folder="")
+    by_bubble.bubbles[0]["workspaceProjectDir"] = "/work/bubble"
+    by_uri = cursor_composer("by-uri", TURNS, folder="", inline=True)
+    by_uri.bubbles[0]["workspaceUris"] = ["file:///work/uri"]
+    remote = cursor_composer("remote", TURNS, folder="")
+    remote.uri = {
+        "$mid": 1,
+        "scheme": "vscode-remote",
+        "authority": "ssh-remote+box",
+        "path": "/srv/app",
+        "fsPath": "/srv/app",
+        "external": "vscode-remote://ssh-remote%2Bbox/srv/app",
+    }
+    composers = [
+        cursor_composer("by-header", TURNS, folder="/work/header"),
+        cursor_composer("by-workspace", TURNS, folder=""),
+        by_bubble,
+        by_uri,
+        remote,
+        cursor_composer("nowhere", TURNS, folder=""),
+    ]
+    write_cursor_state_db(user, composers)
+    write_cursor_workspace_db(user, "ws1", "/work/older", ["by-workspace", "by-header"])
+    _, found = _cursor(home)
+    assert {sid: i.project for sid, i in found.items()} == {
+        "by-header": "/work/header",
+        "by-workspace": "/work/older",
+        "by-bubble": "/work/bubble",
+        "by-uri": "/work/uri",
+        "remote": "vscode-remote://ssh-remote%2Bbox/srv/app",  # not the local /srv/app
+        "nowhere": "",
+    }
+
+
+def test_cursor_unknown_composer_format_counted(home: Path) -> None:
+    unknown = [
+        (f"composerData:u{i}", json.dumps({"_v": 99, "composerId": f"u{i}", "turns": []}))
+        for i in range(2)
+    ]
+    db = write_cursor_state_db(
+        vscode_user(home, "Cursor"), [cursor_composer("fine", TURNS)], rows=unknown
+    )
+    ctx, found = _cursor(home)
+    assert set(found) == {"fine"}
+    assert ctx.skipped == [Skipped(db, "2 Cursor conversations in an unknown format")]
+
+
+def test_cursor_agent_store_decodes_root_blob(home: Path, tmp_path: Path) -> None:
+    turns = [("user", "add a test"), ("assistant", "added"), ("user", "add a test")]
+    messages = cursor_agent_messages(turns)
+    messages.insert(3, {"role": "tool", "content": [{"type": "tool-result", "result": "ok"}]})
+    [start] = times(1)
+    moved = tmp_path / "cursor-config"
+    write_cursor_agent_store(
+        home, "agent-1", messages, cwd="/work/agent", created_ms=ms(start), config_dir=moved
+    )
+    ctx = _ctx(home, CURSOR_CONFIG_DIR=str(moved))
+    [info] = cursor.scan(ctx)
+    assert (info.client, info.session_id, info.project) == ("cursor", "agent-1", "/work/agent")
+    assert info.first_ts == iso(start)
+    got = cursor.turns(info, ctx)
+    assert [(t.role, t.content) for t in got] == turns  # a repeated message keeps its place
+    assert [(t.timestamp, t.native_id) for t in got] == [("", "")] * 3
+    assert ctx.skipped == []
+    ids = ["ab" * 32, "cd" * 32]
+    # Fields of wire types 0, 1 and 5, and a length-delimited one of another size, are skipped.
+    extra = b"\x10\x05\x1a\x02hi\x11" + b"\x00" * 8 + b"\x1d" + b"\x00" * 4
+    assert cursor.child_ids(protobuf_children(ids, extra=extra)) == ids
+    assert cursor.child_ids(b"\x0b") is None  # wire type 3
+    assert cursor.child_ids(b"\x0a\x20" + b"\x00" * 5) is None  # cut short
+
+
+def test_cursor_agent_reads_a_long_chat_in_batches(home: Path) -> None:
+    """More message ids than one statement binds: the turns come back in root order."""
+    turns = [("user" if i % 2 == 0 else "assistant", f"turn {i}") for i in range(1201)]
+    turns[1100] = turns[3]  # one blob, listed in the first batch and again in the third
+    write_cursor_agent_store(home, "long", cursor_agent_messages(turns))
+    ctx = _ctx(home)
+    [info] = cursor.scan(ctx)
+    assert _texts(info, ctx) == turns
+
+
+def test_cursor_agent_store_removed_after_its_read_ends_no_scan(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """cursor-agent deletes a chat while the scan reads it: the stores after it are
+    still listed."""
+    for agent, cwd in (("a1", "/work/a"), ("a2", "/work/b")):
+        write_cursor_agent_store(home, agent, cursor_agent_messages(TURNS), cwd=cwd)
+    read, removed = cursor._read, list[Path]()
+
+    def read_then_remove(ctx: ScanContext, db: Path, reader: Any) -> Any:
+        got = read(ctx, db, reader)
+        if not removed:
+            db.unlink()
+            removed.append(db)
+        return got
+
+    monkeypatch.setattr(cursor, "_read", read_then_remove)
+    ctx = _ctx(home)
+    assert {i.session_id for i in cursor.scan(ctx)} == {"a1", "a2"}
+    assert len(removed) == 1 and ctx.skipped == []
+
+
+def test_cursor_agent_unwraps_user_query(home: Path) -> None:
+    messages = [
+        {"role": "user", "content": "<user_info>OS: linux</user_info>\nplain question"},
+        *cursor_agent_messages([("user", "the real question"), ("assistant", "an answer")]),
+    ]
+    write_cursor_agent_store(home, "agent-2", messages)
+    ctx = _ctx(home)
+    [info] = cursor.scan(ctx)
+    assert _texts(info, ctx) == [
+        ("user", "plain question"),
+        ("user", "the real question"),
+        ("assistant", "an answer"),
+    ]
+
+
 def _unknown_gemini(home: Path) -> Path:
     path = home / ".gemini" / "tmp" / "app" / "chats" / "session-x.json"
     path.parent.mkdir(parents=True)
@@ -319,12 +774,52 @@ def _unknown_opencode_parts(home: Path) -> Path:
     return path
 
 
+def _unknown_vscode(home: Path) -> Path:
+    return write_vscode_jsonl(vscode_user(home), "ws", "x", [{"kind": 1, "k": [], "v": {}}])
+
+
+def _unknown_vscode_version(home: Path) -> Path:
+    return write_vscode_json(vscode_user(home), "ws", "x", [], version=4)
+
+
+def _unknown_vscode_kind(home: Path) -> Path:
+    lines = [{"kind": 0, "v": vscode_state("x", [])}, {"kind": 4, "k": ["x"]}]
+    return write_vscode_jsonl(vscode_user(home), "ws", "x", lines)
+
+
+def _unknown_vscode_no_session(home: Path) -> Path:
+    return write_vscode_json(vscode_user(home), "ws", "x", [], sessionId=None)
+
+
+def _unknown_copilot(home: Path) -> Path:
+    return write_copilot_cli_events(home, "x", [{"type": "tool.call", "id": "e1", "data": {}}])
+
+
+def _unknown_cursor_store(home: Path) -> Path:
+    path = vscode_user(home, "Cursor") / "globalStorage" / "state.vscdb"
+    path.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE ItemTable (key TEXT UNIQUE, value BLOB)")
+    return path
+
+
+def _unknown_cursor_agent(home: Path) -> Path:
+    return write_cursor_agent_store(home, "x", cursor_agent_messages(TURNS), root=b"\x0b")
+
+
 @pytest.mark.parametrize(
     ("client_id", "write", "reason"),
     [
         ("gemini", _unknown_gemini, "unknown Gemini CLI session format"),
         ("opencode", _unknown_opencode, "unknown opencode database format"),
         ("opencode", _unknown_opencode_parts, "unknown opencode database format"),
+        ("vscode", _unknown_vscode, "unknown VS Code chat session format"),
+        ("vscode", _unknown_vscode_version, "unknown VS Code chat session format"),
+        ("vscode", _unknown_vscode_kind, "unknown VS Code chat session format"),
+        ("vscode", _unknown_vscode_no_session, "unknown VS Code chat session format"),
+        ("copilot-cli", _unknown_copilot, "unknown Copilot CLI session format"),
+        ("cursor", _unknown_cursor_store, "unknown Cursor store format"),
+        ("cursor", _unknown_cursor_agent, "unknown cursor-agent store format"),
     ],
 )
 def test_unknown_format_is_skipped_naming_the_file(
@@ -365,7 +860,15 @@ def test_a_root_that_cannot_be_entered_skips_only_its_client(
 def test_client_ids_are_install_ids_or_copilot_cli() -> None:
     """The ids `--client` takes and `metadata.source` carries are the ids `loom install`
     and the token clients already use, so one tool has one name."""
-    assert CLIENT_IDS == ("claude-code", "codex", "gemini", "opencode")
+    assert CLIENT_IDS == (
+        "claude-code",
+        "codex",
+        "gemini",
+        "opencode",
+        "vscode",
+        "copilot-cli",
+        "cursor",
+    )
     assert all(c in CONFIG_PATHS or c == "copilot-cli" for c in CLIENT_IDS)
     assert len({client(c).label for c in CLIENT_IDS}) == len(CLIENT_IDS)
     assert {c for c in CLIENT_IDS if client(c).plugin} == {"claude-code", "codex"}

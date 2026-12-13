@@ -723,8 +723,9 @@ def _add_shell_client_parsers(sub: Any) -> None:
         help=(
             "Import into Loom's conversation record the sessions coding tools keep on this "
             "machine, a transcript file, or a Claude or ChatGPT export .zip. Sessions of "
-            "Claude Code, Codex, Gemini CLI and opencode are listed unless --apply; --undo "
-            "removes what one earlier run wrote."
+            "Claude Code, Codex, Gemini CLI, opencode, GitHub Copilot (VS Code chat and "
+            "Copilot CLI) and Cursor are listed unless --apply; --undo removes what one "
+            "earlier run wrote."
         ),
     )
     p_ingest.add_argument(
@@ -759,21 +760,23 @@ def _add_shell_client_parsers(sub: Any) -> None:
         default=None,
         help="Path to one transcript file: a Claude Code or Codex .jsonl session, markdown "
         "(`# user` / `# assistant`), a JSON array of {role, content} objects, or a "
-        "Claude/ChatGPT export .zip. Gemini CLI and opencode sessions are found by "
-        "--project, --client and --discover.",
+        "Claude/ChatGPT export .zip. The other clients' sessions are found by --project, "
+        "--client and --discover.",
     )
     p_ingest.add_argument(
         "--discover",
         action="store_true",
         help="List local sessions of every client (Claude Code, Codex, Gemini CLI, "
-        "opencode) by project; with --apply, import them all.",
+        "opencode, VS Code chat, Copilot CLI, Cursor) by project; with --apply, import "
+        "them all.",
     )
     p_ingest.add_argument(
         "--project",
         action="append",
         default=[],
-        help="Project name or path whose Claude Code, Codex, Gemini CLI and opencode "
-        "sessions to import (repeatable; default: the checkout of the current folder).",
+        help="Project name or path whose Claude Code, Codex, Gemini CLI, opencode, VS Code "
+        "chat, Copilot CLI and Cursor sessions to import (repeatable; default: the "
+        "checkout of the current folder).",
     )
     p_ingest.add_argument(
         "--client",

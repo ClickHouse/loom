@@ -70,16 +70,25 @@ $ loom ingest-transcript --file export.zip --namespace local --title Cache
 Without `--file`, the command reads the sessions these coding tools keep on this machine.
 It opens every file and database read only and writes nothing beside them.
 
-| `--client`    | Where the sessions are                                                                                                                          |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `claude-code` | `projects/*/*.jsonl` under `$CLAUDE_CONFIG_DIR`, default `~/.claude`                                                                            |
-| `codex`       | `sessions/**/*.jsonl` under `$CODEX_HOME`, default `~/.codex`                                                                                   |
-| `gemini`      | `tmp/<project>/chats/session-*.json` and `.jsonl` under `~/.gemini` (`$GEMINI_CLI_HOME` replaces `~`) and `~/.cache/.gemini`                    |
-| `opencode`    | the `opencode*.db` store (or `$OPENCODE_DB`) and the older `storage/` folder under `$XDG_DATA_HOME/opencode`, default `~/.local/share/opencode` |
+| `--client`    | Where the sessions are                                                                                                                                               |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude-code` | `projects/*/*.jsonl` under `$CLAUDE_CONFIG_DIR`, default `~/.claude`                                                                                                 |
+| `codex`       | `sessions/**/*.jsonl` under `$CODEX_HOME`, default `~/.codex`                                                                                                        |
+| `gemini`      | `tmp/<project>/chats/session-*.json` and `.jsonl` under `~/.gemini` (`$GEMINI_CLI_HOME` replaces `~`) and `~/.cache/.gemini`                                         |
+| `opencode`    | the `opencode*.db` store (or `$OPENCODE_DB`) and the older `storage/` folder under `$XDG_DATA_HOME/opencode`, default `~/.local/share/opencode`                      |
+| `vscode`      | GitHub Copilot chat in VS Code: `workspaceStorage/*/chatSessions/` and `globalStorage/emptyWindowChatSessions/` in the user folder of `Code` and `Code - Insiders`   |
+| `copilot-cli` | `session-state/*/events.jsonl` and the older flat `session-state/*.jsonl` under `$COPILOT_HOME`, default `~/.copilot`                                                |
+| `cursor`      | the Cursor IDE's `globalStorage/state.vscdb` in the user folder of `Cursor`, and cursor-agent's `chats/*/*/store.db` under `$CURSOR_CONFIG_DIR`, default `~/.cursor` |
+
+A user folder is `<config>/<product>/User`, where `<config>` is `$XDG_CONFIG_HOME` (default
+`~/.config`) on Linux, `~/Library/Application Support` on macOS and `%APPDATA%` on Windows.
 
 A session import is a dry run unless you pass `--apply`. With no other flag it takes the
 sessions of the current checkout: the nearest folder at or above the current directory
 that holds `.git` (the current directory itself outside a checkout), and its subfolders.
+The project of a VS Code or Cursor session in a remote window (Remote-SSH, WSL, a dev
+container) is the window's URI, which is in no local checkout: `--discover` takes it, and
+so does `--project` with the URI or its last path component.
 
 - `--project` names another project, by path or by its last path component, and can be
   repeated. `--discover` takes every project.
@@ -125,7 +134,10 @@ shows one status line on standard error, cleared before any other line; a pipe o
 gets none.
 
 A session the Claude Code or Codex plugin already captured lands in its thread twice: the
-plugin's turns under the plugin's agent, the import's under `ingest-cli`.
+plugin's turns under the plugin's agent, the import's under `ingest-cli`. A Cursor
+conversation's thread is its composer or agent id, so one the
+[Cursor hook](../features/integrations/cursor.md#transcript-capture) captured into
+`cursor-<id>` is imported as a second thread.
 
 ### Undo an import
 
@@ -267,6 +279,15 @@ Ranking and the excerpt length are in
   as the writer who imported it or an admin) if you need to load a corrected copy.
 - **Codex archived sessions are not read.** Codex moves an archived session out of
   `sessions/`; import one with `--file`.
+- **cursor-agent records no time per message.** Its turns start at the time the chat was
+  created, one millisecond apart, in their order.
+- **Only VS Code chat and opencode leave out an answer still being written.** Every other
+  client's answers are imported as stored: an answer the tool is still writing when the
+  import runs is stored cut short, and a later run does not replace it. Let the answer
+  finish first, or delete the thread and import it again.
+- **A Cursor conversation's size is its record's.** A listing shows the size of its
+  `composerData` row, not of its messages. A scan reads no message except the first one of
+  a conversation the composer headers place in no folder, to find its project.
 - **Turns an earlier build imported keep their import time.** A later import finds them
   stored and leaves them as they are. Delete the thread and import it again to give its
   turns the times the tool recorded.
