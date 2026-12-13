@@ -191,7 +191,7 @@ def of_report(report: report_questions.ReportQuestion) -> Question:
     )
 
 
-async def _holds(read: Awaitable[object]) -> bool:
+async def holds(read: Awaitable[object]) -> bool:
     """Whether a prerequisite's read answers that it is met; one that raises is not."""
     try:
         return bool(await read)
@@ -203,9 +203,9 @@ async def _holds(read: Awaitable[object]) -> bool:
 async def _stopped(org: str, namespace: str) -> str:
     """The reason no repeated question of the namespace is decided, the first that
     holds; '' when the walk may decide them. A report is stopped by neither."""
-    if not await _holds(gates.gaps_on(org, namespace)):
+    if not await holds(gates.gaps_on(org, namespace)):
         return codes.QUESTION_GAPS_OFF
-    if not await _holds(gates.capture_on(org, namespace)):
+    if not await holds(gates.capture_on(org, namespace)):
         return codes.QUESTION_CAPTURE_OFF
     return ""
 
@@ -369,11 +369,11 @@ async def walk(org: str, namespace: str, began: float, day: date | None = None) 
     if not reports and not gaps:
         walked.decided = left
         return walked
-    if not await _holds(gates.model_on(org, namespace)):
+    if not await holds(gates.model_on(org, namespace)):
         return None
-    if not await _holds(gates.under_cap(org, namespace)):
+    if not await holds(gates.under_cap(org, namespace)):
         return None
-    shared = await _holds(gates.shared_documents(org, namespace))
+    shared = await holds(gates.shared_documents(org, namespace))
     walked.marked_only = bool(gaps) and await _mirrored(org, namespace)
     # Each report with whether its whole text reads as `high`, read before the cut.
     todo = [(of_report(report), reads_high(report.problem)) for report in reports]

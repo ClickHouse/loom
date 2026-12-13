@@ -90,6 +90,10 @@ class _World:
         self.read: list[str] = []
         self.searches: list[str] = []
         self.passages: list[Any] = [_hit()]
+        # Whether the namespace holds a shared document, an exception for a read that
+        # fails, and how often a step asked.
+        self.shared: bool | Exception = True
+        self.shared_reads = 0
         # The model's answers in order, the last repeated; an exception is raised.
         self.answers: list[Any] = [_answer()]
         self.prompts: list[tuple[str, str, dict[str, Any]]] = []
@@ -201,6 +205,12 @@ def world(store: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:  # noqa: F8
         w.read.append(memory_id)
         return w.rows.get(memory_id)
 
+    async def shared_documents(org: str, namespace: str) -> bool:
+        w.shared_reads += 1
+        if isinstance(w.shared, Exception):
+            raise w.shared
+        return w.shared
+
     async def evidence(org: str, namespace: str, text: str) -> tuple[str, list[Any]]:
         w.searches.append(text)
         w.clock += w.search_seconds
@@ -246,6 +256,7 @@ def world(store: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:  # noqa: F8
     monkeypatch.setattr(gates, "model_on", model_on)
     monkeypatch.setattr(curator_opinions, "_under_cap", under_cap)
     monkeypatch.setattr(gates, "cap_left", cap_left)
+    monkeypatch.setattr(gates, "shared_documents", shared_documents)
     monkeypatch.setattr(step.report_counts, "reported_targets", reported_targets)
     monkeypatch.setattr(step.report_questions, "report_words", report_words)
     monkeypatch.setattr(step.store, "rows_by_identity", rows_by_identity)
@@ -436,6 +447,31 @@ async def test_evidence_unavailable_is_tried_again_when_a_passage_appears(world:
     assert (second["attempt"], second["result"]) == (2, "awaiting_review")
     # The passage found before the open is the one the stage records: no second search.
     assert len(world.searches) == 3 and len(world.prompts) == 1
+
+
+async def test_a_namespace_with_no_shared_document_is_not_searched(world: _World) -> None:
+    """Fails when a search, and the embedding it starts with, is made for a namespace
+    that holds no shared document, when the step asks whether it holds one more than
+    once a pass, or when a namespace with no reported fact is asked at all."""
+    assert await world.step() == {} and world.shared_reads == 0
+    world.fact(1)
+    world.fact(2)
+    world.shared = False
+    assert await world.step() == {"evidence_unavailable": 2}
+    assert [r["result"] for r in world.corrections()] == ["evidence_unavailable"] * 2
+    # The next pass opens nothing for either fact, and searches for neither.
+    assert await world.step() == {"evidence_unavailable": 2}
+    assert len(world.corrections()) == 2
+    assert (world.searches, world.prompts, world.shared_reads) == ([], [], 2)
+
+    # A read that fails is read as no shared document.
+    world.shared = RuntimeError("store down")
+    assert await world.step() == {"evidence_unavailable": 2}
+    assert world.searches == [] and len(world.failures) == 1
+
+    world.shared = True
+    assert await world.step() == {"prepared": 2}
+    assert (len(world.searches), len(world.prompts), world.shared_reads) == (2, 2, 4)
 
 
 async def test_a_plan_awaiting_review_is_left_alone(world: _World) -> None:

@@ -143,6 +143,8 @@ class _Pass:
     run_id: str
     # The namespace's capture level.
     capture: str
+    # Whether the namespace holds a shared document at all; without one no search is made.
+    shared: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,7 +255,10 @@ async def _fact(
 async def _material(at: _Pass, fact: _Fact) -> curator_drafts.Material | None:
     """Stage `evidence`'s read: the passages of one revision of one shared document
     that answer the report's words and the fact, less those that read as `high`; None
-    when the namespace's shared documents hold none."""
+    when the namespace's shared documents hold none. A namespace with no shared document
+    is not searched, so nothing of the report or the fact is sent to the embedder."""
+    if not at.shared:
+        return None
     cut = codes.REPORT_QUESTION_CHARS
     query = f"{fact.report.problem[:cut]}\n{fact.text[:cut]}"
     _, passages = await questions.evidence(at.org, at.namespace, query)
@@ -656,7 +661,9 @@ async def run_step(
         if not facts:
             return done
         capture = await capture_consent.resolve_or_off(org, namespace)
-        at = _Pass(org, namespace, began, pass_run_id(started_s), capture)
+        # Read once a pass, as the question walk reads it; one that fails counts as none.
+        shared = await questions.holds(gates.shared_documents(org, namespace))
+        at = _Pass(org, namespace, began, pass_run_id(started_s), capture, shared)
         opened = 0
         for n, (target, report, memory_id) in enumerate(facts):
             pass_context.check_stop()
