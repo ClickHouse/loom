@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -29,6 +30,7 @@ from server.core.cursors import (
 )
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.errors import ChecksRequiredError, QuotaExceededError, caller_text
+from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
@@ -441,8 +443,15 @@ def _served_sha256(r: HistoryVersion) -> str:
     not what it serves."""
     from server.core import pg
 
-    column = "" if pg.enabled() else r.value_json
-    return served_hash({"value": r.value, "value_json": column})
+    if pg.enabled():
+        # A Postgres head serves its stored text, null member included; the history's
+        # JSON column is ClickHouse's copy of it, not what it serves.
+        try:
+            text = json.loads(r.value or "")
+        except (json.JSONDecodeError, ValueError, TypeError):
+            text = r.value or ""
+        return served_content_sha256(text)
+    return served_hash({"value": r.value, "value_json": r.value_json})
 
 
 def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
