@@ -586,7 +586,7 @@ async def _bundle(ch: RecordingCH, c: dict[str, Any]) -> None:
     """code.read's scope bundle: the files under a prefix, their declarations, and the
     per-directory token counts of count_only."""
     from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
-    from server.code.domain.bundle import base_dir
+    from server.code.domain.dir_scope import base_dir
 
     repo = _repo(ch)
     prefix, indexed = "src/", ("src/", "lib/")  # bound parameters: no value moves a shape

@@ -477,7 +477,8 @@ unverified link is marked `unresolved`. Set `include_lessons=false`
 when the session already has the relevant notes.
 
 With `prefix`, `code.read` returns `bundle`: every indexed file under that path prefix
-(`""` is the whole repository) as one reply within `token_budget` estimated tokens.
+(`""` or `.` is the whole repository) as one reply within `token_budget` estimated tokens.
+It reads `prefix` as `code.diagram` does: a backslash as `/`, leading `./` and `/` dropped.
 When the scope fits, every file is `full`, its whole text. Otherwise each kept file is
 an `outline`, one `<start>-<end> <kind> <name><signature>` line per declaration,
 followed by the bodies of its most-called functions, each after a

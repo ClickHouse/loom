@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Any, Literal
 
+from server.code.domain.dir_scope import base_dir, counted
 from server.code.domain.extract.chunker import _MIN_CHUNK_CHARS
 from server.code.domain.units import (
     CHARS_PER_TOKEN,
@@ -81,12 +82,6 @@ ASTRAL_RE = r"[\x{10000}-\x{10FFFF}]"
 
 Mode = Literal["full", "outline", "left_out"]
 Reason = Literal["budget", "unreadable"]
-
-
-def base_dir(prefix: str) -> str:
-    """The directory children are counted under: `prefix` when it ends in `/`, else up
-    to and including its last `/`, else the root ('')."""
-    return prefix if prefix.endswith("/") else prefix[: prefix.rfind("/") + 1]
 
 
 def child_of(base: str, path: str) -> str:
@@ -415,30 +410,39 @@ def summary(
     """The bundle's first line: what it holds against the budget, what was left out
     and why, and the next calls for what it does not carry. `first` is the first outlined
     or left-out file by path that `code.read` serves by range and `child` the child
-    directory with the most tokens left out for the budget, each '' when there is none."""
+    directory with the most tokens left out for the budget, each '' when there is none.
+    A count of 1 takes the singular, the shorter form, so `summary_bound` stays the
+    longest."""
     e = budget.effective
     whole = not (outline or left)
+    bodied = counted(bodies, "body", "bodies")
     held = (
         "every file in full"
         if whole
-        else f"{full:,} full, {outline:,} outline with {bodies:,} bodies by fan-in"
+        else f"{full:,} full, {outline:,} outline with {bodied} by fan-in"
     )
     text = (
-        f"{scope.prefix or '(root)'}: {scope.files:,} files, est. {scope.tokens:,} tokens "
+        f"{scope.prefix or '(root)'}: {counted(scope.files, 'file', 'files')}, "
+        f"est. {counted(scope.tokens, 'token', 'tokens')} "
         f"{'within' if scope.tokens <= e else 'over'} {e:,}: {held}; {left:,} left out"
     )
     if scope.expected_output:
-        text += f"; {scope.expected_output:,} expected-output files not included"
+        n = counted(scope.expected_output, "expected-output file", "expected-output files")
+        text += f"; {n} not included"
     if budget.clamped:
         text += f"; budget clamped to {e:,} over MCP"
     if scope.no_mirror:
         text += "; source unread on this server: outlines only"
     if unread:
-        text += f"; {unread:,} files with unreadable source as outlines"
+        text += "; " + counted(
+            unread,
+            "file with unreadable source as outline",
+            "files with unreadable source as outlines",
+        )
     if not whole:  # what qualifies the outlines, and the next calls
         if scope.fan_in_units[0]:
-            counted, every = scope.fan_in_units
-            text += f"; fan-in read for {counted:,} of {every:,} units"
+            read, every = scope.fan_in_units
+            text += f"; fan-in read for {read:,} of {counted(every, 'unit', 'units')}"
         if scope.outline_capped:
             text += f"; outline rows capped at {scope.outline_capped}, later files have none"
         calls = []

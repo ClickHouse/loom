@@ -1006,6 +1006,8 @@ statements.
 `code.read` with `prefix` (`server/code/app/read_bundle.py`) answers with every indexed
 file under a directory as one reply within a token budget. `server/code/domain/bundle.py`
 plans and fits it without I/O; `server/code/store/index/bundle.py` holds its statements.
+`server/code/domain/dir_scope.py` normalizes `prefix` for it and for the module diagram,
+so one spelling names the same scope in both ops.
 
 - **Reads.** The live files under the prefix in path order (`code_files FINAL`, at most
   2,001 rows; a larger scope answers with its counts), the declarations of the files in
@@ -1852,6 +1854,7 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 | `server/code/app/commit_cache.py`, `stable_head.py`; `server/code/domain/index/graph_stamp.py`                                     | Per-commit caches, the head-stable build, the graph stamp.                                    |
 | `server/code/app/diagram/`; `server/code/domain/diagram.py`, `mermaid.py`; `server/code/store/index/diagram.py`                    | `code.diagram`: the handler and kinds, the graphs, the Mermaid text, the module reads.        |
 | `server/code/app/read_bundle.py`; `server/code/domain/bundle.py`; `server/code/store/index/bundle.py`                              | Scope bundles.                                                                                |
+| `server/code/domain/dir_scope.py`                                                                                                  | The `prefix` normalizer that scope bundles and module diagrams share.                         |
 
 ## Related
 

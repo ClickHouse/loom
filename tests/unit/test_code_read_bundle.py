@@ -18,9 +18,11 @@ from hypothesis import settings as hsettings
 from hypothesis import strategies as st
 from pydantic import ValidationError as ModelValidationError
 
+from server.code.api.models_diagram import CodeDiagramInput
 from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
 from server.code.api.models_read import CodeReadInput, CodeReadOutput, CountBlock
 from server.code.app import commit_cache, read, read_bundle, result_lessons
+from server.code.app.diagram.handler import normalized_args
 from server.code.app.index import gitrepo
 from server.code.domain import bundle
 from server.code.domain.bundle import Budget, FilePlan, Scope, Unit
@@ -411,7 +413,7 @@ def test_a_bundle_carries_no_lessons(env: Env) -> None:
     out = env.call(prefix="")
     # Lessons attach to the paths of `results`, which a bundle leaves empty.
     assert out.results == [] and result_lessons.read_paths(CodeReadInput(prefix=""), out) == []
-    assert out.bundle is not None and out.bundle.summary.startswith("(root): 1 files")
+    assert out.bundle is not None and out.bundle.summary.startswith("(root): 1 file, est. ")
 
 
 # ---- over budget
@@ -582,6 +584,22 @@ def test_the_next_call_names_only_a_file_the_range_read_serves(env: Env) -> None
     first = min(p for p in named if env.world.files[p]["chunk_count"])
     assert "pkg/0/gen_pb2.py" < "pkg/__init__.py" < first  # both would sort first
     assert f'code.read path="{first}" with start_line and end_line' in out.bundle.summary
+
+
+def test_a_count_of_one_takes_the_singular_and_the_bound_stays_the_longest() -> None:
+    scope = Scope(
+        prefix="a/", files=1, tokens=1, expected_output=1, no_mirror=False, fan_in_units=(1, 1)
+    )
+    budget = bundle.budget_for(None, mcp=False)
+    said = bundle.summary(
+        scope, budget, full=0, outline=1, bodies=1, left=0, unread=1, first="", child=""
+    )
+    assert said.startswith("a/: 1 file, est. 1 token within ")
+    assert ": 0 full, 1 outline with 1 body by fan-in; 0 left out" in said
+    assert "; 1 expected-output file not included" in said
+    assert "; 1 file with unreadable source as outline;" in said
+    assert said.endswith("; fan-in read for 1 of 1 unit.")
+    assert len(bundle.summary_bound("a/", budget, files=1, tokens=1, widest=0)) > len(said)
 
 
 def test_numbers_carry_thousands_separators_and_the_whole_summary_fits_its_reserve() -> None:
@@ -1230,7 +1248,7 @@ def test_reference_files_are_counted_and_left_out(env: Env) -> None:
     out = env.call(prefix="t/")
     assert out.bundle is not None
     assert [f.path for f in out.bundle.files] == ["t/a.py"]
-    assert "1 expected-output files not included" in out.bundle.summary
+    assert "1 expected-output file not included" in out.bundle.summary
 
 
 def test_an_empty_scope_is_not_found(env: Env) -> None:
@@ -1333,19 +1351,27 @@ def test_no_outline_line_is_shorter_than_the_row_bound_assumes() -> None:
         (".", ""),
         ("./", ""),
         ("/src/", "src/"),
+        ("./src/", "src/"),
         ("./src/app", "src/app"),
+        ("src\\app", "src/app"),
         ("  src/  ", "src/"),
         ("././/src", "src"),
+        ("/./src", "src"),
     ],
 )
-def test_prefix_normalisation(prefix: str, normal: str) -> None:
-    assert read_bundle.normalize_prefix(prefix) == normal
+def test_one_prefix_names_the_same_scope_in_code_read_and_code_diagram(
+    prefix: str, normal: str
+) -> None:
+    drawn = normalized_args(CodeDiagramInput(kind="module", prefix=prefix), "org", "ns")
+    assert read_bundle.normalize_prefix(prefix) == drawn["prefix"] == normal
 
 
-@pytest.mark.parametrize("prefix", ["../x", "src/../../x", "src//x", "a\0b"])
+@pytest.mark.parametrize("prefix", ["../x", "src/../../x", "src//x", "a\0b", "/../x"])
 def test_a_prefix_outside_the_repository_is_refused(prefix: str) -> None:
     with pytest.raises(ValidationError, match="repository-relative"):
         read_bundle.normalize_prefix(prefix)
+    with pytest.raises(ValidationError, match="repository-relative"):
+        normalized_args(CodeDiagramInput(kind="module", prefix=prefix), "org", "ns")
 
 
 # ---- cache

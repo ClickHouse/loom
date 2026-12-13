@@ -87,8 +87,8 @@ class BundleLeftOut(BaseModel):
     tokens: int
     # `budget`: it did not fit; `unreadable`: its source could not be read here (a
     # notebook, a file past the per-file read cap, a generated file the index declares
-    # without its text, a row without a blob id, no mirror on this server, or a blob the
-    # read did not return) and the bundle holds no outline of it.
+    # without its text, a row without a blob id, no mirror on this server, a blob the read
+    # did not return, or a blob that is not UTF-8) and the bundle holds no outline of it.
     reason: Literal["budget", "unreadable"] = "budget"
 
 

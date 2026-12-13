@@ -9,7 +9,6 @@ import logging
 import math
 from typing import Any
 
-from server.code.api.models_common import _safe_path
 from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
 from server.code.api.models_read import BundleBlock, CodeReadInput, CodeReadOutput, CountBlock
 from server.code.app.commit_cache import CommitCache
@@ -24,7 +23,7 @@ from server.code.app.index.denylist import under_prefixes
 from server.code.app.index.mirrors import history_dir, present_dir
 from server.code.app.spans import code_span, set_code_span_attributes
 from server.code.app.stable_head import at_stable_head
-from server.code.domain import bundle
+from server.code.domain import bundle, dir_scope
 from server.code.domain.bundle import TRANSPORT_ALLOWANCE, Budget, FilePlan, largest_budget
 from server.code.domain.extract.py_notebooks import is_notebook_path
 from server.code.domain.index.graph_stamp import graph_stamp
@@ -36,7 +35,6 @@ from server.code.store.index.edges import CALLER_COUNT_IDS_MAX
 from server.code.store.index.symbol_rank import collapse_outline_rows
 from server.code.store.index.symbols import FUNCTION_KINDS
 from server.core.errors import LoomServerError, NotFoundError, ValidationError
-from server.core.relative_paths import without_dot_slashes
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations, invocation
 from server.observability.budget_shape import note_budget_shape
@@ -55,13 +53,9 @@ COUNT_CACHE = CommitCache("read_count", version=1, l1=_COUNT_L1)
 
 
 def normalize_prefix(prefix: str) -> str:
-    """`prefix` as the index stores paths: no leading `./` or `/`, `.` the root; a
-    ValidationError for `..`, a NUL byte or an empty segment (one trailing `/` kept)."""
-    p = prefix.strip()
-    while (q := without_dot_slashes(p).lstrip("/")) != p:
-        p = q
-    p = "" if p == "." else p
-    if p and ("\0" in p or not _safe_path(p.removesuffix("/"))):
+    """`prefix` as `code.diagram kind=module` reads it (`dir_scope.normalize_prefix`); a
+    ValidationError when it is no repository-relative path."""
+    if (p := dir_scope.normalize_prefix(prefix)) is None:
         raise ValidationError("prefix must be a repository-relative path")
     return p
 
@@ -275,11 +269,13 @@ class _Reads:
     def skeleton(
         self, *, bundle_block: BundleBlock | None = None, counts: CountBlock | None = None
     ) -> tuple[int, int]:
-        """(tokens, characters) of the reply without its files, left-out rows or
-        children: its `bundle` and `counts` blocks, each costed with the numbers of the
-        transport's largest budget (its budget, and a bundle's total) so it costs the same
-        at every budget (`largest_budget`), with the notes this build has recorded, the
-        request's reserve and the transport's allowance."""
+        """(tokens, characters) of a reply of the `bundle` and `counts` blocks as given,
+        each costed with the numbers of the transport's largest budget (its budget, and a
+        bundle's total) so it costs the same at every budget (`largest_budget`), with the
+        notes this build has recorded, the request's reserve and the transport's
+        allowance. Blocks without files, left-out rows or children cost the skeleton the
+        fit adds those to; `_over_max` passes its counts with their children, so the cost
+        is its whole reply's."""
         largest = largest_budget(self.budget)
         if bundle_block is not None:
             bundle_block = bundle_block.model_copy(
@@ -359,7 +355,7 @@ class _Reads:
                 self.org,
                 self.ns,
                 prefix=self.prefix,
-                base=bundle.base_dir(self.prefix),
+                base=dir_scope.base_dir(self.prefix),
                 indexed=self.indexed,
                 max_file_bytes=self.cap,
                 limit=bundle.CHILDREN_MAX,
