@@ -18,7 +18,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import authority_copy, object_store, pg
+from server.core import authority_copy, ch_params, object_store, pg
 from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import SESSION_TABLES, parse_session_scope
@@ -50,6 +50,7 @@ from server.erasure.store.predicates import (
     USER_COMMUNITY_ROWS,
     USER_CONFLICT_RECORD_IDS,
     USER_GRAPH_KEYS,
+    USER_LIVE_SEARCH_NAMESPACES,
     USER_MEMORY_KEYS,
     USER_PARENT_KEYS,
     USER_PRECEDENT_KEYS,
@@ -69,9 +70,11 @@ from server.knowledge.domain.chunk_terms import CHUNK_ROWS
 from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
+    WORKER_ACCOUNT_ROWS,
     WORKER_HISTORY,
     worker_owner_rows,
 )
+from server.memory.domain.spelling_rollup_sql import TABLE as SPELLING_TABLE
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -202,6 +205,15 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     Substrate(
         "loom.memory_extraction_queue",
+        "1",
+        UID,
+        "raw_evidence.delete",
+        "raw_evidence.delete",
+        session_step="raw_evidence.delete",
+    ),
+    # User corrections hold a turn's excerpt and model text read from it.
+    Substrate(
+        "loom.memory_user_corrections",
         "1",
         UID,
         "raw_evidence.delete",
@@ -678,6 +690,16 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate(
         "loom.memory_vectors", "1", UID, "memory_vectors.drop", "memory_vectors.drop", final=False
     ),
+    # The spelling counts a whole-namespace search reads and its trace shows. No user
+    # axis: the user scope counts the namespaces where a search row of the user is still
+    # live, whose counts may still hold it, and `memory.retire` rebuilds them.
+    Substrate(
+        SPELLING_TABLE,
+        "1",
+        USER_LIVE_SEARCH_NAMESPACES,
+        "term_aggregates.delete",
+        "memory.retire",
+    ),
 )
 
 # Steps that mutate a table the census does not count, with the reason. The
@@ -707,6 +729,9 @@ _CENSUS: tuple[Substrate, ...] = (
 #   procedure_runs / query_nodes / session_outcomes / term_aggregates .delete
 #                                    — derived ledgers without a read path
 #                                       into memory content; not censused.
+#                                       The spelling counts that
+#                                       term_aggregates.delete also deletes
+#                                       are read by a search: a census row.
 #   code_index.purge                 — the repository index; its two
 #                                       content tables are census rows, the
 #                                       rest are derived from them.
@@ -783,7 +808,8 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "procedure_runs.delete": ("loom.procedure_runs",),
     "query_nodes.delete": ("loom.query_nodes",),
     "session_outcomes.delete": SESSION_OUTCOME_TABLES,
-    "term_aggregates.delete": TERM_AGGREGATE_TABLES,
+    # The spelling counts are a census row; the other aggregates are not.
+    "term_aggregates.delete": tuple(t for t in TERM_AGGREGATE_TABLES if t != SPELLING_TABLE),
     "code_index.purge": CODE_INDEX_STEP_ONLY_TABLES,
     # Who began each still-open run (KeeperMap: ids and user ids, no run text);
     # dropped beside the runs, not counted.
@@ -959,7 +985,13 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.org_retention": "an org's default retention in days, and who set it; no memory.",
     "loom.org_directory": (
         "with no router, each org's row: display name, origin, version, state, when it was "
-        "suspended, and its owner claim's hash and times; no memory, no subject or email."
+        "suspended, moved to deleting and deleted, and its owner claim's hash and times; no "
+        "memory, no subject or email. A deleted org's row is kept, so its name stays retired."
+    ),
+    "loom.org_deletions": (
+        "with no router, the org_delete job's record of each org it erases: its step, its "
+        "place in each step, the time its stop wait started and the org's final usage sums; "
+        "no memory content, kept after the org is deleted."
     ),
     "loom.org_admins": (
         "auth plane, with no router: the account subjects a redeemed owner claim made org "
@@ -1168,6 +1200,25 @@ async def worker_source_residue(
     if row is None or "n" not in row:
         raise RuntimeError("worker_source_census_unavailable")
     return int(row["n"])
+
+
+async def worker_account_residue(
+    org: str, connections: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The org's raw worker rows bound to `connections` in every namespace
+    (`WORKER_ACCOUNT_ROWS`), counted with sequential consistency, so a row another
+    replica wrote still counts."""
+    total = 0
+    with sequential_reads():
+        for part in ch_params.chunks(list(connections)):
+            row = await (ch or _default_client()).query_one(
+                f"SELECT count() AS n FROM loom.knowledge_sources WHERE {WORKER_ACCOUNT_ROWS}",
+                params={"org": org, "connections": part},
+            )
+            if row is None or "n" not in row:
+                raise RuntimeError("worker_source_census_unavailable")
+            total += int(row["n"])
+    return total
 
 
 def _pg_census(scope_type: str) -> dict[str, str]:
@@ -1420,8 +1471,8 @@ async def _owned_on_first_page(bucket: str, org: str, namespace: str) -> int:
 
 
 async def connected_restore_residue(*, ch: _CHClient | None = None) -> int:
-    """Offline restore purges all account and connected-source history in this deployment;
-    worker rows are counted too, so the census cannot pass while worker history exists."""
+    """Offline restore purges all account and native connected-source history in this
+    deployment."""
     from server.core.ch import set_query_tag
 
     set_query_tag("erasure.connected_accounts.restore")
@@ -1430,7 +1481,7 @@ async def connected_restore_residue(*, ch: _CHClient | None = None) -> int:
     with sequential_reads():
         for table, predicate in (
             ("loom.connected_accounts", "1"),
-            ("loom.knowledge_sources", f"credential_mode = 'connected' OR {WORKER_HISTORY}"),
+            ("loom.knowledge_sources", f"credential_mode = 'connected' AND NOT {WORKER_HISTORY}"),
         ):
             row = await client.query_one(f"SELECT count() AS n FROM {table} WHERE {predicate}")
             if row is None or "n" not in row:

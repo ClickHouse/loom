@@ -145,12 +145,8 @@ def test_an_empty_workspace_registry_is_not_cached() -> None:
             return self.texts.get(path, "")
 
     repo = _Repo()
-    ingest_resolve._LIVE_PATHS_CACHE[("o", "w")] = (
-        float("inf"),
-        {"pnpm-workspace.yaml", "packages/cli/package.json"},
-    )
+    present = {"pnpm-workspace.yaml", "packages/cli/package.json"}
     ingest_resolve._WORKSPACE_CACHE.pop(("o", "w"))
-    present = ingest_resolve._LIVE_PATHS_CACHE[("o", "w")][1]
     assert asyncio.run(ingest_resolve._workspace_registry(repo, "o", "w", present)) == {}  # type: ignore[arg-type]
     repo.texts.update(
         {
@@ -162,7 +158,6 @@ def test_an_empty_workspace_registry_is_not_cached() -> None:
     assert asyncio.run(ingest_resolve._workspace_registry(repo, "o", "w", present)) == {
         "cli": "packages/cli"
     }  # type: ignore[arg-type]
-    ingest_resolve._LIVE_PATHS_CACHE.pop(("o", "w"), None)
     ingest_resolve._WORKSPACE_CACHE.pop(("o", "w"))
 
 

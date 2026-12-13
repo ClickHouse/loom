@@ -386,9 +386,10 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   renews ever sooner in its last five minutes.
 
   A burst of new agents is the sign of a leaked issuer key or a runaway control
-  plane, and a trust at its cap refuses every new agent: alert on
-  `loom.auth.trusts_surging` and `loom.auth.trusts_at_cap`
-  ([what to alert on](./monitoring.md#what-to-alert-on)).
+  plane, and a trust at its cap refuses every new agent:
+  [`LoomAgentTrustSurging`](./alerts.md#loomagenttrustsurging) fires on
+  `loom.auth.trusts_surging`, and `loom.auth.trusts_at_cap` is a
+  [Watch](./monitoring.md#watch) row.
 
 - **How long a token lives.** Unasked, a token lives an hour, or the bot's
   maximum when that is shorter. A bot registered with

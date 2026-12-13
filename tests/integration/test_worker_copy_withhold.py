@@ -1040,8 +1040,9 @@ async def test_a_write_at_a_withheld_address_sees_the_stored_head(
     await _withhold(ch_client, base, reader, org, uri)
     assert not _op(base, reader, "knowledge.get", org, source_uri=own)[1]["found"]
     again = _op(base, writer, "knowledge.upsert", org, **body)
-    # A fresh id a write; every other field as over the served head.
+    # A fresh id and the next revision a write; every other field as over the served head.
     assert again[0] == 200 and again[1].pop("doc_id") != served[1].pop("doc_id")
+    assert again[1].pop("revision") == served[1].pop("revision") + 1
     assert again == served
     after = _stored(ch_client, org, own)
     assert after[0] == 1 and after[2] > newest, (after, newest)

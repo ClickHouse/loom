@@ -193,7 +193,7 @@ def _context_probe(run: Any) -> dict[str, Any]:
 def _prepare(log: str, opts: dict[str, Any]) -> None:
     """The stores and providers of a spawned command or worker: a client that only
     opens, a registry holding acme/code-x, an active configuration whose model is
-    `stored-model`, a checkout of 1000 paths, and a run whose batches note the context
+    a fake model, a checkout of 1000 paths, and a run whose batches note the context
     they run in. The workers this process starts are prepared the same way."""
     import asyncio
 
@@ -203,6 +203,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     from server.core import ch as ch_mod
     from server.core import pg_profile, settings_overrides
     from server.embedding import embedder
+    from server.embedding.fake import FakeNGramEmbedder
     from server.insights.app import provider_command
     from server.settings import settings
 
@@ -244,7 +245,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
         retirement.get_gate().enrolled = True
 
     async def _load() -> None:
-        embedder._cached = SimpleNamespace(model_name="stored-model")
+        embedder._cached = FakeNGramEmbedder(dim=384)
 
     async def _retire(*_a: object) -> bool:
         _note(log, role=role, event="retired")
@@ -386,7 +387,7 @@ def _command(argv: list[str], log: str, opts: dict[str, Any]) -> None:
 def _spawn(tmp_path: Path, workers: int, **opts: Any) -> tuple[Any, Path]:
     log = tmp_path / f"events-{workers}.jsonl"
     argv = ["code", "backfill", "--org", "acme", "--namespace", "code-x", "--embed"]
-    argv += ["--no-fetch", "--workers", str(workers)]
+    argv += ["--allow-fake-embedder", "--no-fetch", "--workers", str(workers)]
     proc = multiprocessing.get_context("spawn").Process(
         target=_command, args=(argv, str(log), {"root": str(tmp_path / "repos"), **opts})
     )
@@ -462,7 +463,7 @@ def test_a_worker_runs_its_batches_under_the_bindings_the_command_s_own_batch_ru
     assert command["context"]["loom_traffic_class"] == ["background", "cli:code"]
     assert (command["namespace"], command["model"], command["wired"]) == (
         "code-x",
-        "stored-model",
+        "fake-ngram-384",
         True,
     )
     # each worker read the registry once enrolled, and retired when the run closed

@@ -92,7 +92,8 @@ def test_namespace_surface_carries_the_switch() -> None:
     assert row["coverage_sweep"] is True
     handler = (ROOT / "server" / "identity" / "app" / "namespace.py").read_text()
     assert handler.count("coverage_sweep,") >= 2  # list, get
-    assert "_sweep_gate.invalidate(input.org, input.namespace)" in handler
+    assert "_forget_cached_settings(input.org, input.namespace)" in handler
+    assert "_sweep_gate.invalidate(org, namespace)" in handler
     schema = (ROOT / "schemas" / "schema.sql").read_text()
     assert "`coverage_sweep` Nullable(Bool) DEFAULT NULL" in schema
 

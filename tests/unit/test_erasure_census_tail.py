@@ -932,7 +932,7 @@ async def test_re_verify_run_fails_when_a_store_cannot_be_read(monkeypatch, caps
 
 
 async def test_re_verify_orphan_graph_lists_and_erases_in_loom_only_purge_sagas(
-    monkeypatch,
+    monkeypatch, capsys
 ) -> None:
     from server.cli import hygiene
 
@@ -967,8 +967,12 @@ async def test_re_verify_orphan_graph_lists_and_erases_in_loom_only_purge_sagas(
         requester="t",
         completed_since=None,
     )
-    assert await hygiene._re_verify_run(object(), args) == 1  # dry run with orphans → non-zero
+    # Ordinary deletes leave orphan graphs too: the listing is no failure and no prompt.
+    assert await hygiene._re_verify_run(object(), args) == 0
     assert calls == []
+    out = capsys.readouterr().out
+    assert "nobody asked to erase" in out
+    assert "restorable memories" in out
     args.erase = True
     assert await hygiene._re_verify_run(object(), args) == 0
     assert calls == [

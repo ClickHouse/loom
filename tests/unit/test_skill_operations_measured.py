@@ -115,7 +115,7 @@ LABELS: dict[str, Text] = {
     "integrations/claude-code-plugin/skills/loom-memory": Text(
         operation=_names(
             "blacklist.add code.repos conflicts.resolve context.offload context.pack",
-            "knowledge.corrections.open",
+            "knowledge.corrections.open knowledge.delete",
             "knowledge.get knowledge.reports.submit knowledge.upsert",
             "memory.apply_everywhere memory.delete memory.get memory.health memory.history",
             "memory.list memory.move",
@@ -164,11 +164,12 @@ LABELS: dict[str, Text] = {
     "integrations/claude-code-plugin/skills/loom-status": Text(
         operation=_names("memory.get"),
     ),
+    "integrations/claude-code-plugin/skills/loom-switch": Text(),
     # The served copy drops the plugin's passages, and `code.repos` with them.
     "server/transport/served_skills/loom-memory": Text(
         operation=_names(
             "blacklist.add conflicts.resolve context.offload context.pack",
-            "knowledge.corrections.open knowledge.get",
+            "knowledge.corrections.open knowledge.delete knowledge.get",
             "knowledge.reports.submit knowledge.upsert memory.apply_everywhere",
             "memory.delete memory.get memory.health memory.history memory.list memory.move",
             "memory.record.write memory.set",
@@ -226,7 +227,7 @@ LABELS: dict[str, Text] = {
     "skills/loom-memory": Text(
         operation=_names(
             "blacklist.add code.repos conflicts.resolve context.offload context.pack",
-            "knowledge.corrections.open",
+            "knowledge.corrections.open knowledge.delete",
             "knowledge.get knowledge.reports.submit knowledge.upsert",
             "memory.apply_everywhere memory.delete memory.get memory.health memory.history",
             "memory.list memory.move",
@@ -263,6 +264,7 @@ MIRRORS: dict[str, str] = {
             "loom-session",
             "loom-setup",
             "loom-status",
+            "loom-switch",
         )
     },
     "server/transport/served_skills/loom-code": f"{_PLUGIN}/loom-code",

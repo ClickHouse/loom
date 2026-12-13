@@ -3,15 +3,17 @@
 `tests/unit/test_code_mermaid.py` renders each entry of `GRAPHS` and compares it with
 `tests/fixtures/code_diagram/<name>.mmd` byte for byte; the dashboard's vitest parses every
 golden with Mermaid itself. The graphs have the shapes the diagram kinds draw: directories
-for `module`, symbols with `path:line` for `calls`, plus adversarial text as every node
-label, subgraph title and edge label, and the largest graph the caps allow. The `*_drawn`
-graphs are what code.diagram's builders (`server/code/domain/diagram.py`) draw from rows.
+for `module`, symbols with `path:line` for `calls` and `change`, repositories for
+`service`, plus adversarial text as every node label, subgraph title and edge label, and
+the largest graph the caps allow. The `*_drawn` and `service_*` graphs are what
+code.diagram's builders (`server/code/domain/diagram.py`) draw from rows.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+from server.code.domain.contracts import ContractEdge
 from server.code.domain.diagram import (
     DiagramGraph,
     ModuleDir,
@@ -19,7 +21,9 @@ from server.code.domain.diagram import (
     Site,
     Symbol,
     calls_graph,
+    change_graph,
     module_graph,
+    service_graph,
 )
 from server.code.domain.mermaid import (
     Direction,
@@ -334,3 +338,79 @@ def _calls_drawn() -> DiagramGraph:
 
 GRAPHS["module_drawn"] = _drawn(_module_drawn(), "code.diagram module at 1a2b3c4")
 GRAPHS["calls_drawn"] = _drawn(_calls_drawn(), "code.diagram calls at 1a2b3c4")
+
+
+def _service_drawn() -> DiagramGraph:
+    """A four-member group seen from its API: HTTP, IDL and package edges, the web
+    client's calls of two API routes summed on one edge, and its IDL use of the API on a
+    second edge between the same two nodes."""
+    api, web, billing, fulfil = "code-orders-api", "code-web", "code-billing", "code-fulfil"
+    order = "proto:acme.orders.v1.OrderRequest"
+    edges = [
+        ContractEdge(web, api, "http_route", "GET /v1/orders/{}", 7),
+        ContractEdge(web, api, "http_route", "POST /v1/orders", 2),
+        ContractEdge(billing, api, "idl", order, 3),
+        ContractEdge(fulfil, api, "idl", order, 1),
+        ContractEdge(web, api, "idl", order, 1),
+        ContractEdge(web, billing, "package_export", "npm:@acme/billing-sdk", 4),
+    ]
+    return service_graph(
+        edges,
+        [api, web, billing, fulfil],
+        group="checkout",
+        lead=api,
+        max_nodes=60,
+        max_edges=120,
+    )
+
+
+def _service_folded() -> DiagramGraph:
+    """Sixteen members in a ring of HTTP calls, drawn in five nodes and three edges."""
+    members = [f"code-svc-{i:02d}" for i in range(16)]
+    edges = [
+        ContractEdge(members[i], members[(i + 1) % 16], "http_route", f"GET /v1/r{i}", 16 - i)
+        for i in range(16)
+    ]
+    return service_graph(
+        edges, members, group="platform", lead=members[0], max_nodes=5, max_edges=3
+    )
+
+
+GRAPHS["service_drawn"] = _drawn(_service_drawn(), "code.diagram service of checkout")
+GRAPHS["service_folded"] = _drawn(_service_folded(), "code.diagram service of platform")
+
+
+def _change_drawn() -> DiagramGraph:
+    """A merged PR's three touched functions in two files with a caller and an external
+    callee; the call on a line the change rewrote is drawn thick."""
+    read, blob = "server/code/app/read.py", "server/code/app/blob.py"
+    symbols = {
+        "t1": Symbol("server.code.app.read::handle_code_read", read, 204),
+        "t2": Symbol("server.code.app.read::fill_verified_ranges", read, 147),
+        "t3": Symbol("server.code.app.blob::verified_blob", blob, 84),
+        "c": Symbol("server.transport.http::run_op", "server/transport/http.py", 88, "treesitter"),
+        "x": Symbol("asyncio::gather"),
+    }
+    sites = [
+        Site("c", "t1", "server/transport/http.py", 90, 0.7, "treesitter"),
+        Site("t1", "t2", read, 230, 1.0, "scip"),
+        Site("t2", "t3", read, 160, 1.0, "scip"),
+        Site("t1", "x", read, 240, 0.6, "treesitter"),
+    ]
+    return change_graph(
+        ["t1", "t2", "t3"],
+        sites,
+        symbols=symbols,
+        old_lines={read: [(228, 232)]},
+        new_lines={},
+        title="Change diagram of PR #7 (merged as 1a2b3c4)",
+        pr_number=7,
+        merged=True,
+        max_nodes=60,
+        max_edges=120,
+        causes=["treesitter_only_files"],
+        unplaced=[f"{read}:12"],
+    )
+
+
+GRAPHS["change_drawn"] = _drawn(_change_drawn(), "code.diagram change at 1a2b3c4")

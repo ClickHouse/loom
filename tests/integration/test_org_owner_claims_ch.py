@@ -12,7 +12,7 @@ import asyncio
 import time
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import pytest
@@ -389,3 +389,174 @@ async def test_a_suspended_org_is_refused_by_every_call_and_pass_until_it_is_act
     assert (back.state, back.suspended_at) == ("active", None)
     await tenancy.ensure_held(org, None)
     assert org not in await org_registry._read_local_states()
+
+
+async def test_a_deleted_org_is_erased_by_one_pass_and_its_name_stays_retired(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """org.delete with no router, then one org_delete pass with no stop wait (S = D = 0) and
+    no insert bound: the org's rows go from every table, another org's stay, its meter
+    totals are recorded, and its directory row is the tombstone that keeps the name."""
+    from server.auth import tenancy
+    from server.core import instances, org_registry
+    from server.core.ch import sequential_reads
+    from server.core.errors import OrgNameRetiredError, OrgSuspendedError
+    from server.erasure.app import org_delete
+    from server.erasure.store import org_deletions
+    from server.identity.api.models_org import OrgDeleteInput
+
+    org, other = unique_org("gone"), unique_org("kept")
+    made = await _created(org)
+    await _created(other)
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda m: True)
+    for name in (org, other):
+        process = uuid.uuid4()  # one process's total, rewritten: the latest counts
+        await ch.insert(
+            "loom.usage_meter",
+            [
+                {
+                    "org": name,
+                    "day": date(2026, 1, 2),
+                    "meter": "requests.write",
+                    "process": process,
+                    "version": v,
+                    "value": v,
+                }
+                for v in (1, 5)
+            ],
+        )
+        await ch.insert("loom.namespace_visits", [{"org": name, "namespace": "ns", "subject": "s"}])
+    with acting_as(ADMIN):
+        await handlers.handle_update(
+            OrgUpdateInput(name=org, version=made.version, state="suspended")
+        )
+        row = await handlers.handle_delete(
+            OrgDeleteInput(name=org, immediate=True, reason="the owner asked")
+        )
+    assert (row.state, row.cell) == ("deleting", "") and row.deleting_at
+    with pytest.raises(OrgSuspendedError):
+        await tenancy.ensure_held(org, None)
+
+    async def _no_deadline() -> float:
+        return 0.0
+
+    monkeypatch.setattr(org_delete, "stop_bound_s", _no_deadline)
+    monkeypatch.setattr(settings, "ch_timeout_write_s", 0)
+    count = org_delete._count
+
+    async def _count_after_a_call(work: Any) -> None:
+        # The org's clients still call: one refused between the delete and the count.
+        with pytest.MonkeyPatch.context() as gate:
+            gate.setattr(settings, "jwt_revocation_max_stale_seconds", 600)
+            await _refused_call(ch, org)
+        await count(work)
+
+    monkeypatch.setattr(org_delete, "_count", _count_after_a_call)
+    for _ in range(3):  # a record, then the wait and every step after it
+        with pytest.MonkeyPatch.context() as no_wait:
+            # S = 0 for the job only: the gate's copy of the directory needs its stale bound.
+            no_wait.setattr(settings, "jwt_revocation_max_stale_seconds", 0)
+            await org_delete.run(300)
+        record = await _record(org)
+        if record and record.step == org_deletions.DONE:
+            break
+    assert record and record.step == org_deletions.DONE and record.completed_at is not None
+    assert record.final_sums == {"2026-01-01": {"requests.write": 5}}
+    for table in ("loom.usage_meter", "loom.namespace_visits"):
+        with sequential_reads():
+            held = await ch.query_all(
+                f"SELECT org, count() AS n FROM {table} WHERE org IN {{orgs:Array(String)}} "
+                "GROUP BY org ORDER BY org",
+                params={"orgs": [org, other]},
+            )
+        assert [r["org"] for r in held] == [other]  # a merge may have folded its versions
+    with acting_as(ADMIN):
+        got = await handlers.handle_get(OrgGetInput(name=org))
+        assert (got.state, got.display_name) == ("deleted", "") and got.deleted_at
+        with pytest.raises(OrgNameRetiredError):
+            await handlers.handle_create(OrgCreateInput(name=org))
+    with pytest.raises(OrgSuspendedError):
+        await tenancy.ensure_held(org, None)
+    assert (await org_registry._read_local_states())[org] == "deleted"
+    await tenancy.ensure_held(other, None)
+
+
+async def test_the_deletion_of_an_org_made_active_again_is_cancelled_and_a_new_one_waits(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a rollback a build before this one lets org.update make a deleting org active,
+    dropping `deleting_at`: the job then cancels the open deletion and erases nothing, and a
+    later org.delete starts a new one, its stop wait counting again."""
+    from server.auth import local_orgs
+    from server.core import instances
+    from server.erasure.app import org_delete
+    from server.erasure.store import org_deletions
+    from server.identity.api.models_org import OrgDeleteInput
+
+    org = unique_org("back")
+    made = await _created(org)
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda m: True)
+    with acting_as(ADMIN):
+        held = await handlers.handle_update(
+            OrgUpdateInput(name=org, version=made.version, state="suspended")
+        )
+        await handlers.handle_delete(OrgDeleteInput(name=org, immediate=True, reason="x"))
+    await org_delete.run(300)
+    first = await _record(org)
+    assert first and first.step == org_deletions.WAIT
+    row = await ch.query_one(local_orgs._ROW, params={"org": org})
+    back = {**row, "state": "active", "deleting_at": None, "version": row["version"] + 1}
+    await ch.insert(local_orgs.TABLE, [back])
+    await org_delete.run(300)
+    cancelled = await _record(org)
+    assert cancelled.step == org_deletions.CANCELLED and cancelled.completed_at
+    with acting_as(ADMIN):
+        again = await handlers.handle_update(
+            OrgUpdateInput(name=org, version=back["version"], state="suspended")
+        )
+        await handlers.handle_delete(OrgDeleteInput(name=org, immediate=True, reason="x"))
+    assert again.version > held.version
+    await org_delete.run(300)
+    second = await _record(org)
+    assert second.step == org_deletions.WAIT and second.completed_at is None
+    assert second.stop_from > first.stop_from and second.version > cancelled.version
+
+
+async def _refused_call(ch: Any, org: str) -> None:
+    """A call of org `org`'s token, refused at the gate, and its request row as the event
+    queue writes it."""
+    from server.auth import tenancy
+    from server.core.errors import OrgSuspendedError
+    from server.observability.events import AgentEvent, for_this_cell
+
+    with pytest.raises(OrgSuspendedError):
+        await tenancy.ensure_held(org, principal(Role.WRITER, org=org))
+    event = AgentEvent(
+        ts=datetime.now(UTC),
+        org=org,
+        namespace="ns",
+        agent="a",
+        user_id="u",
+        session_id="-",
+        operation="memory.get",
+        request_id=str(uuid.uuid4()),
+        latency_ms=0,
+        success=False,
+        error_code="ORG_SUSPENDED",
+        kind="request",
+    )
+    await ch.insert("loom.agent_events", [for_this_cell(event).to_row()])
+
+
+async def _record(org: str) -> Any:
+    """Org `org`'s deletion record, as the job keeps it."""
+    from server.core.ch import sequential_reads
+    from server.erasure.store import org_deletions
+
+    with sequential_reads():
+        row = await get_client().query_one(
+            f"SELECT {', '.join(org_deletions._CH_COLUMNS)} FROM loom.org_deletions FINAL "
+            "WHERE org = {org:String}",
+            params={"org": org},
+        )
+    return None if row is None else org_deletions._ch_row(row)

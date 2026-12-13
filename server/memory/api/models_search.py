@@ -858,6 +858,9 @@ class _MemorySearchHit(BaseModel):
     # (memory_stage.said_by_of): "" for a row with neither (a direct write, or only
     # `source_role:unattributed` or tool turns).
     said_by: SaidBy = ""
+    # The day (YYYY-MM-DD) of the newest user correction that says this revision is wrong,
+    # shown to its author, or to everyone once two or more authors made one; "" for none.
+    contradicted_by_user: str = ""
     # decided | undecided | "" (memory_stage.row_stage): undecided is an idea put forward and
     # never decided, served but never as a standing rule; "" for a row outside coding
     # captures and decisions.
@@ -870,6 +873,10 @@ class _MemorySearchHit(BaseModel):
     # The scope label a printed line carries, such as `(this session only)`; only on a
     # scoped hit.
     fact_scope_label: str = ""
+    # A session or branch hit whose session idled or whose branch merged, labelled
+    # `(session ended)` or `(branch feat/x merged)`; set by memory.search and by
+    # search.query with `include_scoped`, only when true.
+    fact_scope_ended: bool = False
     # For a digest hit (source="summary"): the memory keys it compressed;
     # empty for every other row.
     derived_from: list[str] = Field(default_factory=list)
@@ -901,6 +908,8 @@ class MemorySearchOutput(BaseModel):
 
     # The settled input this search ran (None for a parked page); private, never on the wire.
     _settled_input: MemorySearchInput | None = None
+    # The hits `reader_block` was rendered from, in its order; private, never on the wire.
+    _reader_rows: tuple[_MemorySearchHit, ...] = ()
     # The served hits in rank order, with the rows of `kinds_first` ahead on the first page;
     # empty when nothing passed the noise floor.
     results: list[_MemorySearchHit]

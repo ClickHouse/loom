@@ -18,7 +18,8 @@ lacks its chunk row. A sweep that wrote nothing is a clean check, and the namesp
   the `terms_reset` the fill is of, the sweep's cursor and what it wrote so far, the
   start of the last fill statement, the last clean check's time and counts, and the
   version ids one read found without a chunk, with the time of that read.
-- `terms_reset`: a request to delete the namespace's postings and write them again.
+- `terms_reset`, written by `loom lexical-postings-reset` alone: a request to delete the
+  namespace's postings and write them again.
 
 No `terms` row means not complete.
 
@@ -59,11 +60,17 @@ VERSION_ID_SQL = version_id_sql()
 # The chunk's words as the ranked lexical statement splits them.
 _WORDS = "arrayConcat(splitByNonAlpha(lowerUTF8(context)), splitByNonAlpha(lowerUTF8(content)))"
 
+# A namespace that is not an access list's.
+NOT_ACCESS_LIST_SQL = "NOT match(namespace, '^acl-[0-9a-f]{24}$')"
+# A chunk with text, and a chunk that carries a vector. A live chunk that is both is
+# rankable: the lexical leg can rank and return it, and it holds postings.
+WITH_TEXT_SQL = "content != ''"
+WITH_VECTOR_SQL = "embedding_dim > 0"
 # The chunks the view writes postings of: those with text and a vector, that no erasure
 # stamped, outside an access list's namespace.
 VIEW_FILTER_SQL = (
-    "content != '' AND embedding_dim > 0 AND doc_superseded_at IS NULL\n"
-    "        AND NOT match(namespace, '^acl-[0-9a-f]{24}$')"
+    f"{WITH_TEXT_SQL} AND {WITH_VECTOR_SQL} AND doc_superseded_at IS NULL\n"
+    f"        AND {NOT_ACCESS_LIST_SQL}"
 )
 
 
@@ -135,6 +142,8 @@ TERMS: Final = "terms"
 TERMS_RESET: Final = "terms_reset"
 FILLING: Final = "filling"
 COMPLETE: Final = "complete"
+# What a report says of a namespace that holds no `terms` row.
+UNCHECKED: Final = "none"
 # Where a `filling` namespace is, in its `detail`: waiting to delete its postings after a
 # reset, or sweeping its chunks.
 PHASE_RESET: Final = "reset"
@@ -146,6 +155,31 @@ PHASE_SWEEP: Final = "sweep"
 CHECKED_AT: Final = "checked_at"
 SUSPECTS_AT: Final = "suspects_at"
 TERMS_TIMES: Final = (FILL_STARTED_AT, CHECKED_AT, SUSPECTS_AT)
+
+# Why a search ranks a namespace from its chunks' text: its `terms` row does not say
+# `complete`, or it does and the namespace holds fewer chunk rows than rankable chunks.
+TEXT_NOT_COMPLETE: Final = "not_complete"
+TEXT_CHUNK_ROWS_SHORT: Final = "chunk_rows_short"
+
+
+def text_ranking_reason(state: str, *, rankable: int = 0, chunk_rows: int = 0) -> str | None:
+    """Why a search ranks a namespace from its chunks' text, or None when it ranks the
+    namespace from its postings: the one rule a search (`app.bm25.postings_namespaces`)
+    and a report of the postings (`knowledge.inspect`) decide by.
+
+    `state` is what the namespace's `terms` row says, `rankable` its live chunks with
+    text and a vector under the serving model, and `chunk_rows` its chunk rows of
+    versions that are not retired. The comparison is one-sided. A namespace short of
+    chunk rows is read on a replica that holds the state row and not yet the postings;
+    chunk rows beyond the chunks are postings whose chunk is gone, and a search drops
+    their ids. Without the counts it answers for the state alone: a caller reads the
+    counts only of a namespace the state does not already rule out."""
+    if state != COMPLETE:
+        return TEXT_NOT_COMPLETE
+    if chunk_rows < rankable:
+        return TEXT_CHUNK_ROWS_SHORT
+    return None
+
 
 # The migration that creates the table. A process below it deletes chunks without their
 # postings, so a beat of one later than a namespace's last check starts a check.

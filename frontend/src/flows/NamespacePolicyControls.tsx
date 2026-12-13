@@ -40,6 +40,12 @@ const SWEEP = [
   ["never", "Never", false],
 ] as const;
 
+// The stored switch is true, false or null, and null counts; a Select's values are strings.
+const USER_CORRECTIONS = [
+  ["counted", "Counted (default)", true],
+  ["off", "Off", false],
+] as const;
+
 // The rules this dashboard sets, with the words the control shows for each.
 const REVIEW_POLICIES = [
   ["off", "Off"],
@@ -202,6 +208,7 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
   );
 
   const sweep = SWEEP.find(([, , stored]) => stored === (namespace.coverage_sweep ?? null)) ?? SWEEP[0];
+  const corrections = namespace.user_corrections === false ? USER_CORRECTIONS[1] : USER_CORRECTIONS[0];
 
   return (
     <>
@@ -271,6 +278,24 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
         <p id="ns-coverage-sweep-hint" className="mt-1.5 text-xs leading-relaxed text-text-muted">
           After extracting facts from a conversation, Loom reads the turns no fact came from once more. It finds more
           facts in dense material and costs one more model call. Left to Loom, it runs only on fact-dense turns.
+        </p>
+      </div>
+
+      <div>
+        <Select
+          label="User corrections"
+          value={corrections[0]}
+          disabled={locked}
+          triggerProps={{ "aria-describedby": "ns-user-corrections-hint" }}
+          onSelect={(v) => {
+            const next = USER_CORRECTIONS.find(([value]) => value === v);
+            if (next && next[0] !== corrections[0]) void save({ user_corrections: next[2] });
+          }}
+          options={USER_CORRECTIONS.map(([value, label]) => ({ value, label }))}
+        />
+        <p id="ns-user-corrections-hint" className="mt-1.5 text-xs leading-relaxed text-text-muted">
+          Session captures note each turn where a person corrects their coding agent, and offer to pin a correction they
+          repeat. Members see totals only; each person sees their own, and admins see all.
         </p>
       </div>
     </>

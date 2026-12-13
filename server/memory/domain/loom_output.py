@@ -42,7 +42,12 @@ LOOM_OUTPUT_RE = re.compile(
     r"Codex memory summar(?:y|ies) \(all projects\) sits? beside Loom;|"
     r"(?:Claude Code auto memory was|Codex memories were) written although settings say off;|"
     r"Loom: Claude Code auto memory (?:keeps|was written)|"
-    r"Loom: Codex memories (?:keep|were written)"
+    r"Loom: Codex memories (?:keep|were written)|"
+    # The session-start line on ended session and branch memories, one or several
+    r"session or branch notes? ended since|"
+    # The user-correction offer lines, their trailer and the two person notices
+    r"Ask the user whether to pin|Offers: loom_op memory\.user_corrections|"
+    r"Loom counts user corrections|Loom: you corrected the agent on"
 )
 
 

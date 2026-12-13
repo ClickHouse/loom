@@ -56,6 +56,34 @@ def test_read_line_pairs_reject_invalid_forms(arguments: dict[str, object]) -> N
         _request_ranges(CodeReadInput.model_validate(arguments))
 
 
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ({"prefix": "src/", "path": "a.py"}, "without path, ranges or line bounds"),
+        ({"prefix": "src/", "ranges": ["a.py:1-2"]}, "without path, ranges or line bounds"),
+        ({"prefix": "src/", "start_line": 1}, "without path, ranges or line bounds"),
+        ({"count_only": True, "ranges": ["a.py:1-2"]}, "count_only needs prefix"),
+        ({"token_budget": 1_000, "ranges": ["a.py:1-2"]}, "token_budget applies to a prefix"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_read_takes_a_prefix_or_ranges_not_both(
+    monkeypatch: pytest.MonkeyPatch, arguments: dict[str, object], message: str
+) -> None:
+    from server.code.app import read
+
+    monkeypatch.setattr(read, "require_code_intel", lambda: None)
+    monkeypatch.setattr(read, "resolve_code_identity", lambda org, ns: (org, ns))
+    with pytest.raises(ValidationError, match=message):
+        await read.handle_code_read(CodeReadInput.model_validate(arguments))
+
+
+@pytest.mark.parametrize("budget", [499, 64_001])
+def test_a_token_budget_is_500_to_64000(budget: int) -> None:
+    with pytest.raises(ModelValidationError):
+        CodeReadInput(prefix="", token_budget=budget)
+
+
 @pytest.mark.parametrize("source_changed", [False, True])
 @pytest.mark.asyncio
 async def test_read_keeps_file_commit_while_reconciliation_checks_head(

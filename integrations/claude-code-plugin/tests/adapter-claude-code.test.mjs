@@ -6,9 +6,20 @@ import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { ALLOW_BY_CLIENT } from "../lib/allow-output.mjs";
-import { ALLOW_OUTPUT, CLIENT, mcpTool, parse, reply } from "../lib/adapters/claude-code.mjs";
+import {
+  ALLOW_OUTPUT,
+  CLIENT,
+  READ_CAPS,
+  SHELL_PREFIX,
+  foreignHost,
+  mcpTool,
+  parse,
+  reply,
+  sessionOf,
+} from "../lib/adapters/claude-code.mjs";
 import { MAX_REFUSAL_CHARS, readAnswer, refusalText } from "../lib/code-shunt.mjs";
 import { CLIENT_IDS } from "../lib/code-contract.mjs";
 import { DENYING_POLICY, PLUGIN, STALLING_MODULE, payload, pluginCopy, runEntry } from "./code-hook-entry.mjs";
@@ -18,7 +29,7 @@ const CWD = "/work/repo";
 const posix = process.platform !== "win32";
 
 test("Claude Code's Read, Grep and Bash payloads are the policy's calls; any other tool is not judged", () => {
-  const base = { client: "claude-code", session_id: "0b9d3c1e-cc01", cwd: CWD, prompt_id: "" };
+  const base = { client: "claude-code", session_id: "0b9d3c1e-cc01", cwd: CWD, prompt_id: "", enforce: true };
   assert.deepEqual(parse(payload("claude-code", "read", CWD)), {
     ...base,
     tool_use_id: "toolu_01read",
@@ -53,6 +64,13 @@ test("Claude Code's Read, Grep and Bash payloads are the policy's calls; any oth
     kind: "shell",
     shell: { command: 'gh issue list --search "merge hangs"', cwd: CWD },
   });
+  assert.deepEqual(parse(payload("claude-code", "bash-read", CWD)), {
+    ...base,
+    tool_use_id: "toolu_04cat",
+    tool: "Bash",
+    kind: "shell",
+    shell: { command: "cat src/a.cpp", cwd: CWD },
+  });
   // Only Claude Code's own field names are read: another client's spelling of a call is no call.
   const others = [
     { tool_name: "Edit", tool_input: { file_path: "a" } },
@@ -67,6 +85,47 @@ test("Claude Code's Read, Grep and Bash payloads are the policy's calls; any oth
   }
 });
 
+test("a payload from another host running this plugin's hooks is not judged", () => {
+  const read = payload("claude-code", "read", CWD);
+  assert.equal(foreignHost(read), false);
+  assert.ok(parse(read));
+  // Cursor's agent CLI and Copilot CLI add fields Claude Code never sends.
+  for (const extra of [
+    { cursor_version: "1.7" },
+    { conversation_id: "c1" },
+    { workspace_roots: [CWD] },
+    { toolName: "Read" },
+    { toolArgs: {} },
+  ]) {
+    assert.equal(foreignHost({ ...read, ...extra }), true, Object.keys(extra)[0]);
+    assert.equal(parse({ ...read, ...extra }), null, Object.keys(extra)[0]);
+  }
+  assert.equal(parse({ ...read, tool_name: "Shell", tool_input: { command: "cat a" } }), null, "Cursor's shell tool");
+  // Cursor's and Copilot CLI's own payloads, as their adapters read them.
+  for (const [client, name] of [
+    ["cursor", "read"],
+    ["cursor", "shell"],
+    ["copilot", "view"],
+    ["copilot", "bash"],
+  ]) {
+    assert.equal(parse(payload(client, name, CWD)), null, `${client} ${name}`);
+  }
+});
+
+test("Claude Code's MCP calls carry the session: a call of the Loom tool an answer names is not judged here", () => {
+  for (const tool_name of ["mcp__plugin_clickhouse-loom_loom__loom_code_symbol", "mcp__loom__loom_code_callers"]) {
+    assert.equal(parse({ tool_name, session_id: "s", cwd: CWD, tool_input: {} }), null, tool_name);
+  }
+});
+
+test("what Claude Code shows of one call: a Read to 25,000 tokens, a refused Read of over 256 KB, a Bash output to 30,000 characters", () => {
+  assert.deepEqual(READ_CAPS, {
+    Read: { tokens: 25_000, refuseBytes: 256 * 1024, refusedTokens: 100 },
+    Bash: { inlineChars: 30_000 },
+  });
+  assert.ok(Object.isFrozen(READ_CAPS) && Object.isFrozen(READ_CAPS.Read));
+});
+
 test("a session or prompt id is read as text, and a prompt and turn that disagree name no prompt", () => {
   const call = parse({ tool_name: "Read", session_id: 42, prompt_id: "p1", turn_id: "p1", tool_input: [] });
   assert.deepEqual([call.session_id, call.prompt_id, call.read.path], ["42", "p1", ""]);
@@ -78,6 +137,8 @@ test("each verdict is the exact output Claude Code reads", () => {
   assert.equal(CLIENT, "claude-code");
   assert.ok(CLIENT_IDS.includes(CLIENT));
   assert.equal(ALLOW_OUTPUT, ALLOW_BY_CLIENT[CLIENT]);
+  assert.equal(SHELL_PREFIX, "Bash");
+  assert.equal(sessionOf(payload("claude-code", "read", CWD)), "0b9d3c1e-cc01");
   assert.deepEqual(reply({ action: "allow", events: [] }), { stdout: ALLOW_OUTPUT, exitCode: 0 });
   assert.deepEqual(reply({ action: "deny", text: "no", events: [] }), {
     stdout:
@@ -149,7 +210,7 @@ test("the entry's static imports reach only Node's built-in modules", () => {
     }
   };
   visit(path.join(PLUGIN, "hooks", "loom-code-shunt.mjs"));
-  const expected = ["allow-output", "hook-bounds", "hook-client", "hook-stdin", "shell-command", "tmp-state"];
+  const expected = ["allow-output", "hook-client", "hook-stdin", "shell-command"];
   assert.deepEqual(
     [...closure].map((file) => path.relative(PLUGIN, file)).sort(),
     expected.map((name) => path.join("lib", `${name}.mjs`)),
@@ -187,6 +248,42 @@ test("the entry prints the policy's verdict, and the allow output for a payload 
   }
 });
 
+test("a shell command with no read or search ends before the policy loads, and one process judges a call", async () => {
+  const copy = pluginCopy({ "lib/code-policy.mjs": DENYING_POLICY });
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-code-claim-"));
+  try {
+    const read = payload("claude-code", "bash-read", CWD);
+    // A listed program started the hook, but the command reads and searches
+    // nothing the parser can name: the allow output, with no policy loaded.
+    for (const command of ["ps aux | grep node", "head -1 <(git log)", "cat src/a.cpp | head -5", "gh pr view 12"]) {
+      const r = await runEntry(copy.entry, ["PreToolUse"], { ...read, tool_input: { command } });
+      assert.deepEqual([r.status, r.stdout, r.stderr], [0, ALLOW_OUTPUT, ""], command);
+    }
+    // Every handler started for one call: the first to claim it prints the
+    // policy's verdict, the others the allow output.
+    const env = { TMPDIR: tmp };
+    const runs = await Promise.all(
+      Array.from({ length: 12 }, () => runEntry(copy.entry, ["PreToolUse"], read, { env })),
+    );
+    assert.deepEqual(
+      runs.map((r) => [r.status, r.stderr]),
+      Array(12).fill([0, ""]),
+    );
+    const outputs = runs.map((r) => r.stdout).sort();
+    assert.deepEqual(outputs.slice(0, 11), Array(11).fill(ALLOW_OUTPUT));
+    assert.match(outputs[11], /"permissionDecisionReason":"judged claude-code shell"/);
+    // A call with no id has nothing to claim it by: each process judges it.
+    const anonymous = { ...read, tool_use_id: undefined };
+    for (let i = 0; i < 2; i++) {
+      const r = await runEntry(copy.entry, ["PreToolUse"], anonymous, { env });
+      assert.match(r.stdout, /judged claude-code shell/);
+    }
+  } finally {
+    copy.cleanup();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("an adapter or policy that throws, and one that never finishes, give the allow output and exit 0", async () => {
   const cases = [
     [{ "lib/adapters/claude-code.mjs": "throw new Error('adapter failed to load');\n" }, false],
@@ -197,13 +294,11 @@ test("an adapter or policy that throws, and one that never finishes, give the al
   for (const [replaced, stalls] of cases) {
     const copy = pluginCopy(replaced);
     try {
-      const r = await runEntry(copy.entry, ["PreToolUse"], payload("claude-code", "read", CWD), {
-        env: { LOOM_SHUNT_RESOLVE_TIMEOUT_MS: "1000" },
-      });
+      const r = await runEntry(copy.entry, ["PreToolUse"], payload("claude-code", "read", CWD));
       const what = Object.keys(replaced)[0];
       assert.deepEqual([r.status, r.stdout, r.stderr], [0, ALLOW_BY_CLIENT["claude-code"], ""], what);
-      // A stall ends at the deadline: the repository lookup's bound plus four seconds.
-      if (stalls) assert.ok(r.ms >= 4900 && r.ms < 9000, `${what}: ${r.ms} ms`);
+      // A stall ends at the 4 s deadline, before the 5 s timeout hooks.json gives the handler.
+      if (stalls) assert.ok(r.ms >= 3900 && r.ms < 5000, `${what}: ${r.ms} ms`);
     } finally {
       copy.cleanup();
     }

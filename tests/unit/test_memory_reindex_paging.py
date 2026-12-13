@@ -3,13 +3,15 @@ larger than a page, and a memory whose only vector row is a stub counts as missi
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import timedelta
 from typing import Any
 
 import pytest
 
-from server.core.errors import ValidationError
+from server.core import write_deadline
+from server.core.errors import RequestDeadlineError, ValidationError
 from tests.unit.test_memory_reindex_mirror import _CH, _at, _memory_mirror_row, _run
 
 
@@ -184,6 +186,85 @@ def test_a_page_of_refused_texts_leaves_them_all_out_and_goes_on(
     assert out.processed == 0 and out.left_out == 2 and out.next_cursor and _keys(ch) == []
 
 
+class _SlowOnOneText(_RefusesOneText):
+    """`_RefusesOneText` that, while `slow`, takes longer than any test waits to embed a
+    batch holding a text that starts with "slow"."""
+
+    slow = True
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        got = await super().embed_many(texts)
+        if self.slow and any(t.startswith("slow") for t in texts):
+            await asyncio.sleep(30)
+        return got
+
+
+def _slow(rows: list[dict[str, Any]], *at: int) -> list[dict[str, Any]]:
+    return [
+        {**r, "content_excerpt": "slow " + r["content_excerpt"]} if i in at else r
+        for i, r in enumerate(rows)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("refused", "processed", "left_out", "written"),
+    [
+        # [k3, k2, k1, k0] refused, [k3, k2] embedded, [k1, k0] refused, [k1] outlasts it
+        ((0,), 2, 0, ["k3", "k2"]),
+        # [k3, k2, k1, k0] refused, [k3, k2] refused, [k3] embedded, [k2] left out,
+        # [k1, k0] refused, [k1] outlasts it
+        ((0, 2), 1, 1, ["k3"]),
+    ],
+)
+def test_the_write_deadline_ends_a_page_at_the_last_row_decided(
+    monkeypatch: Any, refused: tuple[int, ...], processed: int, left_out: int, written: list[str]
+) -> None:
+    """A page of refused texts on a slow provider can outlast the request's write deadline.
+    The embedding stops in time for the writes: the rows decided are written and the cursor
+    names the last of them, a row left out too, so the next call goes on from there instead
+    of failing the same page again. The page is the walk's last (short of the limit), so
+    the cursor comes from the early end alone."""
+    from server.memory.app.ops import _reindex_position
+    from tests.unit.test_memory_reindex_mirror import _run_with
+
+    left = write_deadline.HANDOFF_BEFORE_DEADLINE_S + 0.5
+    monkeypatch.setattr(write_deadline, "left_s", lambda: left)
+    ch = _PagingCH(_slow(_refuse(_memories(4), *refused), 1))
+    embedder = _SlowOnOneText()
+    out = _run_with(monkeypatch, ch, embedder, force=True, limit=5)
+    assert (out.processed, out.left_out, _keys(ch)) == (processed, left_out, written)
+    assert out.next_cursor
+    assert _reindex_position(out.next_cursor, ("memory.reindex", "o", "n", "force")).key == "k2"
+    embedder.slow = False
+    out = _run_with(monkeypatch, ch, embedder, force=True, limit=5, cursor=out.next_cursor)
+    assert out.processed == 1 and out.left_out == 1 and out.next_cursor is None
+    assert _keys(ch) == [*written, "k1"]
+
+
+@pytest.mark.parametrize(
+    ("over_handoff", "slow", "calls"),
+    [(-1.0, False, 0), (0.3, True, 1)],
+    ids=["a minute or less left", "nothing decided in time"],
+)
+def test_a_page_with_no_row_decided_before_the_deadline_is_refused(
+    monkeypatch: Any, over_handoff: float, slow: bool, calls: int
+) -> None:
+    """A page that decides no row before the deadline writes nothing and answers 504. With
+    a minute or less left it does not start: no embedder call, whose answer (a cached one
+    comes back at once) could start the writes late. With more, the stop can still come
+    before the first answer."""
+    from tests.unit.test_memory_reindex_mirror import _run_with
+
+    left = write_deadline.HANDOFF_BEFORE_DEADLINE_S + over_handoff
+    monkeypatch.setattr(write_deadline, "left_s", lambda: left)
+    ch = _PagingCH(_slow(_memories(2), 0, 1))
+    embedder = _SlowOnOneText()
+    embedder.slow = slow
+    with pytest.raises(RequestDeadlineError, match="neither embedded nor left out"):
+        _run_with(monkeypatch, ch, embedder, force=True)
+    assert _keys(ch) == [] and embedder.calls == calls
+
+
 class _RefusesEverything(_RefusesOneText):
     """A provider that refuses every request, except over-long texts, which the embedder
     refuses itself before any request."""
@@ -302,7 +383,8 @@ def test_a_cursor_carries_no_identity_in_clear(monkeypatch: Any) -> None:
 )
 def test_a_failure_not_about_a_text_fails_the_call(monkeypatch: Any, kind: str) -> None:
     """Only a refused text is split out; anything else fails the call, so the caller runs
-    the same cursor again instead of walking past rows nothing embedded."""
+    the same cursor again instead of walking past rows nothing embedded. Under a write
+    deadline, as a call runs: a provider's own timeout is not the deadline's."""
     import httpx
 
     from server.embedding._provider import MalformedEmbedding
@@ -322,6 +404,7 @@ def test_a_failure_not_about_a_text_fails_the_call(monkeypatch: Any, kind: str) 
     }[kind]
     embedder = _RefusesOneText(error)
     ch = _PagingCH(_refuse(_memories(4), 1))
+    monkeypatch.setattr(write_deadline, "left_s", lambda: write_deadline.DEADLINE_S)
     with pytest.raises(type(error)):
         _run_with(monkeypatch, ch, embedder, force=True)
     assert _keys(ch) == [] and embedder.calls == 1

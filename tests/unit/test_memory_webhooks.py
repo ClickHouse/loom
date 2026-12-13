@@ -1314,7 +1314,6 @@ def _clock_now() -> datetime:
 def fake(monkeypatch: pytest.MonkeyPatch) -> FakeStore:
     fs = FakeStore([_outbox_row(event_id="ev-1")], [_registration("wh1")])
     monkeypatch.setattr(worker, "store", fs)
-    monkeypatch.setattr(worker, "_health", {})
     monkeypatch.setattr(worker, "_warned_missing_secret", set())
     monkeypatch.setattr(signed, "vet_host", _public)
     CLOCK.t = _at(NOW)

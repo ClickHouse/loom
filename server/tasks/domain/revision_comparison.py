@@ -218,21 +218,24 @@ class Comparison(NamedTuple):
 
 # A set no label was served: the read returns no row for it.
 _NO_RUNS = ComparedRuns(
-    *(0,) * 15,
+    *(0,) * 16,
     top={field: () for field in TASK_SET_FIELDS},
     other=dict.fromkeys(TASK_SET_FIELDS, 0),
     differing=(),
 )
 
 
-def _cost(runs: int, known: RunsCost | None) -> Cost:
-    """A side's cost from its `runs` and the cost read's row for it, None when no run
-    of the side has a known cost or the row holds more runs than the side."""
-    # The two reads are two statements: a row of more runs than the side holds a run
-    # that entered between them, so its turns and amount are not the side's.
-    if known is None or not 0 < known.runs <= runs:
-        return Cost(None, 0, 0, runs)
-    return Cost(round(known.cost, 6), known.turns, known.runs, runs - known.runs)
+def _cost(row: ComparedRuns, known: RunsCost | None) -> Cost:
+    """A side's cost from the comparison read's row for it and the cost read's: unknown
+    when no run of the side has a known cost, or when the two reads did not hold the
+    same runs on the side."""
+    # The two reads are two statements, and a run can enter or leave a side between
+    # them: the cost read's figures are the side's only when both held the same runs,
+    # which equal digests say. The bound on the count keeps `runs_with_cost` and
+    # `runs_cost_unknown` from going negative for any pair of rows.
+    if known is None or known.side_digest != row.runs_digest or not 0 < known.runs <= row.runs:
+        return Cost(None, 0, 0, row.runs)
+    return Cost(round(known.cost, 6), known.turns, known.runs, row.runs - known.runs)
 
 
 def _side(
@@ -264,7 +267,7 @@ def _side(
         runs_elsewhere=row.elsewhere,
         runs_ambiguous=row.ambiguous,
         session_runs=session_runs,
-        cost=_cost(row.runs, known),
+        cost=_cost(row, known),
     )
 
 
@@ -359,8 +362,9 @@ def comparison(
     labels served the baseline alone (set 1), the compared revision alone (set 2) and
     both (set 3). A set with no label has no row. `cut` says the item's oldest served
     pairs were left out of the read. `costs` holds the cost read's row for each side
-    that has a run of known cost, and `suites` the result sets of the two contents
-    where the answer shows them."""
+    that has a run of known cost: a side takes its row's figures when the row's digest
+    is the digest of the side's runs in `rows`, and an unknown cost otherwise. `suites`
+    holds the result sets of the two contents where the answer shows them."""
     by_set = {row.served: row for row in rows}
     alone = [by_set.get(1, _NO_RUNS), by_set.get(2, _NO_RUNS)]
     known = {row.served: row for row in costs}

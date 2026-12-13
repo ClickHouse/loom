@@ -40,6 +40,7 @@ from server.memory.api.models_search import (
     MemoryAggregateOutput,
     _AggregateRow,
 )
+from server.memory.app import scope_ended, serve_line
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
 from server.memory.app.provenance import writer_actor
 from server.memory.app.serve_line import person_label
@@ -223,11 +224,15 @@ _STATUS_FLAGS: tuple[
 class MemoryIdFilter(TypedDict):
     """The id filters of a list, as the store's list and count reads take them: the ref
     states an `instruction_state` matches (None = no such filter), the id prefix a
-    `marker` names ('' = none) and the scope `applies` asks for ('' = any)."""
+    `marker` names ('' = none), the scope `applies` asks for ('' = any) and, for
+    `applies="ended"`, the session lineages that ended and the merged branches as (repo
+    tag, branch tag, merged at)."""
 
     ref_states: list[str] | None
     id_prefix: str
     applies: str
+    ended_lineages: list[str]
+    merged: list[tuple[str, str, datetime]]
 
 
 # The ref states each `instruction_state` lists: a line a reviewer kept is still in the file.
@@ -241,8 +246,9 @@ async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
     """The id filters `instruction_state`, `marker` and `applies` ask for, or None when no
     memory is in the asked state, so the list reads nothing in loom.memory. The state is
     gated by the per-replica cache the entries' refs read behind, so the two agree, and an
-    org that never synced pays no refs read. The marker and the scope need no read: a marker
-    in an open rules PR has no ref yet, so the list matches it against loom.memory itself."""
+    org that never synced pays no refs read. The marker and a scope need no read: a marker
+    in an open rules PR has no ref yet, so the list matches it against loom.memory itself.
+    `applies="ended"` reads which sessions and branches of the namespace ended first."""
     from server.memory.app import instruction_hide
     from server.memory.store import instructions as refs_store
 
@@ -255,7 +261,19 @@ async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
         ):
             return None
     id_prefix = uuid_prefix(parse_marker(input.marker)[0]) if input.marker else ""
-    return {"ref_states": ref_states, "id_prefix": id_prefix, "applies": input.applies}
+    ended_lineages: list[str] = []
+    merged: list[tuple[str, str, datetime]] = []
+    if input.applies == "ended":
+        ended_lineages, merged = await scope_ended.ended_filter(input.org, input.namespace)
+        if not (ended_lineages or merged):
+            return None
+    return {
+        "ref_states": ref_states,
+        "id_prefix": id_prefix,
+        "applies": input.applies,
+        "ended_lineages": ended_lineages,
+        "merged": merged,
+    }
 
 
 async def _instruction_refs(
@@ -359,7 +377,13 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     nsv = await memory_repo.namespace_version(input.org, input.namespace)
     namespace_version = str(nsv) if nsv else ""
     known = input.known_version
-    if known is not None and namespace_version and str(known) == namespace_version:
+    # Not under `applies="ended"`: what has ended moves with time, not with the version.
+    if (
+        known is not None
+        and input.applies != "ended"
+        and namespace_version
+        and str(known) == namespace_version
+    ):
         return MemoryListOutput(
             entries=[],
             truncated=False,
@@ -475,6 +499,22 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     )
 
 
+async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
+    """The memory.list op: `handle_memory_list`, with today's session and branch entries
+    off the request's line marked as ended when they are (`scope_ended.mark_ended`). Under
+    `applies="ended"` every entry is: the filter listed only those. Only the op marks
+    them: procedure.list lists through `handle_memory_list` and serves no such mark. An
+    entry of a list at another time keeps the state it had then."""
+    out = await handle_memory_list(input)
+    today = [e for e in out.entries if e.verdict is None]
+    if input.applies == "ended":
+        for e in today:
+            e.fact_scope_ended = True
+    else:
+        await serve_line.mark_ended(input.org, input.namespace, today, op="memory.list")
+    return out
+
+
 async def _list_counts(
     input: MemoryListInput,
     identity: Any,
@@ -516,7 +556,9 @@ async def _list_counts(
         namespace_version,
         _today_start.date().isoformat(),
     )
-    remembered = bool(namespace_version) and ids["ref_states"] is None
+    # Not under `applies="ended"` either: what has ended moves with time, not with the
+    # namespace version.
+    remembered = bool(namespace_version) and ids["ref_states"] is None and ids["applies"] != "ended"
     cached = _list_counts_cache.get(count_key) if remembered else None
     if cached is not None:
         total, today = cached

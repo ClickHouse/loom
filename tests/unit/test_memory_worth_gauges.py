@@ -175,10 +175,17 @@ def test_storage_gauges_registered_only_with_a_probe_and_attributed_by_table() -
 
 def test_state_gauge_probes_name_every_probe_once() -> None:
     probes = otel_probes._state_gauge_probes()
-    assert set(probes) == {"ch_probe", "code_probe", "storage_probe", "agent_trusts_probe"}
+    assert set(probes) == {
+        "ch_probe",
+        "code_probe",
+        "storage_probe",
+        "agent_trusts_probe",
+        "index_cache_probe",
+    }
     # The censuses are wrapped to run where the lease is held.
     assert probes["storage_probe"].__wrapped__ is otel_probes._probe_storage
     assert probes["agent_trusts_probe"].__wrapped__ is otel_probes._probe_agent_trusts
+    assert probes["index_cache_probe"].__wrapped__ is otel_probes._probe_index_cache
     # every key is a parameter of the registrar
     import inspect
 

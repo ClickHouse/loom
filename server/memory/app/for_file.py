@@ -29,6 +29,7 @@ from server.memory.app.code_link_reads import guidance_code_states, relocated
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.instruction_hide import drop_stated_rows, present_refs
 from server.memory.app.read_receipts import note_selected
+from server.memory.app.search import user_contradicted
 from server.memory.app.serve_line import current_serve_line, drop_out_of_line, printed_scope_label
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain import (
@@ -324,10 +325,10 @@ class _Stage(NamedTuple):
     """A row's stage (`memory_stage.row_stage`), its stage's label (`served_label.label`)
     and the one parenthetical its line prints (`printed`), each "" for none: read once per
     row (`_stage_of`), where the row is first laid out, and handed to what prints its line
-    and its legend. The out-of-date label, when the row carries an event, or else its scope
-    label is the one printed; the stage's label still says what the row is (the
-    `[decision]` marker, a team line's head), since an out-of-date or scoped rule or
-    decision is still one."""
+    and its legend. The out-of-date label, when the row carries an event, else the day a
+    user contradicted it, else its scope label is the one printed; the stage's label still
+    says what the row is (the `[decision]` marker, a team line's head), since an
+    out-of-date, contradicted or scoped rule or decision is still one."""
 
     stage: str
     label: str
@@ -342,7 +343,13 @@ def _stage_of(hit: dict[str, Any]) -> _Stage:
     return _Stage(
         stage,
         served_label.label(stage, said_by),
-        served_label.line_label(stage, said_by, _event(hit), scope=printed_scope_label(hit)),
+        served_label.line_label(
+            stage,
+            said_by,
+            _event(hit),
+            contradicted_on=str(hit.get("contradicted_by_user") or ""),
+            scope=printed_scope_label(hit),
+        ),
     )
 
 
@@ -1491,8 +1498,9 @@ def _with_ids(hit: _MemoryForFileHit, row: dict[str, Any]) -> dict[str, Any]:
     `supersedes_ids` (to leave a superseded row out with its superseder),
     `code_changed_since` (the commit that put its worst link in a changed, unresolved or
     missing state), `code_rev` (the commit that link was anchored at), `created_at`
-    (when the row was first written) and `links` (its links to code in the file, which
-    the line of a fix record names)."""
+    (when the row was first written), `links` (its links to code in the file, which
+    the line of a fix record names) and `contradicted_by_user` (the day a user said the
+    row is wrong, `user_contradicted.mark_rows`)."""
     return hit.model_dump() | {
         "memory_id": str(row.get("memory_id") or ""),
         "supersedes_ids": row.get("supersedes_ids") or [],
@@ -1500,6 +1508,7 @@ def _with_ids(hit: _MemoryForFileHit, row: dict[str, Any]) -> dict[str, Any]:
         "code_rev": row.get("code_rev", ""),
         "created_at": row.get("created_at"),
         "links": row.get("links") or [],
+        "contradicted_by_user": str(row.get("contradicted_by_user") or ""),
     }
 
 
@@ -1514,6 +1523,8 @@ def _as_printed(row: dict[str, Any]) -> dict[str, Any]:
 
 
 async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutput:
+    # The contradicted-memory map loads beside the row reads (`user_contradicted`).
+    contradicted = user_contradicted.launch_contradicted(input)
     path = repo_relative(input.path)
     # Each read leaves out the rows kept for another session, branch or person than the
     # request's in its statement.
@@ -1547,6 +1558,7 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     # The rows the answer carries, past the head filter (`current_file_rows`): a row it
     # dropped has no receipt. Each row carries its namespace.
     note_selected(input.namespace, rows)
+    await user_contradicted.mark_rows(input, rows, contradicted)
 
     hits: list[_MemoryForFileHit] = []
     to_render: list[dict[str, Any]] = []

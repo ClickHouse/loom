@@ -927,6 +927,9 @@ jobs:
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       # Extraction policies and the model-call switch likewise; the tests wait it out.
       LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
+      # A namespace's caps and spend reach every web process at its next read; the tests
+      # wait it out.
+      LOOM_BUDGET_SPEND_CACHE_SECONDS: "2"
       LOOM_BASE_URL: http://localhost:7777
       LOOM_EMBEDDING_MODEL: fake-ngram-1024
       LOOM_LLM_PROVIDER: fake
@@ -1285,6 +1288,7 @@ jobs:
       LOOM_JWT_SECRET: ci-only-jwt-secret
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
+      LOOM_BUDGET_SPEND_CACHE_SECONDS: "2"
       LOOM_BASE_URL: http://localhost:7777
       LOOM_EMBEDDING_MODEL: fake-ngram-1024
       LOOM_LLM_PROVIDER: fake
@@ -1442,6 +1446,8 @@ jobs:
       LOOM_LATENCY_BUDGET_MULTIPLIER: "10"
       LOOM_BACKGROUND_WORKERS: "off"
       LOOM_INSTANCE_LABEL: "ci:integration-postgres"
+      # A sequential read names the code that asked for it, for the statement-shape test.
+      LOOM_CH_LOG_COMMENT_SEQ_SITE: "true"
       # The deployment's default code namespace, which the leakage gates' code-scope
       # cases resolve bare code.* calls to.
       LOOM_CODE_ORG: ci
@@ -1564,6 +1570,7 @@ jobs:
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_worker_refused_picks.py
           tests/integration/test_knowledge_pg_heads.py
+          tests/integration/test_knowledge_guarded_writes.py::test_fifty_guarded_upserts_store_one_under_postgres
           tests/integration/test_knowledge_pg_datasets.py
           tests/integration/test_knowledge_pg_jobs.py
           tests/integration/test_knowledge.py
@@ -1572,6 +1579,7 @@ jobs:
           tests/integration/test_knowledge_bulk.py
           tests/integration/test_knowledge_bulk_delete.py
           tests/integration/test_knowledge_get.py
+          tests/integration/test_knowledge_grep.py::test_grep_under_the_postgres_authority
           tests/integration/test_knowledge_citations_check.py
           tests/integration/test_citation_erased_source.py
           tests/integration/test_knowledge_ingest_queue.py
@@ -1611,6 +1619,7 @@ jobs:
           tests/integration/test_memory_expiry.py
           tests/integration/test_memory_promote.py
           tests/integration/test_memory_search.py
+          tests/integration/test_write_statement_shapes.py
           tests/integration/test_query_vector_once.py
           tests/integration/test_served_status_fixture.py
           tests/integration/test_memory_apply.py
@@ -1901,11 +1910,14 @@ jobs:
           tests/integration/test_copy_rule_runs_worker.py::test_a_pass_stopped_between_a_rules_writes_and_its_run_record_copies_nothing_twice
           tests/integration/test_copy_rule_preview.py::test_a_rule_with_served_to_runs_under_the_postgres_authority
       # Last in each storage part: `loom reconcile` acts on the whole database, the
-      # part's storage tests' rows included, so it runs after them in its file's order.
+      # part's storage tests' rows included, so it runs after them in its files' order.
       # Every part runs it, so it reconciles what each storage file leaves behind.
       - name: pytest (loom reconcile drills)
         if: ${{ !cancelled() && matrix.profile == 'storage' }}
-        run: pytest -q -p no:randomly tests/integration/test_restore_reconcile.py
+        run: >-
+          pytest -q -p no:randomly
+          tests/integration/test_restore_reconcile.py
+          tests/integration/test_worker_restore_reconcile.py
       - name: Upload server log on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

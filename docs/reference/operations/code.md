@@ -8,6 +8,59 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
+## `code.agent_sessions`
+
+The coding-agent sessions of a scope the caller may see, latest activity first.
+
+`POST /v1/code.agent_sessions` · not served over MCP · role `viewer` · read
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | Any branch namespace of the repository; lists sessions on every indexed branch of it. |
+| `branch` | `str` | `''` | One branch namespace of that repository, to list its sessions alone. |
+| `repo_group` | `str` | `''` | A repository group, exclusive with namespace; with neither, every repository you can read. |
+| `since_days` | `int` | `28` | Days back from now the list covers. |
+| `client` | `str` | `''` | List one client id's sessions only. |
+| `limit` | `int` | `50` | Sessions per page. |
+| `cursor` | `str` | `''` | next_cursor of the previous page, sent with the same filters. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `sessions` | `list[SessionRow]` | One page of sessions, latest activity first. |
+| `next_cursor` | `str` | Pass as cursor for the next page; '' at the end. |
+| `visible` | `Literal['all', 'own']` | Whose sessions the list holds: everyone's to a maintainer of every repository in the scope, else the caller's own and everyone's on the namespaces it maintains. |
+| `empty_reason` | `str` | Why page 1 is empty; '' when it is not. |
+
+## `code.agent_use`
+
+How coding agents used the code index, per repository, client and week.
+
+`POST /v1/code.agent_use` · not served over MCP · role `viewer` · read
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | Any branch namespace of the repository; the report covers every indexed branch of it. |
+| `branch` | `str` | `''` | One branch namespace of that repository, to report it alone. |
+| `repo_group` | `str` | `''` | A repository group to report, exclusive with namespace; with neither, every repository you can read. |
+| `since_days` | `int` | `28` | Days back from now the report covers. |
+| `client` | `str` | `''` | Report one client id only. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `summary` | `str` | One sentence on the report, or why it is empty. |
+| `scope` | `Literal['repository', 'repo_group', 'readable']` | The form of the request's scope: one repository, a group, or all. |
+| `since` | `date` | The first day the report covers, UTC. |
+| `first_event` | `date \| None` | The day of the scope's first hook event in the window; null with none. |
+| `rows` | `list[AgentUseRow]` | One per repository, client and week with any activity. |
+| `totals` | `list[AgentUseRow]` | One per client: its rows' counts summed, and its sessions counted once across repositories and weeks. |
+| `top_paths` | `list[TopPath]` | Up to 20 answered paths agents re-ran or worked around most. |
+| `sessions_visible` | `Literal['all', 'own']` | Whose sessions the scope shows the caller: everyone's to a maintainer of every repository in it, else the caller's own. |
+| `empty_reason` | `str` | Why rows is empty; '' when it is not. |
+| `notes` | `list[AgentUseNote]` | What the counts leave out, and the next step. |
+| `method` | `str` | How the token estimate is computed. |
+
 ## `code.ask`
 
 Ask a QUESTION about this codebase and get a grounded answer with [file:line] citations — 'how does TTL drop old rows', 'where is the memory limit enforced'.
@@ -620,30 +673,34 @@ One Mermaid flowchart drawn from index rows.
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
-| `kind` | `Literal['module', 'calls']` | required | module: directories and the calls between them; calls: a symbol's callers and callees. |
+| `kind` | `Literal['module', 'calls', 'service', 'change']` | required | module: directories and their calls; calls: a symbol's callers and callees; service: a group's repositories and contracts; change: what a PR or diff touches. |
 | `prefix` | `str` | `''` | module: the directory prefix to draw; '' (default) is the repository root. |
 | `depth` | `int \| None` | `None` | module: directory levels (default 2, at most 4); calls: hops (default 1, at most 3). |
 | `name` | `str` | `''` | calls: the symbol as a name, path:symbol or path:line, as code.symbol takes it. |
 | `symbol_id` | `str` | `''` | calls: an index symbol id; wins over `name`. |
 | `direction` | `Literal['callers', 'callees', 'both']` | `'both'` | calls: which side of the symbol to walk (default both). |
+| `repo_group` | `str` | `''` | service: the repository group to draw (code.repo_group.list names them); a namespace the request names must be one of its members, and is highlighted. |
+| `pr_number` | `int` | `0` | change: a pull request merged inside the indexed commit, or an open one whose head the mirror holds. |
+| `diff` | `str` | `''` | change: a unified diff against the indexed commit, as code.impact takes it. |
 | `max_nodes` | `int` | `60` | The most nodes drawn (default 60); the rest fold into one 'N more not shown' node. |
 | `max_edges` | `int` | `120` | The most edges drawn (default 120). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `summary` | `str` | One line: what was drawn, what was cut and, when something was, how to narrow. |
-| `as_of` | `str` | The indexed commit the diagram was drawn at. |
-| `tier` | `str` | scip when every edge is compiler-resolved, treesitter when none is, mixed, or '' without edges. |
+| `as_of` | `str` | The indexed commit the diagram was drawn at; for service, every member's, as `<namespace>@<first 12 hex>`, or `<namespace>@unindexed` for a member with no indexed commit, sorted by namespace and joined by ", ". |
+| `tier` | `str` | scip when every edge is compiler-resolved, treesitter when none is, mixed, contract for service, or '' without edges. |
 | `epistemic` | `str` | exact or lower_bound: whether the diagram may miss nodes or edges. |
-| `causes` | `list[str]` | Why it may: calls_only, module_edges_skipped and module_edges_capped (module), truncated, treesitter_only_files and the other coverage causes of code.callers. |
-| `mermaid` | `str` | The flowchart; paste it unchanged inside a ```mermaid code block. |
+| `causes` | `list[str]` | Why it may: truncated and the coverage causes of code.callers; calls_only, module_edges_skipped, module_edges_capped (module); contract_match, deployment_unknown (service); touched_symbols_capped, drifted_since_merge, diff_cut (change). |
+| `mermaid` | `str` | The flowchart; paste it unchanged into a code block whose language is mermaid. |
 | `nodes` | `int` | The nodes drawn, the `more` node aside. |
 | `edges` | `int` | The edges drawn. |
 | `truncated` | `bool` | Something was cut: nodes folded into the `more` node or edges not drawn. |
 | `omitted_nodes` | `int` | The nodes the `more` node stands for. |
 | `omitted_edges` | `int` | The edges read but not drawn: past the cap, or with an end not drawn. |
 | `node_index` | `list[DiagramNode]` | One row per node in id order, the `more` node included. |
-| `cached` | `bool` | Served from the per-commit cache. |
+| `unplaced` | `list[str]` | change: "path:line" of each run of changed lines no touched symbol holds, at its first old line, or its first new line if it only adds lines (a merged PR's diff runs from the merge to its parent); at most 50 entries and 6,000 characters. |
+| `cached` | `bool` | Served from the per-commit cache; for service, and for change from a diff, from this replica's own cache. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.edit_context`
@@ -1272,14 +1329,19 @@ Read indexed lines.
 | `path` | `str \| None` | `None` | Repository-relative file for a single range or a batch of line pairs. |
 | `start_line` | `int \| None` | `None` | First line of a single range, one-based. |
 | `end_line` | `int \| None` | `None` | Inclusive last line, defaulting to start_line. |
+| `prefix` | `str \| None` | `None` | A scope bundle: every indexed file under this path prefix ('' = the whole repository) as one reply; not with path or ranges. |
+| `token_budget` | `int \| None` | `None` | The bundle's cap in estimated tokens: default 16000; over MCP at most 20000, filled to 85 % and never over 12000 so the reply stays under 48000 characters. |
+| `count_only` | `bool` | `False` | With prefix: estimated tokens per child directory and whether the scope fits whole, no source. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
-| `results` | `list[CodeReadRange]` |  |
+| `results` | `list[CodeReadRange]` | Empty for a bundle or a count. |
 | `as_of` | `dict[str, Any]` |  |
 | `trace_run_id` | `str` | Joins this read to the code trace and request ledger. |
+| `bundle` | `BundleBlock \| None` | `prefix`: the scope bundle; a scope past 2000 files gives `counts` and no files. |
+| `counts` | `CountBlock \| None` | `count_only`, or a scope past 2000 files. |
 
 ## `code.recent_commits`
 
@@ -1798,6 +1860,39 @@ Find implementations by question, behavior or identifier using `query`.
 | `epistemic` | `Literal['', 'partial']` | "partial" when a leg timed out or a content leg failed; off the wire otherwise. |
 | `partial` | `bool` | True when retrieval is unavailable, a leg timed out or a deadline cut a stage; false (and off the wire) when no such limitation was observed. |
 | `partial_reason` | `str` | Explanation of unavailable or timed-out retrieval and deadline cuts; empty (and off the wire) when no such limitation was observed. |
+
+## `code.session_timeline`
+
+One coding-agent session's code calls and code hook decisions in order, across every code namespace you read: every session on a namespace you maintain, your own elsewhere.
+
+`POST /v1/code.session_timeline` · not served over MCP · role `viewer` · read
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `session_id` | `str` | `''` | The session to show; give exactly one of session_id and run_id. |
+| `run_id` | `str` | `''` | A run whose session to show, read from an hour before the run began to an hour after it ended, within since_hours; give exactly one of session_id and run_id. |
+| `client` | `str` | `''` | Show one client id's steps only. |
+| `since_hours` | `int` | `720` | Hours back from now the timeline covers. |
+| `compare_with` | `str` | `''` | A second session id; the paths and symbols only one session touched are marked. |
+| `limit` | `int` | `200` | Steps per page. |
+| `cursor` | `str` | `''` | next_cursor of the previous page, sent with the same filters. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `session_id` | `str` | The session shown; '' when a run names none you see. |
+| `client` | `str` | The client of the session's last step. |
+| `actor` | `str` | Who ran the session: the principal of its last step. |
+| `own` | `bool` | The session is the caller's own. |
+| `first_ts` | `datetime \| None` | When the first step on any page was taken; null when none. |
+| `last_ts` | `datetime \| None` | When the last step on any page was taken; null when none. |
+| `steps` | `list[TimelineStep]` | This page of the session's steps, in order. |
+| `next_cursor` | `str` | Pass as cursor for the next page; '' at the end. |
+| `total_steps` | `int` | How many steps the session has across every page, at most 5,000. |
+| `truncated` | `bool` | The session has more than its first 5,000 steps. |
+| `unattributed` | `list[TimelineStep]` | Up to 200 code calls of the session's person in its time span that named no session; never merged into steps. |
+| `compare` | `CompareBlock \| None` | What only one of the two sessions touched; null without compare_with or when you see no step of that session. |
+| `empty_reason` | `str` | Why steps is empty: no_such_session or trace_log_off; '' when not. |
 
 ## `code.setting_facts`
 

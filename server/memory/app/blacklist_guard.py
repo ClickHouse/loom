@@ -29,6 +29,7 @@ from server.core.caller_regex import compile_caller_regex
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import OverloadedError, ValidationError
+from server.core.ttl_cache import TtlCache
 from server.memory.store import blacklist as _repo
 from server.settings import settings
 
@@ -446,7 +447,10 @@ def _over_budget(
 # interval (bounded by the number of patterns), the rest at shutdown.
 _HIT_FLUSH_INTERVAL_S = 30.0
 _pending_hits: dict[str, int] = {}
-_last_hit_flush: dict[str, float] = {}
+# The patterns whose hits were written within the interval.
+_hits_written: TtlCache[str, bool] = TtlCache(
+    _HIT_FLUSH_INTERVAL_S, name="memory.blacklist_hit_flushes", maxsize=10_000
+)
 
 
 async def note_hit(pattern_id: str) -> None:
@@ -457,10 +461,9 @@ async def note_hit(pattern_id: str) -> None:
         return
     with _lock:
         _pending_hits[pattern_id] = _pending_hits.get(pattern_id, 0) + 1
-        now = time.monotonic()
-        if now - _last_hit_flush.get(pattern_id, 0.0) < _HIT_FLUSH_INTERVAL_S:
+        if pattern_id in _hits_written:
             return
-        _last_hit_flush[pattern_id] = now
+        _hits_written.put(pattern_id, True)
         n = _pending_hits.pop(pattern_id, 0)
     await _write_hits(pattern_id, n)
 

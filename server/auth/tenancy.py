@@ -54,8 +54,11 @@ from server.core.errors import (
     CellFullError,
     DirectoryReconcilingError,
     NotFoundError,
+    OrgDeleteGraceError,
     OrgExistsError,
+    OrgNameRetiredError,
     OrgNotFoundError,
+    OrgNotSuspendedError,
     OrgSuspendedError,
     OwnerClaimSpentError,
     PreconditionFailedError,
@@ -107,10 +110,13 @@ _RECORD = (
 
 
 def attributable(org: str) -> bool:
-    """Whether a request's telemetry may name `org`: always outside a cell; in one,
-    only an org this process has seen held, so a call refused for another cell's org,
-    or before its org was checked, leaves no row keyed by that org here."""
-    return not settings.cell or org in ORG_FREE or org in _held
+    """Whether a request row may name `org`: never a deleting or deleted org, and on a cell
+    only an org this process has seen held."""
+    if org in ORG_FREE:
+        return True
+    if org_registry.retired(org):
+        return False
+    return not settings.cell or org in _held
 
 
 async def is_held(org: str, *, unread_raises: bool = False) -> bool:
@@ -529,18 +535,24 @@ def _raise_router_refusal(
 ) -> None:
     """Raise the caller's error for a router refusal a resend does not change, matched by
     its code: a new org past the length limit or outside the name rule, a name the org
-    directory holds, a full cell, a stale version, an org the directory has no row or
-    placement for, a spent owner claim, and a cell still reading its feed (retried after
-    its Retry-After)."""
+    directory holds or retired, an org.delete of an org not suspended or in its grace, a
+    full cell, a stale version, an org the directory has no row or placement for, a spent
+    owner claim, and a cell still reading its feed (retried after its Retry-After)."""
     code, reason = answer.get("code"), str(answer.get("error", ""))
     if status == 400 and code in ("ORG_TOO_LONG", "VALIDATION_FAILED"):
         raise ValidationError(reason)
     if status == 409 and code == "ORG_EXISTS":
         raise OrgExistsError(reason, org)
+    if status == 409 and code == "ORG_NAME_RETIRED":
+        raise OrgNameRetiredError(org)
+    if status == 409 and code == "ORG_NOT_SUSPENDED":
+        raise OrgNotSuspendedError(reason, org)
+    if status == 409 and code == "ORG_DELETE_GRACE":
+        raise OrgDeleteGraceError(reason, org, str(answer.get("deletable_at", "")))
     if status == 409 and code == "CELL_FULL":
         raise CellFullError(reason)
     if status == 409 and code == "PRECONDITION_FAILED":
-        raise PreconditionFailedError(reason, reason="version")
+        raise PreconditionFailedError(reason, reason=str(answer.get("reason") or "version"))
     if status == 409 and code == "OWNER_CLAIM_SPENT":
         raise OwnerClaimSpentError(reason)
     if status == 409 and code == "DIRECTORY_RECONCILING":

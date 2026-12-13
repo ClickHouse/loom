@@ -247,6 +247,12 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         "Loom: Claude Code auto memory was written",
         "Loom: Codex memories keep",
         "Loom: Codex memories were written",
+        "session or branch note ended since",
+        "session or branch notes ended since",
+        "Ask the user whether to pin",
+        "Offers: loom_op memory.user_corrections",
+        "Loom counts user corrections",
+        "Loom: you corrected the agent on",
     ):
         assert marker in corpus, marker
 

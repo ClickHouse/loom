@@ -85,6 +85,8 @@ _worker_pass_duration: Any = None
 _auth_refusals: Any = None
 _agents_provisioned: Any = None
 _orgs_signed_up: Any = None
+_budget_backoff_served: Any = None
+_budget_unverified: Any = None
 
 _initialized = False
 
@@ -141,6 +143,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_auth_instruments(meter)
         _init_usage_meter_instruments(meter)
         _init_org_usage_instruments(meter)
+        _init_org_delete_instruments(meter)
         from server.observability import pg_pipeline
 
         pg_pipeline.register(meter)
@@ -361,7 +364,7 @@ def _init_build_cost_instruments(meter: Any) -> None:
 def _init_cost_instruments(meter: Any) -> None:
     """The spend, token, tracker and LLM instruments."""
     global _op_cost, _op_tokens, _tracker_sections, _tracker_section_ms, _llm_fallback
-    global _llm_response_cache
+    global _llm_response_cache, _budget_backoff_served, _budget_unverified
     # --- Cost / tokens ------------------------------------------------
     # Authoritative spend stays in loom.agent_events; these put it in the
     # same store as latency and retrieval quality so a spend spike and a
@@ -391,6 +394,21 @@ def _init_cost_instruments(meter: Any) -> None:
         description="LLM calls checked against the exact-prompt response cache, by outcome",
         unit="1",
     )
+    # The cost caps' per-process entries (server/observability/budget.py).
+    _budget_backoff_served = meter.create_counter(
+        name="loom.budget.backoff_served_total",
+        description="Fail-open cost checks answered from a namespace's older spend read, "
+        "since its last read failed",
+        unit="1",
+    )
+    _budget_unverified = meter.create_counter(
+        name="loom.budget.unverified_total",
+        description="Fail-open cost checks that went ahead with no spend read",
+        unit="1",
+    )
+    # A zero each, so the first increase after a start moves increase().
+    _budget_backoff_served.add(0)
+    _budget_unverified.add(0)
 
 
 def _init_worker_instruments(meter: Any) -> None:
@@ -1211,6 +1229,27 @@ def _init_org_usage_instruments(meter: Any) -> None:
     )
 
 
+_org_delete_waiting: Any = None
+_org_delete_stuck: Any = None
+
+
+def _init_org_delete_instruments(meter: Any) -> None:
+    global _org_delete_waiting, _org_delete_stuck
+    # No org attribute: one series each, however many orgs are deleted.
+    _org_delete_waiting = meter.create_gauge(
+        name="loom.org_delete.waiting_orgs",
+        description="Orgs due for the org_delete job's ClickHouse delete past the 1,000 a pass "
+        "names, left for the next pass",
+        unit="1",
+    )
+    _org_delete_stuck = meter.create_gauge(
+        name="loom.org_delete.stuck",
+        description="Org deletions whose count still found rows after three rounds; each is "
+        "named in a log line, and `loom org erase` runs it again",
+        unit="1",
+    )
+
+
 def record_org_usage_recount_drift(unit: str, heads: int) -> None:
     if _org_usage_drift is not None:
         _org_usage_drift.add(int(heads), attributes={"unit": unit})
@@ -1219,6 +1258,22 @@ def record_org_usage_recount_drift(unit: str, heads: int) -> None:
 def record_org_usage_recount_timeout(unit: str) -> None:
     if _org_usage_timeouts is not None:
         _org_usage_timeouts.add(1, attributes={"unit": unit})
+
+
+def record_org_delete(*, waiting: int, stuck: int) -> None:
+    if _org_delete_waiting is not None and _org_delete_stuck is not None:
+        _org_delete_waiting.set(waiting)
+        _org_delete_stuck.set(stuck)
+
+
+def record_budget_backoff_served() -> None:
+    if _budget_backoff_served is not None:
+        _budget_backoff_served.add(1)
+
+
+def record_budget_unverified() -> None:
+    if _budget_unverified is not None:
+        _budget_unverified.add(1)
 
 
 def record_meter_lost(reason: str, increments: int) -> None:

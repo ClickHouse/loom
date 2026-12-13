@@ -426,11 +426,11 @@ test("the prompt recall and the file lookup name the session's repository and th
       ["/v1/memory.for_file", repo, client],
     ]);
   }
-  // A folder outside a checkout names no repository, and so no client either.
+  // A folder outside a checkout names no repository, and still the client.
   const switches = { GIT_CEILING_DIRECTORIES: os.tmpdir() };
   const { requests, run } = await fixture(t, PACK, "first", switches);
   await run(QUESTIONS[0]);
-  assert.deepEqual(requests.map(named), [["/v1/context.pack", undefined, undefined]]);
+  assert.deepEqual(requests.map(named), [["/v1/context.pack", undefined, "claude-code"]]);
 });
 
 test("a record recalled whole at the prompt is not added again at a read of its file", async (t) => {

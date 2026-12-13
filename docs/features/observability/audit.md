@@ -47,17 +47,20 @@ the table above write their own row and carry no mark there. No read op is decla
 `audit=False`: reading the trail adds only the restricted-access row for a restricted namespace.
 
 The transport writes the row after the handler succeeds (`emit_op_audit` in
-`server/transport/_common.py`, for HTTP and MCP). The write is **fail-open**: a failed
-insert is logged, [counted](#limits-and-failure-modes) and loses the row; the operation
-still succeeds. `skill.delete` and
-`skill.decide` are declared `audit=False` and write their row themselves, before their
-first write to the skill (`audit.emit_strict`): the delete of reviewed text, and the
-decision that serves a text to a namespace's readers, are never without their record.
-`knowledge.suites.publish` writes `knowledge.suites.requirement` the same way, before
-the revision, beside the row the transport writes after it: a
+`server/transport/_common.py`, for HTTP and MCP), and the answer does not wait for the row
+to land: a ClickHouse server answers the insert once the row is in its async insert queue
+and writes it with the next flush, within about `ch_batched_insert_wait_max_ms` (50 ms by
+default), and Loom Lite writes the row in a task after the answer. A read of the trail right
+after the call can miss the row for that long. The write is **fail-open**: a failed insert
+is logged, [counted](#limits-and-failure-modes) and loses the row; the operation still
+succeeds. `skill.delete` and `skill.decide` are declared `audit=False` and write their row
+themselves, before their first write to the skill (`audit.emit_strict`): the delete of
+reviewed text, and the decision that serves a text to a namespace's readers, are never
+without their record. `knowledge.suites.publish` writes `knowledge.suites.requirement` the
+same way, before the revision, beside the row the transport writes after it: a
 [required suite](../regression-suites.md#require-passing-results) is never turned on or
-lowered without its record. A build a release behind writes no such row: a publish it
-serves after a rollback is recorded by its `knowledge.suites.publish` row alone
+lowered without its record. A build a release behind writes no such row: a publish it serves
+after a rollback is recorded by its `knowledge.suites.publish` row alone
 ([rule 102](../../architecture/rolling-upgrades.md#the-rules)).
 
 For an `audit=True` op the subject is its `audit_subject` when it declares one, else the
@@ -310,28 +313,30 @@ All settings are in the [configuration reference](../../reference/configuration.
 ## Limits and failure modes
 
 - **Fail-open writes.** A failed audit insert loses the row and never fails the operation,
-  except a `memory.restore` that undoes a retirement and a `namespace.restore`, which
-  depend on their record, and a session erasure's `erasure.completed` row, which outlives
-  the saga's ledger rows: the saga fails and runs again. A row is inserted directly as
-  its work runs, not queued: an op's row before its response, a detached erasure's as
-  each step runs. A crash loses only the rows of work still in flight (with
-  `LOOM_RESTRICTED_AUDIT_INLINE=false`, also a restricted-access row written after its
-  answer). Under the Postgres authority a memory
+  except a `memory.restore` that undoes a retirement and a `namespace.restore`, which depend
+  on their record, and a session erasure's `erasure.completed` row, which outlives the
+  saga's ledger rows: the saga fails and runs again. A row is inserted as its work runs: an
+  op's row is in ClickHouse's async insert queue before its response, a detached erasure's
+  is inserted as each step runs. A crash loses only the rows of work still in flight (on
+  Loom Lite, also an op's row not yet written; with `LOOM_RESTRICTED_AUDIT_INLINE=false`,
+  also a restricted-access row written after its answer), and a ClickHouse server that
+  crashes loses the op rows still in its queue. Under the Postgres authority a memory
   write's audit row is durable in Postgres before the write answers ([audit](../../architecture/storage-authority.md#audit)).
 - **A fail-open write that raised is counted.** Each process counts the rows of its
   fail-open writes whose insert raised since it started, in total and by event type:
   `GET /v1/health?include=events` reports them under `events.audit` (`dropped`,
   `by_event_type`), and the `loom.audit.dropped` counter carries the same numbers by
   `event_type` ([telemetry](./telemetry.md#backlogs-and-process-state)). The count is the
-  answering process's own, starts at 0 on a restart and names no org, namespace or
-  actor. The verifier cannot report a row that was not inserted: no hash and no sealed
-  count disagrees. The count is an upper bound on the rows missing from
-  `loom.audit_log`. A write that raised after it was sent (one cut at its write
-  deadline, or one whose reply was lost) is counted though its row may be stored. A
-  counted write is not repeated, except a `memory.auto_supersede` record: it is owed to
-  the projection repair, which writes it later
-  ([automatic retirements](../memory/conflicts-and-refusal.md#automatic-retirements)),
-  so that event type's count is of failed attempts, the repair's included.
+  answering process's own, starts at 0 on a restart and names no org, namespace or actor.
+  The verifier cannot report a row that was not inserted: no hash and no sealed count
+  disagrees. The count is an upper bound on the rows missing from `loom.audit_log`, but for
+  an op's row whose flush failed after ClickHouse queued it, which ClickHouse records in
+  `system.asynchronous_insert_log`. A write that raised after it was sent (one cut at its
+  write deadline, or one whose reply was lost) is counted though its row may be stored. A
+  counted write is not repeated, except a `memory.auto_supersede` record: it is owed to the
+  projection repair, which writes it later
+  ([automatic retirements](../memory/conflicts-and-refusal.md#automatic-retirements)), so
+  that event type's count is of failed attempts, the repair's included.
 - **Detection, not prevention.** Anyone with write access to the ClickHouse table can
   alter it. The verifier shows the change; it cannot undo it.
 - **Each row is hashed once.** The per-row check verifies each row once its window has

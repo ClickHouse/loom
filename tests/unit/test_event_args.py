@@ -495,3 +495,34 @@ def test_a_result_with_no_sections_still_records_the_event() -> None:
         out = project_result(result, op_name="context.pack")
         assert "out_pack_tokens" not in out, size
         assert out["out_pack_sections"] == "memories=310"
+
+
+def test_write_guard_is_projected() -> None:
+    """Fails when a knowledge write's ledger row loses its guard or what it did: the share
+    of guarded writes and of their conflicts is read from these keys."""
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertOutput
+    from server.knowledge.domain.write_outcome import DocumentCurrent
+    from server.observability.event_args import project_result
+
+    args = project_args({"source_uri": "docs/a.md", "expected_revision": 6, "content": "x"})
+    assert (args["source_uri"], args["expected_revision"]) == ("docs/a.md", "6")
+    current = DocumentCurrent(revision=7, content_sha256="s", actor="human:dana", written_at=None)
+    answer = KnowledgeUpsertOutput(
+        doc_id="d",
+        chunks_created=0,
+        chunks_superseded=0,
+        embedding_model="m",
+        embedding_dim=4,
+        outcome="conflict",
+        revision=7,
+        written=False,
+        conflict=True,
+        current=current,
+        note="Not written.",
+    )
+    out = project_result(answer)
+    assert (out["out_outcome"], out["out_written"], out["out_conflict"]) == (
+        "conflict",
+        "false",
+        "true",
+    )

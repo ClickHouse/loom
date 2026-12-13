@@ -167,6 +167,38 @@ export class PastTimeNotAnswered extends LoomError {
     this.fields = fields;
   }
 }
+/**
+ * A field the call sent was not applied: the server that answered does not know it, as an
+ * older build does during a rolling upgrade. `fields` names them (`field` the first);
+ * `stored` says whether a write was made without them. Retryable only when nothing was
+ * stored. Code `NOT_APPLIED`.
+ */
+export class NotAppliedError extends LoomError {
+  readonly fields: readonly string[];
+  readonly stored: boolean;
+
+  constructor(message: string, fields: readonly string[], stored: boolean, opts: LoomErrorOptions = {}) {
+    super(message, { code: "NOT_APPLIED", ...opts });
+    this.fields = fields;
+    this.stored = stored;
+    classed(this, "dependency", !stored);
+  }
+
+  get field(): string {
+    return this.fields[0] ?? "";
+  }
+}
+/**
+ * A write sent `expected_revision` and the server that answered did not check it: it
+ * stored the write unguarded (an older replica during a rolling upgrade). Read the
+ * document back and compare its revision and hash with what you meant to write. Code
+ * `GUARD_NOT_APPLIED`.
+ */
+export class OlderReplicaError extends NotAppliedError {
+  constructor(message: string, fields: readonly string[], stored: boolean, opts: LoomErrorOptions = {}) {
+    super(message, fields, stored, { ...opts, code: "GUARD_NOT_APPLIED" });
+  }
+}
 /** 429: rate limited past the pacing budget; `retryAfterS` is the server's hint. */
 export class RateLimited extends LoomError {
   readonly retryAfterS: number;

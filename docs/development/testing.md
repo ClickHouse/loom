@@ -158,14 +158,21 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   test's own item as a pass runs one (`ingest_run.take_and_run`).
 - `tests/integration/test_write_statement_shapes.py` compares the ClickHouse statements
   of the memory and knowledge writes it lists (`WRITES`), and of the reads it sends with
-  no time field (`READS`), with the files under `tests/snapshots/write_statement_shapes/`:
-  after a change to one of those statements, run `make write-shapes` against a server
-  from the changed tree under the ClickHouse storage authority, and commit the rewritten
-  files with the change. Against a server that lists no code repository (`code.repos`),
-  each case and `make write-shapes` fail with one message and write no file:
-  `memory.search` reads a hit's code links only where a repository is configured. CI's
-  servers have one through `LOOM_CODE_ORG`, `LOOM_CODE_NAMESPACE` and `LOOM_CODE_REPO`
-  (`.github/workflows/ci.yml`); start the server with the same three.
+  no time field (`READS`), with the files under `tests/snapshots/mode_shapes/`, one
+  folder for each storage authority: after a change to one of those statements, run
+  `make write-shapes` against a server from the changed tree under each authority, and
+  commit the rewritten files with the change. Start that server from the virtualenv that
+  `uv sync --locked` builds: clickhouse-connect renders some inserts itself, and another
+  version of it renders those inserts differently. Against a server that lists no code
+  repository (`code.repos`), each case and `make write-shapes` fail with one message and
+  write no file: `memory.search` reads a hit's code links only where a repository is
+  configured. CI's servers have one through `LOOM_CODE_ORG`, `LOOM_CODE_NAMESPACE` and
+  `LOOM_CODE_REPO` (`.github/workflows/ci.yml`); start the server with the same three.
+  Under the Postgres authority, start it with `LOOM_CH_LOG_COMMENT_SEQ_SITE=true` too:
+  the test then checks each KeeperMap statement, FINAL read and sequential read against
+  the entries of `tests/mode_shapes.py`, and a change that takes one off a request path
+  deletes its entry
+  ([no impact between modes](../architecture/storage-authority.md#no-impact-between-modes)).
 - `tests/integration/test_document_object_store_live.py` also needs an S3-compatible store
   in `LOOM_TEST_S3_ENDPOINT` (CI runs a local one, see `.github/workflows/ci.yml`) and
   skips without it.
@@ -210,8 +217,9 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   (`test_no_report_names_a_revision_the_authority_lost_before_or_after_the_reconcile`
   and the test of the reads beside it) are in `tests/integration/test_restore_reconcile.py`,
   because they run `loom reconcile`, which acts on the whole deployment: CI runs that
-  file alone, in file order (`pytest -p no:randomly`), as the last step of each storage
-  part, over that part's database.
+  file and `tests/integration/test_worker_restore_reconcile.py` (the drills over worker
+  sources) apart from the rest, in file order (`pytest -p no:randomly`), as the last
+  step of each storage part, over that part's database.
 - `tests/integration/test_pg_clickhouse_live_ch.py` reads the
   [SQL surface](../reference/sql-surface.md) from a Postgres with `pg_clickhouse`: start
   one with `dev/ci_start_pg_clickhouse.sh` (host network, port 5433, so a Linux Docker host:
@@ -219,7 +227,7 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `LOOM_PGCH_VERSION` pick the image), and set
   `LOOM_PGCH_DSN=postgres://app:appdev@127.0.0.1:5433/app` beside the `LOOM_CH_*` of that
   ClickHouse. It skips without them. Remove the container afterwards
-  (`docker rm -f loom-pgch`, or your `LOOM_PGCH_CONTAINER`).
+  (`docker rm -f -v loom-pgch`, or your `LOOM_PGCH_CONTAINER`).
 - `tests/integration/test_assistant_history.py` asks the assistant a question, so it runs
   only with `LOOM_TEST_ASSISTANT_OFFLINE=1` in pytest's environment: the caller's
   statement that the server answers with its offline provider, which calls no model.
@@ -298,8 +306,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   table with an `org` column and the residue is counted; residue fails the run.
   `LOOM_IT_KEEP_ROWS=1` keeps the rows for debugging. A test that writes a source
   registry row for a source worker names its org to the `worker_source_org` fixture, which
-  deletes those rows when the test ends: `loom reconcile` refuses a deployment that holds
-  one, and the restore drills run before the purge. A connected source row a test writes
+  deletes those rows when the test ends: after a ClickHouse restore `loom reconcile`
+  removes a registration whose account Postgres does not hold and refuses a worker row no
+  account can vouch for, and the restore drills run before the purge. A connected source
+  row a test writes
   by hand carries a connection id of its own, minted as an account's is
   (`connected_accounts._next_connection`): the reconcile's connected-account cleanup stops
   on any other.

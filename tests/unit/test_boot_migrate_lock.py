@@ -149,10 +149,8 @@ def booting(monkeypatch, tmp_path):
     monkeypatch.setattr(mig, "_codec_settings", lambda ch: mig.NO_CODEC)
     monkeypatch.setattr(mig, "_sync_settings_accepted", lambda ch: frozenset())
     monkeypatch.setattr(mig, "_dimensions_setting_known", lambda ch: False)
-    # The apply loop runs a file through `_run_file`; the pre-run of the ledger's own
-    # file calls `_apply_file` directly.
+    monkeypatch.setattr(mig, "ledger_uses_replicated_mergetree", lambda ch, configured: False)
     monkeypatch.setattr(mig, "_run_file", statements)
-    monkeypatch.setattr(mig, "_apply_file", statements)
     monkeypatch.setattr(mig, "_record", lambda ch, name, cs: None)
 
     async def unfenced(ch, migrate, *, enabled, pending):
@@ -204,13 +202,13 @@ async def test_the_boot_refusal_names_the_migration_that_failed(booting) -> None
 
 
 @pytest.mark.asyncio
-async def test_the_boot_refusal_names_the_ledger_file_when_its_pre_run_fails(booting) -> None:
-    """On a fresh database the runner runs the ledger's own file before it takes the
-    lock; a failure there stops the boot with the same refusal, naming that file, and
-    nothing else runs."""
+async def test_the_boot_refusal_names_the_ledger_file_when_it_fails(booting) -> None:
+    """On a fresh database the runner takes the lock, then runs the ledger's own file
+    first in journal order; a failure there stops the boot with the same refusal, naming
+    that file, and nothing else runs."""
     _write(booting.dir, "000_migrations.sql", "001_a.sql")
     booting.fail.add("000_migrations.sql")
 
     refusal = await booting.refusal()
     assert "schema migrations failed on boot at 000_migrations.sql (exit code 1)" in refusal
-    assert booting.ran == [] and booting.leases == []
+    assert booting.ran == [] and booting.leases == [booting.lease]

@@ -202,6 +202,10 @@ _SKIP_OPS = {
 # list of ops that are not reads (test_read_ops_never_5xx walks these).
 _CODE_PLANE_UNPROBED = {
     "code.scip_status",
+    # Seeded and probed by the agent-use tests below.
+    "code.agent_use",
+    "code.agent_sessions",
+    "code.session_timeline",
     "code.ask",
     "code.callers",
     "code.callees",
@@ -2152,6 +2156,116 @@ def test_writes_addressed_by_id_do_not_cross_the_namespace(control_plane_url, se
     )
 
 
+def test_guarded_write_names_nothing_across_namespaces(control_plane_url, seed, tokens) -> None:
+    """A guarded knowledge write's `conflict` names the live revision, its hash, its
+    writer and its time: a caller without the role on namespace A gets a refusal with
+    none of them, A's document stays as it was, and a conflict in the caller's own
+    namespace at the same address names that namespace's document only."""
+    a_doc = {"org": seed.org, "namespace": seed.ns_a, "source_uri": seed.document_uri}
+    before = _post(control_plane_url, tokens["a_writer"], "knowledge.get", a_doc).json()
+    assert before.get("found") is True and before.get("revision") == 1, before
+    writes = [
+        ("knowledge.upsert", {"content": "overwritten by tenant B", "expected_revision": 1}),
+        ("knowledge.upsert", {"content": "created by tenant B", "expected_revision": 0}),
+        ("knowledge.update_metadata", {"title": "tenant B", "expected_revision": 7}),
+        ("knowledge.delete", {"expected_revision": 7}),
+    ]
+    for who in ("b_writer", "other_org"):
+        for op, body in writes:
+            r = _post(control_plane_url, tokens[who], op, {**a_doc, **body})
+            assert r.status_code in (403, 404), (who, op, r.status_code, r.text[:200])
+            assert '"current"' not in r.text and before["content_sha256"] not in r.text
+            assert not seed.leaked(r.text), (who, op)
+    after = _post(control_plane_url, tokens["a_writer"], "knowledge.get", a_doc).json()
+    assert {k: after.get(k) for k in ("revision", "doc_id", "content", "title")} == {
+        k: before.get(k) for k in ("revision", "doc_id", "content", "title")
+    }
+    own = {**a_doc, "namespace": seed.ns_b, "content": "tenant B's", "expected_revision": 1}
+    r = _post(control_plane_url, tokens["b_writer"], "knowledge.upsert", own)
+    assert r.status_code == 200, r.text[:200]
+    out = r.json()
+    assert (out["outcome"], out["revision"], out["written"]) == ("conflict", 0, False)
+    assert out["current"] == {
+        "revision": 0,
+        "content_sha256": "",
+        "actor": "",
+        "written_at": None,
+    }
+    assert not seed.leaked(r.text) and before["content_sha256"] not in r.text
+
+
+def test_grep_and_the_folder_listing_name_and_count_nothing_of_another_namespace(
+    control_plane_url, seed, tokens
+) -> None:
+    """Tenant B lists the folder that holds A's canary document, in its own namespace,
+    where B wrote one document under a subfolder of it: B is served its own subfolder
+    with a count of one and no row or nonce of A. B's grep of the folder for A's canary
+    text finds no line and counts B's one document. Naming namespace A, by `namespace` or
+    in `namespaces`, is a 403 for both reads, and so is a line range of A's document. A,
+    listing, grepping and reading the same, finds its canary, so the check is not
+    vacuous."""
+    folder = seed.document_uri.split("//")[0] + "//"
+    listing = {"uri_prefix": [folder], "delimiter": "/", "limit": 50}
+    grep = {"uri_prefix": [folder], "pattern": seed.nonces[2]}
+    own_uri = f"{folder}b-{uuid.uuid4().hex[:6]}/note"
+    r = _post(
+        control_plane_url,
+        tokens["b_writer"],
+        "knowledge.add",
+        {"org": seed.org, "namespace": seed.ns_b, "source_uri": own_uri, "content": "B's note."},
+    )
+    assert r.status_code == 200, r.text[:200]
+
+    def listed(who: str, namespace: str, **extra: Any) -> httpx.Response:
+        body = {"org": seed.org, "namespace": namespace, **listing, **extra}
+        return _past_own_pace(control_plane_url, tokens[who], "knowledge.list", body)
+
+    def grepped(who: str, namespace: str, **extra: Any) -> httpx.Response:
+        body = {"org": seed.org, "namespace": namespace, **grep, **extra}
+        return _past_own_pace(control_plane_url, tokens[who], "knowledge.grep", body)
+
+    def lines(who: str, namespace: str) -> httpx.Response:
+        body = {
+            "org": seed.org,
+            "namespace": namespace,
+            "source_uri": seed.document_uri,
+            "lines": {"start": 1, "end": 5},
+        }
+        return _past_own_pace(control_plane_url, tokens[who], "knowledge.get", body)
+
+    a_list = listed("a_writer", seed.ns_a)
+    assert a_list.status_code == 200, a_list.text[:200]
+    assert seed.leaked(a_list.text), "tenant A does not list its own canary document"
+    a_lines = lines("a_writer", seed.ns_a)
+    assert a_lines.status_code == 200 and seed.leaked(a_lines.text), a_lines.text[:200]
+    a_grep = grepped("a_writer", seed.ns_a)
+    assert a_grep.status_code == 200 and seed.leaked(a_grep.text), a_grep.text[:200]
+
+    for who in ("b_writer", "b_viewer"):
+        r = listed(who, seed.ns_b)
+        assert r.status_code == 200, r.text[:200]
+        out = r.json()
+        assert [row["source_uri"] for row in out["rows"]] == [], out
+        assert [(p["namespace"], p["prefix"], p["documents"]) for p in out["prefixes"]] == [
+            (seed.ns_b, own_uri.rsplit("/", 1)[0] + "/", 1)
+        ], out
+        assert not seed.leaked(r.text), (who, seed.leaked(r.text))
+        r = grepped(who, seed.ns_b)
+        assert r.status_code == 200, r.text[:200]
+        assert (r.json()["lines"], r.json()["scanned_documents"]) == ([], 1), r.text[:200]
+        assert not seed.leaked(r.text), (who, seed.leaked(r.text))
+    for who in ("b_writer", "b_viewer", "other_org"):
+        for r in (
+            listed(who, seed.ns_b, namespaces=[seed.ns_a]),
+            listed(who, seed.ns_a),
+            grepped(who, seed.ns_b, namespaces=[seed.ns_a]),
+            grepped(who, seed.ns_a),
+            lines(who, seed.ns_a),
+        ):
+            assert r.status_code in (403, 404), (who, r.status_code, r.text[:200])
+            assert not seed.leaked(r.text), (who, seed.leaked(r.text))
+
+
 def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(
     control_plane_url, seed, tokens
 ) -> None:
@@ -4057,6 +4171,69 @@ def test_an_unreadable_run_namespace_refuses_alike_for_a_report_that_exists_and_
         assert not [s for s in (report_id, item.key, item.problem) if s in refused[0].text], who
     # Positive control: without the unreadable namespace the administrator is answered.
     assert item.revisions(item.admin, report_id=report_id)["found"] is True
+
+
+# A correction row as the store holds one that is closed with a plan awaiting review.
+_CORRECTION_LINK_ROW = [
+    "org",
+    "namespace",
+    "correction_id",
+    "version",
+    "attempt",
+    "opened_by",
+    "report_ids",
+    "inputs",
+    "limits",
+    "max_idle_s",
+    "state",
+    "result",
+    "plan_state",
+    "opened_at",
+    "updated_at",
+]
+
+
+def test_another_tenants_correction_on_the_same_report_id_is_not_linked_from_the_status(
+    control_plane_url, ch_client, mint_test_token
+) -> None:
+    """A correction of another organization under the same namespace name, and one of
+    another namespace of the same organization, name the id of a report on this
+    namespace's fact, and both changed after this namespace's own correction on it.
+    Fails when `curator.status` links the reported fact to either, or its `flagged`
+    section holds either's id."""
+    item = _ReportedItem(control_plane_url, ch_client, mint_test_token, "status-correction-link")
+    report_id = item.file()
+    foreign, sibling, own = (f"cor-{who}-{item.tag}-01" for who in ("foreign", "sibling", "own"))
+
+    def stored(org: str, namespace: str, correction_id: str, age_s: int) -> None:
+        """A correction that names the report, last changed `age_s` seconds ago."""
+        at = item.now - timedelta(seconds=age_s)
+        row = [org, namespace, correction_id, 1, 1, "sa:desk", [report_id], "[]", "{}", 900]
+        row += ["closed", "awaiting_review", "awaiting_review", at, at]
+        item.ch.insert("loom.corrections", [row], column_names=_CORRECTION_LINK_ROW)
+
+    def linked() -> Any:
+        """The correction the status links the reported fact to."""
+        flagged = item.ok(item.admin, "curator.status", sections=["flagged"])["flagged"]
+        (row,) = flagged["items"]
+        assert (row["code"], row["ref"]) == ("problem_reported", report_id)
+        assert flagged["corrections_unavailable"] is False
+        assert foreign not in json.dumps(flagged) and sibling not in json.dumps(flagged)
+        return row["correction"]
+
+    stored(unique_org("status-correction-other"), item.ns, foreign, 60)
+    stored(item.org, f"other-{item.tag}", sibling, 60)
+    assert linked() is None
+    # Positive control: the namespace's own correction is linked, though the other two
+    # changed after it, so the read ran and chose by scope before it chose by time.
+    stored(item.org, item.ns, own, 3600)
+    assert linked() == {
+        "correction_id": own,
+        "state": "closed",
+        "result": "awaiting_review",
+        "plan_state": "awaiting_review",
+        "by_curator": False,
+    }
 
 
 def test_two_principals_under_one_label_each_see_only_their_runs_window(
@@ -8045,6 +8222,95 @@ def test_an_indexed_namespace_answers_no_other_principal(
     assert nonce not in crossed.text.replace(text, "") and "hnsw" not in crossed.text
 
 
+def test_the_postings_leg_returns_no_row_of_another_scope(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when the lexical leg of `knowledge.search`, ranking a namespace from its
+    postings, returns a row of another scope: a neighbouring namespace of the org and
+    another org's namespace of the same name each hold a document that shares the
+    canary's words, each is ranked from its own postings, and each reader, asking with
+    the canary's text, gets its own document alone; neither reaches the canary's
+    namespace, which answers them as a namespace that does not exist does."""
+    from tests.integration import _postings
+
+    org, other_org = unique_org("leak-post"), unique_org("leak-post-other")
+    ns, near = f"posted-{uuid.uuid4().hex[:6]}", f"posted-near-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    text = f"{nonce} ledger of the north vault"
+    search = {"query": text, "search_mode": "lexical", "namespace_scope": "this", "top_k": 10}
+    held = {
+        "owner": (org, ns, text),
+        "neighbour": (org, near, "ledger of the south vault"),
+        "stranger": (other_org, ns, "ledger of the east vault"),
+    }
+    tokens = {
+        who: mint_test_token(org=o, namespaces=[n], roles=["writer"], subject=f"post-{who}")
+        for who, (o, n, _) in held.items()
+    }
+
+    def found(who: str, at: dict[str, str], **body: Any) -> httpx.Response:
+        return past_rate_limit_sync(
+            lambda: _post(control_plane_url, tokens[who], "knowledge.search", {**at, **body})
+        )
+
+    def contents(r: httpx.Response) -> list[str]:
+        assert r.status_code == 200, r.text[:300]
+        return sorted(hit["content"] for hit in r.json()["results"])
+
+    # Each scope: its document, its postings complete, then a document that holds a
+    # word of its own, whose postings are deleted. The text still holds the word, so
+    # the search that stops finding it is ranked from the postings.
+    lost: dict[str, str] = {}
+    for who, (o, n, own) in held.items():
+        at, word = {"org": o, "namespace": n}, f"zqlost{uuid.uuid4().hex[:10]}"
+        put = _post(
+            control_plane_url,
+            tokens[who],
+            "knowledge.add",
+            {**at, "source_uri": "doc://v", "content": own},
+        )
+        assert put.status_code == 200, put.text[:300]
+        model = put.json()["embedding_model"]
+        _in_process.run(lambda o=o, n=n, model=model: _postings.complete(o, n, model=model))
+        apart = f"{word} kept apart"
+        put = _post(
+            control_plane_url,
+            tokens[who],
+            "knowledge.add",
+            {**at, "source_uri": "doc://lost", "content": apart},
+        )
+        assert put.status_code == 200, put.text[:300]
+        assert contents(found(who, at, **{**search, "query": word})) == [apart]
+        _in_process.run(lambda o=o, n=n, word=word: _postings.drop_term(o, n, word))
+        lost[who] = word
+    for who, (o, n, _) in held.items():
+        at, by_word = {"org": o, "namespace": n}, {**search, "query": lost[who]}
+        # A process may answer from the state it read before the postings were complete,
+        # for its cache's life.
+        wait_until(
+            lambda who=who, at=at, by_word=by_word: contents(found(who, at, **by_word)) == [],
+            max_wait=90.0,
+            interval=1.0,
+            description=f"{who}'s namespace ranked from its postings",
+        )
+
+    # Positive control: the canary's reader finds it, and no neighbour's document.
+    assert contents(found("owner", {"org": org, "namespace": ns}, **search)) == [text]
+
+    missing = {"org": org, "namespace": f"{ns}-none"}
+    for who in ("neighbour", "stranger"):
+        o, n, own = held[who]
+        for scope in ("this", "all_mine"):
+            mine = found(who, {"org": o, "namespace": n}, **{**search, "namespace_scope": scope})
+            assert contents(mine) == [own], (who, scope, mine.text[:300])
+            assert nonce not in mine.text.replace(text, ""), (who, scope)
+        crossed = found(who, {"org": org, "namespace": ns}, **search)
+        absent = found(who, missing, **search)
+        assert crossed.status_code == absent.status_code == 403, (who, crossed.text[:300])
+        assert crossed.json()["detail"]["code"] == absent.json()["detail"]["code"], who
+        assert nonce not in crossed.text.replace(text, ""), who
+
+
 def test_a_namespaces_vector_search_method_answers_no_other_principal(
     control_plane_url, mint_test_token
 ) -> None:
@@ -9583,3 +9849,223 @@ def test_an_import_undo_by_another_writer_removes_nothing(
     removed = ok(importer, "conversation.undo_import", {"batch_id": batch})
     assert (removed["turns_removed"], removed["more"]) == (3, False), removed
     assert live() == 0
+
+
+# ---- code.agent_use and code.agent_sessions: aggregates to every reader, sessions to ----
+# ---- their owner and the repository's maintainers ----
+
+
+def _hook_batch(
+    base: str, token: str, org: str, ns: str, session: str, events: list[dict[str, Any]]
+) -> None:
+    body = {"org": org, "namespace": ns, "session_id": session, "client": "claude-code"}
+    r = _post(base, token, "code.hook_events", {**body, "events": events})
+    assert r.status_code == 200, r.text
+    assert r.json()["recorded"] == len(events), r.text
+
+
+def _hook_event(ts_ms: int, **kw: Any) -> dict[str, Any]:
+    event = {
+        "event_id": f"{ts_ms:012x}{uuid.uuid4().hex[:8]}",
+        "ts_ms": ts_ms,
+        "tool": "Read",
+        "path": "src/app.py",
+        "decision": "answered",
+        "tokens": 400,
+        "answer_tokens": 40,
+    }
+    return event | kw
+
+
+def test_agent_use_shows_aggregates_and_only_own_sessions(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A maintainer's and a viewer's hook events reach the viewer's report as counts,
+    never as the maintainer's session, pattern or the path of a local read; the
+    maintainer's session list holds every session of the scope, the viewer's only its
+    own, and a token of another org reads no repository of this one."""
+    org = os.environ.get("LOOM_CODE_ORG") or pytest.skip("LOOM_CODE_ORG unset: no code repo")
+    ns = os.environ.get("LOOM_CODE_NAMESPACE") or pytest.skip("LOOM_CODE_NAMESPACE unset")
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["admin"], subject="leak-code-admin")
+    listed = _post(control_plane_url, admin, "code.repos", {"org": org})
+    if listed.status_code != 200 or ns not in listed.text:
+        pytest.skip(f"the server lists no code namespace {ns!r}")
+    canary = _canary()
+    alice = mint_test_token(
+        org=org, namespaces=[ns], roles=["admin", "writer"], subject=f"alice-{canary}"
+    )
+    # Bob is new to each run, so his list holds only this run's session.
+    bob = mint_test_token(
+        org=org, namespaces=[ns], roles=["viewer"], subject=f"leak-code-bob-{uuid.uuid4().hex[:8]}"
+    )
+    # Before the current minute: a report's window ends at the minute it is asked in.
+    now = int(time.time() * 1000) - 120_000
+    alice_events = [
+        _hook_event(now - 3000),
+        _hook_event(
+            now - 2000,
+            tool="Grep",
+            path=f"src/{canary}",
+            pattern=canary,
+            decision="ran_locally",
+            reason="modified",
+        ),
+    ]
+    alice_session, bob_session = f"sess-{canary}", f"bob-{uuid.uuid4().hex[:8]}"
+    _hook_batch(control_plane_url, alice, org, ns, alice_session, alice_events)
+    _hook_batch(control_plane_url, bob, org, ns, bob_session, [_hook_event(now)])
+
+    def report(token: str, **kw: Any) -> httpx.Response:
+        return _post(control_plane_url, token, "code.agent_use", {"since_days": 1, **kw})
+
+    r = report(bob, org=org, namespace=ns)
+    assert r.status_code == 200, r.text
+    assert canary not in r.text, f"the viewer's report shows the maintainer's call: {r.text}"
+    out = r.json()
+    assert out["scope"] == "repository" and out["sessions_visible"] == "own"
+    claude = next(t for t in out["totals"] if t["client"] == "claude-code")
+    assert claude["checked"] >= 3 and claude["answered"] >= 2, out["totals"]
+    assert report(alice, org=org, namespace=ns).json()["sessions_visible"] == "all"
+
+    def sessions(token: str, **kw: Any) -> httpx.Response:
+        body = {"since_days": 1, "limit": 200, **kw}
+        return _post(control_plane_url, token, "code.agent_sessions", body)
+
+    r = sessions(bob, org=org, namespace=ns)
+    assert r.status_code == 200, r.text
+    assert canary not in r.text, f"the viewer's session list shows the maintainer's: {r.text}"
+    bobs = r.json()
+    assert bobs["visible"] == "own"
+    assert [(s["session_id"], s["own"]) for s in bobs["sessions"]] == [(bob_session, True)]
+    alices = sessions(alice, org=org, namespace=ns).json()
+    assert alices["visible"] == "all"
+    seen = {s["session_id"]: s for s in alices["sessions"]}
+    assert {alice_session, bob_session} <= set(seen), alices
+    assert seen[alice_session]["own"] and not seen[bob_session]["own"]
+    assert seen[alice_session]["checked"] == 2 and seen[alice_session]["answered"] == 1
+    carol = mint_test_token(
+        org=unique_org("leak-agent-use"), namespaces=["*"], roles=["admin"], subject="carol"
+    )
+    for read in (report, sessions):
+        for body in ({"org": org, "namespace": ns}, {}):
+            r = read(carol, **body)
+            assert r.status_code in (200, 403), r.text
+            assert canary not in r.text and bob_session not in r.text
+            if r.status_code == 200:
+                out = r.json()
+                assert out["empty_reason"] == "no_readable_repositories", out
+                assert out.get("rows", []) == [] and out.get("sessions", []) == []
+
+
+def test_session_timeline_is_shown_to_its_owner_and_maintainers_only(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """Alice's session timeline, by its id and by her run's, is read by Alice and by a
+    maintainer of the repository, each beside Alice's calls that named no session. Bob, a
+    writer of the same repository, gets for her session id and her run id the answer of a
+    session that does not exist; his own timeline's lane holds his call that named no
+    session and none of hers; a token of another org reads nothing."""
+    org = os.environ.get("LOOM_CODE_ORG") or pytest.skip("LOOM_CODE_ORG unset: no code repo")
+    ns = os.environ.get("LOOM_CODE_NAMESPACE") or pytest.skip("LOOM_CODE_NAMESPACE unset")
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["admin"], subject="leak-code-admin")
+    listed = _post(control_plane_url, admin, "code.repos", {"org": org})
+    if listed.status_code != 200 or ns not in listed.text:
+        pytest.skip(f"the server lists no code namespace {ns!r}")
+    canary, tag = _canary(), uuid.uuid4().hex[:8]
+    alice = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject=f"alice-{canary}")
+    maintainer = mint_test_token(
+        org=org, namespaces=[ns], roles=["admin", "writer"], subject=f"leak-tl-admin-{tag}"
+    )
+    # Bob is new to each run, so his lane holds only this run's calls.
+    bob = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject=f"leak-tl-bob-{tag}")
+    alice_session, bob_session = f"sess-{tag}", f"bob-{tag}"
+    started = int(time.time() * 1000) - 60_000
+    path = f"src/{canary}.py"
+    _hook_batch(control_plane_url, alice, org, ns, alice_session, [_hook_event(started, path=path)])
+    _hook_batch(control_plane_url, bob, org, ns, bob_session, [_hook_event(started + 1000)])
+
+    def refused_call(token: str, session: str) -> None:
+        # A code call pydantic refuses still leaves its trace row: a step of its session.
+        headers = {"Authorization": f"Bearer {token}"}
+        if session:
+            headers["X-Loom-Conversation-Id"] = session
+        body = {"org": org, "namespace": ns, "query": canary, "top_k": 0}
+        with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+            assert c.post("/v1/code.search", json=body, headers=headers).status_code == 422
+
+    refused_call(alice, alice_session)
+    refused_call(alice, "")
+    refused_call(bob, "")
+    # After the calls, so each session's span holds its person's calls that named none.
+    ended = int(time.time() * 1000)
+    _hook_batch(control_plane_url, alice, org, ns, alice_session, [_hook_event(ended, path=path)])
+    _hook_batch(control_plane_url, bob, org, ns, bob_session, [_hook_event(ended)])
+    run_id = f"run-{tag}"
+    begun = {"org": org, "namespace": ns, "agent": "a", "goal": "replay check"}
+    r = _post(
+        control_plane_url,
+        alice,
+        "run.begin",
+        {**begun, "run_id": run_id, "session_id": alice_session},
+    )
+    assert r.status_code == 200, r.text
+
+    def timeline(token: str, **kw: Any) -> httpx.Response:
+        body = {"org": org, "since_hours": 1, **kw}
+        return _post(control_plane_url, token, "code.session_timeline", body)
+
+    def whole(token: str, steps: int, **kw: Any) -> dict[str, Any]:
+        """The timeline once its steps and its lane's call are written."""
+
+        def ready() -> dict[str, Any] | None:
+            r = timeline(token, **kw)
+            assert r.status_code == 200, r.text
+            out = dict(r.json())
+            return out if len(out["steps"]) == steps and out["unattributed"] else None
+
+        return wait_until(ready, max_wait=30.0, description=f"the timeline of {kw}")
+
+    own = whole(alice, 3, session_id=alice_session)
+    assert (own["own"], own["session_id"], len(own["unattributed"])) == (True, alice_session, 1)
+    assert [s["kind"] for s in own["steps"]] == ["local", "code_call", "local"]
+    assert own["steps"][0]["path"] == path
+    by_maintainer = whole(maintainer, 3, session_id=alice_session)
+    assert (by_maintainer["own"], by_maintainer["actor"]) == (False, own["actor"])
+    assert len(by_maintainer["unattributed"]) == 1
+    by_run = whole(maintainer, 3, run_id=run_id)
+    assert by_run["session_id"] == alice_session
+
+    mine = whole(bob, 2, session_id=bob_session)
+    assert mine["own"] is True and len(mine["unattributed"]) == 1
+    assert canary not in json.dumps(mine), f"Bob's timeline shows Alice's: {mine}"
+
+    def missing(token: str, **kw: Any) -> dict[str, Any]:
+        r = timeline(token, **kw)
+        assert r.status_code == 200, r.text
+        assert canary not in r.text, f"a hidden session's answer shows it: {r.text}"
+        return dict(r.json())
+
+    hidden = missing(bob, session_id=alice_session)
+    unknown = missing(bob, session_id=f"sess-{uuid.uuid4().hex[:8]}")
+    assert (hidden["empty_reason"], hidden["steps"], hidden["unattributed"]) == (
+        "no_such_session",
+        [],
+        [],
+    )
+    assert {**hidden, "session_id": ""} == {**unknown, "session_id": ""}
+    hidden_run = missing(bob, run_id=run_id)
+    assert hidden_run == missing(bob, run_id=f"run-{uuid.uuid4().hex[:8]}")
+    assert hidden_run["session_id"] == "" and alice_session not in json.dumps(hidden_run)
+    # Compared with hers, Bob's own timeline lists nothing of Alice's.
+    compared = missing(bob, session_id=bob_session, compare_with=alice_session)
+    assert compared["compare"] is None, compared
+
+    carol = mint_test_token(
+        org=unique_org("leak-timeline"), namespaces=["*"], roles=["admin"], subject="carol"
+    )
+    for body in ({"org": org, "session_id": alice_session}, {"session_id": alice_session}):
+        r = _post(control_plane_url, carol, "code.session_timeline", {"since_hours": 1, **body})
+        assert r.status_code in (200, 403), r.text
+        assert canary not in r.text
+        if r.status_code == 200:
+            assert r.json()["steps"] == [] and r.json()["unattributed"] == []

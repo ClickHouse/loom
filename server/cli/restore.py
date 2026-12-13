@@ -9,7 +9,9 @@ refuses while a worker reported a pass within two workers-lease terms
 
 `loom restore-cleanup`: after a restore of a ClickHouse-only deployment or of a Loom Lite
 directory, end the connected-account and crawl-source authority the restored copy
-brought back. `loom reconcile` runs the same cleanup under the Postgres authority."""
+brought back. `loom reconcile` runs the same cleanup under the Postgres authority. Both
+run the worker-source step first (`server.knowledge.app.worker_restore`), which removes
+again what an owner's deletion removed and refuses a worker row it cannot verify."""
 
 from __future__ import annotations
 
@@ -84,7 +86,7 @@ def _add_restore_cleanup_parser(sub: Any) -> None:
 
 def _cmd_restore_cleanup(args: argparse.Namespace) -> int:
     async def _go(ch: Any) -> int:
-        await _restore_private_sources(ch, apply=not args.dry_run)
+        await _restore_private_sources(ch, apply=not args.dry_run, restored=None)
         if not args.dry_run:
             print(
                 "connected-account and crawl restore cleanup completed; connections and "
@@ -192,28 +194,24 @@ async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> st
 
         if why := await offline_refusal(ch):
             return why
-    from server.knowledge.store import sources as source_store
+    from server.knowledge.app import worker_restore
+    from server.knowledge.domain.restore import RestoreRefused
 
     # Checked before anything is held.
     try:
-        held = await source_store.worker_history_exists(ch=ch)
+        await worker_restore.check("clickhouse" if restored == "clickhouse" else "postgres", ch)
+    except RestoreRefused as e:
+        return str(e)
     except Exception:  # noqa: BLE001 — unverified worker history refuses reconcile
         return "source worker history could not be verified"
-    if held:
-        # No rerun clears it: an owner erasure since the restore point is not in the
-        # ledger, and restore cleanup does not remove worker rows.
-        return (
-            "the deployment holds source worker history, which restore cleanup does not "
-            "cover: an owner erasure since the restore point would not be run again"
-        )
     return ""
 
 
-async def _private_sources(ch: Any, *, apply: bool) -> int:
-    """The connected-account and crawl cleanup, or its dry run: 0, or 1 with its failure
-    on one line."""
+async def _private_sources(ch: Any, *, apply: bool, restored: Restored) -> int:
+    """The worker-source step and the connected-account and crawl cleanup, or their dry
+    run: 0, or 1 with its failure on one line."""
     try:
-        await _restore_private_sources(ch, apply=apply)
+        await _restore_private_sources(ch, apply=apply, restored=restored)
     except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
         from server.knowledge.app.connected_restore import failure_text
 
@@ -226,10 +224,17 @@ async def _private_sources(ch: Any, *, apply: bool) -> int:
     return 0
 
 
-async def _restore_private_sources(ch: Any, *, apply: bool) -> None:
+async def _restore_private_sources(ch: Any, *, apply: bool, restored: Restored | None) -> None:
+    """The worker-source step, then the connected-account cleanup, then the crawl
+    cleanup. `restored` is the store a reconcile restored; None for a cleanup with no
+    second store."""
+    from server.knowledge.app import worker_restore
     from server.knowledge.app.connected_restore import restore_all
     from server.knowledge.app.crawl_restore import restore_all as restore_crawls
 
+    await worker_restore.restore_all(
+        restored, apply=apply, ch=ch, say=lambda line: print(f"  {line}")
+    )
     await restore_all(apply=apply, ch=ch)
     await restore_crawls(apply=apply, ch=ch)
 
@@ -272,7 +277,7 @@ async def _reconcile(
     erasures, still_open, redactions = await _listed(store, point, after, steps)
     if not apply:
         with _timed(steps, "source_cleanup"):
-            return await _private_sources(ch, apply=False)
+            return await _private_sources(ch, apply=False, restored=store)
     from server.code.app.index import repo_registry
 
     # A redaction checks the code registry (`require_registry_read`), which only a
@@ -300,7 +305,7 @@ async def _reconcile(
     # Connection cleanup is fail-fast: no restored document may publish with
     # retained provider authority, even when an unrelated erasure replay can retry.
     with _timed(steps, "source_cleanup"):
-        if await _private_sources(ch, apply=True):
+        if await _private_sources(ch, apply=True, restored=store):
             return 1
     # An entry whose run raises is counted and the rest run: what `hold` held is published
     # whatever an erasure did.
@@ -326,6 +331,18 @@ async def _reconcile(
             state = await _run_entry(restore_reconcile.replay_redaction(entry, store))
             print(f"  redaction {entry['memory_id']} v{entry['version']}: {state}")
             failed += state == "failed"
+    from server.settings import settings
+
+    if store == "clickhouse" and settings.cell:
+        from server.erasure.store import org_deletions
+
+        # A deleted org's rows the restore brought back: its deletion runs its ClickHouse
+        # delete again at the next org_delete pass.
+        with _timed(steps, "org_deletions") as step:
+            reopened = await org_deletions.reopen_completed_since(point)
+            step.rows = len(reopened)
+            for org in reopened:
+                print(f"  org deletion reopened: {org}")
     if failed:
         print(
             f"loom reconcile: {failed} erasure(s) or redaction(s) did not complete; run again",

@@ -81,6 +81,12 @@ settings:
   # that split log_comment on spaces gain tokens. [restart]
   # ch_log_comment_statement_digest: false
 
+  # Append `seq@<module.function>` to the `log_comment` of a sequentially consistent
+  # read: the code that asked for it, which entered its innermost sequential scope or
+  # set the setting on the statement. For CI's statement-shape test; off in production.
+  # [restart]
+  # ch_log_comment_seq_site: false
+
   # A file path: append one JSON line (`digest`, `sql`) per executed statement, to
   # collect the shapes an acceptance run executes for the analyzer corpus. '' = off;
   # never set it in production. [restart]
@@ -1185,9 +1191,9 @@ settings:
   # (code.repo.remove), which only deletes. [restart]
   # code_intel_enabled: true
 
-  # Attempts of a head-stable build (code.map, orientation context packs) when the
-  # indexed head advances during it; at least 1. Exhaustion returns a retryable
-  # overload. [restart]
+  # Attempts of a head-stable build (code.map, orientation context packs, code.read
+  # scope bundles) when the indexed head advances during it; at least 1. Exhaustion
+  # returns a retryable overload. [restart]
   # code_map_render_attempts: 3
 
   # code.test_gate run recipes (LOOM_CODE_TEST_GATE_RUN_TEMPLATES): JSON list of
@@ -2847,6 +2853,19 @@ settings:
   # ledger reads). [live]
   # erasure_ledger_days: 89
 
+  # --- org deletion ---
+
+  # Days after an org's suspension before org.delete may delete it; `immediate` with a
+  # reason deletes it sooner. 0 = no grace. [live]
+  # org_delete_grace_days: 30
+
+  # Seconds between passes of the org_delete job, which erases the rows of orgs being
+  # deleted; at least 600. [restart]
+  # org_delete_interval_seconds: 3600
+
+  # Rows one Postgres transaction of the org_delete job deletes, 100 to 10,000. [live]
+  # org_delete_batch_rows: 10000
+
   # --- external erasure backends ---
 
   # The database ClickStack's OTel tables (HyperDX's) live in, on the same ClickHouse
@@ -2895,6 +2914,11 @@ settings:
   # such a capture makes no model call, so no model extracts a fact from its turns (the
   # lowest cost). [live]
   # memory_extract_session_captures: true
+
+  # Whether session captures that declare it (the coding plugins) record user
+  # corrections; false records none anywhere, whatever a namespace's `user_corrections`
+  # switch says. [live]
+  # memory_user_corrections_enabled: true
 
   # Current messages totalling at most this many characters are extracted with the
   # compact system prompt (every rule, the schema anchors a short statement can match,
@@ -3152,8 +3176,7 @@ settings:
   # knowledge_retired_version_purge_seconds: 604800
 
   # Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that
-  # stopped at its 16 delete statements a table or at its time budget (1 to 3600).
-  # [restart]
+  # stopped at its 16 lists of versions or at its time budget (1 to 3600). [restart]
   # knowledge_retired_purge_behind_interval_seconds: 300
 
   # Seconds knowledge_chunk_terms waits, instead of its 60, after a pass that stopped at
@@ -3737,6 +3760,13 @@ settings:
   # Tokens (4 characters each) memory.for_file gives its decision and constraint rows,
   # which print whole outside token_budget; a row past it is left out and named. [live]
   # memory_for_file_whole_tokens: 1500
+
+  # --- scoped memories ---
+
+  # Seconds with no run open in a session lineage after which its session-only memories
+  # have ended (labelled, listed by applies="ended", counted weekly); at least an hour.
+  # [restart]
+  # memory_session_scope_idle_seconds: 86400
 
   # --- instruction files ---
 
@@ -5180,9 +5210,9 @@ settings:
 
   # A query of at most this many words embeds each all-lowercase word of 4+ letters in
   # the identifier spelling the caller's rows in the addressed namespace use most
-  # ("datalakecatalog" -> "DataLakeCatalog"; never "what" -> "What"). A bounded read of
-  # each word's rows through two text indexes, beside the embed, reused for a minute;
-  # fail-open. 0 = off. [live]
+  # ("datalakecatalog" -> "DataLakeCatalog"; never "what" -> "What"). One read beside
+  # the embed, reused for a minute: of the spelling roll-up by key for a whole-namespace
+  # caller, of the caller's own rows for a narrowed one; fail-open. 0 = off. [live]
   # memory_search_query_spelling_max_words: 6
 
   # Body length (chars) for bodies="excerpt" (the MCP search default); a decision or
@@ -5347,9 +5377,9 @@ settings:
 
   # --- timeouts, budgets and caches ---
 
-  # Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss.
-  # Its reads are bounded in rows and time whatever the namespace's size, and its
-  # identifier read stops at three eighths of this bound. [live]
+  # Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss. A
+  # whole-namespace lookup reads the spelling roll-up by key; a narrowed one reads the
+  # caller's own rows. [live]
   # memory_search_spelling_lookup_timeout_s: 0.4
 
   # ===== Memory webhooks: their delivery worker and the URLs they may reach =====
@@ -5887,6 +5917,16 @@ settings:
   # Fraction of a cap that warns its namespace's configured inbox on the next check.
   # [live]
   # cost_budget_alert_share: 0.8
+
+  # Seconds a namespace's caps and spend, read in one statement, answer this process's
+  # cost checks before they are read again; also the longest a failed read backs off
+  # before the next. 0 reads on every check. [live]
+  # budget_spend_cache_seconds: 60.0
+
+  # Seconds the last read still answers a check that goes ahead uncapped when its read
+  # fails (a request's paid call) while the next reads fail; at least
+  # budget_spend_cache_seconds. [live]
+  # budget_spend_stale_seconds: 600.0
 
   # True: reads call no LLM (ask synthesis: 409), skip the spelling-fix and
   # set-expansion embeddings, and rerank only as named, since a reranker is a model

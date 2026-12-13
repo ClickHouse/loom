@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import sys
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, get_args
@@ -399,7 +400,7 @@ class Emitter:
         if schema.get("type") != "string" or not all(isinstance(v, str) for v in values):
             raise ValueError(f"{hint}: only string enums are supported")
         if self.claim(hint, schema):
-            names = [pascal(v) if v else "Empty" for v in values]
+            names = [variant(v) for v in values]
             names = [("V" + n if n[0].isdigit() or n in KEYWORDS else n) for n in names]
             if len(set(names)) != len(names):
                 raise ValueError(f"{hint}: enum variant collision")
@@ -635,6 +636,16 @@ class Emitter:
                 f"{field}.into_iter().map(Into::into).collect()",
             )
         return ty, field
+
+
+def variant(value: str) -> str:
+    """The Rust variant of a string enum value: its words in PascalCase, or, for a value of
+    symbols alone, its characters' Unicode names (`/` is `Solidus`)."""
+    if not value:
+        return "Empty"
+    if not any(c.isalnum() for c in value):
+        value = " ".join(unicodedata.name(c, "") for c in value).lower()
+    return pascal(value)
 
 
 def rustfmt(text: str) -> str:

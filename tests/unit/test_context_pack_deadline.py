@@ -4,6 +4,7 @@ served, and a section still running then is left out and named."""
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -124,6 +125,36 @@ async def test_without_a_deadline_the_pack_waits_for_every_section(
     assert _sections(out) == ["memories", "procedures"]
     assert (out.partial, out.partial_reason) == (False, "")
     assert legs.stopped == []
+
+
+async def test_a_weekly_count_the_deadline_cuts_leaves_the_pack_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A startup pack's count of ended session and branch memories is no section: one the
+    deadline cuts is stopped, names nothing in `partial_reason` and answers no count, so
+    the plugin asks again at its next start."""
+    legs = _Legs(monkeypatch)
+    for released in legs.release.values():
+        released.set()
+    stopped: list[str] = []
+
+    async def slow_count(*_a: Any) -> Any:
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            stopped.append("scoped_ended")
+            raise
+
+    monkeypatch.setattr(context_pack, "scoped_ended", slow_count)
+    since = datetime(2026, 12, 5, tzinfo=UTC)
+
+    out = await handle_context_pack(
+        _request(mode="startup", deadline_ms=200, scoped_ended_since=since)
+    )
+
+    assert _sections(out) == ["memories", "procedures"]
+    assert (out.partial, out.partial_reason, out.scoped_ended) == (False, "", None)
+    assert stopped == ["scoped_ended"]
 
 
 # --- `namespace_scope: taken_up` under a deadline ---------------------------------------

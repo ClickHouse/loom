@@ -14,7 +14,8 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { CACHE_TTL_MS, UNRESOLVED_TTL_MS, cachePathFor } from "../lib/repo-scope.mjs";
+import { CACHE_TTL_MS, UNRESOLVED_TTL_MS } from "../lib/repo-due.mjs";
+import { cachePathFor } from "../lib/repo-scope.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
 import { hostEnv } from "./host-env.mjs";
 
@@ -541,24 +542,47 @@ test("auto: a lookup the server does not answer in time sends nothing, and is no
     // hook that had waited for the answer would have searched.
     assert.deepEqual(slow.seen, ["/v1/code.repos"]);
     assert.deepEqual(slow.withPrompt(), []);
-    // The entry says this hook's lookup did not answer: the next prompt asks nothing.
-    assert.equal(slow.entry().unresolved, true);
-    assert.equal(slow.entry().by, "claude-code-prompt-pack");
-    assert.deepEqual(await slow.ask({}), SILENT);
+    // The entry says this hook's lookup did not answer in its bound: the next
+    // prompt, with the same bound, asks nothing.
+    assert.deepEqual(
+      [slow.entry().unresolved, slow.entry().by, slow.entry().boundMs],
+      [true, "claude-code-prompt-pack", 300],
+    );
+    assert.deepEqual(await slow.ask({ LOOM_PROMPT_PACK_TIMEOUT_MS: "300" }), SILENT);
     assert.deepEqual(slow.seen, ["/v1/code.repos"]);
   }
 });
 
 test("auto: an unanswered lookup of a hook that runs mid-session is not asked again by the prompt for ten minutes", async (t) => {
-  // A server that is away, or one that refuses the lookup: a read's lookup went
-  // unanswered, as the prompt's own would, a moment ago or minutes ago.
-  for (const by of ["claude-code-shunt", "claude-code-file-context", "claude-code-prompt-pack", undefined]) {
+  // A server that is away, or one that refuses the lookup: a lookup with at
+  // least the prompt's 2.5 s went unanswered, as the prompt's own would, a
+  // moment ago or minutes ago.
+  for (const [by, boundMs] of [
+    ["claude-code-blast", 8000],
+    ["claude-code-prompt-pack", 2500],
+    [undefined, 8000],
+  ]) {
     for (const age of [0, UNRESOLVED_TTL_MS + 1000, CACHE_TTL_MS - 5000]) {
-      const cached = { indexed: false, unresolved: true, by };
+      const cached = { indexed: false, unresolved: true, by, boundMs };
       const { seen, ask } = await listening(t, { cached, age, repos: [LISTED] });
       assert.deepEqual(await ask({}), SILENT, `${by} ${age}`);
       assert.deepEqual(seen, [], `${by} ${age}`);
     }
+  }
+});
+
+test("auto: a lookup cut short by a bound below the prompt's does not stand: the prompt asks itself", async (t) => {
+  // The code hook gives the lookup 2 s and the file context 1 s, and an entry
+  // that names no bound is taken as shorter: the prompt, with 2.5 s, asks.
+  for (const [by, boundMs] of [
+    ["claude-code-shunt", 2000],
+    ["claude-code-file-context", 1000],
+    ["claude-code-shunt", undefined],
+  ]) {
+    const cached = { indexed: false, unresolved: true, by, boundMs };
+    const { seen, ask } = await listening(t, { cached, repos: [LISTED] });
+    assert.match(sent(await ask({})), /src\/parser\.py:10-14 combine/, `${by} ${boundMs}`);
+    assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search"], `${by} ${boundMs}`);
   }
 });
 

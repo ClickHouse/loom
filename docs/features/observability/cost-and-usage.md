@@ -362,26 +362,35 @@ What does move:
 
 ## Settings
 
-| Setting                                  | Default | Effect                                                                         |
-| ---------------------------------------- | ------- | ------------------------------------------------------------------------------ |
-| `LOOM_DEFAULT_DAILY_COST_CAP_USD`        | `1.0`   | per-namespace daily cap when the namespace sets none; 0 = uncapped             |
-| `LOOM_WORKER_LEDGER_ROWS`                | `true`  | a `worker.<name>.pass` ledger row per pass that spent or failed                |
-| `LOOM_USAGE_FOLD_ENABLED`                | `true`  | runs `usage_fold`, and `usage_reconcile` under Postgres                        |
-| `LOOM_USAGE_FOLD_VISIBILITY_LAG_SECONDS` | `120`   | how far behind its first read each fold pass re-reads; 1 = the boundary second |
-| `LOOM_USAGE_RECONCILE_INTERVAL_SECONDS`  | `86400` | seconds between starts of the usage reconcile walk                             |
+| Setting                                  | Default | Effect                                                                                                       |
+| ---------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
+| `LOOM_DEFAULT_DAILY_COST_CAP_USD`        | `1.0`   | per-namespace daily cap when the namespace sets none; 0 = uncapped                                           |
+| `LOOM_BUDGET_SPEND_CACHE_SECONDS`        | `60`    | how long a process answers cost checks from one read of a namespace's caps and spend; 0 reads on every check |
+| `LOOM_BUDGET_SPEND_STALE_SECONDS`        | `600`   | how long that read still answers a fail-open check while the next reads fail                                 |
+| `LOOM_WORKER_LEDGER_ROWS`                | `true`  | a `worker.<name>.pass` ledger row per pass that spent or failed                                              |
+| `LOOM_USAGE_FOLD_ENABLED`                | `true`  | runs `usage_fold`, and `usage_reconcile` under Postgres                                                      |
+| `LOOM_USAGE_FOLD_VISIBILITY_LAG_SECONDS` | `120`   | how far behind its first read each fold pass re-reads; 1 = the boundary second                               |
+| `LOOM_USAGE_RECONCILE_INTERVAL_SECONDS`  | `86400` | seconds between starts of the usage reconcile walk                                                           |
 
 See the [configuration reference](../../reference/configuration.md#runtime) for the full list.
 
 ## Limits and failure modes
 
-- **Unpriced models.** A model missing from `PRICE_PER_1K_TOKENS` contributes zero
-  to Loom's cost estimate. The provider charge remains unknown to Loom.
+- **Unpriced models.** Pricing checks the exact model ID in `PRICE_PER_1K_TOKENS`,
+  then the part after its last `/`, then that part with every `.` replaced by `-`.
+  Fallback matches require at least one nonzero input or output rate; exact zero-priced
+  entries retain their behavior. Colon suffixes remain unchanged. An ID that does not
+  resolve contributes zero to Loom's cost estimate. Its provider charge remains unknown
+  to Loom.
 - **Telemetry is best-effort.** The ledger emitter is batched and never fails a request; a
   crash can lose the unflushed queue (`LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` bounds the
   window when the events stream is on).
 - **A cap is not a hard limit.** The guard reads spend before a batch, so one batch can
-  overshoot. Callers outside the guarded table, deferred extraction included, are not
-  gated ([daily spend caps](#daily-spend-caps)).
+  overshoot, and each process answers from a read up to `LOOM_BUDGET_SPEND_CACHE_SECONDS`
+  old, so the processes together can pass a cap by what they spend in that time ([each
+  process's read](../../architecture/cost-budgets.md#each-processs-read)). Callers outside
+  the guarded table, deferred extraction included, are not gated ([daily spend
+  caps](#daily-spend-caps)).
 - **Failed requests can have spent.** `loom.ops.paid_errors` counts requests that failed
   after spending upstream, by operation; their cost and error code are still on the
   ledger row (`loom.agent_events` rows with `success = 0` and `upstream_cost_usd > 0`).

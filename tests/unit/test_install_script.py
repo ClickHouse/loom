@@ -1389,6 +1389,9 @@ def test_an_enabled_loom_at_loom_as_listed_is_kept(install, installer_env: dict[
     assert result.returncode == 0, result.stderr
     assert claude.read_text().splitlines() == ["plugin list"]
     assert "loom@loom is installed already" in result.stdout
+    assert "keeps clickhouse-loom@loom off, ask whoever sets the managed settings" in result.stdout
+    # The command closes before the caution, so a copied command takes no period.
+    assert 'schema_profile=plugin"`. If your organization' in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -1425,6 +1428,7 @@ def test_a_disabled_clickhouse_loom_is_told_to_enable(
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT="claude-code", LOOM_PORT="7777")
     assert result.returncode == 0, result.stderr
     assert "claude plugin enable clickhouse-loom@loom" in result.stdout
+    assert "unless your organization's policy blocks it" in result.stdout
     assert (
         'claude plugin install clickhouse-loom@loom --config "server_url='
         'http://localhost:7777/mcp?toolset=coding&schema_profile=plugin"` points it here'
@@ -1849,6 +1853,14 @@ def test_a_claude_mcp_entry_from_before_is_left_as_it_is(
     assert result.returncode == 0, result.stderr
     assert claude.read_text().splitlines() == ["plugin list"]
     assert "Claude Code: a loom MCP server is set up already" in result.stdout
+    # One copyable command. The MCP entry goes only once the plugin is installed:
+    # a failed install keeps it, and a failed add or update does not stop the install.
+    assert (
+        "instead, with Node.js 18 or later on PATH: `claude plugin marketplace add "
+        "ClickHouse/loom; claude plugin marketplace update loom; claude plugin install "
+        'clickhouse-loom@loom --config "server_url=http://localhost:7777/mcp?toolset=coding'
+        '&schema_profile=plugin" && claude mcp remove loom`\n'
+    ) in result.stdout
 
 
 def test_a_codex_mcp_entry_from_before_is_left_as_it_is(

@@ -14,6 +14,7 @@ from server.auth import machines
 from server.core import lease_writes
 from server.core.background import TaskSet
 from server.core.ch import get_client
+from server.core.ttl_cache import TtlCache
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
 from server.observability.budget_notifications import (
@@ -28,6 +29,10 @@ log = logging.getLogger(__name__)
 _pending: dict[str, str] = {}
 _serial: dict[str, asyncio.Lock] = {}
 _tasks = TaskSet()
+# The event ids whose warning is stored (written here, or found stored), so a check that
+# crosses the share again starts no delivery. The id names its UTC day.
+# not a setting: a memory bound
+_settled: TtlCache[str, bool] = TtlCache(86_400.0, name="budget.warning.done", maxsize=100_000)
 
 
 def event_id(warning: BudgetWarning) -> str:
@@ -49,7 +54,7 @@ def event_id(warning: BudgetWarning) -> str:
 def schedule(warning: BudgetWarning) -> None:
     key = event_id(warning)
     # This only bounds local work; the durable event and distributed claim deduplicate.
-    if key in _pending or len(_pending) >= 32:
+    if key in _settled or key in _pending or len(_pending) >= 32:
         return
     _pending[key] = warning.org
     serial = _serial.setdefault(warning.org, asyncio.Lock())
@@ -125,7 +130,10 @@ async def _deliver_claimed(
 ) -> bool:
     if not await inbox_owned_by(warning.org, warning.namespace, warning.inbox):
         return False
-    if await invalidated(warning) or await store.event_seqs(warning.org, warning.inbox, key):
+    if await invalidated(warning):
+        return False
+    if await store.event_seqs(warning.org, warning.inbox, key):
+        _settled.put(key, True)
         return False
     seq = await repo.server_version()
     payload = {
@@ -169,5 +177,6 @@ async def _deliver_claimed(
     if stale:
         return False
     if emitted:
+        _settled.put(key, True)
         wakeups.notify(wakeups.inbox_key(warning.org, warning.inbox))
     return emitted

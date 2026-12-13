@@ -868,12 +868,12 @@ run's cost is unknown when the run:
 A run of the same session that was served neither revision is not seen by the
 comparison, so a known cost can include turns such a run made inside the window.
 
-The cost is read by a statement of its own, after the one that counts a side's runs. A
-run whose receipt is recorded between the two is in the cost read and not yet in `runs`.
-When the cost read then holds more runs than the side counts, the side's cost is unknown
-on that call. Otherwise the run's turns and cost are in the side's figures, and it is
-counted under `runs_with_cost` in place of a run whose cost is unknown. The next call
-counts the run.
+The cost is read by a statement of its own, after the one that counts a side's runs.
+Each statement also returns a digest of the labels of the side's runs. When the two
+digests differ, a run entered or left the side between the two statements, and the
+side's cost is unknown on that call, whatever that run cost: `agent_execution_usd` is
+null and `runs_cost_unknown` equals `runs`. The other side keeps its cost. The next call
+reads both statements again.
 
 **What it leaves out.** The figure is agent execution only. `cost_not_included` names
 the work it does not cover (`capture`, `extraction`, `curation`, `embedding`, `indexing`
