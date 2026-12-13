@@ -18,6 +18,7 @@ import type { MyNamespaceEntry, WhoAmI } from "../api";
  * - `hasPlatformAdminClaim`: the flat roles the server counts hold PLATFORM_ADMIN, the gate on the
  *   deployment-wide `/v1/admin/*` routes (`admin_routes.py::require_admin`:
  *   `workers.status`, `settings.*`; `/v1/admin/models`).
+ * - `canAdministerOrgs`: that, on a server with auth on, the gate on the org ops.
  * - `isNamespaceAdmin`: the caller is admin on the current namespace — an
  *   admin claim, or an active `admin` grant row from `namespace.list_mine`.
  *   Registry ops gate on the grant, so a password-login user whose token
@@ -74,6 +75,12 @@ export function hasOrgAdminClaim(whoami: WhoAmI | null): boolean {
 
 export function hasPlatformAdminClaim(whoami: WhoAmI | null): boolean {
   return claimIn(whoami, PLATFORM_ADMIN_CLAIMS);
+}
+
+/** A platform admin on a server with auth on: the org ops (`org.*`) refuse every caller
+ *  with auth off, where whoami answers for the server's single user. */
+export function canAdministerOrgs(whoami: WhoAmI | null): boolean {
+  return !!whoami?.authenticated && hasPlatformAdminClaim(whoami);
 }
 
 export function holdsAdminGrant(
