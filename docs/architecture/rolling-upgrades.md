@@ -4831,8 +4831,9 @@ full stop covers it.
      anchor fields, which N-1's lack. N-1's erasure has no step for the two tables, so an
      erasure it completes leaves their rows in its scope:
      `loom erasure-re-verify --completed-since <rollout start> --resume` deletes them
-     through the saga's own `living_documents.delete` step (a user's by whole key) and
-     counts them again. A rollback leaves both tables, which N-1 ignores.
+     (a namespace's versions written before the saga's census, so a document written
+     since keeps its own; a user's keys whole, through the saga's `living_documents.delete`
+     step) and counts them again. A rollback leaves both tables, which N-1 ignores.
 
 ## What checks them
 

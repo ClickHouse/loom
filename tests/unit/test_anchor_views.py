@@ -4,6 +4,7 @@ only for a caller who reads the repository. CH-free."""
 from __future__ import annotations
 
 import hashlib
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -15,11 +16,11 @@ from server.knowledge.app import anchor_views, anchoring, code_readers
 from server.knowledge.app.anchor_views import DocumentAnchors
 from server.knowledge.app.document_reads import _outline_output
 from server.knowledge.domain import anchor_grammar
-from server.knowledge.domain.anchor_grammar import AnchorRules, AnchorWarning
+from server.knowledge.domain.anchor_grammar import EXPLICIT_ANCHORS_MAX, AnchorRules, AnchorWarning
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row
 from server.knowledge.domain.chunking import chunk_document
 from server.knowledge.domain.frontmatter import read_frontmatter
-from server.knowledge.domain.sections import DOCUMENT_KEY
+from server.knowledge.domain.sections import DOCUMENT_KEY, SectionLookup
 from server.knowledge.store.documents import DocumentRow
 
 BILLING = Repository("0123456789", "acme/billing", "acme-billing")
@@ -48,8 +49,8 @@ def _doc(text: str = TEXT) -> DocumentRow:
     )
 
 
-def _recorded() -> DocumentAnchors:
-    doc = _doc()
+def _recorded(text: str = TEXT) -> DocumentAnchors:
+    doc = _doc(text)
     parsed = anchor_grammar.parse_document(
         text=doc.content,
         frontmatter=read_frontmatter(doc.content),
@@ -169,6 +170,43 @@ async def test_anyone_else_is_served_the_same_anchors_without_code(reads: set[st
     assert hidden.repositories == []
 
 
+async def test_a_reader_who_cannot_be_verified_reads_no_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails closed: an unverified answer reads as no, says so once and is kept for the
+    page; no code namespace is never asked about."""
+    asked: list[str] = []
+    noted: list[tuple[str, str, object]] = []
+
+    async def reach(org: str, namespace: str, role: object) -> None:
+        asked.append(namespace)
+
+    monkeypatch.setattr(code_readers, "row_reach", reach)
+    monkeypatch.setattr(code_readers.degradations, "partial", lambda *note: noted.append(note))
+    readers = code_readers.CodeReaders("acme")
+    assert await readers.reads(BILLING.code_namespace) is False
+    assert await readers.reads_many([BILLING.code_namespace, ""]) == {
+        BILLING.code_namespace: False,
+        "": False,
+    }
+    assert asked == [BILLING.code_namespace]
+    assert noted == [("knowledge", "code_reader_unverified", BILLING.code_namespace)]
+
+
+async def test_an_unverified_reader_is_served_the_outline_without_code(
+    monkeypatch: pytest.MonkeyPatch, reads: set[str]
+) -> None:
+    async def unverified(org: str, namespace: str, role: object) -> None:
+        return None
+
+    monkeypatch.setattr(code_readers, "row_reach", unverified)
+    out = await _outline(_recorded())
+    anchors = [a for e in out.sections for a in e.anchors] + out.document_anchors
+    assert anchors and not any(a.code_details or a.path for a in anchors)
+    assert [w.detail for w in out.anchor_warnings] == [""]
+    assert out.repositories == []
+
+
 def test_warning_details_that_name_no_code_are_served_to_everyone() -> None:
     warnings = [
         AnchorWarning("limit_exceeded", detail="explicit_anchors:500"),
@@ -187,8 +225,24 @@ def test_warning_details_that_name_no_code_are_served_to_everyone() -> None:
 def test_tombstoned_rows_are_never_served() -> None:
     live = _row("a1", DOCUMENT_KEY, "glob", "src/**")
     dead = _row("a2", DOCUMENT_KEY, "glob", "lib/**", tombstoned_at=T0)
-    (served,) = anchor_views.served([live, dead], [], readable=set())
+    (served,) = anchor_views.served([live, dead], SectionLookup([]), readable=set())
     assert (served.anchor_key, served.coverage_only) == ("a1", "glob")
+
+
+async def test_an_outline_of_many_sections_is_served_in_linear_time(reads: set[str]) -> None:
+    """Each entry's section, address and anchors are found once: an outline of 20,000
+    sections of one title is served within seconds, where a scan of every section per
+    entry or per address takes minutes."""
+    text = "# Step\n\n<!-- loom:covers #charge -->\nCall it.\n" * 20_000
+    found = _recorded(text)
+    started = time.perf_counter()
+    out = await _outline(found, _doc(text))
+    assert time.perf_counter() - started < 10
+    assert [e.address for e in out.sections[:2]] == ["Step", "Step [2]"]
+    placed = [len(e.anchors) for e in out.sections]
+    assert placed[: EXPLICIT_ANCHORS_MAX + 1] == [1] * EXPLICIT_ANCHORS_MAX + [0]
+    assert sum(placed) == EXPLICIT_ANCHORS_MAX
+    assert out.sections[1].anchors[0].section == "Step [2]"
 
 
 async def test_anchors_behind_the_text_say_so(reads: set[str]) -> None:

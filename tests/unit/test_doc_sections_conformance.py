@@ -1,6 +1,6 @@
 """The section split's answer for every document of `tests/fixtures/doc_sections/`,
-pinned in its `expected.json`: every copy of `section_split` (the SDK's, the plugin's
-port) reads the same files and must give the same sections, offsets and hashes.
+pinned in its `expected.json`: a copy of `section_split` outside the server reads the
+same files and must give the same sections, offsets and hashes.
 
 `LOOM_UPDATE_DOC_SECTIONS=1` writes the file again from this build. CH-free."""
 

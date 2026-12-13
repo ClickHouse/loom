@@ -3,6 +3,8 @@ a parse. CH-free."""
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from server.knowledge.domain.anchor_grammar import (
@@ -211,6 +213,31 @@ def test_text_warnings_name_the_entry_channel_and_section() -> None:
         ),
         AnchorWarning("bad_syntax", "!src/**", "inline", "Billing", "negation"),
     ]
+
+
+def test_a_covers_marker_with_no_entry_is_empty() -> None:
+    parsed = _parse("# Guide\n<!-- loom:covers -->\n<!-- loom:covers  -->\n")
+    assert parsed.explicit == []
+    assert [(w.code, w.declared, w.section, w.detail) for w in parsed.warnings] == [
+        ("bad_syntax", "<!-- loom:covers -->", "Guide", "empty"),
+        ("bad_syntax", "<!-- loom:covers  -->", "Guide", "empty"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "<!-- loom:covers a" + " " * 200_000 + "b -->",
+        "<!-- loom:covers a" + " " * 200_000 + "-->",
+        "<!-- loom:covers a" + " --> " * 50_000 + "-->",
+    ],
+)
+def test_a_marker_with_long_blank_runs_parses_in_one_pass(line: str) -> None:
+    """A pattern that backtracks across blank runs takes minutes on these lines."""
+    started = time.perf_counter()
+    parsed = _parse(f"# Guide\n{line}\n")
+    assert time.perf_counter() - started < 2
+    assert [d.declared for d in parsed.explicit][:1] == ["a"]
 
 
 def test_a_frontmatter_that_does_not_load_is_one_warning() -> None:

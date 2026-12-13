@@ -1,25 +1,31 @@
 """The statements of parse records and anchors, run as real SQL on clickhouse-local: a
 row written comes back with every field, reads are bounded by code namespace and see
-the latest version, a glob's RE2 is matched against the index's paths, and a user's
-erasure deletes their keys whole."""
+the latest version, a glob's RE2 is matched against the index's paths, the globs a write
+stores are found from a path by their buckets, a user's erasure deletes their keys whole,
+and a re-verified namespace erasure keeps what was written since its census."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime
+from collections.abc import Sequence
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.code.domain.anchor_globs import compile_glob
+from server.cli import hygiene
+from server.code.app.repo_scope import AnchorTarget, Repository
+from server.code.domain.anchor_globs import buckets, compile_glob, matches
+from server.code.domain.index import repo_documents
 from server.code.store.index import CodeRepo
 from server.erasure.store import steps_living_documents as living_steps
 from server.knowledge.app import anchoring
 from server.knowledge.domain import anchor_grammar
 from server.knowledge.domain.anchor_grammar import AnchorRules, AnchorWarning
-from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row
+from server.knowledge.domain.anchor_plan import plan
+from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, version_ns
 from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.store import document_anchors, document_parses
 from server.knowledge.store.document_parses import ParseRow
@@ -33,6 +39,26 @@ pytestmark = [
 
 AT = datetime(2026, 1, 5, 12, 0, 0, 123000)  # naive UTC, as the write path takes it
 HEAD = "c" * 40
+BILLING = Repository("0123456789", "acme/billing", "acme-billing")
+# The read that finds the anchors covering a path: point ranges at the path and at each
+# bucket a covering glob is stored at, then RE2 for the `#regex:` rows. Inside the lambda
+# each file is a column, the haystack shape `match` takes with a column pattern.
+COVERING = """
+SELECT namespace, source_uri, section_key, section_path, anchor_key, channel, kind, declared,
+       path, qualified_name, start_line, end_line, state, glob_class, glob_rank, tracks,
+       cited_names
+FROM loom.document_anchors FINAL
+WHERE org = {org:String}
+  AND code_namespace = {cns:String}
+  AND (path IN {paths:Array(String)}
+       OR (path, qualified_name) IN {points:Array(Tuple(String, String))})
+  AND namespace IN {scope:Array(String)}
+  AND tombstoned_at IS NULL
+  AND resolvable = 1
+  AND (glob_class != 'regex' OR arrayExists(f -> match(f, glob_re2), {files:Array(String)}))
+ORDER BY kind, glob_rank DESC
+LIMIT {limit:UInt32}
+"""
 TEXT = (
     "---\npaths: [src/billing.py]\nowner: ada\nreplaces: doc://old.md\nloom-check: true\n---\n"
     "# Guide\n\n## Billing\n\n<!-- loom:covers #charge -->\n\nCall `charge`.\n"
@@ -237,6 +263,87 @@ async def test_glob_hits_match_each_glob_against_the_paths_under_its_prefix(ch: 
     assert prefixed == {0}
 
 
+async def _glob_rows(globs: Sequence[str]) -> list[AnchorRow]:
+    """The rows a write stores for `globs` declared in a document's frontmatter, in a
+    repository not indexed yet: where a glob is stored does not depend on the index."""
+    text = "---\nglobs: [" + ", ".join(f"'{g}'" for g in globs) + "]\n---\n# Globs\n"
+    doc = DocumentRow(
+        org="acme",
+        namespace="docs",
+        source_uri="doc://globs.md",
+        doc_id="d2",
+        title="Globs",
+        content=text,
+        version=1,
+        ingested_at=AT,
+        content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        user_id="ada",
+        actor="user:ada",
+    )
+    parsed = anchor_grammar.parse_document(
+        text=text,
+        frontmatter=read_frontmatter(text),
+        source_uri=doc.source_uri,
+        tags=[],
+        trunk_repo=BILLING.repo_id,
+        frontmatter_repo_id="",
+        previous_sections=[],
+    )
+    target = AnchorTarget(BILLING, "", "", repo_documents.Options())
+    resolved = await anchoring.resolve_anchors(
+        "acme",
+        parsed,
+        parsed.explicit,
+        heads={},
+        readable={BILLING.repo_id},
+        targets={BILLING.repo_id: target},
+    )
+    return list(plan(anchoring._plan_input(doc, parsed, [], None, {}), resolved, at=AT).rows)
+
+
+async def test_the_globs_a_write_stores_are_found_from_a_path_by_their_buckets(
+    ch: KeptCH,
+) -> None:
+    """A path finds every stored glob that matches it, and no other: the subtree, ext,
+    basename and all classes by their bucket alone, a regex one by RE2 as well."""
+    globs = [
+        "src/**",
+        "**/*.ts",
+        "src/**/*.test.ts",
+        "**",
+        "src/{a,b}/*.ts",
+        "**/Makefile",
+        "lib/*.py",
+        "docs/",
+    ]
+    rows = await _glob_rows(globs)
+    assert sorted({r["glob_class"] for r in rows}) == ["all", "basename", "ext", "regex", "subtree"]
+    await document_anchors.insert(rows, ch=ch)  # type: ignore[arg-type]
+    for path in (
+        "src/a/x.ts",
+        "src/c/y.test.ts",
+        "lib/z.py",
+        "lib/deep/z.py",
+        "tools/Makefile",
+        "docs/guide.md",
+    ):
+        found = await ch.query_all(
+            COVERING,
+            {
+                "org": "acme",
+                "cns": BILLING.code_namespace,
+                "paths": [path],
+                "points": buckets(path),
+                "scope": ["docs"],
+                "files": [path],
+                "limit": 2_000,
+            },
+        )
+        assert {r["declared"] for r in found} == {
+            g for g in globs if matches(compile_glob(g), path)
+        }, path
+
+
 async def test_a_users_erasure_deletes_their_keys_whole(ch: KeptCH) -> None:
     """bob versioned a key alice wrote: deleting only alice's version would let FINAL
     serve hers again, so the key goes whole. bob's own key stays."""
@@ -298,3 +405,39 @@ async def test_a_namespaces_erasure_deletes_its_rows(ch: KeptCH) -> None:
         )
         == 0
     )
+
+
+async def test_re_verify_keeps_what_a_namespace_wrote_since_the_census(ch: KeptCH) -> None:
+    """A namespace written again after an erasure that missed these tables: the repair
+    deletes what is older than the census and keeps the documents written since, and of
+    a key written on both sides of it the newer version."""
+    cut = datetime(2026, 1, 5, 12, 0)
+    before = version_ns(cut - timedelta(hours=1))
+    after = version_ns(cut + timedelta(hours=1))
+    await document_anchors.insert(  # type: ignore[arg-type]
+        [
+            _anchor("a1", version=before),
+            _anchor("a1", version=after, state="missing"),
+            _anchor("b1", version=after),
+            _anchor("c1", version=before),
+        ],
+        ch=ch,
+    )
+    await document_parses.insert(  # type: ignore[arg-type]
+        [
+            {**_record("doc://erased.md"), "version": before},
+            {**_record("doc://since.md"), "version": after},
+        ],
+        ch=ch,
+    )
+    left = await hygiene._living_documents_left(
+        ch, {"org": "acme", "id": "e1"}, "namespace", "docs", [], cut, resume=True
+    )
+    assert left == 0
+    anchors = await ch.query_all("SELECT anchor_key, state FROM loom.document_anchors ORDER BY ALL")
+    assert anchors == [
+        {"anchor_key": "a1", "state": "missing"},
+        {"anchor_key": "b1", "state": "fresh"},
+    ]
+    parses = await ch.query_all("SELECT source_uri FROM loom.document_parses")
+    assert parses == [{"source_uri": "doc://since.md"}]

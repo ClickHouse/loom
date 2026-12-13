@@ -5,6 +5,7 @@ and the two stores are in-memory fakes."""
 from __future__ import annotations
 
 import hashlib
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -19,7 +20,7 @@ from server.code.domain.index import repo_documents
 from server.knowledge.app import anchor_views, anchoring
 from server.knowledge.domain.anchor_grammar import WARNINGS_MAX, AnchorWarning
 from server.knowledge.domain.anchor_rows import AnchorRow
-from server.knowledge.domain.sections import from_record
+from server.knowledge.domain.sections import SectionLookup, from_record
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import document_anchors, document_parses
 from server.knowledge.store.document_parses import ParseRow
@@ -221,6 +222,23 @@ async def test_a_container_symbol_follows_the_names_its_section_cites(world: _Wo
     assert row["cited_names"] == ["refund", "total"]
 
 
+async def test_a_document_of_many_sections_plans_in_linear_time(world: _World) -> None:
+    """Each marker's section, each warning's address and the document's cited names are
+    found once: 20,000 sections of one title plan within seconds, where a scan of every
+    section per marker or per address takes minutes."""
+    sections = "# Step\n<!-- loom:cover src/a.py -->\nSee `total`.\n" * 20_000
+    started = time.perf_counter()
+    plan = await _plan(_doc(f"---\npaths: ['#Invoice']\n---\n{sections}"))
+    assert time.perf_counter() - started < 15
+    warnings = plan.outcome.warnings
+    assert len(warnings) == WARNINGS_MAX
+    assert [(w.detail, w.section) for w in warnings[:2]] == [
+        ("unknown_marker", "Step"),
+        ("unknown_marker", "Step [2]"),
+    ]
+    assert _by_declared(plan)["#Invoice"]["cited_names"] == ["total"]
+
+
 async def test_symbol_unresolved_names_why_and_the_commit_checked(world: _World) -> None:
     text = "# Guide\n\n## Billing\n\n<!-- loom:covers #nowhere_found #dup -->\n"
     plan = await _plan(_doc(text))
@@ -276,8 +294,8 @@ async def test_unknown_and_unreadable_loom_repo_names_answer_alike(world: _World
         text = f"---\nloom-repo: {ref}\npaths: [src/billing.py]\n---\n# Guide\n"
         plan = await _plan(_doc(text, namespace="docs"))
         assert plan.parse is not None
-        sections = from_record(plan.parse["sections"])
-        served = anchor_views.served(plan.anchors, sections, readable=set())
+        where = SectionLookup(from_record(plan.parse["sections"]))
+        served = anchor_views.served(plan.anchors, where, readable=set())
         return plan.outcome.warnings, [a.model_dump() for a in served], plan.anchors
 
     world.repos.pop(PRIVATE.repo_id)

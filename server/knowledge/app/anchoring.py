@@ -19,6 +19,7 @@ import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import cached_property
 from typing import Any, cast
 
 from server.code.app import memory_links
@@ -46,7 +47,7 @@ from server.knowledge.domain.anchor_grammar import (
 from server.knowledge.domain.anchor_plan import AnchorRowIn, PlanInput, Wanted, plan, to_resolve
 from server.knowledge.domain.anchor_rows import AnchorRow, tombstones, version_after
 from server.knowledge.domain.frontmatter import Frontmatter, read_frontmatter
-from server.knowledge.domain.sections import DOCUMENT_KEY, address, from_record
+from server.knowledge.domain.sections import DOCUMENT_KEY, SectionLookup, from_record
 from server.knowledge.domain.sections import to_record as sections_to_record
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR, SYNC_WORKER_ACTOR
 from server.knowledge.store import document_anchors, document_parses
@@ -394,13 +395,6 @@ def _plan_input(
     )
 
 
-def _section_cited(parsed: ParsedDocument, section_key: str) -> list[str]:
-    """The names a section cites as code; for the document level, every section's."""
-    if section_key != DOCUMENT_KEY:
-        return list(parsed.cited.get(section_key, ()))
-    return list(dict.fromkeys(n for names in parsed.cited.values() for n in names))
-
-
 def _symbol_names(parsed: ParsedDocument, section_key: str) -> set[str]:
     """The bare names a section anchors as symbols: a file anchor there does not track them."""
     return {
@@ -607,7 +601,7 @@ class _Resolver:
         if target is None:  # a glob that matches a file at the head
             return r
         container = target.kind in CONTAINER_KINDS
-        cited = sorted(set(_section_cited(self.parsed, d.section_key)))[: grammar.CITED_NAMES_MAX]
+        cited = self.cited(d.section_key)
         return {
             **r,
             "path": target.path,
@@ -617,6 +611,20 @@ class _Resolver:
             "def_kind": "container" if container else "leaf",
             "cited_names": cited if container else [],
         }
+
+    @cached_property
+    def _document_cited(self) -> list[str]:
+        """Every name the sections cite, gathered once for however many containers the
+        document level anchors."""
+        names = {n for names in self.parsed.cited.values() for n in names}
+        return sorted(names)[: grammar.CITED_NAMES_MAX]
+
+    def cited(self, section_key: str) -> list[str]:
+        """The names a section cites as code, sorted; for the document level, every
+        section's."""
+        if section_key == DOCUMENT_KEY:
+            return list(self._document_cited)
+        return sorted(set(self.parsed.cited.get(section_key, ())))[: grammar.CITED_NAMES_MAX]
 
     def file_cited(self, d: Declared, idx: _Index) -> list[str]:
         """The names d's section cites that its file defines and the section does not
@@ -638,10 +646,10 @@ def _row_warnings(
     symbol with no definition or several, and one `repository_unknown` per reference
     the writer cannot resolve, worded alike for an unknown and an unreadable one."""
     multi = len(parsed.scope.repo_ids) > 1
-    where = {s.key: address(s, parsed.sections) for s in parsed.sections}
+    where = SectionLookup(parsed.sections)
     found: list[AnchorWarning] = []
     for r in rows:
-        section = where.get(r["section_key"], "")
+        section = where.address(r["section_key"])
         channel = cast(grammar.Channel, r["channel"])
         if r["state"] == "missing" and not r["anchored_commit"]:
             detail = "repositories" if multi else r["checked_commit"]

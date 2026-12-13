@@ -38,8 +38,8 @@ does (ATX, setext and HTML `<hN>`), with fenced code, HTML blocks and a YAML fro
 opaque. A frontmatter is never a heading: its closing `---` would otherwise underline its
 last line as a setext heading, so the text above a document's first heading, frontmatter
 included, is its preamble, and its chunks carry no section path. The module uses the
-standard library only and stays valid Python 3.11, since other copies of it run outside
-the server; `tests/fixtures/doc_sections/` pins one answer for each of them.
+standard library only and stays valid Python 3.11, so it can be copied to run outside
+the server; `tests/fixtures/doc_sections/` pins its answers.
 
 Each section gets three hashes. The body hash reads the section's own text with marker
 lines dropped, NFC-normalized and every run of whitespace one space, so a re-wrap

@@ -42,13 +42,24 @@ _BEFORE = "version < toUnixTimestamp64Nano({cut:DateTime64(3)})"
 
 
 async def delete_by_namespace(
-    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
 ) -> int:
-    """Delete every row of the namespace (or namespaces); the rows deleted."""
+    """Delete every row of the namespace (or namespaces), or with `before` only the
+    versions written before that time: a key written since keeps its newer versions,
+    which FINAL still serves. The rows deleted."""
+    where = NS_EQ
+    params: dict[str, Any] = {"ns": namespace}
+    if before is not None:
+        where = f"{NS_EQ} AND {_BEFORE}"
+        params["cut"] = before
     n = 0
     for table in LIVING_TABLES:
         n += await delete_scoped(
-            table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch, lightweight=True
+            table, org=org, scope_where=where, params=params, ch=ch, lightweight=True
         )
     return n
 

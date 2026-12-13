@@ -9,6 +9,7 @@ repository of the document's scope.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
@@ -21,7 +22,7 @@ from server.knowledge.app.code_readers import CodeReaders
 from server.knowledge.domain.anchor_grammar import PARSE_VERSION, AnchorWarning
 from server.knowledge.domain.anchor_rows import AnchorRow
 from server.knowledge.domain.chunking import Chunk
-from server.knowledge.domain.sections import DocSection, address, from_record
+from server.knowledge.domain.sections import DocSection, SectionLookup, from_record
 from server.knowledge.store import document_anchors, document_parses
 from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.documents import DocumentRow
@@ -38,11 +39,11 @@ def _coverage_only(row: AnchorRow) -> CoverageOnly:
     return ""
 
 
-def _served(row: AnchorRow, where: Mapping[str, str], reader: bool) -> AnchorOut:
+def _served(row: AnchorRow, where: SectionLookup, reader: bool) -> AnchorOut:
     out = AnchorOut.model_validate(
         {
             "anchor_key": row["anchor_key"],
-            "section": where.get(row["section_key"], ""),
+            "section": where.address(row["section_key"]),
             "section_key": row["section_key"],
             "channel": row["channel"],
             "kind": row["kind"],
@@ -71,10 +72,10 @@ def _served(row: AnchorRow, where: Mapping[str, str], reader: bool) -> AnchorOut
 
 
 def served(
-    rows: Sequence[AnchorRow], sections: Sequence[DocSection], readable: Collection[str]
+    rows: Sequence[AnchorRow], where: SectionLookup, readable: Collection[str]
 ) -> list[AnchorOut]:
-    """The live `rows` as served to a caller who reads the code namespaces `readable`."""
-    where = {s.key: address(s, sections) for s in sections}
+    """The live `rows` as served to a caller who reads the code namespaces `readable`,
+    each section named by `where`."""
     return [
         _served(r, where, r["code_namespace"] in readable)
         for r in rows
@@ -130,16 +131,14 @@ def _scope_repositories(org: str, repo_ids: Sequence[str]) -> list[Repository]:
 
 
 def _entry_sections(
-    entries: Sequence[_OutlineEntry], chunks: Mapping[int, Chunk], sections: Sequence[DocSection]
+    entries: Sequence[_OutlineEntry], chunks: Mapping[int, Chunk], where: SectionLookup
 ) -> list[DocSection | None]:
     """The record section each outline entry is: the heading section whose span holds the
     entry's first chunk, when its path is the entry's."""
-    heads = [s for s in sections if s.path]
     out: list[DocSection | None] = []
     for e in entries:
         first = chunks.get(e.chunk_idxs[0]) if e.chunk_idxs else None
-        at = first.char_start if first is not None else -1
-        hit = next((s for s in heads if s.start <= at < s.end), None)
+        hit = where.at(first.char_start) if first is not None else None
         out.append(hit if hit is not None and list(hit.path) == e.path else None)
     return out
 
@@ -155,14 +154,17 @@ async def outline(
     rec = found.record
     if rec is None:
         return output
-    sections = from_record(rec["sections"])
+    where = SectionLookup(from_record(rec["sections"]))
     repos = _scope_repositories(doc.org, rec["repo_ids"])
     readers = await CodeReaders(doc.org).reads_many(
         {r["code_namespace"] for r in found.rows} | {r.code_namespace for r in repos}
     )
     readable = {cns for cns, ok in readers.items() if ok}
-    anchors = served(found.rows, sections, readable)
-    placed = _entry_sections(output.sections, {c.idx: c for c in chunks}, sections)
+    anchors = served(found.rows, where, readable)
+    by_section: dict[str, list[AnchorOut]] = defaultdict(list)
+    for a in anchors:
+        by_section[a.section_key].append(a)
+    placed = _entry_sections(output.sections, {c.idx: c for c in chunks}, where)
     keyed = {s.key for s in placed if s is not None}
     entries = [
         e
@@ -170,9 +172,9 @@ async def outline(
         else e.model_copy(
             update={
                 "section_key": s.key,
-                "address": address(s, sections),
+                "address": where.address(s.key),
                 "section_sha256": s.text_hash,
-                "anchors": [a for a in anchors if a.section_key == s.key],
+                "anchors": by_section.get(s.key, []),
             }
         )
         for e, s in zip(output.sections, placed, strict=True)

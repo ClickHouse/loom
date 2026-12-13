@@ -8,13 +8,12 @@ from server.knowledge.domain.sections import (
     PREAMBLE_ADDRESS,
     PREAMBLE_KEY,
     DocSection,
-    address,
+    SectionLookup,
     changed_keys,
     first_key,
     from_record,
     keyed,
     resolve_address,
-    section_at,
     to_record,
 )
 
@@ -140,8 +139,10 @@ def test_record_round_trip() -> None:
 
 def test_addresses() -> None:
     sections = _keys("pre\n# A\nx\n## B\ny\n# C\n## B\nz\n## B\nw\n")
-    names = [address(s, sections) for s in sections]
+    where = SectionLookup(sections)
+    names = [where.address(s.key) for s in sections]
     assert names == [PREAMBLE_ADDRESS, "A", "A > B", "C", "C > B", "C > B [2]"]
+    assert where.address(DOCUMENT_KEY) == where.address("no-such-key") == ""
     for s, name in zip(sections, names, strict=True):
         assert resolve_address(name, sections) == s
     assert resolve_address("C › B [2]", sections) == sections[-1]
@@ -149,11 +150,14 @@ def test_addresses() -> None:
     assert resolve_address("", sections) is None
 
 
-def test_section_at_and_changed_keys() -> None:
+def test_the_section_an_offset_falls_in_and_changed_keys() -> None:
     text = "pre\n# A\nbody a\n# B\nbody b\n"
     sections = _keys(text)
-    assert section_at(text.index("body a"), sections) == sections[1].key
-    assert section_at(0, sections) == DOCUMENT_KEY  # above the first heading
+    where = SectionLookup(sections)
+    assert where.at(text.index("body a")) == sections[1]
+    assert where.at(len(text) - 1) == sections[2]
+    assert where.at(0) is None  # above the first heading
+    assert where.at(text.index("# B")) is None  # a heading line is no body
     hashes = {s.key: s.body_sha256 for s in sections}
     edited = _keys(text.replace("body b", "body bb"), sections)
     assert changed_keys(hashes, edited) == {sections[2].key}

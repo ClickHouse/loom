@@ -137,6 +137,7 @@ def init_domain_metrics(meter: Any) -> None:
     try:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
+        _init_anchor_instruments(meter)
         _init_procedure_instruments(meter)
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
@@ -241,7 +242,6 @@ def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
-    global _document_anchoring
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -318,19 +318,24 @@ def _init_memory_instruments(meter: Any) -> None:
 
     # How often a plan for a repository's instruction file adds a rule, only edits the
     # file, counts for the offer, or answers empty and why.
-    # A document write whose anchors could not be recorded is stored anyway; the count
-    # says how often that happens.
-    _document_anchoring = meter.create_counter(
-        name="loom.knowledge.document_anchoring",
-        description="Document writes by anchoring outcome: recorded or deferred",
-        unit="1",
-    )
     _instruction_plans = meter.create_counter(
         name="loom.memory.instruction_plans",
         description=(
             "memory.instructions_plan answers by outcome: added, changed, counted, or "
             "the reason nothing was added"
         ),
+        unit="1",
+    )
+
+
+def _init_anchor_instruments(meter: Any) -> None:
+    """The instruments of documents' anchors."""
+    global _document_anchoring
+    # A document write whose anchors could not be recorded is stored anyway; the count
+    # says how often that happens.
+    _document_anchoring = meter.create_counter(
+        name="loom.knowledge.document_anchoring",
+        description="Document writes by anchoring outcome: recorded or deferred",
         unit="1",
     )
 

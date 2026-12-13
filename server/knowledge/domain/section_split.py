@@ -7,8 +7,8 @@ hash (after whitespace and marker lines are normalized away), the subtree hash o
 heading whose own body is empty, and the hash of the visible word tokens alone, which a
 formatting-only edit keeps.
 
-Standard library only, and valid Python 3.11: the SDK and the plugin port copy it, and
-`tests/fixtures/doc_sections/` pins one answer for every copy.
+Standard library only, and valid Python 3.11, so it can be copied into the SDK;
+`tests/fixtures/doc_sections/` pins its answers.
 """
 
 from __future__ import annotations

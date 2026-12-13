@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections import defaultdict
+from bisect import bisect_right
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -267,22 +268,9 @@ def keyed(
     ]
 
 
-def address(section: DocSection, sections: Sequence[DocSection]) -> str:
-    """How a person names `section`: its title when no other heading has it, else its
-    path, with ` [n]` for the n-th sibling of one path. The preamble is
-    PREAMBLE_ADDRESS."""
-    if not section.path:
-        return PREAMBLE_ADDRESS
-    title = section.path[-1]
-    if sum(1 for s in sections if s.path and s.path[-1] == title) == 1:
-        return title
-    joined = SEPARATOR.join(section.path)
-    return f"{joined} [{section.ordinal}]" if section.ordinal >= 2 else joined
-
-
 def resolve_address(addr: str, sections: Sequence[DocSection]) -> DocSection | None:
-    """The section `addr` names, as `address` writes it (` › ` accepted for ` > `); None
-    for '', an unknown address or an ambiguous one."""
+    """The section `addr` names, as `SectionLookup.address` writes it (` › ` accepted for
+    ` > `); None for '', an unknown address or an ambiguous one."""
     addr = addr.replace(ALT_SEPARATOR, SEPARATOR)
     if not addr:
         return None
@@ -308,10 +296,40 @@ def changed_keys(before: Mapping[str, str], after: Sequence[DocSection]) -> set[
     return {key for key, text_hash in before.items() if now.get(key) != text_hash}
 
 
-def section_at(offset: int, sections: Sequence[DocSection]) -> str:
-    """The key of the heading section whose body holds `offset`; DOCUMENT_KEY above the
-    first heading (an inline marker there anchors the document)."""
-    for s in sections:
-        if s.path and s.start <= offset < s.end:
-            return s.key
-    return DOCUMENT_KEY
+class SectionLookup:
+    """One document's sections, read once: the heading section that holds an offset and
+    how a person names a section. Each answer costs a bisection or a path's length, so a
+    caller asking once per marker line, anchor row or outline entry stays linear."""
+
+    def __init__(self, sections: Sequence[DocSection]) -> None:
+        self._heads = [s for s in sections if s.path]
+        self._starts = [s.start for s in self._heads]
+        self._by_key = {s.key: s for s in sections}
+        self._titles = Counter(s.path[-1] for s in self._heads)
+        # key -> address: the warnings of one section share one string, however long its path
+        self._named: dict[str, str] = {}
+
+    def at(self, offset: int) -> DocSection | None:
+        """The heading section whose body holds `offset`; None above the first heading
+        (an inline marker there anchors the document) and on a heading line."""
+        i = bisect_right(self._starts, offset) - 1
+        return self._heads[i] if i >= 0 and offset < self._heads[i].end else None
+
+    def address(self, key: str) -> str:
+        """How a person names the section `key`: its title when no other heading has it,
+        else its path, with ` [n]` for the n-th sibling of one path. The preamble is
+        PREAMBLE_ADDRESS; the document level, or a key no section has, ''."""
+        if key not in self._named:
+            self._named[key] = self._address(key)
+        return self._named[key]
+
+    def _address(self, key: str) -> str:
+        section = self._by_key.get(key)
+        if section is None:
+            return ""
+        if not section.path:
+            return PREAMBLE_ADDRESS
+        if self._titles[section.path[-1]] == 1:
+            return section.path[-1]
+        joined = SEPARATOR.join(section.path)
+        return f"{joined} [{section.ordinal}]" if section.ordinal >= 2 else joined

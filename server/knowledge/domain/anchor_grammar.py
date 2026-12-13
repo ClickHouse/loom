@@ -39,13 +39,7 @@ from server.knowledge.domain.section_split import (
     fence_marker,
     frontmatter_end,
 )
-from server.knowledge.domain.sections import (
-    DOCUMENT_KEY,
-    DocSection,
-    address,
-    keyed,
-    section_at,
-)
+from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, SectionLookup, keyed
 
 # Raised by one each time what a parse yields changes, so stored records re-parse.
 PARSE_VERSION = 1
@@ -55,9 +49,9 @@ SCOPE_REPOS_MAX = 8  # not a setting: bounds the index reads of one write
 ENTRY_CHARS_MAX = 1_024  # not a setting: a bound on hostile input
 CITED_NAMES_MAX = 64  # not a setting: memory's bound on the names one file link follows
 WARNINGS_MAX = 100  # not a setting: bounds the answer and the record
-INLINE_COVERS = re.compile(
-    r"^[ \t]{0,3}<!--[ \t]*loom:covers[ \t]+(?P<anchors>.+?)[ \t]*-->[ \t]*\r?$"
-)
+# The anchors run to the last `-->`, found by a greedy run backing off from the line's end:
+# a lazy run before `[ \t]*-->` would scan each long blank run once per character.
+INLINE_COVERS = re.compile(r"^[ \t]{0,3}<!--[ \t]*loom:covers[ \t](?P<anchors>.*)-->[ \t]*\r?$")
 _TOKEN = re.compile(r'"([^"]*)"|\'([^\']*)\'|(\S+)')
 _REPO_TAG = re.compile(r"repo:[0-9a-f]{10}")
 # A repository reference as `--repo` takes it: an id, a remote URL, host/owner/name,
@@ -255,14 +249,14 @@ class _Declarations:
     """The declarations and text warnings `parse_document` gathers, in text order."""
 
     def __init__(self, sections: list[DocSection]) -> None:
-        self.sections = sections
+        self.sections = SectionLookup(sections)
         self.found: list[Declared] = []
         self.warnings: list[AnchorWarning] = []
 
     def add(self, entry: str, section_key: str, channel: Channel, *, declared_in: str = "") -> None:
         parsed = parse_entry(entry)
-        where = self._address(section_key)
         if isinstance(parsed, AnchorWarning):
+            where = self.sections.address(section_key)
             self.warnings.append(
                 AnchorWarning(parsed.code, parsed.declared, channel, where, parsed.detail)
             )
@@ -280,10 +274,6 @@ class _Declarations:
             )
         )
 
-    def _address(self, section_key: str) -> str:
-        section = next((s for s in self.sections if s.key == section_key), None)
-        return address(section, self.sections) if section is not None else ""
-
     def frontmatter(self, fm: Frontmatter) -> None:
         if fm.fault:
             detail = "frontmatter_too_large" if fm.fault == TOO_LARGE else f"frontmatter:{fm.fault}"
@@ -296,15 +286,18 @@ class _Declarations:
 
     def inline(self, text: str) -> None:
         for offset, line in _inline_lines(text):
-            section_key = section_at(offset, self.sections)
+            section = self.sections.at(offset)
+            section_key = section.key if section is not None else DOCUMENT_KEY
             covers = INLINE_COVERS.match(line)
-            if covers is None:
-                where = self._address(section_key)
+            entries = _tokens(covers["anchors"]) if covers is not None else []
+            if not entries:
+                where = self.sections.address(section_key)
+                detail = "unknown_marker" if covers is None else "empty"
                 self.warnings.append(
-                    AnchorWarning("bad_syntax", line.strip(), "inline", where, "unknown_marker")
+                    AnchorWarning("bad_syntax", line.strip(), "inline", where, detail)
                 )
                 continue
-            for entry in _tokens(covers["anchors"]):
+            for entry in entries:
                 self.add(entry, section_key, "inline")
 
     def bounded(self) -> list[Declared]:

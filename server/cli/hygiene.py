@@ -644,8 +644,9 @@ async def _living_documents_left(
 ) -> int:
     """The parse records and anchors in the saga's scope written before its census, which
     an erasure run by a build with no step for them leaves: counted, and with `resume`
-    deleted by the saga's own `living_documents.delete` step, which deletes a user's keys
-    whole (the census time bounds the count only). How many are left."""
+    deleted. A namespace's rows go up to the census, so a document written since keeps its
+    own; a user's go by the saga's own `living_documents.delete` step, whose keys go whole
+    (the census time bounds the count only). How many are left."""
     from server.erasure.app import saga_steps
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_living_documents
@@ -666,7 +667,9 @@ async def _living_documents_left(
         erasure_mutations.step_scope("living_documents.delete"),
     ):
         if scope_type == "namespace":
-            deleted = await saga_steps._step_delete_living_documents_by_ns(org, scope)
+            deleted = await steps_living_documents.delete_by_namespace(
+                org, scope, before=cut, ch=ch
+            )
         else:
             deleted = await saga_steps._step_delete_living_documents_by_user(org, str(scope))
     left = await count()

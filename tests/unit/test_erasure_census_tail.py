@@ -1368,7 +1368,8 @@ async def test_completed_since_deletes_parse_records_and_anchors_through_the_sag
     monkeypatch, capsys, scope_type
 ) -> None:
     """A saga a build with no step for them completed left the parse records and anchors
-    in its scope: the saga's own step deletes them (a user's keys whole), then a recount."""
+    in its scope: a namespace's go up to the census, a user's keys whole by the saga's own
+    step, then a recount."""
     from datetime import datetime
 
     from server.cli import hygiene
@@ -1383,12 +1384,12 @@ async def test_completed_since_deletes_parse_records_and_anchors_through_the_sag
         assert (org, st, sv, verified_at) == ("o", scope_type, scope, since)
         return next(counts)
 
-    async def by_namespace(org, namespace, *, ch=None):
-        steps.append((org, namespace, erasure_mutations.current_saga()))
+    async def by_namespace(org, namespace, *, before=None, ch=None):
+        steps.append((org, namespace, before, erasure_mutations.current_saga()))
         return 5
 
     async def by_user(org, folded, *, ch=None):
-        steps.append((org, list(folded), erasure_mutations.current_saga()))
+        steps.append((org, list(folded), None, erasure_mutations.current_saga()))
         return 5, {("docs", "doc://a.md")}
 
     async def folded_spellings(org, user_id):
@@ -1403,8 +1404,8 @@ async def test_completed_since_deletes_parse_records_and_anchors_through_the_sag
         object(), row, scope_type, scope, spellings, since, resume=True
     )
     assert left == 0
-    named = scope if scope_type == "namespace" else spellings
-    assert steps == [("o", named, ("c1", "living_documents.delete"))]
+    named, bound = (scope, since) if scope_type == "namespace" else (spellings, None)
+    assert steps == [("o", named, bound, ("c1", "living_documents.delete"))]
     assert "parse records and anchors before the census: deleted 5; left 0" in (
         capsys.readouterr().out
     )
