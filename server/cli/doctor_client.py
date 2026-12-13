@@ -1246,6 +1246,8 @@ def _claude_move(
     whoever sets them comes first."""
     reinstall = _claude_reinstall(plugin_id, endpoint)
     off_in = _claude_managed_off(home, project, env, "clickhouse-loom@loom")
+    # Options are stored per plugin id: a token given as one is given again.
+    reinstall += ", adding `--config token=…` if one was set"
     if off_in is None:
         return f"Fix: {reinstall}."
     return (

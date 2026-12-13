@@ -496,7 +496,8 @@ def test_a_loom_at_loom_install_is_told_to_reinstall(tmp_path: Path, ids: list[s
     assert _detail(checks, "client:claude-code:plugin").endswith(
         "Fix: `claude plugin marketplace update loom && claude plugin uninstall loom@loom "
         "&& claude plugin install clickhouse-loom@loom "
-        '--config "server_url=https://loom.test/mcp?toolset=coding&schema_profile=plugin"`.'
+        '--config "server_url=https://loom.test/mcp?toolset=coding&schema_profile=plugin"`, '
+        "adding `--config token=…` if one was set."
     )
     # A disabled loom@loom does not load. With nothing else installed the
     # doctor says so; clickhouse-loom@loom beside it still counts.
