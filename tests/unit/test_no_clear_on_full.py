@@ -165,6 +165,7 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/copy_freshness.py::_reading": _IN_FLIGHT,
     "server/knowledge/app/extractors.py::_declared": _CODE_KEYED,
     "server/knowledge/app/extractors.py::_unreadable": _CODE_KEYED,
+    "server/knowledge/app/lexical_leg.py::_COUNTERS": _CODE_KEYED,
     "server/knowledge/app/repo_docs.py::_LIST_CACHE": _FOLLOW_UP_KEYED,
     "server/knowledge/app/vector_index_read.py::_skip_until": _FOLLOW_UP_KEYED,
     "server/knowledge/workers/chunk_terms.py::_INSTRUMENTS": _CODE_KEYED,

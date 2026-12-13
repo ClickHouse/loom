@@ -3,15 +3,19 @@ erasure. The view `loom.chunk_terms_mv` writes the rows inside each chunk insert
 module removes them when a write removes its own chunks, and holds what the worker
 `knowledge_chunk_terms` sends: the read of every namespace's chunks and state, the
 sweep's reads and its fill, the read of the versions whose chunks are gone, and the
-`terms` row of `loom.chunk_vector_state`, which that worker alone writes."""
+`terms` row of `loom.chunk_vector_state`, which that worker alone writes. It also holds
+what knowledge.search's ranked lexical leg reads of a namespace whose postings are
+complete: the ranking, the keys of the ranked ids, the statement that orders one tie
+group by distance, and the count of chunk rows a search compares with the namespace's
+chunks before it trusts the postings."""
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Protocol
 
-from server.core import rmt_carry
+from server.core import bm25, rmt_carry
 from server.core.ch import (
     class_timeout_s,
     late_send,
@@ -19,8 +23,9 @@ from server.core.ch import (
     start_guard,
     statement_timeout,
 )
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.vectors.index.state import STATE_WRITE_SETTINGS, age_ms_sql, write_layered_sql
+from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.domain.chunk_terms import (
     CHUNK_ROWS,
     COMPLETE,
@@ -37,6 +42,7 @@ from server.knowledge.domain.chunk_terms import (
     version_id_sql,
     view_select_sql,
 )
+from server.knowledge.store import lexical
 
 log = logging.getLogger(__name__)
 
@@ -403,3 +409,182 @@ async def materialize_length(*, ch: _CHClient | None = None) -> bool:
         return False
     await client.execute(MATERIALIZE_LENGTH)
     return True
+
+
+# --- The ranked lexical leg of knowledge.search (`app.lexical_leg`) ---
+
+_IN_NAMESPACES = "org = {org:String} AND namespace IN {nss:Array(String)}"
+# No version of those namespaces retired under the request's model. The subquery reads
+# the stored id of each of their supersession rows, 8 bytes a row, and nothing else.
+_NOT_RETIRED = (
+    "version_id NOT IN (SELECT version_id FROM loom.chunk_supersessions "
+    f"WHERE {_IN_NAMESPACES} AND embedding_model = {{model:String}})"
+)
+# Each namespace's chunk rows of versions that are not retired: a search ranks a
+# namespace from its postings only when this is not below the namespace's live chunks
+# (`app.bm25`, which reads it beside them).
+CHUNK_ROWS_HELD = (
+    "SELECT namespace, count() AS chunk_rows FROM loom.chunk_terms "
+    f"WHERE {_IN_NAMESPACES} AND {CHUNK_ROWS} AND {_NOT_RETIRED} GROUP BY namespace"
+)
+# The key of each ranked id, from its chunk row: the rows of loom.chunks are read at it.
+KEYS = (
+    "SELECT version_id, chunk_idx, namespace, source_uri, doc_version FROM loom.chunk_terms "
+    f"WHERE {_IN_NAMESPACES} AND {CHUNK_ROWS} "
+    "AND (version_id, chunk_idx) IN {ids:Array(Tuple(UInt64, UInt32))} "
+    "LIMIT 1 BY version_id, chunk_idx"
+)
+# The rows of a ranking after `(score bits, version id, chunk)`, the last row of the
+# window before. Every score is positive, so its bits order as the score does.
+_AFTER_ROW = (
+    "lexical_bits < {after_bits:UInt64} OR (lexical_bits = {after_bits:UInt64} "
+    "AND (version_id, chunk_idx) > ({after_id:UInt64}, {after_idx:UInt32}))"
+)
+
+# Where a ranking's window before ended: the score's bits, the version id, the chunk.
+RankedRow = tuple[int, int, int]
+
+
+class _Reader(Protocol):
+    async def query_all(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = ...,
+        *,
+        settings: dict[str, Any] | None = ...,
+    ) -> list[dict[str, Any]]: ...
+
+
+def token_params(tokens: Sequence[str]) -> dict[str, Any]:
+    """The parameters `score_sql` and the candidate rule name for `tokens`."""
+    return {"toks": list(tokens)} | {f"t{i}": token for i, token in enumerate(tokens)}
+
+
+def score_sql(tokens: int) -> str:
+    """Okapi BM25 of one chunk over its postings of the query's `tokens` tokens: the
+    expression of the text statement (`lexical.score_sql`) over the stored counts and
+    length, each of the type that statement computes, so the two scores are equal bit
+    for bit. The counts are in the request's token order, one bound token each; `maxIf`
+    and `any` read a posting stored twice as one."""
+    counts = ", ".join(
+        f"toUInt64(maxIf(term_count, term = {{t{i}:String}}))" for i in range(tokens)
+    )
+    return bm25.bm25_sum_sql(
+        f"[{counts}]",
+        "{idfs:Array(Float32)}",
+        dl="toUInt64(any(doc_len))",
+        avgdl="{avgdl:Float32}",
+    )
+
+
+def _candidates(*, shared_only: bool, key_set: Sequence[str] = ()) -> str:
+    """The postings a ranking aggregates: those of the query's tokens in the request's
+    namespaces, so a chunk is a candidate exactly when a token has a positive count in
+    its words. `shared_only` reads the posting's flag. `key_set` is the WHERE of the
+    request over loom.chunks when it holds any other filter: only the chunks it keeps
+    are candidates, and the postings read is still the namespaces' term ranges."""
+    terms = [_IN_NAMESPACES, "term IN {toks:Array(String)}", _NOT_RETIRED]
+    if shared_only:
+        terms.append("shared = 1")
+    if key_set:
+        terms.append(
+            f"(version_id, chunk_idx) IN (SELECT {VERSION_ID_SQL}, chunk_idx "
+            f"FROM loom.chunks WHERE {' AND '.join(key_set)})"
+        )
+    return " AND ".join(terms)
+
+
+def _named(params: dict[str, Any], *unnamed: str) -> dict[str, Any]:
+    return {name: value for name, value in params.items() if name not in unnamed}
+
+
+async def ranked(
+    ch: _Reader,
+    params: dict[str, Any],
+    *,
+    tokens: int,
+    window: int,
+    shared_only: bool = False,
+    key_set: Sequence[str] = (),
+    after: RankedRow | None = None,
+) -> list[dict[str, Any]]:
+    """The first `window` candidates of the namespaces bound as `nss` by score, then by
+    version id and chunk, after the row `after` when a window was read before: each
+    one's id, its score and the score's bits. It reads the postings of the query's
+    tokens and the ids of the retired versions; no column of loom.chunks without
+    `key_set`. `params` binds the scope, `token_params`, `idfs` and `avgdl`, and what
+    `key_set` names."""
+    having = f"HAVING {_AFTER_ROW}" if after else ""
+    bound = _named(params, "q", "top_k") | {"window": int(window)}
+    if after:
+        bound |= {"after_bits": after[0], "after_id": after[1], "after_idx": after[2]}
+    return await ch.query_all(
+        f"""
+        SELECT version_id, chunk_idx, {score_sql(tokens)} AS lexical,
+            reinterpretAsUInt64(lexical) AS lexical_bits
+        FROM loom.chunk_terms
+        WHERE {_candidates(shared_only=shared_only, key_set=key_set)}
+        GROUP BY version_id, chunk_idx
+        {having}
+        ORDER BY lexical DESC, version_id, chunk_idx
+        LIMIT {{window:UInt32}}
+        """,
+        params=bound,
+        **lexical.text_index_settings(list(key_set)),
+    )
+
+
+async def keys(
+    ch: _Reader, org: str, namespaces: Sequence[str], ids: Sequence[tuple[int, int]]
+) -> dict[tuple[int, int], tuple[str, str, int, int]]:
+    """The key in loom.chunks of each `(version id, chunk)` of `ids` whose chunk row
+    the namespaces hold: `(namespace, source_uri, chunk_idx, doc_version)`. A key read:
+    the ids are the last columns of the table's sorting key."""
+    rows = await query_all_sliced(
+        ch,
+        KEYS,
+        {"org": org, "nss": list(namespaces), "ids": [(int(v), int(c)) for v, c in ids]},
+        "ids",
+    )
+    return {
+        (int(r["version_id"]), int(r["chunk_idx"])): (
+            str(r["namespace"]),
+            str(r["source_uri"]),
+            int(r["chunk_idx"]),
+            int(r["doc_version"]),
+        )
+        for r in rows
+    }
+
+
+async def group_nearest(
+    ch: _Reader,
+    where: list[str],
+    params: dict[str, Any],
+    *,
+    tokens: int,
+    bits: int,
+    places: int,
+    shared_only: bool = False,
+) -> list[dict[str, Any]]:
+    """The `places` nearest chunks under `where` whose score has exactly `bits`, as
+    `lexical.tie_group` orders them: by distance alone, rows and not keys. The group's
+    ids come from the postings, by the ranking's own aggregate."""
+    tied = (
+        f"({VERSION_ID_SQL}, chunk_idx) IN (SELECT version_id, chunk_idx "
+        f"FROM loom.chunk_terms WHERE {_candidates(shared_only=shared_only)} "
+        "GROUP BY version_id, chunk_idx "
+        f"HAVING reinterpretAsUInt64({score_sql(tokens)}) = {{bits:UInt64}})"
+    )
+    return await ch.query_all(
+        f"""
+        SELECT {lexical.KEY}, cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
+        FROM loom.chunks
+        WHERE {" AND ".join([*where, tied])}
+        ORDER BY distance ASC
+        LIMIT {{places:UInt32}}
+        {vector_search_settings(limit=places, table="loom.chunks")}
+        """,
+        params=_named(params, "top_k") | {"bits": int(bits), "places": int(places)},
+        **lexical.text_index_settings(where),
+    )

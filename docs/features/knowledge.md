@@ -2782,6 +2782,17 @@ that read's short list holds every chunk of that score, and the short list's nea
 otherwise; among chunks at one distance there, which ones take the last places is not
 fixed ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
 
+The leg ranks a namespace from stored term counts once the namespace's postings are
+complete. Each chunk's count of every word and its length in words are stored when the
+chunk is written, and the ranking reads the counts of the query's words alone: no text
+and no vector. A namespace whose postings are still being written is ranked from its
+chunks' text, and a chunk scores the same either way. A search over several namespaces
+ranks each as its postings allow and merges the pages. A query word longer than 128
+bytes is dropped: no count is stored for one. Under a filter, and inside the sources
+named by `uri_prefix`, the ranking still reads the namespace's counts of the query's
+words and keeps the chunks the filter holds; `shared_only` is read from the counts
+themselves ([postings](../architecture/clickhouse.md#postings)).
+
 A lexical leg needs corpus statistics; a namespace with none yet (or a failed read)
 degrades to the vector leg (and, in hybrid mode, the exact-key leg). `loom
 lexical-stats-rebuild --org O --namespace N` rebuilds them. A chunk with an empty
@@ -4186,9 +4197,11 @@ reports, facts or documents records the investigation as a
   while a namespace is changing each of those numbers can be that old
   ([lexical statistics](../architecture/clickhouse.md#text-indexes-and-lexical-search)).
 - **Search time grows with the namespace.** The vector leg scans every live chunk of the
-  namespaces a search reads, and the lexical leg splits the context and text of every
-  live chunk of them into words to rank them. That ranking reads no vector and no
-  stored text: both are read at the keys of the page's rows
+  namespaces a search reads. The lexical leg reads the stored counts of the query's
+  words in a namespace whose postings are complete, one row for each chunk that holds
+  one of them, so a word most chunks hold costs the most; in any other namespace it
+  splits the context and text of every live chunk into words. Neither ranking reads a
+  vector or a stored text: both are read at the keys of the page's rows
   ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
   A search inside the sources named by `uri_prefix` scans only their chunks in the
   vector leg. In a synthetic run on an 8-core host, one namespace of 300,000 chunks did

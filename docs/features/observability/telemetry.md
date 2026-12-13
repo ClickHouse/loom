@@ -578,6 +578,8 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.search.session_truncated`         | counter   | session searches whose words matched more turns than `LOOM_CONVERSATION_SEARCH_MAX_CANDIDATES`, by `source`                                                                                     |
 | `loom.search.session_hits`              | counter   | session search hits served, by `source` and `match` (`lexical`, `semantic`, `both`)                                                                                                             |
 | `loom.knowledge.lexical_tie_group`      | counter   | ranked lexical pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered                                                                                            |
+| `loom.knowledge.lexical_rank`           | counter   | namespaces the lexical leg of `knowledge.search` ranked, by `method`: `postings` or `text`                                                                                                      |
+| `loom.knowledge.lexical_page_short`     | counter   | lexical pages of `knowledge.search` returned short: the postings ranked more ids without a row than one search reads                                                                            |
 | `loom.memory.search.enumeration_shaped` | counter   | searches phrased to enumerate stored records as a class; a signal, not a refusal                                                                                                                |
 | `loom.memory.graph.support_rereads`     | counter   | hops, path frontiers, `facts.list` pages, `facts.related` reads and the entity tests of `namespace.summary` and `memory.outline` read a second time under the support test, by `loom.operation` |
 
@@ -587,6 +589,18 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
   its nearest: [rank, then read rows](../../architecture/clickhouse.md#rank-then-read-rows)).
   A rising share of `shortlist` means many chunks tie: one text stored many times, or
   chunks of one length that hold the query's words equally often.
+- `method` of `loom.knowledge.lexical_rank`: `postings` (the namespace's postings are
+  complete, and the ranking read the stored counts of the query's words) and `text`
+  (the ranking split the chunks' text: the namespace's postings are still being
+  written, its state could not be read, or the search reads a past time). One search
+  adds one for each namespace it ranked. A share of `text` that does not fall means
+  namespaces stay `filling`:
+  [`loom.knowledge.chunk_terms.namespaces`](#backlogs-and-process-state) says how many.
+- `loom.knowledge.lexical_page_short` rises when a namespace holds many postings whose
+  chunks are gone or stored under another embedding model: a search read five windows
+  of ranked ids and found fewer rows than the page asked for. The postings fill removes
+  the postings of deleted chunks at its next check
+  ([postings](../../architecture/clickhouse.md#postings)).
 
 ### Memory writes
 

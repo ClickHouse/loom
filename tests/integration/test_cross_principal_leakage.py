@@ -8044,6 +8044,95 @@ def test_an_indexed_namespace_answers_no_other_principal(
     assert nonce not in crossed.text.replace(text, "") and "hnsw" not in crossed.text
 
 
+def test_the_postings_leg_returns_no_row_of_another_scope(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when the lexical leg of `knowledge.search`, ranking a namespace from its
+    postings, returns a row of another scope: a neighbouring namespace of the org and
+    another org's namespace of the same name each hold a document that shares the
+    canary's words, each is ranked from its own postings, and each reader, asking with
+    the canary's text, gets its own document alone; neither reaches the canary's
+    namespace, which answers them as a namespace that does not exist does."""
+    from tests.integration import _postings
+
+    org, other_org = unique_org("leak-post"), unique_org("leak-post-other")
+    ns, near = f"posted-{uuid.uuid4().hex[:6]}", f"posted-near-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    text = f"{nonce} ledger of the north vault"
+    search = {"query": text, "search_mode": "lexical", "namespace_scope": "this", "top_k": 10}
+    held = {
+        "owner": (org, ns, text),
+        "neighbour": (org, near, "ledger of the south vault"),
+        "stranger": (other_org, ns, "ledger of the east vault"),
+    }
+    tokens = {
+        who: mint_test_token(org=o, namespaces=[n], roles=["writer"], subject=f"post-{who}")
+        for who, (o, n, _) in held.items()
+    }
+
+    def found(who: str, at: dict[str, str], **body: Any) -> httpx.Response:
+        return past_rate_limit_sync(
+            lambda: _post(control_plane_url, tokens[who], "knowledge.search", {**at, **body})
+        )
+
+    def contents(r: httpx.Response) -> list[str]:
+        assert r.status_code == 200, r.text[:300]
+        return sorted(hit["content"] for hit in r.json()["results"])
+
+    # Each scope: its document, its postings complete, then a document that holds a
+    # word of its own, whose postings are deleted. The text still holds the word, so
+    # the search that stops finding it is ranked from the postings.
+    lost: dict[str, str] = {}
+    for who, (o, n, own) in held.items():
+        at, word = {"org": o, "namespace": n}, f"zqlost{uuid.uuid4().hex[:10]}"
+        put = _post(
+            control_plane_url,
+            tokens[who],
+            "knowledge.add",
+            {**at, "source_uri": "doc://v", "content": own},
+        )
+        assert put.status_code == 200, put.text[:300]
+        model = put.json()["embedding_model"]
+        _in_process.run(lambda o=o, n=n, model=model: _postings.complete(o, n, model=model))
+        apart = f"{word} kept apart"
+        put = _post(
+            control_plane_url,
+            tokens[who],
+            "knowledge.add",
+            {**at, "source_uri": "doc://lost", "content": apart},
+        )
+        assert put.status_code == 200, put.text[:300]
+        assert contents(found(who, at, **{**search, "query": word})) == [apart]
+        _in_process.run(lambda o=o, n=n, word=word: _postings.drop_term(o, n, word))
+        lost[who] = word
+    for who, (o, n, _) in held.items():
+        at, by_word = {"org": o, "namespace": n}, {**search, "query": lost[who]}
+        # A process may answer from the state it read before the postings were complete,
+        # for its cache's life.
+        wait_until(
+            lambda who=who, at=at, by_word=by_word: contents(found(who, at, **by_word)) == [],
+            max_wait=90.0,
+            interval=1.0,
+            description=f"{who}'s namespace ranked from its postings",
+        )
+
+    # Positive control: the canary's reader finds it, and no neighbour's document.
+    assert contents(found("owner", {"org": org, "namespace": ns}, **search)) == [text]
+
+    missing = {"org": org, "namespace": f"{ns}-none"}
+    for who in ("neighbour", "stranger"):
+        o, n, own = held[who]
+        for scope in ("this", "all_mine"):
+            mine = found(who, {"org": o, "namespace": n}, **{**search, "namespace_scope": scope})
+            assert contents(mine) == [own], (who, scope, mine.text[:300])
+            assert nonce not in mine.text.replace(text, ""), (who, scope)
+        crossed = found(who, {"org": org, "namespace": ns}, **search)
+        absent = found(who, missing, **search)
+        assert crossed.status_code == absent.status_code == 403, (who, crossed.text[:300])
+        assert crossed.json()["detail"]["code"] == absent.json()["detail"]["code"], who
+        assert nonce not in crossed.text.replace(text, ""), who
+
+
 def test_a_namespaces_vector_search_method_answers_no_other_principal(
     control_plane_url, mint_test_token
 ) -> None:

@@ -2315,6 +2315,51 @@ async def _dated_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await keys_search(query, ch=ch)
 
 
+async def _postings_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The lexical leg's statements over a namespace's postings: the read of the
+    statistics with the counts the leg compares, the ranking and its next window, the
+    key read and the statement that orders one tie group. `filtered` adds the key set
+    of the request's filters to the ranking."""
+    from server.knowledge.app import bm25 as knowledge_bm25
+    from server.knowledge.app.search import HybridSearchQuery, _common_where
+    from server.knowledge.store import chunk_terms
+
+    at = _DT.replace(tzinfo=None)
+    filters: dict[str, Any] = (
+        {"tags": ["team"], "tags_every": True, "since_seconds": 3600, "dated": DateRange(at, at)}
+        if c["filtered"]
+        else {}
+    )
+    tokens = ["refund", "policy"]
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        tokens=tokens,
+        idfs=[1.0, 2.0],
+        avgdl=10.0,
+        shared_only=c["shared_only"],
+        **filters,
+    )
+    where, common = _common_where(query)
+    params = common | chunk_terms.token_params(tokens) | {"idfs": [1.0, 2.0], "avgdl": 10.0}
+    scope: dict[str, Any] = {
+        "tokens": len(tokens),
+        "shared_only": c["shared_only"],
+        "key_set": where if c["filtered"] else (),
+    }
+    knowledge_bm25.reset_cache()
+    await knowledge_bm25.corpus_stats(ch, org=ORG, namespaces=[NS], embedding_model=MODEL)
+    await chunk_terms.ranked(ch, params, window=8, **scope)
+    await chunk_terms.ranked(ch, params, window=16, after=(1, 2, 0), **scope)
+    await chunk_terms.keys(ch, ORG, [NS], [(1, 0), (2, 3)])
+    await chunk_terms.group_nearest(
+        ch, where, params, tokens=len(tokens), bits=1, places=3, shared_only=c["shared_only"]
+    )
+
+
 # A source past the withhold bound in one namespace, and a namespace whose stamps could
 # not be read.
 _WITHHELD = copy_freshness.Withheld(
@@ -2603,6 +2648,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case("knowledge_search.dated_legs", "server.knowledge.app.search", _dated_search_legs, {})
+    )
+    out.append(
+        Case(
+            "knowledge_search.postings_leg",
+            "server.knowledge.store.chunk_terms",
+            _postings_leg,
+            {"shared_only": (False, True), "filtered": (False, True)},
+        )
     )
     out.append(
         Case(

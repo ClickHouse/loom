@@ -356,6 +356,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/app/download_routes.py": "listed",
     "server/knowledge/app/hit_documents.py": "listed",
     "server/knowledge/app/ingest_run.py": "listed",
+    "server/knowledge/app/lexical_leg.py": "text",
     "server/knowledge/app/past_time.py": "listed",
     "server/knowledge/app/pg_delivery.py": "writer",
     "server/knowledge/app/restore_reconcile.py": "listed",
@@ -370,7 +371,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/domain/live_chunks.py": "text",
     "server/knowledge/domain/vector_index.py": "text",
     "server/knowledge/store/blobs.py": "writer",
-    "server/knowledge/store/chunk_terms.py": "retirement and sync, count",
+    # The lexical leg's key set and its tie group are read under a search's scope.
+    "server/knowledge/store/chunk_terms.py": "retirement and sync, count, "
+    "through: knowledge.app.search._where",
     "server/knowledge/store/chunks.py": "store",
     "server/knowledge/store/documents.py": "store",
     "server/knowledge/store/inspect.py": "store",
