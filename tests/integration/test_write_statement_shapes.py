@@ -450,8 +450,9 @@ _REFRESH_READS = frozenset(
 )
 # The blacklist's version watermark, read at most once a check interval
 # (`blacklist_version_check_interval_seconds`, 2 s), is a ClickHouse-only step under the
-# Postgres authority, so it is flagged: the test waits out the interval before the
-# request it reads, so every write that checks the blacklist sends it.
+# Postgres authority, so it is flagged: a write there learns of a change from its policy
+# generations, and the test waits out the interval before the request it reads, so a
+# write that read the watermark again would send it.
 _WATERMARK = statement_shape(
     "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version FORMAT Native"
 )

@@ -2182,7 +2182,7 @@ async def test_a_guard_reads_the_blacklist_again_when_another_replica_changed_it
 
     loads: list[int] = []
 
-    async def _refresh() -> None:
+    async def _refresh(*, watermark: bool = True) -> None:
         loads.append(1)
 
     async def _fresh() -> bool:

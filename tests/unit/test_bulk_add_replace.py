@@ -47,7 +47,8 @@ class _Store:
     a source is its document, live or a tombstone, a write retires a source's older
     chunk versions only when asked, and under the Postgres authority a write over a
     version that is no longer the head is refused. A delete made on another replica
-    reaches a read of the documents only when that read is sequentially consistent.
+    reaches a read of the documents only when that read is sequentially consistent or
+    an own write's (`documents._first_read`).
     Source claims are taken in memory (`claims`) and exclude no other writer, as an
     older build's write takes none."""
 
@@ -79,17 +80,30 @@ class _Store:
         monkeypatch.setattr(knowledge_repo, "retire_versions", self.retire_versions)
 
     async def get_many_by_uris(
-        self, org: str, namespace: str, uris: list[str], *, include_superseded: bool = False
+        self,
+        org: str,
+        namespace: str,
+        uris: list[str],
+        *,
+        include_superseded: bool = False,
+        own_write: bool = False,
     ) -> list[documents_repo.DocumentRow]:
-        rows = self.documents if sequential_reads_active() else {**self.documents, **self.behind}
+        current = own_write or sequential_reads_active()
+        rows = self.documents if current else {**self.documents, **self.behind}
         found = [rows[u] for u in uris if u in rows]
         return [d for d in found if include_superseded or d.superseded_at is None]
 
     async def document_heads(
-        self, org: str, namespace: str, uris: list[str], *, deleted: bool = False
+        self,
+        org: str,
+        namespace: str,
+        uris: list[str],
+        *,
+        deleted: bool = False,
+        own_write: bool = False,
     ) -> dict[str, documents_repo.DocumentHead]:
         found = await _Store.get_many_by_uris(
-            self, org, namespace, uris, include_superseded=deleted
+            self, org, namespace, uris, include_superseded=deleted, own_write=own_write
         )
         return {
             d.source_uri: documents_repo.DocumentHead(

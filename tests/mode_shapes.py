@@ -114,10 +114,16 @@ _SET = ("memory.set", "memory.set.if_match", "memory.pin")
 _PROPOSED = "memory.set.proposed"
 _UPDATE = ("memory.update", "memory.update_by_id")
 _REDACT = ("memory.redact", "memory.redact.promoted")
+_KNOWLEDGE = (
+    "knowledge.add",
+    "knowledge.search",
+    "knowledge.get",
+    "knowledge.delete",
+    "knowledge.restore",
+)
 _USER_ERASURE = "erasure.request.user_id"
 
 # The changes that take statements off the path, with the release each lands in.
-_BRANCHES = ("Postgres-mode branches of ClickHouse-only reads", "N")
 _PUBLICATION_FENCES = ("deliveries sent without publication fences", "N+1")
 _KEY_LEASES = ("key writes locked by their Postgres head alone", "N+1")
 _WRITE_KEYS = ("search read-your-writes decided by the barrier alone", "N+1")
@@ -195,7 +201,9 @@ P_ALLOWED: tuple[Allowed, ...] = (
         _SUITES,
     ),
     *_allowed((*_SET, _PROPOSED, *_UPDATE), ["final:conflict_allowlist"], _HEADS),
-    *_allowed(("knowledge.add", "knowledge.search"), ["final:documents"], _HEADS),
+    # The document reads of a search, a get, the writers and the heads a proposal cites:
+    # read without sequential consistency, since the heads answer for an own write.
+    *_allowed((*_KNOWLEDGE, _PROPOSED), ["final:documents"], _HEADS),
     *_allowed(
         ("memory.demote",), ["final:shared", *_seq("memory.app.promote._demote", "shared")], _HEADS
     ),
@@ -206,38 +214,6 @@ P_ALLOWED: tuple[Allowed, ...] = (
         _ERASURE_LEDGER,
     ),
     *_allowed(("knowledge.search",), ["final:namespace_grants"], _GRANTS),
-    # The blacklist's version watermark: a write under Postgres learns that the patterns
-    # moved from its policy generation.
-    *_allowed(
-        (*_SET, _PROPOSED, *_UPDATE, "memory.amend", "memory.bulk_set"),
-        _seq("memory.app.blacklist_guard._current_version", "blacklist_version"),
-        _BRANCHES,
-    ),
-    # A read of the document head right after the caller's own write or under its
-    # source's claim, and of the heads a proposal cites.
-    *_allowed(
-        (_PROPOSED,),
-        _seq("knowledge.app.document_reads.document_heads", "documents"),
-        _BRANCHES,
-    ),
-    *_allowed(
-        ("knowledge.get",),
-        _seq("knowledge.app.document_reads._ordinary_get_row", "documents"),
-        _BRANCHES,
-    ),
-    *_allowed(
-        ("knowledge.add",),
-        _seq("knowledge.app.source_claims.heads_under_claim", "documents"),
-        _BRANCHES,
-    ),
-    *_allowed(
-        ("knowledge.delete",),
-        _seq("knowledge.app.writes.handle_knowledge_delete", "documents"),
-        _BRANCHES,
-    ),
-    *_allowed(
-        ("knowledge.restore",), _seq("knowledge.app.restore._restore", "documents"), _BRANCHES
-    ),
     # What a user erasure reads and claims of the user's grants, identity and documents.
     *_allowed(
         (_USER_ERASURE,),

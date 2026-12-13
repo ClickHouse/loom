@@ -628,6 +628,37 @@ async def test_team_accept_refuses_held_key(
     assert writes.sets == [] and table.inserted == []
 
 
+async def test_the_team_key_is_read_inside_the_barrier(
+    monkeypatch: pytest.MonkeyPatch, table: _Store, writes: _Writes
+) -> None:
+    """Under the Postgres authority the team key's rows are read once ClickHouse holds
+    every revision the namespace committed, sequentially while a write is recent: the
+    store's read asks for no sequential consistency of its own there."""
+    from contextlib import asynccontextmanager
+
+    from server.memory.app.search import pg_validation
+
+    events: list[str] = []
+
+    @asynccontextmanager
+    async def published_reads(org: str, namespaces: list[str], *a: Any, **k: Any) -> Any:
+        events.append(f"barrier {org} {namespaces}")
+        yield
+        events.append("barrier ends")
+
+    async def rows_at_keys(org: str, namespace: str, keys: list[str]) -> list[dict[str, Any]]:
+        events.append(f"read {keys}")
+        return writes.held
+
+    monkeypatch.setattr(pg_validation, "published_reads", published_reads)
+    monkeypatch.setattr(ops.reads, "rows_at_keys", rows_at_keys)
+    _caller(monkeypatch)
+    table.groups[DANA] = [_group()]
+    writes.held = [_held("f" * 64)]
+    assert (await _accept("team")).reason == "team_key_held"
+    assert events == ["barrier o ['n']", f"read {[uc.team_key(GROUP)]}", "barrier ends"]
+
+
 @pytest.mark.parametrize("status", ["rejected", "superseded"])
 async def test_team_accept_refuses_a_key_holding_this_text_in_a_row_that_serves_nothing(
     monkeypatch: pytest.MonkeyPatch, table: _Store, writes: _Writes, status: str

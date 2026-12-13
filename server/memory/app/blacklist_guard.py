@@ -4,6 +4,8 @@ Active rows are cached in-process so the hot path is memory-only.
 Cross-replica invalidation rides a version watermark in CH
 (loom.blacklist_version): add/remove inserts a row with a fresh version,
 replicas refresh on their next staleness check when the watermark moved.
+Under the Postgres authority a write that captured the policy generations
+refreshes when one is newer than the cache covers, and reads no watermark.
 find_match returns the FIRST match, and the cache holds the most specific
 scope first, so a namespace pattern beats an org pattern beats a global one.
 """
@@ -220,8 +222,10 @@ async def _is_stale() -> bool:
     return False
 
 
-async def _refresh_cache() -> None:
-    """Load every non-tombstoned blacklist row into the in-process cache."""
+async def _refresh_cache(*, watermark: bool = True) -> None:
+    """Load every non-tombstoned blacklist row into the in-process cache. Without
+    `watermark` (a write under the Postgres authority) the watermark is not read and the
+    cached one is kept: older than the rows, so a watermark check reads them again."""
     global _cache, _dirty, _cached_version, _last_version_check, _loaded_at, _installed
     ticket = next(_tickets)
     # The watermark is read BEFORE the rows: add/remove writes its pattern row
@@ -230,7 +234,7 @@ async def _refresh_cache() -> None:
     # row write the read below sees. Both read with sequential consistency: on a
     # lagging replica the rows could otherwise predate the watermark they follow.
     with sequential_reads():
-        new_version = await _current_version()
+        new_version = await _current_version() if watermark else None
         rows = await _repo.active_patterns(ch=get_client())
     new_cache: list[BlacklistPattern] = []
     program: dict[tuple[str, str, str], int] = {}
@@ -278,7 +282,8 @@ async def _refresh_cache() -> None:
         _installed = ticket
         _cache = new_cache
         _dirty = ticket < _invalidated
-        _cached_version = new_version
+        if new_version is not None:
+            _cached_version = new_version
         _last_version_check = _loaded_at = time.monotonic()
 
 
@@ -289,9 +294,15 @@ _covered: dict[tuple[str, str], int] = {}
 
 
 async def _ensure_loaded(policy: Mapping[tuple[str, str], int] | None = None) -> None:
+    from server.core import pg
+
     behind = policy is not None and any(g > _covered.get(s, -1) for s, g in policy.items())
-    if behind or await _is_stale():
-        await _refresh_cache()
+    # Under the Postgres authority the generations tell a write whether the patterns
+    # moved, and its commit refuses one that moved since: it reads no watermark. A caller
+    # without generations keeps the timed watermark check.
+    generations = policy is not None and pg.enabled()
+    if behind or (_dirty if generations else await _is_stale()):
+        await _refresh_cache(watermark=not generations)
     if policy is not None:
         # Loaded after the write captured `policy`: every change through it is in.
         for s, g in policy.items():
