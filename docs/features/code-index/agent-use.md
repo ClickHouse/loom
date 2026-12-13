@@ -59,18 +59,18 @@ Gemini CLI starts the bundle's entry before `read_file`, `grep_search` and `run_
 
 <!-- client-table:start -->
 
-| Client              | Code hook    | Calls refused                                                          | Calls observed only  | MCP calls attributed           | Versions checked |
-| ------------------- | ------------ | ---------------------------------------------------------------------- | -------------------- | ------------------------------ | ---------------- |
-| Claude Code         | yes          | `Read`, `Grep`, `Bash`                                                 | —                    | client and session             | —                |
-| Codex               | yes          | `Bash`                                                                 | —                    | client; session not attributed | 0.177.3          |
-| Cursor (Grok Build) | experimental | `Shell`, `Grep`                                                        | `Read`               | client; session not attributed | 3.32.10          |
-| GitHub Copilot CLI  | experimental | `bash`                                                                 | `view`, `grep`, `rg` | client; session not attributed | 1.0.125          |
-| Gemini CLI          | experimental | `read_file`, `grep_search`, `search_file_content`, `run_shell_command` | —                    | client; session not attributed | 0.73.0           |
-| OpenCode            | experimental | `read`, `grep`, `shell`                                                | —                    | client; session not attributed | 2.5.1            |
+| Client              | Code hook    | Calls refused                                                          | Calls observed only  | MCP calls attributed                                                  | Versions checked |
+| ------------------- | ------------ | ---------------------------------------------------------------------- | -------------------- | --------------------------------------------------------------------- | ---------------- |
+| Claude Code         | yes          | `Read`, `Grep`, `Bash`                                                 | —                    | client and session                                                    | —                |
+| Codex               | yes          | `Bash`                                                                 | —                    | client; session not attributed                                        | 0.177.3          |
+| Cursor (Grok Build) | experimental | `Shell`, `Grep`                                                        | `Read`               | client if the MCP entry sends `X-Loom-Client`; session not attributed | 3.32.10          |
+| GitHub Copilot CLI  | experimental | `bash`                                                                 | `view`, `grep`, `rg` | client if the MCP entry sends `X-Loom-Client`; session not attributed | 1.0.125          |
+| Gemini CLI          | experimental | `read_file`, `grep_search`, `search_file_content`, `run_shell_command` | —                    | client if the MCP entry sends `X-Loom-Client`; session not attributed | 0.73.0           |
+| OpenCode            | experimental | `read`, `grep`, `shell`                                                | —                    | client if the MCP entry sends `X-Loom-Client`; session not attributed | 2.5.1            |
 
 <!-- client-table:end -->
 
-"Calls refused" are the tools whose calls the hook can answer from the index in place of the local call. "Calls observed only" are recorded and never refused. "MCP calls attributed" says what the server learns of a code op the agent calls over MCP: the client and the session, or the client alone, whose calls then have no session. "Versions checked" are the client versions whose hook input and output the hook was checked against: recorded sessions of Gemini CLI and OpenCode, and the hook references of Cursor (Grok Build) and GitHub Copilot CLI, in which the hook has not run.
+"Calls refused" are the tools whose calls the hook can answer from the index in place of the local call. "Calls observed only" are recorded and never refused. "MCP calls attributed" says what the server learns of a code op the agent calls over MCP: the client and the session, or the client alone, whose calls then have no session. Cursor (Grok Build) and GitHub Copilot CLI are named only by an MCP entry that sends `X-Loom-Client: cursor` or `X-Loom-Client: copilot`, which no Loom command writes for them; without it their calls count as "Other MCP client". "Versions checked" are the client versions whose hook input and output the hook was checked against: recorded sessions of Gemini CLI and OpenCode, and the hook references of Cursor (Grok Build) and GitHub Copilot CLI, in which the hook has not run.
 
 ## The adoption report
 
@@ -252,7 +252,7 @@ A client whose savings are not measured shows "not measured", and a week's total
 
 **Code tool calls** counts the calls the agent made to the code tools itself, not through the code hook: the calls and their sessions, the times the index abstained, the answers after which the agent read a returned file, the searches it ran after the index abstained, and the calls from a client whose connection does not say which session they belong to.
 
-**Newer tools** counts the agent's own calls of rename plans (`code.rename_plan`), diagrams (`code.diagram`) and scope reads (`code.read` on a directory).
+**Newer tools** counts the agent's own calls of diagrams (`code.diagram`) and scope reads (`code.read` on a directory). Its **Rename plans** row reads 0: the server serves no rename-plan op.
 
 **Answers agents re-ran or worked around** lists the files whose answers agents re-ran or worked around most, with the branch and the counts: the replies to improve first. It leaves out a restricted namespace's files and a search that named no path; when it can list none of those answers, the section says why.
 
