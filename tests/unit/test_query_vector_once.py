@@ -77,7 +77,7 @@ def test_a_parameter_utf8_cannot_encode_is_a_validation_error(value: Any) -> Non
         driver_params({"org": "o", "key": value})
     assert refused.value.status_code == 422 and refused.value.code == "VALIDATION_FAILED"
     refused.value.message.encode("utf-8")
-    assert "lone surrogate" in refused.value.message and "k" not in refused.value.extra
+    assert "lone surrogate" in refused.value.message and refused.value.extra == {}
 
 
 def test_parameters_utf8_can_carry_pass_as_the_same_objects() -> None:
@@ -279,11 +279,19 @@ async def test_a_stream_binding_a_lone_surrogate_is_refused_before_the_driver(
 async def test_a_command_binding_a_lone_surrogate_is_refused_before_the_driver(
     recorded: tuple[ch_mod.CHClient, _Recorder, list[str]],
 ) -> None:
-    """Fails when the driver is handed a command whose parameter UTF-8 cannot encode."""
+    """Fails when the driver is handed a command whose parameter UTF-8 cannot encode, or
+    a write is refused after the schema guard read its ledger."""
     client, driver, guard_reads = recorded
     delete = "ALTER TABLE loom.memory DELETE WHERE memory_key = {key:String}"
     with pytest.raises(ValidationError):
         await client.execute(delete, _LONE)
-    assert driver.calls == [] and guard_reads == []
+    assert driver.calls == []
     await client.execute(delete, {"key": "clé"})
     assert driver.calls == ["command"]
+    # The schema guard reads its ledger for a write, not for an ALTER.
+    update = "UPDATE loom.memory SET pinned = 1 WHERE memory_key = {key:String}"
+    with pytest.raises(ValidationError):
+        await client.execute(update, _LONE)
+    assert driver.calls == ["command"] and guard_reads == []
+    await client.execute(update, {"key": "clé"})
+    assert driver.calls == ["command", "command"] and guard_reads == ["pending"]

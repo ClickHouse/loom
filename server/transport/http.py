@@ -323,8 +323,8 @@ def _checked_body(
 ) -> dict[str, Any]:
     """The parsed body as a JSON object: JSON that is not an object is the op's
     validation 422, an identity field UTF-8 cannot encode is a 422 that names the field,
-    ledgered with an empty body before anything reads the identity, and a field removed
-    from the wire is a named 422."""
+    ledgered with an empty body before any gate after the early charge reads the identity,
+    and a field removed from the wire is a named 422."""
     if not isinstance(parsed, dict):
         # Every op's input is an object, so the model refuses it; the ledger
         # and identity readers here and below read the body as a dict.

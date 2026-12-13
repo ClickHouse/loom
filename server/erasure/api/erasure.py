@@ -103,7 +103,7 @@ def _check_user_scope(scope_type: str, scope_value: str) -> None:
 def _check_encodable_scope(scope_value: str) -> None:
     # No stored row holds a lone surrogate and no statement can bind one, so a saga of
     # such a scope could not finish. A name spelled as an escape inside a scope's own
-    # JSON is refused by its parser.
+    # JSON passes here, as a stored saga's scope must: `erasure.request` refuses it.
     if not valid_unicode(scope_value):
         raise ValueError(
             "scope_value holds a lone surrogate, which no user id, namespace or session id can"
