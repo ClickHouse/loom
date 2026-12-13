@@ -31,9 +31,10 @@ from server.operations.registry import ALL_OPERATIONS
 _SCOPE = {"org": "o", "namespace": "ns", "agent": "a"}
 _BOTH = ("user_id", "session_id")
 
-# Why an op outside the code plane keeps `user_id` or `session_id` a plain string: an
-# empty value means something other than `-` there, or the field is no identity a memory
-# row is stored under. Every other op that declares one reads an empty value as `-`.
+# Why a model outside the code plane's identity model keeps `user_id` or `session_id` a
+# plain string: an empty value means something other than `-` there, or the field is no
+# identity a memory row is stored under. Every other op that declares one reads an empty
+# value as `-`.
 _ANY = "an empty one names any user or session: the key is resolved across the namespace"
 _NOT_GIVEN = "an optional filter: an empty one is not given"
 _AS_SENT = "an optional filter matched as sent: unset or `*` reads every value"
@@ -97,6 +98,11 @@ _PLAIN_FIELDS: dict[str, str] = {
     **_plain("RunCompleteInput", _RUN),
     **_plain("RunGradeInput", _NOT_GIVEN, "session_id"),
     **_plain("RunListInput", _NOT_GIVEN, "session_id"),
+    **_plain(
+        "CodeSessionTimelineInput",
+        "the session a timeline shows, no identity of a stored row; `-` or an empty one names none",
+        "session_id",
+    ),
 }
 
 
@@ -158,9 +164,10 @@ def test_an_empty_user_or_session_is_the_absent_one(
 def test_every_op_reads_an_empty_user_or_session_as_absent_or_says_why_not() -> None:
     """The rule is the field's type. Every model an op takes as input, the models nested
     in it included, carries it on each `user_id` and `session_id` and each field ending
-    in either, unless the field is named above with its reason or the model is the code
-    plane's, where the user rides along for trace attribution. A field declared with a
-    plain `str` drops the rule and fails here, also beside an exempt field of its model."""
+    in either, unless the field is named above with its reason or the model carries the
+    code plane's identity, where the user rides along for trace attribution. A field
+    declared with a plain `str` drops the rule and fails here, also beside an exempt field
+    of its model."""
     (rule,) = IdentityName.__metadata__
     plain: set[str] = set()
     modules: dict[str, set[str]] = {}
