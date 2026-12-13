@@ -4795,6 +4795,8 @@ export interface Correction {
   reason?: string;
   /** The person who cancelled the correction, or accepted or rejected its plan, or that token's own subject when no person stands behind it; '-' with no token, empty */
   decided_by?: string;
+  /** Why the plan was rejected, in the rejecter's words; empty unless plan_state is rejected, and once a redaction or the rejecter's erasure removed it. */
+  decision_reason?: string;
   /** The change plan of a correction closed awaiting_review, one entry per change; empty with no plan. */
   plan?: CorrectionPlanItemServed[];
   /** The hash of the stored plan: what a reviewer approves. */

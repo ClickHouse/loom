@@ -379,8 +379,8 @@ def render_show(correction: Mapping[str, Any]) -> str:
     """One correction: its state, result and reason, its opener and attempt, its limits,
     each input, each stage, each change of its plan and each report an accept reached,
     with the plan's state and hash, who
-    cancelled it, accepted or rejected its plan, and each review call with whether it is
-    offered."""
+    cancelled it, accepted or rejected its plan, the reason a plan was rejected with, and
+    each review call with whether it is offered."""
     limits = correction.get("limits") or {}
     lines = [
         _line(correction.get("correction_id")),
@@ -414,6 +414,7 @@ def render_show(correction: Mapping[str, Any]) -> str:
         lines.append(f"  cancelled by    {_line(correction.get('decided_by') or '-')}")
     if correction.get("plan_state") == "rejected":
         lines.append(f"  rejected by     {_line(correction.get('decided_by') or '-')}")
+        lines.append(f"  reject reason   {_line(correction.get('decision_reason') or '-')}")
     if correction.get("plan_state") in ("applied", "partly_applied"):
         lines.append(f"  accepted by     {_line(correction.get('decided_by') or '-')}")
     lines.append("  review calls")

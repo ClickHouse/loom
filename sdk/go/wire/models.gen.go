@@ -4193,35 +4193,36 @@ type CopyRuleSchedule struct {
 
 // Correction is a model used by Loom operations.
 type Correction struct {
-	CorrectionID  string                      `json:"correction_id"`
-	Version       int64                       `json:"version"`
-	Namespace     string                      `json:"namespace"`
-	Agent         string                      `json:"agent"`
-	UserID        string                      `json:"user_id"`
-	SessionID     string                      `json:"session_id"`
-	OpenedBy      string                      `json:"opened_by"`
-	Attempt       int64                       `json:"attempt"`
-	RunID         *string                     `json:"run_id,omitempty"`
-	State         string                      `json:"state"`
-	Result        *string                     `json:"result,omitempty"`
-	Reason        *string                     `json:"reason,omitempty"`
-	DecidedBy     *string                     `json:"decided_by,omitempty"`
-	Plan          *[]CorrectionPlanItemServed `json:"plan,omitempty"`
-	PlanSHA256    *string                     `json:"plan_sha256,omitempty"`
-	PlanState     *string                     `json:"plan_state,omitempty"`
-	PlanItems     *int64                      `json:"plan_items,omitempty"`
-	AppliedItems  *int64                      `json:"applied_items,omitempty"`
-	Outcomes      *[]CorrectionOutcome        `json:"outcomes,omitempty"`
-	Reports       *[]CorrectionReportLine     `json:"reports,omitempty"`
-	CostUsd       *float64                    `json:"cost_usd,omitempty"`
-	Limits        CorrectionLimits            `json:"limits"`
-	Inputs        *[]CorrectionInput          `json:"inputs,omitempty"`
-	Stages        *[]CorrectionStage          `json:"stages,omitempty"`
-	Interrupted   *bool                       `json:"interrupted,omitempty"`
-	Actions       *[]string                   `json:"actions,omitempty"`
-	ActionReasons *map[string]string          `json:"action_reasons,omitempty"`
-	OpenedAt      string                      `json:"opened_at"`
-	UpdatedAt     string                      `json:"updated_at"`
+	CorrectionID   string                      `json:"correction_id"`
+	Version        int64                       `json:"version"`
+	Namespace      string                      `json:"namespace"`
+	Agent          string                      `json:"agent"`
+	UserID         string                      `json:"user_id"`
+	SessionID      string                      `json:"session_id"`
+	OpenedBy       string                      `json:"opened_by"`
+	Attempt        int64                       `json:"attempt"`
+	RunID          *string                     `json:"run_id,omitempty"`
+	State          string                      `json:"state"`
+	Result         *string                     `json:"result,omitempty"`
+	Reason         *string                     `json:"reason,omitempty"`
+	DecidedBy      *string                     `json:"decided_by,omitempty"`
+	DecisionReason *string                     `json:"decision_reason,omitempty"`
+	Plan           *[]CorrectionPlanItemServed `json:"plan,omitempty"`
+	PlanSHA256     *string                     `json:"plan_sha256,omitempty"`
+	PlanState      *string                     `json:"plan_state,omitempty"`
+	PlanItems      *int64                      `json:"plan_items,omitempty"`
+	AppliedItems   *int64                      `json:"applied_items,omitempty"`
+	Outcomes       *[]CorrectionOutcome        `json:"outcomes,omitempty"`
+	Reports        *[]CorrectionReportLine     `json:"reports,omitempty"`
+	CostUsd        *float64                    `json:"cost_usd,omitempty"`
+	Limits         CorrectionLimits            `json:"limits"`
+	Inputs         *[]CorrectionInput          `json:"inputs,omitempty"`
+	Stages         *[]CorrectionStage          `json:"stages,omitempty"`
+	Interrupted    *bool                       `json:"interrupted,omitempty"`
+	Actions        *[]string                   `json:"actions,omitempty"`
+	ActionReasons  *map[string]string          `json:"action_reasons,omitempty"`
+	OpenedAt       string                      `json:"opened_at"`
+	UpdatedAt      string                      `json:"updated_at"`
 }
 
 // CorrectionExternal is a model used by Loom operations.

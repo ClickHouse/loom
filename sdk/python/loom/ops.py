@@ -14034,6 +14034,7 @@ class Correction(TypedDict, total=False):
     result: NotRequired[str]
     reason: NotRequired[str]
     decided_by: NotRequired[str]
+    decision_reason: NotRequired[str]
     plan: NotRequired[list["CorrectionPlanItemServed"]]
     plan_sha256: NotRequired[str]
     plan_state: NotRequired[str]

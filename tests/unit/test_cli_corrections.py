@@ -20,7 +20,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli, cli_proposals
+from loom import cli, cli_corrections, cli_proposals
 
 from server.cli.login import SDK_COMMANDS
 from server.knowledge.api.models_corrections import (
@@ -140,7 +140,11 @@ class _Server:
             held = self.correction or _correction()
             # A closed correction with a plan keeps its state and reason: its plan is rejected.
             ended = (
-                {"plan_state": "rejected", "decided_by": "mia"}
+                {
+                    "plan_state": "rejected",
+                    "decided_by": "mia",
+                    "decision_reason": asked.reason.strip(),
+                }
                 if held["state"] == "closed"
                 else {"state": "cancelled", "reason": asked.reason.strip()}
             )
@@ -508,9 +512,15 @@ def test_show_prints_the_diff_the_verdicts_and_the_hash(
     )
     code, out, _ = _run(capsys, "show", CID)
     assert code == 0 and "  accepted by     dan\n" in out
-    # A row the reader cannot read, a row that moved, and who rejected the plan: a
-    # rejecter of a plan that was applied in part accepted nothing.
-    hidden = _planned(plan_state="rejected", decided_by="mia", outcomes=[outcome])
+    assert "reject reason" not in out
+    # A row the reader cannot read, a row that moved, and who rejected the plan and why,
+    # on one line: a rejecter of a plan that was applied in part accepted nothing.
+    hidden = _planned(
+        plan_state="rejected",
+        decided_by="mia",
+        decision_reason="The handbook is old.\nSee the review.",
+        outcomes=[outcome],
+    )
     hidden["plan"][0] |= {"existing": None, "target_changed": None}
     hidden["plan"][1]["target_changed"] = True
     server.correction = hidden
@@ -518,8 +528,18 @@ def test_show_prints_the_diff_the_verdicts_and_the_hash(
     assert code == 0
     assert "      the row is not readable by you\n      --- existing" in out
     assert "      the row has changed since the plan was written" in out
-    assert "  plan state      rejected 0/2" in out and "  rejected by     mia\n" in out
+    assert "  plan state      rejected 0/2" in out
+    assert (
+        "  rejected by     mia\n  reject reason   The handbook is old.\\nSee the review.\n" in out
+    )
     assert "accepted by" not in out
+    # A reason the rejecter's erasure or a redaction removed, and an answer of a server
+    # that does not serve the field, each print a dash.
+    server.correction = {**hidden, "decision_reason": ""}
+    code, out, _ = _run(capsys, "show", CID)
+    assert code == 0 and "  rejected by     mia\n  reject reason   -\n" in out
+    older = {k: v for k, v in hidden.items() if k != "decision_reason"}
+    assert "  rejected by     mia\n  reject reason   -\n" in cli_corrections.render_show(older)
 
 
 def test_a_passage_is_printed_only_as_json(
