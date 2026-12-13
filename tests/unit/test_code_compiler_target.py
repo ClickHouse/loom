@@ -155,6 +155,44 @@ async def test_a_current_pass_restamps_only_rows_its_target_holds(
         repo.set_state.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_a_current_pass_takes_the_file_rows_fence_before_it_reads_the_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every file row stamped before the pass's stamp has landed when it reads which rows
+    are newer than the watermark (`settle_file_rows`), so one indexed at another commit
+    is there to keep the stamp where it is."""
+    from contextlib import asynccontextmanager
+
+    from server.code.app.index import compiler_tier
+    from server.code.store.index import base as store_base
+
+    target, steps = "t" * 40, []
+    repo = _repo(target)
+    repo.get_state_entry.side_effect = None
+    repo.get_state_entry.return_value = {
+        "value": target,
+        "detail": "",
+        "updated_at": _STAMP - timedelta(minutes=10),
+    }
+
+    @asynccontextmanager
+    async def fence(namespaces: list[tuple[str, str]], **kw: Any) -> Any:
+        steps.append(f"fence {namespaces}")
+        yield lambda _: None
+
+    async def written_after(*a: Any, limit: int, other_than: str = "") -> list[str]:
+        steps.append(f"read {other_than[:1]}")
+        return ["a/x.go"]
+
+    monkeypatch.setattr(store_base, "file_rows_fence", fence)
+    repo.paths_written_after.side_effect = written_after
+    cfg = repo_config(org="org", namespace="code-go")
+    await compiler_tier.restamp_current(repo, cfg, "go", "scip_commit_go", target, _STAMP)
+    assert steps == ["fence [('org', 'code-go')]", "read ", "read t"]
+    repo.set_state.assert_not_awaited()  # a newer row of another commit
+
+
 def test_the_stamp_is_the_margin_before_this_second(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.code.app.index import compiler_tier
 

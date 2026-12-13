@@ -1,7 +1,9 @@
-"""The fast tier stamps a Go file's row, and inserts it, inside its namespace's Go-rows
-fence, which a Go upload's batch holds from its watermark's second until it writes the
-watermark: the row lands before the batch reads which files to mark, or reads newer than
-that watermark, however long ago it was built."""
+"""The fast tier stamps the row of a file a compiler tier owns, and inserts it, inside its
+namespace's file-rows fence, which each watermark move takes and gives up after it chose
+its stamp and before it reads the rows to mark, and a Go upload's batch holds from its
+watermark's second until it writes the watermark: the row lands before the move reads
+which files to mark, or reads newer than that watermark, however long ago it was
+built."""
 
 from __future__ import annotations
 
@@ -19,6 +21,8 @@ from server.code.store.index import base as store_base
 from server.code.store.index.rows import build_row
 from server.core import rmt_carry
 from server.core.errors import BackendTimeoutError, BackendUnavailableError
+from server.core.lease_writes import FenceUnavailableError
+from server.core.leases import LeaseUnavailable
 
 BUILT, NOW = datetime(2026, 12, 1, 11, 0, 0), datetime(2026, 12, 1, 12, 0, 0)
 
@@ -66,35 +70,43 @@ def _row(path: str, ns: str = "n") -> dict[str, Any]:
 @pytest.fixture
 def ch(monkeypatch: pytest.MonkeyPatch) -> _CH:
     client = _CH()
-    monkeypatch.setattr(store_base, "go_rows_fence", client.fence)
+    monkeypatch.setattr(store_base, "file_rows_fence", client.fence)
     monkeypatch.setattr(store_base, "_now", lambda: NOW)
     return client
 
 
 @pytest.mark.asyncio
-async def test_a_go_row_is_stamped_and_inserted_inside_its_namespaces_fence(ch: _CH) -> None:
-    rows = [_row("a/x.GO"), _row("lib/run.py")]
+async def test_a_compiler_tier_files_row_is_stamped_and_inserted_inside_its_namespaces_fence(
+    ch: _CH,
+) -> None:
+    """Every tier's file reads current or stale by its row's stamp (`scip_stale_paths`); a
+    file no tier owns does not."""
+    paths = ["a/x.GO", "lib/run.py", "lib/api.pyi", "web/app.TSX", "src/core.cc", "docs/a.md"]
+    rows = [_row(p) for p in paths]
     await CodeRepo(ch).insert_rows("code_files", rows)  # type: ignore[arg-type]
     assert ch.fences == [[("o", "n")]]
     [(table, sent, state)] = ch.inserts
     assert (table, state) == ("loom.code_files", (True, True))  # a claimed send
-    assert [r["created_at"] for r in sent] == [NOW, BUILT]  # the Go row only
+    assert [r["created_at"] for r in sent] == [NOW] * 5 + [BUILT]
     assert rows[0]["created_at"] == BUILT  # the caller's row is left as it was
     assert not ch.uncertain  # the server answered
 
 
 @pytest.mark.asyncio
-async def test_rows_of_two_namespaces_take_the_fence_of_each_with_a_go_row(ch: _CH) -> None:
-    rows = [_row("a/x.go"), _row("b/y.go", ns="m"), _row("web/app.ts", ns="p")]
+async def test_rows_of_two_namespaces_take_the_fence_of_each_with_a_fenced_row(ch: _CH) -> None:
+    rows = [_row("a/x.go"), _row("b/y.py", ns="m"), _row("docs/a.md", ns="p")]
     await CodeRepo(ch).insert_rows("code_files", rows)  # type: ignore[arg-type]
     assert ch.fences == [[("o", "m"), ("o", "n")]]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("table", ["code_files", "code_symbols"])
-async def test_rows_without_a_live_go_file_row_take_no_fence(ch: _CH, table: str) -> None:
-    """A tombstone never reads current, so its insert needs no fence, nor a new stamp."""
-    rows = [build_row(table, org="o", namespace="n", path=p) for p in ("a.py", "b.go")]
+async def test_rows_without_a_live_compiler_tier_file_row_take_no_fence(
+    ch: _CH, table: str
+) -> None:
+    """A tombstone never reads current, so its insert needs no fence, nor a new stamp, and
+    neither does the row of a file no tier owns."""
+    rows = [build_row(table, org="o", namespace="n", path=p) for p in ("a.md", "b.go")]
     if table == "code_files":
         rows[1] = CodeRepo.tombstone_of("code_files", {**rows[1], "created_at": BUILT})
     await CodeRepo(ch).insert_rows(table, rows)  # type: ignore[arg-type]
@@ -136,7 +148,7 @@ async def test_a_failed_insert_leaves_the_fence_uncertain_only_while_its_send_ma
         raise TimeoutError("insert failed")
 
     ch.insert = failing  # type: ignore[method-assign]
-    with pytest.raises(store_base.GoRowsHeld):
+    with pytest.raises(store_base.FileRowsHeld):
         await CodeRepo(ch).insert_rows("code_files", [_row("a/x.go")])  # type: ignore[arg-type]
     assert ch.uncertain is uncertain
 
@@ -218,11 +230,11 @@ async def test_an_admitted_go_row_insert_that_a_later_one_may_land_is_held(
 
     ch.insert = failing  # type: ignore[method-assign]
     ch.answers = answers
-    with pytest.raises(store_base.GoRowsHeld if held else type(error)) as raised:
+    with pytest.raises(store_base.FileRowsHeld if held else type(error)) as raised:
         await CodeRepo(ch).insert_rows("code_files", [_row("a/x.go")])  # type: ignore[arg-type]
     if held:
         assert "o/n" in str(raised.value) and raised.value.__cause__ is error
-        assert "the Go-row insert of o/n is held" in caplog.text
+        assert "the file-row insert of o/n is held" in caplog.text
     else:
         assert raised.value is error
 
@@ -284,11 +296,12 @@ async def test_a_bootstrap_slice_whose_go_row_insert_fails_in_its_fence_keeps_it
         org="o", namespace="n", git_dir="/g", path_prefixes=[], label="r", embed_reuse_from=""
     )
     repo = _Repo()
-    with pytest.raises(store_base.GoRowsHeld):
+    with pytest.raises(store_base.FileRowsHeld):
         await bs.index_slice(cfg, repo, "sha", max_files=1)
     assert bs.CURSOR_KEY not in repo.state
 
 
+@pytest.mark.file_rows_fence
 def test_the_fence_is_a_lease_writes_fence_per_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.core import lease_writes
 
@@ -299,9 +312,9 @@ def test_the_fence_is_a_lease_writes_fence_per_namespace(monkeypatch: pytest.Mon
         return None
 
     monkeypatch.setattr(lease_writes, "fenced_many", fenced_many)
-    store_base.go_rows_fence([("o/x", "n s"), ("o", "n")])
+    store_base.file_rows_fence([("o/x", "n s"), ("o", "n")])
     assert taken == [
-        (["code_go_rows:o%2Fx/n%20s", "code_go_rows:o/n"], store_base.GO_ROWS_FENCE_WAIT_S)
+        (["code_file_rows:o%2Fx/n%20s", "code_file_rows:o/n"], store_base.FILE_ROWS_FENCE_WAIT_S)
     ]
 
 
@@ -321,14 +334,14 @@ async def test_a_go_row_insert_that_cannot_take_its_fence_is_held(
         raise FenceUnavailableError("write fence admission exceeded its deadline")
         yield  # pragma: no cover
 
-    monkeypatch.setattr(store_base, "go_rows_fence", busy)
-    with pytest.raises(store_base.GoRowsHeld):
+    monkeypatch.setattr(store_base, "file_rows_fence", busy)
+    with pytest.raises(store_base.FileRowsHeld):
         await CodeRepo(client).insert_rows("code_files", [_row("a/x.go")])  # type: ignore[arg-type]
     assert client.inserts == []
-    assert "the Go-rows fence of o/n is held" in caplog.text
+    assert "the file-rows fence of o/n is held" in caplog.text
 
 
-def test_the_ingest_pass_holds_an_entry_whose_go_rows_fence_is_held(
+def test_the_ingest_pass_holds_an_entry_whose_file_rows_fence_is_held(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A commit whose round meets a held fence ends the entry's pass with no error and its
@@ -339,7 +352,7 @@ def test_the_ingest_pass_holds_an_entry_whose_go_rows_fence_is_held(
     from server.code.app.index import ingest_pass as ip
     from server.code.app.index import pass_stream as ps
 
-    held = store_base.GoRowsHeld("the Go-rows fence is held")
+    held = store_base.FileRowsHeld("the file-rows fence is held")
 
     async def raising(*a: Any, **k: Any) -> Any:
         raise held
@@ -368,15 +381,15 @@ def test_the_ingest_pass_holds_an_entry_whose_go_rows_fence_is_held(
 
 
 class _HeldRepo:
-    """Inserts a live Go file row only once `held` is off: a Go-rows fence is held."""
+    """Inserts a row the fence covers only once `held` is off: a file-rows fence is held."""
 
     def __init__(self) -> None:
         self.held = True
         self.written: list[str] = []
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
-        if self.held and any(store_base._is_live_go(r) for r in rows):
-            raise store_base.GoRowsHeld("the Go-rows fence is held")
+        if self.held and any(store_base._is_fenced(r) for r in rows):
+            raise store_base.FileRowsHeld("the file-rows fence is held")
         self.written += [str(r["path"]) for r in rows]
 
     async def live_path_set(self, org: str, ns: str) -> set[str]:
@@ -401,7 +414,7 @@ async def test_a_round_whose_flush_was_held_does_not_land() -> None:
     from server.code.app.index.round_reads import RoundReads
 
     repo = _HeldRepo()
-    with pytest.raises(store_base.GoRowsHeld):
+    with pytest.raises(store_base.FileRowsHeld):
         async with RoundReads(repo, "o", "n") as reads:
             await _a_later_file_takes_the_hold(reads)
             repo.held = False  # the fence expired before the round ended
@@ -448,7 +461,7 @@ async def test_a_cli_backfill_batch_a_held_write_ended_is_held() -> None:
         embedding_model="",
         reuse_from="",
     )
-    assert "Go-rows fence is held" in held
+    assert "file-rows fence is held" in held
     assert code_backfill.unwritten(counters) == {"code_files": 1}
 
 
@@ -465,10 +478,10 @@ async def test_an_oversize_go_file_whose_row_is_held_holds_the_entry(
         raise BlobTooLarge("a/big.go", 10, "b" * 40, 5, b"pack")
 
     async def held(*a: Any, **k: Any) -> Any:
-        raise store_base.GoRowsHeld("the Go-rows fence is held")
+        raise store_base.FileRowsHeld("the file-rows fence is held")
 
     monkeypatch.setattr(ingest, "record_oversize", held)
-    with pytest.raises(store_base.GoRowsHeld):
+    with pytest.raises(store_base.FileRowsHeld):
         await ingest.read_capped(
             too_large,
             CodeRepo(_CH()),  # type: ignore[arg-type]
@@ -525,7 +538,7 @@ async def test_a_commit_round_a_held_write_ended_does_not_land(
         saved.append(done)
 
     entries = [SimpleNamespace(path=p, status="M") for p in ("a/x.go", "lib/p.py")]
-    with pytest.raises(store_base.GoRowsHeld):
+    with pytest.raises(store_base.FileRowsHeld):
         await pass_commit._ingest_commit_files(
             _HeldRepo(),
             "o",
@@ -545,3 +558,77 @@ async def test_a_commit_round_a_held_write_ended_does_not_land(
             on_round=on_round,
         )
     assert saved == []
+
+
+class _Moves:
+    """A repository whose watermark moves record their order: the reads of the rows to
+    mark (`mark_uncovered`), the watermark's write, and each fence taken."""
+
+    def __init__(self, held: Exception | None = None) -> None:
+        self.calls: list[tuple[str, Any]] = []
+        self.held = held
+
+    @asynccontextmanager
+    async def fence(self, namespaces: list[tuple[str, str]], **kw: Any) -> AsyncIterator[Any]:
+        if self.held is not None:
+            raise self.held
+        self.calls.append(("fence", namespaces))
+        yield lambda _: None
+
+    async def set_state(self, org: str, ns: str, key: str, value: str, **kw: Any) -> None:
+        self.calls.append((f"write {key}", kw.get("updated_at")))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tier", ["clang", "python", "typescript"])
+@pytest.mark.parametrize("given", [False, True], ids=["stamped-now", "stamp-given"])
+async def test_a_move_takes_the_fence_after_its_stamp_and_before_its_reads(
+    monkeypatch: pytest.MonkeyPatch, tier: str, given: bool
+) -> None:
+    """Every file row stamped before the move's stamp has landed when it reads the rows to
+    tie (`settle_file_rows`), and one inserted after is stamped after the watermark."""
+    from server.code.app.index import scip_delta
+    from server.code.domain.index.compiler_tiers import CLOCK_MARGIN
+    from server.core import datetimes
+
+    repo = _Moves()
+    monkeypatch.setattr(store_base, "file_rows_fence", repo.fence)
+    monkeypatch.setattr(datetimes, "naive_utc_now_seconds", lambda: NOW)
+
+    async def read(*args: Any, until: datetime, **kw: Any) -> None:
+        repo.calls.append(("read", until))
+
+    monkeypatch.setattr(scip_delta, "mark_uncovered", read)
+    stamp = BUILT if given else NOW - CLOCK_MARGIN
+    await scip_delta.move_watermark(
+        repo,  # type: ignore[arg-type]
+        "o",
+        "n",
+        tier,
+        "c" * 40,
+        stamp=BUILT if given else None,
+    )
+    key = scip_delta._WATERMARKS[tier]
+    assert repo.calls == [("fence", [("o", "n")]), ("read", stamp), (f"write {key}", stamp)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        FenceUnavailableError("a previous leased write is still settling", kind="busy"),
+        LeaseUnavailable("the lease store did not answer"),
+    ],
+    ids=["busy", "no-lease-store"],
+)
+async def test_a_move_that_cannot_take_the_fence_is_held_with_its_watermark_unmoved(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, refusal: Exception
+) -> None:
+    from server.code.app.index import scip_delta
+
+    repo = _Moves(held=refusal)
+    monkeypatch.setattr(store_base, "file_rows_fence", repo.fence)
+    with pytest.raises(store_base.FileRowsHeld, match="the file-rows fence of o/n is held"):
+        await scip_delta.move_watermark(repo, "o", "n", "python", "c" * 40)  # type: ignore[arg-type]
+    assert repo.calls == []
+    assert "n waits for its file-rows fence" in caplog.text

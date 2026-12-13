@@ -93,7 +93,7 @@ class CodeIngestResult:
             self.tier_outcomes[key] = error
 
     def held(self, cfg: RepoConfig) -> None:
-        """A held model call or Go-row write (`INGEST_HOLDS`) stopped the entry this pass: no
+        """A held model call or file-row write (`INGEST_HOLDS`) stopped the entry this pass: no
         failure, not served."""
         self.unserved.add((cfg.org, cfg.namespace))
 

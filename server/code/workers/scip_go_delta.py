@@ -120,7 +120,6 @@ RETRY = f"{WATERMARK}_retry"
 # are still to retire (`_retire_deleted`)
 DELETED_SINCE = f"{WATERMARK}_deleted_since"
 _MODULE_FILES = ("go.mod", "go.sum")
-FENCE_HELD = "Go-rows fence held; the watermark moves next pass"
 # A mark `_mark_unbuilt` writes holds this and the base of the run that did not build the
 # file's module; a delta that skips a document marks it with the delta's commit instead.
 _UNBUILT = "unbuilt:"
@@ -464,7 +463,7 @@ async def _move_watermark(
     before the watermark moves past it, so a pass that stops in between still owes it.
     First the files whose fast-tier row the move reads as current and that hold bytes the
     target lacks are marked (`mark_uncovered`: a fast tier whose mirror is ahead of this
-    one wrote them); every Go row stamped before `stamp` has landed by then (`_target`)."""
+    one wrote them); every file row stamped before `stamp` has landed by then (`_target`)."""
     from server.code.app.index.scip_delta import mark_uncovered
 
     await mark_uncovered(repo, cfg.org, cfg.namespace, PRODUCER, target, until=stamp)
@@ -476,21 +475,15 @@ async def _move_watermark(
 
 
 async def _target(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResult) -> str:
-    """The commit the pass builds (`compiler_target`), read after the namespace's Go-rows
-    fence was taken and given up: every Go row stamped before the pass's stamp has then
-    landed or can no longer land, so the rows the watermark's move reads current are all
-    there to tie to the target (`_move_watermark`). '' with the entry skipped in
-    `result` when the fence is held or `git_head` is not seeded."""
-    from server.code.app.index.scip_delta import settle_go_rows
-    from server.core.lease_writes import FenceUnavailableError
-    from server.core.leases import LeaseUnavailable
+    """The commit the pass builds (`compiler_target`), read after the namespace's file-rows
+    fence was taken and given up (`settle_file_rows`; a held fence raises `FileRowsHeld`,
+    and `run_tier` skips the entry): every file row stamped before the pass's stamp has
+    then landed or can no longer land, so the rows the watermark's move reads current are
+    all there to tie to the target (`_move_watermark`). '' with the entry skipped in
+    `result` when `git_head` is not seeded."""
+    from server.code.app.index.scip_delta import settle_file_rows
 
-    try:
-        await settle_go_rows(cfg.org, cfg.namespace)
-    except (FenceUnavailableError, LeaseUnavailable) as e:
-        logger.warning("code_scip_go_delta: %s waits for its Go-rows fence: %s", cfg.namespace, e)
-        result.skipped.append(f"{cfg.namespace}: {FENCE_HELD}")
-        return ""
+    await settle_file_rows(cfg.org, cfg.namespace)
     if not (target := await compiler_target(repo, cfg)):
         result.skipped.append(f"{cfg.namespace}: git_head not seeded")
     return target

@@ -35,6 +35,7 @@ from server.code.domain.index import tier_health as tier_health_rules
 from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, SUFFIXES
 from server.code.domain.index.repos import checkout_for, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
+from server.code.store.index.base import FileRowsHeld
 from server.core import org_registry
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import caller_text
@@ -52,6 +53,8 @@ logger = logging.getLogger("loom.code_index.compiler_tier")
 
 # The line the converter (scripts/scip_harness/scip_to_delta.py) writes for each
 # document it skipped; a harness run logs the first few of them and the count.
+# what a pass notes for an entry whose file-rows fence is held (`settle_file_rows`)
+FILE_ROWS_HELD = "file-rows fence held; the watermark moves next pass"
 SKIPPED_WARNING = "scip_to_delta: warning: skipped document"
 _SKIPPED_LOGGED = 5
 
@@ -124,7 +127,7 @@ async def run_tier[R: TierResult](
         # The watermark reset is one of the entry's writes: under its lock too.
         skips = len(result.skipped)
         try:
-            ran = await run_repo(repo, cfg, result) is not False  # False: leave the record
+            ran = await _unless_held(run_repo(repo, cfg, result), cfg, result) is not False
         except BaseUnknown as e:
             # Not a failure to report: the next run indexes in full.
             await restart_full(repo, cfg, watermark, e, result.errors)
@@ -176,6 +179,19 @@ async def run_tier[R: TierResult](
         log_pass_errors(logger, worker, result.errors)
         rec.outcome = tier_outcome(result, **(extras(result) if extras else {}))
     return result
+
+
+async def _unless_held(
+    run: Awaitable[bool | None], cfg: RepoConfig, result: TierResult
+) -> bool | None:
+    """What an entry's run returns (False: leave the record), or False with the entry
+    skipped when its file-rows fence is held (`settle_file_rows`): held, not failed, so
+    its record stays as it was and the next pass moves the watermark."""
+    try:
+        return await run
+    except FileRowsHeld:
+        result.skipped.append(f"{cfg.namespace}: {FILE_ROWS_HELD}")
+        return False
 
 
 async def _record_success(
@@ -629,11 +645,15 @@ async def restamp_current(
     last build ran reads current one pass later. A newer row of another commit, from a
     fast tier on another host whose mirror is ahead of this one, keeps them all stale.
     A watermark that moved since the pass read it, or whose stamp is not before `stamp`,
-    stays as it is."""
+    stays as it is. The rows stamped before `stamp` have all landed before the reads
+    (`settle_file_rows`)."""
+    from server.code.app.index.scip_delta import settle_file_rows
+
     entry = await repo.get_state_entry(cfg.org, cfg.namespace, watermark)
     stamped = entry.get("updated_at") if entry else None
     if not entry or entry.get("value") != target or stamped is None or stamped >= stamp:
         return
+    await settle_file_rows(cfg.org, cfg.namespace)
     key = (cfg.org, cfg.namespace, watermark, SUFFIXES[producer])
     if not await repo.paths_written_after(*key, limit=1):
         return

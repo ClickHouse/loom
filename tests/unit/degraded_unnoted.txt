@@ -84,7 +84,9 @@ server/code/app/index/scip_delta.py::_declaration_line_test::1                  
 server/code/app/index/scip_delta.py::_declaration_line_test::2                         logged_only_nonanswer  # the SCIP apply's edge filter, a worker pass
 server/code/app/index/scip_delta.py::_gone_at::1                                       logged_only_nonanswer  # the SCIP apply's stale marks, a worker pass: a failed read keeps every mark
 server/code/app/index/scip_delta.py::_indexable_prefixes::1                            logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
+server/code/app/index/scip_delta.py::_mirror_for::1                                    logged_only_nonanswer  # a compiler tier's revision check, a worker pass: with no mirror read the rows read by their age
 server/code/app/index/scip_delta.py::_path_refusal::1                                  logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
+server/code/app/index/scip_delta.py::_untied::1                                        logged_only_nonanswer  # a compiler tier's revision check, a worker pass: a failed mirror read leaves the rows read by their age
 server/code/app/index/tier_lags.py::publish::1                                         write  # the tier_lags row a gauge reads; the ingest pass it follows is whole
 server/code/app/index/tier_health.py::forget::1                                        write  # dropping a tier-health record of a tier the entry no longer runs
 server/code/app/index/tier_health.py::note_unavailable::1                              write  # a tier-health record write; the pass it describes is whole

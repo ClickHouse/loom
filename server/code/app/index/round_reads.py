@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from server.code.domain.contracts import is_contract_path
-from server.code.store.index.base import GoRowsHeld
+from server.code.store.index.base import FileRowsHeld
 from server.code.store.index.symbols import NameCandidates
 
 logger = logging.getLogger("loom.code_index.round_reads")
@@ -147,10 +147,10 @@ class RoundReads:
         # table queued behind it. The flush raises in whichever file's read or write
         # started it, so only this count says how much the round lost.
         self.unwritten: dict[str, int] = {}
-        # The hold that ended a flush (`GoRowsHeld`: a held Go-row write). Its rows are
+        # The hold that ended a flush (`FileRowsHeld`: a held file-row write). Its rows are
         # dropped and the round has not landed, whichever file's handler caught it, so
         # every later flush, the round's last one too (`__aexit__`), raises it at once.
-        self._held: GoRowsHeld | None = None
+        self._held: FileRowsHeld | None = None
         # A flush in progress still counts as buffered: its paths are not yet
         # durable, so a concurrent reader (the dependents' tasks) waits on the
         # lock rather than read around it.
@@ -226,7 +226,7 @@ class RoundReads:
         included, and a hold its last write meets is left in `unwritten`."""
         try:
             await self.flush()
-        except GoRowsHeld:
+        except FileRowsHeld:
             if exc_type is None:
                 raise
 
@@ -240,7 +240,7 @@ class RoundReads:
                     self.unwritten[table] = self.unwritten.get(table, 0) + len(rows)
                 self._pending, self._pending_paths, self._pending_rows = {}, set(), 0
                 self._pending_keys = _BufferedKeys()
-                raise GoRowsHeld(f"a write of this round was held: {self._held}")
+                raise FileRowsHeld(f"a write of this round was held: {self._held}")
             pending, self._pending = self._pending, {}
             self._inflight_paths, self._pending_paths = self._pending_paths, set()
             self._inflight_keys, self._pending_keys = self._pending_keys, _BufferedKeys()
@@ -250,7 +250,7 @@ class RoundReads:
                 for table, rows in pending.items():
                     await self._repo.insert_rows(table, rows)
                     written += 1
-            except GoRowsHeld as e:
+            except FileRowsHeld as e:
                 self._held = self._held or e
                 raise
             finally:

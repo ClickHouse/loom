@@ -186,7 +186,7 @@ async def _heal_owing(
             try:
                 res = await heal(repo, cfg, head, batch, embedder=embedder)
             except INGEST_HOLDS as e:
-                # a held model call or Go-row write, as `loom code backfill` stops on one
+                # a held model call or file-row write, as `loom code backfill` stops on one
                 print(f"heal stopped at {start}/{len(todo)}: {e}", file=sys.stderr)
                 stopped = True
                 break  # its record stays for the next run

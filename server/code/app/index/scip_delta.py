@@ -32,6 +32,7 @@ from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, SUFFIXES, TIER
 from server.code.domain.index.state import MARKS_PAGE, REVISION_MARK, SCIP_STALE_PREFIX
 from server.code.store.index import CodeRepo, build_row
 from server.core.ch import own_write_reads
+from server.core.errors import caller_text
 from server.workers import pass_context
 
 logger = logging.getLogger(__name__)
@@ -465,16 +466,22 @@ async def end_tied_marks(repo: CodeRepo, org: str, ns: str, tier: str) -> None:
         await repo.set_states(org, ns, {prefix + p: "" for p in sorted(ended)})
 
 
-async def settle_go_rows(org: str, ns: str) -> None:
-    """Every fast-tier Go row of the namespace stamped before now has landed, or can no
-    longer land, once this returns: the namespace's Go-rows fence (`go_rows_fence`) was
-    taken and given up. A held fence raises (`FenceUnavailableError`,
-    `LeaseUnavailable`). A native Go build settles them before it reads its target, so the
-    rows its watermark's move reads current are all there to tie (`mark_uncovered`)."""
-    from server.code.store.index.base import go_rows_fence
+async def settle_file_rows(org: str, ns: str) -> None:
+    """Every fast-tier file row of the namespace stamped before now has landed, or can no
+    longer land, once this returns: the namespace's file-rows fence (`file_rows_fence`)
+    was taken and given up. A held fence raises `FileRowsHeld`. A pass settles them after
+    it chose the stamp its watermark gets and before it reads the rows that stamp reads
+    current, so those rows are all there to tie (`mark_uncovered`, `restamp_current`)."""
+    from server.code.store.index.base import FileRowsHeld, file_rows_fence
+    from server.core.lease_writes import FenceUnavailableError
+    from server.core.leases import LeaseUnavailable
 
-    async with go_rows_fence([(org, ns)]):
-        pass
+    try:
+        async with file_rows_fence([(org, ns)]):
+            pass
+    except (FenceUnavailableError, LeaseUnavailable) as e:
+        logger.warning("compiler tier: %s waits for its file-rows fence: %s", ns, e)
+        raise FileRowsHeld(f"the file-rows fence of {org}/{ns} is held: {caller_text(e)}") from e
 
 
 async def mark_uncovered(
@@ -523,10 +530,13 @@ async def move_watermark(
 ) -> None:
     """Move `tier`'s watermark to `commit`, stamped `stamp`, or two seconds before this
     call when it is None, after marking the rows the move reads current that hold bytes
-    `commit` lacks (`mark_uncovered`)."""
+    `commit` lacks (`mark_uncovered`). The file rows stamped before `stamp` have all
+    landed before that read (`settle_file_rows`); a held fence raises `FileRowsHeld`, the
+    watermark unmoved."""
     from server.core.datetimes import naive_utc_now_seconds
 
     stamp = stamp or naive_utc_now_seconds() - CLOCK_MARGIN
+    await settle_file_rows(org, ns)
     await mark_uncovered(repo, org, ns, tier, commit, until=stamp)
     check_held()
     await repo.set_state(org, ns, _WATERMARKS[tier], commit, updated_at=stamp)

@@ -2058,14 +2058,15 @@ async def test_the_deletions_of_a_window_are_the_paths_it_deletes_or_renames_awa
 @pytest.mark.asyncio
 @pytest.mark.revision_marks
 @pytest.mark.parametrize("held", [False, True], ids=["settled", "fence-held"])
-async def test_a_pass_settles_the_go_rows_fence_and_ties_the_rows_before_the_watermark_moves(
+async def test_a_pass_settles_the_file_rows_fence_and_ties_the_rows_before_the_watermark_moves(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, held: bool
 ) -> None:
     """A fast tier whose mirror is ahead of this one can write a Go row from a commit past
     the target before the pass's stamp: the pass takes and gives up the fence before it
-    reads its target, so every Go row stamped before then has landed when the rows the
+    reads its target, so every file row stamped before then has landed when the rows the
     move reads current are tied to the target (`mark_uncovered`), and the watermark moves
-    after. A held fence skips the pass before it reads or builds anything."""
+    after. A held fence holds the pass (`FileRowsHeld`; `run_tier` skips the entry) before
+    it reads or builds anything."""
     from contextlib import asynccontextmanager
 
     from server.code.store.index import base as store_base
@@ -2088,7 +2089,7 @@ async def test_a_pass_settles_the_go_rows_fence_and_ties_the_rows_before_the_wat
         calls.append("read")
         return []
 
-    monkeypatch.setattr(store_base, "go_rows_fence", fence)
+    monkeypatch.setattr(store_base, "file_rows_fence", fence)
     repo.paths_written_after.side_effect = written_after
     repo.scip_revision_marks.return_value = {}
     monkeypatch.setattr(w, "_unnamed_module_failure", AsyncMock(return_value=False))
@@ -2096,11 +2097,12 @@ async def test_a_pass_settles_the_go_rows_fence_and_ties_the_rows_before_the_wat
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
     monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=[]))
     result = w.CodeScipGoDeltaResult()
-    await w._run_repo(repo, _Cfg(git_branch=""), result)
     if held:
+        with pytest.raises(store_base.FileRowsHeld, match="the file-rows fence of org/code-go"):
+            await w._run_repo(repo, _Cfg(git_branch=""), result)
         assert state[w.WATERMARK] == _B and repo.writes == [] and calls == []
-        assert result.skipped == [f"code-go: {w.FENCE_HELD}"]
     else:
+        await w._run_repo(repo, _Cfg(git_branch=""), result)
         assert calls == ["fence", "read"]
         assert state[w.WATERMARK] == _T and repo.writes == [w.WATERMARK]
 

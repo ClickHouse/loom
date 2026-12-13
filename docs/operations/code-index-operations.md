@@ -1738,16 +1738,22 @@ build's commit, is marked stale (`scip_stale:<tier>:<path>`, value `revision:` a
 commit). The mark ends when an apply of the file finds its row covered, or when a later
 move finds the file's row holding the bytes of the mark's commit again (the change was
 reverted). A row indexed at the build's commit or an ancestor reads by its age, as
-before: the fast tier may be behind the build. A native Go pass takes and gives up the
-Go-rows fence before it reads its target, and a batch before its reads (below), so every
-Go row stamped before then is there to read. The check reads the entry's mirror on the
+before: the fast tier may be behind the build. The check reads the entry's mirror on the
 host that runs the build or the apply. Where that host has no mirror, or one without the
 build's commit, the rows read by their age alone (`no mirror here holds` in the log at
-info, or a warning with git's error when the mirror cannot be read). Only a Go row is
-stamped as it is inserted, inside its fence. The fast tier stamps a TypeScript, Python or
-C++ row when it builds it and inserts a round's rows when the round ends, so such a row
-built before a move's stamp and inserted after its read reads by its age without being
-tied, until the next apply of the file checks it.
+info, or a warning with git's error when the mirror cannot be read).
+
+The fast tier builds a file's row long before it inserts it: a round's rows are written
+when the round ends. So it stamps the live row of a file a compiler tier owns (a C++,
+TypeScript, Go or Python file) as it inserts it, inside the namespace's file-rows fence,
+however long before that it built the row. Each watermark move chooses its stamp, then
+takes the same fence and gives it up at once, so every such row stamped before then has
+landed or can no longer land, before it reads the rows to check: a row the move does not
+read is stamped after the watermark, while the hosts' clocks agree within a second, and
+reads stale by its age. A native TypeScript or Go pass chooses its stamp before it reads
+its target and takes the fence before the reads that find the tier current; the C++ and
+Python passes, and a batch other than a Go one, choose theirs when they move. A Go batch
+holds the fence longer (below).
 
 On an entry that both the native Go worker and Go uploads feed, a batch moves
 `scip_commit_go` for the modules it holds, and a file of another module that the fast tier
@@ -1783,11 +1789,10 @@ batch mark every Go file with compiler rows outside its module. An upload runs e
 module in full, so its later batches end those marks, except for a module that `MODULES`
 or `MODULES_FILE` leaves out, whose files stay marked until an upload runs it.
 
-The fast tier stamps a live Go file's row and inserts it inside the namespace's Go-rows
-fence, however long before that it built the row. A batch then:
+A Go batch:
 
-1. takes the same fence and gives it up at once, so every Go row inserted before has
-   landed or can no longer land;
+1. takes the namespace's file-rows fence and gives it up at once, so every file row
+   inserted before has landed or can no longer land;
 2. reads the files to mark, a page of 50,000 paths at a time, outside the fence;
 3. takes the fence again, reads only the rows stamped since it first took it, which the
    first read may have missed, and writes the watermark, holding to two seconds before
@@ -1797,24 +1802,28 @@ So a row the batch's reads miss reads newer than the watermark, while the hosts'
 agree within a second. ClickHouse still scans every file row of the namespace for the
 read in the fence, as no index prunes by `created_at` or suffix.
 
-The fence admits one holder at a time, so the fast tier's own Go-row inserts of a
-namespace take turns too, such as those of the workers of `loom code backfill --workers`.
-A batch that cannot take the fence within 30 seconds, or whose work in it runs past the
-fence's deadline, stays pending, with the namespace's later Go batches, and the next pass
-applies them again (`batches_held` in the pass's outcome). An insert that failed while the
-server had not answered it leaves the fence to expire (`lease_writes: fences left to
-expire` in the log), and for that lifetime the namespace's Go batches wait; one that
-landed on the client's retry releases it.
+The fence admits one holder at a time, so the fast tier's own inserts of a namespace's
+C++, TypeScript, Go and Python file rows take turns too, such as those of the workers of
+`loom code backfill --workers`; an insert of a round's other file rows takes no fence. A
+batch that cannot take the fence within 30 seconds, or whose work in it runs past the
+fence's deadline, stays pending, with the namespace's later batches for its watermark, and
+the next pass applies them again (`batches_held` in the pass's outcome). A native pass
+that cannot take it skips the entry, its watermark unmoved and its tier's record as it was
+(`file-rows fence held; the watermark moves next pass` in the pass's skipped list); the
+C++ and Python passes take it after they applied their delta, which the next pass applies
+again. An insert that failed while the server had not answered it leaves the fence to
+expire (`lease_writes: fences left to expire` in the log), and for that lifetime the
+namespace's moves wait; one that landed on the client's retry releases it.
 
 The fast tier holds the entry for the pass, as it does for a held model call, with its
 watermark unmoved and no tier failure (`loom code backfill` stops at the batch, its cursor
-kept, and `loom code reconcile --heal` at its batch, its record kept), when its Go-row
-insert cannot take the fence within 30 seconds (it logs `code_files: the Go-rows fence of
+kept, and `loom code reconcile --heal` at its batch, its record kept), when its file-row
+insert cannot take the fence within 30 seconds (it logs `code_files: the file-rows fence of
 <org>/<namespace> is held`), or when an insert the fence admitted fails as a later one may
 not: past the fence's or the statement's deadline, with no answer from ClickHouse (a
 dropped connection, the client giving up on one after its reconnect, or a proxy's own
 status counts only while ClickHouse does not answer a probe), or on a server state that
-clears by itself (it logs `code_files: the Go-row insert of <org>/<namespace> is held`).
+clears by itself (it logs `code_files: the file-row insert of <org>/<namespace> is held`).
 The round writes nothing more (the rows of an insert ClickHouse did not answer may still
 land), and a bootstrap slice keeps its cursor and indexes the slice again. ClickHouse
 refusing the rows fails the files.

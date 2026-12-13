@@ -1,7 +1,7 @@
 """Every compiler tier runs the same pass: entries it does not own are not counted,
 an entry without a checkout is skipped with the reason, a window whose base is gone
-clears the watermark, a refused delta holds the tier at its target, and any other
-failure is noted on the pass."""
+clears the watermark, a refused delta holds the tier at its target, a held file-rows
+fence skips the entry, and any other failure is noted on the pass."""
 
 from __future__ import annotations
 
@@ -132,6 +132,28 @@ async def test_a_failing_entry_is_noted_and_named(
     assert result.errors == ["code-x: RuntimeError: repo down"]
     assert ctx.count == 1 and ctx.failures[0][:2] == ("code-x", "RuntimeError")
     assert _outcome(worker)["reason"] == "error"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("worker", "module", "watermark"), TIERS)
+async def test_an_entry_whose_file_rows_fence_is_held_is_skipped_with_its_record_kept(
+    worker: str, module: str, watermark: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A held fence (`settle_file_rows`) is no failure: the watermark moves next pass."""
+    from server.code.store.index.base import FileRowsHeld
+
+    w = importlib.import_module(module)
+
+    async def held(*_: Any, **__: Any) -> None:
+        raise FileRowsHeld("the file-rows fence of o/code-x is held: busy")
+
+    monkeypatch.setattr(w, "_run_repo", held)
+    recorded = AsyncMock()
+    monkeypatch.setattr(compiler_tier.tier_health, "record", recorded)
+    result, ctx = await _run(w, _Cfg(tmp_path), _repo(watermark), owns=True)
+    assert result.skipped == [f"code-x: {compiler_tier.FILE_ROWS_HELD}"]
+    assert result.errors == [] and ctx.count == 0
+    recorded.assert_not_awaited()
 
 
 @pytest.mark.asyncio

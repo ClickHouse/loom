@@ -4897,45 +4897,42 @@ full stop covers it.
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
-     mark, also for a file whose change was reverted, which no apply names. N-1 reads
-     the mark as in force, as it reads any non-empty one, and empties it when it applies
-     the file. A base build older than rule 150 neither reads nor empties any mark, and
-     reads the file as it reads every Go file. Neither base build writes such a mark,
-     nor ends one when it builds the module without applying the file: a file N marked
-     whose change was reverted while the base build ran the module's retry reads stale
-     on N until a delta applies it, and a module the base build moves past is not
-     marked. N's `code_scip_apply` also marks, at the batch's commit, each changed Go
-     file with compiler rows that an uploaded Go batch does not hold, before the batch
-     moves `scip_commit_go`. It takes and gives up the namespace's Go-rows fence
-     (`code_go_rows:<org>/<namespace>`, a `lease_writes` key, no migration) before that
-     read, then inside the fence reads the rows stamped since and writes the watermark,
-     stamped two seconds before the second it took the fence in again, and N's fast
-     tier stamps a live Go file's row and inserts it inside the same fence. N-1's
+     mark, also for a file whose change was reverted, which no apply names. N-1 reads the
+     mark as in force, as it reads any non-empty one, and empties it when it applies the
+     file. A base build older than rule 150 neither reads nor empties any mark, and reads
+     the file as it reads every Go file. Neither base build writes such a mark, nor ends
+     one when it builds the module without applying the file: a file N marked whose
+     change was reverted while the base build ran the module's retry reads stale on N
+     until a delta applies it, and a module the base build moves past is not marked. N's
+     `code_scip_apply` also marks, at the batch's commit, each changed Go file with
+     compiler rows that an uploaded Go batch does not hold, before the batch moves
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 252)
+     before that read, then inside the fence reads the rows stamped since and writes the
+     watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
-     it, so on N a changed file of a module the producer did not upload while N-1
-     applied the batches reads as current until the module's batch applies. N-1's fast
-     tier takes no fence and stamps a row when it builds it, so a Go row it built before
-     an N batch's watermark stamp, and that neither of the batch's reads saw (the read
-     in the fence asks only for rows stamped since the batch first took it), reads as
-     current until its module's batch applies. N's native pass that starts from a
-     watermark an uploaded batch wrote indexes every module once a Go row is newer than
-     the batch, the branch moved or a module is owed a retry, where N-1 runs the window
-     from the batch's commit: while N-1 runs the native passes, a file of a module the
-     batch did not build can read as current with older edges. When N clears
-     `scip_commit_go` for a module failure, an upload's or its own, it first keeps the
-     cleared commit under `scip_commit_go_deleted_since` (no migration), and the pass
-     that retires the Go files deleted since then empties it as it moves the watermark,
-     or after the retire when it finds the watermark at its target already, so a pass
-     that stops before that retires them again. N reads those windows in the bare
-     clone, and one whose base the clone does not hold stays in the key, an upload's
-     commit added before the watermark moves, as does the commit of a native watermark
-     whose window base the clone lacks, before the full run that clears it. N-1
-     neither writes nor reads the key, so a full run N-1 makes from the cleared watermark
-     leaves them until N's next pass.
-     N's harness builds a module whose own `go.mod` or `go.sum` a window changed and
-     applies every file of it; N-1's skips the module when no Go file changed, so its
-     files keep the edges of the module's last build, as they do on N-1 alone. A
-     rollback leaves the marks, which read stale as above.
+     it, so on N a changed file of a module the producer did not upload while N-1 applied
+     the batches reads as current until the module's batch applies. N-1's fast tier takes
+     no fence and stamps a row when it builds it, so a Go row it built before an N
+     batch's watermark stamp, and that neither of the batch's reads saw (the read in the
+     fence asks only for rows stamped since the batch first took it), reads as current
+     until its module's batch applies. N's native pass that starts from a watermark an
+     uploaded batch wrote indexes every module once a Go row is newer than the batch, the
+     branch moved or a module is owed a retry, where N-1 runs the window from the batch's
+     commit: while N-1 runs the native passes, a file of a module the batch did not build
+     can read as current with older edges. When N clears `scip_commit_go` for a module
+     failure, an upload's or its own, it first keeps the cleared commit under
+     `scip_commit_go_deleted_since` (no migration), and the pass that retires the Go
+     files deleted since then empties it as it moves the watermark, or after the retire
+     when it finds the watermark at its target already, so a pass that stops before that
+     retires them again. N reads those windows in the bare clone, and one whose base the
+     clone does not hold stays in the key, an upload's commit added before the watermark
+     moves, as does the commit of a native watermark whose window base the clone lacks,
+     before the full run that clears it. N-1 neither writes nor reads the key, so a full
+     run N-1 makes from the cleared watermark leaves them until N's next pass. N's
+     harness builds a module whose own `go.mod` or `go.sum` a window changed and applies
+     every file of it; N-1's skips the module when no Go file changed, so its files keep
+     the edges of the module's last build, as they do on N-1 alone. A rollback leaves the
+     marks, which read stale as above.
      `tests/integration/test_code_scip_tier_watermark.py` checks N's writes and ends of
      the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
      the mixed-version gate does not check this rule.
@@ -4943,22 +4940,29 @@ full stop covers it.
 252. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta marks each file it applied whose fast-tier row, no newer than the
      tier's watermark, was indexed at a commit the delta's commit does not contain, with
-     a blob other than the file's there, by the entry's mirror (`scip_stale:<tier>:<path>`,
-     value `revision:` and the commit). Each N watermark move, an uploaded batch's or a
-     native worker's of any tier, marks such a row newer than the watermark it replaces
-     and no newer than the stamp it writes. An apply that finds the row covered ends the
-     mark, and so does a later N move that finds the row holding the bytes of the mark's
-     commit. N's native Go pass takes and gives up the Go-rows fence before it reads its
-     target, which N-1's does not. N-1 reads the mark as in force, as it reads any
-     non-empty one, and empties it when it applies the file without checking the row, so
-     on N-1 the file then reads by its age. N-1 writes no such mark: while N-1 applies the
-     batches or runs the native passes, a late batch of an older commit, or a build on a
-     mirror behind another host's fast tier, can leave a later row reading current, as it
-     did before. N stamps a batch of another tier than Go, and a Python or C++ native
-     move, two seconds before its read of the rows, where N-1 stamps it when it writes
-     it. A rollback leaves the marks, which read stale as above until an apply of the
-     file. `tests/integration/test_code_scip_tier_watermark.py` checks N's marks; the
-     mixed-version gate does not check this rule.
+     a blob other than the file's there, by the entry's mirror
+     (`scip_stale:<tier>:<path>`, value `revision:` and the commit). Each N watermark
+     move, an uploaded batch's or a native worker's of any tier, marks such a row newer
+     than the watermark it replaces and no newer than the stamp it writes. An apply that
+     finds the row covered ends the mark, and so does a later N move that finds the row
+     holding the bytes of the mark's commit. N's fast tier stamps the live row of a file
+     a compiler tier owns, and inserts it, inside the namespace's file-rows fence
+     (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no migration), and each N
+     move takes and gives up that fence after it chose its stamp and before it reads the
+     rows. N-1's fast tier takes no fence and stamps a row when it builds it, and N-1's
+     moves take none, so a row N-1 built before a move's stamp and inserted after the
+     move's read reads by its age without being tied, until the next N apply of the file.
+     N-1 reads the mark as in force, as it reads any non-empty one, and empties it when
+     it applies the file without checking the row, so on N-1 the file then reads by its
+     age. N-1 writes no such mark: while N-1 applies the batches or runs the native
+     passes, a late batch of an older commit, or a build on a mirror behind another
+     host's fast tier, can leave a later row reading current, as it did before. N stamps
+     a batch of another tier than Go, and a Python or C++ native move, two seconds before
+     its read of the rows, where N-1 stamps it when it writes it. A rollback leaves the
+     marks, which read stale as above until an apply of the file.
+     `tests/integration/test_code_scip_tier_watermark.py` checks N's marks and the fence,
+     and `tests/unit/test_code_file_rows_fence.py` the rows it stamps; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

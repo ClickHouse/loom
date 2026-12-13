@@ -1184,7 +1184,7 @@ def test_a_cli_heal_whose_step_queues_failed_paths_heals_its_next_batch(
     """A dependents step that ran but failed on some of its paths queued them and
     cleared the batch's record, so `loom code reconcile --heal` goes on to its next
     batch; it still exits 1. Only a step that failed outright, or failed to clear its
-    record, or a heal a held Go-row write stopped, stops the run, its record kept for the
+    record, or a heal a held file-row write stopped, stops the run, its record kept for the
     next, and exits 1 too."""
     import argparse
     import types
@@ -1193,7 +1193,7 @@ def test_a_cli_heal_whose_step_queues_failed_paths_heals_its_next_batch(
     from server.cli import code_maintenance
     from server.code.app.index import dependents, gitrepo, reconcile
     from server.code.store import index as code_index
-    from server.code.store.index.base import GoRowsHeld
+    from server.code.store.index.base import FileRowsHeld
     from server.core import ch as ch_mod
     from server.embedding import embedder as embedder_mod
     from server.settings import settings
@@ -1208,7 +1208,7 @@ def test_a_cli_heal_whose_step_queues_failed_paths_heals_its_next_batch(
     async def do_heal(_repo: Any, _cfg: Any, _head: str, paths: list[str], **_k: Any) -> Any:
         heals.append(list(paths))
         if failure == "held":
-            raise GoRowsHeld("the Go-rows fence of o/n is held: busy")
+            raise FileRowsHeld("the file-rows fence of o/n is held: busy")
         return types.SimpleNamespace(
             files=len(paths), chunks_new=0, chunks_moved=0, symbols_moved=0, errors=0
         )
@@ -1245,7 +1245,7 @@ def test_a_cli_heal_whose_step_queues_failed_paths_heals_its_next_batch(
 
     assert asyncio.run(code_maintenance._reconcile(args)) == 1, "the failure is reported"
     if failure == "held":
-        assert "heal stopped at 0/2: the Go-rows fence of o/n is held" in capsys.readouterr().err
+        assert "heal stopped at 0/2: the file-rows fence of o/n is held" in capsys.readouterr().err
     if failure != "partial":
         assert heals == [["src/a.py"]], "the run stops at the failed step"
         assert list(json.loads(repo.state[dependents.OWED_KEY]["detail"])["paths"]) == [

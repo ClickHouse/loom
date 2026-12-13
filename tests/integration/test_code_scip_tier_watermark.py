@@ -887,3 +887,100 @@ async def test_a_reverted_change_ends_the_mark_of_a_row_a_build_did_not_compile(
     await _apply_uploads(org, monkeypatch, _ago(30))
     assert await repo.scip_stale_marks(org, ns, "typescript") == set()
     assert await repo.scip_stale_paths(org, ns, [TS]) == set()
+
+
+# Each tier's producer and file, and the watermark its move writes.
+_TIER_FILES = {
+    "typescript": ("scip-typescript", TS, "scip_commit_ts"),
+    "python": ("scip-python", PY, "scip_commit_py"),
+    "clang": ("scip-clang", CPP, "scip_commit"),
+}
+
+
+async def _built_before_a_move(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, org: str, ns: str, tier: str
+) -> tuple[CodeRepo, dict[str, Any]]:
+    """`tier`'s watermark at `1`, after the fast tier wrote its file; the fast tier then
+    builds the file's row of a later change a minute before the next move, as a round
+    builds its rows long before it inserts them. Returns that row, not inserted yet."""
+    producer, path, _ = _TIER_FILES[tier]
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [path], _ago(180))
+    await _upload(repo, org, ns, C1, path, producer=producer)
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    return repo, build_row("code_files", org=org, namespace=ns, path=path, created_at=_ago(1))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tier", sorted(_TIER_FILES))
+@pytest.mark.parametrize("move", ["upload", "native"])
+async def test_a_file_row_built_before_a_move_and_inserted_after_its_read_reads_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tier: str, move: str
+) -> None:
+    """The fast tier stamps the row as it inserts it, inside the file-rows fence, so the
+    row reads newer than the watermark the move wrote, however long before it was built:
+    the compiler edges the move vouches for are those of `2`, and the row may hold a
+    later commit's bytes."""
+    from server.code.app.index.scip_delta import move_watermark
+
+    producer, path, key = _TIER_FILES[tier]
+    org, ns = unique_org(f"scip-{tier}-late-row"), f"code-{tier}-late-row"
+    repo, row = await _built_before_a_move(ch_client, monkeypatch, org, ns, tier)
+    if move == "upload":
+        await _upload(repo, org, ns, C2, path, producer=producer)
+        await _apply_uploads(org, monkeypatch, None)
+    else:
+        await move_watermark(repo, org, ns, tier, C2)
+    assert await repo.get_state(org, ns, key) == C2
+    assert await repo.scip_stale_paths(org, ns, [path]) == set()  # its old row, current
+    await repo.insert_rows("code_files", [row])  # the round's insert lands after the move
+    assert await repo.scip_stale_paths(org, ns, [path]) == {path}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("move", ["upload", "native"])
+async def test_a_move_reads_a_file_row_whose_insert_held_the_fence_when_it_began(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, move: str
+) -> None:
+    """The fast tier's insert holds the fence when the move chose its stamp, with the row
+    stamped before it: the move waits for the insert before it reads the rows to tie, and
+    so reads the row (`mark_uncovered`)."""
+    from server.code.app.index.scip_delta import move_watermark
+
+    org, ns = unique_org("scip-ts-fenced-insert"), "code-ts-fenced-insert"
+    repo, row = await _built_before_a_move(ch_client, monkeypatch, org, ns, "typescript")
+    client = get_client()
+    send, sending, go_on = client.insert, asyncio.Event(), asyncio.Event()
+
+    async def held_send(table: str, rows: Any, *args: Any, **kw: Any) -> Any:
+        if table == "loom.code_files" and rows[0].get("namespace") == ns:
+            sending.set()
+            await go_on.wait()
+        return await send(table, rows, *args, **kw)
+
+    read = CodeRepo.paths_written_after
+    reads: list[list[str]] = []
+
+    async def recorded(self: CodeRepo, *args: Any, **kw: Any) -> list[str]:
+        written = await read(self, *args, **kw)
+        reads.append(written)
+        return written
+
+    with monkeypatch.context() as patch:
+        patch.setattr(client, "insert", held_send)
+        patch.setattr(CodeRepo, "paths_written_after", recorded)
+        inserting = asyncio.create_task(repo.insert_rows("code_files", [row]))
+        await asyncio.wait_for(sending.wait(), 30)
+        await asyncio.sleep(3)  # the row's stamp is two seconds before the move's or more
+        if move == "upload":
+            await _upload(repo, org, ns, C2, TS, producer="scip-typescript")
+            moving = asyncio.create_task(_apply_uploads(org, monkeypatch, None))
+        else:
+            moving = asyncio.create_task(move_watermark(repo, org, ns, "typescript", C2))
+        await asyncio.sleep(1.5)
+        assert not moving.done() and reads == []  # it waits for the insert's fence
+        go_on.set()
+        await inserting
+        await moving
+    assert reads == [[TS]]
+    assert await repo.get_state(org, ns, "scip_commit_ts") == C2

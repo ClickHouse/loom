@@ -224,7 +224,7 @@ class _Run:
                     parsed=reads.parsed.get(path),
                 )
             except INGEST_HOLDS:
-                raise  # a held model call or Go-row write: the run stops, its cursor kept
+                raise  # a held model call or file-row write: the run stops, its cursor kept
             except Exception as e:  # noqa: BLE001 — per-file, keep going
                 counters["errors"] += 1
                 print(f"  ! {path}: {type(e).__name__}: {e}", file=sys.stderr)
@@ -241,7 +241,7 @@ class _Run:
 
     async def batch(self, paths: list[str]) -> str:
         """One cursor batch of the index phase: "" once written, else why it stops the
-        run: the org's switch held it, a Go-row write of it was held, or a write of it
+        run: the org's switch held it, a file-row write of it was held, or a write of it
         failed."""
         held = await _held_batch(
             self.repo,
@@ -400,7 +400,7 @@ async def _index_phase(
     started: float,
 ) -> str:
     """Run the batches, moving the cursor past each one once every earlier one is
-    written; why one stopped the run (the org's switch held it, a Go-row write of it was
+    written; why one stopped the run (the org's switch held it, a file-row write of it was
     held, or a write of it failed), "" once all are written. A batch written beside that
     one is counted and the cursor stays, so the next run resumes there."""
     held = ""
@@ -1033,7 +1033,7 @@ async def _held_batch(
     reuse_from: str,
 ) -> str:
     """One cursor batch as the org's model calls, so its switch applies to them;
-    "" once written, else why the switch held it or a Go-row write of it was held (the
+    "" once written, else why the switch held it or a file-row write of it was held (the
     cursor stays). The rows its failed writes left out are added to `counters` either
     way."""
     try:
@@ -1117,7 +1117,7 @@ async def _backfill_batch_rounds(
                     )
                     # Written here so a failure is printed and counted. `__aexit__` then
                     # finds nothing buffered, and raises a hold a write of the round met
-                    # (`GoRowsHeld`: the batch is held); after a hold or a cancellation it
+                    # (`FileRowsHeld`: the batch is held); after a hold or a cancellation it
                     # is the only write, and its failure ends the command.
                     try:
                         await reads.flush()

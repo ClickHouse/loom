@@ -41,7 +41,7 @@ logger = logging.getLogger("loom.workers.code_scip_apply")
 class CodeScipApplyResult:
     batches_applied: int = 0
     batches_failed: int = 0
-    # a Go batch left pending: it could not take its fence, or its work in the fence ran
+    # a batch left pending: it could not take its fence, or its work in the fence ran
     # past the fence's deadline (`_publish`)
     batches_held: int = 0
     files: int = 0
@@ -164,43 +164,44 @@ async def _run(result: CodeScipApplyResult) -> None:
 
 
 async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *, tier: str) -> bool:
-    """Move the batch's producer's watermark and record the batch applied. Before it moves,
+    """Move the batch's producer's watermark and record the batch applied. The batch first
+    takes and releases its namespace's file-rows fence (`file_rows_fence`), after which
+    every file row insert admitted before it has landed or can no longer land, and a row
+    the fast tier inserts after it is stamped after it (`insert_rows`). Before it moves,
     the files whose fast-tier row the move reads as current and that hold bytes the
     batch's commit lacks are marked (`mark_uncovered`), and it is stamped `CLOCK_MARGIN`
-    before that read. A Go batch first takes and releases its namespace's Go-rows fence
-    (`go_rows_fence`), after which every Go row insert admitted before it has landed or
-    can no longer land; it marks those files and the ones it does not hold
-    (`_mark_unlisted`); then, inside the fence again, it marks both of the rows stamped
-    since it first took the fence, which the first read may not have seen, and stamps
-    the watermark `CLOCK_MARGIN` before the second it took the fence in: a Go row the
-    fast tier inserts after that is stamped after it (`insert_rows`). False, the batch
-    left pending, when it cannot take the fence or its work in the fence runs past the
-    fence's deadline, before or after the watermark moved: each pass applies its delta
-    again until one records it applied."""
+    before the second it took the fence in. A Go batch marks those files and the ones it
+    does not hold (`_mark_unlisted`); then, inside the fence again, it marks both of the
+    rows stamped since it first took the fence, which the first read may not have seen,
+    and stamps the watermark `CLOCK_MARGIN` before the second it took the fence in again.
+    False, the batch left pending, when it cannot take the fence or its work in the fence
+    runs past the fence's deadline, before or after the watermark moved: each pass applies
+    its delta again until one records it applied."""
     from server.code.app.index.scip_delta import end_tied_marks, mark_uncovered
-    from server.code.store.index.base import go_rows_fence
+    from server.code.store.index.base import file_rows_fence
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
     commit, producer = _fixed_str(batch.get("commit_sha")), str(batch.get("producer") or "")
     holds_to = None
     try:
         async with contextlib.AsyncExitStack() as stack:
-            if tier == "go":
-                try:
-                    async with go_rows_fence([(org, ns)]):
-                        settled = naive_utc_now_seconds() - CLOCK_MARGIN
+            try:
+                async with file_rows_fence([(org, ns)]):
+                    settled = naive_utc_now_seconds() - CLOCK_MARGIN
+                if tier == "go":
                     await end_tied_marks(repo, org, ns, tier)
                     await _mark_unlisted(repo, org, ns, delta)
-                    await stack.enter_async_context(go_rows_fence([(org, ns)]))
-                except (FenceUnavailableError, LeaseUnavailable) as e:
-                    logger.warning("code_scip_apply: batch %s waits for its fence: %s", batch_id, e)
-                    return False
+                    await stack.enter_async_context(file_rows_fence([(org, ns)]))
+            except (FenceUnavailableError, LeaseUnavailable) as e:
+                logger.warning("code_scip_apply: batch %s waits for its fence: %s", batch_id, e)
+                return False
+            if tier == "go":
                 holds_to = naive_utc_now_seconds() - CLOCK_MARGIN
-                # a Go row the first read missed was inserted after the fence was first
+                # a file row the first read missed was inserted after the fence was first
                 # released, and so stamped at `settled` or later
                 await _mark_unlisted(repo, org, ns, delta, since=settled)
             else:
-                holds_to = naive_utc_now_seconds() - CLOCK_MARGIN
+                holds_to = settled
                 await mark_uncovered(repo, org, ns, tier, commit, until=holds_to)
             # Each producer moves its own tier's watermark: a shared key would let one
             # tier's batch at an older commit move another's back. It moves first, so a

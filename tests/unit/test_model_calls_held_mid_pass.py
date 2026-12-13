@@ -2,7 +2,7 @@
 after the job selected its work, or the switch unread) is no failure: each
 job leaves the row as it was, for the pass after the org is back, with no
 error, no attempt, no backoff stamp and no verdict that reads as judged. A round's
-file handler takes a Go file row's write whose Go-rows fence is held (`GoRowsHeld`) as
+file handler takes a Go file row's write whose file-rows fence is held (`FileRowsHeld`) as
 it takes a held call."""
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from server.code.store.index.base import GoRowsHeld
+from server.code.store.index.base import FileRowsHeld
 from server.llm import customer
 
 HELD = [
@@ -25,7 +25,7 @@ HELD = [
 held = pytest.mark.parametrize("error", HELD, ids=lambda e: type(e).__name__)
 held_or_fenced = pytest.mark.parametrize(
     "error",
-    [*HELD, GoRowsHeld("the Go-rows fence of acme/code-a is held")],
+    [*HELD, FileRowsHeld("the file-rows fence of acme/code-a is held")],
     ids=lambda e: type(e).__name__,
 )
 

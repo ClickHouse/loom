@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.code.domain.index.compiler_tiers import owns_path
+from server.code.domain.index.compiler_tiers import tier_owns
 from server.code.domain.index.state import SCIP_STALE_PREFIX, IndexState, StateEntry
 from server.code.store.index.rows import (
     _TABLE_COLS,
@@ -37,40 +37,45 @@ from server.core.versions import next_version
 
 logger = logging.getLogger(__name__)
 
-# How long a Go file row's insert, or a Go upload's batch, waits for its namespace's
-# Go-rows fence before it is held (`GoRowsHeld`; the batch stays pending): a batch holds
-# the fence for a few statements, each other Go-row insert of the namespace (a backfill's
-# workers take turns) for its send, an insert the server did not answer for its lifetime.
+# How long a file row's insert, or a watermark's move, waits for its namespace's file-rows
+# fence before it is held (`FileRowsHeld`; an upload's batch stays pending): a Go batch
+# holds the fence for a few statements, a move takes and gives it up, each other file-row
+# insert of the namespace (a backfill's workers take turns) holds it for its send, and an
+# insert the server did not answer for its lifetime.
 # not a setting: the next pass retries what it holds
-GO_ROWS_FENCE_WAIT_S = 30.0
+FILE_ROWS_FENCE_WAIT_S = 30.0
 
 
-class GoRowsHeld(BackendUnavailableError):
-    """A Go file row's insert could not take its namespace's Go-rows fence: an insert the
-    server did not answer left it to expire (`lease_writes: fences left to expire` in
-    the log), a Go upload's batch or the namespace's other Go-row inserts held it past
-    `GO_ROWS_FENCE_WAIT_S`, or the lease store did not answer, as a Go batch then waits
-    too; or the insert, admitted, failed as a later one may not (`_passes`). The fast
-    tier holds the entry for the pass, with no failure, as it does for a held model
-    call."""
+class FileRowsHeld(BackendUnavailableError):
+    """A file row's insert, or a watermark's move (`settle_file_rows`), could not take its
+    namespace's file-rows fence: an insert the server did not answer left it to expire
+    (`lease_writes: fences left to expire` in the log), a Go upload's batch or the
+    namespace's other file-row inserts held it past `FILE_ROWS_FENCE_WAIT_S`, or the lease
+    store did not answer; or the insert, admitted, failed as a later one may not
+    (`_passes`). The fast tier holds the entry for the pass, with no failure, as it does
+    for a held model call, and a compiler tier skips it, its watermark unmoved."""
 
 
-def go_rows_fence(
+def file_rows_fence(
     namespaces: list[tuple[str, str]], *, ch: Any = None
 ) -> AbstractAsyncContextManager[Callable[[bool], None]]:
-    """The Go-rows fence of each `(org, namespace)`: a `lease_writes` fence, so of the fast
-    tier's insert of a live Go file row and a Go upload's batch between its watermark's
-    stamp and its write (`code_scip_apply`), one runs at a time, and an insert the server
-    has not answered keeps the batch out until it can no longer land."""
+    """The file-rows fence of each `(org, namespace)`: a `lease_writes` fence, so of the
+    fast tier's insert of a live row of a file a compiler tier owns, a watermark's move
+    taking it before it reads the rows to mark (`settle_file_rows`), and a Go upload's
+    batch between its watermark's stamp and its write (`code_scip_apply`), one runs at a
+    time, and an insert the server has not answered keeps the others out until it can no
+    longer land."""
     from server.core import lease_writes
 
-    names = [f"code_go_rows:{quote(org, safe='')}/{quote(ns, safe='')}" for org, ns in namespaces]
-    return lease_writes.fenced_many(names, ch=ch, wait_s=GO_ROWS_FENCE_WAIT_S)
+    names = [f"code_file_rows:{quote(org, safe='')}/{quote(ns, safe='')}" for org, ns in namespaces]
+    return lease_writes.fenced_many(names, ch=ch, wait_s=FILE_ROWS_FENCE_WAIT_S)
 
 
-def _is_live_go(row: dict[str, Any]) -> bool:
-    """A live Go file's row; a tombstone never reads current, so it needs no fence."""
-    return row.get("tombstoned_at") is None and owns_path("go", str(row.get("path") or ""))
+def _is_fenced(row: dict[str, Any]) -> bool:
+    """A live row of a file a compiler tier owns (`tier_owns`), which reads current or
+    stale by its stamp (`scip_stale_paths`); a tombstone never reads current, so it needs
+    no fence."""
+    return row.get("tombstoned_at") is None and tier_owns(str(row.get("path") or ""))
 
 
 class CodeRepoBase:
@@ -110,34 +115,36 @@ class CodeRepoBase:
             for target, part in twin_rows(rows).items():
                 await self._ch.insert(target, part)
             return
-        if table == "code_files" and any(_is_live_go(r) for r in rows):
-            await self._insert_go_file_rows(rows)
+        if table == "code_files" and any(_is_fenced(r) for r in rows):
+            await self._insert_fenced_file_rows(rows)
             return
         await self._ch.insert(f"loom.{table}", rows)
 
-    async def _insert_go_file_rows(self, rows: list[dict[str, Any]]) -> None:
-        """`rows` hold a live Go file's row: each such row is stamped, and the rows
-        inserted, inside the Go-rows fence of each namespace they name (`go_rows_fence`),
-        which a Go upload's batch holds from the second it takes it until it moves the
-        watermark, stamped `CLOCK_MARGIN` before that second (`scip_apply`). So a Go row
-        lands before the batch's last read of the files to mark, or is stamped after the
-        watermark while the hosts' clocks agree within a second, however long ago the fast
-        tier built it. An insert the server has not answered (`claim_writes`: cut off, or
-        cancelled) leaves the fence to expire, after the time it could still land; one the
-        server answered, or that never left, releases it. An admitted insert that fails as
-        a later one may not (`_passes`: a deadline, no answer, a server state that clears)
-        is held as well, so the round that sent it writes nothing more and a bootstrap
-        slice keeps its cursor; ClickHouse refusing the rows raises as it is."""
+    async def _insert_fenced_file_rows(self, rows: list[dict[str, Any]]) -> None:
+        """`rows` hold a live row of a file a compiler tier owns (`_is_fenced`): each such
+        row is stamped, and the rows inserted, inside the file-rows fence of each namespace
+        they name (`file_rows_fence`). A watermark's move takes and gives up the fence after
+        it chose its stamp, `CLOCK_MARGIN` before that second, and before it reads the rows
+        to mark (`settle_file_rows`), and a Go upload's batch holds it until it moves the
+        watermark (`scip_apply`). So a row lands before the move reads which files to mark,
+        or is stamped after the watermark while the hosts' clocks agree within a second,
+        however long ago the fast tier built it. An insert the server has not answered
+        (`claim_writes`: cut off, or cancelled) leaves the fence to expire, after the time
+        it could still land; one the server answered, or that never left, releases it. An
+        admitted insert that fails as a later one may not (`_passes`: a deadline, no
+        answer, a server state that clears) is held as well, so the round that sent it
+        writes nothing more and a bootstrap slice keeps its cursor; ClickHouse refusing the
+        rows raises as it is."""
         from server.core import rmt_carry
         from server.core.lease_writes import FenceUnavailableError
         from server.core.leases import LeaseUnavailable
 
-        go = sorted({(str(r["org"]), str(r["namespace"])) for r in rows if _is_live_go(r)})
-        names = ", ".join(f"{org}/{ns}" for org, ns in go)
+        fenced = sorted({(str(r["org"]), str(r["namespace"])) for r in rows if _is_fenced(r)})
+        names = ", ".join(f"{org}/{ns}" for org, ns in fenced)
         try:
-            async with go_rows_fence(go, ch=self._ch) as uncertain:
+            async with file_rows_fence(fenced, ch=self._ch) as uncertain:
                 now = _now()
-                rows = [{**r, "created_at": now} if _is_live_go(r) else r for r in rows]
+                rows = [{**r, "created_at": now} if _is_fenced(r) else r for r in rows]
                 # no deadline of its own: the fence bounds the send
                 with rmt_carry.claim_writes(math.inf) as unanswered:
                     try:
@@ -148,13 +155,13 @@ class CodeRepoBase:
                         uncertain(bool(unanswered))
                         raise
         except (FenceUnavailableError, LeaseUnavailable) as e:
-            logger.warning("code_files: the Go-rows fence of %s is held: %s", names, e)
-            raise GoRowsHeld(f"the Go-rows fence of {names} is held: {caller_text(e)}") from e
+            logger.warning("code_files: the file-rows fence of %s is held: %s", names, e)
+            raise FileRowsHeld(f"the file-rows fence of {names} is held: {caller_text(e)}") from e
         except Exception as e:
             if not await self._passes(e):
                 raise
-            logger.warning("code_files: the Go-row insert of %s is held: %s", names, e)
-            raise GoRowsHeld(f"the Go-row insert of {names} failed: {caller_text(e)}") from e
+            logger.warning("code_files: the file-row insert of %s is held: %s", names, e)
+            raise FileRowsHeld(f"the file-row insert of {names} failed: {caller_text(e)}") from e
 
     async def _passes(self, error: Exception) -> bool:
         """An insert failure the same insert may not meet later: a deadline (the fence's
