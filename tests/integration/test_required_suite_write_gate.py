@@ -38,6 +38,7 @@ from server.settings import settings
 from tests.integration._eventually import wait_until
 from tests.integration._memory import retire_reversibly
 from tests.integration._resources import unique_org
+from tests.integration._suite_reads import SuiteReads
 from tests.integration.test_curator_draft_candidate import KEY as DRAFT_KEY
 from tests.integration.test_curator_draft_candidate import _Namespace, _seed
 from tests.integration.test_proposal_checks_requirement import (
@@ -563,22 +564,9 @@ async def test_a_suite_read_that_fails_refuses_the_write_and_commits_nothing(
     assert await _kept()
 
 
-async def _statements(ch: Any, tag: str) -> dict[str, int]:
-    """How many statements tagged `tag` read the suites and their result sets."""
-    await ch.execute("SYSTEM FLUSH LOGS query_log")
-    rows = await ch.query_all(
-        "SELECT countIf(positionCaseInsensitive(query, 'FROM loom.knowledge_suites ') > 0) AS suites, "
-        "countIf(positionCaseInsensitive(query, 'FROM loom.knowledge_suite_results') > 0) AS results "
-        "FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select' "
-        "AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))",
-        params={"tag": tag, "tag_sp": f"{tag} "},
-    )
-    return {"suites": int(rows[0]["suites"]), "results": int(rows[0]["results"])}
-
-
 @pytest.mark.slow
 async def test_writers_race_a_requirement_published_midway(
-    control_plane_url: str, connected: Any, reader: None
+    control_plane_url: str, connected: Any, reader: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a write that began after the publish of a requirement answered stores
     unchecked text under a covered key, when a write of an uncovered key is lost, when a
@@ -675,14 +663,15 @@ async def test_writers_race_a_requirement_published_midway(
     # One read of the suites for a write of an uncovered key and no read of the result
     # sets; one of each for a covered key.
     tag = f"suite-gate-{uuid.uuid4().hex}"
+    reads = SuiteReads(monkeypatch)
     set_query_tag(f"{tag}-free")
     await handle_memory_set(_free(-1))
     set_query_tag(f"{tag}-covered")
     with pytest.raises(ChecksRequiredError):
         await handle_memory_set(_free(-2).model_copy(update={"memory_key": f"{PREFIX}measured"}))
     set_query_tag("")
-    assert await _statements(connected, f"{tag}-free") == {"suites": 1, "results": 0}
-    assert await _statements(connected, f"{tag}-covered") == {"suites": 1, "results": 1}
+    assert await reads.of(connected, f"{tag}-free") == {"suites": 1, "results": 0}
+    assert await reads.of(connected, f"{tag}-covered") == {"suites": 1, "results": 1}
 
     # The added median: the same writes with a reader that reads nothing, interleaved.
     wired = suite_gate._reader

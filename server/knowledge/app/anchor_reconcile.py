@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import logging
 import time
 import uuid
 from collections import defaultdict
@@ -28,6 +29,7 @@ from server.code.app.anchor_reads import Cursor
 from server.core import org_registry
 from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
+from server.core.errors import caller_text
 from server.knowledge.app import anchoring, mark_writes
 from server.knowledge.app.anchor_pass import DIRTY_GRACE_S, AnchorPassResult
 from server.knowledge.app.anchoring import RevisionPlan, WaveReads
@@ -40,6 +42,8 @@ from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.document_parses import Currency
 from server.knowledge.store.documents import DocumentRow, ReconcileRow
 from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 FOCUS_PREFIX = "focus/"
 FOCUS_DOCS_MAX = 1_000  # not a setting: documents one focus item holds
@@ -125,7 +129,10 @@ async def reconcile(result: AnchorPassResult, *, until: float) -> None:
                 if await _org(org, result, until=until):
                     paging.append(org)
             except Exception as e:  # noqa: BLE001 — one org's failure never stops the others
-                result.failed(f"reconcile {org}: {e}", e, f"{org}:reconcile")
+                log.warning(
+                    "document anchors: reconcile %s failed: %s: %s", org, type(e).__name__, e
+                )
+                result.failed(f"reconcile {org}: {caller_text(e)}", e, f"{org}:reconcile")
         turn = paging
 
 

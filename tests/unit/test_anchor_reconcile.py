@@ -9,14 +9,17 @@ org's backfill then takes days), a first cycle that reaches repository documents
 org that pages again at once after a quiet cycle, a probe that walks the org's documents
 from the oldest, a focus item that names more than 1,000 documents or outlives its pass,
 focus items served past the pass's budget, a wave that reads more than 32 MiB of text, a
-wave whose plans each read their own parse record and targets, and a document that fails
-to plan without the pass counting the failure."""
+wave whose plans each read their own parse record and targets, a document that fails to
+plan without the pass counting the failure, and an org's failure that stops the other
+orgs or leaves its text out of the log."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import json
+import logging
 import time
 from datetime import datetime
 from types import SimpleNamespace
@@ -157,6 +160,43 @@ async def test_a_pass_pages_each_org_until_its_cycle_ends(
     assert probes == ["rested"]
     cur = await anchor_reconcile.reconcile_cursor(ORG).read()
     assert cur["after"] is None and cur["cycle_started_at"] == ""
+
+
+async def test_an_org_that_fails_joins_the_errors_by_kind_and_the_next_org_is_served(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The pass's errors hold the kind of an org's unexpected failure, the log its text,
+    and the org after it still gets its turn."""
+    served: list[str] = []
+
+    async def org(org: str, result: Any, *, until: float) -> bool:
+        served.append(org)
+        if org == ORG:
+            raise RuntimeError("cursor unread")
+        return False
+
+    async def orgs() -> list[str]:
+        return [ORG, "o2"]
+
+    async def refused() -> list[str]:
+        return []
+
+    noted: list[str] = []
+    monkeypatch.setattr(anchor_reconcile, "_orgs", orgs)
+    monkeypatch.setattr(anchor_reconcile, "_turns", itertools.count())
+    monkeypatch.setattr(org_registry, "work_refused", refused)
+    monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
+    monkeypatch.setattr(anchor_reconcile, "_org", org)
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
+    result = AnchorPassResult()
+    with caplog.at_level(logging.WARNING, logger=anchor_reconcile.log.name):
+        await anchor_reconcile.reconcile(result, until=float("inf"))
+    assert served == [ORG, "o2"]
+    assert result.errors == [f"reconcile {ORG}: RuntimeError"]
+    assert noted == [f"{ORG}:reconcile"]
+    assert [r.getMessage() for r in caplog.records if r.name == anchor_reconcile.log.name] == [
+        f"document anchors: reconcile {ORG} failed: RuntimeError: cursor unread"
+    ]
 
 
 async def test_an_org_rests_after_a_cycle_that_reparsed_nothing(
