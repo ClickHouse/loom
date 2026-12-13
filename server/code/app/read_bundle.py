@@ -131,7 +131,7 @@ async def handle(input: CodeReadInput, org: str, ns: str, started: float) -> Cod
 
     async def build() -> dict[str, Any]:
         async def attempt(_head: str) -> dict[str, Any]:
-            return await (reads.counts() if count else reads.bundle())
+            return await (reads.build_counts() if count else reads.build_bundle())
 
         payload, at, _kept = await at_stable_head(
             repo, org, ns, attempt, what="reading the bundle", head=head
@@ -333,7 +333,7 @@ class _Reads:
             f"'{self.prefix}' beside its own fields; send one from {least} to {most}"
         )
 
-    async def counts(self) -> dict[str, Any]:
+    async def build_counts(self) -> dict[str, Any]:
         """The scope's counts, not kept without a mirror: `fits` then costs the note that
         names the mirror's state, which a clone changes."""
         if not self.git_dir:
@@ -408,7 +408,7 @@ class _Reads:
             bound = self._bound(files, tokens, totals["widest_path"])
             return bundle.leaves_room(b, *self.skeleton(bundle_block=bound))
 
-    async def bundle(self) -> dict[str, Any]:
+    async def build_bundle(self) -> dict[str, Any]:
         b = self.budget
         with code_span("bundle.files"):
             rows, totals = await self.repo.files_under_prefix(
