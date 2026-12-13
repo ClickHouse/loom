@@ -50,11 +50,15 @@ class _StubCH:
 
 
 def test_user_scope_deletes_evidence_and_queue_by_user_id() -> None:
-    ch = _StubCH([3, 1])
+    ch = _StubCH([3, 1, 2])
     n = asyncio.run(memory_steps.delete_raw_evidence_by_user("o", "alice", ch=ch))
-    assert n == 4
+    assert n == 6
     tables = [sql.split("ALTER TABLE")[1].split()[0] for sql, _ in ch.execute_calls]
-    assert tables == ["loom.memory_evidence", "loom.memory_extraction_queue"]
+    assert tables == [
+        "loom.memory_evidence",
+        "loom.memory_extraction_queue",
+        "loom.memory_user_corrections",
+    ]
     for sql, params in ch.execute_calls:
         assert "DELETE" in sql and "user_id = {uid:String}" in sql
         assert params["uid"] == "alice" and params["org"] == "o"

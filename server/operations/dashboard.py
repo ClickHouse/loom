@@ -112,6 +112,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "knowledge.corrections.checkpoint",
             "knowledge.corrections.close",
             "knowledge.corrections.open",
+            # the Library searches its documents with knowledge.search
+            "knowledge.grep",
             "knowledge.outline",
             "knowledge.query",
             # an agent files a draft case; the suite's page lists it under Draft cases
@@ -189,6 +191,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.keys",
             # an SDK reads raw turns; an agent searches them through loom_search
             "memory.recall",
+            "memory.user_corrections.list",
             "observe.crystallize",
             "observe.record",
             "ops.capabilities",
@@ -200,7 +203,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     ),
     # ---- a platform's own administration
     dict.fromkeys(
-        ("org.create", "org.get", "org.list", "org.update"),
+        ("org.create", "org.delete", "org.get", "org.list", "org.update"),
         "a platform admin onboards orgs from the API or an SDK, on a deployment with a "
         "router; a self-hosted dashboard has no org directory to show",
     ),

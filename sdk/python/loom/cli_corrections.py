@@ -23,11 +23,11 @@ last line names the `--cursor` that lists the next page.
 `show` prints one correction as `knowledge.corrections.get` reads it: its state, result
 and reason, who opened it and which attempt it is, its limits, each input with its kind,
 reference and the revision read (an input you cannot read prints as its kind and "not
-readable by you"), one line a stage, who cancelled it, and each review call with whether
-you may make it now or the reason you may not. A stage's line holds its position and
-name, its outcome, how many references it read and how many are gaps (missing or not
-readable), how many external sources it names, its cost with who measured it (`$0.42
-reported`), and its reason.
+readable by you"), one line a stage, who cancelled it, for a rejected plan who rejected
+it and the reason, and each review call with whether you may make it now or the reason
+you may not. A stage's line holds its position and name, its outcome, how many
+references it read and how many are gaps (missing or not readable), how many external
+sources it names, its cost with who measured it (`$0.42 reported`), and its reason.
 
 For a correction that ends in a change plan, `show` then prints each change: its name,
 its action, the key and version it changes and who reads that row; a unified diff of the
@@ -379,8 +379,8 @@ def render_show(correction: Mapping[str, Any]) -> str:
     """One correction: its state, result and reason, its opener and attempt, its limits,
     each input, each stage, each change of its plan and each report an accept reached,
     with the plan's state and hash, who
-    cancelled it, accepted or rejected its plan, and each review call with whether it is
-    offered."""
+    cancelled it, accepted or rejected its plan, the reason a plan was rejected with, and
+    each review call with whether it is offered."""
     limits = correction.get("limits") or {}
     lines = [
         _line(correction.get("correction_id")),
@@ -414,6 +414,7 @@ def render_show(correction: Mapping[str, Any]) -> str:
         lines.append(f"  cancelled by    {_line(correction.get('decided_by') or '-')}")
     if correction.get("plan_state") == "rejected":
         lines.append(f"  rejected by     {_line(correction.get('decided_by') or '-')}")
+        lines.append(f"  reject reason   {_line(correction.get('decision_reason') or '-')}")
     if correction.get("plan_state") in ("applied", "partly_applied"):
         lines.append(f"  accepted by     {_line(correction.get('decided_by') or '-')}")
     lines.append("  review calls")

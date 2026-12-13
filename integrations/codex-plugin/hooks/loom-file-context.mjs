@@ -101,7 +101,8 @@ import {
   withHeld,
   withoutHeld,
 } from "../lib/file-context.mjs";
-import { readCache, resolveIndexedRepo } from "../lib/repo-scope.mjs";
+import { readCache } from "../lib/repo-due.mjs";
+import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { noRecallNow, offView } from "../lib/session-switches.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 

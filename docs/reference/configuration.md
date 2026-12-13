@@ -879,6 +879,14 @@ Erasure: saga recovery, reclaim, purge and the external backends it cascades to.
 | `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` | `int` | `67108864` | live | Bytes of conversation text after which `erasure.export` stops its `conversations` section, marked `truncated`; a page holds up to this plus the turn that crosses it. |
 | `LOOM_ERASURE_LEDGER_DAYS` | `int` | `89` | live | Days `loom.erasure_ledger` keeps each erasure under the Postgres authority: the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads). |
 
+### Org deletion
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_ORG_DELETE_GRACE_DAYS` | `int` | `30` | live | Days after an org's suspension before org.delete may delete it; `immediate` with a reason deletes it sooner. 0 = no grace. |
+| `LOOM_ORG_DELETE_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between passes of the org_delete job, which erases the rows of orgs being deleted; at least 600. |
+| `LOOM_ORG_DELETE_BATCH_ROWS` | `int` | `10000` | live | Rows one Postgres transaction of the org_delete job deletes, 100 to 10,000. |
+
 ### External erasure backends
 
 | Variable | Type | Default | Live | Meaning |
@@ -899,6 +907,7 @@ Fact extraction from messages and observed events.
 | `LOOM_MEMORY_CAPTURE_STRUCTURED_ANSWERS` | `bool` | `True` | live | Capture long / structured / enumerated assistant answers whole (not clipped at EXCERPT_LIMIT) so a positional follow-up resolves: at write time the prompt gains a structured-answer block and assistant-answer facts get a higher content_excerpt ceiling. The value column is untouched; takes effect only on (re-)ingest. |
 | `LOOM_MEMORY_EXTRACT_AGENT_LEARNINGS` | `bool` | `False` | live | Whether extraction files an assistant's rules about itself as learnings to review; a request can only turn it off. Turn on once every replica's build erases loom.learnings_supporters. |
 | `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES` | `bool` | `True` | live | Whether a model reads a coding plugin's session capture (a `source:` tag). false: such a capture makes no model call, so no model extracts a fact from its turns (the lowest cost). |
+| `LOOM_MEMORY_USER_CORRECTIONS_ENABLED` | `bool` | `True` | live | Whether session captures that declare it (the coding plugins) record user corrections; false records none anywhere, whatever a namespace's `user_corrections` switch says. |
 | `LOOM_MEMORY_EXTRACT_COMPACT_PROMPT_MAX_CHARS` | `int` | `1200` | live | Current messages totalling at most this many characters are extracted with the compact system prompt (every rule, the schema anchors a short statement can match, no structured-answer block); longer ones keep the full prompt. 0 turns it off. |
 | `LOOM_MEMORY_EXTRACT_EXISTING_SHORT_LIMIT` | `int` | `8` | live | Existing memories (fact rows only) an extraction in the compact-prompt tier (`memory_extract_compact_prompt_max_chars`) sees for update detection (sized on an extraction eval); 0 lets it see the caller's full limit. A longer transcript sees none: shown the namespace's facts, the extractor links later details to them instead of writing them. |
 | `LOOM_MEMORY_EXTRACT_VERIFY_TIMEOUT_S` | `float` | `45.0` | live | Seconds one durability-check call (`memory_extract_verify_models`) may take; a timeout keeps every fact. |

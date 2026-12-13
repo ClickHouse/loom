@@ -19,12 +19,12 @@ import {
   nameSlug,
   namesRemote,
   ownIndexed,
-  readCache,
   remoteAt,
   repoLookupOutcome,
   resolveIndexedRepo,
   scopeKey,
 } from "../lib/repo-scope.mjs";
+import { readCache } from "../lib/repo-due.mjs";
 import { matchNoteLine, notIndexedLine } from "../lib/session-start.mjs";
 import { repoIdentity, resolveRemote, resolveScope } from "../lib/loom-client.mjs";
 

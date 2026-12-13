@@ -81,10 +81,10 @@ async with Agent("acme", "support", "review-bot") as agent:
 code op is callable by name or through `loom_op`:
 `loom_op {"op": "code.index_status", "arguments": {"namespace": "code-myrepo"}}`. These
 are served over HTTP and the SDKs only: `code.outcome`, `code.changed_paths`,
-`code.hook_events`, `code.refresh`, `code.reindex`, `code.calibrate`, `code.context_packs`,
-`code.coverage.watch`, `code.coverage.unwatch`, `code.scip_ingest`, `code.scip_status`;
-`LOOM_MCP_CODE_UPLOAD_TOOLS=true` serves the last two over MCP as well. An op's MCP tool
-name is `loom_` plus its name with dots as underscores. Toolsets:
+`code.hook_events`, `code.agent_use`, `code.refresh`, `code.reindex`, `code.calibrate`,
+`code.context_packs`, `code.coverage.watch`, `code.coverage.unwatch`, `code.scip_ingest`,
+`code.scip_status`; `LOOM_MCP_CODE_UPLOAD_TOOLS=true` serves the last two over MCP as
+well. An op's MCP tool name is `loom_` plus its name with dots as underscores. Toolsets:
 [MCP reference](../../reference/mcp.md#toolsets).
 
 **CLI.** There is no client CLI for the read ops. `loom code …` (`init`, `backfill`,
@@ -721,21 +721,21 @@ exists. These call shapes are not captured output from a document/code qualifica
 
 ## Structure and change
 
-| Op                      | Use it when                                                                                                                                                                     |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.callers`          | who calls this, `depth` hops; an override also reports the base declaration's callers; with `repo_group`, callers in the group's other repositories through contracts           |
-| `code.callees`          | what this calls, `depth` hops                                                                                                                                                   |
-| `code.diagram`          | a Mermaid diagram from the index: `module` (directories and the calls between them) or `calls` (a symbol's callers and callees)                                                 |
-| `code.impact`           | blast radius of a symbol, or of `files` / a `diff`: callers, tests reaching the change, co-change partners; with `repo_group`, the group's repositories that consume the change |
-| `code.test_gate`        | which tests a change obliges, which touched definitions a coverage run measured unexecuted, and which the index links no test to                                                |
-| `code.tests_for`        | which tests cover something                                                                                                                                                     |
-| `code.test_home`        | where a new test belongs                                                                                                                                                        |
-| `code.coverage_claim`   | "is this already tested?"                                                                                                                                                       |
-| `code.verify`           | check one closed-form claim ("A calls B", "X overrides Y") against the index                                                                                                    |
-| `code.verify_citations` | resolve every `path:line` / symbol citation in a draft before sending it                                                                                                        |
-| `code.path_guards`      | the conditions that stand on the call path between two symbols                                                                                                                  |
-| `code.examples`         | real call sites of a symbol                                                                                                                                                     |
-| `code.setting_facts`    | what the tree says about one ClickHouse setting (declaration, change history, CI randomization); meaningful only for a ClickHouse source tree                                   |
+| Op                      | Use it when                                                                                                                                                                                                   |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.callers`          | who calls this, `depth` hops; an override also reports the base declaration's callers; with `repo_group`, callers in the group's other repositories through contracts                                         |
+| `code.callees`          | what this calls, `depth` hops                                                                                                                                                                                 |
+| `code.diagram`          | a Mermaid diagram from the index: `module` (directories and the calls between them), `calls` (a symbol's callers and callees) or `service` (a repository group's repositories and the contracts between them) |
+| `code.impact`           | blast radius of a symbol, or of `files` / a `diff`: callers, tests reaching the change, co-change partners; with `repo_group`, the group's repositories that consume the change                               |
+| `code.test_gate`        | which tests a change obliges, which touched definitions a coverage run measured unexecuted, and which the index links no test to                                                                              |
+| `code.tests_for`        | which tests cover something                                                                                                                                                                                   |
+| `code.test_home`        | where a new test belongs                                                                                                                                                                                      |
+| `code.coverage_claim`   | "is this already tested?"                                                                                                                                                                                     |
+| `code.verify`           | check one closed-form claim ("A calls B", "X overrides Y") against the index                                                                                                                                  |
+| `code.verify_citations` | resolve every `path:line` / symbol citation in a draft before sending it                                                                                                                                      |
+| `code.path_guards`      | the conditions that stand on the call path between two symbols                                                                                                                                                |
+| `code.examples`         | real call sites of a symbol                                                                                                                                                                                   |
+| `code.setting_facts`    | what the tree says about one ClickHouse setting (declaration, change history, CI randomization); meaningful only for a ClickHouse source tree                                                                 |
 
 `code.callers` / `code.callees` take `min_confidence` to drop parser-tier edges below a
 grade (compiler edges are always 1.0) and `include_ambiguous` to add the call sites the
@@ -816,20 +816,34 @@ before it answers, and escapes every label.
   with the first eight of them. A symbol node carries its `path:line`, a file that holds
   two or more drawn symbols is a subgraph, and a symbol the index does not define is an
   external node.
+- `kind: "service"` draws the repositories of the repository group `repo_group` and the
+  contracts between them: a dotted edge from a repository to each one whose HTTP routes
+  it calls, whose protobuf, Thrift or GraphQL types it uses, or whose published package
+  it imports, labelled `HTTP`, `IDL` or `package` with the call sites summed over the
+  routes, types or packages it reaches. A `namespace` you set must be a member, and its
+  node is highlighted. A repository node carries no path or line, `as_of` lists each
+  member's indexed commit, and `tier` is `contract` when an edge is drawn, `""` for a
+  group with none. The diagram is always a lower bound (`contract_match`,
+  `deployment_unknown`): a gateway, a rewrite, a dynamic URL or a client the index does
+  not extract hides an edge. A group with a member you cannot read is refused as for the
+  other group reads ([repository groups](repository-groups.md#a-groups-services)).
 
 `max_nodes` (default 60, at most 200) and `max_edges` (default 120, at most 400) cap the
 drawing. The nodes past the cap fold into one "N more not shown" node, and `omitted_nodes`
 and `omitted_edges` count what was not drawn; a module diagram too wide for `max_nodes`
 is drawn a level shallower first. A reply is also cut to fit the 48,000 characters an MCP
 client takes inline. `summary` says what was cut and, when something was, the lever still
-open: a narrower `prefix`, `direction` or `depth`, or a higher `max_nodes`. A dotted edge
-is one whose best call site is name-resolved below confidence 0.8. `node_index` lists
-each node's Mermaid id, label, path, line and symbol id.
+open: a narrower `prefix`, `direction` or `depth`, or a higher `max_nodes` or `max_edges`.
+In a module or calls diagram, a dotted edge is one whose best call site is name-resolved
+below confidence 0.8. `node_index` lists each node's Mermaid id, label, path, line and
+symbol id.
 
 A reply is kept per indexed commit and graph state, so a second identical call answers
 from that store with `cached: true` and reads no graph rows. A compiler tier landing or a
 name-table repair at the same commit draws the diagram again, and a reply drawn while a
-read degraded is not kept.
+read degraded is not kept. A service diagram is kept for 5 minutes by the server that drew
+it, keyed by every member's graph state, so a member that ingests draws it again; the
+group is authorized on every call before that store is read.
 
 ```bash
 curl -fsS -X POST "$LOOM_BASE_URL/v1/code.diagram" \
@@ -1105,24 +1119,25 @@ no GitHub call; a title alone never reads as a duplicate.
 
 ## Status and administration
 
-| Op                      | Role   | Returns                                                                                                                                                                                                              |
-| ----------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.repos`            | viewer | readable entries with freshness, access and bootstrap stage; `repo` / `repos` narrow it to one checkout (a fork named by its `github.com` URL resolves to its parent's index)                                        |
-| `code.index_status`     | viewer | watermarks, lags, tiers, `commit_coverage` ([freshness.md](freshness.md#is-one-commit-in-every-tier))                                                                                                                |
-| `code.coverage`         | viewer | per-language files, chunks, symbols per tier, edges, and `gaps` — what the index does not know                                                                                                                       |
-| `code.index_errors`     | viewer | files the indexer failed on                                                                                                                                                                                          |
-| `code.recent_commits`   | viewer | recently ingested commits                                                                                                                                                                                            |
-| `code.context_packs`    | viewer | stored PR packs                                                                                                                                                                                                      |
-| `code.outcome`          | viewer | records what you did with a result (`opened_file`, `used_in_answer`, `fell_back_grep`, `ignored`)                                                                                                                    |
-| `code.changed_paths`    | viewer | the paths that differ between a commit your checkout holds and the indexed commit, from this host's mirror; `known: false` with a `reason` when the list is not complete                                             |
-| `code.hook_events`      | viewer | records what a code hook decided about the local reads and searches of one session ([agent-use.md](agent-use.md#what-a-code-hook-records), [`code.hook_events`](../../reference/operations/code.md#codehook_events)) |
-| `code.coverage.watch`   | viewer | a `code.coverage.ready` task event on your inbox once a commit is covered; needs writer on the inbox's owner namespace                                                                                               |
-| `code.coverage.unwatch` | viewer | drops a pending watch                                                                                                                                                                                                |
-| `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                                                         |
-| `code.refresh`          | writer | trigger an ingest pass now ([freshness.md](freshness.md#pushing-freshness-from-ci))                                                                                                                                  |
-| `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                                                                                |
-| `code.reindex`          | admin  | move an indexed namespace's ingest watermark to a commit                                                                                                                                                             |
-| `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                                                                              |
+| Op                      | Role   | Returns                                                                                                                                                                                                                                                         |
+| ----------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.repos`            | viewer | readable entries with freshness, access and bootstrap stage; `repo` / `repos` narrow it to one checkout (a fork named by its `github.com` URL resolves to its parent's index)                                                                                   |
+| `code.index_status`     | viewer | watermarks, lags, tiers, `commit_coverage` ([freshness.md](freshness.md#is-one-commit-in-every-tier))                                                                                                                                                           |
+| `code.coverage`         | viewer | per-language files, chunks, symbols per tier, edges, and `gaps` — what the index does not know                                                                                                                                                                  |
+| `code.index_errors`     | viewer | files the indexer failed on                                                                                                                                                                                                                                     |
+| `code.recent_commits`   | viewer | recently ingested commits                                                                                                                                                                                                                                       |
+| `code.context_packs`    | viewer | stored PR packs                                                                                                                                                                                                                                                 |
+| `code.outcome`          | viewer | records what you did with a result (`opened_file`, `used_in_answer`, `fell_back_grep`, `ignored`)                                                                                                                                                               |
+| `code.changed_paths`    | viewer | the paths that differ between a commit your checkout holds and the indexed commit, from this host's mirror; `known: false` with a `reason` when the list is not complete                                                                                        |
+| `code.hook_events`      | viewer | records what a code hook decided about the local reads and searches of one session ([agent-use.md](agent-use.md#what-a-code-hook-records), [`code.hook_events`](../../reference/operations/code.md#codehook_events))                                            |
+| `code.agent_use`        | viewer | how coding agents used the index, per repository, client and week: counts only, for a repository, a group or every repository you read ([agent-use.md](agent-use.md#the-adoption-report), [`code.agent_use`](../../reference/operations/code.md#codeagent_use)) |
+| `code.coverage.watch`   | viewer | a `code.coverage.ready` task event on your inbox once a commit is covered; needs writer on the inbox's owner namespace                                                                                                                                          |
+| `code.coverage.unwatch` | viewer | drops a pending watch                                                                                                                                                                                                                                           |
+| `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                                                                                                    |
+| `code.refresh`          | writer | trigger an ingest pass now ([freshness.md](freshness.md#pushing-freshness-from-ci))                                                                                                                                                                             |
+| `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                                                                                                                           |
+| `code.reindex`          | admin  | move an indexed namespace's ingest watermark to a commit                                                                                                                                                                                                        |
+| `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                                                                                                                         |
 
 Each `code.repos` row names its repository's `default_branch`: the branch the remote's
 HEAD named when this host cloned the mirror. It is empty when this host keeps no mirror

@@ -45,7 +45,7 @@ docker ps --filter "name=^ch-$(basename "$PWD")$" --format '{{.Names}} {{.Ports}
 curl -s "http://loom:loomdev@localhost:18123/?query=SELECT+count()+FROM+system.tables+WHERE+database='loom'"   # 0 before the first migrate
 ```
 
-The script refuses a port that is already taken (pick others and re-run), so a failed start cannot hand your migrations to another server. Remove it when done: `docker rm -f "ch-$(basename "$PWD")"`.
+The script refuses a port that is already taken (pick others and re-run), so a failed start cannot hand your migrations to another server. Remove it when done: `docker rm -f -v "ch-$(basename "$PWD")"` (the image keeps its data in an anonymous volume, which `docker rm -f` alone leaves on the disk).
 
 Keep a list of every container, compose project and volume you start, and remove exactly those, by full name. Never clean up by a pattern (`docker ps --filter name=loom-local-`, `cht-*`): other sessions on the same machine start containers with the same prefixes.
 

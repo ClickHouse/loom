@@ -14,6 +14,12 @@ type AdminUsersInput = wire.AdminUsersInput
 // AdminUsersOutput is the response from admin.users.
 type AdminUsersOutput = wire.AdminUsersOutput
 
+// AgentUseNote is a model used by Loom operations.
+type AgentUseNote = wire.AgentUseNote
+
+// AgentUseRow is a model used by Loom operations.
+type AgentUseRow = wire.AgentUseRow
+
 // AgentsConnectedInput is the request to agents.connected.
 type AgentsConnectedInput = wire.AgentsConnectedInput
 
@@ -226,6 +232,12 @@ type CitedChunk = wire.CitedChunk
 
 // CitedDocument is a model used by Loom operations.
 type CitedDocument = wire.CitedDocument
+
+// CodeAgentUseInput is the request to code.agent_use.
+type CodeAgentUseInput = wire.CodeAgentUseInput
+
+// CodeAgentUseOutput is the response from code.agent_use.
+type CodeAgentUseOutput = wire.CodeAgentUseOutput
 
 // CodeAskInput is the request to code.ask.
 type CodeAskInput = wire.CodeAskInput
@@ -1226,6 +1238,9 @@ type DiagramNode = wire.DiagramNode
 // DigestRow is a model used by Loom operations.
 type DigestRow = wire.DigestRow
 
+// DirectoryPrefix is a model used by Loom operations.
+type DirectoryPrefix = wire.DirectoryPrefix
+
 // DocumentChecksHeld is a model used by Loom operations.
 type DocumentChecksHeld = wire.DocumentChecksHeld
 
@@ -1234,6 +1249,9 @@ type DocumentChunks = wire.DocumentChunks
 
 // DocumentCount is a model used by Loom operations.
 type DocumentCount = wire.DocumentCount
+
+// DocumentCurrent is a model used by Loom operations.
+type DocumentCurrent = wire.DocumentCurrent
 
 // DocumentDecisions is a model used by Loom operations.
 type DocumentDecisions = wire.DocumentDecisions
@@ -1453,6 +1471,9 @@ type GrantsUnshareAgentOutput = wire.GrantsUnshareAgentOutput
 
 // GrepDependency is a model used by Loom operations.
 type GrepDependency = wire.GrepDependency
+
+// GrepLine is a model used by Loom operations.
+type GrepLine = wire.GrepLine
 
 // GuidanceFreshness is a model used by Loom operations.
 type GuidanceFreshness = wire.GuidanceFreshness
@@ -1810,6 +1831,12 @@ type KnowledgeGetInput = wire.KnowledgeGetInput
 
 // KnowledgeGetOutput is the response from knowledge.get.
 type KnowledgeGetOutput = wire.KnowledgeGetOutput
+
+// KnowledgeGrepInput is the request to knowledge.grep.
+type KnowledgeGrepInput = wire.KnowledgeGrepInput
+
+// KnowledgeGrepOutput is the response from knowledge.grep.
+type KnowledgeGrepOutput = wire.KnowledgeGrepOutput
 
 // KnowledgeIngestCancelInput is the request to knowledge.ingest_cancel.
 type KnowledgeIngestCancelInput = wire.KnowledgeIngestCancelInput
@@ -2330,6 +2357,9 @@ type LearningsReviewInput = wire.LearningsReviewInput
 // LearningsReviewOutput is the response from learnings.review.
 type LearningsReviewOutput = wire.LearningsReviewOutput
 
+// LineRange is a model used by Loom operations.
+type LineRange = wire.LineRange
+
 // LineageAuditEvent is a model used by Loom operations.
 type LineageAuditEvent = wire.LineageAuditEvent
 
@@ -2353,6 +2383,9 @@ type LiveSourceRef = wire.LiveSourceRef
 
 // LostName is a model used by Loom operations.
 type LostName = wire.LostName
+
+// MCPUse is a model used by Loom operations.
+type MCPUse = wire.MCPUse
 
 // MemoryAgentsListInput is the request to memory.agents_list.
 type MemoryAgentsListInput = wire.MemoryAgentsListInput
@@ -3020,6 +3053,12 @@ type MemoryUpdateInput = wire.MemoryUpdateInput
 // MemoryUpdateOutput is the response from memory.update.
 type MemoryUpdateOutput = wire.MemoryUpdateOutput
 
+// MemoryUserCorrectionsListInput is the request to memory.user_corrections.list.
+type MemoryUserCorrectionsListInput = wire.MemoryUserCorrectionsListInput
+
+// MemoryUserCorrectionsListOutput is the response from memory.user_corrections.list.
+type MemoryUserCorrectionsListOutput = wire.MemoryUserCorrectionsListOutput
+
 // MemoryVerifyInput is the request to memory.verify.
 type MemoryVerifyInput = wire.MemoryVerifyInput
 
@@ -3356,6 +3395,12 @@ type OrgCreateInput = wire.OrgCreateInput
 // OrgCreateOutput is the response from org.create.
 type OrgCreateOutput = wire.OrgCreateOutput
 
+// OrgDeleteInput is the request to org.delete.
+type OrgDeleteInput = wire.OrgDeleteInput
+
+// OrgDeleteOutput is the response from org.delete.
+type OrgDeleteOutput = wire.OrgDeleteOutput
+
 // OrgGetInput is the request to org.get.
 type OrgGetInput = wire.OrgGetInput
 
@@ -3403,6 +3448,9 @@ type OrgUpdateOutput = wire.OrgUpdateOutput
 
 // OtherClaim is a model used by Loom operations.
 type OtherClaim = wire.OtherClaim
+
+// Outcomes is a model used by Loom operations.
+type Outcomes = wire.Outcomes
 
 // OutlineCommunity is a model used by Loom operations.
 type OutlineCommunity = wire.OutlineCommunity
@@ -3698,8 +3746,14 @@ type QueryResultColumn = wire.QueryResultColumn
 // QuerySnapshot is a model used by Loom operations.
 type QuerySnapshot = wire.QuerySnapshot
 
+// Ratio is a model used by Loom operations.
+type Ratio = wire.Ratio
+
 // ReaderPolicy is a model used by Loom operations.
 type ReaderPolicy = wire.ReaderPolicy
+
+// ReasonCount is a model used by Loom operations.
+type ReasonCount = wire.ReasonCount
 
 // RecallByAgent is a model used by Loom operations.
 type RecallByAgent = wire.RecallByAgent
@@ -4334,6 +4388,9 @@ type TaxonomyCommunity = wire.TaxonomyCommunity
 // TaxonomyEntry is a model used by Loom operations.
 type TaxonomyEntry = wire.TaxonomyEntry
 
+// TopPath is a model used by Loom operations.
+type TopPath = wire.TopPath
+
 // TrackerAnswerInput is the request to tracker.answer.
 type TrackerAnswerInput = wire.TrackerAnswerInput
 
@@ -4501,6 +4558,15 @@ type UsageRung = wire.UsageRung
 
 // UseGuidance is a model used by Loom operations.
 type UseGuidance = wire.UseGuidance
+
+// UserCorrectionEvent is a model used by Loom operations.
+type UserCorrectionEvent = wire.UserCorrectionEvent
+
+// UserCorrectionsListInput is a model used by Loom operations.
+type UserCorrectionsListInput = wire.UserCorrectionsListInput
+
+// UserCorrectionsListOutput is a model used by Loom operations.
+type UserCorrectionsListOutput = wire.UserCorrectionsListOutput
 
 // UserNamespaceGrant is a model used by Loom operations.
 type UserNamespaceGrant = wire.UserNamespaceGrant
@@ -5058,6 +5124,19 @@ func (s CalibrationService) Get(ctx context.Context, opts ...Option[CalibrationG
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CalibrationGetOutput](s.client, ctx, "calibration.get", in)
+}
+
+// AgentUse calls code.agent_use.
+// Use WithInput to supply additional request fields.
+func (s CodeService) AgentUse(ctx context.Context, opts ...Option[CodeAgentUseInput]) (*CodeAgentUseOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeAgentUseOutput](s.client, ctx, "code.agent_use", in)
 }
 
 // Ask calls code.ask.
@@ -7348,6 +7427,20 @@ func (s KnowledgeService) Get(ctx context.Context, sourceURI string, opts ...Opt
 	return callOperation[KnowledgeGetOutput](s.client, ctx, "knowledge.get", in)
 }
 
+// Grep calls knowledge.grep.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) Grep(ctx context.Context, pattern string, opts ...Option[KnowledgeGrepInput]) (*KnowledgeGrepOutput, error) {
+	in := applyOptions(opts)
+	in.Pattern = pattern
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeGrepOutput](s.client, ctx, "knowledge.grep", in)
+}
+
 // Ingest calls knowledge.ingest.
 func (s KnowledgeService) Ingest(ctx context.Context, in KnowledgeIngestInput) (*KnowledgeIngestOutput, error) {
 	if in.Agent == nil && s.client.identity.Agent != "" {
@@ -9488,6 +9581,19 @@ func (s MemoryService) UpdateByID(ctx context.Context, memoryID string, opts ...
 	return callOperation[MemoryUpdateByIDOutput](s.client, ctx, "memory.update_by_id", in)
 }
 
+// UserCorrectionsList calls memory.user_corrections.list.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) UserCorrectionsList(ctx context.Context, opts ...Option[MemoryUserCorrectionsListInput]) (*MemoryUserCorrectionsListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryUserCorrectionsListOutput](s.client, ctx, "memory.user_corrections.list", in)
+}
+
 // Verify calls memory.verify.
 // Use WithInput to supply additional request fields.
 func (s MemoryService) Verify(ctx context.Context, opts ...Option[MemoryVerifyInput]) (*MemoryVerifyOutput, error) {
@@ -10090,6 +10196,14 @@ func (s OrgService) Create(ctx context.Context, name string, opts ...Option[OrgC
 	in := applyOptions(opts)
 	in.Name = name
 	return callOperation[OrgCreateOutput](s.client, ctx, "org.create", in)
+}
+
+// Delete calls org.delete.
+// Use WithInput to supply additional request fields.
+func (s OrgService) Delete(ctx context.Context, name string, opts ...Option[OrgDeleteInput]) (*OrgDeleteOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	return callOperation[OrgDeleteOutput](s.client, ctx, "org.delete", in)
 }
 
 // Get calls org.get.
@@ -11572,6 +11686,7 @@ var operationPolicies = map[string]operationPolicy{
 	"blacklist.remove":                       {idempotent: true, readOnly: false},
 	"blacklist.sweep":                        {idempotent: true, readOnly: false},
 	"calibration.get":                        {idempotent: true, readOnly: true},
+	"code.agent_use":                         {idempotent: true, readOnly: true},
 	"code.ask":                               {idempotent: true, readOnly: true},
 	"code.backport_gap":                      {idempotent: true, readOnly: true},
 	"code.backport_gaps":                     {idempotent: true, readOnly: true},
@@ -11737,6 +11852,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.gaps.draft":                   {idempotent: true, readOnly: false},
 	"knowledge.gaps.list":                    {idempotent: true, readOnly: false},
 	"knowledge.get":                          {idempotent: true, readOnly: true},
+	"knowledge.grep":                         {idempotent: true, readOnly: true},
 	"knowledge.ingest":                       {idempotent: false, readOnly: false},
 	"knowledge.ingest_cancel":                {idempotent: true, readOnly: false},
 	"knowledge.ingest_status":                {idempotent: true, readOnly: true},
@@ -11896,6 +12012,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.unpin":                           {idempotent: true, readOnly: false},
 	"memory.update":                          {idempotent: false, readOnly: false},
 	"memory.update_by_id":                    {idempotent: true, readOnly: false},
+	"memory.user_corrections.list":           {idempotent: true, readOnly: true},
 	"memory.verify":                          {idempotent: true, readOnly: false},
 	"memory_schema.approve":                  {idempotent: false, readOnly: false},
 	"memory_schema.list":                     {idempotent: true, readOnly: true},
@@ -11943,6 +12060,7 @@ var operationPolicies = map[string]operationPolicy{
 	"ops.projection_failures.resolve":        {idempotent: true, readOnly: false},
 	"ops.projection_failures.retry":          {idempotent: true, readOnly: false},
 	"org.create":                             {idempotent: true, readOnly: false},
+	"org.delete":                             {idempotent: true, readOnly: false},
 	"org.get":                                {idempotent: true, readOnly: false},
 	"org.list":                               {idempotent: true, readOnly: false},
 	"org.model_calls":                        {idempotent: true, readOnly: false},

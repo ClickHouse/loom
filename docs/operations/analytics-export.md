@@ -168,7 +168,8 @@ empty.
 
 The job reads ClickHouse with the release's Secret, settings, `extraEnv` and
 `extraVolumes`, as the web pods do, and writes nothing to it. A failed run shows as a
-failed Job; alert on the CronJob's last successful run being more than a day old.
+failed Job; alert on the CronJob's last successful run being more than a day old
+([watch](monitoring.md#watch)).
 
 A day whose run fails every attempt, or that misses its start window
 (`startingDeadlineSeconds`, one hour), is not exported later on its own: the next run

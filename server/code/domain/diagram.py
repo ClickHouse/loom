@@ -1,7 +1,7 @@
-"""What code.diagram draws before it is Mermaid text: each kind's graph from index rows,
-the caps that fold what does not fit into one "N more not shown" node, and the one-line
-summary of what was cut and how to narrow. Pure: the handler reads the rows and renders
-the text with `server/code/domain/mermaid.py`.
+"""What code.diagram draws before it is Mermaid text: each kind's graph from index rows
+(a repository group's contract edges for `service`), the caps that fold what does not fit
+into one "N more not shown" node, and the one-line summary of what was cut and how to
+narrow. Pure: the handler reads the rows and renders the text with `server/code/domain/mermaid.py`.
 
 Nodes and edges are kept in keep order, the order each kind's caps rank them in, so the
 reply-size fit (`trim`) drops the weakest from the end.
@@ -9,12 +9,19 @@ reply-size fit (`trim`) drops the weakest from the end.
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple
 
-from server.code.domain.index.epistemic import CAUSE_TREESITTER, CAUSE_TRUNCATED, CAUSES
+from server.code.domain.contracts import MATCH_IDL, MATCH_PACKAGE, MATCH_ROUTE, ContractEdge
+from server.code.domain.index.epistemic import (
+    CAUSE_CONTRACT_MATCH,
+    CAUSE_DEPLOYMENT_UNKNOWN,
+    CAUSE_TREESITTER,
+    CAUSE_TRUNCATED,
+    CAUSES,
+)
 from server.code.domain.mermaid import (
     LABEL_MAX,
     SUBGRAPHS_MAX,
@@ -36,14 +43,16 @@ DIAGRAM_CAUSES: tuple[str, ...] = (
     CAUSE_MODULE_EDGES_SKIPPED,
     CAUSE_MODULE_EDGES_CAPPED,
 )
-# Every cause a code.diagram reply may carry, and every `tier` besides "".
-REPLY_CAUSES: tuple[str, ...] = (*CAUSES, *DIAGRAM_CAUSES)
-REPLY_TIERS: tuple[str, ...] = ("scip", "treesitter", "mixed")
+# Every cause a code.diagram reply may carry, and every `tier` besides "": the service
+# kind's are the cross-repository leg's (`contract_match` is an envelope cause already).
+REPLY_CAUSES: tuple[str, ...] = (*CAUSES, *DIAGRAM_CAUSES, CAUSE_DEPLOYMENT_UNKNOWN)
+REPLY_TIERS: tuple[str, ...] = ("scip", "treesitter", "mixed", "contract")
 
 MODULE_DEPTH = 2  # directory levels a module diagram draws by default
 CALLS_DEPTH = 1  # hops a calls diagram walks by default
 CALLS_DEPTH_TOP = 3  # the walk's own bound (code.callers' `depth`)
 MAX_NODES_TOP = 200  # not a setting: `max_nodes`' input bound, which the summary names
+MAX_EDGES_TOP = 400  # not a setting: `max_edges`' input bound, which the summary names
 # not a setting: the module diagram's latency bound; a scope of more files draws no edges.
 MODULE_EDGE_FILES_MAX = 20_000
 # not a setting: rows of the module edge read (directory, callee), strongest first.
@@ -78,6 +87,7 @@ class DiagramGraph:
     direction: Direction = "LR"
     title: str = ""  # the summary's head, before the counts
     noun: tuple[str, str] = ("node", "nodes")  # what the summary counts the nodes as
+    edge_noun: tuple[str, str] = ("edge", "edges")  # and the edges
     more_noun: str = ""  # what the `more` node says it stands for ("directories")
     edge_note: str = ""  # after the summary's edge count
     notes: list[str] = field(default_factory=list)
@@ -103,13 +113,13 @@ class DiagramGraph:
 
     @property
     def tier(self) -> str:
-        """scip when every drawn edge is compiler-resolved, treesitter when none is,
-        mixed otherwise, '' with no edge."""
+        """scip when every drawn edge is compiler-resolved, contract when every one is a
+        contract match, treesitter when none is either, mixed otherwise, '' with no edge."""
         tiers = set().union(*(self.edge_tiers.get((e.src, e.dst), ()) for e in self.edges))
         if not tiers:
             return ""
-        if tiers == {"scip"}:
-            return "scip"
+        if len(tiers) == 1 and (only := next(iter(tiers))) in REPLY_TIERS:
+            return only
         return "mixed" if "scip" in tiers else "treesitter"
 
 
@@ -147,7 +157,7 @@ def summary_for(graph: DiagramGraph) -> str:
     the levers still open; at most SUMMARY_MAX characters. Past that the head is cut and
     the levers stay whole, since a cut path would name a prefix that matches nothing."""
     nodes = _count(len(graph.nodes), *graph.noun)
-    edges = _count(len(graph.edges), "edge", "edges")
+    edges = _count(len(graph.edges), *graph.edge_noun)
     text = f"{graph.title}: {nodes}, {edges}{graph.edge_note}"
     clauses = list(graph.notes)
     if graph.fit_nodes or graph.fit_edges:
@@ -636,6 +646,89 @@ def _site_count(sites: Sequence[Site]) -> int:
 
 def _sites_label(sites: int) -> str:
     return f"{sites:,} calls" if sites > 1 else ""
+
+
+# ---- service --------------------------------------------------------------------------
+
+# How a service edge's label names its contract kind; another kind is shown as stored.
+SERVICE_KIND_WORDS = {MATCH_ROUTE: "HTTP", MATCH_IDL: "IDL", MATCH_PACKAGE: "package"}
+
+
+def service_graph(
+    edges: Iterable[ContractEdge],
+    members: Sequence[str],
+    *,
+    group: str,
+    lead: str,
+    max_nodes: int,
+    max_edges: int,
+) -> DiagramGraph:
+    """The service diagram of repository group `group`: one node per member, `lead` (the
+    member the request named, '' for none) touched, and one dotted edge per (consumer,
+    provider, contract kind), from the consumer to the provider, labelled with the kind
+    and its sites summed over the contract's keys. Members rank by `lead` first, then by
+    the sites on their edges, then by name; past `max_nodes` the rest fold into the
+    `more` node. Edges rank by sites; past `max_edges` the rest are counted. Every edge
+    is a static match, so the diagram is a lower bound."""
+    sites: Counter[tuple[str, str, str]] = Counter()
+    for e in edges:
+        sites[(e.src_ns, e.dst_ns, e.kind)] += e.count
+    weight: Counter[str] = Counter()
+    for (src, dst, _), n in sites.items():
+        weight[src] += n
+        weight[dst] += n
+    ranked = sorted(members, key=lambda m: (m != lead, -weight[m], m))
+    folded = 0
+    if len(ranked) > max_nodes:
+        folded = len(ranked) - max_nodes + 1  # the `more` node takes the last place
+        ranked = ranked[: max_nodes - 1]
+    kept = set(ranked)
+    inside = sorted(
+        ((key, n) for key, n in sites.items() if key[0] in kept and key[1] in kept),
+        key=lambda kn: (-kn[1], kn[0]),
+    )
+    drawn = inside[:max_edges]
+    capped_edges = len(inside) - len(drawn)
+    omitted_edges = len(sites) - len(drawn)
+    truncated = bool(folded or omitted_edges)
+    notes: list[str] = []
+    advice = ""
+    if not sites:
+        notes.append("no contract between the members is indexed")
+        advice = (
+            "Repositories indexed before contract facets need loom code backfill --contract-facets."
+        )
+    if capped_edges:
+        lever = f" — raise max_edges (up to {MAX_EDGES_TOP})" if max_edges < MAX_EDGES_TOP else ""
+        notes.append(f"{_count(capped_edges, 'edge', 'edges')} past the cap{lever}")
+    if folded:
+        notes.append(
+            f"{_count(folded, 'repository', 'repositories')} not drawn — raise max_nodes "
+            f"to {len(members)}"
+        )
+    return DiagramGraph(
+        nodes=[MNode(key=m, label=m, cls="touched" if m == lead else "") for m in ranked],
+        edges=[
+            MEdge(src, dst, f"{SERVICE_KIND_WORDS.get(kind, kind)} {n:,}", "dotted")
+            for (src, dst, kind), n in drawn
+        ],
+        title=f"Service diagram of {group}",
+        noun=("repository", "repositories"),
+        edge_noun=("contract edge", "contract edges"),
+        more_noun="repositories",
+        edge_note=" (a lower bound)",
+        notes=notes,
+        advice=advice,
+        omitted_nodes=folded,
+        omitted_edges=omitted_edges,
+        truncated=truncated,
+        causes=[
+            CAUSE_CONTRACT_MATCH,
+            CAUSE_DEPLOYMENT_UNKNOWN,
+            *([CAUSE_TRUNCATED] if truncated else []),
+        ],
+        edge_tiers={(src, dst): frozenset({"contract"}) for (src, dst, _), _ in drawn},
+    )
 
 
 # ---- labels ---------------------------------------------------------------------------

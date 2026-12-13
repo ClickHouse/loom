@@ -4,7 +4,8 @@ stamp, so a second identical call at the same index state does no graph work.
 A miss builds the kind's graph at a stable head (`at_stable_head`), fits the reply to
 the size every MCP client takes inline (`fit_to_reply`), checks the text against the
 builder's own grammar, and stores the reply only when nothing degraded the build and the
-graph stamp did not move during it.
+graph stamp did not move during it. A service diagram spans a repository group's
+members, so it is kept in this process alone, keyed by every member's graph stamp.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from typing import Any
 from pydantic import ValidationError as PydanticValidationError
 
 from server.code.api.models_diagram import CodeDiagramInput, CodeDiagramOutput, DiagramNode
+from server.code.app import groups
 from server.code.app.common import (
     answer_args,
     new_trace_run_id,
@@ -25,7 +27,8 @@ from server.code.app.common import (
     resolve_code_identity,
     schedule_code_trace,
 )
-from server.code.app.diagram.cache import DIAGRAM_CACHE
+from server.code.app.diagram import service
+from server.code.app.diagram.cache import DIAGRAM_CACHE, SERVICE_CACHE
 from server.code.app.diagram.calls import build_calls
 from server.code.app.diagram.module import build_module
 from server.code.app.spans import (
@@ -57,6 +60,7 @@ from server.code.domain.mermaid import (
 from server.code.domain.units import MCP_REPLY_MAX_CHARS, estimate_tokens, reply_chars, utf16_len
 from server.code.store.index import CodeRepo
 from server.core.errors import LoomServerError, NotFoundError, ValidationError
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +77,8 @@ async def handle_code_diagram(input: CodeDiagramInput) -> CodeDiagramOutput:
     start_stage_wall()
     org, ns = resolve_code_identity(input.org, input.namespace)
     args = normalized_args(input, org, ns)
+    if input.kind == "service":
+        return await _service(input, org, ns, args, started=started)
     repo = CodeRepo()
     state = await repo.all_state(org, ns)
     head = str((state.get("git_head") or {}).get("value") or "")
@@ -96,23 +102,69 @@ async def handle_code_diagram(input: CodeDiagramInput) -> CodeDiagramOutput:
     (graph, stamp), at, keepable = await at_stable_head(
         repo, org, ns, build, what="drawing", head=head
     )
-    with code_span("diagram.render"):
-        out = await asyncio.to_thread(
-            fit_to_reply, graph, as_of=at, comment=f"code.diagram {input.kind} at {at[:7]}"
-        )
-    if problems := check_flowchart(out.mermaid):  # a builder bug: never send text outside it
-        logger.error("code.diagram %s failed its grammar check: %s", input.kind, problems[:5])
-        raise LoomServerError("diagram failed its grammar check; reported")
+    out = await _drawn(
+        graph, input.kind, as_of=at, comment=f"code.diagram {input.kind} at {at[:7]}"
+    )
     if keepable and stamp == parts["stamp"]:
         payload = out.model_dump(exclude={"cached", "trace_run_id"})
         await DIAGRAM_CACHE.put(org, ns, parts, commit=at, payload=payload)
     return _served(input, org, ns, args, out, cached=False, started=started)
 
 
+async def _service(
+    input: CodeDiagramInput, org: str, ns: str, args: dict[str, Any], *, started: float
+) -> CodeDiagramOutput:
+    """The service diagram of `args["repo_group"]`: the group authorized on every call,
+    before its cache is read, the member `groups.lead_of` picks highlighted, and the
+    reply kept only when nothing degraded the build and no member's graph stamp moved
+    during it."""
+    group = str(args["repo_group"])
+    members = await groups.authorize(org, group, op="code.diagram")
+    lead = groups.lead_of(org, group, members, input.named_namespace, op="code.diagram")
+    repo = CodeRepo()
+    stamps = await service.member_stamps(repo, org, members)
+    key = (org, group, lead, tuple(sorted(stamps.items())), input.max_nodes, input.max_edges)
+    if (hit := SERVICE_CACHE.get(key)) is not None:
+        return _served(input, org, ns, args, hit, cached=True, started=started)
+    with degradations.unit():
+        graph = await service.build_service(
+            org,
+            members,
+            group=group,
+            lead=lead,
+            max_nodes=input.max_nodes,
+            max_edges=input.max_edges,
+        )
+        keepable = degradations.keepable()
+    as_of = service.members_as_of(stamps)
+    out = await _drawn(graph, "service", as_of=as_of, comment=f"code.diagram service of {group}")
+    if keepable and await service.member_stamps(repo, org, members) == stamps:
+        SERVICE_CACHE.put(key, out)
+    return _served(input, org, ns, args, out, cached=False, started=started)
+
+
+async def _drawn(graph: DiagramGraph, kind: str, *, as_of: str, comment: str) -> CodeDiagramOutput:
+    """The reply for `graph`, fitted to its size bounds and checked against the builder's
+    own grammar."""
+    with code_span("diagram.render"):
+        out = await asyncio.to_thread(fit_to_reply, graph, as_of=as_of, comment=comment)
+    if problems := check_flowchart(out.mermaid):  # a builder bug: never send text outside it
+        logger.error("code.diagram %s failed its grammar check: %s", kind, problems[:5])
+        raise LoomServerError("diagram failed its grammar check; reported")
+    return out
+
+
 def normalized_args(input: CodeDiagramInput, org: str, ns: str) -> dict[str, Any]:
     """The arguments the kind reads, with their defaults, so two requests that differ
     only in what the kind ignores share a cache entry; a request missing what its kind
     needs is refused here, after the namespace gate."""
+    group = input.repo_group.strip()
+    if input.kind == "service":
+        if not group:
+            raise ValidationError("service needs repo_group")
+        return {"kind": "service", "repo_group": group}
+    if group:
+        raise ValidationError("repo_group applies to kind service")
     if input.kind == "module":
         prefix = normalize_prefix(input.prefix)
         if prefix is None:
@@ -223,7 +275,13 @@ def _served(
         org=org,
         ns=ns,
         op="code.diagram",
-        query=str(args.get("prefix") or args.get("symbol_id") or args.get("name") or "/"),
+        query=str(
+            args.get("prefix")
+            or args.get("symbol_id")
+            or args.get("name")
+            or args.get("repo_group")
+            or "/"
+        ),
         route=route,
         returned_ids=[n.symbol_id for n in out.node_index if n.symbol_id],
         returned_paths=list(dict.fromkeys(n.path for n in out.node_index if n.path)),
@@ -244,7 +302,8 @@ def _served(
             "kind",
             "max_nodes",
             "max_edges",
-            depth=args["depth"],
+            "repo_group",
+            depth=args.get("depth"),
             direction=args.get("direction"),
             cached=cached,
         ),
@@ -256,7 +315,7 @@ def _served(
         source="cache" if cached else "built",
         results=out.nodes,
         edges=out.edges,
-        depth=args["depth"],
+        depth=args.get("depth"),
         truncated=out.truncated,
         tier=out.tier,
         abstain=empty,

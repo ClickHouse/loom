@@ -54,10 +54,12 @@ class VectorInputTooLargeError(ValidationError):
 
 
 class ScopeTooLargeError(ValidationError):
-    """422 — a memory.search or memory.search_trace reads the whole namespace and the
-    namespace holds more vector rows than `search_scope_ceiling_rows`. Narrow it with
-    read_scope (own_user with user_id, own_session with session_id), user_id, session_id
-    or session_ids, or an agent under scope private."""
+    """422 — the scope is too large: a memory.search or memory.search_trace over a
+    namespace with more vector rows than `search_scope_ceiling_rows`, or a `code.agent_use`
+    report past its latency budget. Narrow a search with read_scope (own_user with user_id,
+    own_session with session_id), user_id, session_id or session_ids, or an agent under
+    scope private; narrow a report with fewer days (since_days), one branch or one
+    client."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -172,8 +174,9 @@ class CursorNeedsOrderRecentError(ValidationError):
 
 
 class CursorOrderChangedError(ValidationError):
-    """422 — the `cursor` of a `knowledge.list` was issued under the other `order`: start
-    again without a cursor to change the order."""
+    """422 — the `cursor` of a `knowledge.list` was issued for another order of the list:
+    under the other `order`, or by a list by time and sent with `delimiter` to list a
+    folder in path order. Start again without a cursor."""
 
     code = "CURSOR_ORDER_CHANGED"
     status_code = 422
@@ -586,6 +589,55 @@ class OrgExistsError(LoomServerError):
         super().__init__(message, org=org)
 
 
+class OrgNameRetiredError(LoomServerError):
+    """409 — `org.create`, a sign-up or an import names an org that was deleted or is being
+    deleted: a deleted org's name is never used again (docs/architecture/cells.md,
+    "Deleting an org"). Nothing was written; create the org under another name."""
+
+    code = "ORG_NAME_RETIRED"
+    status_code = 409
+
+    def __init__(self, org: str) -> None:
+        super().__init__(f"org {org!r} was deleted, and its name is retired", org=org)
+
+
+class OrgNotSuspendedError(LoomServerError):
+    """409 — `org.delete` names an org that is not suspended: a platform admin suspends an
+    org with org.update before deleting it (docs/architecture/cells.md, "Deleting an
+    org"). Nothing was written."""
+
+    code = "ORG_NOT_SUSPENDED"
+    status_code = 409
+
+    def __init__(self, message: str, org: str) -> None:
+        super().__init__(message, org=org)
+
+
+class OrgDeleteGraceError(LoomServerError):
+    """409 — `org.delete` names an org suspended less than `LOOM_ORG_DELETE_GRACE_DAYS` ago,
+    with no `immediate` (docs/architecture/cells.md, "Deleting an org"). Nothing was
+    written; delete it after `deletable_at`, or with `immediate` and a reason."""
+
+    code = "ORG_DELETE_GRACE"
+    status_code = 409
+
+    def __init__(self, message: str, org: str, deletable_at: str) -> None:
+        super().__init__(message, org=org, deletable_at=deletable_at)
+
+
+class OrgRegistryRequiredError(LoomServerError):
+    """409 — `org.delete` on a first cell whose org registry is not required yet: a deleted
+    org has no live row, and only a required registry refuses an org with none
+    (docs/architecture/cells.md, "The org registry"). Nothing was written; an operator makes
+    the registry required first."""
+
+    code = "ORG_REGISTRY_REQUIRED"
+    status_code = 409
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+
+
 class CellFullError(LoomServerError):
     """409 — `org.create` found every cell it may place the new org on closed, not attached,
     or at its placement limit (`loom cell limit`); the message names each cell and why.
@@ -778,8 +830,9 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30); a `conversation.delete` while the caller has three session deletes
     unfinished (`retry_after_s` 60); a write of a knowledge document whose source's claim
     another write held past its 10 s wait (`reason: "source_busy"`, `retry_after_s` 2;
-    nothing was written). Safe to resend on an idempotent op, or when it came before the
-    handler ran; `retry_after_s` is the wait."""
+    nothing was written); a `knowledge.grep` call while every grep slot of the process
+    stayed busy past `ch_pool_wait_ms` (`reason: "grep_busy"`). Safe to resend on an
+    idempotent op, or when it came before the handler ran; `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
     status_code = 503
@@ -794,15 +847,15 @@ class OverrideBusyError(OverloadedError):
 
 
 class RateLimitedError(LoomServerError):
-    """429 — the caller is over one of its admission limits (for example the org's in-flight
-    requests or its requests scanning memory vectors); `retry_after_s` is the hint the SDK's
-    retry layer honours."""
+    """429 — the caller is over one of its admission limits (the org's in-flight requests,
+    memory vector scans or knowledge.grep calls); `retry_after_s` is the hint the SDK's retry
+    layer honours."""
 
     code = "RATE_LIMITED"
     status_code = 429
 
-    def __init__(self, message: str = "", *, retry_after_s: int = 1) -> None:
-        super().__init__(message, retry_after_s=retry_after_s)
+    def __init__(self, message: str = "", *, retry_after_s: int = 1, **extra: Any) -> None:
+        super().__init__(message, retry_after_s=retry_after_s, **extra)
 
 
 class GatewayRequiredError(LoomServerError):

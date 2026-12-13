@@ -39,23 +39,28 @@ class _CodeIdentity(BaseModel):
     consumer: str = ""
 
 
-class _NamedNamespace(_CodeIdentity):
-    """Keeps `namespace` as the request named it. The transport fills an absent
-    `namespace` with the code plane's default only after validation
+class _KeepsNamedNamespace(BaseModel):
+    """Keeps the model's `namespace` as the request named it. The transport fills an
+    absent `namespace` with the code plane's default only after validation
     (`gates.with_target`), so a read given `repo_group` leads with the member the caller
-    named (`groups.scope_of`), never with that default."""
+    named (`groups.scope_of`), never with that default, and a report over every readable
+    repository is not narrowed to it (`code.agent_use`)."""
 
     _named_namespace: str = PrivateAttr(default="")
 
     @model_validator(mode="after")
     def _keep_named_namespace(self) -> Self:
-        self._named_namespace = present(self.namespace) or ""
+        self._named_namespace = present(getattr(self, "namespace", "")) or ""
         return self
 
     @property
     def named_namespace(self) -> str:
         """The namespace the request named, '' when it named none."""
         return self._named_namespace
+
+
+class _NamedNamespace(_CodeIdentity, _KeepsNamedNamespace):
+    """The identity block, with `namespace` kept as the request named it."""
 
 
 class _ResultLessons(BaseModel):

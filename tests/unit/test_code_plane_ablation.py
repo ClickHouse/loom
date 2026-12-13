@@ -208,7 +208,7 @@ def test_parse_transcript_counts_a_code_hook_answer_with_no_permission_denial(
 
 def test_score_cell_view_b_ignores_loom_only_provenance(task) -> None:
     tr = parse_transcript(FIXTURE_DIR / "transcript_arm_C.jsonl")
-    sc = score_cell(task, tr, arm="C", seed=1, shunt_log_lines=2)
+    sc = score_cell(task, tr, arm="C", seed=1, hook_resolved=True)
     # the .h was named by loom AND grepped by the agent -> View B credits it;
     # a path only loom named would not appear in view_b_files
     assert sc.view_b_files == [
@@ -435,10 +435,12 @@ def test_dry_run_driver_composes_arms_without_spending(tmp_path) -> None:
     ]
 
 
-def test_shunt_only_plugin_copies_lib_and_one_hook(tmp_path) -> None:
+def test_shunt_only_plugin_copies_lib_the_hook_and_its_flusher(tmp_path) -> None:
     dest = build_shunt_only_plugin(PLUGIN_SRC, tmp_path / "p")
     assert (dest / "lib" / "code-shunt.mjs").exists()
     assert (dest / "hooks" / "loom-code-shunt.mjs").exists()
+    # lib/code-events.mjs starts it to post the hook's events.
+    assert (dest / "hooks" / "loom-code-events-flush.mjs").exists()
     assert not (dest / "hooks" / "loom-capture.mjs").exists()
     manifest = json.loads((dest / ".claude-plugin" / "plugin.json").read_text())
     assert manifest["name"] == "loom-shunt-only"
