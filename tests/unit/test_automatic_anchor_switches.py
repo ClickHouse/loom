@@ -68,8 +68,9 @@ def test_the_repository_options_keep_the_anchor_switches_and_read_old_details() 
 def test_an_exclusion_is_stored_in_the_form_loom_reads_and_a_bad_one_refused() -> None:
     assert repo_admin._exclusions(["/docs/adr/", "docs/adr/**"]) == ("docs/adr/**",)
     assert repo_admin._exclusions(None) is None
-    with pytest.raises(ValidationError, match=r"auto_anchor_exclude: '\.\./x' is not a glob"):
+    with pytest.raises(ValidationError, match=r"auto_anchor_exclude: '\.\./x' is not a glob") as e:
         repo_admin._exclusions(["../x"])
+    assert e.value.extra["reason"] == "parent_path"
 
 
 def test_a_changed_switch_records_its_setter_and_body_marks_alone_does_not(

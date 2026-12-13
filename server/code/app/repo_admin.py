@@ -1144,7 +1144,7 @@ def _exclusions(globs: list[str] | None) -> tuple[str, ...] | None:
             stored[compile_glob(glob).text] = None
         except GlobSyntax as e:
             raise ValidationError(
-                f"auto_anchor_exclude: {glob!r} is not a glob Loom reads ({e.reason})",
+                f"auto_anchor_exclude: {glob!r} is not a glob Loom reads",
                 reason=e.reason,
                 field="auto_anchor_exclude",
             ) from None
