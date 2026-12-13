@@ -21,13 +21,8 @@ def _routes(path: str, src: bytes) -> list[tuple[str, int, float]]:
 def test_route_get_names_its_method_and_path() -> None:
     src = b"<?php\nRoute::get('/users/{id}', [UserController::class, 'show']);\n"
     (facet,) = route_facets(parse_php("routes/web.php", src))
-    assert (facet.kind, facet.name, facet.ordinal, facet.line, facet.confidence) == (
-        "http_route",
-        "GET /users/{id}",
-        1,
-        2,
-        1.0,
-    )
+    assert (facet.kind, facet.name, facet.ordinal) == ("http_route", "GET /users/{id}", 1)
+    assert (facet.line, facet.confidence) == (2, 1.0)
 
 
 def test_routes_api_php_is_under_api() -> None:
@@ -233,6 +228,17 @@ class OrderController
     ]
     (invoke, *_rest) = [s for s in pf.symbols if s.name == "__invoke"]
     assert invoke.start_line <= 8 <= invoke.end_line
+
+
+def test_an_abstract_class_serves_no_route() -> None:
+    src = b"""<?php
+#[Route('/base')]
+abstract class BaseController { #[Route('/x')] public function x() {} }
+#[Route('/orders')]
+class OrdersController extends BaseController { #[Route('/y')] public function y() {} }
+"""
+    # Symfony serves `x` under each concrete child's prefix (`/orders/x`), which is not read
+    assert _routes("src/Controller/OrdersController.php", src) == [("ANY /orders/y", 5, 1.0)]
 
 
 def test_a_path_that_is_not_a_literal_is_skipped() -> None:

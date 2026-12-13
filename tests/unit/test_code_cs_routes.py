@@ -47,13 +47,8 @@ def _routes(path: str, src: bytes) -> list[tuple[str, int, float]]:
 def test_controller_route_and_template_at_the_attribute_line_inside_the_action() -> None:
     pf = parse_csharp("Api/InvoicesController.cs", CONTROLLER)
     (first, *_rest) = route_facets(pf)
-    assert (first.kind, first.name, first.ordinal, first.line, first.confidence) == (
-        "http_route",
-        "GET /api/invoices/{id}",
-        1,
-        9,
-        1.0,
-    )
+    assert (first.kind, first.name, first.ordinal) == ("http_route", "GET /api/invoices/{id}", 1)
+    assert (first.line, first.confidence) == (9, 1.0)
     (action,) = [s for s in pf.symbols if s.name == "GetTotal"]
     assert action.start_line <= first.line <= action.end_line
 
@@ -98,7 +93,17 @@ public class WeatherForecastController : ControllerBase
 
 def test_a_class_that_may_inherit_its_route_keeps_only_absolute_templates() -> None:
     src = b"""[Route("api/[controller]")]
-public abstract class ApiBase : ControllerBase { }
+public abstract class ApiBase : ControllerBase
+{
+    [HttpGet("status")]
+    public IActionResult Status() => Ok();
+
+    [HttpGet("/health")]
+    public IActionResult Health() => Ok();
+}
+
+[Route("api/[controller]")]
+public class CrudController<T> : ControllerBase { [HttpGet("{id}")] public T Get(int id) => default; }
 
 public class OrdersController : ApiBase
 {
@@ -119,10 +124,12 @@ public class PingController : Microsoft.AspNetCore.Mvc.Controller, IDisposable
 }
 """
     # `ApiBase`'s `[Route]` is inherited, so `List` serves `GET /api/orders/list`, not
-    # `GET /list`; the base class is the base list's first entry
+    # `GET /list`; the base class is the base list's first entry. Each controller derived
+    # from an abstract or generic class serves its actions under its own `[controller]`.
     assert _routes("Api/OrdersController.cs", src) == [
-        ("GET /orders/health", 12, 1.0),
-        ("GET /ping", 18, 1.0),
+        ("GET /health", 7, 1.0),
+        ("GET /orders/health", 22, 1.0),
+        ("GET /ping", 28, 1.0),
     ]
 
 
@@ -233,15 +240,14 @@ class ItemsController
     [HttpPut(Routes.Item)]
     void Put() { }
 }
-app.MapGet(@"/verbatim", H);
-app.MapGet(\"\"\"/raw\"\"\", H);
 """
     # a class route that is not a literal hides its relative actions, not its absolute ones
-    assert _routes("Program.cs", src) == [
-        ("GET /absolute", 10, 1.0),
-        ("GET /verbatim", 15, 1.0),
-        ("GET /raw", 16, 1.0),
-    ]
+    assert _routes("Program.cs", src) == [("GET /absolute", 10, 1.0)]
+
+
+def test_verbatim_and_raw_strings_are_read() -> None:
+    src = b'app.MapGet(@"/verbatim", H);\napp.MapGet("""/raw""", H);\n'
+    assert _routes("Program.cs", src) == [("GET /verbatim", 1, 1.0), ("GET /raw", 2, 1.0)]
 
 
 def test_a_file_keeps_its_first_400_routes() -> None:

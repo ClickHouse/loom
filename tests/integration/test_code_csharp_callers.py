@@ -33,24 +33,15 @@ _CONTROLLER = b"""using Ledger.Billing;
 
 namespace Ledger.Api;
 
-public class InvoicesController
+[Route("api/[controller]")]
+public class InvoicesController : ControllerBase
 {
+    [HttpGet("{id:int}")]
     public decimal GetTotal(Invoice invoice) => invoice.Total();
 }
 """
 _PROGRAM = b"""var invoice = Ledger.Billing.Make();
 System.Console.WriteLine(invoice.Total());
-"""
-_ROUTED = b"""using Microsoft.AspNetCore.Mvc;
-
-namespace Ledger.Api;
-
-[Route("api/[controller]")]
-public class InvoicesController : ControllerBase
-{
-    [HttpGet("{id:int}")]
-    public decimal GetTotal(int id) => id;
-}
 """
 _COMMIT = "a" * 40
 
@@ -122,7 +113,7 @@ async def test_route_facet_written_for_a_controller(
     monkeypatch.setattr(settings, "code_intel_enabled", True)
     await get_client().connect()
     repo = CodeRepo()
-    await _ingest(repo, org, ns, "Api/InvoicesController.cs", _ROUTED)
+    await _ingest(repo, org, ns, "Api/InvoicesController.cs", _CONTROLLER)
 
     (row,) = await repo.live_facets_for_path(org, ns, "Api/InvoicesController.cs")
     assert row["created_at"] is not None and row["version"]

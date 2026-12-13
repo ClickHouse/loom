@@ -16,7 +16,9 @@
   doc comment above a method is read the same way at 0.9, on the method's first line, which
   is inside its span as an attribute's line is; one above a class gives its prefixes when it
   has no attribute. An invokable controller, a class with `__invoke` and no routed method,
-  serves its class's routes, recorded on `__invoke`'s first line.
+  serves its class's routes, recorded on `__invoke`'s first line. An abstract class serves
+  none: Symfony's loader skips it, and each concrete child serves the methods it inherits
+  under its own class prefix, which is not read.
 
 A path, prefix or verb that is not a string literal is skipped, and a group whose prefix is
 not one hides the routes inside it. A file keeps its first `lane_tree.MAX_ROUTE_FACETS`
@@ -29,7 +31,7 @@ import re
 from collections.abc import Iterator
 from typing import Any
 
-from server.code.domain.extract.lane_tree import MAX_ROUTE_PATH, RouteFacets, route_join
+from server.code.domain.extract.lane_tree import MAX_ROUTE_PATH, RouteFacets, arguments, route_join
 from server.code.domain.extract.lang_php import last_name, literal
 from server.code.domain.extract.lang_sql_model import Facet
 from server.code.domain.extract.treesitter import ParsedFile, node_text
@@ -118,17 +120,7 @@ class _PhpRoutes:
     def _arguments(self, args: Any) -> tuple[list[Any], dict[str, Any]]:
         """The positional argument values of a call or attribute, in order, and the named
         ones by name (`methods: […]`)."""
-        positional: list[Any] = []
-        named: dict[str, Any] = {}
-        for arg in args.named_children if args is not None else ():
-            if arg.type != "argument" or not arg.named_children:
-                continue
-            name = arg.child_by_field_name("name")
-            if name is None:
-                positional.append(arg.named_children[-1])
-            else:
-                named.setdefault(self.text(name), arg.named_children[-1])
-        return positional, named
+        return arguments(args, "argument", self.source)
 
     def _value(self, node: Any) -> str | None:
         """A string literal's text cut at `MAX_ROUTE_PATH`, '' for an empty one; None for
@@ -272,7 +264,9 @@ class _PhpRoutes:
     def _record_class(self, node: Any, doc: Any) -> None:
         """Record a class's Symfony routes: each method's under the class's prefixes, and for
         an invokable controller (`__invoke` and no routed method) the class's own, on
-        `__invoke`'s first line, as Symfony's loader reads it."""
+        `__invoke`'s first line, as Symfony's loader reads it. An abstract class has none."""
+        if any(k.type == "abstract_modifier" for k in node.named_children):
+            return
         routes = self._class_routes(node, doc)
         prefixes = [path for path, _, _ in routes]
         body = node.child_by_field_name("body")

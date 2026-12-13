@@ -417,7 +417,6 @@ def test_facets_ride_symbols_for_a_route_file() -> None:
     assert pf is not None and not err
     _chunks, _prefixes, got = _chunks_for(pf, pf.path, pf.source, 6000)
     assert [(f.kind, f.name, f.line) for f in got] == [("http_route", "GET /api/invoices", 2)]
-    assert [f.name for f in lang_csharp.facets(pf)] == ["GET /api/invoices"]
     assert _facets_ride_symbols(pf, pf.path, False, got)
     # a C# file that serves no route carries no facet rows
     plain, _ = parse_for_ingest("Billing/Invoice.cs", b"class Invoice { void Total() { } }\n")

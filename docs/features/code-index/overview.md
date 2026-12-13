@@ -132,36 +132,36 @@ shebangs and shell detection. "Edges" are what `code.callers` / `code.callees` w
 `code.impact` adds linked tests and co-change partners, so a language without call edges
 still gets file-level impact.
 
-| Language (extensions)                                                                  | Symbols               | Fast-tier edges                                                                                         | Compiler tier     |
-| -------------------------------------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------- | ----------------- |
-| C / C++ (`.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hpp`, `.hxx`, `.ipp`, `.inl`)            | yes                   | calls, includes, inherits, overrides                                                                    | `scip-clang`      |
-| Python (`.py`, `.pyi`, `.pyw`, `.ipynb` code cells, `python` shebang)                  | yes                   | calls, imports, inherits, overrides                                                                     | `scip-python`     |
-| TypeScript / JavaScript (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`) | yes                   | calls (including `new`), imports, inherits, overrides                                                   | `scip-typescript` |
-| Vue, Svelte, Astro components                                                          | yes                   | as TypeScript / JavaScript, from the script block                                                       | —                 |
-| Angular component templates (`.component.html`)                                        | yes                   | the component as one unit                                                                               | —                 |
-| Go (`.go`)                                                                             | yes                   | calls, inherits (interface embedding, structural implementation); SQL islands                           | `scip-go`         |
-| Rust (`.rs`)                                                                           | yes                   | calls, `use` imports, inherits (trait impls)                                                            | —                 |
-| Java (`.java`)                                                                         | yes                   | calls (imports bind names, no import edges); SQL islands                                                | —                 |
-| Shell (`.sh`, `.bash`, `.bats`, shebang, rc files)                                     | yes                   | calls (commands), `source` includes                                                                     | —                 |
-| Prisma (`.prisma`)                                                                     | yes                   | model relations                                                                                         | —                 |
-| Protocol Buffers (`.proto`), FlatBuffers (`.fbs`)                                      | yes                   | imports, type uses                                                                                      | —                 |
-| Thrift IDL (`.thrift`)                                                                 | yes                   | includes, type uses, service `extends`                                                                  | —                 |
-| Go templates and Helm charts (`.tpl`, `.tmpl`, `.gotmpl`, templated manifests)         | yes                   | template calls                                                                                          | —                 |
-| Terraform / HCL (`.tf`, `.tfvars`, `.hcl`), Kubernetes manifests                       | yes                   | references (`reads`)                                                                                    | —                 |
-| Jsonnet (`.jsonnet`, `.libsonnet`)                                                     | yes                   | calls, imports                                                                                          | —                 |
-| Lua (`.lua`)                                                                           | yes                   | calls, `require` includes                                                                               | —                 |
-| Ruby (`.rb`, `.rake`, `.gemspec`, `Gemfile`, `Rakefile`)                               | yes                   | calls, `require` includes, inherits (superclasses, mixins); SQL islands                                 | —                 |
-| C# (`.cs`)                                                                             | yes                   | calls (including `new`), inherits (base lists); no import edges; ASP.NET Core routes                    | —                 |
-| Kotlin (`.kt`, `.kts`)                                                                 | yes                   | calls, `import` includes (Kotlin and Java files), inherits                                              | —                 |
-| Swift (`.swift`)                                                                       | yes                   | calls, inherits (superclasses, protocols, extensions); no import edges                                  | —                 |
-| PHP (`.php`)                                                                           | yes                   | calls (including `new`), `use`/`require` includes, inherits (bases, traits); Laravel and Symfony routes | —                 |
-| GraphQL schemas (`.graphql`, `.gql`)                                                   | yes                   | type uses, inherits (`implements`)                                                                      | —                 |
-| TLA+ (`.tla`, TLC configs), CMake (`CMakeLists.txt`, `.cmake`)                         | yes                   | includes; TLA+ operators; the CMake link graph                                                          | —                 |
-| Markdown and docs (`.md`, `.mdc`, `.mdx`, `.rst`, `.html`, `.htm`)                     | sections (`.md` only) | relative links, backticked names as `reads` to the code                                                 | —                 |
-| SQL (`.sql`)                                                                           | with a switch         | table references, with statement records on                                                             | —                 |
-| Host files (Dockerfile, Makefile, Jenkinsfile, CI YAML)                                | with a switch         | invoked scripts                                                                                         | —                 |
-| Other source languages (Scala, Dart, Elixir, Zig, Clojure, …)                          | no                    | text search only: chunked for search and grep                                                           | —                 |
-| Config, CSS and other text files                                                       | no                    | none; chunked for search and grep only                                                                  | —                 |
+| Language (extensions)                                                                  | Symbols               | Fast-tier edges                                                               | Compiler tier     |
+| -------------------------------------------------------------------------------------- | --------------------- | ----------------------------------------------------------------------------- | ----------------- |
+| C / C++ (`.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hpp`, `.hxx`, `.ipp`, `.inl`)            | yes                   | calls, includes, inherits, overrides                                          | `scip-clang`      |
+| Python (`.py`, `.pyi`, `.pyw`, `.ipynb` code cells, `python` shebang)                  | yes                   | calls, imports, inherits, overrides                                           | `scip-python`     |
+| TypeScript / JavaScript (`.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, `.cjs`) | yes                   | calls (including `new`), imports, inherits, overrides                         | `scip-typescript` |
+| Vue, Svelte, Astro components                                                          | yes                   | as TypeScript / JavaScript, from the script block                             | —                 |
+| Angular component templates (`.component.html`)                                        | yes                   | the component as one unit                                                     | —                 |
+| Go (`.go`)                                                                             | yes                   | calls, inherits (interface embedding, structural implementation); SQL islands | `scip-go`         |
+| Rust (`.rs`)                                                                           | yes                   | calls, `use` imports, inherits (trait impls)                                  | —                 |
+| Java (`.java`)                                                                         | yes                   | calls (imports bind names, no import edges); SQL islands                      | —                 |
+| Shell (`.sh`, `.bash`, `.bats`, shebang, rc files)                                     | yes                   | calls (commands), `source` includes                                           | —                 |
+| Prisma (`.prisma`)                                                                     | yes                   | model relations                                                               | —                 |
+| Protocol Buffers (`.proto`), FlatBuffers (`.fbs`)                                      | yes                   | imports, type uses                                                            | —                 |
+| Thrift IDL (`.thrift`)                                                                 | yes                   | includes, type uses, service `extends`                                        | —                 |
+| Go templates and Helm charts (`.tpl`, `.tmpl`, `.gotmpl`, templated manifests)         | yes                   | template calls                                                                | —                 |
+| Terraform / HCL (`.tf`, `.tfvars`, `.hcl`), Kubernetes manifests                       | yes                   | references (`reads`)                                                          | —                 |
+| Jsonnet (`.jsonnet`, `.libsonnet`)                                                     | yes                   | calls, imports                                                                | —                 |
+| Lua (`.lua`)                                                                           | yes                   | calls, `require` includes                                                     | —                 |
+| Ruby (`.rb`, `.rake`, `.gemspec`, `Gemfile`, `Rakefile`)                               | yes                   | calls, `require` includes, inherits (superclasses, mixins); SQL islands       | —                 |
+| C# (`.cs`)                                                                             | yes                   | calls (including `new`), inherits (base lists); no import edges               | —                 |
+| Kotlin (`.kt`, `.kts`)                                                                 | yes                   | calls, `import` includes (Kotlin and Java files), inherits                    | —                 |
+| Swift (`.swift`)                                                                       | yes                   | calls, inherits (superclasses, protocols, extensions); no import edges        | —                 |
+| PHP (`.php`)                                                                           | yes                   | calls (including `new`), `use`/`require` includes, inherits (bases, traits)   | —                 |
+| GraphQL schemas (`.graphql`, `.gql`)                                                   | yes                   | type uses, inherits (`implements`)                                            | —                 |
+| TLA+ (`.tla`, TLC configs), CMake (`CMakeLists.txt`, `.cmake`)                         | yes                   | includes; TLA+ operators; the CMake link graph                                | —                 |
+| Markdown and docs (`.md`, `.mdc`, `.mdx`, `.rst`, `.html`, `.htm`)                     | sections (`.md` only) | relative links, backticked names as `reads` to the code                       | —                 |
+| SQL (`.sql`)                                                                           | with a switch         | table references, with statement records on                                   | —                 |
+| Host files (Dockerfile, Makefile, Jenkinsfile, CI YAML)                                | with a switch         | invoked scripts                                                               | —                 |
+| Other source languages (Scala, Dart, Elixir, Zig, Clojure, …)                          | no                    | text search only: chunked for search and grep                                 | —                 |
+| Config, CSS and other text files                                                       | no                    | none; chunked for search and grep only                                        | —                 |
 
 Switches (all need a `loom code backfill --paths-file` of the affected tree when turned
 on for an existing namespace):
@@ -235,9 +235,12 @@ A parameter keeps its name without its constraint or optional mark (`{id:int}`, 
 `{id<\d+>}` are `{id}`), and a route whose path is not a string literal is left out. A C#
 controller with no `[Route]` of its own that derives from a class other than `Controller` or
 `ControllerBase` keeps only its absolute templates, since the `[Route]` it may inherit is not
-read; a `Map*` call on a `RouteGroupBuilder` parameter is left out, since the prefix its
-caller gives the group is not read; and a Laravel resource route expands to every action
-whatever `only` or `except` keep. A file keeps its first 400 routes.
+read; an abstract or generic C# class's routes that name `[controller]`, and an abstract
+Symfony class's routes, are left out, since each class derived from it serves them under its
+own name or prefix, which is not read; a `Map*` call on a `RouteGroupBuilder` parameter is
+left out, since the prefix its caller gives the group is not read; and a Laravel resource
+route expands to every action whatever `only` or `except` keep. A file keeps its first 400
+routes.
 
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run

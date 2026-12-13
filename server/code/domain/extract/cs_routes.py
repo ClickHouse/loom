@@ -10,9 +10,11 @@ minimal APIs' `Map*` registrations.
   `[area]` is the parameter `{area}`. A verb with no template in a class with no route is
   routed by convention and yields none. A class with no `[Route]` of its own whose base
   class is not `Controller` or `ControllerBase` may inherit its base's, which is not read:
-  only its absolute templates count, as under a class route that is not a literal. The
-  facet sits on the attribute's line, which is inside the method's span: attributes are
-  children of its declaration.
+  only its absolute templates count, as under a class route that is not a literal. An
+  abstract or generic class is no controller: ASP.NET Core serves its actions through each
+  derived controller, under that controller's name, so its routes that name `[controller]`
+  are skipped and its others kept. The facet sits on the attribute's line, which is inside
+  the method's span: attributes are children of its declaration.
 - **Minimal APIs.** `MapGet("/x", …)`, `MapPost`, `MapPut`, `MapPatch`, `MapDelete`, `Map`
   (`ANY`) and `MapMethods("/x", new[] { "PUT", "PATCH" }, …)` on the line of the call,
   under the `MapGroup("/p")` prefixes of the receiver it is called on: a chain
@@ -32,7 +34,7 @@ import re
 from collections.abc import Iterator
 from typing import Any, NamedTuple
 
-from server.code.domain.extract.lane_tree import MAX_ROUTE_PATH, RouteFacets, route_join
+from server.code.domain.extract.lane_tree import MAX_ROUTE_PATH, RouteFacets, arguments, route_join
 from server.code.domain.extract.lang_sql_model import Facet
 from server.code.domain.extract.treesitter import ParsedFile, node_text
 
@@ -64,10 +66,11 @@ _TOKEN_RE = re.compile(r"\[(controller|action|area)\]", re.I)
 
 class _Controller(NamedTuple):
     """A class's route prefixes (None for one that is not a literal) and the value of its
-    `[controller]` token."""
+    `[controller]` token, None in an abstract or generic class, where it is each derived
+    controller's name."""
 
     prefixes: list[str | None]
-    token: str
+    token: str | None
 
 
 class _CsRoutes:
@@ -120,18 +123,8 @@ class _CsRoutes:
     def _attribute_arguments(self, attr: Any) -> tuple[list[Any], dict[str, Any]]:
         """An attribute's positional argument values, and its named ones by name
         (`template: "…"`, `Route = "…"`)."""
-        positional: list[Any] = []
-        named: dict[str, Any] = {}
         args = next((c for c in attr.named_children if c.type == "attribute_argument_list"), None)
-        for arg in args.named_children if args is not None else ():
-            if arg.type != "attribute_argument" or not arg.named_children:
-                continue
-            name = arg.child_by_field_name("name")
-            if name is None:
-                positional.append(arg.named_children[-1])
-            else:
-                named.setdefault(self.text(name), arg.named_children[-1])
-        return positional, named
+        return arguments(args, "attribute_argument", self.source)
 
     def _template(self, attr: Any) -> str | None:
         """The template an attribute names first, '' when it names none, None when it is
@@ -141,11 +134,16 @@ class _CsRoutes:
         return "" if value is None else self._string(value)
 
     def _controller(self, node: Any) -> _Controller:
-        name = node.child_by_field_name("name")
-        token = self.text(name).removesuffix("Controller").lower() if name is not None else ""
         prefixes = [self._template(a) for n, a, _ in self._attributes(node) if n == "Route"]
         if not prefixes and self._app_base(node):
             prefixes = [None]  # the base's `[Route]`, which the class inherits, is not read
+        if any(
+            k.type == "type_parameter_list" or (k.type == "modifier" and self.text(k) == "abstract")
+            for k in node.named_children
+        ):
+            return _Controller(prefixes, None)  # served only through its derived controllers
+        name = node.child_by_field_name("name")
+        token = self.text(name).removesuffix("Controller").lower() if name is not None else ""
         return _Controller(prefixes, token[:MAX_ROUTE_PATH])
 
     def _app_base(self, node: Any) -> bool:
@@ -178,7 +176,9 @@ class _CsRoutes:
             templates = [(template, line)] if template != "" else routes or [("", line)]
             for path, at in self.out.each(templates):
                 for joined in self._paths(path, controller):
-                    self.out.add(verb, self._tokens(joined, controller.token, action), at, 1.0)
+                    route = self._tokens(joined, controller.token, action)
+                    if route is not None:
+                        self.out.add(verb, route, at, 1.0)
 
     def _paths(self, template: str | None, controller: _Controller) -> Iterator[str]:
         """A method template joined after each class prefix: alone when it is absolute or the
@@ -195,9 +195,13 @@ class _CsRoutes:
         elif template:
             yield template
 
-    def _tokens(self, path: str, controller: str, action: str) -> str:
-        values = {"controller": controller, "action": action[:MAX_ROUTE_PATH], "area": "{area}"}
-        return _TOKEN_RE.sub(lambda m: values[m.group(1).lower()], path)[:MAX_ROUTE_PATH]
+    def _tokens(self, path: str, controller: str | None, action: str) -> str | None:
+        """`path` with its tokens filled in, None when it names a `[controller]` whose value is
+        not known."""
+        if controller is None and "[controller]" in path.lower():
+            return None
+        fill = {"controller": controller or "", "action": action[:MAX_ROUTE_PATH], "area": "{area}"}
+        return _TOKEN_RE.sub(lambda m: fill[m.group(1).lower()], path)[:MAX_ROUTE_PATH]
 
     # -- minimal APIs ---------------------------------------------------------------------
 
@@ -252,11 +256,9 @@ class _CsRoutes:
             if node.type == "identifier":
                 base = self.groups.get(self.text(node), "")
                 break
-            fn = (
-                node.child_by_field_name("function")
-                if node.type == "invocation_expression"
-                else None
-            )
+            if node.type != "invocation_expression":
+                break
+            fn = node.child_by_field_name("function")
             if fn is None or fn.type != "member_access_expression":
                 break
             chain.append(node)

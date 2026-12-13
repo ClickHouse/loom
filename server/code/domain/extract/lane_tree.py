@@ -10,9 +10,8 @@ Qualified names are file-scoped, `<dotted file scope>::<Type>[::<Nested>]::<memb
 two files that declare one namespace and class keep apart in `code_symbols`, whose sort key
 holds no path.
 
-A lane that serves HTTP routes collects them in a `RouteFacets` (`cs_routes`, `php_routes`):
-`http_route` facets named `<METHOD> <path>`, as the TypeScript and Python route facets are,
-at most `MAX_ROUTE_FACETS` per file.
+The route modules of these lanes (`cs_routes`, `php_routes`) collect a file's `http_route`
+facets in a `RouteFacets` and read call and attribute arguments with `arguments`.
 """
 
 from __future__ import annotations
@@ -39,10 +38,7 @@ MAX_ROUTE_NAME = 200
 # class or group joins costs each route a constant
 MAX_ROUTE_PATH = 2 * MAX_ROUTE_NAME
 MAX_ROUTE_FACETS = 400  # not a setting: a file's route facets are cut here, as py_routes'
-# not a setting: the steps a file's route loops take in all, so a cross product of class,
-# method and verb attributes stops at a constant cost even where it repeats one route or
-# names none
-MAX_ROUTE_STEPS = 16 * MAX_ROUTE_FACETS
+MAX_ROUTE_STEPS = 16 * MAX_ROUTE_FACETS  # not a setting: loops that add no route stop here too
 
 
 class Skip:
@@ -223,6 +219,22 @@ class RouteFacets:
         self.facets.append(Facet(FACET_ROUTE, name, len(self.facets) + 1, line, confidence))
 
 
+def arguments(args: Any, kind: str, source: bytes) -> tuple[list[Any], dict[str, Any]]:
+    """The values of an argument list's `kind` children: the positional ones in order, and the
+    named ones (`Route = "…"`, `methods: […]`) by name, the first of each name kept."""
+    positional: list[Any] = []
+    named: dict[str, Any] = {}
+    for arg in args.named_children if args is not None else ():
+        if arg.type != kind or not arg.named_children:
+            continue
+        name = arg.child_by_field_name("name")
+        if name is None:
+            positional.append(arg.named_children[-1])
+        else:
+            named.setdefault(node_text(name, source), arg.named_children[-1])
+    return positional, named
+
+
 def route_join(prefix: str, path: str) -> str:
     """`path` under `prefix`, cut at `MAX_ROUTE_PATH`; `route_path` settles the slashes."""
     if not path:
@@ -284,6 +296,7 @@ __all__ = [
     "LaneWalk",
     "RouteFacets",
     "Skip",
+    "arguments",
     "route_join",
     "route_path",
     "squash",
