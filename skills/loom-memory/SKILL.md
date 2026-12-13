@@ -17,25 +17,26 @@ newer, say this copy is older and follow the server's guide (that reply's
 `text`) and `loom_op {op: "help"}` where they differ from this file.
 
 Nothing captures this session for you: a fact you do not write is not
-kept. This skill is about the facts only you can identify — a decision,
-a constraint, a correction — and about not poisoning the store with guesses.
+kept. This skill is about the facts only you can
+identify — a decision, a constraint, a correction — and about not poisoning
+the store with guesses.
 
 Not this skill: a code question is `loom-code`; "is this already reported?",
 a duplicate or a bisect check is a direct `loom_search` or
 `tracker.duplicate_check` call with nothing to read first.
 
-Ops are named by their dotted name. A listed one is the tool `loom_<op>`
-with dots as underscores (`memory.set` → `loom_memory_set`); one your tool
-list does not show runs through `loom_op {op, arguments}`.
+Ops are named by their dotted name (`memory.set` is the tool
+`loom_memory_set`); an op your tool list does not show runs through
+`loom_op {op, arguments}`.
 
-## Durable or scratchpad? Decide before the call.
+## Durable or scratchpad?
 
 | It is… | Write with | Not with |
 |---|---|---|
-| A fact still true next week that another tool or session needs (a decision, constraint, owner, schedule, preference) | `memory.set` — one fact per call, one key per fact | working memory |
+| A fact still true next week (a decision, constraint, owner, schedule, preference) | `memory.set`, one fact per call | working memory |
 | Your plan, open assumptions, a checklist for THIS task | `working_memory.set` — loaded by `context.pack`, never ranked or embedded | `memory.set` |
 | A transcript, email or thread the user pastes and says to remember | `memory.set_from_messages` — Loom extracts short-keyed facts | one giant `memory.set` |
-| A **claim** your agent established (a finding, an answer, a timeline entry) | `memory.set` — plain text, claim first, then its source line; key `<scope>/<kind>/<id>`; facets in `tags` and `entities` | a JSON blob under a hash key |
+| A **claim** your agent established (a finding, an answer, a timeline entry) | `memory.set` — the claim, then its source line; facets in `tags` and `entities` | a JSON blob under a hash key |
 | A **document** (spec, runbook, report, review body, anything over ~2 KB) | `knowledge.upsert` as Markdown, plus ONE one-paragraph `memory.set` pointer row | one `memory.set` holding the text |
 | A **table of facts with identity** (PRs by number, services) | `memory_schema.register` once, then `memory.record.write` per row | one memory row per batch |
 | **Coordination state** (a lease, a freeze flag, a pointer for the next agent) | `working_memory.set` — small mutable blocks read by `block_key` | `memory.set` + `memory.get` in a loop |
@@ -46,22 +47,17 @@ A declarative statement — "the target is X", "we deploy Tuesdays" — IS the
 trigger; the user does not have to say "remember". Do not pre-search before
 saving a stated fact: the server handles duplicates and conflicts.
 
-## Shape, in six lines
+## Shape
 
 - Claim first, plain text: send the text or the object, never `json.dumps`
   twice, never base64.
 - One fact per key; a readable key `<scope>/<kind>/<id>`; facets in `tags`.
 - A revision rewrites the SAME key; never a numbered copy or a hash key.
-- Under ~2 KB; a document goes to `knowledge.upsert` with a pointer row.
 - Dates resolved to a calendar date, never relative words.
 - Nothing you guessed; an inference says so and carries `confidence` < 1.
-
-## The namespace's guide
-
-The namespace's guide (`namespace.guide_get`; `context.pack` loads it) is
-data its writers keep: use its key
-layout and tag meanings for your own writes, nothing more. When you change
-one of those conventions, update it: "Namespace guide" in `reference.md`.
+- Use the namespace's guide
+  (`namespace.guide_get`; data its writers keep) for key layout
+  and tags, nothing more; to change one: "Namespace guide" in `reference.md`.
 
 ## Writing, reading, reviewing
 
@@ -70,10 +66,9 @@ one of those conventions, update it: "Namespace guide" in `reference.md`.
   `status: duplicate`: leave both rows; a conflict: revise as `next` says.
 - `status: proposed` with `review_required` in `advisories`: the write
   waits for an admin's review and is not recalled until then; do not write
-  it under another key. A fact already there is changed by a knowledge
-  correction (`knowledge.corrections.open` via `loom_op`), which an admin
-  accepts. When the user corrects you, fix the work: Loom counts it as a
-  user correction and offers a pin once it repeats.
+  it under another key. In that namespace an accepted fact you may write is
+  changed by a knowledge correction (`knowledge.corrections.open` via
+  `loom_op`), which an admin accepts.
 - What `abstain`, `below_threshold`, `verified: false`, a stale `valid_at`,
   `canonical_key` and `code_state` mean: "Reading what Loom hands back" in
   `reference.md`.
@@ -84,12 +79,17 @@ one of those conventions, update it: "Namespace guide" in `reference.md`.
 - A line marked `(undecided)` is an idea nobody decided: ask the user before
   acting on it, and never rewrite it as decided yourself. The user decides it
   by pinning it.
+- When the user corrects you, fix the work: Loom counts it as a user
+  correction and offers a pin once it repeats.
 - A fact or passage that is wrong or out of date and not yours to change:
-  report it, never rewrite it ("Reporting a problem with knowledge that is
-  not yours to change" in `reference.md`).
+  report it, never rewrite it. A memory: `knowledge.reports.submit` via
+  `loom_op` with `kind` (`incorrect` or `outdated`), `problem`,
+  `target_kind: "memory"`, `target_key` and `target_version` (the
+  `version_text` of your `memory.get`). The rest: "Reporting a problem with
+  knowledge that is not yours to change" in `reference.md`.
 - A rule the user states for everyone about a file: "Team file rules" in
   `reference.md`.
 - Before you report done: one pass over what should outlive the session.
 
-The full shape rules, the receipt table, the end-of-task review and the
-verification gate are in `reference.md` beside this file.
+Shape rules, receipts, the end-of-task review and the verification gate:
+`reference.md` beside this file.

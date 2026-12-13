@@ -133,7 +133,7 @@ Every run writes `bench/out/skill_eval_<task>_<runner>_<ts>.json` (`--out-dir` m
 
 ```bash
 claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish --scaffold \
-  --tag loom-memory --runs 3 --threshold 1.0 --json evals-result.json
+  --tag loom-memory --allow-tools Bash --runs 3 --threshold 1.0 --json evals-result.json
 
 claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish --scaffold \
   --tag loom-switch --runs 3 --threshold 1.0 --json switch-evals-result.json
@@ -142,7 +142,8 @@ claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish -
 The second command runs the `loom-switch` cases: what the agent says and calls when the
 person asks it not to keep something, and after the switch skill's two forms. The first
 also runs the case where the person asks it not to keep something, which grades the
-`loom-memory` skill's text, and the capture-review cases, which grade its "Review" section.
+`loom-memory` skill's text, and the capture-review cases, which grade its "Review" section
+and run the plugin's script through Bash: `--allow-tools Bash` grants it.
 
 This grades each run from the tool trace, offline: the Loom MCP server is a mock
 (`evals/mocks/loom/`), so nothing is written. A case runs in the session a plugin user
