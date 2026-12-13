@@ -52,6 +52,24 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.grep" \
   -d '{"org":"acme","namespace":"code-orders","pattern":"retry budget exhausted","mode":"presence","repo_group":"checkout"}'
 ```
 
+```python
+# Python SDK
+from loom import Agent
+
+async with Agent("acme", "support", "review-bot") as agent:
+    hits = await agent.code.search("where is the retry budget spent?", repo_group="checkout")
+    found = await agent.code.grep("retry budget exhausted", mode="presence", repo_group="checkout")
+    for row in found["presence"]:
+        print(row["namespace"], row["verdict"])
+    # agent.code.* names no namespace: callers and impact read from the server's
+    # default code namespace, so name another member through the generic call
+    callers = await agent.call(
+        "code.callers", namespace="code-orders", name="get_order", repo_group="checkout"
+    )
+```
+
+`agent.code.search`, `grep`, `symbol`, `callers` and `impact` take `repo_group`; `agent.code.symbol` given one asks for presence.
+
 - You must read every indexed member. A group whose members you read none of answers as a group that does not exist, so a read cannot tell you which group names are taken.
 - `namespace`, when you set it, must be an indexed member, and leads the answer. `repo_group` and `namespaces` are exclusive.
 - A token scoped to namespaces names a member in `namespace`, unless it reads the deployment's default code namespace (`LOOM_CODE_NAMESPACE`): the server checks the token on `namespace`, or on that default when the request names none, before it reads the group. Over MCP, the repository the plugin's connection names for the checkout leads when it is a member and is passed over otherwise, even when `namespace` names it.
