@@ -23,14 +23,14 @@ statement the property keeps for good, and why. Over every request the test sent
 op (`problems`):
 
 - *unlisted*: a target no entry of the op names fails;
-- *stale*: an entry whose target the op sent in no request fails, so the change that
-  takes a statement off the path deletes its entry; an entry with `sent="some_request"`
-  or `sent="raced"` is never stale: a read a process caches, sent only by the request
-  that finds the cache cold, or a step only some writes reach;
+- *stale*: an entry whose target the op sent in no request fails, so the change that takes a
+  statement off the path deletes its entry; an entry with `sent_by="some_request"` or
+  `sent_by="raced"` is never stale: a read a process caches, sent only by the request that
+  finds the cache cold, or a step only some writes reach;
 - *expired*: a `P_ALLOWED` entry whose release the build has reached fails;
-- *unmatched*: once every case has run, an entry with `sent="some_request"` that no
-  request of any case matched fails (`unmatched`); one with `sent="raced"`, a step a
-  race between two writes decides, never does.
+- *unmatched*: once every case has run, an entry with `sent_by="some_request"` that no
+  request of any case matched fails (`unmatched`); one with `sent_by="raced"`, a step a race
+  between two writes decides, never does.
 
 Releases are offsets from release N, the first after v1.4.2.
 """
@@ -52,7 +52,7 @@ CUT: tuple[tuple[int, int, int], ...] = ((1, 4, 2),)
 
 # Which requests send an entry's target: every request of its ops, at least one request
 # of the run, or whichever a race between two writes decides.
-Sent = Literal["every_request", "some_request", "raced"]
+SentBy = Literal["every_request", "some_request", "raced"]
 
 
 @dataclass(frozen=True)
@@ -63,7 +63,7 @@ class Allowed:
     target: str
     item: str
     release: str
-    sent: Sent = "every_request"
+    sent_by: SentBy = "every_request"
 
 
 @dataclass(frozen=True)
@@ -73,7 +73,7 @@ class Kept:
     ops: tuple[str, ...]
     target: str
     reason: str
-    sent: Sent = "every_request"
+    sent_by: SentBy = "every_request"
 
 
 def _seq(site: str, *tables: str) -> list[str]:
@@ -81,15 +81,19 @@ def _seq(site: str, *tables: str) -> list[str]:
 
 
 def _allowed(
-    ops: tuple[str, ...], targets: list[str], item: tuple[str, str], *, sent: Sent = "every_request"
+    ops: tuple[str, ...],
+    targets: list[str],
+    item: tuple[str, str],
+    *,
+    sent_by: SentBy = "every_request",
 ) -> list[Allowed]:
-    return [Allowed(ops, t, *item, sent=sent) for t in targets]
+    return [Allowed(ops, t, *item, sent_by=sent_by) for t in targets]
 
 
 def _kept(
-    ops: tuple[str, ...], targets: list[str], reason: str, *, sent: Sent = "every_request"
+    ops: tuple[str, ...], targets: list[str], reason: str, *, sent_by: SentBy = "every_request"
 ) -> list[Kept]:
-    return [Kept(ops, t, reason, sent=sent) for t in targets]
+    return [Kept(ops, t, reason, sent_by=sent_by) for t in targets]
 
 
 # The ops of an entry for a read a process caches for an org, a namespace or an agent:
@@ -277,7 +281,7 @@ P_ALLOWED: tuple[Allowed, ...] = (
             "final:sso_links",
         ],
         _SETTINGS,
-        sent="some_request",
+        sent_by="some_request",
     ),
 )
 
@@ -290,7 +294,7 @@ P_KEPT: tuple[Kept, ...] = (
     ),
     # A set of a stored key reads its peer candidates as an update does: the setups of
     # other cases send it, the new keys of `memory.set`'s own never.
-    *_kept(("memory.set",), ["final:memory_embeddings"], _VECTORS, sent="some_request"),
+    *_kept(("memory.set",), ["final:memory_embeddings"], _VECTORS, sent_by="some_request"),
     *_kept(("memory.promote",), ["final:shared"], _SCAN),
     *_kept(("memory.delete", "memory.demote", *_REDACT), ["final:memory_embeddings"], _REWRITE),
     *_kept(_REDACT, ["final:memory", "final:memory_chunks"], _REWRITE),
@@ -343,7 +347,7 @@ P_KEPT: tuple[Kept, ...] = (
             ),
         ],
         _CH_ROWS,
-        sent="some_request",
+        sent_by="some_request",
     ),
     # A set whose edges land after a later write of its key moved the key on.
     *_kept(
@@ -362,7 +366,7 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq("memory.app.edge_repair._end_edges_of", "entity_edge_rows"),
         ],
         _CH_ROWS,
-        sent="raced",
+        sent_by="raced",
     ),
     *_kept(
         ("memory.bulk_set",),
@@ -708,7 +712,7 @@ def problems(
     out += [
         f"stale: {op} sent {e.target} in no request; delete its entry"
         for e in _entries(allowed, kept)
-        if _for(e, op) and e.sent == "every_request" and e.target not in sent
+        if _for(e, op) and e.sent_by == "every_request" and e.target not in sent
     ]
     out += [
         f"expired: the entry for {op} and {e.target} was due off the path in {e.release} "
@@ -730,13 +734,13 @@ def unmatched(
     allowed: Sequence[Allowed] = P_ALLOWED,
     kept: Sequence[Kept] = P_KEPT,
 ) -> list[str]:
-    """The entries with `sent="some_request"` that no op they name sent in a whole run;
+    """The entries with `sent_by="some_request"` that no op they name sent in a whole run;
     `sent` maps each op to the targets it sent over the run. Such an entry is never stale,
     so this fails one whose statement has left every path."""
     return [
         f"unmatched: no request sent {e.target} as "
         f"{'any op' if e.ops == ANY else ' or '.join(e.ops)}; delete its entry"
         for e in _entries(allowed, kept)
-        if e.sent == "some_request"
+        if e.sent_by == "some_request"
         and not any(e.target in targets for op, targets in sent.items() if _for(e, op))
     ]

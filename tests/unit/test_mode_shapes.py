@@ -155,7 +155,9 @@ def test_an_entry_for_a_target_the_op_no_longer_sends_is_stale() -> None:
 def test_an_entry_a_cache_may_keep_out_of_every_request_is_never_stale() -> None:
     # Fails when a read only a request that finds the cache cold sends fails as stale in
     # a run where every request found it warm, or passes unlisted when it is sent.
-    cached = (Allowed(("memory.set",), "final:namespaces", "settings", "N+1", sent="some_request"),)
+    cached = (
+        Allowed(("memory.set",), "final:namespaces", "settings", "N+1", sent_by="some_request"),
+    )
     assert mode_shapes.problems("memory.set", SENT, -1, (*ALLOWED, *cached), KEPT) == []
     sent = SENT | {"final:namespaces"}
     assert mode_shapes.problems("memory.set", sent, -1, ALLOWED, KEPT) == [
@@ -165,7 +167,7 @@ def test_an_entry_a_cache_may_keep_out_of_every_request_is_never_stale() -> None
 
 def test_an_entry_for_any_op_names_the_target_for_every_op() -> None:
     # Fails when a cached read whose entry names every op is unlisted for one of them.
-    cached = (Kept(mode_shapes.ANY, "final:agent_runs", "a profile", sent="some_request"),)
+    cached = (Kept(mode_shapes.ANY, "final:agent_runs", "a profile", sent_by="some_request"),)
     sent = {"final:agent_runs"}
     assert mode_shapes.problems("knowledge.get", sent, -1, (), cached) == []
     assert mode_shapes.unlisted("memory.pin", sent, (), cached) == []
@@ -174,8 +176,10 @@ def test_an_entry_for_any_op_names_the_target_for_every_op() -> None:
 def test_an_entry_kept_out_of_every_request_must_match_a_request_of_the_run() -> None:
     # Fails when such an entry, never stale, stays once its statement has left every path,
     # or fails while a request of an op it names still sends it.
-    cached = (Allowed(mode_shapes.ANY, "final:sso_links", "settings", "N+1", sent="some_request"),)
-    some = (Kept(("memory.set",), "final:memory_chunks", "a step", sent="some_request"),)
+    cached = (
+        Allowed(mode_shapes.ANY, "final:sso_links", "settings", "N+1", sent_by="some_request"),
+    )
+    some = (Kept(("memory.set",), "final:memory_chunks", "a step", sent_by="some_request"),)
     sent = {"knowledge.get": {"final:sso_links"}, "memory.set": {"final:memory_chunks"}}
     assert mode_shapes.unmatched(sent, (*ALLOWED, *cached), (*KEPT, *some)) == []
     elsewhere = {"memory.pin": {"final:memory_chunks"}}
@@ -185,16 +189,17 @@ def test_an_entry_kept_out_of_every_request_must_match_a_request_of_the_run() ->
     ]
 
 
-def test_an_entry_kept_out_of_every_run_is_never_unmatched() -> None:
-    # Fails when a step a race decides fails a run that did not reach it.
+def test_a_raced_entry_is_never_stale_or_unmatched() -> None:
+    # Fails when a step a race decides is stale or unmatched in a run that did not reach it.
     raced = (
         Kept(
             ("memory.set",),
             "seq:entity_edges@memory.app.projections._end_edges_slice",
             "a step",
-            sent="raced",
+            sent_by="raced",
         ),
     )
+    assert mode_shapes.problems("memory.set", SENT, -1, ALLOWED, (*KEPT, *raced)) == []
     assert mode_shapes.unmatched({"memory.set": set()}, ALLOWED, (*KEPT, *raced)) == []
 
 
@@ -264,6 +269,6 @@ def test_every_entry_names_ops_the_shape_test_sends_and_a_release() -> None:
     for e in entries:
         assert e.ops == mode_shapes.ANY or set(e.ops) <= cases, e
         # An entry for every op holds a read only the request that finds a cache cold sends.
-        assert e.ops != mode_shapes.ANY or e.sent != "every_request", e
+        assert e.ops != mode_shapes.ANY or e.sent_by == "some_request", e
     for e in mode_shapes.P_ALLOWED:
         mode_shapes.release_offset(e.release)
