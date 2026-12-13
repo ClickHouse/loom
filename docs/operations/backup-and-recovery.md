@@ -641,10 +641,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   export also refuses while the ledger no longer holds a session saga that wrote its
   `erasure.started` row and no `erasure.completed` row of its session follows: one whose
   receipt failed until the recovery worker abandoned it, one the ledger dropped
-  unfinished, or a request that failed after the row. It names each: start the deployment, send `erasure.request` for the session
-  until it completes, then stop the deployment and export again. Any other
-  erasure requested before those 89 days is not in it: restore a backup younger than
-  that less the longest an erasure runs. It holds no
+  unfinished, or a request that failed after the row. It names each: start the
+  deployment, send `erasure.request` for the session until it completes, then stop the
+  deployment and export again. A deleted org's are left out: its deletion erased the
+  sessions, and an org a restore brings back is deleted again (the table above). Any
+  other erasure requested before those 89 days is not in it: restore a backup younger
+  than that less the longest an erasure runs. It holds no
   memory value, but it holds unsalted SHA-256 digests of the deleted and redacted values,
   and of the value the head of a redacted version's key serves when the version's row or
   the head has no hash, which give away a short or guessable value to anyone who hashes

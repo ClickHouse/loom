@@ -4798,12 +4798,12 @@ full stop covers it.
      does not check this rule ([user corrections](../features/memory/user-corrections.md)).
 
 246. **A session erasure's audit rows around its ledger rows** (no migration): N writes a
-     session saga's `erasure.started` audit row before its first ledger row and fails the
+     session saga's `erasure.started` audit row before its `in_progress` row and fails the
      request when the write fails, and its `erasure.completed` row before the completed
      ledger row, recording the saga `failed` when that write fails, which the recovery
      worker runs again. `loom restore-carry export` refuses while the ledger no longer
      holds a session saga whose `erasure.started` row no `erasure.completed` row of its
-     session follows. N-1 writes both after the ledger rows and passes a failed write, so
+     session follows. N-1 writes both after those rows and passes a failed write, so
      a session erasure N-1 ran may have neither once the ledger's 6 days have passed, and
      the export neither carries nor names it. For a backup from before N served alone,
      send `erasure.request` again for each session N-1 erased since the backup that the

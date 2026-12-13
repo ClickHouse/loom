@@ -508,7 +508,8 @@ async def test_a_session_saga_writes_its_started_row_before_its_ledger_row(
     """A session saga's `erasure.started` row outlives its ledger rows, and
     `loom restore-carry export` refuses a session it names that no receipt follows: it is
     written before the in_progress row, and a request whose row is not written fails
-    with no ledger row to run. Another scope's row stays fail-open, after the ledger's."""
+    with no ledger row to run. Another scope's row stays on the fail-open writer, after
+    the in_progress row: the strict one refusing does not stop it."""
     saga_runner(monkeypatch)
     written: list[str] = []
     down = [True]
@@ -533,16 +534,16 @@ async def test_a_session_saga_writes_its_started_row_before_its_ledger_row(
     request = ErasureRequestInput(
         org=ORG, scope_type=scope_type, scope_value=scope, requester="r", purge=True
     )
-    if scope_type == "session":
-        with pytest.raises(BackendUnavailableError):
-            await saga.begin_erasure(request)
-        assert written == []
+    if scope_type != "session":
+        await saga.begin_erasure(request)
+        assert written == ["in_progress", "erasure.started"]
+        return
+    with pytest.raises(BackendUnavailableError):
+        await saga.begin_erasure(request)
+    assert written == []
     down[0] = False
     await saga.begin_erasure(request)
-    if scope_type == "session":
-        assert written == ["erasure.started strict", "in_progress"]
-    else:
-        assert written == ["in_progress", "erasure.started"]
+    assert written == ["erasure.started strict", "in_progress"]
 
 
 async def test_failed_step_resumes(monkeypatch: pytest.MonkeyPatch) -> None:

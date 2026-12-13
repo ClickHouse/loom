@@ -261,18 +261,23 @@ _SESSION_ERASURES = (
 )
 # The session erasures an `erasure.started` row names that no `erasure.completed` row of
 # the session follows: a saga that never completed, or a receipt that was lost. A session
-# with no completion row reads as completed at 1970 (`join_use_nulls = 0`).
+# is its parsed namespace and id, however its scope was spelled; one with no completion
+# row reads as completed at 1970 (`join_use_nulls = 0`).
+_SESSION_OF = (
+    "JSONExtractString(JSONExtractString(subject, 'scope_value'), 'namespace') AS ns, "
+    "JSONExtractString(JSONExtractString(subject, 'scope_value'), 'session_id') AS sid"
+)
 _SESSIONS_OPEN = (
     "SELECT s.id AS id, s.org AS org, s.scope_value AS scope_value, s.started_at AS started_at "
     "FROM (SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
-    "JSONExtractString(subject, 'scope_value') AS scope_value, min(ts) AS started_at "
-    "FROM loom.audit_log WHERE event_type = 'erasure.started' "
+    f"any(JSONExtractString(subject, 'scope_value')) AS scope_value, {_SESSION_OF}, "
+    "min(ts) AS started_at FROM loom.audit_log WHERE event_type = 'erasure.started' "
     "AND JSONExtractString(subject, 'scope_type') = 'session' "
-    "GROUP BY id, org, scope_value) AS s "
-    "LEFT JOIN (SELECT org, JSONExtractString(subject, 'scope_value') AS scope_value, "
-    "max(ts) AS done_at FROM loom.audit_log WHERE event_type = 'erasure.completed' "
+    "GROUP BY id, org, ns, sid) AS s "
+    f"LEFT JOIN (SELECT org, {_SESSION_OF}, max(ts) AS done_at FROM loom.audit_log "
+    "WHERE event_type = 'erasure.completed' "
     "AND JSONExtractString(subject, 'scope_type') = 'session' "
-    "GROUP BY org, scope_value) AS c ON s.org = c.org AND s.scope_value = c.scope_value "
+    "GROUP BY org, ns, sid) AS c ON s.org = c.org AND s.ns = c.ns AND s.sid = c.sid "
     "WHERE c.done_at < s.started_at ORDER BY started_at SETTINGS join_use_nulls = 0"
 )
 # A later grant replaces the revoked head: FINAL reads only the head.
@@ -619,12 +624,18 @@ async def _open_sessions(
     (`begin_erasure`), and one whose receipt failed until the recovery worker abandoned
     it, or that the ledger dropped unfinished, has no `erasure.completed` row."""
     from server.cli.instance_export import stream_rows
+    from server.core import org_names, org_registry
 
     read = {str(r["id"]) for r in held}
+    # A deleted org's sessions go with its deletion, which an operator runs again after a
+    # restore from before it, and no request may name the org to close one.
+    states = await org_registry.local_states() if org_registry.gates_locally() else {}
     return [
         r
         async for r in stream_rows(ch, _SESSIONS_OPEN, {})
-        if str(r["id"]) not in read and kept(str(r["org"]))
+        if str(r["id"]) not in read
+        and kept(str(r["org"]))
+        and states.get(str(r["org"])) not in org_names.RETIRED
     ]
 
 
@@ -670,7 +681,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             return 2
         if open_ := await _open_sessions(ch, erasures, kept):
             listed = ", ".join(
-                f"{r['id']} ({r['org']} {r['scope_value']}, started {r['started_at']})"
+                f"{r['id']} ({r['org']} {r['scope_value']}, started {_when(r['started_at'])})"
                 for r in open_
             )
             print(

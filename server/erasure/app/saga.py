@@ -279,7 +279,7 @@ async def begin_erasure(
         await erasure_pg_ledger.record(row)
     try:
         if session:
-            # Before its ledger row, so no session delete runs without a lasting record:
+            # Before its checkpoint, so no session delete runs without a lasting record:
             # the ledger drops the saga's rows 7 days after its request, and
             # `loom restore-carry export` refuses a session this row names that no
             # `erasure.completed` row of the session follows.
