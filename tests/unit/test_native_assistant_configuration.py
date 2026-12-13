@@ -36,6 +36,20 @@ def configured(monkeypatch):
     )
 
 
+@pytest.mark.parametrize("explicit_price", (False, True))
+def test_assistant_accepts_a_vendor_prefixed_price(configured, monkeypatch, explicit_price):
+    model = "routed-model-alias" if explicit_price else "openai/gpt-6-luna"
+    monkeypatch.setattr(settings, "assistant_provider", "openai")
+    monkeypatch.setattr(settings, "assistant_model", model)
+    if explicit_price:
+        monkeypatch.setattr(settings, "assistant_price_model", "openai/gpt-6-luna")
+    assert service.configuration_error() == ""
+    assert service.assistant_state() == (True, "")
+    definition = service.current_definition()
+    assert definition.model == model
+    assert definition.price_model == "openai/gpt-6-luna"
+
+
 @pytest.mark.parametrize("model", ("gemini-3.1-flash-lite", "vertex:gemini-3.1-flash-lite"))
 def test_vertex_assistant_uses_its_own_provider_and_a_priced_model(configured, monkeypatch, model):
     loaded = Settings(

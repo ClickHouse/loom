@@ -66,7 +66,7 @@ def configuration_error() -> str:
     exempt = definition.provider == "fake" or (
         definition.free and definition.price_model == LOCAL_MODEL_PRICE
     )
-    if not exempt and not any(cost_accumulator.PRICE_PER_1K_TOKENS[definition.price_model]):
+    if not exempt and not any(cost_accumulator.price_per_1k_tokens(definition.price_model)):
         return "model_price_unknown"
     if definition.provider in ("anthropic", "openai"):
         if not provider_key(definition.provider) and not gateway.keyless():
