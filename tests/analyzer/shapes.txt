@@ -3162,6 +3162,7 @@ f4249afc51bd	SELECT toString(memory_id) AS memory_id, org, namespace, agent, use
 f426fd45f2ab	SELECT subject FROM loom.audit_log WHERE org = ? AND namespace = ? AND event_type = {et:String} AND ts >= toDateTime64(now() - INTERVAL {s:UInt32} SECOND, ?, ?)
 f44dcb1cb8df	ALTER TABLE loom.documents UPDATE superseded_at = {now:DateTime} WHERE (org = {org:String} AND namespace IN {ns:Array(String)} AND superseded_at IS NULL) AND ({erasure_mutation_tag:String} = {erasure_
 f46e4230c4a6	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, value, ? AS value_truncated, confidence, version, pinned, char_limit, created_at, updated_at, expires_at, valid_a
+f4920be10e48	SELECT session_id AS sid, argMax(client_v, ts_v) AS session_client, argMax(actor_v, ts_v) AS session_actor, min(ts_v) AS first_seen, max(ts_v) AS last_seen, arraySlice(arraySort(groupUniqArray(namespa
 f4a4dc94c981	SELECT count() AS n FROM loom.memory_extraction_queue FINAL WHERE org = {org:String} AND namespace = {ns:String}
 f4a7b1b62a06	ALTER TABLE loom.conversation_threads DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync
 f4b99a19dc38	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, e.content_sha256 AS sha, cosineDistance(e.embedding, {q:Array(Float32)}) AS value_distance FROM l

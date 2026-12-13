@@ -323,6 +323,9 @@ def test_keep_active_caps_repositories_and_namespaces(monkeypatch: pytest.Monkey
     kept, left_out, _ = au.keep_active(repos, activity)
     assert len(kept) == au.MAX_REPOSITORIES and len(left_out) == 10
     assert next(iter(kept)) == "r59"
+    # The session list keeps every active repository.
+    kept, left_out, _ = au.keep_active(repos, activity, max_repositories=None)
+    assert (len(kept), left_out) == (60, [])
     monkeypatch.setattr(au, "MAX_SCOPE_NAMESPACES", 2)
     wide = {"one": ["x1", "x2", "x3"], "two": ["y1"]}
     counts = {"x1": (1, 0), "x2": (5, 0), "x3": (3, 0), "y1": (1, 0)}
@@ -344,6 +347,12 @@ def test_trace_log_off_is_noted_and_empties_the_report_first() -> None:
     assert au.empty_reason([], log_on=True, reachable=True) == "no_hook_events"
     rows, _ = fold(funnel=[funnel("answered")])
     assert au.empty_reason(rows, log_on=False, reachable=True) == ""
+    # A session list for a caller who maintains no namespace of the scope: its own only.
+    assert au.empty_reason([], log_on=True, reachable=True, maintains=False) == ("no_own_sessions")
+    assert au.empty_reason([], log_on=False, reachable=True, maintains=False) == ("trace_log_off")
+    assert au.empty_reason([], log_on=True, reachable=False, maintains=False) == (
+        "no_readable_repositories"
+    )
 
 
 def test_no_hook_events_names_every_hook_client_and_how_to_install() -> None:

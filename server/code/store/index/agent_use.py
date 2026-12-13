@@ -1,7 +1,7 @@
 """Statements over loom.code_hook_events: one row per local read or search a coding
 agent's code hook checked (`code.hook_events`), and the adoption report's reads of it
-beside loom.code_search_trace and loom.code_search_outcome (`code.agent_use`). The rows
-carry no file content.
+beside loom.code_search_trace and loom.code_search_outcome (`code.agent_use`) and its
+session list (`code.agent_sessions`). The rows carry no file content.
 
 Every report statement binds the org, the scope's namespaces and a time range, so it
 reads a prefix of the sort key; carries a LIMIT; and runs on at most 4 threads, so one
@@ -22,6 +22,7 @@ from server.code.domain.agent_use import (
     FunnelRow,
     McpFollows,
     ReportQuery,
+    SessionActivity,
     SessionCount,
     TopPath,
     Window,
@@ -29,6 +30,7 @@ from server.code.domain.agent_use import (
 from server.code.domain.hook_events import ANSWER_OPS, CodeHookEvent
 from server.code.store.index.base import CodeRepoBase
 from server.core.ch_writes import async_insert_settings, encodable_row
+from server.core.datetimes import as_aware_utc
 
 HOOK_EVENTS = "loom.code_hook_events"
 # Every column a writer sends; `ingested_at` is the DDL's `now()`.
@@ -402,6 +404,57 @@ FROM (SELECT 1 FROM loom.code_hook_events
 """
 
 
+# One row per session with a hook event or an agent's own code call in scope that the
+# caller may see: every row on a namespace it maintains, its own rows elsewhere. The
+# visibility predicate is part of each branch, so no row of another person's session on
+# a namespace the caller does not maintain is read. The keyset resumes after the last
+# listed (last activity, session id); `checked_n` leaves out tool follows (`is_checked`).
+_SESSIONS_LIST_SQL = f"""
+SELECT
+    session_id AS sid,
+    argMax(client_v, ts_v) AS session_client,
+    argMax(actor_v, ts_v) AS session_actor,
+    min(ts_v) AS first_seen,
+    max(ts_v) AS last_seen,
+    arraySlice(arraySort(groupUniqArray(namespace)), 1, 16) AS shown_ns,
+    countIf(kind = 'e' AND NOT (decision_v = 4 AND reason_v = 'tool_follow')) AS checked_n,
+    countIf(kind = 'e' AND decision_v = 1) AS answered_n,
+    countIf(kind = 'e' AND follow_v = 3) AS re_ran_n,
+    countIf(kind = 'e' AND follow_v = 2) AS worked_around_n,
+    countIf(kind = 't') AS mcp_n
+FROM
+(
+    SELECT session_id, namespace, client AS client_v, actor AS actor_v, ts AS ts_v, 'e' AS kind,
+           CAST(decision, 'Int8') AS decision_v, reason AS reason_v,
+           CAST(follow, 'Int8') AS follow_v
+    FROM loom.code_hook_events FINAL
+    WHERE org = {{org:String}}
+      AND namespace IN {{ns:Array(String)}}
+      AND ts >= {{since:DateTime64(3)}} AND ts < {{until:DateTime64(3)}}
+      AND client IN {{clients:Array(String)}}
+      AND (namespace IN {{admin_ns:Array(String)}} OR actor IN {{own:Array(String)}})
+    UNION ALL
+    SELECT session_id, namespace, client AS client_v, actor AS actor_v,
+           toDateTime64(ts, 3) AS ts_v, 't' AS kind, toInt8(0) AS decision_v, '' AS reason_v,
+           toInt8(0) AS follow_v
+    FROM loom.code_search_trace
+    WHERE org = {{org:String}}
+      AND namespace IN {{ns:Array(String)}}
+      AND ts >= {{since_s:DateTime}} AND ts < {{until_s:DateTime}}
+      AND session_id != '-'
+      AND {_DIRECT}
+      AND client IN {{clients:Array(String)}}
+      AND {_AGENT_TRACE}
+      AND (namespace IN {{admin_ns:Array(String)}} OR actor IN {{own:Array(String)}})
+)
+GROUP BY sid
+HAVING {{has_cursor:UInt8}} = 0
+    OR (last_seen, sid) < ({{after_ts:DateTime64(3)}}, {{after_sid:String}})
+ORDER BY last_seen DESC, sid DESC
+LIMIT {{limit:UInt16}}
+"""
+
+
 def _window(org: str, window: Window, clients: tuple[str, ...]) -> dict[str, Any]:
     """The bounds of a statement: events by their milliseconds, traces by their second
     (the same whole-minute instants)."""
@@ -568,6 +621,47 @@ class AgentUseMixin(CodeRepoBase):
     async def has_rows_before(self, q: ReportQuery) -> int:
         """Whether any event in scope precedes the window: 0 or 1."""
         return await self._count(_BEFORE_SQL, _params(q), "before_n")
+
+    async def session_list(
+        self,
+        q: ReportQuery,
+        *,
+        admin_ns: list[str],
+        own: list[str],
+        after: tuple[datetime, str] | None,
+        limit: int,
+    ) -> list[SessionActivity]:
+        """Up to `limit` sessions in scope, latest activity first, from after the
+        (last activity, session id) `after`: every session's on `admin_ns`, else only
+        rows whose actor is one of `own`."""
+        at, sid = after or (_EPOCH, "")
+        params = {
+            **_window(q.org, q.window, q.clients),
+            "ns": list(q.namespaces),
+            "admin_ns": admin_ns,
+            "own": own,
+            "has_cursor": int(after is not None),
+            "after_ts": at,
+            "after_sid": sid,
+            "limit": limit,
+        }
+        rows = await self._ch.query_all(_SESSIONS_LIST_SQL, params, settings=_FINAL)
+        return [
+            SessionActivity(
+                session_id=r["sid"],
+                client=r["session_client"],
+                actor=r["session_actor"],
+                first_ts=as_aware_utc(r["first_seen"]),
+                last_ts=as_aware_utc(r["last_seen"]),
+                namespaces=list(r["shown_ns"]),
+                checked=int(r["checked_n"]),
+                answered=int(r["answered_n"]),
+                re_ran=int(r["re_ran_n"]),
+                worked_around=int(r["worked_around_n"]),
+                mcp_calls=int(r["mcp_n"]),
+            )
+            for r in rows
+        ]
 
     async def _count(self, sql: str, params: dict[str, Any], column: str) -> int:
         rows = await self._ch.query_all(sql, params, settings=_REPORT)

@@ -223,6 +223,57 @@ export interface CalibrationGetOutput {
   rule_distractor_p90?: number;
 }
 
+export interface CodeAgentSessionsInput {
+  org?: string;
+  /** Any branch namespace of the repository; lists sessions on every indexed branch of it. */
+  namespace?: string;
+  /** One branch namespace of that repository, to list its sessions alone. */
+  branch?: string;
+  /** A repository group, exclusive with namespace; with neither, every repository you can read. */
+  repo_group?: string;
+  /** Days back from now the list covers. */
+  since_days?: number;
+  /** List one client id's sessions only. */
+  client?: string;
+  /** Sessions per page. */
+  limit?: number;
+  /** next_cursor of the previous page, sent with the same filters. */
+  cursor?: string;
+}
+
+export interface SessionRow {
+  session_id: string;
+  /** The client of the session's latest event or call. */
+  client: string;
+  /** Who ran the session: the principal of its latest row. */
+  actor: string;
+  /** The session is the caller's own. */
+  own: boolean;
+  first_ts: string; // date-time
+  last_ts: string; // date-time
+  /** The session's namespaces, the first 16 by name. */
+  namespaces: string[];
+  /** Local reads and searches a code hook checked. */
+  checked: number;
+  answered: number;
+  /** Calls the agent ran again after an answer. */
+  re_ran: number;
+  /** Answered paths the agent read another way. */
+  worked_around: number;
+  /** Code ops the agent called itself. */
+  mcp_calls: number;
+}
+
+export interface CodeAgentSessionsOutput {
+  sessions: SessionRow[];
+  /** Pass as cursor for the next page; '' at the end. */
+  next_cursor?: string;
+  /** Whose sessions the list holds: everyone's to a maintainer of every repository in the scope, else the caller's own and everyone's on the namespaces it maintains. */
+  visible: "all" | "own";
+  /** Why page 1 is empty; '' when it is not. */
+  empty_reason?: string;
+}
+
 export interface CodeAgentUseInput {
   org?: string;
   /** Any branch namespace of the repository; the report covers every indexed branch of it. */
@@ -16088,6 +16139,7 @@ export type OpName =
   | "blacklist.remove"
   | "blacklist.sweep"
   | "calibration.get"
+  | "code.agent_sessions"
   | "code.agent_use"
   | "code.ask"
   | "code.backport_gap"
@@ -16581,6 +16633,7 @@ export interface OpMap {
   "blacklist.remove": { input: BlacklistRemoveInput; output: BlacklistRemoveOutput };
   "blacklist.sweep": { input: BlacklistSweepInput; output: BlacklistSweepOutput };
   "calibration.get": { input: CalibrationGetInput; output: CalibrationGetOutput };
+  "code.agent_sessions": { input: CodeAgentSessionsInput; output: CodeAgentSessionsOutput };
   "code.agent_use": { input: CodeAgentUseInput; output: CodeAgentUseOutput };
   "code.ask": { input: CodeAskInput; output: CodeAskOutput };
   "code.backport_gap": { input: CodeBackportGapInput; output: CodeBackportGapOutput };
@@ -17074,6 +17127,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "blacklist.remove", group: "blacklist", method: "remove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "blacklist.sweep", group: "blacklist", method: "sweep", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "calibration.get", group: "calibration", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
+  { name: "code.agent_sessions", group: "code", method: "agentSessions", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "code.agent_use", group: "code", method: "agentUse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 3000, audit: false, readOnly: true },
   { name: "code.ask", group: "code", method: "ask", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "code.backport_gap", group: "code", method: "backportGap", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },

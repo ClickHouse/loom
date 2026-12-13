@@ -8,6 +8,30 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
+## `code.agent_sessions`
+
+The coding-agent sessions of a scope the caller may see, latest activity first: everyone's on the namespaces it maintains, its own elsewhere.
+
+`POST /v1/code.agent_sessions` · not served over MCP · role `viewer` · read
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | Any branch namespace of the repository; lists sessions on every indexed branch of it. |
+| `branch` | `str` | `''` | One branch namespace of that repository, to list its sessions alone. |
+| `repo_group` | `str` | `''` | A repository group, exclusive with namespace; with neither, every repository you can read. |
+| `since_days` | `int` | `28` | Days back from now the list covers. |
+| `client` | `str` | `''` | List one client id's sessions only. |
+| `limit` | `int` | `50` | Sessions per page. |
+| `cursor` | `str` | `''` | next_cursor of the previous page, sent with the same filters. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `sessions` | `list[SessionRow]` |  |
+| `next_cursor` | `str` | Pass as cursor for the next page; '' at the end. |
+| `visible` | `Literal['all', 'own']` | Whose sessions the list holds: everyone's to a maintainer of every repository in the scope, else the caller's own and everyone's on the namespaces it maintains. |
+| `empty_reason` | `str` | Why page 1 is empty; '' when it is not. |
+
 ## `code.agent_use`
 
 How coding agents used the code index, per repository, client and week.

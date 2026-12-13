@@ -7044,6 +7044,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "blacklist.remove": 80,
     "blacklist.sweep": 5000,
     "calibration.get": 60,
+    # The scope's activity read, then one grouped read of the sessions on 4 threads, cut at
+    # what is left of this budget (422 SCOPE_TOO_LARGE).
+    "code.agent_sessions": 2000,
     # The scope's activity read, then 7 to 9 report statements at once on 4 threads each,
     # cut at what is left of this budget (422 SCOPE_TOO_LARGE); a cache hit is ~ms.
     "code.agent_use": 3000,

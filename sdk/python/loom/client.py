@@ -162,6 +162,15 @@ class CodeOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def agent_sessions(
+        self, body: _ops.CodeAgentSessionsBody | None = None, /, **options: Any
+    ) -> _ops.CodeAgentSessionsOutput:
+        """`code.agent_sessions`."""
+        return cast(
+            "_ops.CodeAgentSessionsOutput",
+            await self._agent.call("code.agent_sessions", body, **options),
+        )
+
     async def agent_use(
         self, body: _ops.CodeAgentUseBody | None = None, /, **options: Any
     ) -> _ops.CodeAgentUseOutput:

@@ -1,6 +1,6 @@
 # Agent use of the code index
 
-A coding agent reaches the code index in two ways: it calls a code op itself, or its code hook checks a local file read or search before the agent runs it and answers it from the index when it can. Loom records each code op call with the client and the person behind it, and with the session when the call names one. A code hook that records its decisions posts them to `code.hook_events`, which stores each one with its session, client and person. This page covers what a hook event holds, which clients have a code hook, the adoption report built from those records, the dashboard tab that shows it, and how to turn recording off. How the server stamps, stores and erases these rows is in [agent-use telemetry](../../architecture/agent-use-telemetry.md).
+A coding agent reaches the code index in two ways: it calls a code op itself, or its code hook checks a local file read or search before the agent runs it and answers it from the index when it can. Loom records each code op call with the client and the person behind it, and with the session when the call names one. A code hook that records its decisions posts them to `code.hook_events`, which stores each one with its session, client and person. This page covers what a hook event holds, which clients have a code hook, the adoption report built from those records and the sessions behind it, the dashboard tab that shows it, and how to turn recording off. How the server stamps, stores and erases these rows is in [agent-use telemetry](../../architecture/agent-use-telemetry.md).
 
 ## What a code hook records
 
@@ -112,6 +112,47 @@ The net saving of an answer is the local result it replaced, less the answer's s
 | `no_hook_events`           | no code hook event or code call in the window                              |
 
 `sessions_visible` says whose sessions the scope shows you: everyone's when you maintain every repository in it (admin on each namespace), else your own. A report is cached for 60 seconds. A scope too large to report within the op's latency budget (3 seconds by default) answers 422 `SCOPE_TOO_LARGE`, which names how to narrow it: fewer days, one branch or one client.
+
+## Sessions
+
+[`code.agent_sessions`](../../reference/operations/code.md#codeagent_sessions) lists the coding-agent sessions behind a report, latest activity first. It takes the report's scope and filters (`namespace`, `branch`, `repo_group`, `since_days`, `client`) and is served over HTTP and the SDKs, not as an MCP tool. You see every session on a namespace you maintain (admin on it) and your own sessions elsewhere; another person's session on a repository you only read is never listed, and a namespace you cannot read gives an empty list, never a refusal. `visible` is `all` when you maintain every repository in the scope, else `own`, as `sessions_visible` in the report.
+
+Each session row holds:
+
+| Field                     | Holds                                                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `session_id`              | the session id the client sent                                                                         |
+| `client`, `actor`         | the client and the principal of the session's latest event or call                                     |
+| `own`                     | `true` when the session is yours: its actor is one of your spellings, folded as the server stores them |
+| `first_ts`, `last_ts`     | the session's first and latest activity in the window                                                  |
+| `namespaces`              | the session's namespaces in the scope, the first 16 by name                                            |
+| `checked`, `answered`     | local reads and searches a code hook checked, and those the index answered                             |
+| `re_ran`, `worked_around` | answers the agent ran again, and answered paths it read another way                                    |
+| `mcp_calls`               | code ops the agent called itself                                                                       |
+
+A page holds `limit` sessions (1 to 200, default 50). When more follow, `next_cursor` is set: send it as `cursor` with the same filters for the next page, and change `limit` if you want. Every page reads up to the minute page 1 read up to, so activity after it does not move a session from one page to another. A cursor sent with other filters answers `CURSOR_FILTERS_CHANGED`, and one that cannot be read `CURSOR_INVALID`: start again without it. The cursor holds a position only, so who may see which session is decided again on every page.
+
+An empty page 1 names why in `empty_reason`: `trace_log_off`, `no_readable_repositories`, `no_own_sessions` (you maintain no repository in the scope and none of your sessions is in the window) or `no_hook_events`. A scope too large to list within the op's 2-second budget answers the same 422 `SCOPE_TOO_LARGE` as the report, which names how to narrow it.
+
+## Compare repositories from the terminal
+
+`loom agent-use` prints the report one line per repository, so you can compare the repositories of a group, or every repository you can read, at a glance:
+
+```bash
+loom agent-use                                    # every repository you can read
+loom agent-use --repo-group platform --days 7
+loom agent-use --namespace code-api --branch code-api-release --client codex
+```
+
+It prints the report's `summary`, then one line per repository, busiest first, adding up the repository's rows of every client and week:
+
+```text
+REPO          CHECKED  ANSWERED (OF ELIGIBLE)  RE-RAN OR WORKED AROUND (OF ANSWERS)  EST. TOKENS SAVED
+acme/app          900  280 of 300              12 of 280                                        61,200
+acme/billing      300  30 of 40                3 of 30                                    not measured
+```
+
+"not measured" stands where no client of the repository has a measured saving. The report's notes and its `method` follow the table, and `--json` prints the answer as served. `--days` takes 1 to 180 (default 28), and `--namespace` and `--repo-group` exclude each other. The command uses the session `loom login` stored, in its org unless `--org` names another. It exits 0 for an answer, an empty one included, 1 when the server refuses the request, `SCOPE_TOO_LARGE` included (narrow it with fewer `--days`, one `--branch` or one `--client`), and 2 for `--branch` without `--namespace` or with no stored session and no `--org`.
 
 ## The Agent use tab
 

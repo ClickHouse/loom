@@ -203,6 +203,21 @@ cached for 60 seconds per caller, scope and minute, unless a read degraded.
   `repositories_truncated` note counts the rest. The ceiling is what the report reads
   inside its budget: with the statements running at once, a scope of 10 million hook
   events and traces reports in about 2 seconds, and one of 15 million reaches 3.
+- `code.agent_sessions` names sessions and actors, so its statement carries the
+  visibility predicate `(namespace IN admin_ns OR actor IN own)`: every row on a
+  namespace of the scope the caller is admin on, and elsewhere only rows whose actor is
+  one of the caller's spellings. The predicate is SQL, never a filter applied to a wider
+  read in Python. With no admin namespace and no spelling it runs no statement and
+  answers `no_own_sessions`, decided by the caller's roles, never by the rows. A failed
+  spelling read is not caught here: `subject_aliases` (`server/auth/aliases.py`) already
+  narrows it to the subject, so a raise is a fault and answers 5xx. The list keeps every
+  active repository of the scope (no 50-repository bound), within the same scan and
+  namespace bounds, and an answer they cut notes `code_index/agent_use_rows_capped`.
+- Its cursor holds a position, the end of page 1's window and a SHA-256 of the filters,
+  never a scope (`server/code/domain/agent_use_cursor.py`): visibility is worked out
+  from the token on every page, so a forged position reads nothing the caller could not.
+  A cursor of other filters, of another version or that cannot be read is refused with
+  its own 422 code.
 
 ## Erasure
 
@@ -273,10 +288,11 @@ when to file such an erasure again.
 - `server/code/app/hook_events.py` (`handle_code_hook_events`, `batch_token`),
   `server/code/domain/hook_events.py` (`validate_batch`, `DECISIONS`, `DROPPED_REASONS`),
   `server/code/store/index/agent_use.py` (`hook_event_row`, `insert_hook_events`)
-- `server/code/app/agent_use.py` (`handle_code_agent_use`, `resolve_scope`,
-  `report_reads`), `server/code/domain/agent_use.py` (`fold`, `net_saved_group`,
-  `build_notes`), `server/code/store/index/agent_use.py` (`AgentUseMixin`: the report's
-  statements)
+- `server/code/app/agent_use.py` (`handle_code_agent_use`, `handle_code_agent_sessions`,
+  `resolve_scope`, `report_reads`), `server/code/domain/agent_use.py` (`fold`,
+  `net_saved_group`, `build_notes`), `server/code/domain/agent_use_cursor.py`
+  (`encode_keyset`, `decode_keyset`), `server/code/store/index/agent_use.py`
+  (`AgentUseMixin`: the report's statements and `session_list`)
 - `server/erasure/store/steps_ledgers.py` (`delete_code_search_trace_by_user`),
   `server/erasure/app/saga_steps.py` (`_step_delete_code_search_trace_by_user`)
 

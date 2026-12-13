@@ -129,8 +129,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.hook_events",
         # The code hook's check of which files changed since the indexed commit.
         "code.changed_paths",
-        # A person's adoption report, not an agent's tool.
+        # A person's adoption report and its session list, not an agent's tools.
         "code.agent_use",
+        "code.agent_sessions",
         # Ingest + admin surface: CI/operator only.
         "code.refresh",
         # Coverage watches: a consumer's bot subscribes its inbox.

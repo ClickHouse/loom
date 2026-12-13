@@ -753,6 +753,30 @@ type CitedDocument struct {
 	Missed    *int64  `json:"missed,omitempty"`
 }
 
+// CodeAgentSessionsInput is the request to code.agent_sessions.
+type CodeAgentSessionsInput struct {
+	Org       *string `json:"org,omitempty"`
+	Namespace *string `json:"namespace,omitempty"`
+	Branch    *string `json:"branch,omitempty"`
+	RepoGroup *string `json:"repo_group,omitempty"`
+	SinceDays *int64  `json:"since_days,omitempty"`
+	Client    *string `json:"client,omitempty"`
+	Limit     *int64  `json:"limit,omitempty"`
+	Cursor    *string `json:"cursor,omitempty"`
+}
+
+// CodeAgentSessionsOutput is the response from code.agent_sessions.
+type CodeAgentSessionsOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Sessions    []SessionRow       `json:"sessions"`
+	NextCursor  *string            `json:"next_cursor,omitempty"`
+	Visible     string             `json:"visible"`
+	EmptyReason *string            `json:"empty_reason,omitempty"`
+}
+
 // CodeAgentUseInput is the request to code.agent_use.
 type CodeAgentUseInput struct {
 	Org       *string `json:"org,omitempty"`
@@ -16290,6 +16314,22 @@ type SessionBriefSummary struct {
 	UpdatedAt  Optional[string] `json:"updated_at,omitempty"`
 	AgeSeconds *int64           `json:"age_seconds,omitempty"`
 	BriefChars *int64           `json:"brief_chars,omitempty"`
+}
+
+// SessionRow is a model used by Loom operations.
+type SessionRow struct {
+	SessionID    string   `json:"session_id"`
+	Client       string   `json:"client"`
+	Actor        string   `json:"actor"`
+	Own          bool     `json:"own"`
+	FirstTs      string   `json:"first_ts"`
+	LastTs       string   `json:"last_ts"`
+	Namespaces   []string `json:"namespaces"`
+	Checked      int64    `json:"checked"`
+	Answered     int64    `json:"answered"`
+	ReRan        int64    `json:"re_ran"`
+	WorkedAround int64    `json:"worked_around"`
+	MCPCalls     int64    `json:"mcp_calls"`
 }
 
 // SessionTurn is a model used by Loom operations.
