@@ -257,7 +257,8 @@ export function gateHoldsStop(env = process.env) {
 // ~/.loom/config.json may hold { url, token, namespace, org }. Claude's
 // configured MCP endpoint selects its destination; the file can supply its
 // token and scope. Other clients use the file's URL beneath environment
-// overrides. Read once per short-lived hook process; missing files do not throw.
+// overrides. A hook's process reads it once and a host's at every call
+// (loomConfig); missing files do not throw.
 /** ~/.loom/config.json, or LOOM_CONFIG_FILE. */
 export function loomConfigPath(env = process.env) {
   return env.LOOM_CONFIG_FILE || join(homedir(), ".loom", "config.json");
@@ -295,10 +296,24 @@ export function writeConfigMerged(path, patch) {
   return next;
 }
 
-// Read once per process (hooks are short-lived).
+// Set by markHostProcess: this is a host's process, not a hook's.
+let _hostProcess = false;
+
+/** Mark this process as that of a host running the hook in it (OpenCode),
+ *  whose process.execPath starts the host, not Node, and which lives as long
+ *  as the host: from now on loomConfig reads the file at every call, and an
+ *  agent token is renewed in this process, never by a child of it. */
+export function markHostProcess() {
+  _hostProcess = true;
+}
+
+// A hook's process is short-lived and reads the file once. A host's process
+// (markHostProcess) reads it at every call, so a token, URL or scope saved
+// while the host runs (`loom login`, `loom install`) serves its next request.
 let _loomConfigCache;
 export function loomConfig() {
-  if (_loomConfigCache === undefined) _loomConfigCache = readConfigFile(loomConfigPath());
+  if (_hostProcess) return readConfigFile(loomConfigPath());
+  _loomConfigCache ??= readConfigFile(loomConfigPath());
   return _loomConfigCache;
 }
 
@@ -395,17 +410,8 @@ function renewDue(saved) {
   return Math.min(AGENT_RENEW_S, Number(saved.ttl) / 2 || AGENT_RENEW_S);
 }
 
-// Set by markHostProcess: this is a host's process, not a hook's.
-let _hostProcess = false;
 // The exchange a host's process has running, so that one runs at a time.
 let _exchanging = null;
-
-/** Mark this process as that of a host running the hook in it (OpenCode),
- *  whose process.execPath starts the host, not Node: from now on an agent
- *  token is renewed in this process, never by a child of it. */
-export function markHostProcess() {
-  _hostProcess = true;
-}
 
 /** Note on the saved token that a renewal for this proof failed at `now`:
  *  none is tried again for AGENT_RETRY_S. The mark names the proof that

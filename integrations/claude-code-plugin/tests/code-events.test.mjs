@@ -692,7 +692,7 @@ test("in process, a dispose leaves the minute's flush running for a host that se
   }
 });
 
-test("in process, every post waits at most 2 s: a server that never answers holds the dispose for a minute's flush still running and for its own", async (t) => {
+test("in process, every flush post waits at most 2 s: a server that never answers holds the dispose for a minute's flush still running and for its own", async (t) => {
   const asked = [];
   const silent = http.createServer((req) => void asked.push(req.url));
   await new Promise((r) => silent.listen(0, "127.0.0.1", r));

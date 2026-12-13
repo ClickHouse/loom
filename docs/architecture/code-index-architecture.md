@@ -1735,7 +1735,10 @@ never starts OpenCode's binary, which is `process.execPath` there: the spool pos
 OpenCode's process (below), and an agent signed in by its workload token
 (`LOOM_CLIENT_ID`) exchanges it for a Loom token in that process, one exchange at a time,
 which no call waits for: a call uses the token saved when it starts, so an agent's first
-call, with none saved yet, runs unjudged. Calls are judged one at a time, each
+call, with none saved yet, runs unjudged. OpenCode's process lasts as long as OpenCode, so
+the hook reads `~/.loom/config.json` there at every call, where a hook's process reads it
+once: a token, URL or scope saved while OpenCode runs serves the next call. Calls are
+judged one at a time, each
 once the judge before it has finished (`lib/loom-client.mjs` keeps the call a request
 belongs to in module state), and none waits past the entry's deadline: a call the policy
 has not judged by then runs. The policy's own deadline is 150 ms earlier: a call whose turn
@@ -1802,9 +1805,10 @@ starts OpenCode, not Node, the plugin posts the claims in OpenCode's process ins
 (`startInlineFlush`), one flush at a time, only while the code plane runs, naming no
 call, as the detached flusher does, and never awaited by a judged call: the spools it
 wrote are flushed when due each minute, and all of them when OpenCode disposes the plugin
-or its process runs out of work, each time in one flush. OpenCode's exit waits for that
-flush and for any flush still running, so every post in OpenCode's process waits at most
-2 s. A line leaves the spool only once the server stored or refused it:
+or its process runs out of work, each time in one flush. Every post of those flushes waits
+at most 2 s (`INLINE_POST_TIMEOUT_MS`), and OpenCode's exit waits for that flush and for
+any flush still running, so it waits at most 2 s per flush post. A line leaves the spool
+only once the server stored or refused it:
 
 | Answer of `code.hook_events` | The chunk                                                                                          |
 | ---------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -1852,7 +1856,9 @@ part of a command of several parts, which is never refused. Two consequences fol
   twice is safe. The 24-hour state sweep removes old claims.
 - Under Claude Code a shell command with no read, search or issue search in it ends before
   the policy loads, with no git call or request, and so does one with no read or search
-  under Gemini CLI and OpenCode, whose own reads and searches renew the repository lookup.
+  under Gemini CLI. OpenCode's plugin, whose policy is already loaded, lets such a command
+  run unjudged. Gemini CLI's and OpenCode's own reads and searches renew the repository
+  lookup.
   Codex's shell commands still go through the policy, which renews a repository lookup ten
   minutes old.
 

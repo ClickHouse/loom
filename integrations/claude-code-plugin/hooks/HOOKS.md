@@ -987,8 +987,8 @@ in.
   off the record, and once it has been idle ten minutes; under OpenCode,
   whose process.execPath is OpenCode, not Node, the plugin posts the spools
   in OpenCode's own process instead (startInlineFlush), and all of them at
-  its exit in one flush; the exit waits for that flush and for any still
-  running, so every post there waits at most 2 s. A line leaves the
+  its exit in one flush; each post of those flushes waits at most 2 s, and
+  the exit waits for that flush and for any still running. A line leaves the
   spool only once the server stored or refused it: after a 404 the spool
   waits an hour, a chunk that got no answer, a 408, 429 or 5xx is posted
   again unchanged, and a line older than seven days is dropped. Under Codex,
@@ -2914,6 +2914,9 @@ only), then the file `LOOM_API_KEY_FILE` names, then `token` in
 `~/.loom/config.json`, then `~/.loom/token` with `LOOM_API_KEY_FILE` unset.
 Claude Code gives a plugin's header helper neither the options nor those
 environment variables, so it reads `~/.loom/config.json` and `~/.loom/token`.
+A hook's process reads `~/.loom/config.json` once; the OpenCode plugin, which
+runs in OpenCode's process for as long as OpenCode runs, reads it at every
+call, so a token, URL or scope saved meanwhile serves the next call.
 Workload-agent credentials follow the rule below.
 
 An agent with no Loom token of its own sets `LOOM_CLIENT_ID` (a workload trust,

@@ -8,7 +8,8 @@
 // under its session, and posts its events in process when the host disposes
 // it or the host's process runs out of work; an answer it has only past the
 // policy's deadline lets the call run, is recorded as index_timeout and is
-// not kept.
+// not kept; a token saved to the config file while it runs signs the next
+// call's requests.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -488,6 +489,46 @@ test("in OpenCode's process a read of a session off the record runs unjudged, an
       [],
     );
     assert.deepEqual(server.seen, []);
+  });
+});
+
+test("in OpenCode's process a token saved to ~/.loom/config.json while OpenCode runs signs the next call's requests", async () => {
+  await besideIndexed(async ({ tmp, server, event, run }) => {
+    // The second token's one claim is `jti: "t2"`; its repository lookup is cached too.
+    const next = "e30.eyJqdGkiOiJ0MiJ9.sig";
+    placeCache(tmp, server.url, next);
+    const config = path.join(tmp, ".loom", "config.json");
+    fs.mkdirSync(path.dirname(config));
+    fs.writeFileSync(config, JSON.stringify({ token: TOKEN }));
+    // The server takes no events yet: the spools keep them until the dispose.
+    const n1 = tmpStatePath("code-events-n1", server.url, { tmp });
+    writeJsonFile(n1, { ts: Date.now() });
+    const got = await run(
+      [
+        event("read"),
+        { write: config, text: JSON.stringify({ token: next }) },
+        event("subagent-read"),
+        { remove: n1 },
+        { dispose: true },
+      ],
+      {},
+    );
+    assert.deepEqual([got.status, got.stderr, got.exits], [0, "", []]);
+    const [first, second, disposed] = got.results;
+    assert.match(first.threw, /^Answered from the Loom code index/);
+    assert.match(second.threw, /^Answered from the Loom code index/);
+    assert.deepEqual(disposed, { disposed: true });
+    assert.deepEqual(
+      server.seen.filter((s) => s.url === "/v1/code.outline").map((s) => s.headers.authorization),
+      [`Bearer ${TOKEN}`, `Bearer ${next}`],
+    );
+    // The dispose posts under the new token the subagent's read it judged; the
+    // parent's read waits in its spool for the token that judged it.
+    const posted = server.seen.filter((s) => s.url === "/v1/code.hook_events");
+    assert.deepEqual(
+      posted.map((s) => [s.headers.authorization, s.body.session_id]),
+      [[`Bearer ${next}`, CHILD]],
+    );
   });
 });
 
