@@ -763,16 +763,16 @@ main() {
           printf 'Claude Code: the Loom plugin is installed but disabled, so it loads nothing; `claude plugin enable clickhouse-loom@loom` turns it on (unless your organization'"'"'s policy blocks it: then only whoever sets the managed settings can), and `claude plugin install clickhouse-loom@loom --config "server_url=%s"` points it here\n' "$claude_endpoint"
         else
           # Failed to load: enabling does not repair it, a reinstall does.
-          printf 'Claude Code: the Loom plugin is installed but failed to load (`claude plugin list` says why); to reinstall it for this server: claude plugin marketplace update loom && claude plugin uninstall clickhouse-loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=%s"\n' "$claude_endpoint"
+          printf 'Claude Code: the Loom plugin is installed but failed to load (`claude plugin list` says why); to reinstall it for this server: `claude plugin marketplace update loom && claude plugin uninstall clickhouse-loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=%s"`\n' "$claude_endpoint"
         fi
         old_plugin_hint
         kept=1
       elif grep -q '"loom"[[:space:]]*:' "$claude_config" 2>/dev/null; then
-        printf 'Claude Code: a loom MCP server is set up already, for every project or for one (%s), and is left as it is; to use the plugin instead, with Node.js 18 or later on PATH: `claude plugin marketplace add ClickHouse/loom; claude plugin marketplace update loom; claude plugin install clickhouse-loom@loom --config "server_url=%s" && claude mcp remove loom`\n' "$claude_config" "$claude_endpoint"
+        printf 'Claude Code: a loom MCP server is set up already, for every project or for one (%s), and is left as it is; to use the plugin instead, with Node.js 18 or later on PATH: `claude plugin marketplace add ClickHouse/loom; claude plugin marketplace update loom; claude plugin install clickhouse-loom@loom --config "server_url=%s" && claude mcp remove loom -s user` (an entry set up for one project: `claude mcp remove loom -s local` in its directory)\n' "$claude_config" "$claude_endpoint"
         kept=1
       elif ! node_ok; then
         # Its hooks and MCP header helper run the `node` on PATH, with no search.
-        printf 'Claude Code: the Loom plugin runs the Node.js 18 or later on PATH, which is not there; install it and run this again, or add the MCP server alone: claude mcp add --transport http loom "%s/mcp?toolset=coding" -s user\n' "$server_url"
+        printf 'Claude Code: the Loom plugin runs the Node.js 18 or later on PATH, which is not there; install it and run this again, or add the MCP server alone: `claude mcp add --transport http loom "%s/mcp?toolset=coding" -s user`\n' "$server_url"
       elif wants "Claude Code"; then
         # A marketplace added before is no error: the install below says what fails.
         # It clones the repository: the slowest call, so it gets 5 minutes.
@@ -786,7 +786,7 @@ main() {
           agents="$agents, Claude Code"
           old_plugin_hint
         else
-          printf 'Claude Code: could not install the plugin (above); to try again: claude plugin marketplace add ClickHouse/loom; claude plugin marketplace update loom; claude plugin install clickhouse-loom@loom --config "server_url=%s"\n' "$claude_endpoint"
+          printf 'Claude Code: could not install the plugin (above); to try again: `claude plugin marketplace add ClickHouse/loom; claude plugin marketplace update loom; claude plugin install clickhouse-loom@loom --config "server_url=%s"`\n' "$claude_endpoint"
         fi
       fi
     fi
@@ -810,9 +810,9 @@ main() {
         if bounded 60 codex plugin add loom@loom >/dev/null; then
           printf 'Codex: connected; run `codex` once and approve the plugin'"'"'s hooks\n'
           agents="$agents, Codex"
-          node_ok || printf 'Codex: the plugin runs on Node.js 18 or later, which is not on PATH here; without one its launcher finds, use the MCP server alone instead: codex plugin remove loom@loom && codex mcp add loom --url "%s/mcp?toolset=coding"\n' "$server_url"
+          node_ok || printf 'Codex: the plugin runs on Node.js 18 or later, which is not on PATH here; without one its launcher finds, use the MCP server alone instead: `codex plugin remove loom@loom && codex mcp add loom --url "%s/mcp?toolset=coding"`\n' "$server_url"
         else
-          printf 'Codex: could not add the plugin (above); to try again: codex plugin marketplace add ClickHouse/loom; codex plugin add loom@loom\n'
+          printf 'Codex: could not add the plugin (above); to try again: `codex plugin marketplace add ClickHouse/loom; codex plugin add loom@loom`\n'
         fi
       fi
     fi
