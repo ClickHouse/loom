@@ -645,20 +645,26 @@ async def test_namespace_erasure_revokes_each_account_before_it_deletes_the_rows
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("erasure", ["owner", "namespace"])
+@pytest.mark.parametrize("erasure", ["owner", "namespace", "org"])
 async def test_an_erasure_asks_the_worker_about_a_link_in_flight_and_deletes_its_row(
     fleet: _Fleet, erasure: str
 ) -> None:
-    """The row a finish wrote before it sent the code is an account row to both
-    erasures: the worker is asked to delete the connection's token, and the row goes
-    once the worker confirmed."""
+    """The row a finish wrote before it sent the code is an account row to every
+    erasure, an org's deletion included: the worker is asked to delete the connection's
+    token, and the row goes once the worker confirmed."""
     from server.core.errors import OverloadedError
+    from server.knowledge.app import mcp_worker_credentials
 
     async def erase() -> None:
         if erasure == "owner":
             await fleet.erase_owner("erased")
-        else:
+        elif erasure == "namespace":
             assert await _revoke_step(fleet.org, "team") == 1
+        else:
+            revoked = await mcp_worker_credentials.revoke_for_org(
+                fleet.org, wait_s=mcp_worker_credentials.REVOKE_WAIT_S
+            )
+            assert revoked == 1
 
     connection = await fleet.linking("team", "erased")
     fleet.worker.silent = {connection}
