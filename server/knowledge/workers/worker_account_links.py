@@ -1,6 +1,6 @@
-"""Undo a person's source worker account link that did not complete within 120 seconds:
-the worker deletes the connection's token, or an audit row names the connection, and the
-account's row is removed.
+"""Undo a person's source worker account link that did not complete in 120 seconds: the
+source worker deletes the connection's token, or an audit row names the connection, and
+the account row is removed.
 
 Up to 32 links a pass, oldest first; a pass with none is one read
 (`mcp_worker_credentials.undo_expired_links`). Runs only under the Postgres authority."""

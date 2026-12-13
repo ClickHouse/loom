@@ -906,8 +906,8 @@ answers `unavailable`. The account is then linked through the same enrollment
 verified resource realm and clears the deadline, only while the deadline is ahead. While
 the deadline is set the row is not an account to its owner: the member page and a
 disconnect leave it out, and a live read, a source registration and a reader link refuse
-it as they refuse any inactive account. No other enrollment activates it, whatever its
-generation.
+it as they refuse any inactive account. An enrollment at any other generation does not
+activate it.
 
 A worker call or a link that answers `overloaded` is made again with a fresh grant after
 a random wait of 100 to 300 ms, until 10 seconds after a start arrived and 30 seconds
