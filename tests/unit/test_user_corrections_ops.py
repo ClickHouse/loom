@@ -186,7 +186,8 @@ def test_open_offers_needs_two_sessions_no_accept_and_a_correction_after_the_dec
     decline an undecline rewrote is dismissed: the newest one's version is `reopened`."""
     sql = inspect.getsource(store.open_offers)
     assert "maxIf(version, kind = 'decline' AND dismissed = 1) AS reopened" in sql
-    assert "HAVING n >= 2 AND accepted = 0 AND last_correction > last_decline" in sql
+    assert "HAVING {_OPEN_OFFERS_HAVING}" in sql
+    assert store._OPEN_OFFERS_HAVING == "n >= 2 AND accepted = 0 AND last_correction > last_decline"
     assert "uniqExactIf(session_id, {live})" in sql and "dismissed = 0" in sql
     assert "author = {{author:String}}" in sql
 

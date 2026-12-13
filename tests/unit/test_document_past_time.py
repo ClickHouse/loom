@@ -118,6 +118,28 @@ async def test_a_read_by_revision_is_pending_while_its_ingestion_may_still_land(
         assert ("pending" in [g.reason for g in block.gaps]) is not settled
 
 
+async def test_a_read_by_revision_serves_properties_only_with_the_text(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the `exact` answer drops the properties of the text it returns, or an
+    `identified` answer, which returns passages and no text, serves today's."""
+    stamp = _stamp(now, settle_seconds() + 60)
+    head = _head(now, stamp + 1, revision=2).model_copy(
+        update={"content": "---\nstatus: accepted\n---\n# Plan\n"}
+    )
+    monkeypatch.setattr(documents_store, "get_one", AsyncMock(return_value=head))
+    monkeypatch.setattr(
+        past_store, "passages_of_revision", AsyncMock(return_value=[_passage(now, stamp, 1)])
+    )
+    served = {}
+    for revision in (2, 1):
+        got = await document_reads.handle_knowledge_get(
+            KnowledgeGetInput(org=ORG, namespace=NS, source_uri=URI, revision=revision)
+        )
+        served[got.as_recorded] = got.properties
+    assert served == {"exact": {"status": "accepted"}, "identified": None}
+
+
 @pytest.mark.parametrize(
     ("asked_ms", "flagged"),
     [(700, False), (200, True)],
