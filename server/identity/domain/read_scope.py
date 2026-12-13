@@ -556,7 +556,7 @@ NARROW_REFUSED_OPS = frozenset(
         # report, the session list and a session's timeline show it to that principal and
         # to its namespace's maintainers, with no statement filtered by user, so a token of
         # one user would read the sessions of every user its principal serves. The hook's
-        # post is their one writer and is refused with them.
+        # post writes the events they show and is refused with them.
         "code.agent_sessions",
         "code.agent_use",
         "code.hook_events",

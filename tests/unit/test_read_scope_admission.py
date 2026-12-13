@@ -201,7 +201,7 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "code.agent_use",  # an agent-use row carries its principal: no read filters by user
         "code.agent_sessions",
         "code.session_timeline",
-        "code.hook_events",  # the one writer of the rows those three read
+        "code.hook_events",  # writes the hook events those three show
     ],
 )
 def test_ops_that_cannot_bound_their_answer_are_refused(name: str) -> None:

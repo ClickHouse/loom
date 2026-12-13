@@ -5122,7 +5122,8 @@ class _AnchoredRepo:
 def anchored_repo(control_plane_url: str) -> typing.Iterator[_AnchoredRepo]:
     """A repository of a fresh org that members join by approval, registered in
     `loom.code_repos` at an indexed head with no file, once every server process has
-    read the registry again; its row is deleted afterwards."""
+    read the registry again; its row is made inactive afterwards, through the store
+    call `code.repo.remove` makes."""
     from server.code.app.index import repo_registry
     from server.code.domain.index.remote import repo_tag
     from server.code.store.index import CodeRepo
@@ -5148,11 +5149,7 @@ def anchored_repo(control_plane_url: str) -> typing.Iterator[_AnchoredRepo]:
         await CodeRepo().set_state(org, code_ns, "git_head", repo.head)
 
     async def unregister() -> None:
-        from server.core.ch import get_client
-
-        await get_client().execute(
-            "DELETE FROM loom.code_repos WHERE org = {org:String}", params={"org": org}
-        )
+        await CodeRepo().deactivate_code_repo(org, code_ns)
 
     _in_process.run(register)
     registry_change_adopted(time.monotonic())

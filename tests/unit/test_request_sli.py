@@ -1343,6 +1343,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A session's turns are served either way; this picks whether its `deletable`
         # flag is set.
         ("server/knowledge/app/conversations.py", "deletable_sessions", never),
+        # A document's anchors are stored and served either way; this picks whether a
+        # repository's code is read for them (`knowledge: code_reader_unverified`).
+        ("server/knowledge/app/code_readers.py", "reads", never),
         # A namespace's user-correction totals are answered either way; this picks whether
         # every author's events are listed with them.
         ("server/memory/app/user_corrections_ops.py", "_shown", never),
