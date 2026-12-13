@@ -856,7 +856,10 @@ async def _update_live_row(
         if same_head and head.version != existing.version:
             raise PreconditionFailedError(
                 "the memory changed since it was read",
-                current_sha256=served_content_sha256(head.value),
+                # A refusal leaves no audit row, so it carries no hash of a `high` row.
+                current_sha256=""
+                if head.sensitivity == "high"
+                else served_content_sha256(head.value),
             )
         if pipeline:
             _refuse_stood_behind(head)

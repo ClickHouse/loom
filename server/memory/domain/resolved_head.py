@@ -56,7 +56,7 @@ def stale_hash_refusal(head: Any, current_sha256: str) -> HTTPException:
     return HTTPException(
         status_code=409,
         detail={
-            "code": PreconditionFailedError.code,
+            "code": "PRECONDITION_FAILED",
             "message": message,
             "current_sha256": current_sha256,
         },

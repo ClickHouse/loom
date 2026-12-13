@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 import server.memory.store as memory_repo
 from server.core.errors import PreconditionFailedError
+from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import (
     MemoryApplyEverywhereInput,
@@ -56,7 +57,12 @@ def store(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
 
 
 async def _seed(
-    tags: list[str], *, agent: str = "claude-code", key: str = KEY, char_limit: int | None = None
+    tags: list[str],
+    *,
+    agent: str = "claude-code",
+    key: str = KEY,
+    char_limit: int | None = None,
+    sensitivity: str = "",
 ) -> str:
     out = await write_mod.handle_memory_set(
         MemorySetInput(
@@ -68,6 +74,7 @@ async def _seed(
             tags=tags,
             classify=False,
             char_limit=char_limit,
+            sensitivity=sensitivity,
         )
     )
     return out.memory_id
@@ -189,6 +196,28 @@ async def test_a_tags_only_change_since_the_decision_answers_409(
         await _apply(memory_id, undo=undo)
     assert (e.value.status_code, e.value.code) == (409, "PRECONDITION_FAILED")
     assert "urgent" in _head(store)["tags"] and len(store.versions) == written
+
+
+@pytest.mark.parametrize("sensitivity", ["", "high"])
+async def test_the_409_of_a_change_since_the_decision_carries_no_hash_of_a_high_memory(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, sensitivity: str
+) -> None:
+    """A refusal leaves no audit row, so the 409 of a memory that changed since the
+    decision carries the head's content hash, and none for a memory graded `high`."""
+    memory_id = await _seed(SCOPED, sensitivity=sensitivity)
+    revise = ae.revise_fetched_row
+
+    async def raced(input: MemoryUpdateByIdInput, existing: Any, *, op: str) -> Any:
+        await update_mod.handle_memory_update_by_id(
+            MemoryUpdateByIdInput(org=ORG, memory_id=memory_id, tags=[*existing.tags, "urgent"])
+        )
+        return await revise(input, existing, op=op)
+
+    monkeypatch.setattr(ae, "revise_fetched_row", raced)
+    with pytest.raises(PreconditionFailedError) as e:
+        await _apply(memory_id)
+    served = served_content_sha256("use port 8081 for now")
+    assert e.value.extra["current_sha256"] == ("" if sensitivity == "high" else served)
 
 
 async def test_undo_refuses_after_edit(store: MemoryStore) -> None:
