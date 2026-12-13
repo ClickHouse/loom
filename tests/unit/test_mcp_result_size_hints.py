@@ -7,12 +7,14 @@ from __future__ import annotations
 import asyncio
 import io
 import itertools
+import json
 import shutil
 import subprocess
 import tomllib
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -84,7 +86,10 @@ DEFAULT_LIMIT_CODE_TOOLS = {
 
 
 def test_each_listed_code_tool_is_a_long_reply_tool_or_left_at_the_default_limit():
-    listed = _listing("coding") + _listing("core,coding,tracker,tasks")
+    mcp = Path(__file__).resolve().parents[2] / "integrations/codex-plugin/.mcp.json"
+    url = json.loads(mcp.read_text())["mcpServers"]["loom"]["url"]
+    plugin = parse_qs(urlsplit(url).query)["toolset"][0]
+    listed = _listing("coding") + _listing(plugin)
     code = {t["name"] for t in listed if t["name"].startswith("loom_code_")}
     assert code - set(LARGE_REPLY_TOOLS) == DEFAULT_LIMIT_CODE_TOOLS
 
