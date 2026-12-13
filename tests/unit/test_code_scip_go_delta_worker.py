@@ -1872,10 +1872,11 @@ async def test_a_watermark_set_to_the_target_after_a_clear_still_retires_the_kep
 
 
 @pytest.mark.asyncio
-async def test_a_current_tier_whose_checkout_is_missing_keeps_the_owed_deletions(
+async def test_a_current_tier_on_a_host_without_the_clone_keeps_the_owed_deletions(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The retire needs the checkout: a host without it skips the entry and keeps the key."""
+    """The retire reads the window in the checkout, fetched from the bare clone: a host
+    without the clone skips the entry and keeps the key."""
     state = {"git_head": _T, w.WATERMARK: _T, w.DELETED_SINCE: json.dumps([_B])}
     repo = _stateful_repo(state)
     repo.paths_written_after.return_value = []
@@ -1885,7 +1886,9 @@ async def test_a_current_tier_whose_checkout_is_missing_keeps_the_owed_deletions
     monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
     result = w.CodeScipGoDeltaResult()
     assert await w._run_repo(repo, _Cfg(git_branch=""), result) is False
-    assert result.skipped and json.loads(state[w.DELETED_SINCE]) == [_B]
+    (skip,) = result.skipped
+    assert skip.startswith("code-go: bare clone missing at")
+    assert json.loads(state[w.DELETED_SINCE]) == [_B]
     applied.assert_not_awaited()
 
 

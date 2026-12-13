@@ -432,8 +432,8 @@ async def _retire_owed(
     """Retire the Go deletions of the window to `target` from each commit `DELETED_SINCE`
     holds (`kept`) and from the commit of an upload's watermark (`batch_commit`, "" for
     none). The key is emptied with the watermark (`_move_watermark`), or after this when
-    the watermark is already at `target` (`_retire_at_current`): a pass that stops before
-    it retires them again, to its own target."""
+    the watermark is already at `target` (`_run_repo`): a pass that stops before it
+    retires them again, to its own target."""
     for base in sorted({*kept, batch_commit} - {""}):
         await _retire_deleted(repo, cfg, checkout, base, target)
 
@@ -446,19 +446,6 @@ async def _move_watermark(
     await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp)
     if kept:
         await repo.set_state(cfg.org, cfg.namespace, DELETED_SINCE, "")
-
-
-async def _retire_at_current(
-    repo: CodeRepo, cfg: RepoConfig, kept: list[str], target: str, result: CodeScipGoDeltaResult
-) -> bool:
-    """Retire the deletions the `kept` commits owe when the watermark is already at
-    `target`, then empty `DELETED_SINCE`; the watermark stays as its writer set it. False
-    (a skip) when the host lacks the checkout, which keeps the key."""
-    if (checkout := await _checkout_at(cfg, target, result)) is None:
-        return False
-    await _retire_owed(repo, cfg, checkout, kept, "", target)
-    await repo.set_state(cfg.org, cfg.namespace, DELETED_SINCE, "")
-    return True
 
 
 async def _checkout_at(cfg: RepoConfig, target: str, result: CodeScipGoDeltaResult) -> Path | None:
@@ -509,9 +496,13 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         scip_commit = ""
     elif target == scip_commit and not retry and not written:
         # A batch, or a build one release behind, can have set the watermark to the target
-        # after a module failure cleared it: the cleared commit's deletions are still owed.
-        if kept and not await _retire_at_current(repo, cfg, kept, target, result):
-            return False
+        # after a module failure cleared it: the cleared commit's deletions are still owed,
+        # and the watermark stays as its writer set it.
+        if kept:
+            if (checkout := await _checkout_at(cfg, target, result)) is None:
+                return False
+            await _retire_owed(repo, cfg, checkout, kept, "", target)
+            await repo.set_state(cfg.org, cfg.namespace, DELETED_SINCE, "")
         if not uploaded:  # an upload's batch vouches only for the modules it holds
             await restamp_current(repo, cfg, PRODUCER, WATERMARK, target, stamp)
         return not await _kept_when_nothing_built(repo, cfg)  # compiler tier is current
