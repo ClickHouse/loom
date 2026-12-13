@@ -232,7 +232,8 @@ def clickhouse(keep: bool) -> Iterator[int]:
         yield port
     finally:
         if not keep:
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+            # `-v`: the image declares its data directory as an anonymous volume.
+            subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
 
 
 def sql(

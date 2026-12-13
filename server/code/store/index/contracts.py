@@ -31,6 +31,7 @@ from server.code.domain.contracts import (
 from server.code.domain.index.grep_plan import GREP_FINAL_SETTINGS, content_predicate
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _batched
+from server.core.ch_params import chunks
 
 _EXACT_OFF = "SETTINGS use_skip_indexes_if_final_exact_mode = 0"
 # not a setting: one read of a target's facets past this many rows is cut
@@ -339,7 +340,10 @@ class ContractsMixin(CodeRepoBase):
         `pkg_import` names), so a submodule's import is read too and a longer package
         name sharing the prefix is dropped by the fold (`contracts.fold_edges`). A site
         holding several of them (an IDL reference's exact and `~` spellings, an import of
-        two symbols) counts once. At most 5,000 counts each, the two reads side by side."""
+        two symbols) counts once. At most 5,000 counts each, the two reads side by side.
+        The keys are bound a form field's worth at a time (`ch_params.chunks`), every
+        part in the one statement, so a site whose names fall in two parts still counts
+        once."""
         params: dict[str, Any] = {
             "org": org,
             "members": list(members),
@@ -347,15 +351,15 @@ class ContractsMixin(CodeRepoBase):
         }
         reads = []
         if keys:
+            parts = list(chunks(keys))
+            terms = " OR ".join(f"name IN {{k{i}:Array(String)}}" for i in range(len(parts)))
             reads.append(
                 self._ch.query_all(
-                    _site_counts(
-                        "facet_kind IN {kinds:Array(String)} AND name IN {keys:Array(String)}"
-                    ),
+                    _site_counts(f"facet_kind IN {{kinds:Array(String)}} AND ({terms})"),
                     {
                         **params,
                         "kinds": [k for k in CONSUMER_KINDS if k != PKG_IMPORT],
-                        "keys": list(keys),
+                        **{f"k{i}": part for i, part in enumerate(parts)},
                     },
                 )
             )

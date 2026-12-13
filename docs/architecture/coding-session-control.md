@@ -344,6 +344,25 @@ When any ended, it prints one attention line naming the keys that fit
 ("deploy_url", "skip_e2e"); offer to apply one everywhere with loom_op
 memory.apply_everywhere.`
 
+## User corrections
+
+A coding plugin's session capture can declare that it counts the turns where the person
+corrects the agent (`count_user_corrections` on `memory.set_from_messages`), and send the
+memory keys the session was served (`served_keys`) so that a correction can name the one it
+contradicts ([user corrections](../features/memory/user-corrections.md)). The server decides
+the rest. The fetch step asks for corrections only when every gate holds
+(`server/memory/app/user_corrections.py`, `should_ask`): the declaration, a coding capture
+that a model reads (`LOOM_MEMORY_EXTRACT_SESSION_CAPTURES`),
+`LOOM_MEMORY_USER_CORRECTIONS_ENABLED`, the namespace's `user_corrections` switch and a
+fleet at the table's migration. The same step adds the run's read-receipt keys to the
+plugin's and reads up to 8 heads (`served_context`). The corrections then come from a
+model call of their own (`find_corrections`, the prompt `PROMPT` in
+`server/memory/domain/user_corrections.py`), made at the same time as the fact extraction,
+whose prompt and input are the same for every capture. The recorder writes the turns and
+the corrections that pass `validate` when the call answered with its list. A switch line
+(`loom: …`) is never examined. An event is read by its author and the namespace's admins
+(`memory.user_corrections.list`).
+
 ## Restatements of a replaced value
 
 A fact is often stated twice under different keys: `staging_deploy_day` says deploys run

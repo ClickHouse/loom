@@ -1257,7 +1257,20 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Enumerate stored documents (source_uri + title), of the namespace or of several "
         "(`namespaces`) as one list, each row naming its namespace, newest first by write "
         'time, or by the document\'s date with `order: "recent"`. Use for inventory '
-        "questions; for semantic recall use loom_search."
+        "questions; for semantic recall use loom_search. "
+        'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
+        "and, in `prefixes`, its subfolders with their document counts, in path order; "
+        "copies a source admits per reader are not in a folder."
+    ),
+    "knowledge.grep": (
+        "Every line of the namespace's documents that holds `pattern` (a literal string, or "
+        'RE2 with `mode: "regex"`), as {namespace, source_uri, line, text} in path and line '
+        "order, with up to 3 lines of `context`. Use it for an exact string, an "
+        "identifier or a regex across documents; for a topic use loom_search. List a folder "
+        'with knowledge.list (`uri_prefix` and `delimiter: "/"`) and read the lines around '
+        "a hit with knowledge.get (`lines`). When `truncated` is true, send `next_cursor` as "
+        "`cursor` to go on: an empty page can still be truncated. Copies of private sources "
+        "are searched by loom_search only."
     ),
     "knowledge.source.live": (
         "Read one exact selected document from an approved source worker in a protected "
@@ -1279,7 +1292,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "knowledge.get": (
         "WHAT: Fetch one whole document by `source_uri` (the latest version; "
-        "`include_superseded=true` reads a soft-deleted one).\n"
+        "`include_superseded=true` reads a soft-deleted one); `lines: {start, end}` "
+        "returns only those lines and `line_count`.\n"
         "WHEN: loom_search returned a document hit, or the user named a "
         "document, and the task needs its full text.\n"
         "WHEN NOT: Finding documents by topic is loom_search. For a long "
@@ -1792,9 +1806,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.diagram": (
         "Draw a Mermaid diagram of code from the index. kind=module: directories under "
         "`prefix` with call counts between them; calls: a symbol's callers and callees "
-        "(`depth` 1-3). Paste `mermaid` unchanged inside a ```mermaid code block. "
-        "Symbol nodes carry path:line; edges come only from index rows; `summary` says "
-        "what was cut and how to narrow."
+        "(`depth` 1-3); service: a `repo_group`'s repositories and the HTTP, IDL and "
+        "package contracts between them. Paste `mermaid` unchanged inside a ```mermaid "
+        "code block. Symbol nodes carry path:line; edges come only from index rows; "
+        "`summary` says what was cut and how to narrow."
     ),
     "code.context_pack": (
         "Briefing at the START of a task, instead of exploring file by file. "
@@ -2734,12 +2749,23 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Enumerate the namespace's documents (source_uri and title), or several "
         "namespaces' (`namespaces`) as one list, for an inventory, newest first by write "
         'time, or by the document\'s date with `order: "recent"`. For content search '
-        "them with knowledge.search."
+        "them with knowledge.search. "
+        'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
+        "and, in `prefixes`, its subfolders with their document counts, in path order."
+    ),
+    "knowledge.grep": (
+        "Every line of the namespace's documents that holds an exact string or an RE2 regex "
+        '(`mode: "regex"`), as {namespace, source_uri, line, text} in path and line order. '
+        "Cite a line by its document as [doc:<source_uri>]. List a folder with "
+        'knowledge.list (`delimiter: "/"`) and read the lines around a hit with '
+        "knowledge.get (`lines`). When `truncated` is true, send `next_cursor` as `cursor` "
+        "to read on."
     ),
     "knowledge.get": (
         "Fetch one document by `source_uri` (latest version; `include_superseded=true` "
         "reads a soft-deleted one). Cite the source_uri with the revision it returns, "
-        "and quote the passage you rely on."
+        "and quote the passage you rely on. "
+        "`lines: {start, end}` returns only those lines and `line_count`."
     ),
     "code.search": (
         "Search the shared code index of a repository by concept ('quota enforcement'). "

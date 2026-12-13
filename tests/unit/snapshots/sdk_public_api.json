@@ -1061,6 +1061,10 @@
               "body",
               "options"
             ],
+            "grep": [
+              "body",
+              "options"
+            ],
             "ingest": [
               "body",
               "options"
@@ -1707,6 +1711,10 @@
               "body",
               "options"
             ],
+            "user_corrections_list": [
+              "body",
+              "options"
+            ],
             "verify": [
               "body",
               "options"
@@ -1922,6 +1930,10 @@
           "class": "OrgOps",
           "methods": {
             "create": [
+              "body",
+              "options"
+            ],
+            "delete": [
               "body",
               "options"
             ],
@@ -3222,7 +3234,18 @@
         ],
         "get": [
           "source_uri",
-          "include_superseded"
+          "include_superseded",
+          "lines"
+        ],
+        "grep": [
+          "pattern",
+          "mode",
+          "uri_prefix",
+          "namespaces",
+          "ignore_case",
+          "context",
+          "limit",
+          "cursor"
         ],
         "ingest": [
           "upload_id",
@@ -3259,7 +3282,8 @@
           "fields",
           "since",
           "until",
-          "order"
+          "order",
+          "delimiter"
         ],
         "outline": [
           "source_uri",

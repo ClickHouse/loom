@@ -39,6 +39,7 @@ on:
       - "skills/loom/**"
       - "scripts/scip_harness/**"
       - "bench/fixtures/code_calibration_probes.jsonl"
+      - "integrations/code-hook/**"
       # The smoke drives Lite through the Python SDK.
       - "sdk/python/**"
       - "scripts/gates/lite_*.py"
@@ -151,7 +152,9 @@ jobs:
           names=$(unzip -Z1 "$wheel")
           for need in server/_shipped/schemas/schema.sql server/_shipped/frontend/dist/index.html \
               server/_shipped/docs/index.md loom_extractor/child.py \
-              server/_shipped/bench/fixtures/code_calibration_probes.jsonl; do
+              server/_shipped/bench/fixtures/code_calibration_probes.jsonl \
+              server/_shipped/integrations/code-hook/hooks/loom-code-shunt.mjs \
+              server/_shipped/integrations/code-hook/code-hook.json; do
             printf '%s\n' "$names" | grep -qx "$need" || { echo "missing $need"; exit 1; }
           done
           migrations=$(printf '%s\n' "$names" | grep -c '^server/_shipped/schemas/migrations/.*\.sql$')

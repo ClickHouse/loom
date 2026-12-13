@@ -721,21 +721,21 @@ exists. These call shapes are not captured output from a document/code qualifica
 
 ## Structure and change
 
-| Op                      | Use it when                                                                                                                                                                     |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.callers`          | who calls this, `depth` hops; an override also reports the base declaration's callers; with `repo_group`, callers in the group's other repositories through contracts           |
-| `code.callees`          | what this calls, `depth` hops                                                                                                                                                   |
-| `code.diagram`          | a Mermaid diagram from the index: `module` (directories and the calls between them) or `calls` (a symbol's callers and callees)                                                 |
-| `code.impact`           | blast radius of a symbol, or of `files` / a `diff`: callers, tests reaching the change, co-change partners; with `repo_group`, the group's repositories that consume the change |
-| `code.test_gate`        | which tests a change obliges, which touched definitions a coverage run measured unexecuted, and which the index links no test to                                                |
-| `code.tests_for`        | which tests cover something                                                                                                                                                     |
-| `code.test_home`        | where a new test belongs                                                                                                                                                        |
-| `code.coverage_claim`   | "is this already tested?"                                                                                                                                                       |
-| `code.verify`           | check one closed-form claim ("A calls B", "X overrides Y") against the index                                                                                                    |
-| `code.verify_citations` | resolve every `path:line` / symbol citation in a draft before sending it                                                                                                        |
-| `code.path_guards`      | the conditions that stand on the call path between two symbols                                                                                                                  |
-| `code.examples`         | real call sites of a symbol                                                                                                                                                     |
-| `code.setting_facts`    | what the tree says about one ClickHouse setting (declaration, change history, CI randomization); meaningful only for a ClickHouse source tree                                   |
+| Op                      | Use it when                                                                                                                                                                                                   |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.callers`          | who calls this, `depth` hops; an override also reports the base declaration's callers; with `repo_group`, callers in the group's other repositories through contracts                                         |
+| `code.callees`          | what this calls, `depth` hops                                                                                                                                                                                 |
+| `code.diagram`          | a Mermaid diagram from the index: `module` (directories and the calls between them), `calls` (a symbol's callers and callees) or `service` (a repository group's repositories and the contracts between them) |
+| `code.impact`           | blast radius of a symbol, or of `files` / a `diff`: callers, tests reaching the change, co-change partners; with `repo_group`, the group's repositories that consume the change                               |
+| `code.test_gate`        | which tests a change obliges, which touched definitions a coverage run measured unexecuted, and which the index links no test to                                                                              |
+| `code.tests_for`        | which tests cover something                                                                                                                                                                                   |
+| `code.test_home`        | where a new test belongs                                                                                                                                                                                      |
+| `code.coverage_claim`   | "is this already tested?"                                                                                                                                                                                     |
+| `code.verify`           | check one closed-form claim ("A calls B", "X overrides Y") against the index                                                                                                                                  |
+| `code.verify_citations` | resolve every `path:line` / symbol citation in a draft before sending it                                                                                                                                      |
+| `code.path_guards`      | the conditions that stand on the call path between two symbols                                                                                                                                                |
+| `code.examples`         | real call sites of a symbol                                                                                                                                                                                   |
+| `code.setting_facts`    | what the tree says about one ClickHouse setting (declaration, change history, CI randomization); meaningful only for a ClickHouse source tree                                                                 |
 
 `code.callers` / `code.callees` take `min_confidence` to drop parser-tier edges below a
 grade (compiler edges are always 1.0) and `include_ambiguous` to add the call sites the
@@ -816,20 +816,34 @@ before it answers, and escapes every label.
   with the first eight of them. A symbol node carries its `path:line`, a file that holds
   two or more drawn symbols is a subgraph, and a symbol the index does not define is an
   external node.
+- `kind: "service"` draws the repositories of the repository group `repo_group` and the
+  contracts between them: a dotted edge from a repository to each one whose HTTP routes
+  it calls, whose protobuf, Thrift or GraphQL types it uses, or whose published package
+  it imports, labelled `HTTP`, `IDL` or `package` with the call sites summed over the
+  routes, types or packages it reaches. A `namespace` you set must be a member, and its
+  node is highlighted. A repository node carries no path or line, `as_of` lists each
+  member's indexed commit, and `tier` is `contract` when an edge is drawn, `""` for a
+  group with none. The diagram is always a lower bound (`contract_match`,
+  `deployment_unknown`): a gateway, a rewrite, a dynamic URL or a client the index does
+  not extract hides an edge. A group with a member you cannot read is refused as for the
+  other group reads ([repository groups](repository-groups.md#a-groups-services)).
 
 `max_nodes` (default 60, at most 200) and `max_edges` (default 120, at most 400) cap the
 drawing. The nodes past the cap fold into one "N more not shown" node, and `omitted_nodes`
 and `omitted_edges` count what was not drawn; a module diagram too wide for `max_nodes`
 is drawn a level shallower first. A reply is also cut to fit the 48,000 characters an MCP
 client takes inline. `summary` says what was cut and, when something was, the lever still
-open: a narrower `prefix`, `direction` or `depth`, or a higher `max_nodes`. A dotted edge
-is one whose best call site is name-resolved below confidence 0.8. `node_index` lists
-each node's Mermaid id, label, path, line and symbol id.
+open: a narrower `prefix`, `direction` or `depth`, or a higher `max_nodes` or `max_edges`.
+In a module or calls diagram, a dotted edge is one whose best call site is name-resolved
+below confidence 0.8. `node_index` lists each node's Mermaid id, label, path, line and
+symbol id.
 
 A reply is kept per indexed commit and graph state, so a second identical call answers
 from that store with `cached: true` and reads no graph rows. A compiler tier landing or a
 name-table repair at the same commit draws the diagram again, and a reply drawn while a
-read degraded is not kept.
+read degraded is not kept. A service diagram is kept for 5 minutes by the server that drew
+it, keyed by every member's graph state, so a member that ingests draws it again; the
+group is authorized on every call before that store is read.
 
 ```bash
 curl -fsS -X POST "$LOOM_BASE_URL/v1/code.diagram" \

@@ -111,7 +111,7 @@ async def test_the_worker_writes_a_memorys_refs_in_its_trunk(env) -> None:
         env["mem"], "auth-status", "Auth refactor in progress, waiting on PR #4127."
     )
     await _pass(env["start"])
-    assert await _refs(env["mem"], mid) == [(env["trunk"], "4127", "waiting")]
+    assert await _refs(env["mem"], mid) == [(env["trunk"], "4127", "in_progress")]
 
 
 async def test_a_repository_not_indexed_here_gets_tag_rows(env) -> None:
@@ -130,10 +130,10 @@ async def test_a_memory_of_no_repository_any_more_loses_its_refs(env) -> None:
     from server.memory.api.models_crud import MemoryGetInput
     from server.memory.app.handlers import handle_memory_get
 
-    text = "The migration waits on #12."
+    text = "The migration is in progress in #12."
     mid = await _remember(env["mem"], "migration-status", text)
     await _pass(env["start"])
-    assert await _refs(env["mem"], mid) == [(env["trunk"], "12", "waiting")]
+    assert await _refs(env["mem"], mid) == [(env["trunk"], "12", "in_progress")]
     assert await _remember(env["mem"], "migration-status", text, remote=None) == mid
     await _pass(env["start"])
     assert await _refs(env["mem"], mid) == []
@@ -173,7 +173,7 @@ async def test_a_procedure_has_no_refs(env) -> None:
     )
     await _pass(env["start"])
     assert await _refs(env["mem"], out.memory_id) == []
-    assert await _refs(env["mem"], control) == [(env["trunk"], "12", "waiting")]
+    assert await _refs(env["mem"], control) == [(env["trunk"], "12", "in_progress")]
 
 
 # --- out of date ------------------------------------------------------------------------
@@ -310,7 +310,7 @@ async def test_same_actor_reverify_after_reclose_clears(env) -> None:
     """The keep of a second close is the same caller's attestation of the same text:
     it writes a new one, dated after the event."""
     key = "login-status"
-    mid = await _remember(env["mem"], key, "Login is flaky, blocked by issue #12.")
+    mid = await _remember(env["mem"], key, "Login is flaky until issue #12 is fixed.")
     await _pass(env["start"])
     await asyncio.sleep(1.1)
     await _item(env["trunk"], 12, closed=True)

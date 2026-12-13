@@ -114,7 +114,14 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _usage_events("memory_usage_events.scrub", (U, "loom.memory_usage_events")),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
-    ("raw_evidence.delete", ((D, "loom.memory_evidence"), (D, "loom.memory_extraction_queue"))),
+    (
+        "raw_evidence.delete",
+        (
+            (D, "loom.memory_evidence"),
+            (D, "loom.memory_extraction_queue"),
+            (D, "loom.memory_user_corrections"),
+        ),
+    ),
     ("memory_chunks.tombstone", ((U, "loom.memory_chunks"), (U, "loom.memory_chunks"))),
     (
         "source_links.tombstone",
@@ -279,7 +286,14 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("entity_canonical_map.tombstone", ((U, "loom.entity_canonical_map"),)),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
-    ("raw_evidence.delete", ((D, "loom.memory_evidence"), (D, "loom.memory_extraction_queue"))),
+    (
+        "raw_evidence.delete",
+        (
+            (D, "loom.memory_evidence"),
+            (D, "loom.memory_extraction_queue"),
+            (D, "loom.memory_user_corrections"),
+        ),
+    ),
     ("memory_chunks.tombstone", ((U, "loom.memory_chunks"),)),
     (
         "source_links.tombstone",
@@ -463,7 +477,14 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("entity_canonical_map.tombstone", ((D, "loom.entity_canonical_map"),)),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
-    ("raw_evidence.delete", ((L, "loom.memory_evidence"), (D, "loom.memory_extraction_queue"))),
+    (
+        "raw_evidence.delete",
+        (
+            (L, "loom.memory_evidence"),
+            (D, "loom.memory_extraction_queue"),
+            (D, "loom.memory_user_corrections"),
+        ),
+    ),
     ("memory_chunks.tombstone", ((L, "loom.memory_chunks"),)),
     (
         "source_links.tombstone",
@@ -675,6 +696,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         (
             (L, "loom.memory_evidence"),
             (D, "loom.memory_extraction_queue"),
+            (D, "loom.memory_user_corrections"),
         ),
     ),
     ("memory_chunks.tombstone", ((L, "loom.memory_chunks"), (L, "loom.memory_chunks"))),

@@ -13,7 +13,9 @@
 // is the client that opts in, at session start, where the agent orients.
 // LOOM_CONTEXT_RUNS=false leaves it out; LOOM_CONTEXT_RUNS_LIMIT bounds the rows.
 
+import { createHash } from "node:crypto";
 import { WEEK_MS, durableStateDir, markWeekly, tokensOf, weeklyShownAt } from "./attention.mjs";
+import { CHANGED_PATHS_CAP, LOCAL_DIFF_CAP } from "./code-contract.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { envNumber, envSwitch, planeEnabled, promptRecallMode } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
@@ -441,4 +443,51 @@ export function codeArbitration(status) {
       "fetched. The code hook answers only for files unchanged since that commit; for those, report the " +
       "index's path:line and name its commit.\n",
   );
+}
+
+// --- the code hook's notices --------------------------------------------------------
+
+/** Once per indexed repository (its org and namespace), while LOOM_SHUNT_REPORT
+ *  is on: what the code hook records of the session, who can see it, and the
+ *  two switches. null without a namespace or with recording off. */
+export function codeRecordingNotice(entry, env = process.env) {
+  if (!entry?.namespace || !envSwitch("LOOM_SHUNT_REPORT", true, env)) return null;
+  const repo = entry.repo || entry.namespace;
+  return {
+    priority: 1,
+    key: `code-recording|${entry.org || ""}/${entry.namespace}`,
+    once: true,
+    version: 1,
+    text:
+      "Loom records this session's code lookups and the paths and line ranges of the local reads and " +
+      `searches its code hook checks, never file contents. The maintainers of ${repo} can see them. ` +
+      "LOOM_SHUNT_REPORT=off stops recording local reads and stops tying the agent's code tool calls to " +
+      "this session; LOOM_CODE_SHUNT=off only stops the hook from answering.",
+  };
+}
+
+/** Why the code hook answers nothing in the checkout at `root`, by its local
+ *  state (lib/code-policy.mjs localChanges): the server does not hold the
+ *  base commit, the server is older than the plugin, or more files differ
+ *  from the indexed commit than git lists here (LOCAL_DIFF_CAP, cause
+ *  local_diff) or code.changed_paths lists (CHANGED_PATHS_CAP, cause capped).
+ *  At most once a day per checkout, sooner when the cause changes; null for
+ *  any other state, a passing failure among them. */
+export function codeBaseNotice(root, state) {
+  if (!root || !state) return null;
+  const lead = "The Loom code hook answers nothing in this checkout: ";
+  const base = String(state.base || state.head || "").slice(0, 7);
+  const cap = { local_diff: LOCAL_DIFF_CAP, capped: CHANGED_PATHS_CAP }[state.cause];
+  let text = "";
+  if (state.mode === "capped" && cap) {
+    const files = Number(cap).toLocaleString("en-US");
+    text = `${lead}more than ${files} files differ between this checkout and the indexed commit ${String(state.asOf).slice(0, 7)}.`;
+  } else if (state.mode === "unknown" && state.cause === "base_unknown") {
+    text = `${lead}the server does not hold its base commit ${base}. Push or pull, then the index can answer.`;
+  } else if (state.mode === "unknown" && state.cause === "old_server") {
+    text = `${lead}the Loom server is older than this plugin; the code hook starts answering once the server is upgraded.`;
+  }
+  if (!text) return null;
+  const checkout = createHash("sha1").update(String(root)).digest("hex").slice(0, 12);
+  return { priority: 3, key: `code-base-unknown:${checkout}`, text, state: { cause: state.cause } };
 }

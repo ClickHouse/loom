@@ -1685,9 +1685,12 @@ on `valid_to`, `invalid_at`, `version`, `embedding_dim`; `set` on `status` and
 ### Rank, then read rows
 
 The ranked lexical leg of `knowledge.search` sends a ranking statement and a row read,
-and a third statement only when a tie group runs past the ranked rows.
+and a third statement only when a tie group runs past the ranked rows. A namespace whose
+[postings](#postings) are complete is ranked from them, and any other from the chunks'
+text. Both rankings score with one BM25 expression, the same idfs and the same mean
+length, so a chunk's score has the same bits under either.
 
-**The ranking** reads the two lower-case text columns, the key columns and the columns
+**The text ranking** reads the two lower-case text columns, the key columns and the columns
 the request filters on. It splits a chunk's context and text once into `words`, keeps
 the chunks in which a query token has a positive count (`hasAny(words, tokens)`),
 scores them with BM25 and returns the first `2 × top_k` keys by score, then key: the
@@ -1733,11 +1736,73 @@ The hits return sorted by score descending, then distance, then key. Each ranked
 adds one to `loom.knowledge.lexical_tie_group` under `resolution`: `none` (case 1),
 `rows` (case 2) or `shortlist` (case 3).
 
+**The postings ranking** reads `chunk_terms` alone. It selects the rows of the query's
+terms in the request's namespaces and groups them by `(version_id, chunk_idx)`:
+`maxIf(term_count, term = …)` is each query term's count in the chunk, in the query's
+order, `any(doc_len)` is the chunk's length, and the BM25 expression is the text
+ranking's. It returns the first `2 × top_k` ids by score, then id, with the score and
+its 64 bits. A term is one range of the primary key in each namespace, so the
+statement reads about as many rows as the query's terms have postings, plus the
+granules at the ends of each range in each part, and no column of `chunks`. A chunk has
+a posting for a word exactly when the text ranking counts the word in it, so both
+rankings hold the same candidates. A query token longer than 128 bytes has no posting,
+and both rankings drop it. Retired versions are left out by
+`version_id NOT IN (SELECT version_id FROM chunk_supersessions …)` over the namespaces'
+retirements under the request's model, 8 bytes a retired version. `shared_only` is the
+posting's `shared` flag. Any other filter of the request (tags, a source prefix, dates,
+a source whose copies are withheld) is a key set inside the statement:
+`(version_id, chunk_idx) IN (SELECT sipHash64(namespace, source_uri, doc_version),
+chunk_idx FROM chunks WHERE …)` under the request's whole scope, which reads the key
+columns and the filter's columns of `chunks`: never its vectors, and its lower-case text
+columns only for `match: "all"` and `contains`. A
+source prefix narrows that key set to a key range of `chunks`; the postings read is
+still the namespace's ranges of the query's terms.
+
+**The key read** turns the ranked ids into keys: one statement reads the chunk rows
+(`term = ''`) of those ids and returns `(namespace, source_uri, chunk_idx,
+doc_version)` for each. The row read then runs at those keys under the request's scope,
+as after the text ranking, and `chunks` decides what is returned: an id whose chunk is
+stored under another model, was retired since the ranking, or is gone returns no row.
+The tie group's statement (case 3) takes its candidates from the same aggregate with
+`HAVING` the group's score bits, as an `IN` subquery on
+`(sipHash64(namespace, source_uri, doc_version), chunk_idx)`.
+
+**The windows.** The first window is `2 × top_k` ids. When every id the page needs has a
+row, the page is decided from that window: one ranking, one key read and one row read.
+Otherwise every id of the window is read and the ids without a row are skipped; while
+the rows found do not decide a full page and the last window was full, the next window
+is read after the last id of the one before, by keyset on
+`(score bits, version_id, chunk_idx)`, twice as large each time. A search reads five
+windows at most, `62 × top_k` ids. Past that the page is returned short and
+`loom.knowledge.lexical_page_short` counts it. The retired-version purge and a retention
+delete chunks and leave their postings, so the ids of those versions are ranked and
+skipped until the [postings fill](#postings) removes them: at most 500 versions of a
+namespace every two minutes, and 1,000 a pass over the deployment. The text ranking is
+never sent for a namespace ranked from postings.
+
+**Which ranking.** A namespace is ranked from postings when its `terms` row says
+`complete` ([state](#postings)), as the process's 30 s cache of the org's state holds
+it, and it holds at least as many chunk rows of versions not retired as live chunks with
+a vector. Both counts are read by the statement that reads the corpus statistics, once
+per `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S`. The comparison is one-sided: chunk rows beyond
+the chunks (a posting whose chunk is gone) rank ids the row read drops. A state that
+cannot be read ranks from text. So does a search at a past time: the postings ranking
+leaves out every version retired by now. A request over several namespaces ranks each
+by its own ranking and merges the two pages by score, then distance, then key.
+`loom.knowledge.lexical_rank` counts the namespaces ranked under `method`: `postings` or
+`text`.
+
+**Two rankings.** The text ranking is the read of a namespace whose postings are not
+complete: one that holds chunks stored before the table until the fill has written
+their postings, and one that was reset. It can be removed once no namespace is searched
+before it is `complete`.
+
 ### Postings
 
 `chunk_terms` holds each chunk's term counts, one row a term, written by the
-materialized view `chunk_terms_mv` inside the chunk's insert. No search statement reads
-it: the ranked lexical leg reads `chunks` ([above](#rank-then-read-rows)).
+materialized view `chunk_terms_mv` inside the chunk's insert. The ranked lexical leg
+ranks a namespace from it once the namespace's postings are complete
+([above](#rank-then-read-rows)).
 
 **The rows.** A chunk with text and a vector, in a namespace that is not an access
 list's, writes one _term row_ for each distinct word of 3 to 128 bytes of its context

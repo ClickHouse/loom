@@ -70,7 +70,7 @@ import {
   recallPayload,
   renderRecall,
 } from "../lib/prompt-recall.mjs";
-import { readCache } from "../lib/repo-scope.mjs";
+import { readCache } from "../lib/repo-due.mjs";
 import { noRecallNow, offView, stripSwitch } from "../lib/session-switches.mjs";
 import { readCursor, readJsonFile, sessionStatePath, writeCursor, writeJsonFile } from "../lib/tmp-state.mjs";
 

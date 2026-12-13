@@ -1,4 +1,4 @@
-"""Knowledge client. Surface: add / search / upsert / get / list / delete +
+"""Knowledge client. Surface: add / search / upsert / get / list / grep / delete +
 bulk_add / bulk_delete (batch ops) + dedup_list / dedup_resolve (admin) +
 upload / ingest / ingest_status / ingest_cancel / wait_for_ingest / ingest_file
 (a file's bytes, extracted by the server's extractor service)."""
@@ -275,11 +275,19 @@ class KnowledgeClient:
         source_uri: str,
         *,
         include_superseded: bool = False,
+        lines: tuple[int, int] | None = None,
     ) -> dict[str, Any] | None:
-        """Fetch a single document by source_uri. Returns None when missing."""
+        """Fetch a single document by source_uri. Returns None when missing.
+
+        `lines=(start, end)` returns only those lines of the text (from 1, both
+        included, at most 2,000) in `content`, and how many lines the text holds in
+        `line_count`; `revision` and `content_sha256` stay the whole document's. Raises
+        `NotAppliedError` when the server that answered does not know `lines`."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
+        if lines is not None:
+            payload["lines"] = {"start": lines[0], "end": lines[1]}
         result = await self._agent.transport.post("/v1/knowledge.get", payload)
         if not result.get("found"):
             return None
@@ -455,6 +463,7 @@ class KnowledgeClient:
         since: datetime | str | None = None,
         until: datetime | str | None = None,
         order: Literal["ingested", "recent"] = "ingested",
+        delimiter: Literal["/"] | None = None,
     ) -> dict[str, Any]:
         """Paginated listing of this namespace's documents, or several namespaces' as one.
 
@@ -470,7 +479,13 @@ class KnowledgeClient:
         `fields` names the row fields to return. `since` and `until` keep the
         documents dated inside them, both inclusive (a datetime with a zone, or ISO
         8601 text with an offset): a document's date is its `source_modified_at`,
-        or its write time when it has none."""
+        or its write time when it has none.
+
+        `delimiter="/"` lists one folder, the one `uri_prefix` (none lists the top), in
+        path order: `rows` holds the documents directly under it and `prefixes` each
+        next segment as {"namespace", "prefix", "documents"}, `limit` counting both. It
+        does not combine with `order`. Raises `NotAppliedError` when the server that
+        answered does not know `delimiter`."""
         payload = self._scope()
         payload.update(
             {
@@ -491,8 +506,52 @@ class KnowledgeClient:
             payload["fields"] = list(fields)
         if order != "ingested":
             payload["order"] = order
+        if delimiter is not None:
+            payload["delimiter"] = delimiter
         payload.update(_date_range(since, until))
         return await self._agent.transport.post("/v1/knowledge.list", payload)
+
+    async def grep(
+        self,
+        pattern: str,
+        *,
+        mode: Literal["literal", "regex"] = "literal",
+        uri_prefix: builtins.list[str] | None = None,
+        namespaces: builtins.list[str] | None = None,
+        ignore_case: bool = False,
+        context: int = 0,
+        limit: int = 100,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """One page of the lines of this namespace's documents that hold `pattern`, a
+        literal string, or an RE2 regular expression with `mode="regex"`.
+
+        Returns {"lines": [...], "truncated": bool, "scanned_documents": int,
+        "next_cursor": str | None}; each line is {"namespace", "source_uri", "line",
+        "text", "context_before", "context_after"}, in path order, then line order.
+        `uri_prefix` keeps the documents whose `source_uri` starts with one of them (up
+        to 8), `namespaces` greps those too (each must be readable), `ignore_case`
+        matches regardless of case and `context` adds up to 3 lines around each match.
+        While `truncated` is true, send `next_cursor` back as `cursor` with the same
+        pattern, mode, ignore_case, uri_prefix and namespaces: an empty page can still be
+        truncated. A server without the op answers `NotFound`."""
+        payload = self._scope()
+        payload["pattern"] = pattern
+        if mode != "literal":
+            payload["mode"] = mode
+        if uri_prefix:
+            payload["uri_prefix"] = list(uri_prefix)
+        if namespaces:
+            payload["namespaces"] = list(namespaces)
+        if ignore_case:
+            payload["ignore_case"] = True
+        if context:
+            payload["context"] = context
+        if limit != 100:
+            payload["limit"] = limit
+        if cursor is not None:
+            payload["cursor"] = cursor
+        return await self._agent.transport.post("/v1/knowledge.grep", payload)
 
     async def delete(
         self,

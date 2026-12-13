@@ -194,6 +194,11 @@ export function CorrectionPlan({ org, namespace, correction, state, onChanged }:
             <NameBadge name={correction.decided_by} />
           </MetaRow>
         )}
+        {correction.decision_reason && (
+          <MetaRow label="Rejection reason" className="whitespace-pre-wrap">
+            {correction.decision_reason}
+          </MetaRow>
+        )}
         <MetaRow label="Hash" mono>
           {short(correction.plan_sha256 ?? "")}
         </MetaRow>

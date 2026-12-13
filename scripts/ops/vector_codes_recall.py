@@ -413,6 +413,14 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         table="loom.chunks",
         reason="ranks only the chunks whose lexical score is the page cut's (`{bits:UInt64}`)",
     ),
+    Unprobed(
+        name="knowledge_postings_tie_group",
+        file="server/knowledge/store/chunk_terms.py",
+        function="group_nearest",
+        table="loom.chunks",
+        reason="ranks only the chunks whose score from the postings is the page cut's "
+        "(`{bits:UInt64}`)",
+    ),
 )
 
 # coded columns no CODED_READS entry ranks, with why

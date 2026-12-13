@@ -425,7 +425,7 @@ test("(12) an answer the index read at another commit than the entry names runs,
   const urls = (seen) => seen.map((s) => s.url);
   const renewal = ["/v1/code.repos", "/v1/code.index_status"];
   await session(t, { [dir]: { asOf: sha } }, answers, async ({ seen }) => {
-    assert.equal(await readDecision(dir, "b.py", "moved"), "index_unanswered");
+    assert.equal(await readDecision(dir, "b.py", "moved"), "index_error");
     assert.deepEqual(urls(seen), ["/v1/code.outline"]);
     // Not remembered as a file the index cannot outline: the next call renews
     // the entry, and the same session's read is answered at the new commit,
@@ -436,7 +436,7 @@ test("(12) an answer the index read at another commit than the entry names runs,
   });
   await session(t, { [dir]: { asOf: sha } }, answers, async ({ seen }) => {
     const first = await judge(symbolGrep(dir, "sym"), ample());
-    assert.deepEqual([first.action, first.events[0].reason], ["allow", "index_unanswered"]);
+    assert.deepEqual([first.action, first.events[0].reason], ["allow", "index_error"]);
     assert.deepEqual(urls(seen), ["/v1/code.symbol", "/v1/code.outline"]);
     // The symbol's one answer was not spent on an outline of another commit.
     const second = await judge(symbolGrep(dir, "sym"), ample());
@@ -453,6 +453,6 @@ test("(12) an answer the index read at another commit than the entry names runs,
   elsewhere.entries = [{ ...elsewhere.entries[0], start_line: 5, end_line: 6 }];
   await session(t, { [dir]: { asOf: sha } }, { ...answers, "/v1/code.outline": elsewhere }, async () => {
     const grep = await judge(symbolGrep(dir), ample());
-    assert.deepEqual([grep.action, grep.events[0].reason], ["allow", "index_unanswered"]);
+    assert.deepEqual([grep.action, grep.events[0].reason], ["allow", "index_partial"]);
   });
 });

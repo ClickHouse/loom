@@ -407,6 +407,14 @@ def test_the_time_cue_pattern_is_pinned_to_its_rule_version() -> None:
     )
 
 
+def test_the_event_cue_classes_are_pinned_to_their_rule_version() -> None:
+    # Adding or dropping a cue class without raising the check's version fails here.
+    from server.memory.domain.event_refs import CUE_CLASSES
+
+    assert nv._CONTRACT["event_stale"].version == 2
+    assert CUE_CLASSES == {"until", "in_progress", "not_merged", "draft"}
+
+
 @pytest.mark.asyncio
 async def test_an_unpublished_projection_reads_on_and_marks_the_report_incomplete(
     monkeypatch: pytest.MonkeyPatch,
@@ -630,7 +638,7 @@ async def test_event_stale_counts_out_of_date_memories_and_samples_them(
         "state": "merged",
         "state_reason": "",
         "event_at": datetime(2026, 12, 5, 9, 0, tzinfo=UTC),
-        "cue": "waiting",
+        "cue": "in_progress",
         "by": "human:ana",
     }
     assert len(stale.samples) == 2

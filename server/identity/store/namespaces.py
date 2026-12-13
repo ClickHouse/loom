@@ -204,3 +204,20 @@ async def logging_ever_set(org: str, namespace: str, *, ch: _CHClient | None = N
         params={"org": org, "ns": namespace},
     )
     return row is not None
+
+
+async def user_corrections_switch(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> bool | None:
+    """The namespace's `user_corrections` switch: None when it was never set or the name is
+    not registered."""
+    row = await (ch or _default_client()).query_one(
+        """
+        SELECT user_corrections FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+        LIMIT 1
+        """,
+        params={"org": org, "ns": namespace},
+    )
+    value = row.get("user_corrections") if row else None
+    return None if value is None else bool(value)
