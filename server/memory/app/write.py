@@ -52,6 +52,7 @@ from server.memory.domain.expire_reasons import carried_reason
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
+from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.trust import row_content_hash
 from server.memory.domain.value_shape import value_shape_advisories
 from server.memory.store import key_write_lock, pg_memory, review_gate
@@ -513,16 +514,7 @@ async def _set_check_if_match(w: _SetWrite) -> None:
         )
     current_sha = served_sha256(existing)
     if current_sha != input.if_match_sha256:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "PRECONDITION_FAILED",
-                "message": (
-                    f"if_match_sha256 does not match current row (current_sha256={current_sha!r})"
-                ),
-                "current_sha256": current_sha,
-            },
-        )
+        raise stale_hash_refusal(existing, current_sha)
     w.existing = existing
 
 

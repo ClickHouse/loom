@@ -372,7 +372,8 @@ def _handler_cases_for(module: str) -> list[tuple[Any, type]]:
             or fn.__module__ != mod.__name__
         ):
             continue
-        params = list(inspect.signature(fn).parameters.values())
+        # The input, plus any keyword a direct caller sets (it keeps its default here).
+        params = [p for p in inspect.signature(fn).parameters.values() if p.default is p.empty]
         if len(params) != 1:
             continue
         ann = params[0].annotation
@@ -593,6 +594,7 @@ async def _session_search(ch: RecordingCH, reach: Any, scope: Any, f: bool) -> N
     await L.candidate_partitions(kept, table=L.EVIDENCE, ch=ch)
     await L.sessions_with_conversations(ORG, [(NS, "s1"), (NS, "t1")], ch=ch)
     await L.conversation_turn_numbers(ORG, [(NS, "t1", "m1"), (NS, "t2", "m1")], ch=ch)
+    await L.session_writers(ORG, [(NS, "s1"), (NS, "t1")], ch=ch)
     await L.evidence_turn_numbers(ORG, [(NS, "s1", "user", "ab")], ch=ch)
     await L.thread_titles(ORG, [(NS, "t1")], ch=ch)
     # conversation.get {ref}: where the session is, then its window from either source.
@@ -664,19 +666,22 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
             table, ORG, NS, AGENT, "t1", "m1", user_id="u1", remove=f, when=_DT, ch=ch
         )
     await R.namespace_logging_enabled(ORG, NS, ch=ch)
-    await R.tombstone_thread(ORG, NS, AGENT, "t1", when=_DT, ch=ch)
     await R.tombstone_messages(ORG, NS, AGENT, "t1", ["m1"], when=_DT, ch=ch)
     await R.tombstone_embedding_if_message_gone(ORG, NS, AGENT, "t1", "m1", ch=ch)
+    # conversation.undo_import: the batch's size, its next page, that page tombstoned, and
+    # the threads a stopped call left titled.
+    from server.knowledge.store import conversation_batches as B
+
+    writers = ["human:a@x.io", "process:tok"]
+    await B.batch_size(ORG, NS, writers, "imp_0123456789abcdef", ch=ch)
+    await B.batch_page(ORG, NS, writers, "imp_0123456789abcdef", turns=1000, ch=ch)
+    page = {(AGENT, "t1"): ["m1", "m2"], (AGENT, "t2"): ["m3"]}
+    await B.tombstone_batch_page(ORG, NS, writers, "imp_0123456789abcdef", page, when=_DT, ch=ch)
+    await B.left_titled_threads(ORG, NS, writers, "imp_0123456789abcdef", threads=10, ch=ch)
 
 
-# A tombstoned message, so the writer's re-check tombstones its embedding, and one row
-# key for the delete's embeddings pass to reconcile.
-_CONVERSATION_ROWS = rows_by_substring(
-    {
-        "max(tombstoned_at) AS gone": [{"n": 1, "gone": _DT}],
-        "SELECT DISTINCT embedding_model, msg_id": [{"embedding_model": "m", "msg_id": "m1"}],
-    }
-)
+# A tombstoned message, so the writer's re-check tombstones its embedding.
+_CONVERSATION_ROWS = rows_by_substring({"max(tombstoned_at) AS gone": [{"n": 1, "gone": _DT}]})
 
 
 # A transcript turn already stored, unsaved and unowned, whose embedding row is

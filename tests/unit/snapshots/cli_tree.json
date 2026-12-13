@@ -22580,6 +22580,8 @@
      "add_help": true,
      "allow_abbrev": true,
      "defaults": {
+      "dry_run": null,
+      "apply_gated": false,
       "func": "server.cli.shell:_cmd_ingest_transcript"
      },
      "groups": [
@@ -22602,6 +22604,8 @@
         "file",
         "discover",
         "project",
+        "client",
+        "undo",
         "newest",
         "retention_days",
         "list",
@@ -22609,11 +22613,20 @@
         "since",
         "until",
         "select",
+        "dry_run",
         "dry_run"
        ]
       }
      ],
-     "mutually_exclusive": [],
+     "mutually_exclusive": [
+      {
+       "required": false,
+       "dests": [
+        "dry_run",
+        "dry_run"
+       ]
+      }
+     ],
      "arguments": [
       {
        "option_strings": [
@@ -22688,7 +22701,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Namespace to ingest the thread into (required unless --discover).",
+       "help": "Namespace to import into (required with --file, --apply and --undo).",
        "metavar": null
       },
       {
@@ -22733,7 +22746,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Path to the transcript file: Claude Code or Codex .jsonl, markdown (`# user` / `# assistant`), JSON array of {role, content} objects, or a Claude/ChatGPT export .zip.",
+       "help": "Path to one transcript file: a Claude Code or Codex .jsonl session, markdown (`# user` / `# assistant`), a JSON array of {role, content} objects, or a Claude/ChatGPT export .zip. The other clients' sessions are found by --project, --client and --discover.",
        "metavar": null
       },
       {
@@ -22748,7 +22761,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "List local Claude Code and Codex sessions by project without writing anything.",
+       "help": "List local sessions of every client (Claude Code, Codex, Gemini CLI, opencode, VS Code chat, Copilot CLI, Cursor) by project; with --apply, import them all.",
        "metavar": null
       },
       {
@@ -22763,7 +22776,45 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Project name or path from --discover to batch-import (repeatable).",
+       "help": "Project name or path whose Claude Code, Codex, Gemini CLI, opencode, VS Code chat, Copilot CLI and Cursor sessions to import (repeatable; default: the checkout of the current folder).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--client"
+       ],
+       "dest": "client",
+       "action": "_AppendAction",
+       "default": [],
+       "const": null,
+       "choices": [
+        "claude-code",
+        "codex",
+        "gemini",
+        "opencode",
+        "vscode",
+        "copilot-cli",
+        "cursor"
+       ],
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Only sessions of this client (repeatable): claude-code, codex, gemini, opencode, vscode, copilot-cli, cursor.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--undo"
+       ],
+       "dest": "undo",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Remove the turns of one earlier import (its imp_… batch id); a dry run unless --apply.",
        "metavar": null
       },
       {
@@ -22793,7 +22844,7 @@
        "nargs": null,
        "type": "server.cli.shell:_retention_days_arg",
        "required": false,
-       "help": "Skip sessions older than N days (0 = use namespace setting or no limit).",
+       "help": "Skip sessions whose last turn is older than N days (0 = the namespace setting).",
        "metavar": null
       },
       {
@@ -22838,7 +22889,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "For .zip exports: filter conversations on or after this date (YYYY-MM-DD).",
+       "help": "Sessions (and .zip conversations) on or after this date (YYYY-MM-DD).",
        "metavar": null
       },
       {
@@ -22853,7 +22904,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "For .zip exports: filter conversations on or before this date (YYYY-MM-DD).",
+       "help": "Sessions (and .zip conversations) on or before this date (YYYY-MM-DD).",
        "metavar": null
       },
       {
@@ -22873,17 +22924,32 @@
       },
       {
        "option_strings": [
+        "--apply"
+       ],
+       "dest": "dry_run",
+       "action": "_StoreFalseAction",
+       "default": null,
+       "const": false,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Import the listed sessions or remove the --undo batch (default: a dry run, except with --file, which writes without it).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
         "--dry-run"
        ],
        "dest": "dry_run",
        "action": "_StoreTrueAction",
-       "default": false,
+       "default": null,
        "const": true,
        "choices": null,
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Parse and print the turn count and each turn's size in bytes (never its text) without writing anything.",
+       "help": "Report what would be written and write nothing (the default, except with --file); with --file, print the turn count and each turn's size in bytes, never its text.",
        "metavar": null
       }
      ]
@@ -24092,7 +24158,7 @@
     },
     {
      "dest": "ingest-transcript",
-     "help": "Ingest a chat-history file (markdown / JSON into one thread, or Claude / ChatGPT account export .zip archives into per-conversation threads). Generic ingest for tools without an MCP integration (Aider, Continue.dev, JetBrains AI, anything else): export the chat → run this command → the thread shows in the dashboard's Conversations.",
+     "help": "Import into Loom's conversation record the sessions coding tools keep on this machine, a transcript file, or a Claude or ChatGPT export .zip. Sessions of Claude Code, Codex, Gemini CLI, opencode, GitHub Copilot (VS Code chat and Copilot CLI) and Cursor are listed unless --apply; --undo removes what one earlier run wrote.",
      "metavar": "ingest-transcript"
     },
     {

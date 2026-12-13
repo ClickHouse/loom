@@ -1,5 +1,6 @@
 """code.callers / code.callees: one hop over the edge graph from the resolved
 seeds, with dispatch widening, candidate blocks and the coverage notes of the answer.
+`graph_seeds` and `graph_walk` are the walk itself, which code.diagram draws too.
 """
 
 from __future__ import annotations
@@ -7,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from server.code.api.models_symbol import CodeCallersInput, CodeCallersOutput, CodeEdgeWire
@@ -51,6 +53,7 @@ from server.code.app.symbol.dispatch import (
 )
 from server.code.app.symbol.edges import _pr_overlay, _walk_edges
 from server.code.app.symbol.resolve import _resolve_symbols, _seed_ids_of
+from server.code.domain.index.epistemic import Envelope
 from server.code.domain.index.epistemic import envelope as _envelope
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import STALE_SHOWN
@@ -117,25 +120,133 @@ async def _graph_hop(input: CodeCallersInput, *, direction: str) -> CodeCallersO
         )
         return trace_run_id
 
-    seeds, overlay = await _graph_seeds(repo, org, ns, input, direction=direction)
+    seeds, overlay = await graph_seeds(repo, org, ns, input, direction=direction)
     if not seeds:
         raise NotFoundError(_not_found(input, overlay))
-    # Ambiguity guard: a bare short name resolving to many unrelated
-    # definitions (`setColumns` → 60 classes) would walk every one of them —
-    # and run dispatch resolution for each — for an answer nobody asked for.
-    # Refuse fast with the candidates instead; a qualified name proceeds.
-    distinct = list(dict.fromkeys(str(r["qualified_name"]) for r in seeds))
-    # Rows bound through a registration are the methods of the one class a SQL name
-    # implements, not an ambiguity to refuse.
+    if distinct := ambiguous_seeds(seeds):
+        return _ambiguous_refusal(input, route, distinct, _trace)
+    walk = await graph_walk(repo, org, ns, input, direction=direction, seeds=seeds, overlay=overlay)
+    edges_out, env = walk.edges, walk.env
+    widen, min_conf = _widening(input)
+    trace_run_id = _trace(
+        ids=_far_ends(edges_out, direction),
+        paths=list(dict.fromkeys(e.path for e in edges_out)),
+        rows=edges_out,
+        abstain=not edges_out,
+        # why the walk is empty, and the knobs it ran under
+        reason=("" if edges_out else (",".join(env.causes) or "no_edges_from_seeds")),
+        args=answer_args(
+            input,
+            "depth",
+            "max_nodes",
+            "min_confidence",
+            "pr_number",
+            "edge_kinds",
+            include_ambiguous=widen,
+            candidate_min_confidence=min_conf,
+        ),
+    )
+    set_code_span_attributes(
+        route=route,
+        tier=tier_of(edges_out),
+        results=len(edges_out),
+        edges=len(edges_out),
+        seeds=len(walk.seed_ids),
+        dispatch_seeds=len(walk.dispatch),
+        hops=walk.hops,
+        depth=input.depth,
+        truncated=walk.truncated,
+        abstain=not edges_out,
+        ambiguous=False,
+        retrieval_risk="abstain" if not edges_out else risk_for(edges_out),
+        consumer=input.consumer,
+    )
+    candidate_block = (
+        await _spanned_candidates(
+            repo,
+            org,
+            ns,
+            seeds,
+            edges_out,
+            direction=direction,
+            max_nodes=input.max_nodes,
+            virtual=bool(walk.via_for),
+            min_confidence=min_conf,
+        )
+        if widen
+        else None
+    )
+    return CodeCallersOutput(
+        edges=edges_out,
+        seed_symbols=[str(r["qualified_name"]) for r in seeds],
+        dispatch_seeds=walk.dispatch,
+        note=walk.note,
+        truncated=walk.truncated,
+        candidate_sites=candidate_block,
+        unresolved_calls=walk.unresolved,
+        ambiguous_calls=walk.ambiguous_calls,
+        by_hop_counts=walk.by_hop_counts,
+        resolved_by=resolved_by_of(seeds),
+        **_env_fields(env),
+        **(overlay.disclosure() if overlay is not None else {}),
+        trace_run_id=trace_run_id,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class GraphWalk:
+    """One callers or callees walk from resolved seeds, with the coverage of its answer."""
+
+    seed_ids: list[str]  # the seeds' ids plus the base declarations and members it walked from
+    edges: list[CodeEdgeWire]
+    truncated: bool
+    hops: int
+    by_hop_counts: dict[int, int]
+    dispatch: list[dict[str, str]]  # the base declarations an override seed binds to
+    via_for: dict[str, str]  # dispatch seed id -> the qualified name its edges carry
+    env: Envelope
+    note: str
+    unresolved: int  # declined call sites named like a seed, no definition indexed
+    ambiguous_calls: int  # declined call sites named like a seed, several definitions
+
+
+def ambiguous_seeds(seeds: list[dict[str, Any]]) -> list[str]:
+    """The distinct qualified names of `seeds` when a walk refuses them, else []: a bare
+    short name resolving to many unrelated definitions (`setColumns` → 60 classes) would
+    walk every one of them, and run dispatch resolution for each, for an answer nobody
+    asked for. Rows bound through a registration are the methods of the one class a SQL
+    name implements, not an ambiguity to refuse."""
+    distinct = _distinct_names(seeds)
     one_class = resolved_by_of(seeds) == "registration"
     if len(distinct) > settings.code_callers_max_distinct_seeds and not one_class:
-        return _ambiguous_refusal(input, route, distinct, _trace)
+        return distinct
+    return []
+
+
+def _distinct_names(seeds: list[dict[str, Any]]) -> list[str]:
+    return list(dict.fromkeys(str(r["qualified_name"]) for r in seeds))
+
+
+async def graph_walk(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    input: CodeCallersInput,
+    *,
+    direction: str,
+    seeds: list[dict[str, Any]],
+    overlay: Any,
+) -> GraphWalk:
+    """The bounded walk from `seeds` (`graph_seeds`, not refused by `ambiguous_seeds`):
+    base dispatch and the member fold for callers, the dispatch widening on request, the
+    hop walk, then the floor reads and the envelope they give the answer."""
+    few = len(_distinct_names(seeds)) <= 3
     seed_ids = _seed_ids_of(seeds)
 
     # An override has (almost) no direct callers: call sites bind to the base
     # virtual. Walk to the base declarations and seed from them too, saying so.
     # Bounded to a few seeds: dispatch resolution is several queries per seed.
-    dispatch_attempted = direction == "callers" and len(distinct) <= 3
+    dispatch_attempted = direction == "callers" and few
     dispatch, dispatch_rows, seed_ids, note = (
         await _base_dispatch(repo, org, ns, seeds, seed_ids, direction=direction)
         if dispatch_attempted
@@ -145,13 +256,13 @@ async def _graph_hop(input: CodeCallersInput, *, direction: str) -> CodeCallersO
     # A class or interface seed has few direct callers: its uses are calls to its members.
     # Their callers join the walk, each edge tagged `via: member`.
     via_member: dict[str, str] = {}
-    if direction == "callers" and len(distinct) <= 3:
+    if direction == "callers" and few:
         via_member, seed_ids, note = await _fold_members(repo, org, ns, seeds, seed_ids, note)
 
     # On request the walk widens across dispatch: a base seed's overrides join the seeds,
     # and every edge reached through a dispatch seed carries `via_override`.
     via_for: dict[str, str] = {}
-    widen, min_conf = _widening(input)
+    widen, _ = _widening(input)
     if widen and direction == "callers":
         via_for, seed_ids, dispatch, note = await _widen_dispatch(
             repo,
@@ -209,69 +320,18 @@ async def _graph_hop(input: CodeCallersInput, *, direction: str) -> CodeCallersO
         truncated=truncated,
     )
     note = _joined_note(note, _stale_note(stale_paths))
-    trace_run_id = _trace(
-        ids=_far_ends(edges_out, direction),
-        paths=list(dict.fromkeys(e.path for e in edges_out)),
-        rows=edges_out,
-        abstain=not edges_out,
-        # why the walk is empty, and the knobs it ran under
-        reason=("" if edges_out else (",".join(env.causes) or "no_edges_from_seeds")),
-        args=answer_args(
-            input,
-            "depth",
-            "max_nodes",
-            "min_confidence",
-            "pr_number",
-            "edge_kinds",
-            include_ambiguous=widen,
-            candidate_min_confidence=min_conf,
-        ),
-    )
-    set_code_span_attributes(
-        route=route,
-        tier=tier_of(edges_out),
-        results=len(edges_out),
-        edges=len(edges_out),
-        seeds=len(seed_ids),
-        dispatch_seeds=len(dispatch),
-        hops=hops,
-        depth=input.depth,
-        truncated=truncated,
-        abstain=not edges_out,
-        ambiguous=False,
-        retrieval_risk="abstain" if not edges_out else risk_for(edges_out),
-        consumer=input.consumer,
-    )
-    note = _joined_note(note, _declined_note(unresolved_n, ambiguous_n))
-    candidate_block = (
-        await _spanned_candidates(
-            repo,
-            org,
-            ns,
-            seeds,
-            edges_out,
-            direction=direction,
-            max_nodes=input.max_nodes,
-            virtual=bool(via_for),
-            min_confidence=min_conf,
-        )
-        if widen
-        else None
-    )
-    return CodeCallersOutput(
+    return GraphWalk(
+        seed_ids=seed_ids,
         edges=edges_out,
-        seed_symbols=[str(r["qualified_name"]) for r in seeds],
-        dispatch_seeds=dispatch,
-        note=note,
         truncated=truncated,
-        candidate_sites=candidate_block,
-        unresolved_calls=unresolved_n,
-        ambiguous_calls=ambiguous_n,
+        hops=hops,
         by_hop_counts=by_hop_counts,
-        resolved_by=resolved_by_of(seeds),
-        **_env_fields(env),
-        **(overlay.disclosure() if overlay is not None else {}),
-        trace_run_id=trace_run_id,
+        dispatch=dispatch,
+        via_for=via_for,
+        env=env,
+        note=_joined_note(note, _declined_note(unresolved_n, ambiguous_n)),
+        unresolved=unresolved_n,
+        ambiguous_calls=ambiguous_n,
     )
 
 
@@ -437,7 +497,7 @@ def _not_found(input: CodeCallersInput, overlay: Any) -> str:
     return msg
 
 
-async def _graph_seeds(
+async def graph_seeds(
     repo: CodeRepo,
     org: str,
     ns: str,

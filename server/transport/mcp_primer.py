@@ -458,19 +458,13 @@ def _loom_rules(
             else ""
         )
         + "\n"
-        "   b. If it returns nothing relevant, fall through to "
-        "native memory / past-conversation context — don't surface "
-        "'not in Loom' as a final answer.\n\n" + _write_rules(tool) + "**5. Defaults.** "
+        "   b. If it returns nothing relevant, say so and answer from this "
+        "conversation.\n\n" + _write_rules(tool) + "**5. Defaults.** "
     )
     tail = (
-        "\n\n**6. Native memory.** Use as fallback when Loom returns "
-        "nothing, or as primary store for Claude-only ephemeral "
-        "scratchpad."
-        + (
-            " For anything cross-tool or shared with teammates, write to Loom."
-            if tool["memory.set"]
-            else ""
-        )
+        "\n\n**6. Durable facts.** Loom holds the durable facts that teammates "
+        "and the user's other tools share"
+        + ("; save them here." if tool["memory.set"] else ".")
         + f"\n\n**7. Using Loom.** {tool['mentor.guide']} returns how to use Loom: "
         "where each kind of state goes and how to read what comes back "
         '(`part: "reference"` lists every plane).'

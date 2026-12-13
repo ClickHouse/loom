@@ -3243,8 +3243,9 @@ full stop covers it.
      `frontend/src/lib/trackerSources.test.ts` check N's side, and the mixed-version
      gate does not check this rule.
 
-170. **A person-authorized worker account** (the source worker and the worker routes
-     file, no migration): N serves `POST /v1/worker-connect/start` and
+170. **A person-authorized worker account** (the source worker, the worker routes file
+     and one Postgres migration that adds a nullable column): N serves
+     `POST /v1/worker-connect/start` and
      `/v1/worker-connect/finish`, which call the worker's two authorization routes for a
      profile the routes file marks `person_authorization`. A server one release behind
      serves neither route (404), never calls the worker's authorization routes, and
@@ -3271,8 +3272,21 @@ full stop covers it.
      route; before a server rollback the key is removed and the operator deletes the
      token records under the worker's mount path, and people connect again after it. An
      erasure ledger row an older build resumes lacks the `worker_credentials.revoke`
-     step name and runs the rest as before.
+     step name and runs the rest as before. N's finish commits the account's row,
+     inactive with the deadline of its link in the nullable column `link_until`
+     (Postgres migration `032_mcp_worker_account_link.sql`), before it sends the worker
+     the code, and N's `worker_account_link_sweep` worker undoes a row past its
+     deadline. A build that serves the two routes without the column writes no such row
+     in its finishes and runs no such worker. It reads one as a disconnected account:
+     it lists it, and its disconnect or erasure asks the worker to delete the
+     connection's token. It never activates one: its enrollment needs a newer
+     generation, and the column's `CHECK` refuses an active row whose deadline is set.
+     After a rollback to such a build the rows already written stay disconnected
+     accounts: a disconnect has the worker delete the token, and an erasure deletes the
+     row too.
      `tests/unit/test_mcp_worker_route_config.py`,
+     `tests/unit/test_pg_mcp_worker_enrollment.py`,
+     `tests/integration/test_mcp_worker_pg_fence.py`,
      `tests/integration/test_worker_authorize_routes.py`,
      `tests/integration/test_worker_disconnect.py` and
      `tests/integration/test_mcp_worker_pg_erasure.py` check the server's half,
@@ -4408,16 +4422,19 @@ full stop covers it.
      unknown-op error, so a group edit routed to N-1 fails until the rollout ends. N-1's
      `code.repos` and `code.index_status` rows carry no `groups` field, which a client
      reads as `[]`; N returns `groups` on a `code.repos` row whatever `fields` names, so
-     a client never names it, which N-1 would refuse with a 422. A group N writes is read
-     by N alone: `code.repo_group.list` from the table, the other readers from a
-     30-second cache per org, so another N replica shows an edit there within 30 s. N
-     files an edit's audit row under namespace `-`, which only a caller that reads the
-     org whole reads; N answers it with only the members `code.repos` lists to the
-     caller named, and N-1, which has no such rule, answers it as stored, so on N-1 such
-     a caller also reads the name of a restricted member it holds no grant on. The table
-     holds no memory content and no user identifier, so an erasure N-1 runs misses
-     nothing (rule 14). A rollback leaves the table and the audit rows in place; N reads
-     the table again once it serves.
+     a client never names it, which N-1 would refuse with a 422. N-1 takes `repo_group`
+     on `code.search`, `code.grep` and `code.symbol` as a field it does not know (rule
+     12): it names it in `ignored_args` and answers for the request's `namespace` alone,
+     the default one when unset. A group N writes is read by N alone:
+     `code.repo_group.list` from the table, the other readers from a 30-second cache per
+     org, so another N replica shows an edit there within 30 s. N files an edit's audit
+     row under namespace `-`, which only a caller that reads the org whole reads; N
+     answers it with only the members `code.repos` lists to the caller named, and N-1,
+     which has no such rule, answers it as stored, so on N-1 such a caller also reads the
+     name of a restricted member it holds no grant on. The table holds no memory content
+     and no user identifier, so an erasure N-1 runs misses nothing (rule 14). A rollback
+     leaves the table and the audit rows in place; N reads the table again once it
+     serves.
      `tests/unit/test_repo_groups_table.py` checks that the table has no namespace column,
      that `code_tables_keyed_by_namespace` leaves it out and that it holds no memory
      content, and the mixed-version gate does not check this rule.
@@ -4449,6 +4466,51 @@ full stop covers it.
      N's. N-1 serves no primer sentence on a switch no hook answered, and an N-1
      dashboard draws no badge. A rollback changes no data. `tests/unit/test_run_ledger.py`
      checks the cut and the fold, and the mixed-version gate does not check this rule.
+
+229. **Code trace identity** (migration `209_code_trace_identity.sql`): nothing is gated.
+     N-1 names the columns it inserts into `loom.code_search_trace` and
+     `loom.code_search_outcome`, so its trace rows take `session_id = '-'`, `client = ''`,
+     `actor = ''` and `origin = ''`, and its outcome rows `agent = '-'` and
+     `user_id = '-'` besides: N reads them as unattributed calls with no client and no
+     actor. N-1's user erasure deletes trace rows by `user_id` alone and leaves
+     `code_search_outcome`, so the trace rows N stamped with the user's `actor` and the
+     user's outcome rows survive it, and N-1's census does not count them, so the saga
+     still records `completed`. File every user erasure completed since the rollout
+     began again once N serves alone; it finds only these rows
+     ([agent-use telemetry](agent-use-telemetry.md#erasure)). A namespace erasure needs
+     no second run: both builds delete both tables by namespace. A rollback leaves the
+     columns and indexes in place, and N-1 ignores them.
+     `tests/unit/test_code_agent_use_migration.py` checks that rows N-1 inserts read with
+     the defaults, and the mixed-version gate does not check this rule.
+
+230. **An import batch is undone by N only** (no migration): N serves
+     `conversation.undo_import`; an N-1 replica answers 404, and
+     `loom ingest-transcript --undo` checks `ops.capabilities` first and asks the person
+     to run it again when a call reaches N-1. Turns imported through any build carry
+     `metadata.import_batch` as given, so N undoes batches written through N-1. An undo
+     that empties a thread writes a version of its `loom.conversation_threads` row with
+     the title and the titler's refusal mark removed, which N-1 reads as an untitled
+     thread too. A rollback leaves tombstoned turns tombstoned and blanked titles blank.
+     `tests/unit/test_conversation_undo_import.py` checks it; the mixed-version gate does
+     not check this rule.
+
+231. **A retention on the usage events** (`LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS`, off
+     by default, and migration `210_usage_events_retention.sql`, which records that the
+     table had no TTL): N-1 sums `loom.memory_usage_events` over its whole history, so
+     the setting is raised above 0 only once no N-1 process serves. A rollback below N
+     first sets it to 0 on every running N process and waits until `system.tables` shows
+     no TTL on the table, which the N leader's reconcile pass removes within one
+     interval. A manual `REMOVE TTL` is not enough: while any N process holds the
+     setting, its leader installs the TTL again. It then deletes the rows N's readers had
+     left out, `DELETE FROM loom.memory_usage_events WHERE credited_at < <bound>` with
+     the bound now less N - 1 days, and only then rolls back. A credit and its
+     compensations share `credited_at`, so the delete takes whole credits, and N-1's
+     reads equal N's at that moment. While the delete runs, `run.retract_credit`
+     answers 503. N-1 neither reads nor writes `loom.retention_tables`'s row for the
+     table. The procedure is in [upgrades](../operations/upgrades.md#rollback);
+     `tests/unit/test_retention_overrides.py` checks that the TTL comes back while the
+     setting is above 0, and the mixed-version gate does not check this rule
+     ([the usage ledger](../features/memory/retention-and-erasure.md#the-usage-ledger)).
 
 ## What checks them
 

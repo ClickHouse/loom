@@ -38,6 +38,7 @@ _V_ROW = SimpleNamespace(
     lock_mode="",
     lock_until=None,
     status="active",
+    sensitivity="",
 )
 
 

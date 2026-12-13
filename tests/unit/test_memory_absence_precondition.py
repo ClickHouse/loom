@@ -97,6 +97,40 @@ async def test_absent_set_rejects_a_live_observed_head(observed: list[Any]) -> N
     assert observed == []
 
 
+async def test_absent_set_over_a_high_head_is_refused_without_its_hash(
+    observed: list[Any],
+) -> None:
+    # A refusal leaves no audit row: the hash of a `high` row comes from a read by key.
+    row = _row().model_copy(update={"sensitivity": "high"})
+    with pytest.raises(HTTPException) as exc:
+        await write._set_check_if_match(_state(row))
+    assert exc.value.status_code == 409
+    assert exc.value.detail["code"] == "PRECONDITION_FAILED"
+    assert exc.value.detail["current_sha256"] == ""
+    assert write.served_sha256(row) not in exc.value.detail["message"]
+    assert observed == []
+
+
+async def test_a_stale_hash_over_a_high_head_is_refused_without_its_hash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = _row().model_copy(update={"sensitivity": "high"})
+
+    async def get_by_key(*args: Any, **kwargs: Any) -> Any:
+        return row
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    w = _state()
+    w.input.if_match_sha256 = "0" * 64
+    with pytest.raises(HTTPException) as exc:
+        await write._set_check_if_match(w)
+    assert exc.value.status_code == 409
+    assert exc.value.detail["code"] == "PRECONDITION_FAILED"
+    assert exc.value.detail["current_sha256"] == ""
+    assert write.served_sha256(row) not in exc.value.detail["message"]
+    assert w.existing is None
+
+
 async def test_absent_set_keeps_expired_physical_head_for_admission(observed: list[Any]) -> None:
     row = _row(expired=True)
     w = _state(row)

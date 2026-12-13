@@ -135,12 +135,28 @@ test("an install token written over a config that named another server is saved 
     // the hook saved the install URL for the status script, in this session's tmp
     const stateFile = () => fs.readdirSync(dir).find((f) => /^loom-install-[0-9a-f]{12}\.json$/.test(f));
     const state = () => JSON.parse(fs.readFileSync(path.join(dir, stateFile()), "utf8"));
-    assert.deepEqual(state(), { url, plugin: true, mode: "code", pointers: "auto", context: "", recall: "" });
+    assert.deepEqual(state(), {
+      url,
+      plugin: true,
+      mode: "code",
+      pointers: "auto",
+      context: "",
+      recall: "",
+      native: "",
+    });
     const second = await run(dir, env);
     assert.equal(second.includes(NOTICE), false, "the saved token is the one the MCP entry sends");
     // a session without the option saves the default endpoint's base, and a hand-wired one drops the file
     await run(dir, { LOOM_BASE_URL: url });
-    assert.deepEqual(state(), { url, plugin: true, mode: "both", pointers: "auto", context: "", recall: "" });
+    assert.deepEqual(state(), {
+      url,
+      plugin: true,
+      mode: "both",
+      pointers: "auto",
+      context: "",
+      recall: "",
+      native: "",
+    });
     await run(dir, { LOOM_BASE_URL: url }, GENERIC);
     assert.equal(stateFile(), undefined);
   } finally {

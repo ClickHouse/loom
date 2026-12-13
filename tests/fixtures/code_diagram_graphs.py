@@ -4,13 +4,23 @@
 `tests/fixtures/code_diagram/<name>.mmd` byte for byte; the dashboard's vitest parses every
 golden with Mermaid itself. The graphs have the shapes the diagram kinds draw: directories
 for `module`, symbols with `path:line` for `calls`, plus adversarial text as every node
-label, subgraph title and edge label, and the largest graph the caps allow.
+label, subgraph title and edge label, and the largest graph the caps allow. The `*_drawn`
+graphs are what code.diagram's builders (`server/code/domain/diagram.py`) draw from rows.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+from server.code.domain.diagram import (
+    DiagramGraph,
+    ModuleDir,
+    ModuleEdge,
+    Site,
+    Symbol,
+    calls_graph,
+    module_graph,
+)
 from server.code.domain.mermaid import (
     Direction,
     EdgeStyle,
@@ -245,3 +255,82 @@ GRAPHS: dict[str, FixtureGraph] = {
     ),
     "max_size": _max_size(),
 }
+
+
+def _drawn(graph: DiagramGraph, comment: str) -> FixtureGraph:
+    """A graph as code.diagram's own builders draw it, `more` node included."""
+    return FixtureGraph(
+        tuple(graph.mermaid_nodes()),
+        tuple(graph.edges),
+        tuple(graph.subgraphs),
+        graph.direction,
+        comment,
+    )
+
+
+def _module_drawn() -> DiagramGraph:
+    """`server/` lowered to one level and folded to fit 6 nodes: an outside directory and
+    a `more` node."""
+    dirs = [ModuleDir(f"code/{d}", n) for d, n in (("app", 40), ("store", 25), ("api", 12))]
+    dirs += [ModuleDir(d, n) for d, n in (("memory", 30), ("core", 9), ("cli", 4), ("", 2))]
+    dirs += [ModuleDir(f"tasks/{i}", 1) for i in range(4)]
+    edges = [
+        ModuleEdge("code/app", "code/store", True, 31, 0.95, True),
+        ModuleEdge("code/api", "code/app", True, 12, 0.9, True),
+        ModuleEdge("memory", "core", True, 7, 0.6, False),
+        ModuleEdge("code/app", "lib/clickhouse", False, 5, 0.9, False),
+        ModuleEdge("cli", "tools/dev", False, 2, 0.5, False),
+        ModuleEdge("tasks/0", "core", True, 1, 0.9, True),
+    ]
+    return module_graph(
+        dirs,
+        edges,
+        base="server/",
+        depth=2,
+        requested_depth=2,
+        max_nodes=6,
+        max_edges=20,
+        scope_files=127,
+        keys_total=len(dirs),
+    )
+
+
+def _calls_drawn() -> DiagramGraph:
+    """Both directions at depth 2: a file subgraph, an external callee, merged sites."""
+    symbols = {
+        "s": Symbol("server.code.app.read::handle_code_read", "server/code/app/read.py", 204),
+        "f": Symbol("server.code.app.read::fill_verified_ranges", "server/code/app/read.py", 147),
+        "w": Symbol(
+            "server.code.app.result_lessons::WithLessons::__call__",
+            "server/code/app/result_lessons.py",
+            195,
+        ),
+        "r": Symbol("server.transport.http::run_op", "server/transport/http.py", 88, "treesitter"),
+        "x": Symbol("asyncio::gather"),
+    }
+    walks = {
+        "callers": [
+            Site("w", "s", "server/code/app/result_lessons.py", 201, 1.0, "scip"),
+            Site("r", "w", "server/transport/http.py", 90, 0.7, "treesitter"),
+        ],
+        "callees": [
+            Site("s", "f", "server/code/app/read.py", 230, 1.0, "scip"),
+            Site("s", "f", "server/code/app/read.py", 260, 1.0, "scip"),
+            Site("s", "x", "server/code/app/read.py", 240, 0.6, "treesitter"),
+        ],
+    }
+    return calls_graph(
+        walks,
+        starts={"callers": ["s"], "callees": ["s"]},
+        subjects=["s"],
+        symbols=symbols,
+        direction="both",
+        depth=2,
+        max_nodes=60,
+        max_edges=120,
+        causes=["treesitter_only_files"],
+    )
+
+
+GRAPHS["module_drawn"] = _drawn(_module_drawn(), "code.diagram module at 1a2b3c4")
+GRAPHS["calls_drawn"] = _drawn(_calls_drawn(), "code.diagram calls at 1a2b3c4")
