@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from server.auth import authz
 from server.auth.authz import unwielded_note
+from server.core import pg
 from server.core.ch import set_query_tag
 from server.core.errors import AuthInsufficientError
 from server.core.logging_config import log_value
@@ -230,7 +231,7 @@ async def admin_workers_status() -> WorkersStatusOutput:
         if mode == "cell":
             detail = f"Runs only {RUNS_UNDER_TEXT[mode]}; this process is not on a cell."
         elif mode:
-            here = RUNS_UNDER_TEXT[settings.storage_authority]
+            here = RUNS_UNDER_TEXT[pg.authority()]
             detail = f"Runs only {RUNS_UNDER_TEXT[mode]}; this deployment runs {here}."
         base: dict[str, object] = {
             "enabled": enabled,

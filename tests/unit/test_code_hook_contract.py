@@ -19,6 +19,7 @@ from server.code.api.models_outcome import SHUNT_PASS_REASONS
 from server.code.domain import clients, hook_events
 from server.operations import toolsets
 from server.operations.registry import ALL_OPERATIONS
+from server.transport.mcp_tools import SYNTHETIC_TOOL_NAMES
 
 _PLUGIN = Path(__file__).resolve().parents[2] / "integrations" / "claude-code-plugin"
 _CONTRACT = (_PLUGIN / "lib" / "code-contract.mjs").read_text()
@@ -130,11 +131,17 @@ def test_every_plugin_hook_client_has_an_adapter() -> None:
         assert re.search(r"^export (?:function sessionOf\(|\{ sessionOf \};)", source, re.M), stem
 
 
+# The prefix a client puts before an MCP tool's name, as its adapter's `mcpTool` writes
+# it for the `loom` server; Cursor and Copilot list the bare name.
+_MCP_PREFIX = {"gemini": "mcp_loom_", "opencode": "tools.loom."}
+
+
 def test_each_client_s_tool_list_names_loom_tools_mcp_serves() -> None:
     """A refusal names Loom tools by `mcpTool`; the adapter tests check each one it names
     is in the client's tool list, and this, that the list's Loom tools are ones a client's
-    model can see: an op hidden from MCP is registered but never reaches it."""
-    served = {
+    model can see: an op hidden from MCP is registered but never reaches it. A list
+    recorded from a client's request also holds the tools no op backs (`loom_op`)."""
+    served = SYNTHETIC_TOOL_NAMES | {
         op.mcp_tool_name
         for op in ALL_OPERATIONS
         if not toolsets.hidden_from_mcp(op.name, code_upload_tools=False)
@@ -145,7 +152,8 @@ def test_each_client_s_tool_list_names_loom_tools_mcp_serves() -> None:
         fixture = json.loads(path.read_text())
         assert fixture["client"] == path.parent.name, path
         assert path.parent.name in clients.HOOK_CLIENTS, path
-        loom = {t for t in fixture["tools"] if t.startswith("loom_")}
+        prefix = _MCP_PREFIX.get(path.parent.name, "")
+        loom = {t.removeprefix(prefix) for t in fixture["tools"] if t.startswith(f"{prefix}loom_")}
         assert {"loom_code_symbol", "loom_code_callers", "loom_code_outline"} <= loom, path
         assert loom <= served, (path.parent.name, loom - served)
 

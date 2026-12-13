@@ -32,7 +32,8 @@ from server.core.shielded import shielded
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
 from server.knowledge.api.models_knowledge import KnowledgeRestoreInput, KnowledgeRestoreOutput
-from server.knowledge.app import chunk_writes, document_gate, source_claims
+from server.knowledge.app import chunk_writes, document_effects, document_gate, source_claims
+from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.store import blobs
 from server.knowledge.store import chunks as chunks_repo
@@ -114,8 +115,9 @@ async def _record(doc: DocumentRow, at: datetime, restored_version: int) -> None
 async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestoreOutput:
     org, ns, uri = input.org, input.namespace, input.source_uri
     # Sequential from the first read: a restore right after the caller's delete must see it.
+    # Under the Postgres authority the document's head answers for the delete instead.
     with own_write_reads():
-        doc = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+        doc = await documents_repo.get_one(org, ns, uri, include_superseded=True, own_write=True)
         if doc is None:
             return KnowledgeRestoreOutput(restored=False, reason="not_found")
         if doc.superseded_at is None:
@@ -149,7 +151,9 @@ async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRest
             raise BackendUnavailableError(
                 "another write of this source holds it", operation="knowledge.restore"
             )
-        current = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+        current = await documents_repo.get_one(
+            org, ns, uri, include_superseded=True, own_write=True
+        )
         if current is None or current.version != doc.version:
             raise PreconditionFailedError(
                 "the document changed while it was restored; call knowledge.restore again"
@@ -200,6 +204,9 @@ async def _write_back(
     # A restored source is live again: refused at the org's limit before any write.
     await org_quota.refuse(org, org_quota.DOCUMENTS, documents_repo.new_source(doc))
     restored_version = documents_repo.version_past(doc.version)
+    row = documents_repo.build_document_row(
+        doc, version=restored_version, superseded_at=None, **dropped
+    )
     await _record(doc, at, restored_version)
     call.recorded = True
     try:
@@ -209,9 +216,7 @@ async def _write_back(
         # claim, and one committed since refuses this restore (under the Postgres
         # authority).
         await documents_repo.insert_one(
-            documents_repo.build_document_row(
-                doc, version=restored_version, superseded_at=None, **dropped
-            ),
+            row,
             admission=admission,
             over=doc.version,
         )
@@ -234,6 +239,10 @@ async def _write_back(
         if covering:  # the erasure may have passed the index rows this restore filled
             await chunk_writes.reset_after_erasure(org, ns)
         return _answer(doc, restored=False, reason="not_restorable")
+    # Only once the restore stands: one taken back leaves the delete's records in place.
+    await document_effects.after_publish(
+        WriteContext.stored(row, route="knowledge.restore", actor=writer_actor(), prior=doc)
+    )
     return _answer(doc, restored=True, chunks_restored=live, original=original)
 
 

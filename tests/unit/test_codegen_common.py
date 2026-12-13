@@ -83,6 +83,7 @@ def _no_code_hook(mod, monkeypatch: pytest.MonkeyPatch, src: Path, bundle: Path)
     monkeypatch.setattr(mod, "BUNDLE", bundle)
     monkeypatch.setattr(mod, "BUNDLE_ENTRIES", ())
     monkeypatch.setattr(mod, "BUNDLE_DIRS", ())
+    monkeypatch.setattr(mod, "BUNDLE_COPIES", {})
     bundle.mkdir()
     (bundle / mod.BUNDLE_MANIFEST).write_bytes(mod.bundle_manifest())
 

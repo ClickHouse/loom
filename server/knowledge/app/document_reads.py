@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Mapping
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -37,7 +38,7 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeListEntry,
     _OutlineEntry,
 )
-from server.knowledge.app import copy_freshness, pg_serving, source_publication
+from server.knowledge.app import anchor_views, copy_freshness, pg_serving, source_publication
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus, Proofs
@@ -57,10 +58,10 @@ if TYPE_CHECKING:
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
-# A link or a date the document has comes with its list row whatever `fields` names: a
-# reader that asked for one by name would get a 422 from a replica still on a build
-# without it. A projected row of a document without one carries no key for it.
-_LIST_WHEN_SET = ("source_link", "source_modified_at")
+# A link, a date or anchor warnings the document has come with its list row whatever
+# `fields` names: a reader that asked for one by name would get a 422 from a replica still
+# on a build without it. A projected row of a document without one carries no key for it.
+_LIST_WHEN_SET = ("source_link", "source_modified_at", "anchor_warnings")
 
 
 async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
@@ -84,12 +85,10 @@ async def document_heads(
     read where its last write is and without its title or text; a source with no live
     document is absent, and so is a copy of an assigned source nobody verified within
     the bound."""
-    from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
     served = await copy_freshness.served(org, namespace, source_uris)
-    with own_write_reads():
-        return await documents_repo.document_heads(org, namespace, served)
+    return await documents_repo.document_heads(org, namespace, served, own_write=True)
 
 
 async def document_counts(org: str, namespaces: list[str]) -> dict[str, int]:
@@ -137,11 +136,13 @@ async def resolve_list(input: KnowledgeListInput) -> ListRequest:
 @dataclass(frozen=True)
 class _ListRenderer:
     request: ListRequest
+    # (namespace, source_uri) -> the anchor warnings of an ordinary row's current parse
+    anchor_warnings: Mapping[tuple[str, str], int] = field(default_factory=dict)
 
     def render(
         self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
     ) -> KnowledgeListOutput:
-        return _list_output(self.selected(ordinary, mirrored), self.request)
+        return _list_output(self.selected(ordinary, mirrored), self.request, self.anchor_warnings)
 
     def selected(
         self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
@@ -270,6 +271,7 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
                 limit=input.limit + 1,
                 exclude=withheld.sql,
             )
+            warnings = await anchor_warning_counts(input.org, ordinary)
         proofs = None
         mirrored = []
         if plan.marked:
@@ -278,7 +280,7 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
             )
             mirrored = listing.rows
             proofs = listing.proofs if listing.proofs.mirrored else None
-        renderer = _ListRenderer(request)
+        renderer = _ListRenderer(request, warnings)
         if proofs is not None:
             mirrored_rows = {id(row) for row in mirrored}
             proofs = proofs.selected(
@@ -301,7 +303,22 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
         return CheckedList(output, proofs, plan.marked, renderer, ordinary, lost=lost)
 
 
-def _list_output(raw_rows: list[DocumentListRow], request: ListRequest) -> KnowledgeListOutput:
+async def anchor_warning_counts(
+    org: str, ordinary: list[DocumentListRow]
+) -> dict[tuple[str, str], int]:
+    """The anchor warning count of each live row of `ordinary`, read whatever `fields`
+    names (`_LIST_WHEN_SET`)."""
+    from server.knowledge.store import document_parses
+
+    keys = [(r["namespace"], r["source_uri"]) for r in ordinary if r["superseded_at"] is None]
+    return await document_parses.warning_counts(org, keys)
+
+
+def _list_output(
+    raw_rows: list[DocumentListRow],
+    request: ListRequest,
+    anchor_warnings: Mapping[tuple[str, str], int],
+) -> KnowledgeListOutput:
     input = request.input
     page = raw_rows[: input.limit]
     next_cursor = (
@@ -309,13 +326,18 @@ def _list_output(raw_rows: list[DocumentListRow], request: ListRequest) -> Knowl
         if page and len(raw_rows) > input.limit
         else None
     )
-    return KnowledgeListOutput(rows=list_entries(page, input), next_cursor=next_cursor)
+    return KnowledgeListOutput(
+        rows=list_entries(page, input, anchor_warnings), next_cursor=next_cursor
+    )
 
 
 def list_entries(
-    page: list[DocumentListRow], input: KnowledgeListInput
+    page: list[DocumentListRow],
+    input: KnowledgeListInput,
+    anchor_warnings: Mapping[tuple[str, str], int],
 ) -> list[_KnowledgeListEntry]:
-    """The answer rows of `page`, in its order, each kept to the fields `input` names."""
+    """The answer rows of `page`, in its order, each kept to the fields `input` names;
+    `anchor_warnings` (`anchor_warning_counts`) by (namespace, source_uri)."""
     served = [source_fields.served(r.get("source_link"), r.get("source_modified_at")) for r in page]
     rows = [
         _KnowledgeListEntry(
@@ -334,6 +356,7 @@ def list_entries(
             content_preview=(r.get("content_preview") or "").strip(),
             source_link=link,
             source_modified_at=date,
+            anchor_warnings=anchor_warnings.get((r["namespace"], r["source_uri"]), 0),
         )
         for r, (link, date) in zip(page, served, strict=True)
     ]
@@ -341,7 +364,7 @@ def list_entries(
     keep = _resolve_projection(_KnowledgeListEntry, input.fields, always=_LIST_ALWAYS)
     if keep is not None:
         for e in rows:
-            e._projection = keep | {f for f in _LIST_WHEN_SET if getattr(e, f) is not None}
+            e._projection = keep | {f for f in _LIST_WHEN_SET if getattr(e, f)}
     return rows
 
 
@@ -423,12 +446,19 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         with own_write_reads():
             doc = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
     if doc is not None:
-        listed = await knowledge_repo.list_for_doc(
-            input.org, input.namespace, input.source_uri, embedding_model=get_embedder().model_name
+        listed, anchors = await asyncio.gather(
+            knowledge_repo.list_for_doc(
+                input.org,
+                input.namespace,
+                input.source_uri,
+                embedding_model=get_embedder().model_name,
+            ),
+            anchor_views.read(doc),
         )
         rows, _ = await pg_serving.keep_served(input.org, listed)
         chunks = [_outline_chunk(r.chunk_idx, r.content, r.chunk_metadata) for r in rows]
-        return _outline_output(input, doc.title or "", chunks)
+        output = _outline_output(input, doc.title or "", chunks)
+        return await anchor_views.outline(output, doc, chunks, anchors)
     if not plan.marked:
         return KnowledgeOutlineOutput(found=False, source_uri=input.source_uri)
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
@@ -615,18 +645,18 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     """The namespace's own document at the address; None for an address that holds
     nothing, and for a copy of an assigned source nobody verified within the bound,
     which is not read."""
-    from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
     if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         return None
-    with own_write_reads():  # a get right after an add must see it
-        return await documents_repo.get_one(
-            input.org,
-            input.namespace,
-            input.source_uri,
-            include_superseded=input.include_superseded,
-        )
+    # A get right after an add must see it.
+    return await documents_repo.get_one(
+        input.org,
+        input.namespace,
+        input.source_uri,
+        include_superseded=input.include_superseded,
+        own_write=True,
+    )
 
 
 def _get_output(

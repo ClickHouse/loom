@@ -121,9 +121,12 @@ from bench.agent_loop import (
     spend_cap,
 )
 from bench.bench_namespaces import (
+    ErasureScope,
     erase_bench_namespaces,
     erase_on_exit,
+    erasure_bodies,
     forget_bench_namespace,
+    gc_command,
     register_bench_namespace,
     remember_bench_namespace,
 )
@@ -175,9 +178,14 @@ CONVERSATION_PROOF_SHARE = 0.95
 LOOP_USD = (0.055, 0.14)  # one isolated loop, low and high
 SHIPPED_LOOP_USD = (0.07, 0.26)  # one shipped loop: the hook context and loaded tools
 JUDGE_USD = (0.002, 0.004)  # one judge call
-CHARS_PER_TOKEN = 3
-CACHED_SHARE_LOW = 0.77  # extraction input cached, low estimate
-EXTRACTION_OUT_SHARE = 0.10  # extraction output tokens per input token
+CHARS_PER_TOKEN = 3  # characters of dataset text per token
+# Extraction, priced per write body (one session or turn group). Every model call an
+# extraction makes reads the extraction prompt besides the body's text, so its input has
+# a part per body and a part per character; its output grows with the text.
+EXTRACTION_PROMPT_TOKENS = 26_600  # input tokens per body besides its text
+EXTRACTION_IN_PER_CHAR = 2.0  # input tokens per character of the body's turns
+EXTRACTION_OUT_PER_CHAR = (0.44, 0.72)  # output tokens per character, low and high
+EXTRACTION_CACHED_SHARE = (0.88, 0.70)  # input read from the prompt cache, low and high
 FULL_CONTEXT_OUT_TOKENS = 2048
 EXTRACTION_S = 12.5  # one set_from_messages call
 # Extractions the server runs at once at the default concurrency: the reader runs'
@@ -188,6 +196,17 @@ PRICE_ONLY_MODEL = "claude-haiku-5-5"
 
 CHARGE_POLL_S, CHARGE_TIMEOUT_S = 5.0, 120.0
 GUARD_POLL_S, GUARD_TIMEOUT_S = 5.0, 60.0
+# Seconds the harness waits for one Loom call. An extraction makes more than one model
+# call on the server, each allowed the server's LLM timeout (llm_request_timeout_s), and
+# a call the harness gives up on is still paid for and still writes.
+LOOM_CALL_TIMEOUT_S = 600.0
+# The share of the server's ClickHouse connection pool the ingest may fill. Extractions
+# and turn imports hold connections while they write; the agent loops' searches and the
+# server's own workers need the rest.
+INGEST_POOL_SHARE = 0.5
+# The erasure the harness sends: one per namespace, which admin on that namespace (the
+# measurement token's role) may request; a list scope needs an org-wide admin.
+ERASURE_SCOPE: ErasureScope = "namespace"
 
 INTERNAL_LINE = "This run is an internal decision tool; its numbers do not go to results.md."
 PRODUCT_BODY_LINE = (
@@ -496,17 +515,31 @@ def plan_hashes(adapter: Adapter, arms: Sequence[str]) -> dict[str, Any]:
     }
 
 
+def extraction_estimate(item: DatasetItem, model: str) -> tuple[float, float]:
+    """Low and high USD of the server's extraction of one item: the prompt every write
+    body's model calls read plus the body's characters in, output per character out, with
+    the low end's larger cached share and smaller output."""
+    chars = item.chars
+    tokens_in = len(item.write_bodies) * EXTRACTION_PROMPT_TOKENS
+    tokens_in += int(chars * EXTRACTION_IN_PER_CHAR)
+    out_low, out_high = EXTRACTION_OUT_PER_CHAR
+    cached_low, cached_high = EXTRACTION_CACHED_SHARE
+    low = extraction_cost_usd(model, tokens_in, int(chars * out_low), int(tokens_in * cached_low))
+    high = extraction_cost_usd(
+        model, tokens_in, int(chars * out_high), int(tokens_in * cached_high)
+    )
+    return low, high
+
+
 def item_estimate(
     item: DatasetItem, model: str, arms: Sequence[str], repeats: int, embed_model: str
 ) -> tuple[float, float]:
-    """Low and high USD for one item: extraction priced from its characters (cached at
-    the low end), the loops at the planning range, the judge calls of every answer and
-    of the re-judged gating answers."""
-    tokens_in = item.chars // CHARS_PER_TOKEN
-    tokens_out = int(tokens_in * EXTRACTION_OUT_SHARE)
-    low = extraction_cost_usd(model, tokens_in, tokens_out, int(tokens_in * CACHED_SHARE_LOW))
-    high = extraction_cost_usd(model, tokens_in, tokens_out, 0)
-    embed = embed_cost_usd(embed_model, tokens_in + tokens_out) if embed_model else 0.0
+    """Low and high USD for one item: its extraction, the embeddings of its text (each
+    turn as a turn and again in the memories written from it), the loops at the planning
+    range, the judge calls of every answer and of the re-judged gating answers."""
+    low, high = extraction_estimate(item, model)
+    text_tokens = item.chars // CHARS_PER_TOKEN
+    embed = embed_cost_usd(embed_model, 2 * text_tokens) if embed_model else 0.0
     per_question = len(item.questions) * repeats
     loop_low = per_question * sum(
         (SHIPPED_LOOP_USD if a in SHIPPED_ARMS else LOOP_USD)[0] for a in arms
@@ -671,6 +704,27 @@ def _embedding_model() -> str:
 
     model = str(settings.embedding_model or "")
     return model if is_priced(model) else ""
+
+
+def server_pool_size() -> int:
+    """The server's ClickHouse connection pool, from the env file it was started with
+    (LOOM_ENV_FILE; LOOM_CH_POOL_MAXSIZE there, else the setting's default)."""
+    from server.settings import settings
+
+    return int(settings.ch_pool_maxsize)
+
+
+def ingest_calls_bound(pool_size: int) -> int:
+    """Extraction and import calls the run keeps in flight across all its items."""
+    return max(1, int(pool_size * INGEST_POOL_SHARE))
+
+
+def ingest_bound_line(pool_size: int) -> str:
+    return (
+        f"ingest bound: at most {ingest_calls_bound(pool_size)} extraction and import calls "
+        f"in flight across items; the server's ClickHouse pool holds {pool_size} "
+        "(LOOM_CH_POOL_MAXSIZE)"
+    )
 
 
 def write_plan(plan: Mapping[str, Any], path: Path) -> Path:
@@ -895,6 +949,7 @@ def dry_lines(
             else ""
         )
         + f"); ETA {eta_text(plan['eta_s'])}",
+        ingest_bound_line(server_pool_size()),
         gate_plan_line(plan["gate"]),
         f"plan: {plan_path} sha256 {plan_sha256(plan)[:12]}…; ids in {ids_path.name}",
         INTERNAL_LINE,
@@ -1058,6 +1113,10 @@ class Run:
     failure_limit: float = DEFAULT_FAILURE_LIMIT
     limits: LoopLimits = field(default_factory=LoopLimits)
     model_sem: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(16))
+    # Every item's extraction and import calls together, under the server's pool.
+    ingest_calls: asyncio.Semaphore = field(
+        default_factory=lambda: asyncio.Semaphore(ingest_calls_bound(server_pool_size()))
+    )
     progress: Progress = field(default_factory=Progress)
     started: datetime = field(default_factory=lambda: datetime.now(UTC))
     sent: defaultdict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
@@ -1075,6 +1134,7 @@ class Run:
     cap_lowered_on_resume: bool = False
     guard: asyncio.Task[None] | None = None  # the observed-model guard every loop waits on
     probe_namespace: str = ""
+    erased: list[str] = field(default_factory=list)  # namespaces whose erasure was accepted
     transcripts_written: Counter[str] = field(default_factory=Counter)
     other_ingest_done: asyncio.Event = field(default_factory=asyncio.Event)
     pending_ingest: set[str] = field(default_factory=set)  # non-tail items not yet ingested
@@ -1110,14 +1170,22 @@ class Run:
         if not self.pending_ingest:
             self.other_ingest_done.set()
 
-    async def post(self, op: str, body: Mapping[str, Any], namespace: str = "") -> Any:
-        """POST /v1/<op>. A call that reached the server counts toward `namespace`'s sent
-        ops, which the item's charge waits to see in cost.summary."""
+    async def post(
+        self, op: str, body: Mapping[str, Any], namespace: str = "", *, attempts: int = 3
+    ) -> Any:
+        """POST /v1/<op>, a 5xx sent again up to `attempts` requests in all. A call that
+        reached the server counts toward `namespace`'s sent ops, which the item's charge
+        waits to see in cost.summary; a read timeout reached it too, and its work goes on."""
         try:
             r = await apost(
-                self.loom, f"{self.base_url}/v1/{op}", body, token=self.token, attempts=3
+                self.loom,
+                f"{self.base_url}/v1/{op}",
+                body,
+                token=self.token,
+                timeout_s=LOOM_CALL_TIMEOUT_S,
+                attempts=attempts,
             )
-        except httpx.HTTPStatusError:
+        except (httpx.HTTPStatusError, httpx.ReadTimeout):
             if namespace:
                 self.sent[namespace][op] += 1
             raise
@@ -1125,10 +1193,36 @@ class Run:
             self.sent[namespace][op] += 1
         return r.json()
 
+    async def ingest_post(self, op: str, body: Mapping[str, Any], namespace: str) -> Any:
+        """`post` for an import, holding one of the run's ingest slots (an extraction takes
+        its slot itself, before its clock starts)."""
+        async with self.ingest_calls:
+            return await self.post(op, body, namespace)
+
     async def post_path(self, path: str, body: Any) -> Any:
         """bench_namespaces' POST helper: registration and erasure, never counted."""
-        r = await apost(self.loom, self.base_url + path, body, token=self.token, attempts=3)
+        r = await apost(
+            self.loom,
+            self.base_url + path,
+            body,
+            token=self.token,
+            timeout_s=LOOM_CALL_TIMEOUT_S,
+            attempts=3,
+        )
         return r.json()
+
+    async def erase_post(self, path: str, body: dict[str, Any]) -> Any:
+        """`post_path` for an erasure.request; an accepted one's namespace joins `erased`,
+        which the run's last line names for the purge."""
+        reply = await self.post_path(path, body)
+        self.erased.append(str(body["scope_value"]))  # ERASURE_SCOPE: one name a request
+        return reply
+
+    async def erase(self, namespaces: list[str]) -> int:
+        """Erase `namespaces`, one erasure each; the number accepted (refusals are logged)."""
+        return await erase_bench_namespaces(
+            self.erase_post, org=self.org, namespaces=namespaces, scope=ERASURE_SCOPE
+        )
 
 
 # ---------------------------------------------------------------- preflight and probe
@@ -1171,7 +1265,34 @@ async def preflight(run: Run) -> list[str]:
         lines = await shipped_preflight(run)
     if not lines:
         lines = await count_static_prefix(run)
+    if not lines:
+        lines = await erasure_check(run)
     return lines
+
+
+async def erasure_check(run: Run) -> list[str]:
+    """Erase the probe namespace as every item namespace will be erased, so a token that
+    cannot erase what the run writes is refused before the first paid call. A run that
+    keeps its namespaces erases nothing and keeps the probe too."""
+    if run.keep_namespaces:
+        return []
+    ns = run.probe_namespace
+    body = erasure_bodies(run.org, [ns], scope=ERASURE_SCOPE)[0]
+    try:
+        await run.erase_post("/v1/erasure.request", body)
+    except httpx.HTTPStatusError as e:
+        status = e.response.status_code
+        if status == 403:
+            hint = MINT_HINT.format(org=run.org)
+            return [
+                f"erasure: erasure.request refused (403) for {ns}: the bench token needs admin "
+                f"on the namespaces the run writes, to erase each one; {hint}"
+            ]
+        return [f"erasure: erasure.request failed ({status}) for {ns}: {e.response.text[:400]}"]
+    except httpx.HTTPError as e:
+        return [f"erasure: erasure.request failed for {ns} ({type(e).__name__}): {e}"]
+    forget_bench_namespace(run.org, ns)
+    return []
 
 
 async def shipped_preflight(run: Run) -> list[str]:
@@ -1246,7 +1367,7 @@ async def probe(run: Run) -> list[str]:
     org = run.org
     ns = f"{run.adapter.harness}-probe-{uuid.uuid4().hex[:8]}"
     remember_bench_namespace(org, ns)  # before registering: erasure covers a partial one
-    run.probe_namespace = ns  # journalled once the journal opens, so a resume erases it
+    run.probe_namespace = ns  # erased by the last preflight step (`erasure_check`)
     if not await register_bench_namespace(
         run.post_path, org=org, namespace=ns, description="raw vs extracted probe", capture=False
     ):
@@ -1519,7 +1640,8 @@ async def _extract(
     run: Run, item: DatasetItem, ns: str, state: ItemState, receipt: dict[str, Any]
 ) -> int:
     """The extraction writes, concurrently (or in order for a sequential harness).
-    Returns how many failed."""
+    Returns how many failed. Each is sent once: the server pays for the model before a 5xx
+    can come back, so sending it again would pay twice."""
     sem = asyncio.Semaphore(1 if run.adapter.ingest_sequential else run.ingest_concurrency)
     failed = 0
     p = run.progress
@@ -1529,11 +1651,16 @@ async def _extract(
 
     async def write(body: dict[str, Any]) -> None:
         nonlocal failed
-        async with sem:
+        # The clock starts once the run-wide ingest slot is held, so `extraction_s` is the
+        # server's time and not the wait for a slot.
+        async with sem, run.ingest_calls:
             start = time.perf_counter()
             try:
                 reply = await run.post(
-                    "memory.set_from_messages", {**body, "org": run.org, "namespace": ns}, ns
+                    "memory.set_from_messages",
+                    {**body, "org": run.org, "namespace": ns},
+                    ns,
+                    attempts=1,
                 )
             except httpx.HTTPError:
                 failed += 1
@@ -1576,7 +1703,7 @@ async def _import_threads(
         base = {"org": org, "namespace": ns, "agent": writer, "thread_id": thread.thread_id}
         async with sem:
             try:
-                await run.post("conversation.create", {**base, "title": thread.title}, ns)
+                await run.ingest_post("conversation.create", {**base, "title": thread.title}, ns)
             except httpx.HTTPError:
                 pass  # its imports fail or store below; the receipt counts them
             for k, turn in enumerate(thread.turns):
@@ -1590,7 +1717,7 @@ async def _import_threads(
                 }
                 receipt["turns_sent"] += 1
                 try:
-                    reply = await run.post("conversation.import", body, ns)
+                    reply = await run.ingest_post("conversation.import", body, ns)
                 except httpx.HTTPError:
                     receipt["reasons"]["error"] += 1
                     state.not_stored.add(turn.dataset_ref)
@@ -1624,7 +1751,7 @@ async def settle(
     still = 0
     for body in unindexed:
         try:
-            reply = await run.post("conversation.import", body, ns)
+            reply = await run.ingest_post("conversation.import", body, ns)
         except httpx.HTTPError:
             still += 1
             continue
@@ -1647,11 +1774,19 @@ async def settle(
 
 
 async def fingerprint(run: Run, ns: str) -> dict[str, Any]:
-    """The memory count and namespace version: only memory can move under the loops."""
+    """The memory count and namespace version: only memory can move under the loops.
+    Every identity axis is `*`: an extracted memory carries its session's id, and an axis
+    left out reads as `-`."""
+    body = {
+        "org": run.org,
+        "namespace": ns,
+        "agent": "*",
+        "user_id": "*",
+        "session_id": "*",
+        "count_only": True,
+    }
     try:
-        reply = await run.post(
-            "memory.list", {"org": run.org, "namespace": ns, "agent": "*", "count_only": True}, ns
-        )
+        reply = await run.post("memory.list", body, ns)
     except httpx.HTTPError as e:
         return {"error": type(e).__name__}
     return {"total": reply.get("total"), "namespace_version": reply.get("namespace_version")}
@@ -1820,7 +1955,7 @@ async def run_item(run: Run, item: DatasetItem) -> dict[str, Any] | None:
     # leaves its namespace behind. A refused erasure stays for the exit block.
     erased = False
     if not run.keep_namespaces:
-        erased = bool(await erase_bench_namespaces(run.post_path, org=run.org, namespaces=[ns]))
+        erased = bool(await run.erase([ns]))
         if erased:
             forget_bench_namespace(run.org, ns)
     record = {
@@ -4683,8 +4818,24 @@ async def run_stage(
         )
         run.shipped_anthropic = shipped
         run.tools = {arm: arm_tools(arm) for arm in run.arms if arm in ISOLATED_OPS}
-        async with erase_on_exit(run.post_path, org=run.org, keep=args.keep_namespaces):
-            return await _run_paid(run, opened, args, seeded, commit)
+        try:
+            async with erase_on_exit(
+                run.erase_post, org=run.org, keep=args.keep_namespaces, scope=ERASURE_SCOPE
+            ):
+                return await _run_paid(run, opened, args, seeded, commit)
+        finally:
+            if run.erased:
+                print(purge_line(run.org, run.erased), flush=True)
+
+
+def purge_line(org: str, namespaces: Sequence[str]) -> str:
+    """The command that purges what the run erased: a one-namespace erasure tombstones the
+    rows, and neither the idle collector nor a prefix scan reaches a tombstoned namespace."""
+    names = list(namespaces)
+    return (
+        f"purge: this run erased {plural(len(names), 'namespace')}, whose rows stay tombstoned "
+        f"until purged by name: {gc_command(org, names, shown=len(names))}"
+    )
 
 
 def planned_items(
@@ -4747,8 +4898,6 @@ async def _run_paid(
     with journal_path.open("a", encoding="utf-8") as journal:
         seeded_usd = sum(float(s["own_usd"]) for s in run_json["spent_before"])
         run.ledger = SpendLedger(run.cap.usd, seeded_usd + replay.settled_usd, journal)
-        if run.probe_namespace:
-            run.ledger.note_namespace(run.probe_namespace)
         if resuming:
             # Work the kill cut short was paid for, at least in part: count it at its
             # reserved figure, once (the settle lines make a later resume skip it).
@@ -4769,7 +4918,7 @@ async def _run_paid(
             finished = set(done.values())
             orphans = [ns for ns in replay.namespaces if ns not in finished]
             if orphans and not run.keep_namespaces:
-                await erase_bench_namespaces(run.post_path, org=run.org, namespaces=orphans)
+                await run.erase(orphans)
         est = plan["estimate_usd"]
         print(
             f"stage {plan['stage']}: {plural(len(plan['items']), 'item')} × "
@@ -4782,6 +4931,7 @@ async def _run_paid(
             beat = f"every {args.heartbeat:.0f} s" if args.heartbeat > 0 else "off"
             line = schedule_line(plan["stage"], run.adapter.title, sizes, run.concurrency)
             print(f"{line}; heartbeat {beat}")
+        print(ingest_bound_line(server_pool_size()))
         print(run.cap.line)
         print(f"resume after an interruption: {command}", flush=True)
         code = await _execute(run, args, todo)

@@ -26,7 +26,9 @@ class HookClient:
     judged_tools: tuple[str, ...]
     # tool names recorded as decision='observed', never refused
     observed_tools: tuple[str, ...]
-    mcp_attributed: Literal["session", "client", "none"]
+    # what the server learns of the client's MCP code calls: with "header" the client only
+    # when its MCP entry sends `X-Loom-Client`, without which the calls count as `mcp`
+    mcp_attributed: Literal["session", "client", "header", "none"]
     # a fixture proved the refusal text reaches the model
     refusal_verified: bool
     # calls of the tool an answer named are measured: by the server (MCP calls carry the
@@ -101,7 +103,7 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                 checked_versions=("3.32.10",),
                 judged_tools=("Shell", "Grep"),
                 observed_tools=("Read",),
-                mcp_attributed="client",
+                mcp_attributed="header",
                 refusal_verified=False,
                 tool_follow_verified=False,
             ),
@@ -112,7 +114,7 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                 checked_versions=("1.0.125",),
                 judged_tools=("bash",),
                 observed_tools=("view", "grep", "rg"),
-                mcp_attributed="client",
+                mcp_attributed="header",
                 refusal_verified=False,
                 tool_follow_verified=False,
             ),
@@ -128,9 +130,9 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                     "run_shell_command",
                 ),
                 observed_tools=(),
-                mcp_attributed="client",
-                refusal_verified=False,
-                tool_follow_verified=False,
+                mcp_attributed="header",
+                refusal_verified=True,
+                tool_follow_verified=True,
             ),
             HookClient(
                 id="opencode",
@@ -139,9 +141,9 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                 checked_versions=("2.5.1",),
                 judged_tools=("read", "grep", "shell"),
                 observed_tools=(),
-                mcp_attributed="client",
-                refusal_verified=False,
-                tool_follow_verified=False,
+                mcp_attributed="header",
+                refusal_verified=True,
+                tool_follow_verified=True,
             ),
         )
     }
@@ -153,6 +155,7 @@ REPORT_CLIENTS: tuple[str, ...] = tuple(c for c in CLIENT_IDS if c != "dashboard
 _MCP_WORDS = {
     "session": "client and session",
     "client": "client; session not attributed",
+    "header": "client if the MCP entry sends `X-Loom-Client`; session not attributed",
     "none": "neither",
 }
 _TABLE_HEAD = (

@@ -32,8 +32,9 @@ log = logging.getLogger(__name__)
 # memory_key -> [(author, memory_sha256, last correction)]
 ContradictedMap = dict[str, list[tuple[str, str, datetime]]]
 
-# not a setting: a mark is a hint, and these bounds keep its read off the op's critical path
+# not a setting: a mark is a hint, and this bound keeps its read off the op's critical path
 MARK_LOAD_TIMEOUT_S = 2.0  # one Q8 load; a slow load still fills the cache for the next read
+# not a setting: memory.for_file's allowance for that hint; a later load marks the next read
 FOR_FILE_MARK_WAIT_S = 0.02  # how long memory.for_file waits, past its rows, for a load
 # not a setting: the mark tolerates a minute of lag, as the other marks do
 _CONTRADICTED: TtlCache[tuple[str, str], ContradictedMap] = TtlCache(

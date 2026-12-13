@@ -4,11 +4,11 @@
  * and keeps the namespace it opened with: another branch page keeps its read, and the Branch
  * filter narrows it to one branch. The funnel and the figures sum the per-client totals, the
  * week table sums each week's rows, and every rate prints its two counts. The words for the
- * server's codes are lib/agentUseWords.ts; the notes keep the server's own text.
+ * server's codes are lib/agentUseWords.ts; the notes keep the server's own text. Under the
+ * report, the sessions the caller may see, with the same filters, open their timelines.
  */
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
-import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Table, type TableColumnConfigProps, type TableRowType } from "@clickhouse/click-ui/Table";
@@ -29,7 +29,7 @@ import { IconButton } from "../../components/IconButton";
 import { Skeleton } from "../../components/Skeleton";
 import { Alert, ExternalLink, LoadingSkeleton, SectionHeading, Stat, TipTarget } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
-import { focusInMain, ListState } from "../../components/ui/ListState";
+import { ListState } from "../../components/ui/ListState";
 import {
   branchLabel,
   byChecked,
@@ -62,6 +62,8 @@ import { andList, fmtInt, sentenceCase, utcDay } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { branchOrder } from "../../lib/repositoryCard";
+import { AgentSessions } from "./AgentSessions";
+import { TooMuchActivity } from "./TooMuchActivity";
 
 /** Click UI's Select cannot hold "": every branch and every client are this value. */
 const ALL = "*";
@@ -129,22 +131,26 @@ export function AgentUseTab({ repo, siblings }: { repo: CodeRepoSummary; sibling
     setBranch("");
     focusFilter("branch");
   };
-  const shortenWindow = () => {
-    setDays(AGENT_USE_DEFAULT_DAYS);
+  const pickDays = (d: number) => {
+    setDays(d);
     focusFilter("window");
   };
   const namedBranch = shown ? shown.branch : branch;
   return (
     <div className="space-y-5">
+      {/* Each link ends a line of muted text, which the link colour is under 3:1 against: the
+          underline tells it from the words before it. */}
       <div className="space-y-1">
         <div className="text-sm text-text-muted max-w-3xl">
           {`How coding agents used this repository's index${namedBranch ? ` on ${branchLabel(namedBranch, siblings)}` : ", on every indexed branch"}: the local reads and searches the code hook checked, how many the index answered, and what the agent did next. These numbers describe how agents use the index, not whether their tasks succeeded; a paired benchmark run measures that. `}
-          <ExternalLink href={docsUrl("benchmarks/running.md", "code-index")}>How to run the benchmark</ExternalLink>
+          <ExternalLink href={docsUrl("benchmarks/running.md", "code-index")} className="underline">
+            How to run the benchmark
+          </ExternalLink>
         </div>
         {shown && (
           <div className="text-xs text-text-muted">
             {windowLine(shown)}
-            <ExternalLink href={docsUrl(ABOUT_PAGE)} size="sm">
+            <ExternalLink href={docsUrl(ABOUT_PAGE)} size="sm" className="underline">
               About these numbers
             </ExternalLink>
           </div>
@@ -211,34 +217,7 @@ export function AgentUseTab({ repo, siblings }: { repo: CodeRepoSummary; sibling
           <Report shown={shown} siblings={siblings} onClient={pickClient} onEveryBranch={everyBranch} />
         </div>
       ) : tooBig ? (
-        // An alert, as ListState's error is: it replaces the skeleton or answers a Retry.
-        <div role="alert">
-          <EmptyState
-            icon="history"
-            title="Too much activity to report in time"
-            description="Choose a shorter window, one branch or one client."
-            actions={
-              <>
-                {days > AGENT_USE_DEFAULT_DAYS && (
-                  <Button type="secondary" htmlType="button" onClick={shortenWindow}>
-                    {`Last ${AGENT_USE_DEFAULT_DAYS} days`}
-                  </Button>
-                )}
-                <Button
-                  type="empty"
-                  htmlType="button"
-                  onClick={() => {
-                    // Retry leaves with this state: focus goes to the page's heading, as ListState's does.
-                    focusInMain(null);
-                    reread();
-                  }}
-                >
-                  Retry
-                </Button>
-              </>
-            }
-          />
-        </div>
+        <TooMuchActivity days={days} onDays={pickDays} onRetry={reread} />
       ) : error !== null ? (
         <ListState kind="error" things="agent use" error={error} onRetry={reread} />
       ) : (
@@ -254,6 +233,17 @@ export function AgentUseTab({ repo, siblings }: { repo: CodeRepoSummary; sibling
           </div>
         </LoadingSkeleton>
       )}
+
+      <AgentSessions
+        repo={repo}
+        siblings={siblings}
+        scopeNs={scopeNs}
+        branch={branch}
+        days={days}
+        client={client}
+        refresh={reads}
+        onDays={pickDays}
+      />
     </div>
   );
 }

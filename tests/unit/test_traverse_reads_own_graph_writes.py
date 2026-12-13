@@ -7,7 +7,9 @@ its namespace's projections in flight, never serves a walk read before the names
 last graph write, reads with sequential consistency inside the replication window after
 one, and remembers no walk read inside that window. Both live in `loom.graph_projections`,
 stamped by the server's clock, so a write on one process retires a walk another
-remembered whatever the hosts' clocks say.
+remembered whatever the hosts' clocks say. Under the Postgres authority they live in
+Postgres too, and a walk reads both stores: a build that knows only the KeeperMap may
+serve beside this one, and the next build knows only Postgres.
 """
 
 from __future__ import annotations
@@ -29,10 +31,12 @@ from server.settings import settings
 
 
 class _Server:
-    """loom.graph_projections as every process sees it, on the server's clock
-    (`skew_s` behind the hosts' clocks: no host clock is ever compared to it)."""
+    """One store of the marks as every process sees it, on its server's clock (`skew_s`
+    behind the hosts' clocks: no host clock is ever compared to it). With `counted`, it
+    keeps a write generation as Postgres does."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, counted: bool = False) -> None:
+        self.generation: int | None = 0 if counted else None
         self.skew_s = 0.0
         self.busy: dict[str, datetime] = {}
         self.written: datetime | None = None
@@ -67,6 +71,8 @@ class _Server:
             raise ConnectionError("write lost")
         self.log.append("write")
         self.written = self.now()
+        if self.generation is not None:
+            self.generation += 1
 
     async def snapshot(self, org: str, namespace: str, *, stale_s: float, **_: Any) -> gp.Snapshot:
         self.reads += 1
@@ -78,7 +84,9 @@ class _Server:
             for t, at in self.busy.items()
             if t.startswith(f"{namespace}/") and (now - at).total_seconds() < stale_s
         }
-        return gp.Snapshot(now=now, busy=frozenset(busy), written=self.written)
+        return gp.Snapshot(
+            now=now, busy=frozenset(busy), written=self.written, generation=self.generation
+        )
 
     def another_process(self, *, ns: str = "n", ago_s: float = 0.0) -> str:
         """A projection another process began; returns its token."""
@@ -90,6 +98,8 @@ class _Server:
     def another_process_writes(self) -> None:
         time.sleep(0.002)  # a later millisecond than the walk before it
         self.written = self.now()
+        if self.generation is not None:
+            self.generation += 1
 
 
 @pytest.fixture(autouse=True)
@@ -160,7 +170,7 @@ async def test_another_processs_write_retires_the_memo_whatever_this_hosts_clock
     await facts_handler.handle_facts_traverse(_walk())
     kept = facts_handler._walks.get(facts_handler._traverse_key(_walk()))
     assert kept is not None
-    (_, stamp, _) = kept
+    stamp = kept.started
     assert stamp <= state["read_at"][0]  # stamped before the graph was read
     server.another_process_writes()
     await facts_handler.handle_facts_traverse(_walk())
@@ -278,8 +288,12 @@ async def test_a_walk_that_sees_a_projection_ended_sees_its_write(server: _Serve
     await asyncio.sleep(0.02)
     assert server.busy and server.log == []  # not cleared before its write lands
     await gwm.drain(timeout_s=2.0)
-    wrote, at = await gwm.last_write("o", "n", wait_s=0.0)
-    assert not server.busy and wrote is not None and wrote <= at
+    marks = await gwm.last_write("o", "n", wait_s=0.0)
+    assert (
+        not server.busy
+        and marks.keeper_written is not None
+        and marks.keeper_written <= marks.started
+    )
 
 
 @pytest.mark.asyncio
@@ -369,12 +383,12 @@ async def test_a_projection_waited_out_once_is_not_waited_on_again(server: _Serv
     walk waits it out, the next walks of this process do not."""
     server.another_process()
     t0 = time.monotonic()
-    wrote, at = await gwm.last_write("o", "n", wait_s=0.2)
-    assert time.monotonic() - t0 >= 0.2 and wrote == at  # counted as a write now
+    marks = await gwm.last_write("o", "n", wait_s=0.2)
+    assert time.monotonic() - t0 >= 0.2 and marks.write_now  # counted as a write now
     t0 = time.monotonic()
-    wrote, at = await gwm.last_write("o", "n", wait_s=0.2)
+    marks = await gwm.last_write("o", "n", wait_s=0.2)
     assert time.monotonic() - t0 < 0.1
-    assert wrote == at, "still a write while it is recorded"
+    assert marks.write_now, "still a write while it is recorded"
 
 
 @pytest.mark.asyncio
@@ -779,3 +793,270 @@ async def test_a_touch_records_a_graph_write_only_over_a_head_that_held_no_edge(
     with pytest.raises(ConnectionError, match="publication failed"):
         await touched("lapsed")
     assert server.log == ["write", "write", "write"]
+
+
+# ---- both stores, under the Postgres authority ---------------------------------------
+
+
+class _Stores:
+    """The KeeperMap and Postgres, each with its own clock: a call goes to the store it
+    names, as `graph_projections` sends it."""
+
+    def __init__(self) -> None:
+        self.keeper = _Server()
+        self.postgres = _Server(counted=True)
+
+    def of(self, store: str) -> _Server:
+        return self.keeper if store == gp.KEEPER else self.postgres
+
+
+@pytest.fixture
+def both(monkeypatch: pytest.MonkeyPatch, server: _Server) -> _Stores:
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    stores = _Stores()
+    stores.keeper = server
+    for name in ("begin", "end", "note_writes", "snapshot"):
+
+        def call(*args: Any, store: str, _name: str = name, **kw: Any) -> Any:
+            return getattr(stores.of(store), _name)(*args, **kw)
+
+        monkeypatch.setattr(gp, name, call)
+    return stores
+
+
+def _kept() -> Any:
+    """The walk `_walk()` remembered, or None."""
+    return facts_handler._walks.get(facts_handler._traverse_key(_walk()))
+
+
+def test_the_marks_are_kept_in_postgres_only_under_the_postgres_authority(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    assert gp.stores() == (gp.KEEPER,)
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    assert gp.stores() == (gp.KEEPER, gp.POSTGRES)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_window")
+@pytest.mark.parametrize("writer", [gp.KEEPER, gp.POSTGRES])
+async def test_a_write_recorded_in_either_store_alone_retires_the_memo(
+    monkeypatch: pytest.MonkeyPatch, both: _Stores, writer: str
+) -> None:
+    """An N-1 process records only in the KeeperMap; the next build only in Postgres."""
+    state = _walk_counter(monkeypatch, both.keeper)
+    await facts_handler.handle_facts_traverse(_walk())
+    await facts_handler.handle_facts_traverse(_walk())
+    assert state["walks"] == 1
+    both.of(writer).another_process_writes()
+    await facts_handler.handle_facts_traverse(_walk())
+    assert state["walks"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store", [gp.KEEPER, gp.POSTGRES])
+async def test_a_walk_waits_on_a_projection_in_flight_in_either_store_alone(
+    both: _Stores, store: str
+) -> None:
+    token = both.of(store).another_process()
+
+    async def lands() -> None:
+        await asyncio.sleep(0.15)
+        del both.of(store).busy[token]
+
+    landing = asyncio.create_task(lands())
+    t0 = time.monotonic()
+    marks = await gwm.last_write("o", "n", wait_s=2.0)
+    await landing
+    assert 0.15 <= time.monotonic() - t0 < 1.0 and not marks.write_now
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_window")
+async def test_a_new_generation_retires_the_memo_whatever_the_postgres_clock_says(
+    monkeypatch: pytest.MonkeyPatch, both: _Stores
+) -> None:
+    """Postgres's clock a minute behind ClickHouse's: its write stamp is older than the
+    walk's start, and the generation still retires the walk."""
+    both.postgres.skew_s = 60.0
+    state = _walk_counter(monkeypatch, both.keeper)
+    await facts_handler.handle_facts_traverse(_walk())
+    both.postgres.another_process_writes()
+    assert both.postgres.written is not None
+    started = _kept().started
+    assert both.postgres.written < started
+    await facts_handler.handle_facts_traverse(_walk())
+    assert state["walks"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_window")
+async def test_a_later_postgres_stamp_with_the_same_generation_retires_nothing(
+    monkeypatch: pytest.MonkeyPatch, both: _Stores
+) -> None:
+    state = _walk_counter(monkeypatch, both.keeper)
+    await facts_handler.handle_facts_traverse(_walk())
+    both.postgres.skew_s = -60.0
+    both.postgres.written = both.postgres.now()  # a minute past the walk's start
+    await facts_handler.handle_facts_traverse(_walk())
+    assert state["walks"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_window")
+async def test_an_unrecorded_write_of_this_process_neither_serves_nor_keeps_a_walk(
+    monkeypatch: pytest.MonkeyPatch, both: _Stores
+) -> None:
+    """Inside `_FLUSH_S`, and for as long as Postgres keeps refusing the write."""
+    monkeypatch.setattr(gwm, "_RETRY_S", 0.05)
+    state = _walk_counter(monkeypatch, both.keeper)
+    await facts_handler.handle_facts_traverse(_walk())
+    kept = _kept()
+    both.postgres.fail_writes = 1000
+    gwm.note_write("o", "n")
+    for _ in range(3):
+        await facts_handler.handle_facts_traverse(_walk())
+        await asyncio.sleep(0.06)  # flushes run and fail
+    assert state["walks"] == 4 and _kept() is kept
+    marks = await gwm.last_write("o", "n", wait_s=0.0)
+    assert marks.write_now and marks.generation == 0
+    both.postgres.fail_writes = 0
+    await asyncio.sleep(0.1)
+    assert not (await gwm.last_write("o", "n", wait_s=0.0)).write_now
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_window")
+@pytest.mark.parametrize("store", [gp.KEEPER, gp.POSTGRES])
+async def test_a_busy_or_waited_out_projection_neither_serves_nor_keeps_a_walk(
+    monkeypatch: pytest.MonkeyPatch, both: _Stores, store: str
+) -> None:
+    monkeypatch.setattr(settings, "memory_facts_projection_wait_s", 0.1)
+    state = _walk_counter(monkeypatch, both.keeper)
+    await facts_handler.handle_facts_traverse(_walk())
+    kept = _kept()
+    both.of(store).another_process()  # never ends; no stamp or generation moves
+    await facts_handler.handle_facts_traverse(_walk())  # busy after the wait
+    await facts_handler.handle_facts_traverse(_walk())  # waited out before
+    assert state["walks"] == 3 and _kept() is kept
+
+
+@pytest.mark.asyncio
+async def test_last_write_sets_write_now_only_for_its_three_cases(both: _Stores) -> None:
+    assert not (await gwm.last_write("o", "n", wait_s=0.0)).write_now
+    both.keeper.another_process_writes()
+    both.postgres.another_process_writes()
+    assert not (await gwm.last_write("o", "n", wait_s=0.0)).write_now  # a recorded write
+    gwm.note_write("o", "n")
+    assert (await gwm.last_write("o", "n", wait_s=0.0)).write_now  # unrecorded, own
+    assert await gwm.flush_now()
+    assert not (await gwm.last_write("o", "n", wait_s=0.0)).write_now
+    both.postgres.another_process()
+    assert (await gwm.last_write("o", "n", wait_s=0.05)).write_now  # busy after the wait
+    t0 = time.monotonic()
+    assert (await gwm.last_write("o", "n", wait_s=0.5)).write_now  # waited out before
+    assert time.monotonic() - t0 < 0.1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("window_s", "sequential"), [(0.0, False), (20.0, True)])
+async def test_a_write_now_walk_reads_sequentially_only_inside_the_window_and_is_not_kept(
+    monkeypatch: pytest.MonkeyPatch, server: _Server, window_s: float, sequential: bool
+) -> None:
+    # Fails when a write that counts at the walk makes it sequential with the window
+    # turned off (0), or when such a walk is remembered.
+    monkeypatch.setattr(settings, "ch_read_your_writes_window_s", window_s)
+    monkeypatch.setattr(settings, "ch_read_your_writes", True)
+    state = _walk_counter(monkeypatch, server)
+    server.fail_writes = 1000  # the write stays this process's own, unrecorded
+    gwm.note_write("o", "n")
+    await facts_handler.handle_facts_traverse(_walk())
+    assert state["sequential"] == [sequential] and _kept() is None
+
+
+@pytest.mark.asyncio
+async def test_settling_reads_each_stores_write_against_its_own_clock(
+    monkeypatch: pytest.MonkeyPatch, both: _Stores
+) -> None:
+    monkeypatch.setattr(settings, "ch_read_your_writes_window_s", 20.0)
+    monkeypatch.setattr(settings, "ch_read_your_writes", True)
+    state = _walk_counter(monkeypatch, both.keeper)
+    both.keeper.written = both.keeper.now() - timedelta(seconds=60)
+    # A minute behind ClickHouse's clock, Postgres wrote just now by its own.
+    both.postgres.skew_s = 60.0
+    both.postgres.written = both.postgres.now()
+    await facts_handler.handle_facts_traverse(_walk())
+    assert state["sequential"] == [True] and _kept() is None
+    both.postgres.written = both.postgres.now() - timedelta(seconds=30)
+    await facts_handler.handle_facts_traverse(_walk())
+    assert state["sequential"][-1] is False and _kept() is not None
+
+
+@pytest.mark.asyncio
+async def test_an_uncertain_begin_in_one_store_adds_no_write_and_both_are_ended(
+    both: _Stores,
+) -> None:
+    # Fails when an uncertain begin costs the write a second round trip before it
+    # answers: the walk still waits on the other store's record, and both are ended.
+    both.postgres.fail_begin = True
+    await gwm.track("o", "n", None)
+    assert both.keeper.log == [] and both.postgres.log == []
+    await gwm.drain(timeout_s=2.0)
+    assert both.keeper.busy == {} and both.keeper.log == ["write", "end"]
+    assert both.postgres.log == ["write", "end"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slot_read_fails", [False, True])
+async def test_a_keepermap_begin_that_records_nothing_is_a_write_and_postgres_is_ended(
+    both: _Stores, monkeypatch: pytest.MonkeyPatch, slot_read_fails: bool
+) -> None:
+    # Only the KeeperMap's begin can record nothing: every slot held answers None, and a
+    # failed slot read raises a plain error. Postgres's wraps any error in BeginUncertain.
+    real = gp.begin
+
+    async def begin(*args: Any, store: str, **kw: Any) -> str | None:
+        if store == gp.POSTGRES:
+            return await real(*args, store=store, **kw)
+        if slot_read_fails:
+            raise ConnectionError("slot read failed")
+        return None
+
+    monkeypatch.setattr(gp, "begin", begin)
+    await gwm.track("o", "n", None)
+    assert both.postgres.log == ["write"] and len(both.postgres.busy) == 1
+    assert both.keeper.log == ["write"] and both.keeper.busy == {}
+    await gwm.drain(timeout_s=2.0)
+    assert both.postgres.busy == {} and "end" in both.postgres.log
+    assert both.keeper.log.count("write") == 2, "a write at the begin and at the end"
+
+
+@pytest.mark.asyncio
+async def test_a_projection_is_recorded_and_ended_in_both_stores(both: _Stores) -> None:
+    landed = asyncio.Event()
+
+    async def projection() -> None:
+        await landed.wait()
+
+    task = after_write.schedule(projection(), name="t-projection", scope=("o", "n"))
+    await gwm.track("o", "n", task)
+    assert len(both.keeper.busy) == 1 and len(both.postgres.busy) == 1
+    both.postgres.write_delay_s = 0.05
+    landed.set()
+    await task
+    await gwm.drain(timeout_s=2.0)
+    assert both.keeper.busy == {} and both.postgres.busy == {}
+    assert both.keeper.log == ["write", "end"] and both.postgres.log == ["write", "end"]
+
+
+@pytest.mark.asyncio
+async def test_a_flush_records_the_writes_in_both_stores_and_a_failure_retries_both(
+    both: _Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gwm, "_RETRY_S", 0.05)
+    both.postgres.fail_writes = 1
+    gwm.note_write("o", "n")
+    await asyncio.sleep(0.2)
+    assert both.keeper.log == ["write", "write"] and both.postgres.log == ["write"]
+    assert both.postgres.generation == 1 and gwm._unrecorded == set()

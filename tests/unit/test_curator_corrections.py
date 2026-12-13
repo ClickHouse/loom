@@ -669,7 +669,8 @@ async def test_the_cap_share_leaves_what_neither_the_curator_nor_the_namespace_s
     than the whole cap leaves, or a number for a namespace with no cap."""
     spent = {"cap": 10.0, "spent": 1.0, "own": 1.0}
 
-    async def snapshot(org: str, namespace: str, *, operation: str) -> BudgetSnapshot:
+    async def snapshot(org: str, namespace: str, *, operation: str, serve: str) -> BudgetSnapshot:
+        assert serve == "uncached"
         assert operation == "worker.curator"
         return BudgetSnapshot(
             cap=spent["cap"],

@@ -17,7 +17,7 @@ export function promptIdOf(payload) {
 /** The client a hook request names: the payload's `client` (the code hook's
  *  call) when the server knows it, else the hook's own (hookClient) when it
  *  does; "" for neither. */
-function clientOf(payload) {
+export function clientOf(payload) {
   if (CLIENT_IDS.includes(payload.client)) return payload.client;
   const own = hookClient();
   return CLIENT_IDS.includes(own) ? own : "";

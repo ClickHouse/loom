@@ -86,6 +86,12 @@ _CODE_LINKS = (
     (D, "loom._migration_lock"),
 )
 
+# The parse records and anchors, lightweight in every mode: a user's by whole key.
+_LIVING_DOCUMENTS = (
+    "living_documents.delete",
+    ((L, "loom.document_parses"), (L, "loom.document_anchors")),
+)
+
 # The stub answers one namespace that holds sources: its lease taken and released (every
 # erased namespace's lease and the turn lease are only read, which writes nothing).
 _SOURCES_RETIRE = ("knowledge_sources.retire", (("OTHER", "INSERT"), (D, "loom._migration_lock")))
@@ -223,6 +229,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (U, "loom.documents"),
         ),
     ),
+    _LIVING_DOCUMENTS,
     ("grants.revoke", ((D, "loom.namespace_grants"),)),  # revoked rows of the user, deleted
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     (
@@ -384,6 +391,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (U, "loom.documents"),
         ),
     ),
+    _LIVING_DOCUMENTS,
     (
         "conversations.tombstone",
         (
@@ -567,6 +575,7 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.documents"),
         ),
     ),
+    _LIVING_DOCUMENTS,
     (
         "conversations.tombstone",
         (
@@ -816,6 +825,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.documents"),
         ),
     ),
+    _LIVING_DOCUMENTS,
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     (

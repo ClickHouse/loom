@@ -1815,8 +1815,11 @@ export interface CodeReadInput {
   path?: string | null;
   start_line?: number | null;
   end_line?: number | null;
+  /** Path prefix to read as one bundle ('' = whole repository); not with path or ranges. */
   prefix?: string | null;
+  /** Bundle cap in estimated tokens: default 16000; over MCP at most 20000, filled to 85% and never over 12000. */
   token_budget?: number | null;
+  /** With prefix: token counts per child directory and whether the bundle fits, no source. */
   count_only?: boolean;
 }
 
@@ -5019,6 +5022,14 @@ export interface DocumentCurrent {
   written_at: string | null;
 }
 
+export interface AnchorWarningOut {
+  code: "bad_syntax" | "no_repository_scope" | "limit_exceeded" | "glob_matches_nothing" | "repository_unknown" | "symbol_unresolved";
+  declared?: string;
+  channel?: "frontmatter" | "inline" | "automatic" | "";
+  section?: string;
+  detail?: string;
+}
+
 export interface KnowledgeAddOutput {
   outcome?: "published" | "unchanged" | "conflict" | "deleted" | "updated" | null;
   revision?: number | null;
@@ -5032,6 +5043,7 @@ export interface KnowledgeAddOutput {
   embedding_dim: number;
   namespace?: string;
   source_uri?: string;
+  anchor_warnings?: AnchorWarningOut[];
 }
 
 export interface KnowledgeBulkEntry {
@@ -5081,6 +5093,7 @@ export interface KnowledgeBulkEntryOutcome {
   conflict?: boolean;
   current?: DocumentCurrent | null;
   refused?: KnowledgeEntryRefusal | null;
+  anchor_warnings?: AnchorWarningOut[];
 }
 
 export interface KnowledgeEntryRefusal {
@@ -6230,6 +6243,7 @@ export interface KnowledgeListEntry {
   content_preview?: string;
   source_link?: string | null;
   source_modified_at?: string | null;
+  anchor_warnings?: number;
 }
 
 export interface DirectoryPrefix {
@@ -6277,6 +6291,31 @@ export interface OutlineEntry {
   depth: number;
   chunk_idxs: number[];
   chars: number;
+  section_key?: string;
+  address?: string;
+  section_sha256?: string;
+  anchors?: AnchorOut[];
+}
+
+export interface AnchorOut {
+  anchor_key: string;
+  section: string;
+  section_key: string;
+  channel: "frontmatter" | "inline" | "automatic";
+  kind: "symbol" | "file" | "glob";
+  declared: string;
+  state: "fresh" | "moved" | "changed" | "missing" | "pending" | "unresolved";
+  reason?: string;
+  tracks: boolean;
+  coverage_only?: "" | "glob" | "file_no_names" | "auto_off";
+  code_details?: boolean;
+  repo_id?: string;
+  path?: string;
+  name?: string;
+  start_line?: number;
+  end_line?: number;
+  anchored_commit?: string;
+  checked_commit?: string;
 }
 
 export interface KnowledgeOutlineOutput {
@@ -6288,6 +6327,11 @@ export interface KnowledgeOutlineOutput {
   sections?: OutlineEntry[];
   section_content?: string | null;
   section_chunk_idxs?: number[];
+  document_anchors?: AnchorOut[];
+  anchor_warnings?: AnchorWarningOut[];
+  scope_via?: "none" | "trunk" | "tag" | "frontmatter" | "default";
+  repositories?: string[];
+  anchors_current?: boolean;
 }
 
 export interface QueryDataset {
@@ -8366,6 +8410,7 @@ export interface KnowledgeUpsertOutput {
   duplicate_chunk_count?: number;
   namespace?: string;
   source_uri?: string;
+  anchor_warnings?: AnchorWarningOut[];
 }
 
 export interface KnowledgeVectorSearchSetInput {

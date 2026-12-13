@@ -39,6 +39,7 @@ from server.code.domain.index.repos import (
     repo_members,
 )
 from server.code.store.index import CodeRepo
+from server.code.store.index.files import GLOB_PREFIXES_MAX
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -323,8 +324,8 @@ async def candidates(
     names: list[str] | None = None,
     qualified_names: list[str] | None = None,
 ) -> list[Definition]:
-    """Indexed tree-sitter definitions by bare name or qualified name: where to look,
-    to be confirmed with `parsed`."""
+    """Indexed tree-sitter definitions by bare name or qualified name, with their lines
+    and kind: where to look, to be confirmed with `parsed`."""
     rows = await CodeRepo().parser_definitions(
         org, namespace, names=names, qualified_names=qualified_names
     )
@@ -335,6 +336,9 @@ async def candidates(
             qualified_name=str(r["qualified_name"]),
             name=str(r.get("name") or ""),
             symbol_id=str(r["symbol_id"]),
+            start_line=int(r.get("start_line") or 0),
+            end_line=int(r.get("end_line") or 0),
+            kind=str(r.get("kind") or ""),
         )
         for r in unique.values()
     ]
@@ -490,14 +494,42 @@ def file_definitions(path: str, source: bytes, named: str = "") -> list[Definiti
     return file_at(path, source, named).defs
 
 
+async def present_paths(org: str, namespace: str, paths: Sequence[str]) -> set[str]:
+    """Which of `paths` the index holds live, exactly as written (no basename match),
+    500 per read."""
+    repo = CodeRepo()
+    present: set[str] = set()
+    # the store answers for at most 500 paths of one read
+    for some in batched(sorted(set(paths)), 500):
+        present |= await repo.live_paths_present(org, namespace, list(some))
+    return present
+
+
+async def glob_hits(org: str, namespace: str, globs: Sequence[tuple[str, str]]) -> set[int]:
+    """The indexes of `globs` ((prefix, re2) pairs) that match at least one live file of
+    the namespace's index. One statement per GLOB_PREFIXES_MAX distinct prefixes, run
+    concurrently."""
+    by_prefix: dict[str, list[int]] = {}
+    for i, (prefix, _) in enumerate(globs):
+        by_prefix.setdefault(prefix, []).append(i)
+    groups = [
+        [i for prefix in some for i in by_prefix[prefix]]
+        for some in batched(sorted(by_prefix), GLOB_PREFIXES_MAX)
+    ]
+    repo = CodeRepo()
+    found = await asyncio.gather(
+        *(repo.glob_hits(org, namespace, [globs[i] for i in group]) for group in groups)
+    )
+    return {group[k] for group, hits in zip(groups, found, strict=True) for k in hits}
+
+
 async def live_paths(org: str, namespace: str, refs: list[str]) -> dict[str, str]:
     """ref -> the live path it names: itself when indexed, else the one live path whose
     basename it is. Unresolved or ambiguous refs are absent."""
     repo = CodeRepo()
     out: dict[str, str] = {}
-    # the store answers for at most 500 paths of one read
     for some in batched(sorted(set(refs)), 500):
-        present = await repo.live_paths_present(org, namespace, list(some))
+        present = await present_paths(org, namespace, some)
         out.update((r, r) for r in some if r in present)
         bare = [r for r in some if r not in present and "/" not in r]
         named = await repo.live_paths_by_basename(org, namespace, bare) if bare else {}
