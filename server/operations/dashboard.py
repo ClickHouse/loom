@@ -115,7 +115,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "knowledge.corrections.open",
             # the Library searches its documents with knowledge.search
             "knowledge.grep",
-            "knowledge.outline",
             "knowledge.query",
             # an agent files a draft case; the suite's page lists it under Draft cases
             "knowledge.suites.add_draft",

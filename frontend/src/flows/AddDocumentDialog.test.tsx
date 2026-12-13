@@ -88,6 +88,7 @@ function mount(
     title?: string;
     sourceLink?: string | null;
     sourceModifiedAt?: string | null;
+    text?: string;
   },
   onReload = vi.fn(),
 ) {
@@ -660,6 +661,37 @@ describe("AddDocumentDialog", () => {
     await waitFor(() => expect(onAdded).toHaveBeenCalled());
     const sent = vi.mocked(ingestKnowledge).mock.calls[0][1];
     expect("source_link" in sent || "source_modified_at" in sent).toBe(false);
+  });
+
+  // A callout's Replace… of Loom's own text: the form opens on the text as read and the
+  // write is made only over the revision it was read at; one that lost the race says so.
+  it("replaces Loom's text over the revision read, and says so when another write came first", async () => {
+    vi.mocked(addKnowledge).mockResolvedValue({
+      doc_id: "",
+      chunks_created: 0,
+      embedding_model: "",
+      embedding_dim: 0,
+      outcome: "conflict",
+      current: { revision: 4, content_sha256: "c", actor: "human:dana", written_at: new Date().toISOString() },
+    });
+    const { dialog, onAdded } = mount(vi.fn(), vi.fn(), {
+      sourceUri: "kb://setup",
+      live: LISTED,
+      title: "Spec",
+      text: "Run the installer.",
+    });
+    const content = within(dialog).getByRole("textbox", { name: /^Content/ });
+    expect(content).toHaveValue("Run the installer.");
+    const user = userEvent.setup();
+    await user.type(content, " Then edit config.yaml.");
+    await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+    expect(vi.mocked(addKnowledge).mock.calls[0][1]).toMatchObject({
+      source_uri: "kb://setup",
+      content: "Run the installer. Then edit config.yaml.",
+      expected_revision: LISTED.revision,
+    });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("kb://setup changed since you opened it.");
+    expect(onAdded).not.toHaveBeenCalled();
   });
 
   it("a link that is not https is refused before sending", async () => {

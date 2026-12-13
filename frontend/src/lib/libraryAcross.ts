@@ -1,6 +1,6 @@
 /** The Library's read of several places at once (All documents, a search everywhere): one
  *  `knowledge.list` naming them all, and which of them it could not read. */
-import { listKnowledge, type KnowledgeEntry, type KnowledgeListResponse } from "../api";
+import { type CheckStateOut, listKnowledge, type KnowledgeEntry, type KnowledgeListResponse } from "../api";
 import { ApiError } from "./errors";
 
 /** `namespace` and the 100 `namespaces` beside it: the most places one read names. */
@@ -31,6 +31,10 @@ export interface AcrossPage {
   orderIgnored: boolean;
   /** The server ignored `since` or `until` (a build a release behind): the rows are of any date. */
   rangeIgnored: boolean;
+  /** Every input the server did not read. */
+  ignored: string[];
+  /** What was checked of the repositories the rows and, on the stale list, the places describe. */
+  checked: CheckStateOut[];
 }
 
 type ListOpts = Omit<NonNullable<Parameters<typeof listKnowledge>[1]>, "namespaces" | "signal">;
@@ -70,6 +74,8 @@ export async function listAcross(
       oneAtATime: false,
       orderIgnored: false,
       rangeIgnored: false,
+      ignored: [],
+      checked: [],
     };
   }
   const read = (names: string[]) =>
@@ -89,6 +95,8 @@ export async function listAcross(
       oneAtATime,
       orderIgnored: ignored.includes("order"),
       rangeIgnored: ignored.includes("since") || ignored.includes("until"),
+      ignored,
+      checked: page.checked ?? [],
     };
   };
   try {

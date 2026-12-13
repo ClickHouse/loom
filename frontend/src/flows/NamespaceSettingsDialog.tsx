@@ -10,6 +10,7 @@ import {
   deleteNamespace,
   type NamespaceInfo,
   type NamespaceRegisterFields,
+  type RegisterResult,
 } from "../api";
 import { useStore } from "../lib/state";
 import { isNamespaceAdmin } from "../lib/role";
@@ -31,6 +32,8 @@ import { NamespaceExtractionRules } from "./NamespaceExtractionRules";
 import { NamespacePolicyControls, type PolicyControlsHandle, type ReviewPolicy } from "./NamespacePolicyControls";
 import { NamespaceVectorSearchControl } from "./NamespaceVectorSearchControl";
 import { SqlAccessLine } from "./SqlAccessLine";
+import { NamespaceAnchorSettings } from "../components/docs/NamespaceAnchorSettings";
+import { notApplied } from "../lib/notApplied";
 
 // What a turn-on of the review rule is told while a rollout is under way.
 const ROLLOUT_UNFINISHED = "Not every replica enforces the policy yet. Try again when the rollout is done.";
@@ -138,16 +141,19 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       ? unreadLine(grants.loading || !whoami, name)
       : needsAdmin;
 
-  const save = async (patch: Partial<NamespaceRegisterFields>) => {
-    if (!ns) return;
+  // The answer, or null for a save that failed and was said: a control that saves a field
+  // a server a release behind may not know reads `ignored_args` from it.
+  const register = async (patch: Partial<NamespaceRegisterFields>): Promise<RegisterResult | null> => {
+    if (!ns) return null;
     const savedKey = key;
     setSaving(true);
     try {
-      await reregisterNamespace({ org, namespace }, ns, patch);
-      toast("Settings saved", "ok");
+      const answer = await reregisterNamespace({ org, namespace }, ns, patch);
+      // A field the server ignored was not saved: the control that sent it says so.
+      if (!notApplied(answer, Object.keys(patch)).length) toast("Settings saved", "ok");
       const next = await getNamespace({ org, namespace });
       // The dialog moved to another namespace while this save was in flight.
-      if (keyRef.current !== savedKey) return;
+      if (keyRef.current !== savedKey) return answer;
       setLoaded({ key: savedKey, info: next });
       if (patch.description !== undefined) {
         setDescDraft(next?.description || "");
@@ -156,11 +162,16 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       if (patch.captured_conflict_confidence !== undefined) {
         setCaptureConfidenceEdit(null);
       }
+      return answer;
     } catch (e) {
       toastError("Save failed", e);
+      return null;
     } finally {
       setSaving(false);
     }
+  };
+  const save = async (patch: Partial<NamespaceRegisterFields>) => {
+    await register(patch);
   };
 
   // The review rule's own save: a refusal is answered in words for the control to show
@@ -517,6 +528,14 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
 
                 {/* Builds and removes the index with its own calls, never through `save`. */}
                 <NamespaceVectorSearchControl key={`${key}:${open}`} org={org} namespace={namespace} />
+
+                <NamespaceAnchorSettings
+                  org={org}
+                  rules={ns.document_rules}
+                  locked={locked}
+                  lockedReason={canManage ? null : lockedReason}
+                  save={register}
+                />
               </>
             )}
 

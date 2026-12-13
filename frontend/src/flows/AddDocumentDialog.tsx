@@ -91,6 +91,8 @@ interface Props {
      *  sent back as read: a write that leaves either out stores the document without it. */
     sourceLink?: string | null;
     sourceModifiedAt?: string | null;
+    /** A Replace of text Loom owns: the form opens on this text, as `live` was read. */
+    text?: string;
   };
   /** A Replace's conflict Reload: the page shows the document as it is now (`live` false:
    *  none is live). */
@@ -243,6 +245,10 @@ export function AddDocumentDialog({
       setDescription(replaceMode.description || "");
       setTagsInput((replaceMode.tags || []).join(", "));
       setSourceLink(replaceMode.sourceLink || "");
+      if (replaceMode.text !== undefined) {
+        setMode("paste");
+        setContent(replaceMode.text);
+      }
     }
   }, [open, replaceMode]);
 

@@ -1,0 +1,111 @@
+/** The trust word of a document (FR-17b with FR-15): its open marks counted by class, worst
+ *  first, then the repositories it tracks that were not checked, else its stewardship state.
+ *  A mark of class `back` (every open part returned to its anchored text) is counted in no
+ *  word. Pure: the Library row, the document view's jump list and the Repositories card all
+ *  compose it here. */
+import type { CheckStateOut, KnowledgeEntry, MarkOut, PartOut, TrustClass } from "../api/knowledge";
+import { docsText, type DocsTextKey } from "./docsText";
+import { STATE_LABEL, stateTone } from "./stewardship";
+
+export type TrustTone = "warning" | "neutral" | "info";
+
+export interface TrustPart {
+  text: string;
+  tone: TrustTone;
+}
+
+/** The counted classes, worst first: the order of every trust word. */
+const COUNTED: readonly { trust: Exclude<TrustClass, "back">; key: DocsTextKey; tone: TrustTone }[] = [
+  { trust: "possibly_stale", key: "ui.trust.possibly_stale", tone: "warning" },
+  { trust: "code_changed_body", key: "ui.trust.code_changed_body", tone: "neutral" },
+  { trust: "code_moved", key: "ui.trust.code_moved", tone: "neutral" },
+];
+
+/** A mark's class; a server that serves no class counts every mark as possibly stale. */
+export const trustOf = (mark: Pick<MarkOut, "trust">): TrustClass => mark.trust ?? "possibly_stale";
+
+/** The open marks' words, worst first, a class with no mark left out. */
+export function markWords(marks: readonly Pick<MarkOut, "trust">[]): TrustPart[] {
+  return COUNTED.flatMap(({ trust, key, tone }) => {
+    const n = marks.filter((m) => trustOf(m) === trust).length;
+    return n ? [{ text: docsText(key, { n: String(n) }), tone }] : [];
+  });
+}
+
+/** How many open marks are back to their anchored text: named apart, counted in no word. */
+export const backCount = (marks: readonly Pick<MarkOut, "trust">[]) =>
+  marks.filter((m) => trustOf(m) === "back").length;
+
+/** The words of a row: its marks', then one per repository it tracks whose check is not
+ *  `checked` (its reason as served), else the stewardship state of a stewarded document,
+ *  else none. */
+export function trustWord(
+  row: Pick<KnowledgeEntry, "marks" | "tracks_code_in">,
+  checked: readonly CheckStateOut[],
+  stewardshipState: string | null,
+): TrustPart[] {
+  const tracked = new Set(row.tracks_code_in ?? []);
+  const reasons = new Set(
+    checked.filter((c) => tracked.has(c.repo) && c.state !== "checked").map((c) => c.reason_text || c.state),
+  );
+  const words = [
+    ...markWords(row.marks ?? []),
+    ...[...reasons].map((reason_text) => ({
+      text: docsText("ui.trust.not_checked", { reason_text }),
+      tone: "warning" as const,
+    })),
+  ];
+  if (words.length || !stewardshipState) return words;
+  const label = STATE_LABEL[stewardshipState];
+  return label ? [{ text: label, tone: stateTone(stewardshipState) }] : [];
+}
+
+/** The words as one line, as a title or an accessible name reads them. */
+export const trustText = (parts: readonly TrustPart[]) => parts.map((p) => p.text).join(" · ");
+
+/** A mark's class label: the callout's badge and the jump list's entry. */
+export function trustLabel(mark: Pick<MarkOut, "trust" | "cause">): string {
+  const trust = trustOf(mark);
+  if (trust === "back") return docsText(mark.cause === "source" ? "ui.label.back_source" : "ui.label.back");
+  return docsText(`ui.label.${trust}`);
+}
+
+/** The tone of a mark's label: only a possibly stale mark warns. */
+export const markTone = (mark: Pick<MarkOut, "trust">): TrustTone =>
+  trustOf(mark) === "possibly_stale" ? "warning" : "neutral";
+
+const STATE_WORD: Record<string, DocsTextKey> = {
+  fresh: "ui.state.fresh",
+  moved: "ui.state.moved",
+  changed: "ui.state.changed",
+  missing: "ui.state.missing",
+  pending: "ui.state.pending",
+  unresolved: "ui.state.unresolved",
+  returned: "ui.state.returned",
+  revised: "ui.state.revised",
+  deleted: "ui.state.deleted",
+  gone: "ui.state.gone",
+};
+
+/** An anchor's or a part's state in words; a state this build does not know, as served. */
+export const stateWord = (state: string) => (STATE_WORD[state] ? docsText(STATE_WORD[state]) : state);
+
+/** A mark's parts that are still open. */
+export const openParts = (mark: Pick<MarkOut, "parts">): PartOut[] => (mark.parts ?? []).filter((p) => !p.closed);
+
+/** True when every open part names code that is gone or never resolved: the only mark a
+ *  confirm can mute without hiding another change (D-145). */
+export function onlyMissing(mark: Pick<MarkOut, "parts">): boolean {
+  const open = openParts(mark);
+  return open.length > 0 && open.every((p) => p.state === "missing" || p.state === "unresolved");
+}
+
+/** A part as a confirm lists it: its declaration, its state and the kind of change. */
+export function partLine(p: PartOut): string {
+  const change = p.change_kind ? docsText(`ui.change.${p.change_kind}`) : "";
+  return [p.declared || p.key, stateWord(p.state), change].filter(Boolean).join(" · ");
+}
+
+/** An anchor as written, with the frontmatter key that declared it. */
+export const declaration = (p: Pick<PartOut, "declared" | "declared_in" | "key">) =>
+  p.declared_in ? `${p.declared_in}: ${p.declared}` : p.declared || p.key;

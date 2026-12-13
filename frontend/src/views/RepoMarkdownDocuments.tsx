@@ -10,44 +10,88 @@
  * is disabled on the clean form and cannot hold it. A server that does not serve the op
  * sends no `documents` on its repository rows (the card then renders no section) or answers
  * the save as an absent op, which removes the section.
+ *
+ * Where the server serves the anchor options, a maintainer also sets Automatic anchors, the
+ * excluded paths and how a body-only code change marks a section; with the documents off,
+ * Turn on repository documents states what that does and turns them on, and anyone else is
+ * told who can. A server without them shows the form above unchanged.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Select } from "@clickhouse/click-ui/Select";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { setCodeRepoDocuments, type CodeRepoDocuments } from "../api";
+import { setCodeRepoDocuments, type CodeRepoAnchorOptions, type CodeRepoDocuments } from "../api";
 import { confirmAction } from "../components/ConfirmDialog";
+import { turnOnDocuments } from "../components/docs/turnOnDocuments";
 import { toast } from "../components/Toast";
 import { Alert, fieldError } from "../components/ui";
 import { needsMaintainer } from "../lib/callReason";
 import { humanizeError } from "../lib/errorWords";
 import { fmtInt } from "../lib/format";
 import { isOpAbsent } from "../lib/opAbsent";
+import { docsText } from "../lib/docsText";
+import { notApplied } from "../lib/notApplied";
 
 const MARKDOWN_DOCUMENTS = "Markdown files as documents";
 const OFF_CONFIRM = "The documents made from this repository's files are removed from search.";
-// The op's bound on the option's globs.
+// The op's bound on the option's globs, and on the exclusion globs.
 const MAX_PATHS = 20;
+const MAX_EXCLUDE = 20;
+const ANCHOR_FIELDS = ["auto_anchors", "auto_anchor_exclude", "body_marks"];
 
-/** The option as the form holds it: the globs one per line. */
+/** The option as the form holds it: the globs one per line. The anchor options are null
+ *  where the server serves none. */
 interface Option {
   enabled: boolean;
   paths: string;
   link_template: string;
+  auto_anchors: boolean | null;
+  exclude: string;
+  body_marks: "demote" | "label" | null;
 }
 
 /** The option as the op stores it. */
-export type StoredOption = Pick<CodeRepoDocuments, "enabled" | "paths" | "link_template">;
+export type StoredOption = Pick<CodeRepoDocuments, "enabled" | "paths" | "link_template"> & CodeRepoAnchorOptions;
 
 const optionOf = (o: StoredOption): Option => ({
   enabled: o.enabled,
   paths: o.paths.join("\n"),
   link_template: o.link_template,
+  auto_anchors: o.auto_anchors ?? null,
+  exclude: (o.auto_anchor_exclude ?? []).join("\n"),
+  body_marks: o.body_marks ?? null,
 });
 
 const sameForm = (x: Option, y: Option): boolean =>
-  x.enabled === y.enabled && x.paths === y.paths && x.link_template === y.link_template;
+  x.enabled === y.enabled &&
+  x.paths === y.paths &&
+  x.link_template === y.link_template &&
+  x.auto_anchors === y.auto_anchors &&
+  x.exclude === y.exclude &&
+  x.body_marks === y.body_marks;
+
+const globsOf = (text: string) =>
+  text
+    .split("\n")
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+/** The anchor options to send: none where the server serves none. */
+const anchorOptions = (o: Option): CodeRepoAnchorOptions =>
+  o.auto_anchors === null
+    ? {}
+    : { auto_anchors: o.auto_anchors, auto_anchor_exclude: globsOf(o.exclude), body_marks: o.body_marks ?? "demote" };
+
+const storedOf = (out: StoredOption): StoredOption => ({
+  enabled: out.enabled,
+  paths: out.paths,
+  link_template: out.link_template,
+  ...(out.auto_anchors === undefined
+    ? {}
+    : { auto_anchors: out.auto_anchors, auto_anchor_exclude: out.auto_anchor_exclude, body_marks: out.body_marks }),
+});
 
 export function sameOption(a: StoredOption, b: StoredOption): boolean {
   return sameForm(optionOf(a), optionOf(b));
@@ -113,14 +157,22 @@ export function RepoMarkdownDocuments({
 
   // The fields show only while the switch is on; off, the stored paths and template stand.
   const fields = draft.enabled ? draft : saved;
-  const paths = fields.paths
-    .split("\n")
-    .map((p) => p.trim())
-    .filter(Boolean);
+  const paths = globsOf(fields.paths);
   const link = fields.link_template.trim();
   const tooMany = paths.length > MAX_PATHS ? `At most ${MAX_PATHS} paths; this is ${paths.length}.` : "";
-  const dirty = draft.enabled !== saved.enabled || paths.join("\n") !== saved.paths || link !== saved.link_template;
+  const excluded = globsOf(draft.exclude);
+  const tooManyExcluded = excluded.length > MAX_EXCLUDE ? docsText("ui.settings.excluded_too_many") : "";
+  const anchors = saved.auto_anchors !== null;
+  const dirty =
+    draft.enabled !== saved.enabled ||
+    paths.join("\n") !== saved.paths ||
+    link !== saved.link_template ||
+    draft.auto_anchors !== saved.auto_anchors ||
+    excluded.join("\n") !== saved.exclude ||
+    draft.body_marks !== saved.body_marks;
   const off = busy || saving;
+  // With the documents off, the server says what turning them on does.
+  const effects = !saved.enabled ? entry.enable_effects : undefined;
 
   // An untouched form follows the row: the listing serves the option from a cached status,
   // and the page reads the repositories again on a timer and after each write of the card.
@@ -142,25 +194,38 @@ export function RepoMarkdownDocuments({
       }))
     )
       return;
-    setSaving(true);
-    setError("");
-    try {
-      const out = await setCodeRepoDocuments(org, namespace, {
+    await store(() =>
+      setCodeRepoDocuments(org, namespace, {
         enabled: draft.enabled,
         paths,
         link_template: link,
-      });
+        ...anchorOptions({ ...draft, exclude: excluded.join("\n") }),
+      }),
+    );
+  };
+
+  // Writes the option and takes the answer as stored; null from a turn-on the person
+  // cancelled. A field the server ignored is said, and the answer is still what it stored.
+  const store = async (write: () => Promise<(StoredOption & { ignored_args?: string[] }) | null>) => {
+    setSaving(true);
+    setError("");
+    try {
+      const out = await write();
+      if (!out) return;
       justStored.current = true;
-      const next = optionOf(out);
+      const stored = storedOf(out);
+      const next = optionOf(stored);
       setSaved(next);
       setDraft(next);
+      const ignored = notApplied(out, ANCHOR_FIELDS);
+      if (ignored.length) setError(docsText("ui.not_supported_write", { field: ignored[0] }));
       toast(
         next.enabled
           ? `The next ingest pass of ${repo} brings its Markdown files over as documents`
           : `The next ingest pass of ${repo} removes the documents made from its files`,
         "ok",
       );
-      onSaved({ enabled: out.enabled, paths: out.paths, link_template: out.link_template });
+      onSaved(stored);
     } catch (e) {
       if (isOpAbsent(e)) setAbsent(true);
       else setError(humanizeError(e));
@@ -237,18 +302,80 @@ export function RepoMarkdownDocuments({
           )}
         </p>
       )}
+      {editable && anchors && (
+        <div className="max-w-2xl space-y-2">
+          <Switch
+            checked={draft.auto_anchors === true}
+            onCheckedChange={(on) => setDraft((d) => ({ ...d, auto_anchors: on === true }))}
+            disabled={off}
+            aria-describedby={`${id}-auto-help`}
+            label={docsText("ui.settings.auto_anchors")}
+            orientation="horizontal"
+            dir="start"
+          />
+          <p id={`${id}-auto-help`} className="text-xs text-text-muted">
+            {docsText("ui.settings.repo_auto_anchors_hint")}
+          </p>
+          <div>
+            <TextAreaField
+              id={`${id}-exclude`}
+              label={docsText("ui.settings.excluded_paths")}
+              rows={4}
+              value={draft.exclude}
+              onChange={(v) => setDraft((d) => ({ ...d, exclude: v }))}
+              disabled={off}
+              aria-describedby={`${id}-exclude-help`}
+              {...fieldError(`${id}-exclude-error`, tooManyExcluded)}
+            />
+            <p id={`${id}-exclude-help`} className="mt-1 text-xs text-text-muted">
+              {docsText("ui.settings.excluded_paths_hint")}
+            </p>
+          </div>
+          <Select
+            label={docsText("ui.settings.body_marks")}
+            value={draft.body_marks ?? "demote"}
+            disabled={off}
+            onSelect={(v) => setDraft((d) => ({ ...d, body_marks: v === "label" ? "label" : "demote" }))}
+            options={[
+              { value: "demote", label: docsText("ui.settings.body_demote") },
+              { value: "label", label: docsText("ui.settings.body_label") },
+            ]}
+          />
+        </div>
+      )}
+      {!editable && anchors && saved.exclude && (
+        <p className="text-xs text-text-muted break-words">
+          {docsText("ui.settings.excluded_paths")}:{" "}
+          <span className="font-mono">{globsOf(saved.exclude).join(", ")}</span>
+        </p>
+      )}
       {saved.enabled && <PassLine entry={entry} />}
+      {effects && <p className="text-xs text-text-muted">{effects}</p>}
+      {effects && !editable && <p className="text-xs text-text-muted">{docsText("ui.repo.ask_admin", { repo })}</p>}
       {error && <Alert role="alert" state="danger" size="small" text={error} />}
       {editable && (
-        <Button
-          type="secondary"
-          htmlType="button"
-          loading={saving}
-          disabled={off || !dirty || tooMany !== ""}
-          onClick={() => void save()}
-        >
-          Save
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {effects && (
+            <Button
+              type="primary"
+              htmlType="button"
+              loading={saving}
+              disabled={off}
+              onClick={() => void store(() => turnOnDocuments(org, namespace, entry))}
+            >
+              {docsText("ui.repo.enable")}
+            </Button>
+          )}
+          <Button
+            type="secondary"
+            htmlType="button"
+            loading={saving}
+            disabled={off || !dirty || tooMany !== "" || tooManyExcluded !== ""}
+            onClick={() => void save()}
+          >
+            Save
+          </Button>
+        </div>
       )}
     </section>
   );

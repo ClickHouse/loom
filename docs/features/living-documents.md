@@ -4,9 +4,9 @@ A knowledge document that names code with [anchors](./knowledge.md#code-anchors)
 track of that code: when a trunk commit changes it, Loom marks the section, and every read
 of the section says so. This page covers what a reader is told: the fields of a search hit
 and of `knowledge.get`, the note, how a stale section ranks, what a caller who cannot read
-the repository sees, where the text is fixed, which sections describe a file, and the
-list of stale documents. Needs the anchor worker, on by default
-(`LOOM_CODE_DOC_ANCHORS_ENABLED`), and the repository in the
+the repository sees, where the text is fixed, which sections describe a file, the list
+of stale documents and the dashboard's views of them. Needs the anchor worker, on by
+default (`LOOM_CODE_DOC_ANCHORS_ENABLED`), and the repository in the
 [code index](./code-index/repositories.md).
 
 ## What a search hit says
@@ -544,6 +544,75 @@ none: the server's table of the files each client loads by itself has no row for
 
 `LOOM_FILE_CONTEXT_DOCS=off` turns all of this off; the budgets are among the plugin's
 [tuning knobs](./integrations/claude-code.md#tuning-knobs).
+
+## In the dashboard
+
+The dashboard shows the same marks, notes and check states as the ops above. It prints
+the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` and
+`reason_text`) as served and composes no wording of its own for them.
+
+### Library
+
+- **Trust word.** A row shows its open marks counted by class, worst first: **Possibly
+  stale (n)**, **Code changed (body) (n)** for a body change its repository labels, and
+  **Code moved (n)**. A repository the document tracks that Loom has not checked adds
+  **Not checked:** with its `reason_text`. With no such word, a stewarded document shows
+  its stewardship state, and any other document shows nothing. A mark whose code came
+  back to its anchored text is counted in no word.
+- **Filters.** **Possibly stale** lists with `stale: true, order: "stale_since"`, and
+  **Mine to act on** with `mine: true`, alone or together. They show where they can
+  apply: a listed document with a word or a tracked repository, or a filter already on.
+  Above the stale list, each repository's check state is a line, with **Turn on repository
+  documents** for a maintainer of a repository whose documents are off, and **Confirm all
+  back to anchored text (n)** per commit for the sections whose code came back. An empty
+  **Mine to act on** says nothing listed is yours and opens the namespace's
+  **Stewardship…**. A server that ignores a filter or refuses the order lists nothing and
+  says `This server does not support <field>; nothing was listed.`
+- **Callouts.** A document with an open mark opens on its extracted text, with one
+  callout directly above the first line of each marked section (the document level above
+  the text). A document with no stored file shows that text in place of the file. Above
+  the text, outside its fold, a jump list titled by the trust word lists every callout;
+  an entry opens the text and moves focus to its callout. A callout names its class, the
+  section, the server's note, the first two anchors and their channel and, for a reader of
+  the change, the commits and their author. **View change** opens the commit through the
+  repository's link template. **Fix in …** opens where the text is owned: the repository
+  file, the source page, **Upload a new revision**, or **Replace…** with the current text,
+  sent with the revision it was read at. Each missing anchor offers **Update or remove
+  the anchor** with its declaration.
+- **Still accurate.** The dialog lists every open part the confirm closes, with its
+  state and kind of change, and requires a note. It sends `knowledge.update_metadata`
+  with `confirm` at the mark's `latest_commit`, the revision read and `client_channel:
+"dashboard"`. A conflict shows the server's note and **Reload the document**. When
+  every open part is missing or unresolved, **Ignore the missing anchors** takes its
+  place and lists the anchors it mutes. A caller who cannot read the change sees the
+  mark's `cannot_check_note` instead. A known viewer of the namespace sees these controls
+  disabled with the writer role they need.
+- **Panels.** Under the text, **Open outdated reports (n)** lists the document's open
+  `outdated` reports, each linking to the Review queue (**Your open outdated reports**
+  for someone who does not administer the namespace, who sees only their own).
+  **Covers** lists each anchor with its channel, what it resolved to, its state and
+  whether it tracks code changes, then the anchor warnings. **Stale history** lists every
+  episode: when it opened and closed, how, and who closed it ("Dana (person, via CLI)").
+
+### Repositories
+
+On a repository whose Markdown files are documents, the card's **Documents** panel lists
+each file with its trust word and its anchor warnings. A file opens with its callouts,
+and **Fix in** opens the file. Above the files are the repository's check state as the
+server words it and its open marks over the last 30 days, drawn as a line with a table
+of the days. **Possibly stale, by commit** groups the repository's marked sections by the
+commit that changed their code, oldest mark first. A commit's group offers **Still
+accurate for every moved section of this commit**, which confirms each section at that
+commit, one call per document. A group confirm sends only documents the caller may
+write and names the others.
+
+**Markdown files as documents** takes the repository's **Automatic anchors**, its
+**Excluded paths** and how **Body-only code changes** mark a section
+([automatic anchors, exclusions and body-only changes](./code-index/repositories.md#automatic-anchors-exclusions-and-body-only-changes)).
+With the documents off, it states what turning them on does, and **Turn on repository
+documents** does it for a maintainer; anyone else is told to ask one. A namespace's
+settings hold **Automatic anchors** and **Documents here describe repository** for its
+own documents, with the chosen repository's exclusions shown read-only.
 
 ## Related
 

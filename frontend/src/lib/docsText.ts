@@ -1,6 +1,7 @@
 /** Every string the dashboard's living-documents views compose, under its catalogue key.
- *  Notes the server renders (`MarkOut.note`, `CheckStateOut.note`) are printed as served
- *  and never rebuilt here. A `{name}` is filled by `docsText`. */
+ *  Notes the server renders (`MarkOut.note`, `cannot_check_note`, `CheckStateOut.note`,
+ *  `reason_text`) are printed as served and never rebuilt here. A `{name}` is filled by
+ *  `docsText`. */
 export const DOCS_TEXT = {
   // InYourSessions: what taking a namespace or a collection up gives the caller's sessions.
   "ui.sessions.memory_taken": "In your sessions: its guide and pinned memories at session start.",
@@ -17,6 +18,150 @@ export const DOCS_TEXT = {
     "The coding plugins' file hook offers its documents that cover a file you read or edit.",
   "ui.sessions.take_up_failed": "Couldn't take it up: {error}",
   "ui.sessions.take_up_failed_named": "Couldn't take {namespace} up",
+  // The trust word of a Library row, worst first, joined " · ".
+  "ui.trust.possibly_stale": "Possibly stale ({n})",
+  "ui.trust.code_changed_body": "Code changed (body) ({n})",
+  "ui.trust.code_moved": "Code moved ({n})",
+  "ui.trust.not_checked": "Not checked: {reason_text}",
+  // One mark's class.
+  "ui.label.possibly_stale": "Possibly stale",
+  "ui.label.code_changed_body": "Code changed (body)",
+  "ui.label.code_moved": "Code moved",
+  "ui.label.back": "Code back to anchored text",
+  "ui.label.back_source": "Source back to the revision it was built from",
+  // The jump list and the callouts of the document view.
+  "ui.callout.jump": "{trust_words}",
+  "ui.callout.jump_back": "Code back to anchored text ({n})",
+  "ui.callout.view_change": "View change",
+  "ui.callout.still_accurate": "Still accurate",
+  "ui.callout.update_anchor": "Update or remove the anchor",
+  "ui.callout.ignore_missing": "Ignore the missing anchors",
+  "ui.callout.fix_repository": "Fix in {repo}: {repo_path}",
+  "ui.callout.fix_source": "Fix in {source_name}",
+  "ui.callout.upload": "Upload a new revision",
+  "ui.callout.replace": "Replace…",
+  "ui.callout.confirm_back": "Confirm all back to anchored text ({n})",
+  "ui.callout.document_level": "Whole document",
+  "ui.callout.more": "+{n} more",
+  "ui.callout.commit": "Commit {c}",
+  "ui.callout.commits": "Commits {first} to {c}",
+  "ui.callout.by": "by {author}",
+  "ui.ignore.text": "Loom stops marking this section for these anchors until their declaration changes:",
+  "ui.still_accurate.parts": "This confirms every open part of the mark:",
+  "ui.still_accurate.text": "Records that this section still holds after the change. It records no stewardship review.",
+  "ui.still_accurate.note": "Why it still holds (required)",
+  "ui.still_accurate.note_required": "Write why the section still holds.",
+  "ui.still_accurate.done": "Marked as still accurate.",
+  "ui.still_accurate.reload": "Reload the document",
+  "ui.still_accurate.changed": "The document changed since you opened it.",
+  "ui.still_accurate.sections": "These sections:",
+  "ui.still_accurate.done_many": "Documents confirmed: {n}.",
+  "ui.still_accurate.failed_some": "Documents not confirmed: {n}. {reason}",
+  // A Replace of Loom's text sent over the revision read, when another write came first.
+  "ui.replace.changed": "The document changed since you opened it. Close this and open it again.",
+  // An anchor's or a part's state, and a part's change kind.
+  "ui.state.fresh": "Current",
+  "ui.state.moved": "Moved",
+  "ui.state.changed": "Changed",
+  "ui.state.missing": "Missing",
+  "ui.state.pending": "Waiting for a check",
+  "ui.state.unresolved": "Not resolved",
+  "ui.state.returned": "Back to anchored text",
+  "ui.state.revised": "Source revised",
+  "ui.state.deleted": "Source deleted",
+  "ui.state.gone": "Source unavailable",
+  "ui.change.signature": "signature change",
+  "ui.change.body": "body change",
+  "ui.channel.frontmatter": "Frontmatter",
+  "ui.channel.inline": "Inline",
+  "ui.channel.automatic": "Automatic",
+  // The Library's filters and their empty views.
+  "ui.filter.mine": "Mine to act on",
+  "ui.mine.empty": "Nothing here is yours to act on; set stewards with Stewardship…",
+  "ui.mine.stewardship": "Stewardship…",
+  "ui.not_supported": "This server does not support {field}; nothing was listed.",
+  "ui.not_supported_write": "This server does not support {field}; nothing was changed.",
+  "ui.stale.none": "No section is marked in the places listed.",
+  // Open outdated reports on the document view.
+  "ui.reports.title": "Open outdated reports ({n})",
+  "ui.reports.title_mine": "Your open outdated reports ({n})",
+  "ui.reports.row": "{reporter}, {age}: {state}",
+  // The Repositories card.
+  "ui.repo.confirm_commit": "Still accurate for every moved section of this commit",
+  "ui.repo.enable": "Turn on repository documents",
+  "ui.repo.ask_admin": "Ask an admin of {repo} to turn on repository documents.",
+  "ui.repo.documents": "Documents",
+  "ui.repo.anchor_warnings": "Anchor warnings: {n}",
+  "ui.repo.no_documents": "No Markdown file of this repository is a document yet.",
+  "ui.repo.stale_title": "Possibly stale, by commit",
+  "ui.repo.source_group": "Built from a source",
+  "ui.repo.none_stale": "No section that describes this repository is marked.",
+  "ui.repo.others": "Left out, needs writer: {names}",
+  "ui.repo.none_writable": "None of these documents is one you can write.",
+  "ui.trend.title": "Open marks, last 30 days",
+  "ui.trend.table": "As a table",
+  "ui.trend.day": "Day",
+  "ui.trend.open": "Open",
+  "ui.trend.raised": "Raised",
+  "ui.trend.cleared": "Cleared",
+  // Who closed a mark.
+  "ui.actor.person": "{name} (person)",
+  "ui.actor.agent": "{name} (agent)",
+  "ui.actor.cli": "{name} (person, via CLI)",
+  "ui.actor.cli_unattended": "{name} (person, via CLI, unattended)",
+  // Stale history: how each episode closed.
+  "ui.history.title": "Stale history",
+  "ui.history.more": "Older episodes are not shown.",
+  "ui.history.empty": "No section of this document was marked.",
+  "ui.history.opened": "Opened",
+  "ui.history.closed": "Closed",
+  "ui.history.open": "Still open",
+  "ui.history.text_changed": "Text changed in revision {revision}",
+  "ui.history.anchor_changed": "Anchor changed",
+  "ui.history.auto_anchors_off": "Automatic anchors turned off",
+  "ui.history.confirmed": "Confirmed",
+  "ui.history.replaced": "Replaced",
+  "ui.history.section_removed": "Section removed",
+  "ui.history.document_deleted": "Document deleted",
+  "ui.history.source_dropped": "Source no longer named",
+  "ui.history.rebuilt": "Rebuilt from its source",
+  "ui.history.moved": "Document moved",
+  "ui.history.scope_changed": "Repository no longer named",
+  "ui.history.interrupted": "Closed when its check stopped",
+  // The Covers panel.
+  "ui.covers.title": "Covers",
+  "ui.covers.tracks": "tracks code changes since {c}",
+  "ui.covers.glob": "coverage only: marks only when nothing matches",
+  "ui.covers.file_no_names": "coverage only (no names cited)",
+  "ui.covers.excluded": "coverage only (excluded path)",
+  "ui.covers.auto_off": "(automatic anchors off: {off_by})",
+  "ui.covers.hidden": "code details hidden",
+  "ui.covers.updating": "Anchors are being updated",
+  "ui.covers.warnings": "Anchor warnings",
+  "ui.covers.empty":
+    "This document has no anchors. Anchor it with frontmatter (`paths:`, `covers:`), a `<!-- loom:covers … -->` line, or a backticked name in a document with a repository. Give it a repository with `loom-repo:` frontmatter or this namespace's Documents here describe repository. Coding sessions' hooks offer documents in the repository's code namespace and in namespaces people take up.",
+  "ui.covers.off_by.repository": "the repository",
+  "ui.covers.off_by.excluded_path": "an excluded path",
+  "ui.covers.off_by.namespace": "this namespace",
+  "ui.covers.off_by.document": "this document",
+  "ui.covers.off_by.frontmatter": "its frontmatter",
+  // Settings: the namespace's document rules and the repository's Markdown form.
+  "ui.settings.group": "Documents",
+  "ui.settings.auto_anchors": "Automatic anchors",
+  "ui.settings.auto_anchors_hint": "Names written as code in this namespace's documents become anchors.",
+  "ui.settings.document_repo": "Documents here describe repository",
+  "ui.settings.none": "None",
+  "ui.settings.exclusions": "The repository leaves these documents out of automatic anchors:",
+  "ui.settings.repo_auto_anchors_hint": "Names written as code in the documents this repository scopes become anchors.",
+  "ui.settings.excluded_paths": "Excluded paths",
+  "ui.settings.excluded_paths_hint": "One glob per line, at most 20. Their documents' explicit anchors still hold.",
+  "ui.settings.excluded_too_many": "At most 20 globs.",
+  "ui.settings.body_marks": "Body-only code changes",
+  "ui.settings.body_demote": "Demote",
+  "ui.settings.body_label": "Label: listed and labelled, not demoted",
+  // Dialog words.
+  "ui.dialog.cancel": "Cancel",
+  "ui.dialog.load_more": "Load more",
 } as const;
 
 export type DocsTextKey = keyof typeof DOCS_TEXT;
@@ -25,3 +170,9 @@ export type DocsTextKey = keyof typeof DOCS_TEXT;
 export function docsText(key: DocsTextKey, fields: Record<string, string> = {}): string {
   return DOCS_TEXT[key].replace(/\{(\w+)\}/g, (whole, name: string) => fields[name] ?? whole);
 }
+
+/** How many hex characters of a commit every surface prints. */
+export const COMMIT_CHARS = 12;
+
+/** A commit as every surface prints it. */
+export const shortCommit = (c: string) => c.slice(0, COMMIT_CHARS);

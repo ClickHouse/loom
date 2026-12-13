@@ -1,29 +1,89 @@
 import { describe, expect, it } from "vitest";
-import { DOCS_TEXT, docsText } from "./docsText";
+import { COMMIT_CHARS, DOCS_TEXT, type DocsTextKey, docsText, shortCommit } from "./docsText";
 
-// The dashboard's living-documents strings: each under its catalogue key, filled by name.
-
-const KEYS = [
-  "ui.sessions.documents_taken",
-  "ui.sessions.inherited",
-  "ui.sessions.memory_plugins",
-  "ui.sessions.memory_taken",
-  "ui.sessions.not_taken",
-  "ui.sessions.take_up",
-  "ui.sessions.take_up_failed",
-  "ui.sessions.take_up_failed_named",
-  "ui.sessions.take_up_hint_documents",
-  "ui.sessions.take_up_hint_memory",
-];
+// The catalogue rows the design gives this dashboard (App. B §B.9, PR A7), each template as
+// written there, and the Take it up rows of the namespace and collection views. A key the
+// dashboard needs beyond them is worded in its chapter (§B.10).
+const CATALOGUE: Record<string, string> = {
+  "ui.sessions.memory_taken": "In your sessions: its guide and pinned memories at session start.",
+  "ui.sessions.memory_plugins":
+    "With the Loom coding plugins: its file rules and the documents that cover a file you read or edit.",
+  "ui.sessions.documents_taken":
+    "In your sessions: with the Loom coding plugins, its documents that cover a file you read or edit.",
+  "ui.sessions.not_taken": "Not in your sessions.",
+  "ui.sessions.inherited": "Not in this token's sessions: the person who made the token takes it up.",
+  "ui.sessions.take_up": "Take it up",
+  "ui.sessions.take_up_hint_memory":
+    "Its guide and pinned memories at session start, and its file rules and covering documents in the coding plugins' file hook",
+  "ui.sessions.take_up_hint_documents":
+    "The coding plugins' file hook offers its documents that cover a file you read or edit.",
+  "ui.sessions.take_up_failed": "Couldn't take it up: {error}",
+  "ui.sessions.take_up_failed_named": "Couldn't take {namespace} up",
+  "ui.trust.possibly_stale": "Possibly stale ({n})",
+  "ui.trust.code_changed_body": "Code changed (body) ({n})",
+  "ui.trust.code_moved": "Code moved ({n})",
+  "ui.trust.not_checked": "Not checked: {reason_text}",
+  "ui.label.possibly_stale": "Possibly stale",
+  "ui.label.code_changed_body": "Code changed (body)",
+  "ui.label.code_moved": "Code moved",
+  "ui.label.back": "Code back to anchored text",
+  "ui.label.back_source": "Source back to the revision it was built from",
+  "ui.callout.jump": "{trust_words}",
+  "ui.callout.jump_back": "Code back to anchored text ({n})",
+  "ui.callout.view_change": "View change",
+  "ui.callout.still_accurate": "Still accurate",
+  "ui.callout.update_anchor": "Update or remove the anchor",
+  "ui.callout.ignore_missing": "Ignore the missing anchors",
+  "ui.ignore.text": "Loom stops marking this section for these anchors until their declaration changes:",
+  "ui.still_accurate.parts": "This confirms every open part of the mark:",
+  "ui.callout.fix_repository": "Fix in {repo}: {repo_path}",
+  "ui.callout.fix_source": "Fix in {source_name}",
+  "ui.callout.upload": "Upload a new revision",
+  "ui.callout.replace": "Replace…",
+  "ui.callout.confirm_back": "Confirm all back to anchored text ({n})",
+  "ui.still_accurate.text": "Records that this section still holds after the change. It records no stewardship review.",
+  "ui.mine.empty": "Nothing here is yours to act on; set stewards with Stewardship…",
+  "ui.not_supported": "This server does not support {field}; nothing was listed.",
+  "ui.reports.title": "Open outdated reports ({n})",
+  "ui.reports.title_mine": "Your open outdated reports ({n})",
+  "ui.reports.row": "{reporter}, {age}: {state}",
+  "ui.repo.confirm_commit": "Still accurate for every moved section of this commit",
+  "ui.repo.enable": "Turn on repository documents",
+  "ui.repo.ask_admin": "Ask an admin of {repo} to turn on repository documents.",
+  "ui.actor.person": "{name} (person)",
+  "ui.actor.agent": "{name} (agent)",
+  "ui.actor.cli": "{name} (person, via CLI)",
+  "ui.actor.cli_unattended": "{name} (person, via CLI, unattended)",
+};
 
 describe("DOCS_TEXT", () => {
-  it("holds the catalogue's keys and no empty string", () => {
-    expect(Object.keys(DOCS_TEXT).sort()).toEqual(KEYS);
-    for (const text of Object.values(DOCS_TEXT)) expect(text.trim()).not.toBe("");
+  it("holds every catalogue row of this dashboard with its template", () => {
+    const served = Object.fromEntries(Object.keys(CATALOGUE).map((k) => [k, DOCS_TEXT[k as DocsTextKey]]));
+    expect(served).toEqual(CATALOGUE);
   });
 
-  it("fills a named field and leaves an unnamed one as written", () => {
-    expect(docsText("ui.sessions.take_up_failed", { error: "offline" })).toBe("Couldn't take it up: offline");
-    expect(docsText("ui.sessions.take_up_failed")).toBe("Couldn't take it up: {error}");
+  it("holds no row of a later change", () => {
+    expect(Object.keys(DOCS_TEXT)).not.toContain("ui.callout.review_draft");
+  });
+
+  it("words every key under ui. with a non-empty template", () => {
+    for (const [key, template] of Object.entries(DOCS_TEXT)) {
+      expect(key).toMatch(/^ui(\.[a-z_]+)+$/);
+      expect(template.trim()).not.toBe("");
+    }
+  });
+});
+
+describe("docsText", () => {
+  it("fills each named field and leaves a field it was not given as written", () => {
+    expect(docsText("ui.callout.fix_repository", { repo: "acme/api", repo_path: "docs/a.md" })).toBe(
+      "Fix in acme/api: docs/a.md",
+    );
+    expect(docsText("ui.trust.possibly_stale")).toBe("Possibly stale ({n})");
+  });
+
+  it("prints a commit at the length every surface prints", () => {
+    expect(COMMIT_CHARS).toBe(12);
+    expect(shortCommit("0123456789abcdef0123")).toBe("0123456789ab");
   });
 });
