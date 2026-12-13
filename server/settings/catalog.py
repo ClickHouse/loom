@@ -7205,6 +7205,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # by its own timeout, not this budget.
     "code.refresh": 1000,
     "code.reindex": 500,
+    # a mirror grep, the candidates' blobs and a 2.5 s parse window; the build stops at
+    # 4 s (rename/limits.py BUILD_DEADLINE_S), and a cached plan's page is one blob read
+    "code.rename_plan": 5000,
     "code.repo.add": 30000,
     "code.repo.add_branch": 30000,
     "code.repo.remote_branches": 30000,

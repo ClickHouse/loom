@@ -1406,6 +1406,51 @@ Operator repair: move the git watermark (e.g. back N commits after a bad pass, o
 | `previous_head` | `str` | The fast-tier watermark before the move; '' when it was unset. |
 | `new_head` | `str` | The watermark now set; the ingest worker re-walks from it. |
 
+## `code.rename_plan`
+
+Rename a symbol: a git-apply diff of every reference the index binds, plus what it could not bind.
+
+`POST /v1/code.rename_plan` · MCP `loom_code_rename_plan` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
+| `name` | `str` | `''` | Definition name, or path:line of its own line. |
+| `symbol_id` | `str` | `''` | an index symbol id; wins over name |
+| `new_name` | `str` | required |  |
+| `changed_paths` | `list[str]` | *(computed)* | Paths you changed since as_of; never edited. |
+| `include_mentions` | `bool` | `False` | Not listed over MCP, where every listed field is paid for on every turn: the reply's `mentions_unlisted` step names it, and MCP accepts it by name. |
+| `offset` | `int` | `0` | next_offset of the previous page. |
+| `format` | `Literal['json', 'patch']` | `'json'` | Every page's diff joined in `diff`, no paging: HTTP and the CLI. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `verdict` | `Literal['complete', 'review_unresolved', 'capped', 'invalid_identifier', 'shadowing', 'ambiguous', 'unavailable']` |  |
+| `epistemic` | `Literal['exact', 'lower_bound']` |  |
+| `causes` | `list[str]` |  |
+| `next_steps` | `dict[str, str]` |  |
+| `as_of` | `str` |  |
+| `target` | `RenameTarget \| None` |  |
+| `files_count` | `int` |  |
+| `edits_count` | `int` |  |
+| `unresolved_count` | `int` |  |
+| `mentions_count` | `int` |  |
+| `unresolved` | `list[RenameUnresolved]` | complete on page 1, empty on later pages |
+| `mentions` | `list[str]` | page 1 with include_mentions |
+| `candidates` | `list[RenameCandidate]` | ambiguous only |
+| `files` | `list[RenameFile]` | this page's files |
+| `diff` | `str` |  |
+| `next_offset` | `int \| None` |  |
+| `plan_id` | `str` |  |
+| `trace_run_id` | `str` |  |
+| `patch_command` | `str` |  |
+| `apply` | `str` |  |
+| `local_check` | `str` |  |
+
 ## `code.repo.add`
 
 Add a repository's branch as a new read-only index.

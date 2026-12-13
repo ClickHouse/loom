@@ -1129,6 +1129,65 @@ so one spelling names the same scope in both ops.
   blob that is not UTF-8 gives its file an outline, and the bundle is kept, since the
   blob id addresses its content.
 
+## Rename plans
+
+`code.rename_plan` (`server/code/app/rename/`, `server/code/domain/rename/`) answers a
+rename of one definition as a diff `git apply` takes, at the indexed commit. It writes
+nothing but its cache rows; the agent applies the diff.
+
+- **The mirror is the text.** Chunks do not hold every byte of a file, and no table holds
+  columns, so the plan reads the files at `as_of` from the replica's mirror: `git grep
+-l -F -w` for the files that hold the old name (cached per commit), one `cat-file
+--batch-check` for their blob ids and sizes, and one `cat-file --batch` for their
+  content (`gitrepo.blob_meta_at`, `read_blobs`). The index answers what the parse is
+  checked against: the other definitions of both names, the edges into them, the include
+  edges, a member's class family, and which files it holds at which blob. When the
+  search does not answer in time, the index's chunks, edges and declined calls choose
+  the files, and the plan cannot be `complete`.
+- **Pass A** parses each candidate file with tree-sitter, on one thread per process
+  through `bounded_parse`, until a deadline inside the op's budget. It records every
+  occurrence of the old and new names (and a member target's owner) with its syntactic
+  role, its scope and the variable it resolves to. The file of each subclass in a member
+  target's family also records the family's class names, whose bases Pass B reads, and
+  is read for them when it does not hold the old name. The facts are cached by blob id
+  and names, so a call that runs out of time answers with `parse_deadline` sites, and the
+  next call parses only what is left.
+- **Module sets.** A module-level target's references in other files are its imports:
+  an import that resolves, through the index's import ladders and include edges, to a
+  file that defines or re-exports the name binds to the target. The ladder runs as the
+  ingest ran it: against the index's live paths, from the roots the manifests and
+  `conftest.py` files among them declare (`py_layouts`, the manifests read from the
+  mirror at `as_of`). Re-exporting files join the set. The files they import from, and a
+  module a receiver reads the name through (for that name and `__getattr__`), are read
+  in up to four rounds. An import whose module cannot be traced is unresolved, never
+  guessed.
+- **Edges check; they do not drive.** For a module-level target, a binding comes from
+  scope resolution and the module set; an index edge at the same line that names another
+  definition makes the site `ambiguous_binding`. A member target, whose receiver a parse
+  cannot type, also takes a site from a strong edge (a compiler-tier edge, or a parser
+  edge at high confidence); a weak edge alone leaves the site unresolved.
+- **Pass B** classifies each occurrence as an edit, an unresolved site with a cause, or a
+  mention (a comment, a string, another file). Shadowing is checked on the edited files:
+  a new name that would capture another binding, or be captured, refuses the plan.
+- **`complete`** means every edit is backed by a syntactic binding or a strong edge,
+  every occurrence of the old name in a candidate file was classified, nothing is
+  unresolved, and no plan cause says evidence was cut short. A repository without a
+  compiler tier can reach it.
+- **File atomicity.** A file with a site that cannot be decided as a whole (changed
+  locally, not read by the index at `as_of`, not parsed cleanly or in time, not UTF-8,
+  too large, a rebound or dynamic scope) keeps none of its edits: a partly renamed file
+  neither parses nor resolves.
+- **Caching and `plan_id`.** The plan is compact: per file its blob ids and its edits as
+  `(line, start column, end column, replacement)`. It is cached through `CommitCache`
+  (kind `rename_plan`) under the target's qualified name, the new name, a digest of
+  `changed_paths` and the graph stamp, at the indexed commit. A plan with `parse_deadline`
+  sites, a degraded read or a stamp that moved under the build is served and not kept.
+  Pages hold whole files in path order and are rendered from the old blobs read by blob
+  id; a rendered file whose blob id is not the plan's answers 503. Every page of one plan
+  carries the same `plan_id`, a digest of its commit, target, edits and unresolved sites,
+  so a client never joins the pages of two plans. Every page's reply stays within
+  `MCP_REPLY_MAX_CHARS`.
+
 ## Query patterns
 
 A file-qualified symbol request (`src/module.py:Type.method` or
@@ -2015,6 +2074,7 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 | `server/code/app/diagram/`; `server/code/domain/diagram.py`, `mermaid.py`; `server/code/store/index/diagram.py`                    | `code.diagram`: the handler and kinds, the graphs, the Mermaid text, the module reads.        |
 | `server/code/app/read_bundle.py`; `server/code/domain/bundle.py`; `server/code/store/index/bundle.py`                              | Scope bundles.                                                                                |
 | `server/code/domain/dir_scope.py`                                                                                                  | The `prefix` normalizer that scope bundles and module diagrams share.                         |
+| `server/code/app/rename/`, `server/code/domain/rename/`                                                                            | Rename plans.                                                                                 |
 
 ## Related
 
