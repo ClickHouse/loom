@@ -152,6 +152,9 @@ def _first_mispaired_line(text: str) -> int | None:
             "    x = `\n\nStray ` here.\n\nThen `b`.\n", 1, id="earlier-line-of-the-two-maskings"
         ),
         pytest.param("Text\n```` ``` ```` more.\n", 1, id="false-fence-opener-inside-a-paragraph"),
+        pytest.param(
+            "See `a`.\n\n    ```\n\nThen `b`.\n", 5, id="false-fence-opener-above-the-block"
+        ),
         pytest.param("[`x`]: /url\n\nSee [`x`].\n", 1, id="reference-definition-label"),
         pytest.param("| A | B |\n| --- | --- |\n| `a` | b | `c` |\n", 3, id="cell-past-the-header"),
         pytest.param("Type \\`x\\` to quote.\n", 1, id="escaped-backticks"),
@@ -183,6 +186,7 @@ def _first_mispaired_line(text: str) -> int | None:
             id="spans-wrapped-in-block-quotes",
         ),
         pytest.param("Use `x\n    >= y` here.\n", None, id="wrapped-line-starting-with-gt"),
+        pytest.param("> > `a\n> b` here.\n", None, id="lazy-line-in-a-nested-quote"),
     ],
 )
 def test_the_first_mispaired_line_is_reported(text: str, line: int | None) -> None:
@@ -193,13 +197,13 @@ def test_the_first_mispaired_line_is_reported(text: str, line: int | None) -> No
 def test_backticks_pair_as_markdown_reads_them(source: str) -> None:
     line = _first_mispaired_line((ROOT / source).read_text())
     assert line is None, (
-        f"{source}:{line}: in the block at this line or above it, backticks pair unlike "
-        "Markdown. Causes include a stray or escaped backtick; a code span that wraps onto a "
-        "line starting a list item, heading, block quote or HTML; an unescaped | in code in a "
-        "table cell (write \\|); an indented code block holding a backtick (fence it); a line "
-        "starting with ``` or ~~~ that opens no fence; and backticks in a link target or title, "
-        "an autolink, a reference definition or a table cell past the header's column count. "
-        "In a generated reference, fix the source."
+        f"{source}:{line}: backticks pair unlike Markdown in the block that holds this line; "
+        "the cause is in that block or above it. Causes include a stray or escaped backtick; a "
+        "code span that wraps onto a line starting a list item, heading, block quote or HTML; an "
+        "unescaped | in code in a table cell (write \\|); an indented code block holding a "
+        "backtick (fence it); a line starting with ``` or ~~~ that opens no fence; and backticks "
+        "in a link target or title, an autolink, a reference definition or a table cell past the "
+        "header's column count. In a generated reference, fix the source."
     )
 
 
