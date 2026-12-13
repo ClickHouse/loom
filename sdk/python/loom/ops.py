@@ -7242,6 +7242,9 @@ class CalibrationGetOutput(TypedDict, total=False):
     distractor_p90: NotRequired[float]
     similar_pairs_n: NotRequired[int]
     distractor_pairs_n: NotRequired[int]
+    instruction_close_threshold: NotRequired[float]
+    rule_paraphrase_p10: NotRequired[float]
+    rule_distractor_p90: NotRequired[float]
 
 
 class CodeAskInput(TypedDict, total=False):

@@ -49,6 +49,7 @@ from server.memory.api.models_instructions import (
     RefusalReason,
 )
 from server.memory.app.conflicts import _resolve_threshold
+from server.memory.app.embedder_calibration import resolve_calibration
 from server.memory.app.event_ref_reads import marked_memories
 from server.memory.app.instruction_hide import BOTH, CLIENT_BIT, client_mask
 from server.memory.app.instructions import normalise_repo, resolve_namespaces
@@ -906,8 +907,8 @@ class _Planner:
     # -- 7. close matches
 
     async def drop_close(self, batch: list[_Rule]) -> list[_Rule]:
-        """`batch` without the unnamed rules whose embedding is at or past their namespace's
-        conflict gate against a startup line: those are listed in `close`, since an
+        """`batch` without the unnamed rules whose embedding is at or past their close cut
+        (`_threshold`) against a startup line: those are listed in `close`, since an
         embedding cannot tell a paraphrase from a contradiction. A named rule is never
         checked: naming it is the decision to add it."""
         unnamed = [r for r in batch if not r.named]
@@ -966,10 +967,19 @@ class _Planner:
             return None
 
     async def _threshold(self, rule: _Rule) -> float:
-        """The namespace's conflict gate for the rule's type, read once per plan."""
+        """The close cut for the rule, read once per plan for its namespace and type: the
+        calibration's `instruction_close_threshold` (the namespace's calibration, else the
+        cluster's), which is derived from rule lines. Without one (calibration off or not
+        ready, or published by a build before the cut) the namespace's conflict gate for
+        the rule's type. A namespace's own `conflict_threshold` is a write-time gate and
+        does not move the cut."""
         key = (rule.memory.namespace, self.heads[rule.memory.identity].memory_type)
         if key not in self.thresholds:
-            self.thresholds[key] = await _resolve_threshold(self.org, *key)
+            calibration = await resolve_calibration(self.org, rule.memory.namespace)
+            if calibration is not None and calibration.instruction_close_threshold > 0:
+                self.thresholds[key] = calibration.instruction_close_threshold
+            else:
+                self.thresholds[key] = await _resolve_threshold(self.org, *key)
         return self.thresholds[key]
 
     # -- 8. what fits
