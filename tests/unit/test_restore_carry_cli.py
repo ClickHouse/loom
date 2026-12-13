@@ -279,6 +279,7 @@ def _record(tmp_path: Path, *entries: dict[str, Any], deployment: str = DEPLOYME
         "deployment_id": deployment,
         "exported_at": _iso(NOW),
         "erasures_from": _iso(NOW - timedelta(days=89)),
+        "sessions_from": None,
     }
     end = {"kind": "end", "entries": len(entries)}
     path.write_text("".join(json.dumps(line) + "\n" for line in (header, *entries, end)))
@@ -1636,11 +1637,34 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
         "mirror_marked": False,
         "requested_at": "2000-01-01T00:00:05+00:00",
     }
+    # Whatever their age: the audit log keeps them for good at its default retention.
     (read,) = ch.statements("event_type = 'erasure.completed'")
     assert "JSONExtractString(subject, 'scope_type') = 'session'" in read.sql
-    from server.core.datetimes import to_naive_utc
+    assert "ts >=" not in read.sql and header["sessions_from"] is None
 
-    assert read.params["from"] == to_naive_utc(datetime.fromisoformat(header["erasures_from"]))
+
+def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_asked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The audit log's retention bounds the session erasures the record holds: a session's
+    erasure records no refusal, so one erased since an older point is named by no line."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "retention_audit_log_days", 30)
+    out = tmp_path / "later.jsonl"
+    assert asyncio.run(restore_carry.export(_store(), out)) == 0
+    header = json.loads(out.read_text().splitlines()[0])
+    exported = datetime.fromisoformat(header["exported_at"])
+    assert exported - datetime.fromisoformat(header["sessions_from"]) == timedelta(days=30)
+    copy = _Copy(monkeypatch, _copy())
+    old = NOW - timedelta(days=40)
+    assert _run(out, apply=False, ch=copy.ch, point=old) == 2
+    assert "older than the session erasures the record holds" in capsys.readouterr().err
+    rc = asyncio.run(
+        restore_carry.apply_record(out, old, apply=False, ch=copy.ch, past_window=True)
+    )
+    assert rc == restore_carry.UNCARRIED_EXIT
+    assert "the session erasures completed before " in capsys.readouterr().out
 
 
 def test_the_copys_unfinished_erasures_leave_out_a_stale_session_row(
@@ -1771,10 +1795,16 @@ _SESSION = {
 def test_a_carried_session_erasure_runs_again(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A session's erasure records no refusal: no scope of the record waits on it."""
+    """A session's erasure records no refusal: no scope of the record waits on it. Its
+    rerun's ledger rows, which leave 7 days after their request, are written at the
+    apply's time, for a later apply to read."""
     copy = _Copy(monkeypatch, _copy())
-    assert _run(_record(tmp_path, _erasure(AFTER) | _SESSION), apply=True, ch=copy.ch) == 0
-    assert copy.names() == ["erasure"]
+    old = {"requested_at": _iso(NOW - timedelta(days=20))}
+    path = _record(tmp_path, _erasure(AFTER) | _SESSION | old)
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    ((name, saga),) = copy.issued
+    assert name == "erasure" and saga["requested_at"] >= NOW.replace(tzinfo=None)
+    assert saga["row"]["requested_at"] == saga["requested_at"]
 
 
 def test_a_skipped_session_erasure_is_required_while_the_ledger_holds_its_rows(

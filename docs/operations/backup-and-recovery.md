@@ -572,8 +572,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   patterns, the completed erasures of the ledger's last 89 days and the grant
   revocations, each with its time. A session's erasure is read from the audit row of its
   completion once the ledger, which keeps a session saga's rows for 6 days, no longer
-  holds it. An erasure requested before those 89 days is not in it: restore a backup
-  younger than that less the longest an erasure runs. It holds no
+  holds it, as long as the audit log keeps the row (`LOOM_RETENTION_AUDIT_LOG_DAYS`, for
+  good at 0); a session erasure whose audit row was not written is not in it. Any other
+  erasure requested before those 89 days is not in it: restore a backup younger than
+  that less the longest an erasure runs. It holds no
   memory value, but it holds unsalted SHA-256 digests of the deleted and redacted values,
   and of the value the head of a redacted version's key serves when the version's row or
   the head has no hash, which give away a short or guessable value to anyone who hashes
@@ -606,8 +608,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   an entry a carried erasure removes as it would issue it; the apply runs the erasures
   first and skips it. The apply refuses a file of another deployment, one cut off or
   unread, a point later than the export, and a run while a worker reported a pass within
-  two lease terms (a minute by default). A point older than the erasures the file holds
-  is refused too; `--past-erasure-window` carries every other kind. The apply names each
+  two lease terms (a minute by default). A point older than the erasures the file holds,
+  or than the session erasures the audit log kept, is refused too;
+  `--past-erasure-window` carries every other kind, and says the session erasures are
+  not carried. The apply names each
   erasure whose refusals the file holds from the point on and which it does not carry,
   one requested before the file's window, by the line of the file that holds its user or
   namespace: its deletes are not carried. It then exits 3 once nothing failed: start the
@@ -640,7 +644,10 @@ the ledger's TTL drops it, 90 days after its request, unless it was abandoned, w
 refusal check leaves out: run the apply again then. A session's fences no write, and the
 session's turns are in the copy: the apply exits 3, and `erasure.request` for the
 session, sent as above, removes them. A session saga's row older than 6 days is left
-out, as every reader of the ledger leaves it.
+out, as every reader of the ledger leaves it. A session's erasure the apply runs again
+writes its ledger rows at the apply's time, which a later apply of the file reads for 6
+days: one later than that runs it again, which removes the turns written to the session
+in between.
 
 A revocation that would leave a namespace no admin is refused when its other admin was
 granted after the backup: start the server with its workers off
@@ -673,7 +680,8 @@ carried.
 
 A file exported from a restored copy holds what the copy holds. A delete the apply
 skipped, the copy holding no such key or holding it deleted already, is not in it, and
-neither is an erasure the copy's ledger no longer keeps. To restore a backup from before
+neither is an erasure the copy's ledger no longer keeps, but for a session's, whose
+completion the apply's run wrote to the copy's audit log. To restore a backup from before
 an earlier restore, apply the earlier restore's file first, then the later one.
 
 ## The Postgres journal and a ClickHouse restore
