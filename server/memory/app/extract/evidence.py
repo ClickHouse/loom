@@ -78,6 +78,8 @@ async def _write_source_evidence(
                     "operation": "memory.set_from_messages",
                     "index": idx,
                     **({"repo": repo} if repo else {}),
+                    # The turn's msg_id names it in the thread the row's session_id names.
+                    **({"msg_id": msg["msg_id"]} if msg.get("msg_id") else {}),
                 },
                 writer=writer,
             )

@@ -152,12 +152,13 @@ still gets file-level impact.
 | Ruby (`.rb`, `.rake`, `.gemspec`, `Gemfile`, `Rakefile`)                               | yes                   | calls, `require` includes, inherits (superclasses, mixins); SQL islands       | —                 |
 | C# (`.cs`)                                                                             | yes                   | calls (including `new`), inherits (base lists); no import edges               | —                 |
 | Kotlin (`.kt`, `.kts`)                                                                 | yes                   | calls, `import` includes (Kotlin and Java files), inherits                    | —                 |
+| Swift (`.swift`)                                                                       | yes                   | calls, inherits (superclasses, protocols, extensions); no import edges        | —                 |
 | GraphQL schemas (`.graphql`, `.gql`)                                                   | yes                   | type uses, inherits (`implements`)                                            | —                 |
 | TLA+ (`.tla`, TLC configs), CMake (`CMakeLists.txt`, `.cmake`)                         | yes                   | includes; TLA+ operators; the CMake link graph                                | —                 |
 | Markdown and docs (`.md`, `.mdc`, `.mdx`, `.rst`, `.html`, `.htm`)                     | sections (`.md` only) | relative links, backticked names as `reads` to the code                       | —                 |
 | SQL (`.sql`)                                                                           | with a switch         | table references, with statement records on                                   | —                 |
 | Host files (Dockerfile, Makefile, Jenkinsfile, CI YAML)                                | with a switch         | invoked scripts                                                               | —                 |
-| Other source languages (PHP, Swift, Scala, Dart, Elixir, Zig, Clojure, …)              | no                    | text search only: chunked for search and grep                                 | —                 |
+| Other source languages (PHP, Scala, Dart, Elixir, Zig, Clojure, …)                     | no                    | text search only: chunked for search and grep                                 | —                 |
 | Config, CSS and other text files                                                       | no                    | none; chunked for search and grep only                                        | —                 |
 
 Switches (all need a `loom code backfill --paths-file` of the affected tree when turned
@@ -178,9 +179,14 @@ symbol or caller does. A language read as text before this build parsed it is li
 "(not re-read yet)", and its `next_step` is the command that re-reads it. Adding a
 language: [adding language support](../../development/adding-language-support.md).
 
-A C# `using` names a namespace, not a file, so the lane records no import edges. A C#
-partial class is one symbol per file that declares it, and each holds only the members
-its own file declares.
+A C# `using` names a namespace and a Swift `import` names a module, not a file, so
+neither lane records import edges. A C# partial class is one symbol per file that
+declares it, and each holds only the members its own file declares. A Swift extension is
+a symbol of its own, of kind `type_extension`, under the name of the type it extends: its
+members read as the type's, and its protocol conformances inherit from it. An extension in
+another file holds only the members that file declares. A construction or a conformance
+never binds to an extension, so `Date()` in a repository that extends `Date` names no
+repository symbol.
 
 A Kotlin `import` names a file under the importing file's source root (`src/main/kotlin`)
 or under the Java or Kotlin root beside it (`src/main/java`), so Kotlin code that imports
@@ -198,8 +204,8 @@ existed stay text until re-read. Run
 `loom code backfill --org <org> --namespace <ns> --languages <lane> --embed` once per
 namespace (an operator command,
 [code index operations](../../operations/code-index-operations.md)), for C#
-`--languages csharp`, for Kotlin `--languages kotlin`; `code.coverage` names each language
-not re-read yet.
+`--languages csharp`, for Kotlin `--languages kotlin` and for Swift `--languages swift`;
+`code.coverage` names each language not re-read yet.
 
 ## How an agent uses it
 

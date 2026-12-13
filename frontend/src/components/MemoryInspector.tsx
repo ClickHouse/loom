@@ -271,6 +271,7 @@ export function MemoryInspector({
   const [provenance, setProvenance] = useState<MemoryProvenance | null>(null);
   const [evidence, setEvidence] = useState<MemoryEvidenceItem[] | null>(null);
   const [evidenceCut, setEvidenceCut] = useState(false);
+  const [evidenceLinksUnread, setEvidenceLinksUnread] = useState(false);
   // The inspection whose row `detail` holds: the section reads keyed to the row (Evidence)
   // wait for it, since a key change leaves the previous row on screen for a render.
   const detailOf = useRef(-1);
@@ -503,6 +504,7 @@ export function MemoryInspector({
     setProvenance(null);
     setEvidence(null);
     setEvidenceCut(false);
+    setEvidenceLinksUnread(false);
     setLinks(null);
     inspection.current += 1;
     shown.current = shownAs(identity, memoryKey);
@@ -593,6 +595,7 @@ export function MemoryInspector({
             if (fresh()) {
               setEvidence(r.items ?? []);
               setEvidenceCut(r.truncated);
+              setEvidenceLinksUnread((r.degraded ?? []).some((n) => n.startsWith(EVIDENCE_LINKS_UNREAD)));
             }
           })
           .catch(() => {
@@ -1802,7 +1805,22 @@ export function MemoryInspector({
                     <SectionEmpty>No source turn is linked to this memory.</SectionEmpty>
                   ) : (
                     <>
-                      <EvidenceList items={evidence} />
+                      <EvidenceList
+                        items={evidence}
+                        linksUnread={evidenceLinksUnread}
+                        onOpenTurn={(threadId, msgId) =>
+                          setSourceThread({
+                            thread_id: threadId,
+                            namespace: identity.namespace,
+                            focusMsgId: msgId || undefined,
+                          })
+                        }
+                      />
+                      {evidenceLinksUnread && (
+                        <p className="mt-2 text-xs text-text-muted">
+                          The conversation links could not be read. Reopen the memory to try again.
+                        </p>
+                      )}
                       {evidenceCut && (
                         <p className="mt-2 text-xs text-text-muted">The first {evidence.length} turns.</p>
                       )}
@@ -2675,6 +2693,9 @@ function lockTip(detail: MemoryDetail): string {
   return parts.join(" · ");
 }
 
+// The `degraded` note of a memory.evidence answer whose conversation links were not read.
+const EVIDENCE_LINKS_UNREAD = "memory.evidence: turn_links_unread";
+
 const EVIDENCE_SCOPE: Record<MemoryEvidenceItem["scope"], string> = {
   cited: "Cited",
   lexical: "Matched",
@@ -2683,20 +2704,56 @@ const EVIDENCE_SCOPE: Record<MemoryEvidenceItem["scope"], string> = {
   other: "Other",
 };
 
-/** The source turns behind a memory (memory.evidence): who said it, when, and the span. */
-function EvidenceList({ items }: { items: MemoryEvidenceItem[] }) {
+/** The source turns behind a memory (memory.evidence): who said it, when, and the span,
+ *  and the recorded turn it opens, or why there is none. */
+function EvidenceList({
+  items,
+  linksUnread,
+  onOpenTurn,
+}: {
+  items: MemoryEvidenceItem[];
+  /** The server could not read the conversation links: no item says why it has none. */
+  linksUnread: boolean;
+  onOpenTurn: (threadId: string, msgId: string) => void;
+}) {
   return (
     <ul className="space-y-2">
-      {items.map((e) => (
-        <li key={e.evidence_id} className="rounded-md bg-surface-2 px-2 py-1.5 text-xs">
-          <div className="flex items-center gap-2 text-text-muted">
-            <Badge text={EVIDENCE_SCOPE[e.scope] ?? e.scope} state="neutral" size="sm" />
-            <span>{e.role}</span>
-            {e.observed_at && <span className="ml-auto tabular">{relativeTime(e.observed_at)}</span>}
-          </div>
-          <p className="mt-1 text-text line-clamp-3 [overflow-wrap:anywhere]">{e.span || e.content}</p>
-        </li>
-      ))}
+      {items.map((e) => {
+        const textId = `evidence-${e.evidence_id}`;
+        return (
+          <li key={e.evidence_id} className="rounded-md bg-surface-2 px-2 py-1.5 text-xs">
+            <div className="flex items-center gap-2 text-text-muted">
+              <Badge text={EVIDENCE_SCOPE[e.scope] ?? e.scope} state="neutral" size="sm" />
+              <span>{e.role}</span>
+              {e.observed_at && <span className="ml-auto tabular">{relativeTime(e.observed_at)}</span>}
+            </div>
+            <p id={textId} className="mt-1 text-text line-clamp-3 [overflow-wrap:anywhere]">
+              {e.span || e.content}
+            </p>
+            {e.recorded && e.thread_id ? (
+              <Link
+                component="button"
+                size="sm"
+                className="mt-1"
+                aria-describedby={textId}
+                onClick={() => onOpenTurn(e.thread_id ?? "", e.msg_id ?? "")}
+              >
+                {e.msg_id ? "Open turn" : "Open session"}
+              </Link>
+            ) : (
+              // One text for an unrecorded, deleted or unreadable session, so it never says
+              // which. The server sends no `recorded` for a sessionless turn, a memory or an
+              // unreadable evidence row.
+              e.recorded === false &&
+              !linksUnread && (
+                <p className="mt-1 text-text-muted">
+                  Not in Conversations for you: the session was not recorded, was deleted, or is outside your access.
+                </p>
+              )
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }

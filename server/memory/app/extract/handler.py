@@ -55,8 +55,8 @@ log = logging.getLogger(__name__)
 
 def _message_dict(m: Any) -> dict[str, Any]:
     """The wire message as the extractor and evidence writer see it. A per-message
-    `timestamp` rides along as an ISO string with minute precision; absent timestamps leave
-    the dict at {role, content}."""
+    `timestamp` rides along as an ISO string with minute precision, and a `msg_id` for the
+    evidence row only; absent ones leave the dict at {role, content}."""
     d: dict[str, Any] = {"role": m.role, "content": m.content}
     ts = getattr(m, "timestamp", None)
     if ts is not None:
@@ -64,6 +64,8 @@ def _message_dict(m: Any) -> dict[str, Any]:
     name = str(getattr(m, "name", "") or "").strip()
     if name:
         d["name"] = name
+    if getattr(m, "msg_id", ""):
+        d["msg_id"] = m.msg_id
     return d
 
 

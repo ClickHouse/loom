@@ -122,13 +122,19 @@ function windowSince(transcript, sessionId, from, view) {
     };
   }
   const journal = readJournal(sessionId);
-  const after = journalTurns(rowsSince(journal, from));
+  const after = journalTurns(rowsSince(journal, from), sessionId);
   return {
     turns: keptTurns(after, view),
     all: after,
     next: after.length ? journal.at(-1).i + 1 : from,
     session: () => ({
-      before: keptTurns(journalTurns(journal.filter((r) => r.i < from)), view),
+      before: keptTurns(
+        journalTurns(
+          journal.filter((r) => r.i < from),
+          sessionId,
+        ),
+        view,
+      ),
       objs: size ? keptObjs(parseLines(readTail(transcript, MAX_TRANSCRIPT_BYTES)), view) : [],
     }),
   };
