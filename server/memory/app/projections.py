@@ -30,7 +30,6 @@ from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _Bu
 from server.memory.app import conflicts as _conflicts
 from server.memory.app import graph_write_marks
 from server.memory.app.projection_errors import TriplesInsertFailed, TriplesRepairFailed
-from server.memory.domain.conflicts import conflict_date
 from server.memory.domain.graph_quality import (
     MAX_TRIPLES_PER_ROW,
     ended_verb,
@@ -1589,6 +1588,7 @@ async def _repair_contradictory_triples(
     from server.memory.domain.graph_quality import (
         is_single_valued_relation,
         triple_interval_repairs,
+        triple_start,
     )
 
     declared = await load_relation_cardinality(input.org, input.namespace)
@@ -1653,11 +1653,7 @@ async def _repair_contradictory_triples(
             new_subject=str(triple["subject"]),
             new_relation=str(triple["relation"]),
             new_object=str(triple["object"]),
-            # A triple that had ended with no start sits a second before its end, not at
-            # its arrival, so it never closes a value that began on a later day than that.
-            new_valid_at=conflict_date(
-                triple.get("valid_from"), triple.get("valid_to"), arrived=seen
-            ),
+            new_valid_at=triple_start(triple.get("valid_from"), triple.get("valid_to"), seen),
             superseded_at=second,
             declared=declared,
             later_batch_objects=other_values(triple, dated[i + 1 :]),
