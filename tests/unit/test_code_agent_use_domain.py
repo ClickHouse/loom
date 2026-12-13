@@ -348,8 +348,8 @@ def test_trace_log_off_is_noted_and_empties_the_report_first() -> None:
     rows, _ = fold(funnel=[funnel("answered")])
     assert au.empty_reason(rows, log_on=False, reachable=True) == ""
     # A session list for a caller who maintains no namespace of the scope: its own only.
-    assert au.empty_reason([], log_on=True, reachable=True, maintains=False) == ("no_own_sessions")
-    assert au.empty_reason([], log_on=False, reachable=True, maintains=False) == ("trace_log_off")
+    assert au.empty_reason([], log_on=True, reachable=True, maintains=False) == "no_own_sessions"
+    assert au.empty_reason([], log_on=False, reachable=True, maintains=False) == "trace_log_off"
     assert au.empty_reason([], log_on=True, reachable=False, maintains=False) == (
         "no_readable_repositories"
     )

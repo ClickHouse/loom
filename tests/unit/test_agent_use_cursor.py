@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.code.domain import agent_use_cursor as cur
+from server.core import cursor_envelope
 from server.core.errors import (
     CursorFiltersChangedError,
     CursorInvalidError,
@@ -47,6 +48,12 @@ def test_a_cursor_reads_back_its_position_to_the_millisecond() -> None:
     # A naive time from ClickHouse reads as UTC.
     naive = cur.Keyset(POSITION.at.replace(tzinfo=None), "s", POSITION.until.replace(tzinfo=None))
     assert cur.decode_keyset(cur.encode_keyset(naive, FILTERS), FILTERS).at == POSITION.at
+    # The last millisecond a DateTime64(3) holds is a position; the next one is none.
+    last = cur.Keyset(datetime(2299, 12, 31, 23, 59, 59, 999000, tzinfo=UTC), "s", POSITION.until)
+    assert cur.decode_keyset(cur.encode_keyset(last, FILTERS), FILTERS) == last
+    past = {**_fields(cur.encode_keyset(last, FILTERS)), "at": cur._LAST_MS + 1}
+    with pytest.raises(CursorInvalidError, match="does not name a position"):
+        cur.decode_keyset(_raw(past), FILTERS)
 
 
 def test_the_digest_reads_lists_as_sets_and_holds_no_filter_value() -> None:
@@ -78,7 +85,7 @@ def test_a_text_over_4096_characters_is_refused_before_it_is_decoded(
     def never(*a: object, **kw: object) -> bytes:
         raise AssertionError("decoded")
 
-    monkeypatch.setattr(cur.base64, "b64decode", never)
+    monkeypatch.setattr(cursor_envelope.base64, "b64decode", never)
     with pytest.raises(CursorInvalidError, match="too long"):
         cur.decode_keyset("e" * (cur.MAX_CURSOR_CHARS + 1), FILTERS)
 

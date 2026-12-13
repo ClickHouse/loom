@@ -214,10 +214,13 @@ cached for 60 seconds per caller, scope and minute, unless a read degraded.
   active repository of the scope (no 50-repository bound), within the same scan and
   namespace bounds, and an answer they cut notes `code_index/agent_use_rows_capped`.
 - Its cursor holds a position, the end of page 1's window and a SHA-256 of the filters,
-  never a scope (`server/code/domain/agent_use_cursor.py`): visibility is worked out
-  from the token on every page, so a forged position reads nothing the caller could not.
-  A cursor of other filters, of another version or that cannot be read is refused with
-  its own 422 code.
+  never a scope (`server/code/domain/agent_use_cursor.py`, in the envelope
+  `server/core/cursor_envelope.py` that `knowledge.search` also uses): visibility is
+  worked out from the token on every page, so a forged position reads nothing the caller
+  could not. A cursor of other filters, of another version or that cannot be read is
+  refused with its own 422 code.
+- A hook event or code call with no session (`session_id = '-'`) is in no listed session
+  and in no session count of the report.
 
 ## Erasure
 

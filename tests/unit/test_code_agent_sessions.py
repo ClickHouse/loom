@@ -242,6 +242,40 @@ def test_every_active_repository_is_listed_past_the_reports_50(
     assert len(repo.asked[0]["q"].namespaces) == au.MAX_REPOSITORIES + 5
 
 
+@pytest.mark.parametrize(
+    ("cap", "value", "kw", "listed"),
+    [
+        # acme/web's rows would take the scan past the ceiling.
+        ("AGENT_USE_MAX_SCAN_ROWS", 10, {}, ["ns-a", "ns-a-rel"]),
+        # acme/web's namespace would take the scope past the namespace cap.
+        ("MAX_SCOPE_NAMESPACES", 2, {}, ["ns-a", "ns-a-rel"]),
+        # The one repository keeps its busiest namespace only.
+        ("MAX_SCOPE_NAMESPACES", 1, {"namespace": "ns-a"}, ["ns-a"]),
+    ],
+    ids=["scan_rows", "scope_namespaces", "repository_namespaces"],
+)
+def test_a_list_a_ceiling_cuts_reads_the_busiest_and_is_noted(
+    wired: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    cap: str,
+    value: int,
+    kw: dict[str, str],
+    listed: list[str],
+) -> None:
+    repo = wired(_Repo(), admin=set(READABLE), own=[])
+    repo.activity = {"ns-a": (6, 0), "ns-a-rel": (4, 0), "ns-b": (3, 0)}
+    monkeypatch.setattr(au, cap, value)
+
+    async def run() -> list[str]:
+        degradations.begin()
+        request_work.begin()
+        await app.handle_code_agent_sessions(CodeAgentSessionsInput(org=ORG, **kw))
+        return degradations.current()
+
+    assert "code_index: agent_use_rows_capped" in asyncio.run(run())
+    assert sorted(repo.asked[0]["q"].namespaces) == listed
+
+
 # ---- the statement on clickhouse-local -----------------------------------------------------
 
 
@@ -396,7 +430,7 @@ def test_a_tool_follow_is_no_checked_read_and_follow_ups_are_counted(
 
 
 @needs_clickhouse
-def test_the_statement_leaves_out_hooks_workers_benches_and_refused_calls(
+def test_the_statement_leaves_out_hooks_workers_benches_refused_calls_and_no_session(
     wired: Any, ch: _Recorded
 ) -> None:
     ch.load(
@@ -411,6 +445,8 @@ def test_the_statement_leaves_out_hooks_workers_benches_and_refused_calls(
             trace(T0, session_id="dash", client="dashboard"),
         ],
     )
+    # A hook event of no session is no session either.
+    ch.load("code_hook_events", [_session("-", T0)])
     _on(wired, ch, admin={"ns-a", "ns-a-rel"}, own=[])
     assert [s.session_id for s in call(namespace="ns-a").sessions] == ["tool"]
     sql, used = ch.reads[-1]

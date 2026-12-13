@@ -95,7 +95,7 @@ Each row counts one repository, client and week. `totals` sums each client's row
 | `answered`, `ran_locally`, `no_full_answer`, `observed` | the calls by decision; `ran_locally_reasons` and `no_full_answer_reasons` say why, with the tokens of the local results |
 | `outcomes`                                              | answers by what the agent did next: `followed`, `worked_around`, `re_ran` or `none`                                     |
 | `tokens_saved_net`                                      | estimated tokens the answers saved, net of their size and of the reads that followed them; `null` when not measured     |
-| `sessions`                                              | sessions with a hook event or a code call                                                                               |
+| `sessions`                                              | sessions with a hook event or a code call; one that names no session is in none                                         |
 | `mcp`                                                   | the code ops the agent called itself, and the MCP answers a local read followed or a grep fell back from                |
 | `new_ops`                                               | the agent's own calls of `code.rename_plan`, `code.diagram`, and `code.read` on a directory                             |
 
@@ -115,7 +115,7 @@ The net saving of an answer is the local result it replaced, less the answer's s
 
 ## Sessions
 
-[`code.agent_sessions`](../../reference/operations/code.md#codeagent_sessions) lists the coding-agent sessions behind a report, latest activity first. It takes the report's scope and filters (`namespace`, `branch`, `repo_group`, `since_days`, `client`) and is served over HTTP and the SDKs, not as an MCP tool. You see every session on a namespace you maintain (admin on it) and your own sessions elsewhere; another person's session on a repository you only read is never listed, and a namespace you cannot read gives an empty list, never a refusal. `visible` is `all` when you maintain every repository in the scope, else `own`, as `sessions_visible` in the report.
+[`code.agent_sessions`](../../reference/operations/code.md#codeagent_sessions) lists the coding-agent sessions behind a report, latest activity first; a hook event or code call that names no session is in none, as in the report's `sessions`. It takes the report's scope and filters (`namespace`, `branch`, `repo_group`, `since_days`, `client`) and is served over HTTP and the SDKs, not as an MCP tool. You see every session on a namespace you maintain (admin on it) and your own sessions elsewhere; another person's session on a repository you only read is never listed, and a namespace you cannot read gives an empty list, never a refusal. `visible` is `all` when you maintain every repository in the scope, else `own`, as `sessions_visible` in the report.
 
 Each session row holds:
 

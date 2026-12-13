@@ -356,6 +356,7 @@ FROM
     WHERE org = {{org:String}}
       AND namespace IN {{ns:Array(String)}}
       AND ts >= {{since:DateTime64(3)}} AND ts < {{until:DateTime64(3)}}
+      AND session_id != '-'
       AND client IN {{clients:Array(String)}}
     UNION ALL
     SELECT {_REPO} AS repo_key, client AS client_id, toMonday(ts, 'UTC') AS week_start, session_id
@@ -407,8 +408,10 @@ FROM (SELECT 1 FROM loom.code_hook_events
 # One row per session with a hook event or an agent's own code call in scope that the
 # caller may see: every row on a namespace it maintains, its own rows elsewhere. The
 # visibility predicate is part of each branch, so no row of another person's session on
-# a namespace the caller does not maintain is read. The keyset resumes after the last
-# listed (last activity, session id); `checked_n` leaves out tool follows (`is_checked`).
+# a namespace the caller does not maintain is read. A row of no session ('-') is left out
+# of both branches, as it is of the report's session count. The keyset resumes after the
+# last listed (last activity, session id); `checked_n` leaves out tool follows
+# (`is_checked`).
 _SESSIONS_LIST_SQL = f"""
 SELECT
     session_id AS sid,
@@ -417,26 +420,26 @@ SELECT
     min(ts_v) AS first_seen,
     max(ts_v) AS last_seen,
     arraySlice(arraySort(groupUniqArray(namespace)), 1, 16) AS shown_ns,
-    countIf(kind = 'e' AND NOT (decision_v = 4 AND reason_v = 'tool_follow')) AS checked_n,
-    countIf(kind = 'e' AND decision_v = 1) AS answered_n,
-    countIf(kind = 'e' AND follow_v = 3) AS re_ran_n,
-    countIf(kind = 'e' AND follow_v = 2) AS worked_around_n,
+    countIf(kind = 'e' AND NOT (decision_v = 'observed' AND reason_v = 'tool_follow')) AS checked_n,
+    countIf(kind = 'e' AND decision_v = 'answered') AS answered_n,
+    countIf(kind = 'e' AND follow_v = 're_ran') AS re_ran_n,
+    countIf(kind = 'e' AND follow_v = 'worked_around') AS worked_around_n,
     countIf(kind = 't') AS mcp_n
 FROM
 (
     SELECT session_id, namespace, client AS client_v, actor AS actor_v, ts AS ts_v, 'e' AS kind,
-           CAST(decision, 'Int8') AS decision_v, reason AS reason_v,
-           CAST(follow, 'Int8') AS follow_v
+           toString(decision) AS decision_v, reason AS reason_v, toString(follow) AS follow_v
     FROM loom.code_hook_events FINAL
     WHERE org = {{org:String}}
       AND namespace IN {{ns:Array(String)}}
       AND ts >= {{since:DateTime64(3)}} AND ts < {{until:DateTime64(3)}}
+      AND session_id != '-'
       AND client IN {{clients:Array(String)}}
       AND (namespace IN {{admin_ns:Array(String)}} OR actor IN {{own:Array(String)}})
     UNION ALL
     SELECT session_id, namespace, client AS client_v, actor AS actor_v,
-           toDateTime64(ts, 3) AS ts_v, 't' AS kind, toInt8(0) AS decision_v, '' AS reason_v,
-           toInt8(0) AS follow_v
+           toDateTime64(ts, 3) AS ts_v, 't' AS kind, '' AS decision_v, '' AS reason_v,
+           '' AS follow_v
     FROM loom.code_search_trace
     WHERE org = {{org:String}}
       AND namespace IN {{ns:Array(String)}}
