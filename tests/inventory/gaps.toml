@@ -17,23 +17,30 @@
 "sdk-ts:AgentToolsOptions" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:CallOptions" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:CursorPage" = { owner = "platform", reason = "No test uses this export." }
+"sdk-ts:DEFAULT_LOG_LEVEL" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:FetchOptions" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:JsonSchema" = { owner = "platform", reason = "No test uses this export." }
+"sdk-ts:LOG_LEVELS" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:LogLevel" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:LoomClientGroups" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:LoomErrorDetail" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:LoomErrorOptions" = { owner = "platform", reason = "No test uses this export." }
+"sdk-ts:MAX_RETRY_AFTER_S" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:MethodOf" = { owner = "platform", reason = "No test uses this export." }
+"sdk-ts:NOOP_LOGGER" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:OffloadOptions" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:OpMap" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:RateState" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:ResumeOptions" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:RetryTimeouts" = { owner = "platform", reason = "No test uses this export." }
+"sdk-ts:SDK_NAME" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:SessionOptions" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:TokenClaims" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:ToolDefinition" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:ToolFormat" = { owner = "platform", reason = "No test uses this export." }
 "sdk-ts:ToolName" = { owner = "platform", reason = "No test uses this export." }
+"sdk-ts:consoleLogger" = { owner = "platform", reason = "No test uses this export." }
+"sdk-ts:randomId" = { owner = "platform", reason = "No test uses this export." }
 "setting:audit_checkpoint_max_seal_per_pass" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:audit_checkpoint_verify_windows" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:audit_verifier_enabled" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
