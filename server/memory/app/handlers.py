@@ -808,11 +808,18 @@ async def handle_memory_unpin(input: MemoryUnpinInput) -> MemoryUnpinOutput:
     return MemoryUnpinOutput(unpinned=True, memory_id=str(head.memory_id), version=version)
 
 
-async def handle_memory_delete(input: MemoryDeleteInput) -> MemoryDeleteOutput:
+async def handle_memory_delete(
+    input: MemoryDeleteInput, *, expected_version: int | None = None
+) -> MemoryDeleteOutput:
     """Refuse the exact live value, then carry it into a higher-version tombstone.
 
     The complete row remains available for history; ordinary reads exclude its
     tombstone, and later intake cannot restore the removed content.
+
+    `expected_version` is the head its caller resolved (memory.apply under Postgres): the
+    key is read under the call's exact identity, 409 when its live head is another version,
+    and only the chunks of the removed value that no other served row of the key holds are
+    retired, as memory.delete_version retires them.
     """
     import server.memory.store as memory_repo
     from server.observability.otel import traced
@@ -837,7 +844,7 @@ async def handle_memory_delete(input: MemoryDeleteInput) -> MemoryDeleteOutput:
         existing = await memory_repo.get_by_key(
             identity, input.memory_key, fresh=True, strong=True, scope=delete_scope
         )
-    if existing is None and identity.agent != "*":
+    if existing is None and identity.agent != "*" and expected_version is None:
         # A delete names a key, not the identity that wrote it (hooks write under their own
         # agent/session; a chat client deleting the key holds another), and an exact-identity
         # miss would read as success. Look namespace-wide.
@@ -856,6 +863,8 @@ async def handle_memory_delete(input: MemoryDeleteInput) -> MemoryDeleteOutput:
     if existing is None:
         # Idempotent: deleting a non-existent row is a no-op — and says so.
         return MemoryDeleteOutput(tombstoned=False, found=False, version=next_version())
+    if expected_version is not None:
+        assert_head_at(existing, expected_version)
     _lock.assert_unlocked(existing, "delete", op="memory.delete")
     assert_own_row(existing, op="memory.delete")
     # The version is drawn here, right before the insert: the vector retire skips rows at
@@ -864,7 +873,10 @@ async def handle_memory_delete(input: MemoryDeleteInput) -> MemoryDeleteOutput:
     await _write_tombstone_row(existing, version=version, refuse_value=True)
     try:
         tombstoned, downgraded = await _retire_derived(
-            existing, version=version, op="memory.delete"
+            existing,
+            version=version,
+            op="memory.delete",
+            only_its_chunks=expected_version is not None,
         )
     finally:
         # The tombstone is in: a retry finds no live row and returns found=False, so the
@@ -1258,7 +1270,7 @@ async def _head_carries(existing: Any, top: int, row: Any) -> bool:
     return all(mine[c] == theirs[c] for c in mine if c not in skip)
 
 
-async def _restore_newer_chunks(existing: Any, *, tombstone: int) -> None:
+async def _restore_newer_chunks(existing: Any, *, tombstone: int, op: str) -> None:
     """Put back the chunks the removed row `existing` shares with a value search still
     serves: the key's newest value after it, and every other row of the key in the
     namespace, since a key's memory.set chunk rows are shared by every user, agent and
@@ -1287,32 +1299,27 @@ async def _restore_newer_chunks(existing: Any, *, tombstone: int) -> None:
         if not await _set_chunks.restore_set_chunks(identities=shared, ch=ch, **key_chunks):
             return
     except Exception as e:  # noqa: BLE001 — the newer row stands; its chunks only aid search
-        log.warning(
-            "memory.delete_version: shared chunks of %s not restored: %s", existing.memory_key, e
-        )
+        log.warning("%s: shared chunks of %s not restored: %s", op, existing.memory_key, e)
         return
     try:
         stale = shared - await _served_chunks(existing, tombstone=tombstone)
     except Exception as e:  # noqa: BLE001 — unread, the restored chunks retire again
-        log.warning("memory.delete_version: head of %s unread: %s", existing.memory_key, e)
+        log.warning("%s: head of %s unread: %s", op, existing.memory_key, e)
         stale = shared
     if not stale:
         return
     try:
         await _set_chunks.tombstone_set_chunks(only=stale, strong=True, ch=ch, **key_chunks)
     except Exception as e:  # noqa: BLE001 — the delete stands; the chunks only aid search
-        log.warning(
-            "memory.delete_version: restored chunks of %s not retired again: %s",
-            existing.memory_key,
-            e,
-        )
+        log.warning("%s: restored chunks of %s not retired again: %s", op, existing.memory_key, e)
 
 
 async def _served_chunks(existing: Any, *, tombstone: int) -> frozenset[tuple[int, str]]:
     """The chunk identities search still serves under the key of `existing`: those of its
     own newest value after it (other than the delete's own `tombstone`), and those of every
     other row of the key in the namespace that search serves. A row counts when it is
-    embedded too (a high row's chunks stay retired)."""
+    embedded too (a high row's chunks stay retired). Under Postgres the authority's heads
+    hold the own newest value as well (`served_key_rows`), so no history is read."""
     import server.memory.store as memory_repo
     from server.memory.app import set_chunks as _set_chunks
 
@@ -1327,6 +1334,8 @@ async def _served_chunks(existing: Any, *, tombstone: int) -> frozenset[tuple[in
         served |= _set_chunks.set_chunk_identities(
             value, str(r["memory_type"]), existing.memory_key
         )
+    if pg.enabled():
+        return frozenset(served)
     return frozenset(served | await _own_newer_chunks(existing, tombstone=tombstone))
 
 
@@ -1533,7 +1542,7 @@ async def _retire_derived(
     if is_searchable_type(existing.memory_type):
         from server.memory.app import set_chunks as _set_chunks
 
-        # memory.delete_version removes one version: a newer value's chunks stay.
+        # A delete held to one version removes that version: a newer value's chunks stay.
         retire_chunks = (
             _set_chunks.tombstone_row_chunks
             if strict
@@ -1541,7 +1550,7 @@ async def _retire_derived(
         )
         await retire_chunks(existing, ch=ch, only_its_own=only_its_chunks)
         if only_its_chunks:
-            await _restore_newer_chunks(existing, tombstone=version)
+            await _restore_newer_chunks(existing, tombstone=version, op=op)
 
     # A procedure's run ledger must not outlive the procedure.
     # Best-effort unless strict: the tombstone above is the erasure of record; a ledger

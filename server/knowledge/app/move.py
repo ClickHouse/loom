@@ -18,7 +18,7 @@ from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.core import org_quota
 from server.core.ch import own_write_reads
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import ValidationError
 from server.core.hashing import sha256_document_text
 from server.core.leases import LeaseUnavailable
@@ -37,6 +37,7 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeMoveResult,
 )
 from server.knowledge.app import (
+    anchoring,
     chunk_writes,
     document_effects,
     document_gate,
@@ -524,6 +525,15 @@ async def _delete_and_record(
     moved.add(doc.source_uri)
     ctxs = [arrival] if arrival is not None else []
     if deleted:
+        if arrival is not None and arrival.row is not None:
+            # the code state goes with the text: the arrival's parse then finds its anchors
+            # and open marks, and the source's tombstone none left to close
+            await document_effects.guarded(
+                anchoring.carry_code_state(
+                    doc, arrival.row, actor=writer_actor(), at=naive_utc_now_ms()
+                ),
+                arrival,
+            )
         ctxs.append(WriteContext.deleted(doc, route=_ROUTE, actor=writer_actor()))
     await document_effects.after_publish_many(ctxs)
 

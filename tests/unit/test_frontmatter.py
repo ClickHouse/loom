@@ -71,6 +71,32 @@ def test_property_text_forms() -> None:
     assert property_text({"a": 1}) is None
 
 
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        (0.1234567, "0.1234567"),
+        (1e-7, "0.0000001"),
+        (3.14159265, "3.14159265"),
+        (1500.0, "1500"),
+        (1e16, "10000000000000000"),
+    ],
+)
+def test_a_float_is_served_in_every_digit_of_its_repr(value: float, text: str) -> None:
+    assert property_text(value) == text
+
+
+def test_an_unquoted_value_is_read_as_yaml_1_1() -> None:
+    """The feature page's examples; a quoted value keeps its text."""
+    fm = read_frontmatter(_fm("n: 1.5e+3\nt: 12:30\nzip: 01234\nok: no\nquoted: '12:30'"))
+    assert dict(fm.properties) == {
+        "n": "1500",
+        "t": "750",
+        "zip": "668",
+        "ok": "false",
+        "quoted": "12:30",
+    }
+
+
 def test_entries_faults() -> None:
     assert entries(3) == ((), "not_a_list")
     assert entries(["a", 1]) == (("a",), "not_a_string")

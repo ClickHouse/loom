@@ -929,3 +929,27 @@ def test_health_and_its_gauge_show_the_lease_the_beat_read(
     for problems in (body["problems"], health.health_problems()):
         severities = [p["severity"] for p in problems if p["code"] == "workers_lease_absent"]
         assert severities == ([shown] if shown else [])
+
+
+def test_document_anchors_behind_is_a_warning_naming_where_to_look(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Repositories whose document anchors trail their indexed head are one warning, a
+    count only (health answers anyone), with the fix that names the worker's status and
+    the concurrency setting; none trailing (or not read: None) is no problem."""
+    s = _settings(monkeypatch)
+    for unread in (None, 0):
+        problems = collect_problems(s, HealthState(env={}, document_anchors_behind=unread))
+        assert "document_anchors_behind" not in _codes(problems)
+    p = _by_code(
+        collect_problems(s, HealthState(env={}, document_anchors_behind=2)),
+        "document_anchors_behind",
+    )
+    assert (p.severity, p.source) == ("warn", "workers")
+    assert p.message.startswith("The document anchors of 2 repositories have trailed")
+    assert "workers.status" in p.fix and "LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY" in p.fix
+    one = _by_code(
+        collect_problems(s, HealthState(env={}, document_anchors_behind=1)),
+        "document_anchors_behind",
+    )
+    assert "of 1 repository have" in one.message

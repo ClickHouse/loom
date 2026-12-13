@@ -66,13 +66,15 @@ class Served:
 SERVED: dict[str, dict[str, Served]] = {
     "loom-memory": {
         "SKILL.md": Served(
-            # The line that names the namespace comes from the plugin's hooks.
-            drop_sections=("## A file rule meant for the team",),
             replace=(
+                (  # the section it points to is not served: the plugin's hooks name the namespace
+                    '- A rule the user states for everyone about a file: "Team file rules" in\n'
+                    "  `reference.md`.\n",
+                    "",
+                ),
                 (
-                    "The plugin's hooks already capture tool calls, errors, the session summary\n"
-                    "and every conversation turn (the Stop hook). Never write the conversation\n"
-                    "yourself. This skill is",
+                    "The plugin's hooks already capture every turn of the session: never write\n"
+                    "the conversation yourself. This skill is",
                     "This skill is",
                 ),
                 (
@@ -80,8 +82,8 @@ SERVED: dict[str, dict[str, Served]] = {
                     "with nothing to read first.",
                 ),
                 (
-                    "The primer's `<namespace_guide>` is",
-                    "`context.pack`'s `<namespace_guide>` is",
+                    "the primer's `<namespace_guide>`",
+                    "`context.pack`'s `<namespace_guide>`",
                 ),
                 (  # no capture runs for an MCP client: only a pin decides
                     "The user decides it\n  by saying so, which the session's capture adopts, or"

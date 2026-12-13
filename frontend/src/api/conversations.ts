@@ -99,6 +99,9 @@ export interface ConversationMessage {
   msg_id: string;
   /** The turn's writer; a thread read with agent "*" holds several. */
   agent: string;
+  /** Who wrote the turn: "" for the caller, else the writer's name. Absent from a previous
+   *  build's answer. */
+  by?: string;
   role: ChatRole;
   content: string;
   ts: string;

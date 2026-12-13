@@ -284,7 +284,7 @@ async def _write(cfg: Any, rid: str, options: docs.Options, head: str, path: str
         if doc is not None:
             await _retire(cfg, uri)
         return 0
-    when = await gitrepo.last_commit_time(cfg.git_dir, head, path)
+    last = await gitrepo.last_commit(cfg.git_dir, head, path)
     request = KnowledgeUpsertInput(
         org=cfg.org,
         namespace=cfg.namespace,
@@ -298,11 +298,15 @@ async def _write(cfg: Any, rid: str, options: docs.Options, head: str, path: str
             "source_revision": blob,
             "repo_path": path,
             "repo_commit": head,
+            # the commit that last changed the file and its author: a mark this revision
+            # closes records them
+            "repo_commit_changed": last.sha if last else "",
+            "repo_commit_author": last.author if last else "",
             "media_type": docs.MEDIA_TYPE,
         },
         source_link=docs.link(options.link_template, branch=cfg.git_branch, path=path, commit=head),
         source_modified_at=(
-            datetime.fromtimestamp(when, UTC).isoformat() if when is not None else None
+            datetime.fromtimestamp(last.time, UTC).isoformat() if last is not None else None
         ),
         source_class="imported",
     )

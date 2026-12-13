@@ -23,6 +23,7 @@ cited answers need a real LLM ([models and API keys](models-and-keys.md)).
 | Working memory and profiles | Small named blocks and profile text an agent is given every time                                                                       | [Working memory and profiles](../features/memory/working-memory-and-profiles.md) |
 | Procedures and learnings    | Steps learned from reported runs, reflections and a review queue of candidate facts                                                    | [Procedures and learnings](../features/memory/procedures-and-learnings.md)       |
 | Memories linked to code     | A memory about code follows the definitions it names as they move or change                                                            | [Memories linked to code](../concepts/memory.md#memories-linked-to-code)         |
+| Rules in AGENTS.md          | Rules stated in sessions become reviewed lines of a repository's AGENTS.md or CLAUDE.md; a merged rule stops being served as a memory  | [Repository instruction files](../features/memory/repo-instructions.md)          |
 | Entity graph                | Entities and their relations beside the memory rows                                                                                    | [Entity graph](../features/entity-graph.md)                                      |
 
 ## Documents, code and work records

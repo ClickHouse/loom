@@ -1,8 +1,9 @@
 // Claude Code's side of the code hook: its PreToolUse payload as the policy's
 // call, and the policy's verdict as the hook output Claude Code reads. The
 // rules live in lib/code-policy.mjs. Beside Claude Code's shapes, this file
-// holds the helpers the other adapters import: `field`, `toolInput`,
-// `loomTool`, `hookOutput` (the output Codex also reads) and `answerToolOp`.
+// holds the helpers the other adapters import: `field`, `record`,
+// `toolInput`, `sessionOf`, `loomTool`, `hookOutput` (the output Codex also
+// reads) and `answerToolOp`.
 
 import { ALLOW_BY_CLIENT } from "../allow-output.mjs";
 import { promptIdOf } from "../prompt-context.mjs";
@@ -41,10 +42,14 @@ export function field(value) {
   return typeof value === "number" && Number.isFinite(value) ? String(value) : "";
 }
 
+/** `value` when it is an object that is not an array, else {}. */
+export function record(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+
 /** The tool input object, {} when the payload carries none. */
 export function toolInput(payload) {
-  const input = payload.tool_input;
-  return input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  return record(payload.tool_input);
 }
 
 /** The session a payload names. */

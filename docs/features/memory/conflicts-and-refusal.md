@@ -605,7 +605,9 @@ out still moves `next_cursor`. `memory.statuses` reads which retirements still s
 #### The Auto-resolved tab
 
 The Review queue's **Auto-resolved** tab lists the last 30 days through
-`memory.auto_retirements`, 50 retired memories a page. A row the re-read could not
+`memory.auto_retirements`, 50 retired memories a page. Each row says why in words: a row a
+keep in review retired reads "Replaced by a session memory kept in review", and the Audit
+log's line for its record says the same. A row the re-read could not
 confirm is marked "may not have taken effect". To mark rows already restored, the tab
 reads up to 2,500 `memory.unsupersede` records (5 pages of 500) back to the oldest
 retirement it shows. Past that, an older row still offers Undo: undoing a row an Undo
@@ -806,7 +808,10 @@ curl -sX POST http://localhost:7777/v1/blacklist.add \
 bumps a one-row version watermark (`loom.blacklist_version`); replicas poll it every
 `LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` (2 s), with a hard cache TTL
 (`LOOM_BLACKLIST_CACHE_TTL_SECONDS`, 300 s). For up to one interval, another replica can
-still accept a newly refused value.
+still accept a newly refused value. Under the Postgres authority a write that captures
+policy generations learns of a change from them, and its commit refuses one that moved
+since ([storage authority](../../architecture/storage-authority.md)). It reads no
+watermark, so a change whose generation bump failed reaches it within the cache TTL.
 
 The dashboard's Guardrails page (`<server>/admin/guardrails`) and the **Never save**
 section of Settings (`<server>/settings?tab=memory`) manage patterns. The add form's

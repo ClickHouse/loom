@@ -658,9 +658,10 @@ member's own namespace starts with the team's standing rules without asking for 
   serves none after the ninth. The rest, which are the ones after the third that have a
   guide or a pinned row and the ones not read, are named on a last line, the first five
   by name: `(2 more: team-data, team-web; ask with namespace=team-data)`.
-- **What of each.** Its guide as one item, `- [guide:<namespace>/<revision> by=<writer>]
-  <summary>` with the text indented under it, then its pinned rows, newest first, at most
-  five: `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
+- **What of each.** Its guide as one item,
+  `- [guide:<namespace>/<revision> by=<writer>] <summary>` with the text indented under
+  it, then its pinned rows, newest first, at most five:
+  `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
 - **What is never served.** A row that is not pinned, a duplicate, superseded or proposed
   row, a row past its `expires_at` or its `valid_to`, the placeholder an `anonymize`
   expiry leaves, a high-sensitivity row, a transcript row, a row of a type an unfiltered
@@ -1499,7 +1500,8 @@ stops at 5,000,000 rows read: where one row in ten states a triple, the type sam
 section is named in `skipped` as past a row cap. Once a namespace accepts any verb,
 extraction answers its writers with an `ontology_warnings` entry for each verb it uses
 that is not accepted. The built-in assistant's `namespace.tune` call drafts no ontology
-entries; the tune card shows them with Accept and Reject.
+entries; the tune card's own read drafts them, shows each with Accept and Reject, and asks
+for entity type drafts when an admin presses its **Draft entity types**.
 
 - **Relation verbs**, with no model: each relation the triples of at least `min_rows`
   rows state, across at least `min_rows` distinct subject and object pairs, most rows

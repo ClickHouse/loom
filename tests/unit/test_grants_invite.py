@@ -49,6 +49,7 @@ from server.identity.store import invites as invites_repo
 from server.observability.budget_shape import current_budget_shape
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit import org_connection_fake
 from tests.unit.schema_ddl import column_names
 
 
@@ -1158,6 +1159,19 @@ async def test_where_sign_in_is_single_sign_on_only_an_email_is_granted_as_typed
     with pytest.raises(ValidationError, match="not an email address"):
         await invite("alice@corp")
     assert len(world.grants) == 1
+
+
+@pytest.mark.asyncio
+async def test_in_an_org_with_its_own_connection_an_email_is_granted_as_typed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org_connection_fake.serve(monkeypatch, org_connection_fake.connection("o"))
+    out = await invite("New@Example.com")
+    assert (out.outcome, out.subject, out.link_path) == ("granted", "New@Example.com", "")
+    assert world.invites == {} and world.mail == []
+    # Another org's connection leaves this org's invitations as they were.
+    org_connection_fake.serve(monkeypatch, org_connection_fake.connection("beta"))
+    assert (await invite("robin@example.com")).link_path
 
 
 def test_a_state_this_build_does_not_know_is_closed() -> None:

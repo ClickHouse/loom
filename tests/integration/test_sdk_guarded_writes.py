@@ -2,7 +2,8 @@
 gives a guarded write: `published`, `unchanged`, `conflict`, `updated` and `deleted` from
 the single-document writes, and the `outcomes` of a `knowledge.bulk_add` whose entry is
 guarded. An answer without its proof field would make the SDK raise `OlderReplicaError`
-on a write this server did check."""
+on a write this server did check. A guarded edit that sends back what `knowledge.get`
+answered keeps the description, which an upsert replaces whole."""
 
 from __future__ import annotations
 
@@ -56,3 +57,29 @@ async def test_a_guarded_bulk_entry_passes_the_sdk_check(agent) -> None:
     )
     doc = await agent.knowledge.get("docs/a.md")
     assert (doc["revision"], doc["content"]) == (1, "Alpha.")
+
+
+@pytest.mark.asyncio
+async def test_a_guarded_edit_that_sends_back_what_it_read_keeps_the_description(agent) -> None:
+    uri = "docs/described.md"
+    kept = {
+        "title": "Rollback",
+        "description": "How the team rolls back a release.",
+        "tags": ["ops"],
+        "metadata": {"owner": "ops"},
+    }
+    await agent.knowledge.add("First text.", source_uri=uri, **kept)
+    doc = await agent.knowledge.get(uri)
+    assert {f: doc[f] for f in kept} == kept
+    edited = await agent.knowledge.upsert(
+        "Second text.",
+        source_uri=uri,
+        title=doc["title"],
+        description=doc["description"],
+        tags=doc["tags"],
+        metadata=doc["metadata"],
+        expected_revision=doc["revision"],
+    )
+    assert (edited["outcome"], edited["revision"]) == ("published", 2)
+    after = await agent.knowledge.get(uri)
+    assert {f: after[f] for f in ("content", *kept)} == {"content": "Second text.", **kept}

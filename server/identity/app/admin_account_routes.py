@@ -161,7 +161,7 @@ async def sso_password_link(input: EmailInput, info: Admin, request: Request) ->
         )
     except ValueError as e:
         raise _invalid(e) from None
-    url = f"{oauth.issuer(request)}/oauth/set-password?code={code}"
+    url = f"{await oauth.issuer(request)}/oauth/set-password?code={code}"
     return {"url": url, "namespaces": namespaces}
 
 

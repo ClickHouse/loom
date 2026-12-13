@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import batched
@@ -29,6 +29,7 @@ from server.knowledge.app import anchoring
 from server.knowledge.app.anchoring import AnchorOutcome, RevisionPlan, WaveReads, WriterReads
 from server.knowledge.app.code_readers import CodeReaders
 from server.knowledge.app.source_claims import ClaimNested
+from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, row_of
 from server.observability.budget_shape import note_budget_shape
 from server.observability.metrics import record_document_anchoring
@@ -86,8 +87,20 @@ async def _plan(
     ctx: WriteContext, at: datetime, writer_reads: WriterReads | None, wave: WaveReads
 ) -> RevisionPlan:
     if ctx.row is None:
+        prior = ctx.prior
+        identity = (
+            DocIdentity(prior.agent, prior.user_id, prior.session_id)
+            if prior is not None
+            else DocIdentity("-", "-", "-")
+        )
         return await anchoring.delete_plan(
-            ctx.org, ctx.namespace, ctx.source_uri, writer=ctx.actor, at=at, wave=wave
+            ctx.org,
+            ctx.namespace,
+            ctx.source_uri,
+            writer=ctx.actor,
+            identity=identity,
+            at=at,
+            wave=wave,
         )
     return await anchoring.plan_revision(
         ctx.row,
@@ -167,6 +180,18 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
     pairs = list(zip(ctxs, plans, strict=True))
     _log_deferred([(c, p) for c, p in pairs if isinstance(p, BaseException)])
     return [_recorded(c, p, ms) if isinstance(p, RevisionPlan) else _deferred(ms) for c, p in pairs]
+
+
+async def guarded(step: Awaitable[None], ctx: WriteContext) -> None:
+    """Await a move's or a restore's carry of code state (`step`) for the document `ctx`
+    stored, before its effects: a failure is logged and counted deferred, as the effects'
+    own are, and the effects then anchor the document afresh."""
+    started = time.perf_counter()
+    try:
+        await step
+    except Exception as e:  # noqa: BLE001 — a published move or restore must not fail on the code state it carries; its effects anchor afresh
+        _log_deferred([(ctx, e)])
+        _deferred(_ms_since(started))
 
 
 async def after_publish_many(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:

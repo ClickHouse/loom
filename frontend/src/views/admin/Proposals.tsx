@@ -71,6 +71,8 @@ const SENSITIVE_UNASKED = "A sensitive proposal is not sent to a model.";
 
 // The server keeps at most this much of a rejection's reason.
 const REASON_MAX = 512;
+// The dashboard offers no reopen; the server's reopen decision brings a rejected fact back.
+const NO_UNDO = "This tab cannot undo a rejection: an API call puts a rejected fact back in the queue.";
 
 /** The most proposals one acceptance takes: each is read and shown whole before it is sent. */
 const ACCEPT_MAX = 20;
@@ -97,6 +99,9 @@ const MINE_IGNORED = "Waiting for my review is not available on this deployment 
 // namespace is the caller's own.
 const KEEP_ATTESTS =
   "Keeping it here records you as its reviewer, so views of verified memories include it. A keep through your coding agent does not.";
+// What a review and a keep plan say of a session memory whose keep records its text as the
+// person's decision, where the namespace is the caller's own.
+const KEEP_DECIDES = "Keeping this records it as your decision.";
 
 /** The words of each decision: under Mine those of memories, which a person keeps or
  *  drops, else the panel's own. `done` is what a toast and a plan's result say. */
@@ -169,6 +174,21 @@ function writerKeeps(proposal: MemoryProposal, own: boolean): boolean {
   return own && isCapture(proposal);
 }
 
+/** Whether keeping `proposal` records its text as the keeper's decision: a session memory
+ *  where the namespace is the caller's own, which the assistant alone said or nobody decided.
+ *  Such a keep drops `decision:proposed` and adds the user to who said it. */
+function keepDecides(proposal: MemoryProposal, own: boolean): boolean {
+  return writerKeeps(proposal, own) && (proposal.stage === "undecided" || proposal.said_by === "assistant");
+}
+
+/** Two legends as one, each part once, in the order first met. A legend joins its parts
+ *  with "; " and ends with a period; "" has none. */
+function joinLegends(held: string, more: string): string {
+  const parts = (legend: string) => (legend ? legend.replace(/\.$/, "").split("; ") : []);
+  const all = [...new Set([...parts(held), ...parts(more)])];
+  return all.length > 0 ? `${all.join("; ")}.` : "";
+}
+
 /** Whether `actor` (`human:<subject>` or `process:<subject>`) names the reader `subject`.
  *  A hint only: the server knows the reader's linked identities and decides. */
 function proposedBy(actor: string, subject: string): boolean {
@@ -205,6 +225,9 @@ export function ProposalsPanel() {
   const moreRead = useRef<AbortController | null>(null);
   // Whether the list answer says the server could not read the suite checks.
   const [unreadChecks, setUnreadChecks] = useState(false);
+  // What the labels on the rows listed mean, in the server's words: the first page's legend,
+  // joined with each page's Load more appends.
+  const [legend, setLegend] = useState("");
   const panel = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
@@ -413,6 +436,7 @@ export function ProposalsPanel() {
           setCursor(r.next_cursor ?? "");
           setCursorIgnored(false);
           setUnreadChecks(checksUnread(r.degraded));
+          setLegend(r.legend ?? "");
           setListed(order);
         })
         .catch((e) => live() && setError(e))
@@ -492,6 +516,7 @@ export function ProposalsPanel() {
       // The queue ended: its count is the rows read.
       if (!r.next_cursor) setTotal(read);
       if (checksUnread(r.degraded)) setUnreadChecks(true);
+      setLegend((held) => joinLegends(held, r.legend ?? ""));
       // The line's request stays with the poll's read, which names the rows before these.
       void readOpinions(r.proposals, ctl.signal, false);
     } catch (e) {
@@ -712,6 +737,7 @@ export function ProposalsPanel() {
                 setLinked({ key });
               }}
             />
+            {keepDecides(review.proposal, own === true) && <p className="m-0 mb-4 text-xs">{KEEP_DECIDES}</p>}
             <ReplacesLines proposal={review.proposal} className="mb-4" />
           </>
         )}
@@ -745,7 +771,7 @@ export function ProposalsPanel() {
             aria-describedby={reasonHint}
           />
           <p id={reasonHint} className="m-0 mt-1 text-xs text-text-muted">
-            Optional. Kept on the rejected fact. A rejection cannot be undone: the fact has to be proposed again.
+            Optional. Kept on the rejected fact. {NO_UNDO}
           </p>
         </div>
         <ModalFooter>
@@ -954,6 +980,7 @@ export function ProposalsPanel() {
                           >
                             {p.memory_key}
                           </Link>
+                          <StageLabels proposal={p} className="my-0.5" />
                           {p.sensitivity === "high" ? (
                             <Badge text="sensitive" state="neutral" size="sm" />
                           ) : (
@@ -986,6 +1013,8 @@ export function ProposalsPanel() {
               />
             </div>
           )}
+          {/* What the rows' labels mean, said once under the whole list. */}
+          {legend && !error && (rows?.length ?? 0) > 0 && <p className="m-0 mt-2 text-xs text-text-muted">{legend}</p>}
           {/* Outside the rows' one tab stop: the button is a stop of its own. */}
           {!error && cursor && (
             <div className="mt-3">
@@ -1112,11 +1141,25 @@ function GradedRuns({ proposal }: { proposal: MemoryProposal }) {
   );
 }
 
+/** An undecided proposal's labels, in the words its printed line uses: "Undecided", and
+ *  "said=assistant" when no user turn said it. Any other proposal draws nothing. The legend
+ *  under the list says what they mean. */
+function StageLabels({ proposal, className = "" }: { proposal: MemoryProposal; className?: string }) {
+  if (proposal.stage !== "undecided") return null;
+  return (
+    <span className={`flex flex-wrap items-center gap-1.5 ${className}`}>
+      <Badge text="Undecided" state="neutral" size="sm" />
+      {proposal.said_by === "assistant" && <Badge text="said=assistant" state="neutral" size="sm" />}
+    </span>
+  );
+}
+
 /** What the reviewer weighs before the text: the key a decision names, the namespace and
- *  the copy rule a rule-made copy came from, who proposed it, through which agent, since
- *  when, how the graded runs that used its key went, the advice on it, its citations as
- *  the read by key counted them (`citations`) and, for an administrator, the model's
- *  opinion. `onOpen` opens the proposal under another key that holds the same text. */
+ *  the copy rule a rule-made copy came from, who proposed it, whether nobody decided it,
+ *  through which agent, since when, how the graded runs that used its key went, the advice
+ *  on it, its citations as the read by key counted them (`citations`) and, for an
+ *  administrator, the model's opinion. `onOpen` opens the proposal under another key that
+ *  holds the same text. */
 function ProposalFacts({
   proposal,
   reader,
@@ -1143,6 +1186,11 @@ function ProposalFacts({
       {actor && (
         <MetaRow label="Proposed by">
           <Proposer actor={actor} reader={reader} />
+        </MetaRow>
+      )}
+      {proposal.stage === "undecided" && (
+        <MetaRow label="Stage">
+          <StageLabels proposal={proposal} />
         </MetaRow>
       )}
       <MetaRow label="Agent">
@@ -1275,7 +1323,8 @@ const HASH_SHOWN = 12;
  *  list showed it and is bound to the listed hashes. An acceptance reads each text whole,
  *  is bound to the hashes of those reads, and leaves out a text it could not read. A plan
  *  shows the decision, the key, the proposer, the hash the decision sends and the text, and
- *  nothing else of the row. A row with no hash is left out of the call and says why. */
+ *  an acceptance also what a keep records and replaces. A row with no hash is left out of
+ *  the call and says why. */
 function BatchDialog({
   batch,
   scope,
@@ -1438,6 +1487,7 @@ function BatchDialog({
                       <Badge text="Lands in Conflicts when accepted" state="neutral" size="sm" />
                     )}
                   </div>
+                  {accept && keepDecides(p, ownNamespace) && <p className="m-0 mt-1 text-xs">{KEEP_DECIDES}</p>}
                   {accept && <ReplacesLines proposal={p} className="mt-1" />}
                   {hash && (
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
@@ -1490,9 +1540,7 @@ function BatchDialog({
               <p id={reasonHint} className="m-0 mt-1 text-xs text-text-muted">
                 Optional. Kept on each rejected fact.
               </p>
-              <p className="m-0 mt-3 text-sm">
-                A rejection cannot be undone: a rejected fact has to be proposed again.
-              </p>
+              <p className="m-0 mt-3 text-sm">{NO_UNDO}</p>
             </div>
           )}
         </>

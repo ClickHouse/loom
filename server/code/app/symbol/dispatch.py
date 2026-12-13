@@ -80,7 +80,7 @@ async def _dispatch_missing(
 _OVR_CACHE: TtlCache[tuple[str, str], tuple[bool, str]] = TtlCache(
     3600.0, name="code.override_probe"
 )
-# How long a namespace probe's fail-closed answer after a read error is kept.
+# How long a namespace probe's answer is kept when it is a read error or "no live edge".
 PROBE_ERROR_TTL_S = 30.0
 
 
@@ -109,21 +109,21 @@ def _partial_relationships(path: str) -> bool:
 
 
 async def _namespace_has_override_edges(repo: CodeRepo, org: str, ns: str) -> bool:
-    """Cached (1h) per namespace: does the compiler tier carry live `overrides`
-    edges at all? Fail-closed to False so a query error keeps the heuristics; that
-    answer is kept only `PROBE_ERROR_TTL_S`, so one transient error does not hold the
-    namespace on the slow heuristics for the hour, and is named in `degraded` on every
-    answer that serves it. The probe is every request's, so it runs outside a best-effort
-    block."""
+    """Cached per namespace: does the compiler tier carry live `overrides` edges at
+    all? A `True` is kept for the cache's TTL (1h). A `False` is kept only
+    `PROBE_ERROR_TTL_S`, because the compiler tier can write edges after it and nothing
+    clears the cache then; the next probe after that reads again. A query error fails
+    closed to False so the heuristics stay on, is kept the same time, and is named in
+    `degraded` on every answer that serves it. The probe is every request's, so it runs
+    outside a best-effort block."""
     hit = _OVR_CACHE.get((org, ns))
     if hit is None:
-        ttl: float | None = None
         try:
             with shared_work():
                 hit = (await repo.has_live_scip_override_edges(org, ns), "")
         except Exception as e:  # noqa: BLE001 — fail closed to False: the heuristics stay on
-            hit, ttl = (False, caller_text(e)), PROBE_ERROR_TTL_S
-        _OVR_CACHE.put((org, ns), hit, ttl_s=ttl)
+            hit = (False, caller_text(e))
+        _OVR_CACHE.put((org, ns), hit, ttl_s=None if hit[0] else PROBE_ERROR_TTL_S)
     if hit[1]:
         degradations.partial("code_index", "override_coverage_unread", hit[1])
     return hit[0]

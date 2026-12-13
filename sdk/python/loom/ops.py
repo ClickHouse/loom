@@ -440,6 +440,9 @@ OpName = Literal[
     "org.retention",
     "org.set_model_calls",
     "org.set_retention",
+    "org.sso.delete",
+    "org.sso.get",
+    "org.sso.set",
     "org.update",
     "policy.check",
     "policy.decisions",
@@ -939,6 +942,9 @@ OP_NAMES: tuple[str, ...] = (
     "org.retention",
     "org.set_model_calls",
     "org.set_retention",
+    "org.sso.delete",
+    "org.sso.get",
+    "org.sso.set",
     "org.update",
     "policy.check",
     "policy.decisions",
@@ -5802,6 +5808,42 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "org.sso.delete": OpSpec(
+        "org.sso.delete",
+        "OrgSsoDeleteInput",
+        "OrgSsoDeleteBody",
+        "OrgSsoDeleteOutput",
+        True,
+        "org_admin",
+        "experimental",
+        200,
+        True,
+        False,
+    ),
+    "org.sso.get": OpSpec(
+        "org.sso.get",
+        "OrgSsoGetInput",
+        "OrgSsoGetBody",
+        "OrgSsoGetOutput",
+        True,
+        "org_admin",
+        "experimental",
+        100,
+        False,
+        False,
+    ),
+    "org.sso.set": OpSpec(
+        "org.sso.set",
+        "OrgSsoSetInput",
+        "OrgSsoSetBody",
+        "OrgSsoSetOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1000,
+        True,
+        False,
+    ),
     "org.update": OpSpec(
         "org.update",
         "OrgUpdateInput",
@@ -7099,7 +7141,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.bulk_add": {"entries[].expected_revision": "outcomes"},
     "knowledge.delete": {"expected_revision": "outcome"},
     "knowledge.get": {"lines": ""},
-    "knowledge.list": {"delimiter": ""},
+    "knowledge.list": {"delimiter": "", "property_equals": ""},
     "knowledge.update_metadata": {"expected_revision": "outcome"},
     "knowledge.upsert": {"expected_revision": "outcome"},
 }
@@ -11814,6 +11856,7 @@ class ConversationGetOutput(TypedDict, total=False):
 class ConversationEntry(TypedDict, total=False):
     msg_id: Required[str]
     agent: NotRequired[str]
+    by: NotRequired[str]
     role: Required[Literal["user", "assistant", "system", "tool"]]
     content: Required[str]
     reasoning: Required[str]
@@ -13129,6 +13172,7 @@ class ErasureRequestOutput(TypedDict, total=False):
     purge: NotRequired[bool]
     failure_reason: NotRequired[str]
     steps_completed: NotRequired[list[str]]
+    ignored_args: NotRequired[list[str]]
 
 
 class ErasureStepResult(TypedDict, total=False):
@@ -14346,6 +14390,7 @@ class KnowledgeAddOutput(TypedDict, total=False):
     namespace: NotRequired[str]
     source_uri: NotRequired[str]
     anchor_warnings: NotRequired[list["AnchorWarningOut"]]
+    properties_skipped: NotRequired[list[str]]
 
 
 class DocumentCurrent(TypedDict, total=False):
@@ -14447,6 +14492,7 @@ class KnowledgeBulkEntryOutcome(TypedDict, total=False):
     current: NotRequired[Optional["DocumentCurrent"]]
     refused: NotRequired[Optional["KnowledgeEntryRefusal"]]
     anchor_warnings: NotRequired[list["AnchorWarningOut"]]
+    properties_skipped: NotRequired[list[str]]
 
 
 class KnowledgeEntryRefusal(TypedDict, total=False):
@@ -15291,6 +15337,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     found: Required[bool]
     source_uri: Required[str]
     title: NotRequired[Optional[str]]
+    description: NotRequired[Optional[str]]
     content: NotRequired[Optional[str]]
     line_count: NotRequired[Optional[int]]
     tags: NotRequired[Optional[list[str]]]
@@ -15305,6 +15352,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     content_sha256: NotRequired[Optional[str]]
     source_link: NotRequired[Optional[str]]
     source_modified_at: NotRequired[Optional[str]]
+    properties: NotRequired[Optional[dict[str, str]]]
     as_recorded: NotRequired[Literal["", "exact", "identified"]]
     passages: NotRequired[Optional[list["DocumentPassage"]]]
     doc_version: NotRequired[Optional[int]]
@@ -15813,6 +15861,7 @@ class KnowledgeListInput(TypedDict, total=False):
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
+    property_equals: NotRequired[dict[str, str]]
     order: NotRequired[Literal["ingested", "recent"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
@@ -15833,6 +15882,7 @@ class KnowledgeListBody(TypedDict, total=False):
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
+    property_equals: NotRequired[dict[str, str]]
     order: NotRequired[Literal["ingested", "recent"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
@@ -15863,6 +15913,7 @@ class KnowledgeListEntry(TypedDict, total=False):
     source_link: NotRequired[Optional[str]]
     source_modified_at: NotRequired[Optional[str]]
     anchor_warnings: NotRequired[int]
+    properties: NotRequired[Optional[dict[str, str]]]
 
 
 class DirectoryPrefix(TypedDict, total=False):
@@ -18588,6 +18639,7 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     namespace: NotRequired[str]
     source_uri: NotRequired[str]
     anchor_warnings: NotRequired[list["AnchorWarningOut"]]
+    properties_skipped: NotRequired[list[str]]
 
 
 class KnowledgeVectorSearchSetInput(TypedDict, total=False):
@@ -26524,6 +26576,83 @@ class OrgSetRetentionInput(TypedDict, total=False):
 class OrgSetRetentionBody(TypedDict, total=False):
     org: NotRequired[str]
     retention_days: Required[int]
+
+
+class OrgSsoDeleteInput(TypedDict, total=False):
+    org: Required[str]
+    connection_id: Required[str]
+
+
+class OrgSsoDeleteBody(TypedDict, total=False):
+    org: NotRequired[str]
+    connection_id: Required[str]
+
+
+class OrgSsoDeleteOutput(TypedDict, total=False):
+    deleted: Required[bool]
+    takes_effect_within_s: Required[float]
+
+
+class OrgSsoGetInput(TypedDict, total=False):
+    org: Required[str]
+
+
+class OrgSsoGetBody(TypedDict, total=False):
+    org: NotRequired[str]
+
+
+class OrgSsoGetOutput(TypedDict, total=False):
+    org: Required[str]
+    connections: Required[list["OrgSsoConnection"]]
+    takes_effect_within_s: Required[float]
+
+
+class OrgSsoConnection(TypedDict, total=False):
+    connection_id: Required[str]
+    issuer: Required[str]
+    client_id: Required[str]
+    email_domains: Required[list[str]]
+    jit_role: Required[str]
+    admin_group: Required[str]
+    enabled: Required[bool]
+    version: Required[int]
+    serving: Required[bool]
+    not_serving_reason: Required[str]
+
+
+class OrgSsoSetInput(TypedDict, total=False):
+    "A field left out keeps its stored value on a change, or takes its default on a create."
+
+    org: Required[str]
+    connection_id: NotRequired[str]
+    issuer: NotRequired[Optional[str]]
+    client_id: NotRequired[Optional[str]]
+    client_secret: NotRequired[str]
+    email_domains: NotRequired[Optional[list[str]]]
+    jit_role: NotRequired[Optional[Literal["viewer", "writer"]]]
+    admin_group: NotRequired[Optional[str]]
+    enabled: NotRequired[Optional[bool]]
+
+
+class OrgSsoSetBody(TypedDict, total=False):
+    "A field left out keeps its stored value on a change, or takes its default on a create."
+
+    org: NotRequired[str]
+    connection_id: NotRequired[str]
+    issuer: NotRequired[Optional[str]]
+    client_id: NotRequired[Optional[str]]
+    client_secret: NotRequired[str]
+    email_domains: NotRequired[Optional[list[str]]]
+    jit_role: NotRequired[Optional[Literal["viewer", "writer"]]]
+    admin_group: NotRequired[Optional[str]]
+    enabled: NotRequired[Optional[bool]]
+
+
+class OrgSsoSetOutput(TypedDict, total=False):
+    org: Required[str]
+    connections: Required[list["OrgSsoConnection"]]
+    takes_effect_within_s: Required[float]
+    connection_id: Required[str]
 
 
 class OrgUpdateInput(TypedDict, total=False):

@@ -810,8 +810,22 @@ settings:
 
   # Seconds one call to an identity provider may take: OIDC discovery, the token,
   # revocation and UserInfo endpoints, its signing keys, a machine issuer's discovery,
-  # and an end-user issuer's JWKS fetch. [live]
+  # and an end-user issuer's JWKS fetch, for the deployment's own sign-in and an org's
+  # sign-in connection. [live]
   # identity_provider_timeout_s: 10.0
+
+  # Seconds an issuer's signing keys keep verifying after their last successful fetch
+  # while its JWKS cannot be fetched; past it that issuer's tokens answer 503. [live]
+  # identity_provider_keys_stale_s: 86400.0
+
+  # Seconds a process keeps an org's sign-in connection rows, and the set of orgs that
+  # have an enabled one, before it reads them again (Postgres authority only). [live]
+  # org_identity_cache_s: 30.0
+
+  # Orgs whose sign-in connection rows a process keeps at once, none included; also how
+  # many identity providers' discovery documents and signing key sets it keeps.
+  # [restart]
+  # org_identity_cache_orgs: 10000
 
   # Seconds between re-reads of loom.signing_keys in every process (at least 1); `loom
   # signing-key rotate` waits out two of the slowest process's. [restart]
@@ -1052,19 +1066,20 @@ settings:
   # The services that sign a short-lived token per end user (a chat app in front of
   # Loom): JSON (or base64 JSON) {issuer: {"orgs": [...], "jwks_url": "https://…",
   # "keys": {kid: RS256 public PEM}}}. `orgs` lists the orgs its tokens may name (exact
-  # names, or `prefix*`); its keys come from `jwks_url` (fetched every
-  # `jwt_end_user_jwks_refresh_seconds`) and/or `keys`. A key here verifies only its own
-  # issuer's tokens, and only as an end user (`sub: user:<id>`, one listed `org`, an
-  # optional `agent: agent:<id>`), never any other token. Empty: no end-user tokens. A
-  # non-loopback bind refuses an inline RSA key under 2048 bits (a key fetched from
-  # `jwks_url` is not checked). [restart]
+  # names, or `prefix*`); its keys come from `jwks_url` (fetched on first use, again
+  # past `jwt_end_user_jwks_refresh_seconds`) and/or `keys`. A key here verifies only
+  # its own issuer's tokens, and only as an end user (`sub: user:<id>`, one listed
+  # `org`, an optional `agent: agent:<id>`), never any other token. Empty: no end-user
+  # tokens. A non-loopback bind refuses an inline RSA key under 2048 bits; a fetched
+  # symmetric key, or RSA key under 2048 bits, is dropped. [restart]
   # jwt_end_user_issuers_json: ""
 
   # The longest an end-user token may live, from its `iat` to its `exp`. [restart]
   # jwt_end_user_max_ttl_seconds: 300
 
-  # Seconds between fetches of each end-user issuer's `jwks_url`; a key it rotates in is
-  # honoured from the next fetch. [restart]
+  # Seconds after which a process fetches an issuer's JWKS again at its next use: the
+  # deployment's sign-in, an org's connection, a machine trust and an end-user issuer.
+  # [restart]
   # jwt_end_user_jwks_refresh_seconds: 300.0
 
   # Kill switch for restricted namespaces. True requires a token naming the namespace
@@ -2058,6 +2073,37 @@ settings:
   # interpreter, so raising this barely shortens a heal (32 at once healed at about the
   # rate 4 does) and adds that much concurrent load on the cluster. [restart]
   # code_extractor_rechunk_concurrency: 4
+
+  # --- document anchors (the code_doc_anchors worker) ---
+
+  # Follow the code that documents' anchors name and mark the sections it changed. Off
+  # stops both anchor passes; document writes still close and open the marks they cause.
+  # [restart]
+  # code_doc_anchors_enabled: true
+
+  # Seconds between anchor passes (the follow pass and, separately, the reconcile pass).
+  # [restart]
+  # code_doc_anchors_interval_seconds: 60
+
+  # Seconds a follow pass may run: following every repository with a new commit or new
+  # anchors, then their owed baselines and catch-up. [restart]
+  # code_doc_anchors_max_pass_seconds: 120.0
+
+  # Repositories the follow pass checks at once, in the deployment's one worker process;
+  # raise it when workers.status shows repositories trailing for lack of time. [restart]
+  # code_doc_anchors_follow_concurrency: 4
+
+  # Documents the reconcile pass re-parses at once (index reads overlap; parsing shares
+  # one core with the follow pass). [restart]
+  # code_doc_anchors_reconcile_concurrency: 8
+
+  # Documents one reconcile page reads (re-parsing only those whose parse is behind).
+  # [restart]
+  # code_doc_anchors_reconcile_batch: 2000
+
+  # Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a
+  # crash-repair probe still runs every 10 minutes while it rests. [restart]
+  # code_doc_anchors_reconcile_cycle_seconds: 21600
 
   # --- dependents, closure repair and call guards ---
 
@@ -6306,8 +6352,9 @@ settings:
   # pg_acquire_wait_ms: 250
 
   # Postgres sessions a process opens outside the pool for request-bounded work (a
-  # document source write's lock, the capacity read) and a CLI command's work at once;
-  # more wait. [restart]
+  # document source write's lock, on a session kept idle up to 5 minutes; a regression
+  # suite write; the capacity read) and a CLI command's work at once; more wait.
+  # [restart]
   # pg_dedicated_max_sessions: 4
 
   # Postgres sessions a process opens outside the pool for work with no statement
@@ -6428,6 +6475,11 @@ settings:
 
   # Seconds between payload clearing passes. [restart]
   # pg_payload_clear_interval_seconds: 60
+
+  # Seconds between passes of the suites_backfill worker, which copies the regression
+  # suite rows a ClickHouse-only build wrote into Postgres; idle under ClickHouse.
+  # [restart]
+  # suites_backfill_interval_seconds: 300
 
   # Minutes between the starts of scheduled ClickHouse backups. The clearing horizon is
   # never under it plus 60. [live]

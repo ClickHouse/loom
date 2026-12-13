@@ -40,6 +40,7 @@ a bare ClickHouse service is a complete deployment). They fall into three groups
 | Langfuse                                                                                                                                                                                             | traces, retrieval scores, erasure; needs Langfuse                                                           | [langfuse.md](langfuse.md)                                                                                       |
 | ClickStack / HyperDX                                                                                                                                                                                 | OpenTelemetry spans, logs, metrics; erasure                                                                 | [clickstack.md](clickstack.md)                                                                                   |
 | Git repositories (OKF bundles)                                                                                                                                                                       | export, import, CI lint gate                                                                                | `integrations/okf-ci/`: [okf.md](okf.md)                                                                         |
+| GitHub repositories (instruction files)                                                                                                                                                              | a weekly rules PR; closing it declines its rules; a push syncs merged rules                                 | `integrations/instructions-ci/`: [repo-instructions.md](../memory/repo-instructions.md#from-github-actions)      |
 | Shell pipelines                                                                                                                                                                                      | `loom memory-search --json-agent`                                                                           | [below](#command-line-search-for-pipelines)                                                                      |
 | Provider prompt caches                                                                                                                                                                               | byte-stable `context.pack` prefix                                                                           | [below](#prompt-caching)                                                                                         |
 | GitHub                                                                                                                                                                                               | code index, PR history; needs the code workers enabled                                                      | [code index overview](../code-index/overview.md)                                                                 |
@@ -124,8 +125,11 @@ loom memory-search --namespace <ns> --query "retry policy for the ingest queue" 
 
 `--json-agent` prints one JSON envelope (`command`, `query`, `namespace`, `results`; each
 result has `memory_key`, `content`, `similarity`, `source`, `temporal_anchor`,
-`namespace`, and `use_guidance` when the server serves it). Without it the output is a
-readable list.
+`namespace`, and `use_guidance` when the server serves it). An undecided result also has
+`stage` and `said_by`: an idea put forward and never decided, not a rule to act on. An
+out-of-date result has `event`: the PR or issue that merged or closed, when, and on a
+server with sign-in the writer of a row the caller did not write. Without the flag the
+output is a readable list, each label at the start of its hit's excerpt.
 
 | Flag            | Default                                                                   |
 | --------------- | ------------------------------------------------------------------------- |

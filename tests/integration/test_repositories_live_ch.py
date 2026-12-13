@@ -618,6 +618,7 @@ async def test_conversation_repo_append_list_thread(
         role="user",
         content="hello",
         ts=datetime.now(UTC).replace(tzinfo=None),
+        writer="human:ana@example.com",
     )
     await conversation_repo.append(msg, ch=ch)
 
@@ -638,6 +639,12 @@ async def test_conversation_repo_append_list_thread(
     )
     assert len(msgs) >= 1
     assert msgs[-1].content == "hello"
+    # The writer reads back on one agent's read and on a read across agents, which
+    # conversation.get labels as each turn's `by`.
+    every_agent = await conversation_repo.list_thread(
+        org, ns, None, thread_id, reach=reach, ch=ch, limit=10
+    )
+    assert {m.writer for m in (*msgs, *every_agent)} == {"human:ana@example.com"}
 
     n = await conversation_repo.count_thread_msgs(org, ns, agent, thread_id, reach=reach, ch=ch)
     assert n >= 1
@@ -696,8 +703,8 @@ async def test_erasure_user_id_cascades_to_shared(
             ],
         )
 
-    n = await memory_steps.tombstone_shared_by_user(org, alice, ch=ch)
-    assert n == 1, f"expected 1 tombstone for alice, got {n}"
+    n = await memory_steps.delete_shared_by_user(org, alice, ch=ch)
+    assert n == 1, f"expected 1 delete for alice, got {n}"
 
     rows = await ch.query_all(
         """
@@ -709,7 +716,7 @@ async def test_erasure_user_id_cascades_to_shared(
         params={"org": org, "ns": ns},
     )
     by_key = {r["memory_key"]: r["tombstoned_at"] for r in rows}
-    assert by_key["alice-pref"] is not None, "alice's shared row should be tombstoned"
+    assert "alice-pref" not in by_key, "alice's shared row should be deleted"
     assert by_key["bob-pref"] is None, "bob's shared row should be intact"
 
 

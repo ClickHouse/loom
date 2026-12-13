@@ -47,13 +47,6 @@ class _Writer:
     async def get(self, uri: str) -> dict[str, Any]:
         return await self.call("knowledge.get", {"source_uri": uri})
 
-    async def description(self, uri: str) -> str:
-        """The live document's description, which knowledge.list answers and knowledge.get
-        does not."""
-        out = await self.call("knowledge.list", {"uri_prefix": [uri], "fields": ["description"]})
-        [row] = [r for r in out["rows"] if r["source_uri"] == uri]
-        return str(row["description"])
-
     async def _write_caps(self, operator: str, cap: dict[str, Any]) -> None:
         for scope in ({"namespace": self.scope["namespace"]}, {"org": ORG}):
             r = await self.client.post(
@@ -131,9 +124,8 @@ async def test_second_writer_of_one_revision_gets_conflict(writer: _Writer) -> N
         "; you read 3. Read it again (knowledge.get) and redo your edit on it."
     )
     assert (doc["revision"], doc["doc_id"]) == (4, first["doc_id"])
-    stored = {**doc, "description": await writer.description(uri)}
     fields = ("content", "title", "description", "tags", "metadata")
-    assert [stored[f] for f in fields] == [mine[f] for f in fields]
+    assert [doc[f] for f in fields] == [mine[f] for f in fields]
 
 
 async def test_create_only_on_a_live_document_stores_nothing(writer: _Writer) -> None:
