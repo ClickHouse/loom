@@ -862,13 +862,25 @@ def test_codex_wiring_is_read_from_config_toml_and_the_plugin_cache(tmp_path: Pa
     assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").endswith(
         "Fix: `codex plugin add loom@loom`, or configure [mcp_servers.loom] for https://loom.test."
     )
-    # ClickHouse/loom's, as Codex records it, brings http://localhost:7777.
+    # A name that only contains ClickHouse/loom is another marketplace.
     config.write_text(
-        '[marketplaces.loom]\nsource_type = "git"\nsource = "https://github.com/ClickHouse/loom.git"\n'
+        '[marketplaces.loom]\nsource = "https://github.com/ClickHouse/loom-deploy.git"\n'
     )
-    assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").endswith(
-        "Fix: configure [mcp_servers.loom] for https://loom.test."
+    assert "Fix: `codex plugin add loom@loom`, or" in _detail(
+        dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp"
     )
+    # ClickHouse/loom's, as given or as Codex records it, brings http://localhost:7777.
+    for source in ("ClickHouse/loom", "https://github.com/ClickHouse/loom.git"):
+        config.write_text(f'[marketplaces.loom]\nsource_type = "git"\nsource = "{source}"\n')
+        assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").endswith(
+            "Fix: configure [mcp_servers.loom] for https://loom.test."
+        ), source
+        assert _detail(
+            dc.codex_checks(tmp_path, "http://localhost:7777"), "client:codex:mcp"
+        ).endswith(
+            "Fix: `codex plugin add loom@loom`, or configure [mcp_servers.loom] for "
+            "http://localhost:7777."
+        ), source
 
 
 def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path: Path) -> None:
@@ -911,10 +923,10 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
     checks = dc.codex_checks(tmp_path, "https://loom.test")
     assert _grades(checks)["client:codex:mcp"] == "WARN"
     assert _grades(checks)["client:codex:plugin"] == "WARN"
-    # Its cached copy points at loom.test, so turning the plugin on is a fix.
+    # The add brings ClickHouse/loom's plugin, at http://localhost:7777, whatever the
+    # cache holds, so it is no fix for loom.test.
     assert _detail(checks, "client:codex:mcp").endswith(
-        "Fix: `codex plugin marketplace add ClickHouse/loom && codex plugin add loom@loom`, or "
-        "configure [mcp_servers.loom] for https://loom.test."
+        "Fix: configure [mcp_servers.loom] for https://loom.test."
     )
     # A cached copy outlives `codex plugin marketplace remove`: the step stays.
     assert _detail(checks, "client:codex:plugin").endswith(
@@ -941,24 +953,24 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
         '[mcp_servers.loom]\nurl = "https://other.test/mcp"\n'
     )
     assert _grades(dc.codex_checks(tmp_path, "https://loom.test"))["client:codex:mcp"] == "WARN"
-    # The entry points elsewhere, so the entry is the fix. The cached copy reaches
-    # loom.test, so the override alone takes the plugin add away, here and below.
+    # The entry points elsewhere, so the entry is the fix.
     assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").endswith(
         "Fix: configure [mcp_servers.loom] for https://loom.test."
     )
-    # An override and the plugin off: the plugin add would bring an entry Codex replaces.
+    # At http://localhost:7777 the add would reach, so each case below loses it to
+    # one guard alone. An override with the plugin off: Codex replaces its entry.
     config.write_text(
         '[plugins."loom@loom"]\nenabled = false\n'
         '[mcp_servers.loom]\nurl = "https://other.test/mcp"\n'
     )
-    assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").endswith(
-        "Fix: configure [mcp_servers.loom] for https://loom.test."
+    local = "http://localhost:7777"
+    assert _detail(dc.codex_checks(tmp_path, local), "client:codex:mcp").endswith(
+        f"Fix: configure [mcp_servers.loom] for {local}."
     )
-    # The plugin is there and on, so only its fixed URL is wrong.
+    # The plugin is there and on (its copy points at loom.test), so its URL is wrong.
     config.write_text('[plugins."loom@loom"]\nenabled = true\n')
-    checks = dc.codex_checks(tmp_path, "https://elsewhere.test")
-    assert _detail(checks, "client:codex:mcp").endswith(
-        "Fix: configure [mcp_servers.loom] for https://elsewhere.test."
+    assert _detail(dc.codex_checks(tmp_path, local), "client:codex:mcp").endswith(
+        f"Fix: configure [mcp_servers.loom] for {local}."
     )
 
 
