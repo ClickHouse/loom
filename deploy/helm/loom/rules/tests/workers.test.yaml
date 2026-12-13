@@ -177,13 +177,26 @@ tests:
               job: loom/loom.loom
             exp_annotations:
               summary: The integrity census found stored data that breaks an invariant
-              description: "A loom.integrity gauge reads above 0: a defect that already happened and will not drain. The gauge's row in the integrity table names its repair."
+              description: "A loom.integrity gauge that reads 0 on sound data reads above 0: a defect that already happened and will not drain. The gauge's row in the integrity table names its repair."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomintegrityinvariantbroken
   - name: graph facts the relink pass fixed are no defect
     interval: 1m
     input_series:
       - series: loom_integrity_graph_facts_unlinked_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
         values: 5x30
+      - series: loom_integrity_orphan_vectors_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomIntegrityInvariantBroken
+        exp_alerts: []
+  - name: tombstones that kept their status and rows past their valid_to are ordinary data
+    interval: 1m
+    input_series:
+      - series: loom_integrity_tombstone_status_drift_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 120x30
+      - series: loom_integrity_active_past_valid_to_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 40x30
       - series: loom_integrity_orphan_vectors_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
         values: 0x30
     alert_rule_test:

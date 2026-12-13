@@ -773,10 +773,10 @@ searches may average, one for each part whose graph a search loads, and `signupO
 the orgs self-service sign-ups may create in an hour.
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.
 `make check-alerts` renders the rules and runs their promtool tests, and
-`tests/unit/test_alert_inventory.py` fails on a rule without a row in
-[what to alert on](./monitoring.md#what-to-alert-on) that links its runbook, and on an
-alert the docs or a dashboard ask for that is neither a rule nor a
-[Watch](./monitoring.md#watch) row.
+`tests/unit/test_alert_inventory.py` fails on a rule without a row in [what to alert
+on](./monitoring.md#what-to-alert-on) that links its runbook, on a
+[Watch](./monitoring.md#watch) row without its reason, and on a dashboard alert that is
+neither a rule nor a Watch row.
 
 ## Checks
 

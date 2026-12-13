@@ -63,13 +63,14 @@ look at the node.
 
 ## LoomSliRollupMissedRows
 
-`loom.sli.rollup_missed_rows` rose in the last 30 minutes: more request rows reached the
-ledger after the SLI rollup's mark had passed them. Their insert committed more than 70
-seconds after ClickHouse took the rows, so `loom_telemetry.sli_minute` never counts them,
-and `ops.incidents` and the SLO dashboards undercount those minutes; the objective rules
-read Prometheus's request counters, not the rollup. The storage probe counts the rows of the
-last day every five minutes on the workers-lease holder, so a count holds for a day after
-its rows; the rule fires only while it rises.
+`loom.sli.rollup_missed_rows` reads above its low of the last 30 minutes: more request rows
+reached the ledger after the SLI rollup's mark had passed them. Their insert committed more
+than 70 seconds after ClickHouse took the rows, so `loom_telemetry.sli_minute` never counts
+them, and `ops.incidents` and the SLO dashboards undercount those minutes; the objective
+rules read Prometheus's request counters, not the rollup. The storage probe counts the rows
+of the last day every five minutes on the workers-lease holder, so a count holds for a day
+after its rows and falls as they leave the day. Against the 30-minute low, new missed rows
+fire while older ones leave, and rows leaving alone do not.
 
 First step: the slow ledger inserts in `system.query_log` around those minutes, the
 `INSERT`s into `loom.agent_events` that ran over 70 seconds, and the ClickHouse server that
@@ -203,10 +204,12 @@ Audit rows older than four hours are not verified yet, for 30 minutes. The runbo
 
 ## LoomIntegrityInvariantBroken
 
-A `loom.integrity.*` gauge other than `graph_facts_unlinked` reads above 0: the integrity
-census, which walks every org on the workers-lease holder, found stored data that breaks an
+A `loom.integrity.*` gauge that reads 0 on sound data reads above 0: the integrity census,
+which walks every org on the workers-lease holder, found stored data that breaks an
 invariant. The defect already happened and will not drain; the gauge holds until a repair
-clears it, and drops within two walks of the repair.
+clears it, and drops within two walks of the repair. `graph_facts_unlinked`,
+`tombstone_status_drift` and `active_past_valid_to` are left out: they read above 0 on
+ordinary data ([integrity invariants](monitoring.md#integrity-invariants)).
 
 First step: the gauge that reads above 0, then its repair in the
 [integrity table](monitoring.md#integrity-invariants).

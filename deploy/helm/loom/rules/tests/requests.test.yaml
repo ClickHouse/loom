@@ -236,10 +236,41 @@ tests:
               severity: warning
               job: loom/loom.loom
             exp_annotations:
-              summary: More request rows of the last day are missing from the SLI rollup than 30 minutes ago
+              summary: The SLI rollup missed more request rows in the last 30 minutes
               description: "Their ledger insert committed after loom_telemetry.sli_minute's mark had passed them, so ops.incidents and the SLO dashboards undercount those minutes."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomslirollupmissedrows
       - eval_time: 50m
+        alertname: LoomSliRollupMissedRows
+        exp_alerts: []
+  - name: rows missed while older ones leave the day fire, though the count is lower than 30 minutes ago
+    interval: 1m
+    input_series:
+      - series: loom_sli_rollup_missed_rows_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 10x34 6x5 9x30
+    alert_rule_test:
+      - eval_time: 38m
+        alertname: LoomSliRollupMissedRows
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: LoomSliRollupMissedRows
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: The SLI rollup missed more request rows in the last 30 minutes
+              description: "Their ledger insert committed after loom_telemetry.sli_minute's mark had passed them, so ops.incidents and the SLO dashboards undercount those minutes."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomslirollupmissedrows
+  - name: missed rows leaving the day fire nothing
+    interval: 1m
+    input_series:
+      - series: loom_sli_rollup_missed_rows_ratio{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 10x20 8x20 5x20
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoomSliRollupMissedRows
+        exp_alerts: []
+      - eval_time: 45m
         alertname: LoomSliRollupMissedRows
         exp_alerts: []
   - name: a new workers-lease holder reads the same missed rows and fires nothing
