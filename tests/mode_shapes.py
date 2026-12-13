@@ -141,6 +141,7 @@ _SCAN = "a scan of a projection or of rows only ClickHouse holds"
 _VECTORS = "a nearest-vector read: Postgres stores no vector"
 _REWRITE = "a rewrite read: ClickHouse rows the write then tombstones or redacts"
 _CH_ROWS = "a sequential read of rows ClickHouse holds in both modes"
+_CH_FINAL = "a FINAL read of rows ClickHouse holds in both modes"
 _BARRIER = "the barrier's read: rows Postgres committed, on every replica"
 _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in both modes"
 
@@ -208,7 +209,7 @@ P_ALLOWED: tuple[Allowed, ...] = (
         [
             "keeper:account:",
             "keeper:collections:",
-            *_seq("erasure.store.steps_principals._rewrite", "collections", "namespaces"),
+            *_seq("erasure.store.steps_principals.rewrite_live_rows", "collections", "namespaces"),
             *_seq("identity.store.grants.live_rows_of", "namespace_grants"),
             *_seq("identity.store.grants.rows_granted_by", "namespace_grants"),
         ],
@@ -368,6 +369,11 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("knowledge.app.anchoring.read", "document_parses"),
         _CH_ROWS,
     ),
+    # The namespace's anchor rules, read by a parse.
+    *_kept(("knowledge.add",), ["final:document_rules"], _CH_FINAL),
+    *_kept(
+        ("knowledge.restore",), _seq("knowledge.app.restore._restore", "document_rules"), _CH_ROWS
+    ),
     *_kept(
         ("memory.get",),
         _seq("memory.app.handlers.handle_memory_get", "memory_instruction_refs"),
@@ -496,6 +502,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "erasure.store.steps_ledgers.scrub_schema_checks_by_user", "knowledge_schema_checks"
             ),
             *_seq("erasure.store.steps_ledgers.usage_label_namespaces", "memory_usage_events"),
+            *_seq("erasure.store.steps_principals.rewrite_live_rows", "document_rules"),
             *_seq(
                 "erasure.store.steps_living_documents._user_keys",
                 "document_anchors",
