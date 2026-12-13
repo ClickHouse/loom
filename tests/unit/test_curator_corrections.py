@@ -106,7 +106,6 @@ class _World:
         self.clock = 0.0
         # Seconds each search takes of the pass.
         self.search_seconds = 0.0
-        self.failures: list[str] = []
 
     def fact(
         self,
@@ -270,9 +269,6 @@ def world(store: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:  # noqa: F8
     monkeypatch.setattr(corrections, "accept_refusal", accept_refusal)
     monkeypatch.setattr(step, "emit_worker_cost_event_for", lambda **kw: None)
     monkeypatch.setattr(step.pass_context, "check_stop", lambda: None)
-    monkeypatch.setattr(
-        step.pass_context, "note_failure", lambda e, what: w.failures.append(f"{what}: {e}")
-    )
     monkeypatch.setattr(step.time, "monotonic", lambda: w.clock)
     return w
 
