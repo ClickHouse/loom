@@ -17057,7 +17057,6 @@
         "idle_hours",
         "include_registered",
         "erase",
-        "no_purge",
         "skip_external",
         "batch",
         "show",
@@ -17191,21 +17190,6 @@
       },
       {
        "option_strings": [
-        "--no-purge"
-       ],
-       "dest": "no_purge",
-       "action": "_StoreTrueAction",
-       "default": false,
-       "const": true,
-       "choices": null,
-       "nargs": 0,
-       "type": null,
-       "required": false,
-       "help": "Tombstone instead of deleting the rows (keeps the bytes)",
-       "metavar": null
-      },
-      {
-       "option_strings": [
         "--skip-external"
        ],
        "dest": "skip_external",
@@ -17308,6 +17292,7 @@
         "resume",
         "skip_external",
         "completed_since",
+        "purge",
         "orphan_graph",
         "erase",
         "batch",
@@ -17376,7 +17361,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Re-run each failed saga from its steps_completed checkpoint; with --completed-since, delete what that mode counts",
+       "help": "Re-run each failed saga from its steps_completed checkpoint; with --completed-since or --purge, delete what that mode counts",
        "metavar": null
       },
       {
@@ -17406,8 +17391,23 @@
        "nargs": null,
        "type": "server.cli.hygiene:_utc_instant",
        "required": false,
-       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Four things are counted: their orphan row links (entity_triple_rows, entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no live row and no row written since the census), the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in), the shared_versions rows of the scope stamped before that second, and the document_parses and document_anchors rows of the scope written before the census, which a build without those tables left; --resume deletes them",
+       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Four things are counted: their orphan row links (entity_triple_rows, entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no live row and no row written since the census), the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in), the shared_versions rows of the scope stamped before that second, and the document_parses, document_anchors, document_open_marks, document_marks and document_mark_events rows of the scope written before the census, which a build without those tables left; --resume deletes them",
        "metavar": "ISO_TIMESTAMP"
+      },
+      {
+       "option_strings": [
+        "--purge"
+       ],
+       "dest": "purge",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Re-verify the completed sagas an older build may have tombstoned (with --completed-since, those whose census ran since then): count the rows of each one's scope stamped at or before its census; --resume deletes them, and nothing written since",
+       "metavar": null
       },
       {
        "option_strings": [
@@ -17436,7 +17436,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "With --orphan-graph: purge every listed namespace in loom-only namespace_list sagas, its restorable memories and graph history included",
+       "help": "With --orphan-graph: delete every listed namespace in loom-only namespace_list sagas, its restorable memories and graph history included",
        "metavar": null
       },
       {
@@ -22580,6 +22580,8 @@
        "dests": [
         "help",
         "client",
+        "hook",
+        "remove",
         "server_url",
         "token",
         "name",
@@ -22628,12 +22630,44 @@
         "zed",
         "gemini",
         "opencode",
-        "kiro"
+        "kiro",
+        "copilot"
        ],
        "nargs": "+",
        "type": null,
        "required": false,
-       "help": "Which client(s) to wire. Omit to auto-detect and wire every supported client found on this machine.",
+       "help": "Which client(s) to wire (cursor is Cursor (Grok Build)). Omit to auto-detect and wire every supported client found on this machine.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--hook",
+        "--no-hook"
+       ],
+       "dest": "hook",
+       "action": "BooleanOptionalAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "The code hook of copilot, gemini and opencode; cursor gets none until a recorded session confirms the output the hook prints for a call it lets run, so --hook --client cursor exits 2. A client named with --client gets it unless --no-hook; auto-detect asks on a terminal, and --hook installs it for every detected client without asking.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--remove"
+       ],
+       "dest": "remove",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Remove what `loom install --client <client>` added for cursor, copilot, gemini or opencode: the code hook entries, the MCP entry it wrote, the Cursor capture wrapper, and the code hook bundles no client uses. ~/.loom/config.json and ~/.loom/token stay.",
        "metavar": null
       },
       {
@@ -22693,7 +22727,7 @@
        "nargs": null,
        "type": "server.cli.install:_toolset_arg",
        "required": false,
-       "help": "MCP toolset the client lists, as `?toolset=` on the URL; when omitted, `coding` for claude-code, codex, cursor, gemini, opencode, else the server default (LOOM_MCP_TOOLSET).",
+       "help": "MCP toolset the client lists, as `?toolset=` on the URL; when omitted, `coding` for claude-code, codex, copilot, cursor, gemini, opencode, else the server default (LOOM_MCP_TOOLSET).",
        "metavar": null
       },
       {
@@ -22739,7 +22773,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Keep full session transcripts in a namespace that is yours alone (record_sessions). claude-code: set in the plugin's option and its settings env; codex: set in ~/.loom/config.json. Unset, Codex asks on a terminal and Claude Code asks at `claude plugin install`.",
+       "help": "Keep full session transcripts in a namespace that is yours alone (record_sessions). claude-code: set in the plugin's option and its settings env; codex: set in ~/.loom/config.json; cursor, named with --client and without --no-hook: installs the transcript capture hook. Unset, Codex and Cursor ask on a terminal and Claude Code asks at `claude plugin install`.",
        "metavar": null
       }
      ]
@@ -24663,7 +24697,7 @@
     },
     {
      "dest": "erasure-re-verify",
-     "help": "Re-verify failed erasure sagas: print each one's last step-named reason and a fresh residue census (default, read-only); --resume re-runs them from their checkpoint past the recovery worker's attempts budget; --orphan-graph lists namespaces whose entity graph outlived their memories and documents, which ordinary deletes leave too, and --erase purges them, restorable memories included.",
+     "help": "Re-verify failed erasure sagas: print each one's last step-named reason and a fresh residue census (default, read-only); --resume re-runs them from their checkpoint past the recovery worker's attempts budget; --orphan-graph lists namespaces whose entity graph outlived their memories and documents, which ordinary deletes leave too, and --erase deletes them, restorable memories included.",
      "metavar": "erasure-re-verify"
     },
     {
@@ -24768,7 +24802,7 @@
     },
     {
      "dest": "install",
-     "help": "Wire Loom into a local AI client's config. Writes the MCP server block into Claude Desktop / Cursor / VS Code's config file, atomically, merging with anything already there; for Claude Code it runs (or prints) `claude mcp add` and for Codex `codex mcp add`. Restart the client afterwards.",
+     "help": "Wire Loom into a local AI client's config. Writes the MCP server block into the client's config file (Claude Desktop, Cursor (Grok Build), VS Code, Gemini CLI, GitHub Copilot CLI, OpenCode and others), atomically, merging with anything already there; for Claude Code it runs (or prints) `claude mcp add` and for Codex `codex mcp add`. For GitHub Copilot CLI, Gemini CLI and OpenCode it also installs the code hook (macOS and Linux; Node 18 or newer for GitHub Copilot CLI and Gemini CLI), which answers whole-file reads and one-file symbol searches from the code index; for Cursor (Grok Build) it installs none until a recorded session confirms the output the hook prints for a call it lets run. `--remove` takes out what it added. Restart the client afterwards.",
      "metavar": "install"
     },
     {

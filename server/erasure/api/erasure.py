@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field, model_validator
 from server.core.hashing import valid_unicode
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.erasure.domain.scopes import parse_namespace_list, parse_session_scope
+from server.operations.base import MCP_HIDDEN
 
 ScopeType = Literal["user_id", "namespace", "namespace_list", "session"]
 # An export reads a user or namespaces, never one session.
@@ -40,26 +41,23 @@ class ErasureRequestInput(BaseModel):
     # `session` (one session's raw turns and its queued extraction, admin on its namespace).
     scope_type: ScopeType
     # The user id, namespace, (for `namespace_list`) a JSON array of 1–500 names or
-    # {"namespaces": [...], "purge": bool}, or (for `session`) {"namespace": ..., "session_id":
-    # ...}, whose session id is never "-"; only a platform admin with auth on may name a
-    # mirror or a code store (`acl-` or `crs-` and 24 hex digits), and no session scope does.
-    # A list is one saga, one mutation per table. A session scope always purges.
+    # {"namespaces": [...], "external": bool}, or (for `session`) {"namespace": ...,
+    # "session_id": ...}, whose session id is never "-"; only a platform admin with auth on
+    # may name a mirror or a code store (`acl-` or `crs-` and 24 hex digits), and no session
+    # scope does. A list is one saga, one mutation per table.
     scope_value: str
     requester: str = Field(..., description="email or service account that requested the erasure")
     # `normal` or `urgent`; recorded on the saga's ledger row, the saga runs the same either way.
     urgency: Literal["normal", "urgent"] = "normal"
-    # Hard-delete the rows of the soft-delete tables (memory, embeddings,
-    # chunks, documents, summaries, links) instead of stamping tombstoned_at:
-    # a tombstone keeps the bytes in every FINAL read and merge; a purge takes
-    # them out of the parts. For a `user_id` scope or throwaway namespaces.
-    # No restore window.
-    purge: bool = False
+    # Removed, as every erasure deletes its scope's rows and none tombstones them: accepted,
+    # unused and named in `ignored_args`, as is a `purge` key of a namespace list's object.
+    purge: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # External backends (Langfuse traces by tag, ClickStack OTel rows, …) run
     # for every namespace of the scope and fail the saga closed. A
     # `namespace_list` erasure of throwaway namespaces may skip them; a
     # `user_id` or single `namespace` erasure never can (right to be
-    # forgotten spans the backends). Kept in the ledger's scope_value like
-    # `purge`, so a resumed saga honours it.
+    # forgotten spans the backends). Kept in the ledger's scope_value, so a
+    # resumed saga honours it.
     external: bool = True
 
     @model_validator(mode="after")
@@ -131,9 +129,9 @@ class ErasureRequestOutput(BaseModel):
     requested_at: datetime
     # When the saga reached its terminal state (UTC); `None` while it runs.
     completed_at: datetime | None = None
-    # Live residue count; zero for a withheld mirror receipt, so zero alone does not prove absence.
+    # Rows left in scope; zero for a withheld mirror receipt, so zero alone does not prove absence.
     residue_count: int = 0
-    # Nonzero live counts by substrate; `{}` for a withheld mirror receipt does not prove absence.
+    # Nonzero counts by substrate; `{}` for a withheld mirror receipt does not prove absence.
     # Postgres tables use `pg:<table>`, bucket objects `objects.document_originals`, and a
     # `loom authority migrate` pre-copy's tables `copy:<table>` while it exists.
     residue: dict[str, int] = Field(default_factory=dict)
@@ -142,14 +140,15 @@ class ErasureRequestOutput(BaseModel):
     verified_at: datetime | None = None
     # Complete census counts including zeros, or `None` when unavailable or withheld.
     census: dict[str, int] | None = None
-    # The scope's delete-or-tombstone mode (a single namespace's is tombstone whatever
-    # was asked); a scope that holds a mirror is deleted whatever this says.
-    purge: bool = False
+    # Always true: every erasure deletes its scope's rows and never tombstones them.
+    purge: bool = True
     # Failure reason, or `""` on success; withheld mirror receipts use `ERASURE_FAILED`
     # for every cause. Ordinary reasons name the step and exception kind or Loom error.
     failure_reason: str = ""
     # Names of the steps finished so far, sorted; empty for a withheld mirror receipt.
     steps_completed: list[str] = Field(default_factory=list)
+    # Request fields the server did not apply: the removed `purge`.
+    ignored_args: list[str] = Field(default_factory=list)
 
 
 # ============================================================
@@ -196,9 +195,9 @@ class ErasureStatusOutput(BaseModel):
     # Failure reason, or `None` without a failure; withheld mirror receipts use
     # `ERASURE_FAILED` for every cause. Ordinary reasons name the step, error or recovery limit.
     failure_reason: str | None = None
-    # Live residue count; zero for a withheld mirror receipt, so zero alone does not prove absence.
+    # Rows left in scope; zero for a withheld mirror receipt, so zero alone does not prove absence.
     residue_count: int = 0
-    # Nonzero live counts by substrate; `{}` for a withheld mirror receipt does not prove absence.
+    # Nonzero counts by substrate; `{}` for a withheld mirror receipt does not prove absence.
     # Postgres tables use `pg:<table>`, bucket objects `objects.document_originals`, and a
     # `loom authority migrate` pre-copy's tables `copy:<table>` while it exists.
     residue: dict[str, int] = Field(default_factory=dict)
@@ -207,8 +206,8 @@ class ErasureStatusOutput(BaseModel):
     verified_at: datetime | None = None
     # Complete census counts including zeros, or `None` when unavailable or withheld.
     census: dict[str, int] | None = None
-    # The scope's delete-or-tombstone mode (a single namespace's is tombstone whatever
-    # was asked); a scope that holds a mirror is deleted whatever this says.
+    # Whether the saga deleted its scope's rows: true for every saga this build runs; false
+    # for one an older build may have tombstoned (`loom erasure-re-verify --purge`).
     purge: bool = False
     # For a `user_id` erasure, the org's active sources (at most 100) in collections no person,
     # group, agent or everyone grant reads now; `[]` for none or another scope, `None` when it

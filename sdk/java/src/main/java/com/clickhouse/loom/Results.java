@@ -119,7 +119,8 @@ public final class Results {
         throw new LoomException(
             op, 200, "LOGGING_DISABLED",
             op + ": the namespace does not record conversations, so the turn was not stored;"
-                + " an admin turns recording on with conversation.set_logging (enabled: true)",
+                + " an admin of the namespace, or a writer in a namespace of their own, turns"
+                + " recording on with conversation.set_logging (enabled: true)",
             "configuration", false, null, null, raw, null);
       }
       String code = reason.isEmpty() ? "NOT_STORED" : reason.toUpperCase(Locale.ROOT);

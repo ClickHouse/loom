@@ -113,6 +113,7 @@ _SET = ("memory.set", "memory.set.if_match", "memory.pin")
 # A proposal skips the review policy and the suite holds, and checks its citations.
 _PROPOSED = "memory.set.proposed"
 _UPDATE = ("memory.update", "memory.update_by_id")
+_DELETE = ("memory.delete", "memory.apply.delete")
 _REDACT = ("memory.redact", "memory.redact.promoted")
 _DOCUMENT_READERS = (
     "knowledge.add",
@@ -152,7 +153,7 @@ P_ALLOWED: tuple[Allowed, ...] = (
         ["keeper:memory_key/"],
         _KEY_LEASES,
     ),
-    *_allowed(("memory.delete",), ["keeper:memory_refusal/"], _PUBLICATION_FENCES),
+    *_allowed(_DELETE, ["keeper:memory_refusal/"], _PUBLICATION_FENCES),
     *_allowed(
         ("memory.promote", "memory.demote", _USER_ERASURE),
         ["keeper:memory_refusal/"],
@@ -272,11 +273,9 @@ P_KEPT: tuple[Kept, ...] = (
     # other cases send it, the new keys of `memory.set`'s own never.
     *_kept(("memory.set",), ["final:memory_embeddings"], _VECTORS, sent_by="some_request"),
     *_kept(("memory.promote",), ["final:shared"], _SCAN),
-    *_kept(("memory.delete", "memory.demote", *_REDACT), ["final:memory_embeddings"], _REWRITE),
+    *_kept((*_DELETE, "memory.demote", *_REDACT), ["final:memory_embeddings"], _REWRITE),
     *_kept(_REDACT, ["final:memory", "final:memory_chunks"], _REWRITE),
-    *_kept(
-        ("memory.delete",), _seq("memory.app.set_chunks._key_chunks", "memory_chunks"), _REWRITE
-    ),
+    *_kept(_DELETE, _seq("memory.app.set_chunks._key_chunks", "memory_chunks"), _REWRITE),
     *_kept(
         _REDACT,
         [
@@ -335,6 +334,15 @@ P_KEPT: tuple[Kept, ...] = (
                 "entity_edge_memories",
                 "entity_edge_rows",
                 "entity_edges",
+                "memory",
+                "memory_versions",
+            ),
+            # The pairs it ended that a row names again, once it found pairs to end.
+            *_seq(
+                "memory.app.projections.reopen_held_edges",
+                "_migrations",
+                "entity_edge_memories",
+                "entity_edge_rows",
                 "memory",
                 "memory_versions",
             ),
@@ -414,29 +422,13 @@ P_KEPT: tuple[Kept, ...] = (
                 f"final:{t}"
                 for t in (
                     "code_index_state",
-                    "context_blobs",
-                    "conversation_embeddings",
-                    "conversation_threads",
                     "entity_edge_memories",
-                    "entity_summaries",
                     "entity_triple_memories",
-                    "entity_vectors",
                     "memory",
-                    "memory_belief_sources",
-                    "memory_chunk_sources",
-                    "memory_chunks",
-                    "memory_code_links",
                     "memory_embeddings",
-                    "memory_event_refs",
                     "memory_evidence",
                     "memory_extraction_queue",
-                    "memory_record_conflicts",
-                    "memory_record_fields",
-                    "memory_records",
                     "memory_user_corrections",
-                    "session_summaries",
-                    "tasks",
-                    "working_memory",
                 )
             ],
             *[
@@ -510,15 +502,18 @@ P_KEPT: tuple[Kept, ...] = (
             ),
             *_seq("erasure.store.steps_ledgers.usage_label_namespaces", "memory_usage_events"),
             *_seq(
-                "erasure.store.steps_living_documents.delete_by_user",
+                "erasure.store.steps_living_documents._user_keys",
                 "document_anchors",
+                "document_marks",
+                "document_open_marks",
                 "document_parses",
             ),
             *_seq("erasure.store.steps_memory._delete_user_spend", "agent_spend_hourly"),
             *_seq(
-                "erasure.store.steps_memory._fold_spellings_past",
+                "erasure.store.steps_memory.user_namespaces",
+                "memory",
                 "memory_embeddings",
-                "memory_spelling_freq",
+                "shared",
             ),
             *_seq(
                 "erasure.store.steps_memory.erase_blobs_by_user",

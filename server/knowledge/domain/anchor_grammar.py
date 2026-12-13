@@ -333,7 +333,7 @@ def _citing(sections: Sequence[DocSection], explicit: Sequence[Declared]) -> lis
     return [s for s in sections if s.key in keys]
 
 
-def _cited(text: str, sections: Sequence[DocSection]) -> dict[str, tuple[str, ...]]:
+def cited_by_section(text: str, sections: Sequence[DocSection]) -> dict[str, tuple[str, ...]]:
     """section key -> the bare names its own body writes as code, at most CITED_NAMES_MAX."""
     cited: dict[str, tuple[str, ...]] = {}
     for s in sections:
@@ -341,6 +341,17 @@ def _cited(text: str, sections: Sequence[DocSection]) -> dict[str, tuple[str, ..
         if names:
             cited[s.key] = tuple(names[:CITED_NAMES_MAX])
     return cited
+
+
+def cited_in(cited: Mapping[str, Sequence[str]], section_key: str) -> list[str]:
+    """The names a section cites as code (`cited_by_section`), sorted, at most
+    CITED_NAMES_MAX; for the document level, every section's: what a container anchored
+    there follows."""
+    if section_key == DOCUMENT_KEY:
+        names = {n for section in cited.values() for n in section}
+    else:
+        names = set(cited.get(section_key, ()))
+    return sorted(names)[:CITED_NAMES_MAX]
 
 
 def parse_document(
@@ -376,5 +387,5 @@ def parse_document(
     explicit = decl.bounded()
     if explicit and scope.via == "none":
         decl.warnings.append(AnchorWarning("no_repository_scope"))
-    cited = _cited(text, _citing(sections, explicit))
+    cited = cited_by_section(text, _citing(sections, explicit))
     return ParsedDocument(fm, sections, scope, explicit, cited, decl.warnings)

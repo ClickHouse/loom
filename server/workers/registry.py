@@ -369,6 +369,14 @@ _WORKERS: tuple[_Worker, ...] = (
         "pg_payload_clear_interval_seconds",
         runs_under="postgres",
     ),
+    # Copies the regression suite rows a ClickHouse-only build wrote into Postgres; idle
+    # under the ClickHouse authority.
+    _Worker(
+        "suites_backfill",
+        "server.knowledge.workers.suites_backfill",
+        None,
+        "suites_backfill_interval_seconds",
+    ),
     _Worker(
         "usage_fold",
         "server.memory.workers.usage_fold",
@@ -526,6 +534,22 @@ _WORKERS: tuple[_Worker, ...] = (
         "memory_code_links_interval_seconds",
         # a recheck of a big range writes as it goes and resumes; this bounds one pass
         max_pass_setting="memory_code_links_max_pass_seconds",
+    ),
+    _Worker(
+        "code_doc_anchors",
+        "server.knowledge.workers.doc_anchors",
+        "code_doc_anchors_enabled",
+        "code_doc_anchors_interval_seconds",
+        # a follow of a big range writes as it goes and resumes from its cursors
+        max_pass_setting="code_doc_anchors_max_pass_seconds",
+    ),
+    _Worker(
+        "code_doc_anchors_reconcile",
+        "server.knowledge.workers.doc_anchors",
+        "code_doc_anchors_enabled",
+        "code_doc_anchors_interval_seconds",
+        pass_attr="run_reconcile_pass",
+        max_pass_attr="RECONCILE_PASS_S",
     ),
     _Worker(
         "memory_expiry_sweep",
@@ -985,7 +1009,10 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
     "knowledge_source_retire": "finishes queued source deletions",
     "worker_account_link_sweep": "undoes account links that did not complete: a deletion",
-    "knowledge_retired_purge": "deletes replaced versions of imported-class documents, by age",
+    "knowledge_retired_purge": (
+        "deletes replaced versions of imported-class documents and old tombstones of what"
+        " documents derive, by age"
+    ),
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",
@@ -1084,6 +1111,8 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.memory.app.code_link_recheck.recheck_all",
         )
     ),
+    "code_doc_anchors": _picks(("server.knowledge.app.anchor_pass.follow_all",)),
+    "code_doc_anchors_reconcile": _picks(("server.knowledge.app.anchor_reconcile.reconcile",)),
     "memory_expiry_sweep": _picks(
         "server.memory.store.sweeps.find_expired_candidates", "server.memory.app.expiry.run_pass"
     ),

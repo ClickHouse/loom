@@ -107,18 +107,21 @@ function header(waiting, shown) {
   return `${waiting} memories from your recent sessions are waiting for review (oldest first${showing}):`;
 }
 
+/** The CLI command that shows a sensitive memory whole: the session never lists one. */
+const showCommand = (key, namespace) => `loom proposals show ${key} --namespace ${namespace}`;
+
 /** T11: the sensitive memories on the page, which are never rows. */
-function sensitiveLine(keys, ttl) {
+function sensitiveLine(keys, ttl, namespace) {
   if (!keys.length) return "";
   if (keys.length === 1) {
     return (
-      `1 sensitive memory (${keys[0]}) is not shown here — review it with loom proposals show ${keys[0]} ` +
+      `1 sensitive memory (${keys[0]}) is not shown here — review it with ${showCommand(keys[0], namespace)} ` +
       `or in the dashboard, or leave it: it is dropped once it has been offered to you and is ${ttl} days old.`
     );
   }
   const named = keys.slice(0, SENSITIVE_NAMED).join(", ") + (keys.length > SENSITIVE_NAMED ? "…" : "");
   return (
-    `${keys.length} sensitive memories (${named}) are not shown here — review each with loom proposals show <key> ` +
+    `${keys.length} sensitive memories (${named}) are not shown here — review each with ${showCommand("<key>", namespace)} ` +
     `or in the dashboard, or leave them: they are dropped once offered to you and ${ttl} days old.`
   );
 }
@@ -178,9 +181,9 @@ function savedRow(proposal, n, ref) {
 }
 
 /** `list --json`'s answer and the list it saves, from a `memory.proposals`
- *  page. A row's `content_sha256` is the stored hash of its whole value, which
- *  an accept binds, however much of it the preview shows. */
-export function buildList(page) {
+ *  page of `namespace`. A row's `content_sha256` is the stored hash of its whole
+ *  value, which an accept binds, however much of it the preview shows. */
+export function buildList(page, namespace) {
   const out = { header: "", waiting: 0, shown: 0, rows: [], legend: "", sensitive: "", empty: "", unavailable: "" };
   if (!supports(page)) return { out: { ...out, unavailable: UNSUPPORTED }, saved: null };
   const proposals = Array.isArray(page.proposals) ? page.proposals : [];
@@ -204,7 +207,7 @@ export function buildList(page) {
     shown: rows.length,
     // The server's legend covers its whole page; print it only above a shown row's label.
     legend: shown.some((p) => p.label) && typeof page.legend === "string" ? page.legend : "",
-    sensitive: sensitiveLine(sensitive, Number(page.capture_ttl_days) || 0),
+    sensitive: sensitiveLine(sensitive, Number(page.capture_ttl_days) || 0, namespace),
   });
   return { out, saved: { rows, sensitive } };
 }
@@ -220,7 +223,7 @@ async function list(ctx) {
     ...(before ? { offered_before: before } : {}),
   });
   if (!ok(res)) return finish(SILENT, 1);
-  const { out, saved } = buildList(res.body);
+  const { out, saved } = buildList(res.body, ctx.scope.namespace);
   const now = Date.now();
   updateEntry(ctx.key, { listed_at: now, last_list: saved ? { at: now, ...saved } : null });
   return finish(JSON.stringify(out, null, 2), 0);
@@ -254,8 +257,9 @@ export function parseDecisions(text) {
 }
 
 /** The line of the first problem that stops an apply before anything is sent
- *  (E1–E7), or "" when the decisions can be applied to `list`. */
-export function refusal(decisions, list, now = Date.now()) {
+ *  (E1–E7), or "" when the decisions can be applied to `list`, which was listed
+ *  in `namespace`. */
+export function refusal(decisions, list, namespace, now = Date.now()) {
   if (!list || !Array.isArray(list.rows) || !(now - (list.at || 0) < LIST_TTL_MS)) {
     return "Not applied: no list from the last 2 hours; run list again and show it.";
   }
@@ -266,7 +270,9 @@ export function refusal(decisions, list, now = Date.now()) {
   const every = [...Object.values(kinds).flat(), ...(s.keep || []), ...(s.drop || []), ...(s.edit || [])];
   for (const ref of every) {
     if (byRef.has(ref)) continue; // a shown row's key may also be a sensitive row's
-    if (sensitive.has(ref)) return `Not applied: ${ref} is sensitive; review it with loom proposals show ${ref}.`;
+    if (sensitive.has(ref)) {
+      return `Not applied: ${ref} is sensitive; review it with ${showCommand(ref, namespace)} or in the dashboard.`;
+    }
     return `Not applied: ${ref} was not in the last list; run list again.`;
   }
   const kindsOf = new Map();
@@ -515,7 +521,7 @@ async function apply(ctx, stdinText) {
   const decisions = parseDecisions(stdinText);
   if (!decisions) return finish("Not applied: the input is not what apply reads; see apply --help.", 2);
   const list = ctx.entry.last_list;
-  const refused = refusal(decisions, list);
+  const refused = refusal(decisions, list, ctx.scope.namespace);
   if (refused) return finish(refused, 2);
   const byRef = new Map(list.rows.map((row) => [row.ref, row]));
   const named = new Set([...decisions.keep, ...decisions.drop, ...Object.keys(decisions.edit)]);

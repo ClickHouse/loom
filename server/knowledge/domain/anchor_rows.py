@@ -112,6 +112,14 @@ def tombstones(rows: Sequence[AnchorRow], at: datetime, *, actor: str) -> list[A
     ]
 
 
+def is_companion(row: Mapping[str, Any]) -> bool:
+    """A per-section row of a frontmatter file anchor: its document-level row raises the
+    move or the removal, once."""
+    return bool(
+        row["channel"] == "frontmatter" and row["kind"] == "file" and row["section_key"] != ""
+    )
+
+
 def full_key(row: Mapping[str, Any]) -> tuple[str, ...]:
     """The row's sort key: one anchor at one place of the code."""
     return tuple(str(row[k]) for k in KEY)

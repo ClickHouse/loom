@@ -3699,6 +3699,26 @@ class OrgOps:
             "_ops.OrgRetentionOutput", await self._agent.call("org.set_retention", body, **options)
         )
 
+    async def sso_delete(
+        self, body: _ops.OrgSsoDeleteBody | None = None, /, **options: Any
+    ) -> _ops.OrgSsoDeleteOutput:
+        """`org.sso.delete`."""
+        return cast(
+            "_ops.OrgSsoDeleteOutput", await self._agent.call("org.sso.delete", body, **options)
+        )
+
+    async def sso_get(
+        self, body: _ops.OrgSsoGetBody | None = None, /, **options: Any
+    ) -> _ops.OrgSsoGetOutput:
+        """`org.sso.get`."""
+        return cast("_ops.OrgSsoGetOutput", await self._agent.call("org.sso.get", body, **options))
+
+    async def sso_set(
+        self, body: _ops.OrgSsoSetBody | None = None, /, **options: Any
+    ) -> _ops.OrgSsoSetOutput:
+        """`org.sso.set`."""
+        return cast("_ops.OrgSsoSetOutput", await self._agent.call("org.sso.set", body, **options))
+
     async def update(
         self, body: _ops.OrgUpdateBody | None = None, /, **options: Any
     ) -> _ops.OrgClaimed:

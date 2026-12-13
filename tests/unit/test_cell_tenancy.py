@@ -2577,7 +2577,11 @@ def test_jit_writes_no_account_in_an_org_the_cell_does_not_hold(
         AsyncMock(side_effect=errors.BackendUnavailableError("placed at attach")),
     )
     with pytest.raises(errors.BackendUnavailableError):
-        asyncio.run(jit._provision_jit("acme-jit", "alice@acme.test", "alice"))
+        asyncio.run(
+            jit._provision_jit(
+                "acme-jit", "alice@acme.test", "alice", tags=[jit.JIT_TAG], connection_org=""
+            )
+        )
     assert written == []
 
 

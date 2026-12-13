@@ -616,6 +616,30 @@ def test_second_import_is_all_duplicate(
     assert len(srv.rows) == 3
 
 
+# What an import prints for the turns it stored whose embed failed.
+REIMPORT_EMBEDS = (
+    "1 turn(s) not searchable by meaning (embed failed), only by words: "
+    "run the same command again, within the namespace's retention, to embed them"
+)
+
+
+def test_an_import_names_the_turns_whose_embed_failed_and_the_rerun_that_embeds_them(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a session import hides the turns it stored without a search vector,
+    counts a turn that is never embedded (a high-sensitivity one), leaves out a duplicate
+    whose embed failed again, or does not say that the same command embeds them."""
+    srv.not_indexed = {"assistant": "embed_failed", "user": "high_sensitivity"}
+    _claude(home, THREE, datetime.now(UTC) - timedelta(days=1))
+    for stored in ("3 new, 0 already stored", "0 new, 3 already stored"):
+        assert _run("--discover", *APPLY) == 0
+        out = _out(capsys)
+        line = f"[1/1] claude-code s1: {stored}, 0 skipped, 1 not searchable by meaning"
+        assert f"{line} (embed failed)" in out
+        done = next(i for i, x in enumerate(out) if x.startswith("✓ imported"))
+        assert out[done + 1] == REIMPORT_EMBEDS
+
+
 def test_jsonl_file_import_sends_source_timestamps(
     home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:

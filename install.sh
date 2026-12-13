@@ -726,6 +726,11 @@ main() {
     fi
   }
 
+  # Codex plugins take no install options: the URL is fixed in the plugin.
+  codex_fixed_url() {
+    printf 'Codex: the Loom plugin from ClickHouse/loom always uses %s; to reach %s, see https://github.com/%s/blob/main/docs/features/integrations/codex.md\n' "$default_url" "$server_url" "$REPOSITORY"
+  }
+
   # Agents on this machine, connected the way the README does it, with no token:
   # only a server without sign-in takes that. LOOM_CONNECT=none looks for none.
   agents=
@@ -754,16 +759,16 @@ main() {
       elif claude_plugin_is loom@loom enabled; then
         # Checked first: beside clickhouse-loom@loom, this one loads too. One
         # disabled or failed to load loads nothing and is left to the branches below.
-        printf 'Claude Code: loom@loom is installed already and is left as it is; beside clickhouse-loom@loom, both load. To use this server (its options do not carry over): `claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=%s"`. If your organization'"'"'s policy keeps clickhouse-loom@loom off, ask whoever sets the managed settings to turn it on first, or the move leaves no plugin.\n' "$claude_endpoint"
+        printf 'Claude Code: loom@loom is installed already and is left as it is; beside clickhouse-loom@loom, both load. To use this server: `claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=%s"`, with a `--config` for each other option that was set, `token=…` too if one was set (the uninstall deletes them). If your organization'"'"'s policy keeps clickhouse-loom@loom off, ask whoever sets the managed settings to turn it on first, or the move leaves no plugin.\n' "$claude_endpoint"
         kept=1
       elif grep -Eq '(^|[[:space:]])clickhouse-loom@loom$' "$tmp_dir/claude.plugins"; then
         if claude_plugin_is clickhouse-loom@loom enabled; then
           printf 'Claude Code: the Loom plugin is installed already; `claude mcp list` shows the server it uses, and `claude plugin install clickhouse-loom@loom --config "server_url=%s"` points it here\n' "$claude_endpoint"
         elif claude_plugin_is clickhouse-loom@loom disabled; then
-          printf 'Claude Code: the Loom plugin is installed but disabled, so it loads nothing; `claude plugin enable clickhouse-loom@loom` turns it on (unless your organization'"'"'s policy blocks it: then only whoever sets the managed settings can), and `claude plugin install clickhouse-loom@loom --config "server_url=%s"` points it here\n' "$claude_endpoint"
+          printf 'Claude Code: the Loom plugin is installed but disabled, so it loads nothing; `claude plugin enable clickhouse-loom@loom` turns it on (unless your organization'"'"'s policy blocks it: then ask whoever sets the managed settings to turn it on), and `claude plugin install clickhouse-loom@loom --config "server_url=%s"` points it here\n' "$claude_endpoint"
         else
           # Failed to load: enabling does not repair it, a reinstall does.
-          printf 'Claude Code: the Loom plugin is installed but failed to load (`claude plugin list` says why); to reinstall it for this server: `claude plugin marketplace update loom && claude plugin uninstall clickhouse-loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=%s"`\n' "$claude_endpoint"
+          printf 'Claude Code: the Loom plugin is installed but failed to load (`claude plugin list` says why); to reinstall it for this server: `claude plugin marketplace update loom && claude plugin uninstall clickhouse-loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=%s"`, with a `--config` for each other option that was set, `token=…` too if one was set (the uninstall deletes them)\n' "$claude_endpoint"
         fi
         old_plugin_hint
         kept=1
@@ -793,18 +798,25 @@ main() {
     if considered codex && command -v codex >/dev/null 2>&1; then
       codex_config="${CODEX_HOME:-${HOME:-}/.codex}/config.toml"
       # The STATUS column of `codex plugin list`: "installed, enabled", "installed,
-      # disabled" or, with only the marketplace added, "not installed".
+      # disabled" or, with only the marketplace added, "not installed". It lists
+      # loom@loom only while its marketplace is there, so for a disabled one the
+      # plugin add alone is enough.
       if ! bounded 60 codex plugin list >"$tmp_dir/codex.plugins"; then
         printf 'Codex: could not list its plugins (above), so it is left as it is\n'
       elif [ "$(awk '$1 == "loom@loom" { print $2; exit }' "$tmp_dir/codex.plugins")" = installed, ]; then
-        printf 'Codex: the Loom plugin is installed already; `codex plugin list` shows whether it is enabled\n'
+        if [ "$(awk '$1 == "loom@loom" { print $3; exit }' "$tmp_dir/codex.plugins")" = disabled ]; then
+          printf 'Codex: the Loom plugin is installed but disabled, so it loads nothing; `codex plugin add loom@loom` turns it on\n'
+        else
+          printf 'Codex: the Loom plugin is installed already\n'
+        fi
+        # An [mcp_servers.loom] entry replaces the plugin's, so it is set up already.
+        [ "$server_url" = "$default_url" ] || grep -Eq '^[[:space:]]*\[mcp_servers\.("loom"|loom)\]' "$codex_config" 2>/dev/null || codex_fixed_url
         kept=1
-      elif grep -q '^\[mcp_servers\.loom\]' "$codex_config" 2>/dev/null; then
+      elif grep -Eq '^[[:space:]]*\[mcp_servers\.("loom"|loom)\]' "$codex_config" 2>/dev/null; then
         printf 'Codex: a loom MCP server is set up already (%s)\n' "$codex_config"
         kept=1
       elif [ "$server_url" != "$default_url" ]; then
-        # Codex plugins take no install options: the URL is fixed in the plugin.
-        printf 'Codex: its Loom plugin always uses %s; to reach %s, see https://github.com/%s/blob/main/docs/features/integrations/codex.md\n' "$default_url" "$server_url" "$REPOSITORY"
+        codex_fixed_url
       elif wants Codex; then
         bounded 300 codex plugin marketplace add ClickHouse/loom >/dev/null || true
         if bounded 60 codex plugin add loom@loom >/dev/null; then

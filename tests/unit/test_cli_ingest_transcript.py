@@ -99,6 +99,27 @@ def test_reingesting_an_edited_file_adds_only_the_new_turns(
     assert {b["content"] for b in server.rows.values()} == {"hi", "wait", "ok", "bye"}
 
 
+def test_an_appended_file_names_the_turns_whose_embed_failed_as_found_by_words_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a JSON or markdown file's import hides the turns it stored without a
+    search vector, counts a turn that is never embedded, or says a re-run embeds them: a
+    re-sent conversation.append never does."""
+    server = _ImportServer()
+    server.not_indexed = {"assistant": "embed_failed", "user": "high_sensitivity"}
+    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    src = tmp_path / "chat.json"
+    _write(src, [("user", "hi"), ("assistant", "ok")])
+    assert shell._cmd_ingest_transcript(_args(src)) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("✓ ingested 2 turns into thread ")
+    assert out[1] == (
+        "1 turn(s) not searchable by meaning (embed failed), only by words: "
+        "a re-run does not embed them"
+    )
+    assert out[2].startswith("undo: ")
+
+
 def test_the_default_thread_is_the_resolved_path_and_the_flag_wins(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

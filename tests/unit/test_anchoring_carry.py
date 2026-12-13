@@ -1,0 +1,261 @@
+"""A move carries a document's code state to where it went, and a restore revives the code
+state its delete left: the anchor rows, the parse record and the open marks, in one wave.
+A failure of either leaves the move or the restore standing.
+
+A defect these fail on: a restore that revives nothing when its delete's effects ran in
+the second after the one the document's tombstone was stored in (that column keeps
+seconds, the effects' tombstones milliseconds), one that revives a row an earlier text
+change tombstoned or an episode an older delete closed, one that revives a parse record
+whose anchors the tombstone purge took (the record would read current with none), a
+carried mark that keeps its old address, and a carry that fails the move it follows."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import replace
+from datetime import datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.knowledge.app import anchoring, document_effects
+from server.knowledge.app.document_effects import WriteContext
+from server.knowledge.app.mark_writes import WavePlan
+from server.knowledge.domain import marks
+from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row
+from server.knowledge.domain.marks import Close, Mark, PartChange
+from server.knowledge.store import document_marks
+from server.knowledge.store.documents import DocumentRow
+
+pytestmark = pytest.mark.document_anchors
+
+ORG = "acme"
+NS, URI = "docs", "doc://guide.md"
+OPENED = datetime(2026, 11, 2, 9)
+# the delete's clock read and the instant its effects ran: in the next second
+DELETED = datetime(2026, 11, 2, 12, 0, 0, 950_000)
+EFFECTS = datetime(2026, 11, 2, 12, 0, 1, 20_000)
+RESTORED_AT = datetime(2026, 11, 3, 8)
+
+
+def _doc(**fields: Any) -> DocumentRow:
+    base: dict[str, Any] = {
+        "org": ORG,
+        "namespace": NS,
+        "source_uri": URI,
+        "doc_id": "d1",
+        "content": "# Guide\n",
+        "version": 10,
+        "ingested_at": OPENED,
+        "actor": "human:ada",
+        "revision": 3,
+    }
+    return DocumentRow(**(base | fields))
+
+
+def _row(key: str, tombstoned_at: datetime | None, **fields: Any) -> AnchorRow:
+    return anchor_row(
+        version=100,
+        org=ORG,
+        namespace=NS,
+        source_uri=URI,
+        anchor_key=key,
+        code_namespace="acme-billing",
+        path="src/billing.py",
+        qualified_name="charge",
+        anchored_commit="a" * 40,
+        baseline_commit="a" * 40,
+        tombstoned_at=tombstoned_at,
+        **fields,
+    )
+
+
+def _mark(key: str, mark_id: str) -> Mark:
+    change = PartChange(
+        key=key,
+        kind="symbol",
+        channel="inline",
+        declared="src/billing.py#charge",
+        state="changed",
+        change_kind="body",
+        commit="c" * 40,
+        author="ada",
+        place=None,
+        was=None,
+        repo_id="0123456789",
+        code_namespace="acme-billing",
+    )
+    m = marks.raise_parts(
+        None,
+        [change],
+        namespace=NS,
+        source_uri=URI,
+        cause="code",
+        section_key="s1",
+        section_path=("Guide",),
+        section_sha256="h1",
+        at=OPENED,
+        mark_id=mark_id,
+    )
+    assert m is not None
+    return replace(m, version=7)
+
+
+def _closed(m: Mark, how: str, at: datetime) -> Mark:
+    close = Close(how=how, by="human:ada", by_kind="person", channel="", at=at)  # type: ignore[arg-type]
+    out = marks.close_parts(m, {p["key"] for p in m.parts}, close)
+    assert out is not None
+    return out
+
+
+def _record(tombstoned_at: datetime | None) -> dict[str, Any]:
+    return {
+        "org": ORG,
+        "namespace": NS,
+        "source_uri": URI,
+        "doc_version": 9,
+        "repo_ids": ["0123456789"],
+        "tombstoned_at": tombstoned_at,
+        "version": 200,
+    }
+
+
+@pytest.fixture
+def waves(monkeypatch: pytest.MonkeyPatch) -> list[WavePlan]:
+    written: list[WavePlan] = []
+
+    async def write_wave(plan: WavePlan, *, at: datetime | None = None) -> None:
+        written.append(plan)
+
+    monkeypatch.setattr(anchoring, "write_wave", write_wave)
+    return written
+
+
+def _held(
+    monkeypatch: pytest.MonkeyPatch,
+    rec: dict[str, Any] | None,
+    rows: list[AnchorRow],
+    open_marks: Sequence[Mark] = (),
+    history: Sequence[Mark] = (),
+) -> None:
+    async def held(org: str, ns: str, uri: str, *, with_tombstones: bool) -> Any:
+        kept = [r for r in rows if with_tombstones or r["tombstoned_at"] is None]
+        return rec, kept, list(open_marks)
+
+    async def closed_by_delete(org: str, ns: str, uri: str, at: datetime, **_: Any) -> list[Mark]:
+        # the statement's filter: the episodes closed `document_deleted` at that instant
+        return [m for m in history if (m.closed_how, m.closed_at) == ("document_deleted", at)]
+
+    monkeypatch.setattr(anchoring, "_held_state", held)
+    monkeypatch.setattr(document_marks, "closed_by_delete", closed_by_delete)
+
+
+async def test_a_restore_revives_what_its_delete_left_when_the_effects_ran_a_second_later(
+    monkeypatch: pytest.MonkeyPatch, waves: list[WavePlan]
+) -> None:
+    """The document's tombstone keeps 12:00:00 (the delete read 12:00:00.950), its effects
+    tombstoned at 12:00:01.020: exactly what those effects wrote comes back."""
+    deleted_row = _row("k1", EFFECTS)
+    text_change = _row("k0", DELETED - timedelta(milliseconds=650))  # an earlier write's
+    by_delete = _closed(_mark("k1", "e1"), "document_deleted", EFFECTS)
+    by_text = _closed(_mark("k2", "e2"), "text_changed", EFFECTS)
+    by_older_delete = _closed(_mark("k3", "e3"), "document_deleted", OPENED)
+    _held(
+        monkeypatch,
+        _record(EFFECTS),
+        [deleted_row, text_change],
+        history=[by_delete, by_text, by_older_delete],
+    )
+    tomb = _doc(superseded_at=DELETED.replace(microsecond=0))
+    restored = _doc(version=12, agent="w", user_id="ada")
+    await anchoring.revive(tomb, restored, actor="human:ada", at=RESTORED_AT)
+    (wave,) = waves
+    (row,) = wave.anchors
+    assert (row["anchor_key"], row["tombstoned_at"]) == ("k1", None)
+    assert row["baseline_commit"] == "a" * 40 and row["version"] > deleted_row["version"]
+    (rec,) = wave.parses
+    assert (rec["tombstoned_at"], rec["doc_version"]) == (None, 12)
+    (t,) = wave.marks.transitions
+    assert (t.before, t.after.mark_id, t.after.open) == (None, "e1", True)
+    assert t.identity == document_marks.DocIdentity("w", "ada", "-")
+    assert [p["closed_at"] for p in t.after.parts] == [None]
+    assert wave.touched == {(ORG, "acme-billing")}
+
+
+async def test_a_record_an_older_delete_tombstoned_revives_nothing(
+    monkeypatch: pytest.MonkeyPatch, waves: list[WavePlan]
+) -> None:
+    """A record tombstoned before the document's own tombstone is an older delete's (this
+    delete's effects did not run): nothing of it comes back, and nothing once purged."""
+    older = DELETED - timedelta(days=1)
+    _held(
+        monkeypatch,
+        _record(older),
+        [_row("k1", older)],
+        history=[_closed(_mark("k1", "e1"), "document_deleted", older)],
+    )
+    tomb = _doc(superseded_at=DELETED.replace(microsecond=0))
+    await anchoring.revive(tomb, _doc(version=12), actor="human:ada", at=RESTORED_AT)
+    _held(monkeypatch, None, [], history=[_closed(_mark("k1", "e1"), "document_deleted", EFFECTS)])
+    await anchoring.revive(tomb, _doc(version=12), actor="human:ada", at=RESTORED_AT)
+    assert waves == []
+
+
+async def test_a_restore_near_the_tombstone_purge_revives_nothing(
+    monkeypatch: pytest.MonkeyPatch, waves: list[WavePlan]
+) -> None:
+    """Six days after the delete the purge, paging each table on its own, may have taken
+    the anchors and left the record: nothing comes back, and the restore's effects parse
+    the text again. A second sooner, all of it is still there and comes back."""
+    history = [_closed(_mark("k1", "e1"), "document_deleted", EFFECTS)]
+    tomb = _doc(superseded_at=DELETED.replace(microsecond=0))
+    _held(monkeypatch, _record(EFFECTS), [], history=history)  # the anchors were purged
+    await anchoring.revive(
+        tomb, _doc(version=12), actor="human:ada", at=EFFECTS + timedelta(days=6)
+    )
+    assert waves == []
+    _held(monkeypatch, _record(EFFECTS), [_row("k1", EFFECTS)], history=history)
+    sooner = EFFECTS + timedelta(days=6, seconds=-1)
+    await anchoring.revive(tomb, _doc(version=12), actor="human:ada", at=sooner)
+    (wave,) = waves
+    assert ([r["anchor_key"] for r in wave.anchors], len(wave.parses)) == (["k1"], 1)
+
+
+async def test_a_move_carries_rows_record_and_open_marks_where_it_went(
+    monkeypatch: pytest.MonkeyPatch, waves: list[WavePlan]
+) -> None:
+    live = _row("k1", None, mark_id="e1")
+    open_mark = _mark("k1", "e1")
+    _held(monkeypatch, _record(None), [live], open_marks=[open_mark])
+    dst = _doc(namespace="notes", version=20)
+    await anchoring.carry_code_state(_doc(), dst, actor="human:ada", at=RESTORED_AT)
+    (wave,) = waves
+    copy, tomb = wave.anchors
+    assert (copy["namespace"], copy["source_uri"], copy["tombstoned_at"]) == ("notes", URI, None)
+    assert copy["baseline_commit"] == "a" * 40
+    assert (tomb["namespace"], tomb["tombstoned_at"]) == (NS, RESTORED_AT)
+    carried, closed = wave.marks.transitions
+    assert carried.before is None and carried.after.namespace == "notes"
+    assert carried.after.mark_id != "e1" and copy["mark_id"] == carried.after.mark_id
+    assert (closed.before, closed.after.closed_how) == (open_mark, "moved")
+    (rec,) = wave.parses
+    assert (rec["namespace"], rec["doc_version"]) == ("notes", 20)
+    assert wave.marks.raised == 0  # a carried mark opens no part
+
+
+async def test_a_failed_carry_leaves_the_write_standing_counted_deferred(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counted: list[str] = []
+
+    async def fails() -> None:
+        raise RuntimeError("ClickHouse is down")
+
+    monkeypatch.setattr(
+        document_effects,
+        "record_document_anchoring",
+        lambda *, outcome, **_: counted.append(outcome),
+    )
+    ctx = WriteContext(ORG, NS, URI, "knowledge.restore", "human:ada", None, _doc())
+    await document_effects.guarded(fails(), ctx)
+    assert counted == ["deferred"]

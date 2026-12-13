@@ -4060,6 +4060,7 @@ type ConversationDeleteOutput struct {
 type ConversationEntry struct {
 	MsgID     string                     `json:"msg_id"`
 	Agent     *string                    `json:"agent,omitempty"`
+	By        *string                    `json:"by,omitempty"`
 	Role      string                     `json:"role"`
 	Content   string                     `json:"content"`
 	Reasoning string                     `json:"reasoning"`
@@ -7090,23 +7091,24 @@ type KnowledgeAddInput struct {
 
 // KnowledgeAddOutput is the response from knowledge.add.
 type KnowledgeAddOutput struct {
-	IgnoredArgs    *[]string                 `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string        `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                     `json:"mirrored,omitempty"`
-	Degraded       *[]string                 `json:"degraded,omitempty"`
-	Outcome        Optional[string]          `json:"outcome,omitempty"`
-	Revision       Optional[int64]           `json:"revision,omitempty"`
-	Written        Optional[bool]            `json:"written,omitempty"`
-	Conflict       *bool                     `json:"conflict,omitempty"`
-	Current        Optional[DocumentCurrent] `json:"current,omitempty"`
-	Note           *string                   `json:"note,omitempty"`
-	DocID          string                    `json:"doc_id"`
-	ChunksCreated  int64                     `json:"chunks_created"`
-	EmbeddingModel string                    `json:"embedding_model"`
-	EmbeddingDim   int64                     `json:"embedding_dim"`
-	Namespace      *string                   `json:"namespace,omitempty"`
-	SourceURI      *string                   `json:"source_uri,omitempty"`
-	AnchorWarnings *[]AnchorWarningOut       `json:"anchor_warnings,omitempty"`
+	IgnoredArgs       *[]string                 `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string        `json:"did_you_mean,omitempty"`
+	Mirrored          *bool                     `json:"mirrored,omitempty"`
+	Degraded          *[]string                 `json:"degraded,omitempty"`
+	Outcome           Optional[string]          `json:"outcome,omitempty"`
+	Revision          Optional[int64]           `json:"revision,omitempty"`
+	Written           Optional[bool]            `json:"written,omitempty"`
+	Conflict          *bool                     `json:"conflict,omitempty"`
+	Current           Optional[DocumentCurrent] `json:"current,omitempty"`
+	Note              *string                   `json:"note,omitempty"`
+	DocID             string                    `json:"doc_id"`
+	ChunksCreated     int64                     `json:"chunks_created"`
+	EmbeddingModel    string                    `json:"embedding_model"`
+	EmbeddingDim      int64                     `json:"embedding_dim"`
+	Namespace         *string                   `json:"namespace,omitempty"`
+	SourceURI         *string                   `json:"source_uri,omitempty"`
+	AnchorWarnings    *[]AnchorWarningOut       `json:"anchor_warnings,omitempty"`
+	PropertiesSkipped *[]string                 `json:"properties_skipped,omitempty"`
 }
 
 // KnowledgeBulkAddInput is the request to knowledge.bulk_add.
@@ -7172,14 +7174,15 @@ type KnowledgeBulkEntry struct {
 
 // KnowledgeBulkEntryOutcome is a model used by Loom operations.
 type KnowledgeBulkEntryOutcome struct {
-	SourceURI      string                          `json:"source_uri"`
-	Outcome        string                          `json:"outcome"`
-	Revision       int64                           `json:"revision"`
-	Written        bool                            `json:"written"`
-	Conflict       *bool                           `json:"conflict,omitempty"`
-	Current        Optional[DocumentCurrent]       `json:"current,omitempty"`
-	Refused        Optional[KnowledgeEntryRefusal] `json:"refused,omitempty"`
-	AnchorWarnings *[]AnchorWarningOut             `json:"anchor_warnings,omitempty"`
+	SourceURI         string                          `json:"source_uri"`
+	Outcome           string                          `json:"outcome"`
+	Revision          int64                           `json:"revision"`
+	Written           bool                            `json:"written"`
+	Conflict          *bool                           `json:"conflict,omitempty"`
+	Current           Optional[DocumentCurrent]       `json:"current,omitempty"`
+	Refused           Optional[KnowledgeEntryRefusal] `json:"refused,omitempty"`
+	AnchorWarnings    *[]AnchorWarningOut             `json:"anchor_warnings,omitempty"`
+	PropertiesSkipped *[]string                       `json:"properties_skipped,omitempty"`
 }
 
 // KnowledgeBulkEntryResult is a model used by Loom operations.
@@ -7563,6 +7566,7 @@ type KnowledgeGetOutput struct {
 	Found            bool                                 `json:"found"`
 	SourceURI        string                               `json:"source_uri"`
 	Title            Optional[string]                     `json:"title,omitempty"`
+	Description      Optional[string]                     `json:"description,omitempty"`
 	Content          Optional[string]                     `json:"content,omitempty"`
 	LineCount        Optional[int64]                      `json:"line_count,omitempty"`
 	Tags             Optional[[]string]                   `json:"tags,omitempty"`
@@ -7577,6 +7581,7 @@ type KnowledgeGetOutput struct {
 	ContentSHA256    Optional[string]                     `json:"content_sha256,omitempty"`
 	SourceLink       Optional[string]                     `json:"source_link,omitempty"`
 	SourceModifiedAt Optional[string]                     `json:"source_modified_at,omitempty"`
+	Properties       Optional[map[string]string]          `json:"properties,omitempty"`
 	AsRecorded       *string                              `json:"as_recorded,omitempty"`
 	Passages         Optional[[]DocumentPassage]          `json:"passages,omitempty"`
 	DocVersion       Optional[int64]                      `json:"doc_version,omitempty"`
@@ -7738,22 +7743,23 @@ type KnowledgeInspectOutput struct {
 
 // KnowledgeListEntry is a model used by Loom operations.
 type KnowledgeListEntry struct {
-	Namespace        *string          `json:"namespace,omitempty"`
-	SourceURI        *string          `json:"source_uri,omitempty"`
-	Title            *string          `json:"title,omitempty"`
-	Description      *string          `json:"description,omitempty"`
-	Tags             *[]string        `json:"tags,omitempty"`
-	IngestedAt       *string          `json:"ingested_at,omitempty"`
-	ChunkCount       *int64           `json:"chunk_count,omitempty"`
-	Superseded       *bool            `json:"superseded,omitempty"`
-	HasBlob          *bool            `json:"has_blob,omitempty"`
-	BlobSize         *int64           `json:"blob_size,omitempty"`
-	BlobContentType  *string          `json:"blob_content_type,omitempty"`
-	OriginalFilename *string          `json:"original_filename,omitempty"`
-	ContentPreview   *string          `json:"content_preview,omitempty"`
-	SourceLink       Optional[string] `json:"source_link,omitempty"`
-	SourceModifiedAt Optional[string] `json:"source_modified_at,omitempty"`
-	AnchorWarnings   *int64           `json:"anchor_warnings,omitempty"`
+	Namespace        *string                     `json:"namespace,omitempty"`
+	SourceURI        *string                     `json:"source_uri,omitempty"`
+	Title            *string                     `json:"title,omitempty"`
+	Description      *string                     `json:"description,omitempty"`
+	Tags             *[]string                   `json:"tags,omitempty"`
+	IngestedAt       *string                     `json:"ingested_at,omitempty"`
+	ChunkCount       *int64                      `json:"chunk_count,omitempty"`
+	Superseded       *bool                       `json:"superseded,omitempty"`
+	HasBlob          *bool                       `json:"has_blob,omitempty"`
+	BlobSize         *int64                      `json:"blob_size,omitempty"`
+	BlobContentType  *string                     `json:"blob_content_type,omitempty"`
+	OriginalFilename *string                     `json:"original_filename,omitempty"`
+	ContentPreview   *string                     `json:"content_preview,omitempty"`
+	SourceLink       Optional[string]            `json:"source_link,omitempty"`
+	SourceModifiedAt Optional[string]            `json:"source_modified_at,omitempty"`
+	AnchorWarnings   *int64                      `json:"anchor_warnings,omitempty"`
+	Properties       Optional[map[string]string] `json:"properties,omitempty"`
 }
 
 // KnowledgeListInput is the request to knowledge.list.
@@ -7768,6 +7774,7 @@ type KnowledgeListInput struct {
 	Until             Optional[string]   `json:"until,omitempty"`
 	URIPrefix         *[]string          `json:"uri_prefix,omitempty"`
 	IncludeSuperseded *bool              `json:"include_superseded,omitempty"`
+	PropertyEquals    *map[string]string `json:"property_equals,omitempty"`
 	Order             *string            `json:"order,omitempty"`
 	Limit             *int64             `json:"limit,omitempty"`
 	Cursor            Optional[string]   `json:"cursor,omitempty"`
@@ -9259,6 +9266,7 @@ type KnowledgeUpsertOutput struct {
 	Namespace           *string                   `json:"namespace,omitempty"`
 	SourceURI           *string                   `json:"source_uri,omitempty"`
 	AnchorWarnings      *[]AnchorWarningOut       `json:"anchor_warnings,omitempty"`
+	PropertiesSkipped   *[]string                 `json:"properties_skipped,omitempty"`
 }
 
 // KnowledgeVectorSearchSetInput is the request to knowledge.vector_search_set.
@@ -14307,6 +14315,80 @@ type OrgSetRetentionInput struct {
 
 // OrgSetRetentionOutput is the response from org.set_retention.
 type OrgSetRetentionOutput = OrgRetentionOutput
+
+// OrgSsoConnection is a model used by Loom operations.
+type OrgSsoConnection struct {
+	ConnectionID     string   `json:"connection_id"`
+	Issuer           string   `json:"issuer"`
+	ClientID         string   `json:"client_id"`
+	EmailDomains     []string `json:"email_domains"`
+	JitRole          string   `json:"jit_role"`
+	AdminGroup       string   `json:"admin_group"`
+	Enabled          bool     `json:"enabled"`
+	Version          int64    `json:"version"`
+	Serving          bool     `json:"serving"`
+	NotServingReason string   `json:"not_serving_reason"`
+}
+
+// OrgSsoDeleteInput is the request to org.sso.delete.
+type OrgSsoDeleteInput struct {
+	Org          string `json:"org"`
+	ConnectionID string `json:"connection_id"`
+}
+
+// OrgSsoDeleteOutput is the response from org.sso.delete.
+type OrgSsoDeleteOutput struct {
+	IgnoredArgs        *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored           *bool              `json:"mirrored,omitempty"`
+	Degraded           *[]string          `json:"degraded,omitempty"`
+	Deleted            bool               `json:"deleted"`
+	TakesEffectWithinS float64            `json:"takes_effect_within_s"`
+}
+
+// OrgSsoGetInput is the request to org.sso.get.
+type OrgSsoGetInput struct {
+	Org string `json:"org"`
+}
+
+// OrgSsoGetOutput is the response from org.sso.get.
+type OrgSsoGetOutput = OrgSsoOutput
+
+// OrgSsoOutput is a model used by Loom operations.
+type OrgSsoOutput struct {
+	IgnoredArgs        *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored           *bool              `json:"mirrored,omitempty"`
+	Degraded           *[]string          `json:"degraded,omitempty"`
+	Org                string             `json:"org"`
+	Connections        []OrgSsoConnection `json:"connections"`
+	TakesEffectWithinS float64            `json:"takes_effect_within_s"`
+}
+
+// OrgSsoSetInput is the request to org.sso.set.
+type OrgSsoSetInput struct {
+	Org          string             `json:"org"`
+	ConnectionID *string            `json:"connection_id,omitempty"`
+	Issuer       Optional[string]   `json:"issuer,omitempty"`
+	ClientID     Optional[string]   `json:"client_id,omitempty"`
+	ClientSecret *string            `json:"client_secret,omitempty"`
+	EmailDomains Optional[[]string] `json:"email_domains,omitempty"`
+	JitRole      Optional[string]   `json:"jit_role,omitempty"`
+	AdminGroup   Optional[string]   `json:"admin_group,omitempty"`
+	Enabled      Optional[bool]     `json:"enabled,omitempty"`
+}
+
+// OrgSsoSetOutput is the response from org.sso.set.
+type OrgSsoSetOutput struct {
+	IgnoredArgs        *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored           *bool              `json:"mirrored,omitempty"`
+	Degraded           *[]string          `json:"degraded,omitempty"`
+	Org                string             `json:"org"`
+	Connections        []OrgSsoConnection `json:"connections"`
+	TakesEffectWithinS float64            `json:"takes_effect_within_s"`
+	ConnectionID       string             `json:"connection_id"`
+}
 
 // OrgUpdateInput is the request to org.update.
 type OrgUpdateInput struct {

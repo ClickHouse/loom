@@ -24,6 +24,8 @@ from server.memory.app.run_feedback import ClaimBusyError
 from server.settings import settings
 from server.settings.catalog import StorageSettings
 from server.workers import child
+from tests.unit.pg_lock_fake import LockConn, Opens, idle_lock_sessions, idle_stack, short, until
+from tests.unit.pg_lock_fake import idle_locks as idle_locks
 from tests.unit.pg_pool_fake import FakePool
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -207,27 +209,39 @@ async def test_a_third_short_session_on_a_request_answers_overloaded(sessions, p
     # A cancelled holder gives its place back once its session is closed.
     holders[0].cancel()
     await asyncio.sleep(0.01)
-    assert sessions[0].closed and pg.pool_reading()["dedicated"]["short"] == {"in_use": 1, "max": 2}
+    assert sessions[0].closed and pg.pool_reading()["dedicated"]["short"] == {
+        "in_use": 1,
+        "max": 2,
+        "idle_locks": 0,
+    }
     leave.set()
     await holders[1]
-    assert pg.pool_reading()["dedicated"]["short"] == {"in_use": 0, "max": 2}
+    assert pg.pool_reading()["dedicated"]["short"] == {"in_use": 0, "max": 2, "idle_locks": 0}
 
 
 @pytest.mark.asyncio
 async def test_a_saga_opens_its_steps_on_its_one_reservation(sessions) -> None:
     async with pg.reserve_long():
-        assert pg.pool_reading()["dedicated"]["long"] == {"in_use": 1, "max": 1}
+        assert pg.pool_reading()["dedicated"]["long"] == {"in_use": 1, "max": 1, "idle_locks": 0}
         for _ in range(3):  # steps one after another, no second place
             async with pg.dedicated(session_class="long"):
-                assert pg.pool_reading()["dedicated"]["long"] == {"in_use": 1, "max": 1}
+                assert pg.pool_reading()["dedicated"]["long"] == {
+                    "in_use": 1,
+                    "max": 1,
+                    "idle_locks": 0,
+                }
         async with pg.dedicated(session_class="long"):
             with pytest.raises(RuntimeError):
                 async with pg.dedicated(session_class="long"):
                     pass
         # A short session is not the reservation's.
         async with pg.dedicated():
-            assert pg.pool_reading()["dedicated"]["short"] == {"in_use": 1, "max": 2}
-    assert pg.pool_reading()["dedicated"]["long"] == {"in_use": 0, "max": 1}
+            assert pg.pool_reading()["dedicated"]["short"] == {
+                "in_use": 1,
+                "max": 2,
+                "idle_locks": 0,
+            }
+    assert pg.pool_reading()["dedicated"]["long"] == {"in_use": 0, "max": 1, "idle_locks": 0}
     assert len(sessions) == 5
 
 
@@ -257,9 +271,13 @@ async def test_a_cancelled_step_keeps_the_reservation_until_its_session_is_gone(
     await asyncio.sleep(0.05)
     task.cancel()  # cancelled again, inside the close
     await asyncio.sleep(0.01)
-    assert task.done() and pg.pool_reading()["dedicated"]["long"] == {"in_use": 1, "max": 1}
+    assert task.done() and pg.pool_reading()["dedicated"]["long"] == {
+        "in_use": 1,
+        "max": 1,
+        "idle_locks": 0,
+    }
     await asyncio.sleep(0.25)
-    assert pg.pool_reading()["dedicated"]["long"] == {"in_use": 0, "max": 1}
+    assert pg.pool_reading()["dedicated"]["long"] == {"in_use": 0, "max": 1, "idle_locks": 0}
 
 
 @on_clock
@@ -420,6 +438,7 @@ async def test_every_session_sends_the_dead_client_checks(monkeypatch, sent) -> 
         assert pg.DEAD_CLIENT_CHECKS.items() <= startup.items(), startup
         assert startup["client_connection_check_interval"] == "10s"
         assert startup["tcp_keepalives_idle"] == "30"
+        assert startup["jit"] == "off"
 
 
 @pytest.mark.asyncio
@@ -452,6 +471,8 @@ def test_the_readings_carry_no_tenant() -> None:
         "overloaded_total",
     }
     assert set(reading["dedicated"]) == {"short", "long", "proof"}
+    for counts in reading["dedicated"].values():
+        assert set(counts) == {"in_use", "max", "idle_locks"}
 
 
 def test_no_reading_names_its_process(monkeypatch) -> None:
@@ -477,6 +498,12 @@ def test_no_reading_names_its_process(monkeypatch) -> None:
     (most,) = gauges["loom.pg.dedicated.max"]
     caps = {point.attributes["class"]: point.value for point in most(None)}
     assert caps == {"short": 3, "long": 2, "proof": 1}, caps
+    (idle,) = gauges["loom.pg.dedicated.idle_locks"]
+    assert {point.attributes["class"]: point.value for point in idle(None)} == {
+        "short": 0,
+        "long": 0,
+        "proof": 0,
+    }
 
 
 def test_a_process_with_a_postgres_dsn_exports_the_postgres_gauges(
@@ -525,9 +552,9 @@ def _calls(path: Path) -> list[str]:
 
 def test_every_postgres_connection_a_serving_process_opens_is_counted() -> None:
     """Outside the CLI and the router's own database, a Postgres connection opens in
-    `server/core/pg.py` alone, each site with its class: the pool and its connect hook,
-    the dedicated sessions (`pg.dedicated`) and the retirement proof. A new site needs a
-    class here and a term in the chart's budget (`loom.pgBudget`)."""
+    `server/core/pg.py` alone, each site with its class: the pool and its connect hook, the
+    dedicated sessions (`pg.dedicated`, `pg.lock_session`) and the retirement proof. A new
+    site needs a class here and a term in the chart's budget (`loom.pgBudget`)."""
     sites: dict[str, list[str]] = {}
     for path in sorted((ROOT / "server").rglob("*.py")):
         rel = path.relative_to(ROOT).as_posix()
@@ -541,7 +568,8 @@ def test_every_postgres_connection_a_serving_process_opens_is_counted() -> None:
             "asyncpg.create_pool",  # the pool
             "asyncpg.connect",  # connect_dedicated: short and long sessions
             "asyncpg.connect",  # retirement_settled: the proof slot
-            "connect_dedicated",  # _session, behind pg.dedicated: the only caller
+            "connect_dedicated",  # _session, behind pg.dedicated
+            "connect_dedicated",  # lock_session: a source write's lock, on a short place
         ]
     }
 
@@ -649,3 +677,134 @@ async def test_recovery_leaves_its_sagas_for_the_next_pass_while_the_long_sessio
     long.leave()
     await recovery.run_pass()
     assert resumed == rows
+
+
+@pytest.mark.asyncio
+async def test_idle_lock_sessions_hold_short_places(monkeypatch, idle_locks) -> None:
+    from server.observability import metrics_gauges
+
+    monkeypatch.setattr(settings, "pg_dedicated_max_sessions", 2)
+    Opens(monkeypatch)
+    await idle_lock_sessions(2)
+    assert short() == {"in_use": 2, "max": 2, "idle_locks": 2}
+    gauges: dict[str, Any] = {}
+
+    class _Meter:
+        def create_observable_gauge(self, *, name: str, callbacks: list[Any], **_: Any) -> None:
+            gauges[name] = callbacks
+
+    metrics_gauges._register_pg_pool_gauges(_Meter())
+    (idle,) = gauges["loom.pg.dedicated.idle_locks"]
+    by_class = {point.attributes["class"]: point.value for point in idle(None)}
+    assert by_class == {"short": 2, "long": 0, "proof": 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("waiter", ["capacity read", "lock"])
+async def test_a_release_gives_its_place_to_a_waiting_task(
+    monkeypatch, idle_locks, waiter: str
+) -> None:
+    monkeypatch.setattr(settings, "pg_dedicated_max_sessions", 2)
+    opens = Opens(monkeypatch)
+    leave = [asyncio.Event(), asyncio.Event()]
+    entered = asyncio.Semaphore(0)
+
+    async def hold(i: int) -> None:
+        async with pg.lock_session():
+            entered.release()
+            await leave[i].wait()
+
+    holders = [asyncio.create_task(hold(i)) for i in range(2)]
+    async with asyncio.timeout(5):
+        for _ in holders:
+            await entered.acquire()
+
+    async def wait_for_a_place() -> None:
+        async with pg.dedicated() if waiter == "capacity read" else pg.lock_session():
+            pass
+
+    waiting = asyncio.create_task(wait_for_a_place(), context=contextvars.Context())
+    await until(lambda: pg._class_places("short").waiters)
+    leave[0].set()
+    await holders[0]
+    await waiting  # the waiter got the place: no PgSessionBusyError
+    # Closed for the waiter, never kept idle while a task waits for its place.
+    assert opens.opened[0].closed and not opens.opened[0].terminated
+    assert len(opens.opened) == 3
+    leave[1].set()
+    await holders[1]
+
+
+@on_clock
+@pytest.mark.parametrize("others", ["idle", "live"])
+async def test_a_short_session_evicts_an_idle_lock_session_without_waiting(
+    monkeypatch, idle_locks, others: str, pg_clock
+) -> None:
+    monkeypatch.setattr(settings, "pg_dedicated_max_sessions", 2)
+    monkeypatch.setattr(settings, "pg_acquire_wait_ms", 250)
+    # A graceful close would take 5 s: an idle session is terminated instead.
+    opens = Opens(monkeypatch, LockConn(close_s=5.0), LockConn(close_s=5.0))
+    leave = asyncio.Event()
+    holders: list[asyncio.Task[None]] = []
+    if others == "idle":
+        await idle_lock_sessions(2)
+    else:
+        entered = asyncio.Semaphore(0)
+
+        async def hold() -> None:
+            async with pg.lock_session():
+                entered.release()
+                await leave.wait()
+
+        holders = [asyncio.create_task(hold()) for _ in range(2)]
+        async with asyncio.timeout(5):
+            for _ in holders:
+                await entered.acquire()
+    started = pg_clock()
+
+    async def capacity_read() -> float:
+        async with pg.dedicated():
+            assert short()["in_use"] == 2
+            return pg_clock() - started
+
+    if others == "live":
+        # Every place is in use by a live session: OVERLOADED, as before.
+        with pytest.raises(pg.PgSessionBusyError):
+            await asyncio.create_task(capacity_read(), context=_answering())
+        assert pg_clock() - started == pytest.approx(0.25)
+        leave.set()
+        await asyncio.gather(*holders)
+        return
+    assert await asyncio.create_task(capacity_read(), context=_answering()) < 0.25
+    oldest, newer = opens.opened[:2]
+    assert oldest.terminated and not oldest.closed
+    assert [entry.conn for entry in idle_stack()] == [newer]
+
+
+class _LosingPool(FakePool):
+    async def acquire(self, *, timeout: float) -> LockConn:  # noqa: ASYNC109 — asyncpg's API
+        await super().acquire(timeout=timeout)
+        return LockConn()
+
+    async def expire_connections(self) -> None:
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", [asyncpg.exceptions.ReadOnlySQLTransactionError, asyncpg.ConnectionDoesNotExistError]
+)
+async def test_a_lost_pooled_connection_drops_idle_lock_sessions(
+    monkeypatch, idle_locks, error: type[Exception]
+) -> None:
+    monkeypatch.setattr(settings, "pg_dedicated_max_sessions", 2)
+    opens = Opens(monkeypatch)
+    await idle_lock_sessions(2)
+    pools = weakref.WeakKeyDictionary({asyncio.get_running_loop(): _LosingPool()})
+    monkeypatch.setattr(pg, "_pools", pools)
+    with pytest.raises(error):
+        async with pg.connection():
+            raise error("a failover")
+    # No idle session from before the failover is reused.
+    assert not idle_stack() and all(conn.terminated for conn in opens.opened)
+    assert pg._class_places("short").in_use == 0

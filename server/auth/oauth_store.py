@@ -61,6 +61,10 @@ class Grant(TypedDict):
     held: NotRequired[dict[str, str]]
     # A refresh taken over from a process that died mid-spend.
     taken_over: NotRequired[bool]
+    # The org sign-in connection the session signed in through, and its issuer then
+    # (`server.auth.org_connections`); '' for the deployment's own sign-in.
+    connection_id: NotRequired[str]
+    connection_issuer: NotRequired[str]
 
 
 class Device(TypedDict):
@@ -82,6 +86,8 @@ class Device(TypedDict):
     address: str
     ticket: str
     held: NotRequired[dict[str, str]]
+    connection_id: NotRequired[str]
+    connection_issuer: NotRequired[str]
 
 
 class SessionRetired(Exception):
@@ -197,6 +203,8 @@ def _record(g: Grant | Device, fields: tuple[str, ...], spent: bool) -> dict[str
     record: dict[str, Any] = {f: g[f] for f in fields}  # type: ignore[literal-required]
     record["verified_email"] = g.get("verified_email", "")
     record["upstream_refresh"] = seal(UPSTREAM_PURPOSE, g["upstream_refresh"])
+    record["connection_id"] = g.get("connection_id", "")
+    record["connection_issuer"] = g.get("connection_issuer", "")
     return record | {"spent": spent, "nonce": claims.nonce()}
 
 
@@ -208,6 +216,8 @@ def _code(r: dict[str, Any]) -> Grant:
         | {
             "verified_email": r.get("verified_email", ""),
             "upstream_refresh": unseal(UPSTREAM_PURPOSE, r["upstream_refresh"]),
+            "connection_id": r.get("connection_id", ""),
+            "connection_issuer": r.get("connection_issuer", ""),
         },
     )
 
@@ -220,6 +230,8 @@ def _device(r: dict[str, Any]) -> Device:
         | {
             "verified_email": r.get("verified_email", ""),
             "upstream_refresh": unseal(UPSTREAM_PURPOSE, r["upstream_refresh"]),
+            "connection_id": r.get("connection_id", ""),
+            "connection_issuer": r.get("connection_issuer", ""),
         },
     )
 
@@ -243,6 +255,8 @@ def _refresh_row(rid: str, g: Grant, version: int) -> dict[str, Any]:
         "generation": g.get("generation", 0),
         "verified_email": g.get("verified_email", ""),
         "upstream_refresh": seal(UPSTREAM_PURPOSE, g["upstream_refresh"]),
+        "connection_id": g.get("connection_id", ""),
+        "connection_issuer": g.get("connection_issuer", ""),
         "version": version,
     }
 
@@ -441,7 +455,8 @@ class ClickHouseStore:
         with own_write_reads():  # handed out a moment ago, maybe through another replica
             row = await self._ch().query_one(
                 f"""SELECT client_id, subject, org, namespaces, roles, expires_at, family,
-                           generation, upstream_refresh, verified_email
+                           generation, upstream_refresh, verified_email, connection_id,
+                           connection_issuer
                     FROM {_T} FINAL
                     WHERE record_type = {{t:String}} AND id = {{id:String}} LIMIT 1""",
                 params={"t": _REFRESH_TYPE, "id": rid},
@@ -461,6 +476,8 @@ class ClickHouseStore:
             "generation": int(row["generation"]),
             "verified_email": row.get("verified_email", ""),
             "upstream_refresh": unseal(UPSTREAM_PURPOSE, row["upstream_refresh"]),
+            "connection_id": row.get("connection_id", ""),
+            "connection_issuer": row.get("connection_issuer", ""),
         }
 
     async def take_refresh(self, token: str, client_id: str) -> Grant | None:

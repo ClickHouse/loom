@@ -222,3 +222,56 @@ describe("GuidanceLabel", () => {
     expect(await axeViolations(bare.container)).toEqual([]);
   });
 });
+
+describe("an out-of-date hit", () => {
+  afterEach(cleanup);
+
+  /** A hit the PR it calls unfinished made out of date, with another reason beside it. */
+  const outOfDate = (over: Partial<SearchHit> = {}): SearchHit => ({
+    memory_key: "release/freeze",
+    memory_type: "semantic",
+    content_excerpt: "Hold releases until #4127 lands.",
+    distance: 0.2,
+    similarity: 0.8,
+    rank_score: 0.7,
+    confidence: 0.9,
+    use_guidance: { next_step: "recheck_source", reasons: ["event_recheck_needed", "review_pending"] },
+    event: { ref: "#4127", kind: "pr", state: "merged", at: "2026-12-09 14:30:00" },
+    ...over,
+  });
+
+  it("words the event in place of its bare reason", () => {
+    // Fails when the reason reads "event recheck needed" with no PR, issue or day.
+    render(<GuidanceLabel hit={outOfDate()} />);
+    expect(
+      screen.getByText("Suggested use: recheck source · Out of date: PR #4127 merged 2026-12-09"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("review pending")).toBeInTheDocument();
+    expect(screen.queryByText(/event recheck needed/)).toBeNull();
+  });
+
+  it("the suggested use alone, as the header search shows it, names the event", () => {
+    render(
+      <SuggestedUse
+        hit={outOfDate({
+          event: {
+            ref: "#4090",
+            kind: "issue",
+            state: "closed",
+            state_reason: "not_planned",
+            at: "2026-12-08T09:00:00Z",
+          },
+        })}
+      />,
+    );
+    expect(
+      screen.getByText("Suggested use: recheck source · Out of date: issue #4090 closed as not planned 2026-12-08"),
+    ).toBeInTheDocument();
+  });
+
+  it("a hit with no event, from a server a release behind, keeps the reason as served", () => {
+    render(<GuidanceLabel hit={outOfDate({ event: undefined })} />);
+    expect(screen.getByText("Suggested use: recheck source")).toBeInTheDocument();
+    expect(screen.getByText("event recheck needed, review pending")).toBeInTheDocument();
+  });
+});
