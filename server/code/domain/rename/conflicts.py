@@ -121,14 +121,20 @@ def _members(
     """A definition of the new name in the owner's class family, `self.new` in one of
     its classes, or a binding of the new name in the owner's body; and a definition or
     `self.new` in a class named like another base of a subclass (a mixin), which may
-    come before the owner in the subclass's method order (`bind.foreign_bases`)."""
+    come before the owner in the subclass's method order (`bind.foreign_bases`). A base
+    the parse cannot name, or of a subclass whose class the facts do not read, may be
+    any class."""
     family = () if ix.family is None else (ix.family.owner, *ix.family.subclasses, *ix.family.bases)
     classes = {d.qualified_name for d in family}
     mixins = {b for bases in foreign_bases(ix, facts).values() for b in bases}
+
+    def mixin(cls: str) -> bool:
+        return "" in mixins or cls in mixins
+
     out = {
         (d.path, d.start_line)
         for d in ix.new_name_defs
-        if d.parent in classes or ("::" in d.parent and d.parent.rpartition("::")[2] in mixins)
+        if d.parent in classes or ("::" in d.parent and mixin(d.parent.rpartition("::")[2]))
     }
     lines = {(d.path, d.start_line, d.name) for d in family}
     for path, s in place.owner_scopes:
@@ -143,7 +149,7 @@ def _members(
             if cls is not None and (
                 (path, cls.id) in place.owner_scopes
                 or (path, cls.line, cls.owner) in lines
-                or cls.owner in mixins
+                or mixin(cls.owner)
             ):
                 out.add((path, o.line))
     return out

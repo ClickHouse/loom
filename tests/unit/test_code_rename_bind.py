@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from server.code.domain.declaration import parser_for
-from server.code.domain.rename.bind import Placement, Sites, bind, place
+from server.code.domain.rename.bind import Placement, Sites, bind, foreign_bases, place
 from server.code.domain.rename.facts import (
     FileFacts,
     Occ,
@@ -67,7 +67,10 @@ def _run(
     states: Mapping[str, str] | None = None,
 ) -> tuple[dict[tuple[str, int], str], Placement]:
     head = ix.target[0]
-    names = (head.name, "Bar", owner) if owner else (head.name, "Bar")
+    names: tuple[str, ...] = (head.name, "Bar")
+    if owner:  # and a member target's family classes, whose bases `bind` reads
+        subclasses = ix.family.subclasses if ix.family else ()
+        names += (owner, *(d.name for d in subclasses))
     facts = _parse(files, names)
     # every file read and every file an include names is indexed
     ix = replace(ix, indexed=ix.indexed.union(files, ix.includes, *ix.includes.values()))
@@ -165,6 +168,18 @@ def _use(source: str) -> dict[int, str]:
             {1: "name_in_string", 2: "name_in_string", 3: "name_in_string"},
         ),
         ("f(Foo=1)\n@pytest.mark.usefixtures('Foo')\ndef test(): pass\n", {2: "mention"}),
+        # patch.multiple's keywords name the attributes it patches
+        (
+            "patch.multiple(models, Foo=DEFAULT)\nmocker.patch.multiple(m, Foo=1)\n",
+            {1: "name_in_string", 2: "name_in_string"},
+        ),
+        # the first argument of a call that makes a type, assigned to another name or to
+        # none, names it by a string
+        (
+            'Point = namedtuple("Foo", "x")\nclass C(NamedTuple("Foo", [])): pass\n',
+            {1: "name_in_string", 2: "name_in_string"},
+        ),
+        ('Foo = namedtuple("Foo", "x")\n', {}),  # the module's own Foo
     ],
 )
 def test_a_module_targets_occurrences(source: str, expected: dict[int, str]) -> None:
@@ -175,6 +190,40 @@ def test_a_module_receiver_past_the_root_cap_is_left_to_check() -> None:
     roots = "".join(f"r{i}.Foo\n" for i in range(MAX_RECEIVER_ROOTS))
     labels = _use(f"import pkg.models as pm\n{roots}pm.Foo()\n")
     assert labels == {MAX_RECEIVER_ROOTS + 2: "dynamic_dispatch"}
+
+
+@pytest.mark.parametrize(
+    "made", ['Foo = namedtuple("Foo", "x y")', 'Foo = typing.NewType("Foo", int)']
+)
+def test_a_type_made_by_a_call_is_renamed_in_the_call_too(made: str) -> None:
+    target = replace(FOO, kind="variable", start_line=1)
+    files = {
+        "pkg/models.py": f"{made}\n",
+        "app/use.py": 'from pkg.models import Foo\nBar2 = namedtuple("Foo", "x")\n',
+    }
+    ix = _ix(target, includes=USES_MODELS)
+    facts = _parse(files, ("Foo", "Bar"))
+    sites = _bind(replace(ix, indexed=frozenset(files)), facts)
+    # the variable and the type's own name in the call
+    name_col = made.index('"Foo"') + 1
+    assert [(line, col) for line, col, *_ in sites.edits["pkg/models.py"]] == [
+        (1, 0),
+        (1, name_col),
+    ]
+    assert sites.edits["app/use.py"] == [(1, 23, 26, "Bar")]
+    assert sites.unresolved == [("app/use.py", 2, "name_in_string")]
+
+
+def test_a_class_attribute_made_by_a_call_is_renamed_in_the_call_too() -> None:
+    field = Def("pkg.models::Owner::Point", "Point", "field", "pkg/models.py", 2, 2, ("t",))
+    source = 'class Owner:\n    Point = namedtuple("Point", "x y")\n'
+    labels, found = _run(
+        {"pkg/models.py": source},
+        _ix(field, family=Family(OWNER, (), (), (), (), ())),
+        owner="Owner",
+    )
+    assert labels == {("pkg/models.py", 2): "edit"}
+    assert len(found.decls) == 1
 
 
 def test_a_type_parameter_declares_no_target() -> None:
@@ -561,6 +610,68 @@ def test_an_all_entry_is_renamed_in_a_file_that_re_exports_the_target() -> None:
     assert labels == {("pkg/models.py", 1): "edit", ("pkg/__init__.py", 2): "edit"}
 
 
+@pytest.mark.parametrize(
+    "entry",
+    [
+        '__all__ = ["Foo"] + more.__all__',
+        '__all__ += ("Foo",)',
+        '__all__.extend(["Foo"])',
+        '__all__.append("Foo")',
+        '__all__.insert(0, "Foo")',
+    ],
+)
+def test_each_way_of_adding_to_all_is_renamed_in_a_file_that_re_exports_the_target(
+    entry: str,
+) -> None:
+    files = {"pkg/models.py": MODELS, "pkg/__init__.py": f"from .models import *\n{entry}\n"}
+    labels, _ = _run(files, _ix(FOO, includes={"pkg/__init__.py": frozenset({"pkg/models.py"})}))
+    assert labels == {("pkg/models.py", 1): "edit", ("pkg/__init__.py", 2): "edit"}
+
+
+# a barrel the module set loses: its second star import names a module with a star import
+# of its own, which may bind another Foo
+LOST_BARREL = {
+    "pkg/models.py": MODELS,
+    "pkg/__init__.py": "from .models import *\nfrom .extra import *\n",
+    "pkg/extra.py": "from .more import *\n",
+}
+LOST_INCLUDES = {
+    "pkg/__init__.py": frozenset({"pkg/models.py", "pkg/extra.py"}),
+    "pkg/extra.py": frozenset({"pkg/more.py"}),
+}
+
+
+def test_an_all_entry_beside_a_star_import_the_set_cannot_trace_is_left_to_check() -> None:
+    files = {
+        **LOST_BARREL,
+        "pkg/__init__.py": f'{LOST_BARREL["pkg/__init__.py"]}__all__ = ["Foo"]\n',
+    }
+    labels, _ = _run(files, _ix(FOO, includes=LOST_INCLUDES))
+    assert labels == {("pkg/models.py", 1): "edit", ("pkg/__init__.py", 3): "star_import"}
+
+
+@pytest.mark.parametrize("barrel", ["lost", "unread"])
+def test_a_dotted_string_through_a_barrel_the_set_cannot_trace_is_left_to_check(
+    barrel: str,
+) -> None:
+    # `pkg/__init__.py` may re-export Foo through a star import: the set lost it, or no
+    # plan read it, since it does not name Foo
+    use = {"app/use.py": 'patch("pkg.Foo")\npatch("pkg.other.Foo")\n'}
+    if barrel == "lost":
+        files, ix = {**LOST_BARREL, **use}, _ix(FOO, includes=LOST_INCLUDES)
+    else:
+        files, ix = (
+            {"pkg/models.py": MODELS, **use},
+            _ix(FOO, indexed=frozenset({"pkg/__init__.py"})),
+        )
+    labels, _ = _run(files, ix)
+    assert labels == {
+        ("pkg/models.py", 1): "edit",
+        ("app/use.py", 1): "name_in_string",
+        ("app/use.py", 2): "mention",  # no module of the index
+    }
+
+
 def _edge(
     to: str, line: int, *, tier: str = "treesitter", conf: float = 1.0, kind: str = "calls"
 ) -> dict[tuple[str, int], tuple[EdgeHit, ...]]:
@@ -803,7 +914,7 @@ def _member(
         (),
         (),
     )
-    ix = _ix(SAVE, family=family, includes=USES_MODELS, **kw)
+    ix = _ix(SAVE, **{"family": family, "includes": USES_MODELS, **kw})
     sources = {"pkg/models.py": MEMBER_MODELS, "app/use.py": use, **(files or {})}
     labels, found = _run(sources, ix, owner="Owner")
     assert found.scope == "member" and found.owner == "Owner"
@@ -863,6 +974,7 @@ def test_a_member_targets_definition_file(generic: str) -> None:
             {1: "name_in_string", 2: "name_in_string", 3: "name_in_string", 4: "name_in_string"},
         ),
         ("f(save=1)\n", {}),  # a method target: keyword arguments are another function's
+        ("patch.multiple(Owner, save=DEFAULT)\n", {1: "name_in_string"}),
     ],
 )
 def test_a_member_targets_uses(use: str, expected: dict[int, str]) -> None:
@@ -895,12 +1007,25 @@ NESTED_SAVE = Def("lib.base::outer::save", "save", "function", "lib/base.py", 2,
             "x = Base()\nx.save()\n",
             {3: "dynamic_dispatch", 5: "dynamic_dispatch"},
         ),
-        # an imported `Base` is matched by its name
+        # an imported `Base` is matched by the file its import resolves to
         (
             BASE_SAVE,
             "class Base:\n    def save(self): pass\n",
             "from lib.base import Base\nx = Base()\nx.save()\n",
             {},
+        ),
+        (
+            BASE_SAVE,
+            "class Base:\n    def save(self): pass\n",
+            "import lib.base as lb\nx = lb.Base()\nx.save()\n",
+            {},
+        ),
+        # ... and is no match when it resolves to no file
+        (
+            BASE_SAVE,
+            "class Base:\n    def save(self): pass\n",
+            "from lib.gone import Base\nx = Base()\nx.save()\n",
+            {3: "dynamic_dispatch"},
         ),
         # a nested def's enclosing function is no class
         (
@@ -914,8 +1039,31 @@ NESTED_SAVE = Def("lib.base::outer::save", "save", "function", "lib/base.py", 2,
 def test_a_class_that_defines_the_name_elsewhere_is_matched_by_its_file(
     other: Def, source: str, use: str, expected: dict[int, str]
 ) -> None:
-    labels = _member(use, files={"lib/base.py": source}, same_name=(SAVE, other))
+    includes = {"app/use.py": frozenset({"pkg/models.py", "lib/base.py"})}
+    labels = _member(use, files={"lib/base.py": source}, same_name=(SAVE, other), includes=includes)
     assert {k[1]: v for k, v in labels.items() if k[0] == "app/use.py"} == expected
+
+
+def test_a_family_subclass_named_like_another_class_that_defines_the_name_is_not_dropped() -> None:
+    # pkg/sub.py's `Sub` inherits the owner's `save`; other/x.py's `Sub` defines its own
+    sub = replace(OWNER, qualified_name="pkg.sub::Sub", name="Sub", path="pkg/sub.py", start_line=2)
+    other = Def("other.x::Sub::save", "save", "function", "other/x.py", 2, 2, ("o",))
+    files = {
+        "pkg/sub.py": "from pkg.models import Owner\nclass Sub(Owner):\n    pass\n",
+        "other/x.py": "class Sub:\n    def save(self): pass\n",
+    }
+    includes = {
+        "app/use.py": frozenset({"pkg/sub.py"}),
+        "pkg/sub.py": frozenset({"pkg/models.py"}),
+    }
+    labels = _member(
+        "from pkg.sub import Sub\nx = Sub()\nx.save()\n",
+        family=Family(OWNER, (sub,), (), (), (), ()),
+        files=files,
+        same_name=(SAVE, other),
+        includes=includes,
+    )
+    assert labels[("app/use.py", 3)] == "dynamic_dispatch"
 
 
 @pytest.mark.parametrize(
@@ -984,6 +1132,62 @@ def test_a_subclass_with_another_base_leaves_the_familys_receivers_to_check(
     if calls:
         expected["pkg/models.py", 9] = "override_family"
     assert labels == expected
+
+
+MIXED_MODELS = (
+    "class Owner:\n"
+    "    def save(self): pass\n"
+    "    def run(self):\n"
+    "        return self.save()\n"
+    "class Mid(Owner):\n"
+    "    pass\n"
+    "class Mixin:\n"
+    "    def save(self): pass\n"
+    "class Leaf(Mixin, Mid):\n"
+    "    pass\n"
+)
+MID = replace(OWNER, qualified_name="pkg.models::Mid", name="Mid", start_line=5)
+LEAF = replace(OWNER, qualified_name="pkg.models::Leaf", name="Leaf", start_line=9)
+# `class SqlRepo(AuditMixin, Owner): pass` in a file without `save`, which no plan parses
+SQL_REPO = replace(OWNER, qualified_name="pkg.sql::SqlRepo", name="SqlRepo", path="pkg/sql.py")
+
+
+@pytest.mark.parametrize(
+    ("subclasses", "site"),
+    [((MID, LEAF), ("pkg/models.py", 9)), ((SQL_REPO,), ("pkg/sql.py", 1))],
+)
+def test_a_subclass_with_another_base_beyond_the_parse_leaves_the_familys_receivers_to_check(
+    subclasses: tuple[Def, ...], site: tuple[str, int]
+) -> None:
+    # Leaf's base `Mid` names no searched name, and SqlRepo's file is not parsed: the
+    # mixin's `save` comes first in their method order, and Owner's `self.save()` on
+    # one of them calls it
+    family = Family(OWNER, subclasses, (), (), (), ())
+    labels = _member("", family=family, files={"pkg/models.py": MIXED_MODELS})
+    assert labels == {
+        ("pkg/models.py", 2): "edit",
+        ("pkg/models.py", 4): "override_family",
+        site: "override_family",
+    }
+
+
+def test_the_bases_of_a_subclass_the_facts_do_not_read_may_be_any_class() -> None:
+    ix = _ix(SAVE, family=Family(OWNER, (MID, LEAF, SQL_REPO), (), (), (), ()))
+    searched = _parse({"pkg/models.py": MIXED_MODELS}, ("save", "Bar", "Owner", "Mid", "Leaf"))
+    assert foreign_bases(ix, searched) == {
+        ("pkg/models.py", 9): ("Mixin",),
+        ("pkg/sql.py", 1): ("",),  # not parsed
+    }
+    # Leaf's file not searched for its name, or holding a syntax error
+    unsearched = _parse({"pkg/models.py": MIXED_MODELS}, ("save", "Bar", "Owner"))
+    broken = _parse({"pkg/models.py": f"{MIXED_MODELS}def (:\n"}, searched["pkg/models.py"].names)
+    for facts in (unsearched, broken):
+        assert foreign_bases(ix, facts)[("pkg/models.py", 9)] == ("",)
+    # a base the parse cannot name
+    facts = _parse({"pkg/m.py": "class Sub(Owner, make_base()):\n    pass\n"}, ("Owner", "Sub"))
+    sub = replace(OWNER, qualified_name="pkg.m::Sub", name="Sub", path="pkg/m.py", start_line=1)
+    family = Family(OWNER, (sub,), (), (), (), ())
+    assert foreign_bases(_ix(SAVE, family=family), facts) == {("pkg/m.py", 1): ("",)}
 
 
 @pytest.mark.parametrize("bases", ["Owner", "Owner, Generic[T]", "models.Owner", "Mid"])
@@ -1084,6 +1288,16 @@ def test_a_nested_target_is_renamed_in_its_own_file_only() -> None:
     assert _bind(_ix(inner), facts).unresolved == []
 
 
+def test_a_nested_type_made_by_a_call_is_renamed_in_the_call_too() -> None:
+    made = Def("pkg.m::outer::Foo", "Foo", "variable", "pkg/m.py", 2, 2, ("t",))
+    files = {
+        "pkg/m.py": 'def outer():\n    Foo = namedtuple("Foo", "x")\n',
+        "app/use.py": 'Point = namedtuple("Foo", "x")\n',  # only its own file names it
+    }
+    labels, _ = _run(files, _ix(made))
+    assert labels == {("pkg/m.py", 2): "edit", ("app/use.py", 1): "mention"}
+
+
 def test_no_declaration_in_the_definition_file_is_no_placement() -> None:
     facts = _parse({"pkg/models.py": "Foo = 1\n"}, ("Foo", "Bar"))
     assert place(_ix(FOO), facts) is None
@@ -1095,9 +1309,7 @@ _SCOPE = Scope(0, "module", -1, 0, 0, 1, "", -1, "", False, False, (), False)
 _VAR = Variable(0, "Foo", 0, ("const",), (0,), (), "", False, False, False, "")
 _OCC = Occ(1, 0, 3, "Foo", "decl", 0, 0, "", -1, False, "", "", 0)
 TS_FOO = Def("src.m::Foo", "Foo", "const", "src/m.ts", 1, 1, ("t",))
-NO_MODULES = ModuleSet(
-    frozenset(), frozenset(), frozenset(), frozenset(), frozenset(), frozenset(), frozenset(), ()
-)
+NO_MODULES = ModuleSet(*(frozenset(),) * 8, ())
 
 
 def _js_sites(

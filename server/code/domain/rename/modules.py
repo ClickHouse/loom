@@ -64,6 +64,9 @@ class ModuleSet:
     # (path, occ index): an aliased import or a module's member of the name whose module
     # is not read yet, was not read or parsed, or is lost
     unbound_sites: frozenset[tuple[str, int]]
+    # the files outside `paths` that may export the target under its name in a way the
+    # set cannot trace, so a dotted string naming one is left to the agent (`_pending`)
+    lost: frozenset[str]
     # indexed files to parse for the name and call again with: until they are read, the
     # imports through them are unbound
     follow: tuple[str, ...]
@@ -94,16 +97,19 @@ def names_rooted_module(holder: str, path: str, dotted: str, roots: tuple[str, .
     )
 
 
-def is_indexed_module(holder: str, dotted: str, roots: tuple[str, ...], indexed: Set[str]) -> bool:
-    """Whether `dotted`, imported from `holder`, is an indexed module under any root of
+def indexed_modules(
+    holder: str, dotted: str, roots: tuple[str, ...], indexed: Set[str]
+) -> list[str]:
+    """The indexed files `dotted`, imported from `holder`, may be under any root of
     `holder`'s import ladder, the `roots` its manifests and conftest files declare
     included."""
     rel = dotted.replace(".", "/")
-    return any(
-        c in indexed
+    return [
+        c
         for r in roots_for(holder, roots)
         for c in module_files(f"{r}/{rel}" if r else rel)
-    )
+        if c in indexed
+    ]
 
 
 def _python(
@@ -279,7 +285,7 @@ def module_set(
             _grow(name, path, ff, facts, resolved, g)
         grown = len(g.paths) > size
     reads = _Follow(facts, followed)
-    unbound, sites = _pending(name, parsed, resolved, g, reads)
+    unbound, sites, lost = _pending(name, parsed, resolved, g, reads)
     return ModuleSet(
         paths=frozenset(g.paths),
         star_paths=frozenset(g.stars & g.paths),
@@ -288,6 +294,7 @@ def module_set(
         reexports=frozenset(g.reexports),
         unbound_vars=frozenset(unbound),
         unbound_sites=frozenset(sites),
+        lost=frozenset(lost),
         follow=tuple(sorted(reads.follow)),
     )
 
@@ -380,22 +387,22 @@ def _pending(
     resolved: _Resolve,
     g: _Growth,
     reads: _Follow,
-) -> tuple[set[tuple[str, int]], set[tuple[str, int]]]:
-    """(unbound import variables, unbound sites), asking `reads` for the files they
-    need. An import of the name whose module resolves to a file not parsed yet asks for
-    it, and is unbound until it is read, so that a caller's last round leaves no import
-    of the target unrenamed and unlisted; one that resolves to no file, to a file that
-    was followed and not read, to one that did not parse, to one past the follow cap, or
-    to a lost file is unbound too, and so is a variable that only some of its imports
-    bind to the target, or that `_grow` left unmarked beside a star import. A file
-    outside the set is lost when what it exports under the name cannot be traced: a star
-    import of it reaches the set, its own module-level import of the name is unbound,
-    or a star import of it names a lost file or one the import cannot be traced through.
-    The modules a file outside the set star-imports are followed: a chain of barrels
-    re-exports through files without the name, and a star import of the set stands only
-    once `may_export` has read the modules the file's other star imports name. So are
-    those of a file of the set that reads the name free, which `bind` reads the same
-    way. `parsed` holds the files of `reads.facts` that parsed, by path."""
+) -> tuple[set[tuple[str, int]], set[tuple[str, int]], set[str]]:
+    """(unbound import variables, unbound sites, lost files), asking `reads` for the
+    files they need. An import of the name whose module resolves to a file not parsed
+    yet asks for it, and is unbound until it is read, so that a caller's last round
+    leaves no import of the target unrenamed and unlisted; one that resolves to no file,
+    to a file that was followed and not read, to one that did not parse, to one past the
+    follow cap, or to a lost file is unbound too, and so is a variable that only some of
+    its imports bind to the target, or that `_grow` left unmarked beside a star import.
+    A file outside the set is lost when what it exports under the name cannot be traced:
+    a star import of it reaches the set, its own module-level import of the name is
+    unbound, or a star import of it names a lost file or one the import cannot be traced
+    through. The modules a file outside the set star-imports are followed: a chain of
+    barrels re-exports through files without the name, and a star import of the set
+    stands only once `may_export` has read the modules the file's other star imports
+    name. So are those of a file of the set that reads the name free, which `bind` reads
+    the same way. `parsed` holds the files of `reads.facts` that parsed, by path."""
     unbound: set[tuple[str, int]] = set()
     lost = g.stars - g.paths
     read: list[_Read] = []
@@ -431,7 +438,7 @@ def _pending(
         else:
             stars.append((path, found))
     _spread(lost, unbound, read, stars)
-    return unbound, _unbound_sites(name, parsed, resolved, g, lost, reads)
+    return unbound, _unbound_sites(name, parsed, resolved, g, lost, reads), lost
 
 
 def _unbound_sites(

@@ -33,7 +33,8 @@ VarKind = Literal[
 Role = Literal[
     "decl", "ref", "type_ref", "member", "import_spec", "export_spec", "reexport_spec",
     "key", "shorthand", "kwarg", "string_exact", "string_dotted", "string_annotation",
-    "string", "comment", "jsx_text", "all_entry", "fixture_mark", "commonjs", "label", "text",
+    "type_name", "string", "comment", "jsx_text", "all_entry", "fixture_mark", "commonjs",
+    "label", "text",
 ]  # fmt: skip
 Status = Literal["ok", "parse_failed", "not_utf8", "too_large"]
 
@@ -113,7 +114,8 @@ class Occ:
     # call ('Owner' of `Owner().x`)
     call_name: str
     # import_spec: the module; string_dotted: the path before the name; string_annotation:
-    # the whole annotation
+    # the whole annotation; type_name (the first argument of `namedtuple(...)` and other
+    # calls that make a type): the name the call's value is assigned to, or ''
     spec: str
     # fixture_mark: the line of the function it decorates; 0 on a class or in a module's
     # `pytestmark`
@@ -186,7 +188,7 @@ class Language(Protocol):
     def is_call(self, node: Any, role: Role) -> bool: ...
     def receiver(self, node: Any, role: Role, source: bytes) -> tuple[str, str, str]: ...
     def in_annotation(self, node: Any) -> bool: ...
-    def base_of(self, node: Any) -> Any: ...
+    def class_head(self, node: Any) -> Any: ...
     def import_spec(self, node: Any, source: bytes) -> str: ...
     def binding(self, node: Any, kind: VarKind, source: bytes) -> Binding: ...
     def bound_at(self, node: Any, kind: VarKind) -> int: ...
@@ -244,11 +246,12 @@ def file_facts(
     path: str, blob: str, grammar: str, source: bytes, tree: Any, names: tuple[str, ...]
 ) -> FileFacts:
     """Every occurrence of `names` in `source`, which `tree` is the parse of. `names`
-    holds the old and new names, and a member target's owner, whose bindings type
-    receivers. A class whose bases read one of them has its scope, so a member target's
-    family reads a subclass's other bases. A file followed for a module target's
-    re-exports holds the old and new names too, since shadowing reads a barrel's binding
-    of the new name; one followed for a member target's owner holds the owner alone.
+    holds the old and new names, a member target's owner, whose bindings type receivers,
+    and in the file of a subclass in the owner's family, that subclass's name. A class
+    whose name or bases read one of them has its scope, so the family's subclasses show
+    their bases. A file followed for a module target's re-exports holds the old and new
+    names too, since shadowing reads a barrel's binding of the new name; one followed for
+    a member target's owner holds the owner alone.
 
     Two kinds of root are looked up for their bindings only: a member's receiver root
     (`pkg` of `pkg.models.Foo`), then the root of the class a binding types its variable
@@ -326,7 +329,7 @@ class _Walk:
             self.redirects[(self._scope_of(node), name)] = how
         if bindings_only and kind is None:
             return
-        if (cls := lang.base_of(node)) is not None:
+        if (cls := lang.class_head(node)) is not None:
             self._scope(cls)  # a member target's family reads a subclass's bases
         raw = _Raw(node.start_byte, node.end_byte, name, role, self._scope_of(node), kind)
         raw.call = lang.is_call(node, role)

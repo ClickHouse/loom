@@ -86,7 +86,7 @@ _OTHER_TYPES = frozenset(
     " delete_statement global_statement nonlocal_statement type generic_type"
     " type_parameter constrained_type splat_type binary_operator none splat_pattern"
     " dictionary_splat_pattern comment list_splat dictionary_splat case_pattern"
-    " keyword_pattern future_import_statement pair".split()
+    " keyword_pattern future_import_statement pair conditional_expression".split()
 )
 NODE_TYPES = IDENT_TYPES.union(
     SCOPE_KINDS,
@@ -105,7 +105,21 @@ FIELDS = frozenset(
     " function object attribute module_name arguments subscript definition key".split()
 ).union(_RECEIVER_PARTS.values())
 # Calls whose string argument is a type: annotations by another spelling.
-_FORWARD_REFS = frozenset({"cast", "TypeVar"})
+_FORWARD_REFS = frozenset({"cast", "TypeVar", "TypeAliasType"})
+# Calls, by their callee's last segment, whose first argument names the type they make,
+# as `Foo = namedtuple("Foo", ...)` does; their other arguments name its fields or
+# members. The builtin `type` counts only by that name.
+_TYPE_MAKERS = frozenset(
+    "namedtuple NamedTuple NewType TypedDict Enum IntEnum StrEnum Flag IntFlag TypeVar"
+    " ParamSpec TypeVarTuple TypeAliasType make_dataclass make_class create_model".split()
+)
+# What a module-level `__all__` statement may nest an exported name in, and the methods
+# that add to it.
+_ALL_PARTS = frozenset(
+    "list tuple set expression_list parenthesized_expression binary_operator"
+    " conditional_expression".split()
+)
+_ALL_METHODS = frozenset({"__all__.extend", "__all__.append", "__all__.insert"})
 _STAR = re.compile(rb"\bimport\s*\*")
 
 
@@ -410,9 +424,12 @@ def in_annotation(node: Any) -> bool:
     return False
 
 
-def base_of(node: Any) -> Any:
-    """The class definition whose bases hold `node` (`Owner` of `class Sub(Mixin,
-    Owner)`); None otherwise."""
+def class_head(node: Any) -> Any:
+    """The class definition whose name or bases hold `node` (`Sub`, or `Owner` of
+    `class Sub(Mixin, Owner)`); None otherwise."""
+    parent = node.parent
+    if parent is not None and parent.type == "class_definition" and _is(parent, "name", node):
+        return parent
     child = node
     while (parent := child.parent) is not None and parent.type not in SCOPE_KINDS:
         if parent.type == "block":
@@ -568,7 +585,8 @@ def _string_content(string: Any, source: bytes) -> str:
 def literal(node: Any, name: str, source: bytes, start: int) -> TextMatch:
     """What the match of `name` at byte `start`, which is no identifier token, is: inside
     a string, a comment, or other text. `spec` is the path before `.<name>` for a dotted
-    string, and the whole content for an annotation string."""
+    string, the whole content for an annotation string, and the name the call's value is
+    assigned to for the first argument of a call that makes a type."""
     if node.type == "comment":
         return TextMatch("comment")
     string = node
@@ -582,6 +600,8 @@ def literal(node: Any, name: str, source: bytes, start: int) -> TextMatch:
         return TextMatch("all_entry", call_name)
     if call_name.endswith("usefixtures"):
         return TextMatch("fixture_mark", call_name, mark_line=_decorated_line(string))
+    if (made := _type_made(string, source)) is not None:
+        return TextMatch("type_name", call_name, made)
     typed = in_annotation(string) or call_name.rsplit(".", 1)[-1] in _FORWARD_REFS
     if typed and not _type_value(string, source):
         return TextMatch("string_annotation", call_name, content)
@@ -591,6 +611,24 @@ def literal(node: Any, name: str, source: bytes, start: int) -> TextMatch:
     if dotted and (prefix := _dotted_prefix(string, name, source, start)):
         return TextMatch("string_dotted", call_name, prefix)
     return TextMatch("string", call_name)
+
+
+def _type_made(string: Any, source: bytes) -> str | None:
+    """For the first argument of a call that makes a type (`_TYPE_MAKERS`), the name the
+    call's value is assigned to: `Foo` of `Foo = namedtuple("Foo", ...)`, '' when it is
+    no plain assignment's value. None for any other string."""
+    args, call = string.parent, string.parent.parent
+    if args.type != "argument_list" or call.type != "call":
+        return None
+    if next(c for c in args.named_children if c.type != "comment") != string:
+        return None
+    callee = _callee(call, source)
+    if callee != "type" and callee.rpartition(".")[2] not in _TYPE_MAKERS:
+        return None
+    stmt = call.parent
+    left = stmt.child_by_field_name("left") if stmt.type == "assignment" else None
+    plain = left is not None and left.type == "identifier" and _is(stmt, "right", call)
+    return node_text(left, source) if plain else ""
 
 
 def _dotted_prefix(string: Any, name: str, source: bytes, start: int) -> str:
@@ -667,14 +705,21 @@ def _attribute_list(string: Any, source: bytes) -> str:
 
 
 def _all_entry(string: Any, source: bytes) -> bool:
-    """An element of a module-level `__all__ = [...]`, `(...)` or `+= [...]`."""
-    seq = string.parent
-    stmt = seq.parent
-    if seq.type not in ("list", "tuple") or stmt.type not in ("assignment", "augmented_assignment"):
+    """A name a module-level statement exports: in the value of `__all__ = ...` or
+    `__all__ += ...`, or in an argument of `__all__.extend`, `.append` or `.insert`,
+    through lists, tuples, sets, `+`, conditional expressions and parentheses."""
+    node, holder = string, string.parent
+    while holder.type in _ALL_PARTS:
+        node, holder = holder, holder.parent
+    if holder.type in ("assignment", "augmented_assignment"):
+        left = holder.child_by_field_name("left")
+        named = left is not None and node_text(left, source) == "__all__"
+        exported = named and _is(holder, "right", node)
+    elif holder.type == "argument_list":
+        exported = _callee(holder.parent, source) in _ALL_METHODS
+    else:
         return False
-    left = stmt.child_by_field_name("left")
-    target = left is not None and node_text(left, source) == "__all__"
-    return target and _is(stmt, "right", seq) and enclosing(stmt) is None
+    return exported and enclosing(holder) is None
 
 
 def star_specs(root: Any, source: bytes) -> tuple[str, ...]:

@@ -5,7 +5,9 @@ parse decides; the index's edges cross-check a module target's bindings and deci
 member's only where the parse cannot type its receiver. Pure.
 
 A member target's facts must hold its owner's name among their names, so `Owner.old`
-and `x = Owner()` resolve to the owner's class.
+and `x = Owner()` resolve to the owner's class, and the file of each subclass in its
+family, searched for that subclass's name, so the subclass's bases are read; a subclass
+whose class they do not read counts as having another base (`foreign_bases`).
 """
 
 from __future__ import annotations
@@ -41,7 +43,7 @@ from server.code.domain.rename.index_facts import CALL_EDGE_KINDS, Def, IndexFac
 from server.code.domain.rename.modules import (
     ModuleSet,
     Resolver,
-    is_indexed_module,
+    indexed_modules,
     may_export,
     names_module,
     names_rooted_module,
@@ -102,12 +104,14 @@ _TEXT_ROLES = _MENTION_ROLES | {
     "string_exact",
     "string_dotted",
     "string_annotation",
+    "type_name",
     "all_entry",
     "fixture_mark",
 }
 _FIXTURE_EDGE = 0.8  # own module or a conftest on the way up: pytest's nearest fixture
 _WEAK_EDGE = 0.6  # a fixture of that name found only repo-wide
 _SUPER_ARGS = re.compile(r"super\(\s*(\w+)\s*,\s*(\w+)\s*\)")  # super(C, self)
+_DOTTED_NAME = re.compile(r"[\w.]+")  # a base the parse can name: `Mixin`, `pkg.Mixin`
 _TEST_PATH = re.compile(r"(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|conftest\.py$)")
 _TARGET_SCOPE: dict[str, TargetScope] = {"module": "module", "class": "member", "object": "member"}
 _LINE = attrgetter("line")
@@ -247,10 +251,8 @@ class _Plan:
     # another definition of the member may come before the owner's in a family class's
     # method order: the family defines it elsewhere too, or a subclass has another base
     overrides: bool
-    # (path, class) of each class outside the family that defines the old name, and the
-    # names of those classes, for a receiver typed by a class this file does not bind
+    # (path, class) of each class outside the family that defines the old name
     other_owners: frozenset[tuple[str, str]]
-    other_classes: frozenset[str]
 
 
 @dataclass(slots=True)
@@ -291,11 +293,9 @@ def bind(
     other file is current. `modules` is the module set of the old name for a module
     target and of the owner for a member target, and `resolve` the resolver it was
     built with."""
-    family = (ix.family.owner, *ix.family.subclasses) if ix.family is not None else ()
-    other_owners = _other_owners(ix, facts, family)
+    classes = (ix.family.owner, *ix.family.subclasses) if ix.family is not None else ()
     mixed = foreign_bases(ix, facts)
-    fam = ix.family
-    overrides = bool(mixed) or (fam is not None and bool(fam.overriders or fam.overridden))
+    overridden = ix.family is not None and bool(ix.family.overriders or ix.family.overridden)
     plan = _Plan(
         place=place,
         ix=ix,
@@ -307,10 +307,9 @@ def bind(
         other_ids=ix.other_ids(),
         definers=frozenset(d.path for d in ix.same_name) - modules.paths,
         def_paths=frozenset(p for p, _ in place.decls),
-        family=frozenset((d.path, d.start_line, d.name) for d in family),
-        overrides=overrides,
-        other_owners=other_owners,
-        other_classes=frozenset(cls for _, cls in other_owners),
+        family=frozenset((d.path, d.start_line, d.name) for d in classes),
+        overrides=bool(mixed) or overridden,
+        other_owners=_other_owners(ix, facts, classes),
     )
     # Only a module target is imported; a nested one is named in its own file alone.
     module, nested = place.scope == "module", place.scope == "nested"
@@ -381,28 +380,33 @@ def _by_path(pairs: Iterable[tuple[str, int]]) -> dict[str, frozenset[int]]:
 def foreign_bases(
     ix: IndexFacts, facts: Mapping[str, FileFacts]
 ) -> dict[tuple[str, int], tuple[str, ...]]:
-    """(path, line) of each subclass in a member target's family whose class the facts
-    read, with the last names of its bases that name no class of the family and are not
-    allowlisted (`Mixin` of `pkg.Mixin`). Such a base may come before the owner in the
-    method order of the subclass and of its instances, and may define the old or the
-    new name; so may a base the parse cannot name (`*bases`)."""
+    """(path, line) of each subclass in a member target's family with a base that names
+    no class of the family and is not allowlisted, with the last names of those bases
+    (`Mixin` of `pkg.Mixin`). Such a base may come before the owner in the method order
+    of the subclass and of its instances, and may define the old or the new name. A base
+    the parse cannot name (`*bases`, a call) is '', which may be any class; so are the
+    bases of a subclass whose class the facts do not read cleanly: its file was not
+    parsed, was not searched for its name, or holds syntax errors."""
     if ix.family is None:
         return {}
     names = {ix.family.owner.name, *(d.name for d in ix.family.subclasses)}
     out = {}
     for d in ix.family.subclasses:
         ff = facts.get(d.path)
-        for s in ff.scopes if ff is not None else ():
-            if s.kind != "class" or s.line != d.start_line or s.owner != d.name:
-                continue
-            foreign = tuple(
-                last
-                for b in s.bases
-                if (n := _base_name(b)) not in BASE_ALLOWLIST
-                and (last := n.rpartition(".")[2]) not in names
-            )
-            if foreign:
-                out[d.path, d.start_line] = foreign
+        scopes = ff.scopes if ff is not None and not ff.has_error else ()
+        cls = next(
+            (s for s in scopes if (s.kind, s.line, s.owner) == ("class", d.start_line, d.name)),
+            None,
+        )
+        bases = [_base_name(b) for b in cls.bases] if cls is not None else [""]
+        foreign = tuple(
+            last
+            for n in bases
+            if n not in BASE_ALLOWLIST
+            and (last := n.rpartition(".")[2] if _DOTTED_NAME.fullmatch(n) else "") not in names
+        )
+        if foreign:
+            out[d.path, d.start_line] = foreign
     return out
 
 
@@ -593,13 +597,17 @@ def _module_member(f: _File, i: int, o: Occ) -> Verdict:
 
 def _all_entry(f: _File, i: int, o: Occ) -> Verdict:
     """An `__all__` entry exports the target from a file of the set, and whatever an
-    unbound import binds from a file that holds one."""
+    unbound import binds from a file that holds one. In a file outside the set that
+    binds no module-level variable of the name, it exports what a star import supplies,
+    as a free read there reads it."""
     v = f.module_var(o.name)
     if v is not None and v.id in f.unbound:
         return SITE, "unbound_import"
     if v is not None and v.id in f.rivals:
         return SITE, "star_import"
-    return (EDIT, f.plan.new) if f.path in f.plan.modules.paths else _OTHER
+    if f.path in f.plan.modules.paths:
+        return EDIT, f.plan.new
+    return f.star if v is None else _OTHER
 
 
 def _dotted(f: _File, i: int, o: Occ) -> Verdict:
@@ -615,15 +623,23 @@ def _string_module(f: _File, dotted: str, segment: str) -> Verdict:
     another module, and when `<dotted>.<segment>` is an indexed module: an import, and so
     `pkgutil.resolve_name` and `mock.patch`, finds a submodule before an attribute of its
     name, and the string may be that module's path (`"myproj.app"` beside
-    `myproj/__init__.py`'s `from .app import app`)."""
-    paths = [p for p in f.plan.modules.paths if names_module(p, dotted)]
+    `myproj/__init__.py`'s `from .app import app`). A module outside the set is left to
+    the agent too when the set cannot tell what it exports: a file the set lost, or an
+    indexed module that was not read or did not parse, which may re-export the target
+    through a star import."""
+    p = f.plan
+    ix, roots = p.ix, p.ix.roots.get(f.path, ())
+    paths = [m for m in p.modules.paths if names_module(m, dotted)]
     if not paths:
-        return _MENTION
-    ix = f.plan.ix
-    roots = ix.roots.get(f.path, ())
-    submodule = is_indexed_module(f.path, f"{dotted}.{segment}", roots, ix.indexed)
-    if not submodule and any(names_rooted_module(f.path, p, dotted, roots) for p in paths):
-        return EDIT, f.plan.new
+        lost = any(names_module(m, dotted) for m in p.modules.lost)
+        unread = any(
+            m not in p.facts or p.facts[m].status != "ok"
+            for m in indexed_modules(f.path, dotted, roots, ix.indexed)
+        )
+        return (SITE, "name_in_string") if lost or unread else _MENTION
+    submodule = indexed_modules(f.path, f"{dotted}.{segment}", roots, ix.indexed)
+    if not submodule and any(names_rooted_module(f.path, m, dotted, roots) for m in paths):
+        return EDIT, p.new
     return SITE, "name_in_string"
 
 
@@ -654,6 +670,28 @@ def _lookup(lookups: frozenset[str]) -> Callable[[_File, int, Occ], Verdict]:
     return rule
 
 
+def _type_name(f: _File, i: int, o: Occ) -> Verdict:
+    """The first argument of a call that makes a type, `Foo = namedtuple("Foo", ...)`:
+    the type's own name, renamed with the variable the assignment binds. Any other first
+    argument of such a call names a type by a string, for the agent."""
+    bound = f.by_scope.get((o.scope, o.name), ()) if o.spec == o.name else ()
+    if not bound:
+        return SITE, "name_in_string"
+    return (EDIT, f.plan.new) if any(v.id in f.targets for v in bound) else _OTHER
+
+
+def _keyword(f: _File, i: int, o: Occ) -> Verdict:
+    """A keyword argument names an attribute of what `mock.patch.multiple` patches; for
+    a Python class's field it may set the field; else it is another function's."""
+    callee = o.receiver.rsplit(".", 2)
+    if callee[-2:] == ["patch", "multiple"]:
+        return SITE, "name_in_string"
+    field_target = f.plan.place.kind in _FIELD_KINDS and f.ff.grammar == "python"
+    if field_target and f.plan.place.scope == "member":
+        return SITE, "keyword_argument"
+    return _OTHER
+
+
 def _fixture_mark(f: _File, i: int, o: Occ) -> Verdict:
     """`usefixtures("old")` requests a fixture target declared without `name=`, through
     the index's edges from the function it decorates; a mark with no such edge, on a
@@ -673,6 +711,8 @@ _MODULE_ROLES: dict[str, Callable[[_File, int, Occ], Verdict]] = {
     "all_entry": _all_entry,
     "string_dotted": _dotted,
     "string_annotation": _annotation,
+    "type_name": _type_name,
+    "kwarg": _keyword,
     "string_exact": _lookup(_NAME_LOOKUPS),
     "fixture_mark": _fixture_mark,
     "commonjs": lambda f, i, o: (SITE, "commonjs_module"),
@@ -824,9 +864,7 @@ def _names_owner(f: _File, v: Variable, dotted: str) -> bool:
 def _typed(f: _File, o: Occ) -> Verdict | None:
     """The receiver's class when the parse knows it: the owner (an edit), a builtin or
     another class that defines the name (no use of the target), or None. A receiver
-    that calls the owner (`Owner().old`) is an instance of it. Another class is this
-    file's own when the file binds its name other than by an import, and is matched by
-    path; an imported one is matched by its name alone."""
+    that calls the owner (`Owner().old`) is an instance of it."""
     if o.receiver_var < 0:
         return None
     v = f.ff.variables[o.receiver_var]
@@ -840,12 +878,26 @@ def _typed(f: _File, o: Occ) -> Verdict | None:
     cls = _type_var(f, v.scope, vt.partition(".")[0])
     if cls is not None and _names_owner(f, cls, vt):
         return EDIT, f.plan.new
-    name = vt.rpartition(".")[2]
-    if cls is not None and not cls.imports:
-        other = (f.path, name) in f.plan.other_owners
+    return _OTHER if cls is not None and _other_class(f, cls, vt) else None
+
+
+def _other_class(f: _File, cls: Variable, dotted: str) -> bool:
+    """Whether `dotted`, read through `cls`, the variable of its root, is a class outside
+    the family that defines the old name (`_Plan.other_owners`). A class this file binds
+    other than by an import is matched by its own name in this file; an imported one by
+    the file each import of it resolves to and its name there, and is no match when one
+    resolves to no file."""
+    p = f.plan
+    head, _, last = dotted.rpartition(".")
+    if head:  # `mod.Other` through `import pkg.mod as mod`
+        pairs = [(spec, last) for spec in receiver_specs(cls, head)]
     else:
-        other = name in f.plan.other_classes
-    return _OTHER if other else None
+        pairs = [(imp.module_spec, imp.imported) for imp in cls.imports]
+    found = [(p.resolve(f.path, spec, f.ff.grammar), name) for spec, name in pairs]
+    imported = all(r.kind == "path" and (r.path, name) in p.other_owners for r, name in found)
+    if len(cls.decls) > len(cls.imports):  # bound here other than by an import
+        return not head and (f.path, dotted) in p.other_owners and imported
+    return bool(found) and imported
 
 
 def _type_var(f: _File, scope: int, root: str) -> Variable | None:
@@ -886,11 +938,6 @@ def _structural(f: _File, i: int, o: Occ) -> Verdict:
     return (SITE, "structural_member") if owner in ("interface", "type") else _OTHER
 
 
-def _keyword(f: _File, i: int, o: Occ) -> Verdict:
-    field_target = f.plan.place.kind in _FIELD_KINDS and f.ff.grammar == "python"
-    return (SITE, "keyword_argument") if field_target else _OTHER
-
-
 def _member_dotted(f: _File, i: int, o: Occ) -> Verdict:
     """`"pkg.models.Owner.old"` names the member through its class's module."""
     module, _, cls = o.spec.rpartition(".")
@@ -901,6 +948,7 @@ _MEMBER_ROLES: dict[str, Callable[[_File, int, Occ], Verdict]] = {
     "member": _member_access,
     "key": _structural,
     "kwarg": _keyword,
+    "type_name": _type_name,
     "string_exact": _lookup(_ATTR_LOOKUPS | ATTRIBUTE_LISTS),
     "string_dotted": _member_dotted,
     "fixture_mark": _fixture_mark,
@@ -916,6 +964,8 @@ def _nested(f: _File, i: int, o: Occ) -> Verdict:
         return SITE, "unbound_import"
     if (f.path, i) in f.plan.place.decls or (o.var >= 0 and o.var in f.targets):
         return _flagged(f, o) or (EDIT, f.plan.new)
+    if o.role == "type_name" and f.path in f.plan.def_paths:
+        return _type_name(f, i, o)
     return _MENTION if o.role in _TEXT_ROLES else _OTHER
 
 

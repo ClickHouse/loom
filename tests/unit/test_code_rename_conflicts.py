@@ -33,8 +33,11 @@ def _conflicts(
     others: Mapping[str, str] | None = None,
     **kw: object,
 ) -> list[tuple[str, int]]:
-    """The conflicts of renaming `target`, defined in `m.py`, with `others` beside it."""
-    names = tuple(n for n in (target.name, new, owner) if n)
+    """The conflicts of renaming `target`, defined in `m.py`, with `others` beside it.
+    A member target's facts are searched for its family classes too."""
+    family = kw.get("family")
+    subclasses = family.subclasses if isinstance(family, Family) else ()
+    names = tuple(n for n in (target.name, new, owner, *(d.name for d in subclasses)) if n)
     facts: dict[str, FileFacts] = {}
     for path, text in {"m.py": source, **(others or {})}.items():
         data = text.encode()
@@ -186,3 +189,37 @@ def test_a_member_of_the_new_name_on_a_subclasss_other_base_is_a_conflict() -> N
     family = Family(OWNER, (sub,), (), (), (), ())
     found = _conflicts(source, "store", SAVE, "Owner", family=family, new_name_defs=defs)
     assert found == [("m.py", 5)]
+
+
+LEAF_SOURCE = (
+    "class Owner:\n"
+    "    def save(self):\n"
+    "        return 1\n"
+    "class Mid(Owner):\n"
+    "    pass\n"
+    "class Mixin:\n"
+    "    def store(self): pass\n"
+    "class Leaf(Mixin, Mid):\n"
+    "    pass\n"
+)
+
+
+@pytest.mark.parametrize(
+    "subclasses",
+    [
+        (
+            replace(SUB, qualified_name="m::Mid", name="Mid", start_line=4),
+            replace(SUB, qualified_name="m::Leaf", name="Leaf", start_line=8),
+        ),
+        # `class SqlRepo(Mixin, Owner): pass` in a file no plan parses: its bases may be
+        # any class
+        (replace(SUB, qualified_name="sql::SqlRepo", name="SqlRepo", path="sql.py", start_line=1),),
+    ],
+)
+def test_a_member_of_the_new_name_on_a_mixin_beyond_the_parse_is_a_conflict(
+    subclasses: tuple[Def, ...],
+) -> None:
+    defs = (Def("m::Mixin::store", "store", "function", "m.py", 7, 7, ("x",)),)
+    family = Family(OWNER, subclasses, (), (), (), ())
+    found = _conflicts(LEAF_SOURCE, "store", SAVE, "Owner", family=family, new_name_defs=defs)
+    assert found == [("m.py", 7)]

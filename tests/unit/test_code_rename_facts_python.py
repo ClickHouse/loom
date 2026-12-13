@@ -314,6 +314,51 @@ def test_strings_name_the_name_by_where_they_stand() -> None:
     ]
 
 
+def test_each_way_a_module_level_statement_adds_to_all_is_an_entry() -> None:
+    ff = _facts(
+        '__all__ = ["Foo"] + sub.__all__\n'
+        '__all__ += ("Foo",)\n'
+        '__all__: list[str] = (["Foo"] if X else [])\n'
+        '__all__.extend(["Foo"])\n'
+        '__all__.append("Foo")\n'
+        '__all__.insert(0, "Foo")\n'
+        'names.append("Foo")\n'
+        'def f():\n    __all__.append("Foo")\n',
+        "Foo",
+    )
+    assert [(o.line, o.role) for o in ff.occs] == [
+        *((n, "all_entry") for n in range(1, 7)),
+        (7, "string_exact"),
+        (9, "string_exact"),  # a function's own `__all__`
+    ]
+
+
+def test_the_first_argument_of_a_call_that_makes_a_type_names_it() -> None:
+    ff = _facts(
+        'Foo = namedtuple("Foo", "Foo bar")\n'
+        'Foo = typing.NewType("Foo", int)\n'
+        'Bar = NamedTuple("Foo", [("Foo", int)])\n'
+        'class C(Enum("Foo", "A B")): pass\n'
+        'Foo = type("Foo", (), {})\n'
+        'Foo = page.type("Foo")\n'
+        'Foo = TypeVar("Foo", bound="Foo")\n',
+        "Foo",
+    )
+    rows = [(o.line, o.role, o.spec) for o in ff.occs if o.role != "decl"]
+    assert rows == [
+        (1, "type_name", "Foo"),
+        (1, "string", ""),  # a field's name
+        (2, "type_name", "Foo"),
+        (3, "type_name", "Bar"),  # the name the call's value is assigned to
+        (3, "string_exact", ""),
+        (4, "type_name", ""),  # assigned to no name
+        (5, "type_name", "Foo"),
+        (6, "string_exact", ""),  # only the builtin `type` makes a type by that name
+        (7, "type_name", "Foo"),
+        (7, "string_annotation", "Foo"),  # the bound is a type
+    ]
+
+
 def test_a_dotted_string_holds_the_path_before_the_segment_the_name_is() -> None:
     ff = _facts('patch("pkg.models.Foo.save")\nx = "Foo.save"\ny = "pkg.Foo.Foo"\n', "Foo")
     assert [(o.line, o.col, o.role, o.spec) for o in ff.occs] == [
@@ -446,11 +491,17 @@ def test_methods_record_their_receiver_unless_static() -> None:
     assert next(s.bases for s in ff.scopes if s.owner == "C") == ("Base", "*mixins")
 
 
-def test_a_class_whose_bases_read_the_name_has_its_scope() -> None:
+def test_a_class_whose_name_or_bases_read_the_name_has_its_scope() -> None:
     # a member target's family reads a subclass's other bases, though its body holds none
-    ff = _facts("class Sub(Mixin, Owner):\n    pass\nclass Apart(Mixin):\n    pass\n", "Owner")
+    ff = _facts(
+        "class Sub(Mixin, Owner):\n    pass\nclass Apart(Mixin):\n    pass\n"
+        "class Leaf(Mixin, Mid):\n    pass\n",
+        "Owner",
+        "Leaf",
+    )
     assert [(s.owner, s.bases) for s in ff.scopes if s.kind == "class"] == [
-        ("Sub", ("Mixin", "Owner"))
+        ("Sub", ("Mixin", "Owner")),
+        ("Leaf", ("Mixin", "Mid")),
     ]
 
 
