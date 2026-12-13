@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from server.memory.domain.proposal_advice import REASON_TITLES
+from tests.integration._eventually import eventually
 from tests.integration._resources import minted_identity
 
 
@@ -45,6 +46,15 @@ async def test_a_proposal_is_read_by_key_with_its_proposer(
 
         asked = await propose("deploy_window", "Deploys run on Tuesday mornings before ten")
         await propose("standup_time", "The weekly planning call starts at half past nine")
+
+        async def both_listed() -> bool:
+            counted = await post("memory.proposals", {**scope, "count_only": True})
+            return bool(counted["total"] == 2)
+
+        # Under the Postgres authority a proposal is listed once its write is published.
+        # Under the ClickHouse authority the write stored it, and the listing is read once.
+        if (await client.get("/v1/health")).json()["storage_authority"] == "postgres":
+            await eventually(both_listed, description="the two proposals listed")
 
         both = await post("memory.proposals", scope)
         assert sorted(p["memory_key"] for p in both["proposals"]) == [
