@@ -64,7 +64,9 @@ export function RepoGroupDialog({
   const rows = useMemo(() => choices(repos, group?.members ?? []), [repos, group]);
   const filter = useDeferredValue(query).trim().toLocaleLowerCase();
   const shown = filter
-    ? rows.filter((v) => v.label.toLocaleLowerCase().includes(filter) || v.namespace.includes(filter))
+    ? rows.filter(
+        (v) => v.label.toLocaleLowerCase().includes(filter) || v.namespace.toLocaleLowerCase().includes(filter),
+      )
     : rows;
   const trimmed = name.trim();
   const nameProblem = creating ? (nameTaken ?? groupNameProblem(trimmed, taken)) : null;

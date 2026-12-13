@@ -229,17 +229,24 @@ describe("creating a group", () => {
     expect(onSaved).not.toHaveBeenCalled();
   });
 
-  // Fails if the filter is case-sensitive or misses a name outside ASCII.
-  it("filters the branches by any case of the name", async () => {
+  // Fails if the filter is case-sensitive on the name or the namespace, or misses a name
+  // outside ASCII.
+  it("filters the branches by any case of the name or the namespace", async () => {
     const repos = [
       ...Array.from({ length: 8 }, (_, i) => row(`code-r${i}`, `acme/r${i}`, "main")),
       row("code-cafe", "acme/café", "main"),
+      row("Team-Ops", "acme/tools", "main"),
     ];
     const user = userEvent.setup();
     open({ repos });
-    await user.type(screen.getByRole("textbox", { name: "Filter branches" }), "CAFÉ");
+    const filter = screen.getByRole("textbox", { name: "Filter branches" });
+    await user.type(filter, "CAFÉ");
     await waitFor(() => expect(screen.getAllByRole("checkbox")).toHaveLength(1));
     expect(box("acme/café @ main")).toBeInTheDocument();
+    await user.clear(filter);
+    await user.type(filter, "team-ops");
+    await waitFor(() => expect(screen.getAllByRole("checkbox")).toHaveLength(1));
+    expect(box("acme/tools @ main")).toBeInTheDocument();
   });
 });
 

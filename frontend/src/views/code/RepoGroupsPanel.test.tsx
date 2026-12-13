@@ -204,8 +204,13 @@ describe("the repository groups section", () => {
     expect(screen.getByRole("dialog", { name: "Edit platform" })).toBeInTheDocument();
   });
 
-  it("deletes a group after a confirm, says so, and reads the list again", async () => {
+  // Fails if the focus the row's menu held falls to the page when the read after the delete
+  // takes the row away.
+  it("deletes a group after a confirm, says so, reads the list again and focuses the heading", async () => {
     vi.mocked(deleteRepoGroup).mockResolvedValue({ repo_group: "platform", deleted: true, members: [] });
+    vi.mocked(listRepoGroups)
+      .mockResolvedValueOnce(GROUPS)
+      .mockResolvedValueOnce(GROUPS.filter((g) => g.repo_group !== "platform"));
     const user = userEvent.setup();
     renderPanel();
     await user.click(await screen.findByRole("button", { name: "Actions for platform" }));
@@ -215,21 +220,54 @@ describe("the repository groups section", () => {
     );
     await waitFor(() => expect(vi.mocked(deleteRepoGroup)).toHaveBeenCalledWith("dev", "platform"));
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledWith("Deleted platform", "ok"));
-    await waitFor(() => expect(vi.mocked(listRepoGroups)).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Actions for platform" })).toBeNull());
+    expect(vi.mocked(listRepoGroups)).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("heading", { name: "Repository groups" })).toHaveFocus();
   });
 
-  it("keeps the groups on screen when a read after a write fails", async () => {
-    vi.mocked(deleteRepoGroup).mockResolvedValue({ repo_group: "platform", deleted: true, members: [] });
-    vi.mocked(listRepoGroups)
-      .mockResolvedValueOnce(GROUPS)
-      .mockRejectedValueOnce(new ApiError({ status: 503, code: "OVERLOADED", message: "busy" }));
+  // Fails if the first group's create leaves the focus on the page: the dialog hands it back
+  // to New group, which must still be there once the empty state goes.
+  it("keeps the focus on New group once the first group is created", async () => {
+    vi.mocked(listRepoGroups).mockResolvedValueOnce([]).mockResolvedValueOnce([GROUPS[1]]);
+    vi.mocked(setRepoGroup).mockResolvedValue({ group: GROUPS[1], created: true, added: [], removed: [] });
     const user = userEvent.setup();
     renderPanel();
-    await user.click(await screen.findByRole("button", { name: "Actions for platform" }));
+    expect(await screen.findByText(/No repository group yet\./)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "New group" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "New repository group" }));
+    await user.type(dialog.getByRole("textbox", { name: "Name" }), "platform");
+    await user.click(dialog.getByRole("checkbox", { name: "acme/app @ main" }));
+    await user.click(dialog.getByRole("checkbox", { name: "acme/app @ dev" }));
+    await user.click(dialog.getByRole("button", { name: "Create group" }));
+    expect(await groupRow("platform")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "New group" })).toHaveFocus());
+  });
+
+  // Fails if a read after a write keeps the old rows without saying they are being read
+  // again, or drops them when the read fails.
+  it("keeps the groups on screen, marked busy, while a read after a write runs and when it fails", async () => {
+    vi.mocked(deleteRepoGroup).mockResolvedValue({ repo_group: "platform", deleted: true, members: [] });
+    let fail: (e: unknown) => void = () => {};
+    vi.mocked(listRepoGroups)
+      .mockResolvedValueOnce(GROUPS)
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+      );
+    const user = userEvent.setup();
+    renderPanel();
+    await groupRow("checkout");
+    const list = screen.getByRole("list", { name: "Repository groups" });
+    expect(list).not.toHaveAttribute("aria-busy");
+    await user.click(screen.getByRole("button", { name: "Actions for platform" }));
     await user.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: /Delete/ }));
+    await waitFor(() => expect(list).toHaveAttribute("aria-busy", "true"));
+    fail(new ApiError({ status: 503, code: "OVERLOADED", message: "busy" }));
     expect(
       await screen.findByText(/^Showing the last read; couldn't refresh the repository groups: /),
     ).toBeInTheDocument();
+    expect(list).not.toHaveAttribute("aria-busy");
     expect(await groupRow("checkout")).toBeInTheDocument();
   });
 

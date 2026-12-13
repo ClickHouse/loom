@@ -6,7 +6,7 @@
  * page's `code.repos` rows change what the caller reads or maintains, never on a poll that
  * changes nothing; each member's standing is the page's row for it (lib/repoGroups.ts).
  */
-import { lazy, memo, Suspense, useMemo, useState } from "react";
+import { lazy, memo, Suspense, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import type { CodeRepoSummary } from "../../api";
@@ -29,6 +29,7 @@ import { type ShowMoreRows, useShowMore } from "../../lib/useShowMore";
 const RepoGroupDialog = lazy(() => import("./RepoGroupDialog").then((m) => ({ default: m.RepoGroupDialog })));
 
 const FIRST_SHOWN = 10;
+const HEADING = "repo-groups-heading";
 
 const ROWS: ShowMoreRows<RepositoryGroup> = {
   key: (g) => g.repo_group,
@@ -54,6 +55,8 @@ export const RepoGroupsPanel = memo(function RepoGroupsPanel({
   const delegated = useStore((s) => !!s.whoami?.delegated);
   const [groups, setGroups] = useState<RepositoryGroup[] | null>(null);
   const [error, setError] = useState<unknown>(null);
+  // A read in flight: a re-read keeps the groups on screen, marked busy.
+  const [reading, setReading] = useState(false);
   const [reads, setReads] = useState(0);
   // The dialog: a group to edit, or null to create one.
   const [editing, setEditing] = useState<{ group: RepositoryGroup | null } | null>(null);
@@ -67,6 +70,7 @@ export const RepoGroupsPanel = memo(function RepoGroupsPanel({
 
   useAbortableEffect(
     async (signal, live) => {
+      setReading(true);
       try {
         const rows = await listRepoGroups(org, { signal });
         if (!live()) return;
@@ -74,10 +78,22 @@ export const RepoGroupsPanel = memo(function RepoGroupsPanel({
         setError(null);
       } catch (e) {
         if (live()) setError(e);
+      } finally {
+        if (live()) setReading(false);
       }
     },
     [org, reads, standing],
   );
+
+  // The read after a delete takes the group's row, and with it the row menu the confirm
+  // handed the focus back to: focus that fell to the page goes to the section's heading.
+  const deleted = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const name = deleted.current;
+    if (name === null || groups?.some((g) => g.repo_group === name)) return;
+    deleted.current = null;
+    if (document.activeElement === document.body) document.getElementById(HEADING)?.focus();
+  }, [groups]);
 
   const byNs = useMemo<ReposByNamespace>(() => new Map(repos.map((r) => [r.namespace, r])), [repos]);
   const taken = useMemo(() => new Set((groups ?? []).map((g) => g.repo_group)), [groups]);
@@ -94,6 +110,7 @@ export const RepoGroupsPanel = memo(function RepoGroupsPanel({
       }))
     )
       return;
+    deleted.current = name;
     try {
       await deleteRepoGroup(org, name);
       toast(`Deleted ${name}`, "ok");
@@ -103,26 +120,27 @@ export const RepoGroupsPanel = memo(function RepoGroupsPanel({
     reread();
   };
 
-  const newGroup = (
-    <Unavailable reason={maintained < MIN_GROUP_MEMBERS ? "A group needs two branches you maintain." : null}>
-      <Button type="secondary" htmlType="button" iconLeft="plus" onClick={() => setEditing({ group: null })}>
-        New group
-      </Button>
-    </Unavailable>
-  );
   const absent = isOpAbsent(error);
 
   return (
-    <section aria-labelledby="repo-groups-heading" className="mt-8">
+    <section aria-labelledby={HEADING} className="mt-8">
       <div className="flex flex-wrap items-end justify-between gap-3 mb-3">
         <div className="min-w-0">
-          <SectionHeading level={2} id="repo-groups-heading" label="Repository groups" />
+          <SectionHeading level={2} id={HEADING} label="Repository groups" focusable />
           <p className="text-xs text-text-muted max-w-2xl">
             Branches of several repositories that agents read together: a search or a caller lookup on a group reads
             every member, and callers of a route or contract one member serves show up from the others.
           </p>
         </div>
-        {!absent && !!groups?.length && newGroup}
+        {/* One button for the empty and the listed section, which stays as the first group
+            comes or the last goes: the dialog hands the focus back to it. */}
+        {!absent && groups !== null && (
+          <Unavailable reason={maintained < MIN_GROUP_MEMBERS ? "A group needs two branches you maintain." : null}>
+            <Button type="secondary" htmlType="button" iconLeft="plus" onClick={() => setEditing({ group: null })}>
+              New group
+            </Button>
+          </Unavailable>
+        )}
       </div>
       {absent ? (
         <p className="m-0 text-sm text-text-muted">This server does not serve repository groups yet.</p>
@@ -140,15 +158,12 @@ export const RepoGroupsPanel = memo(function RepoGroupsPanel({
             </p>
           )}
           {groups.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-border p-4 text-sm text-text-muted flex flex-wrap items-center gap-3">
-              <span className="min-w-0 flex-1">
-                No repository group yet. A maintainer of several repositories groups them so agents can search and trace
-                calls across them.
-              </span>
-              {newGroup}
-            </div>
+            <p className="m-0 rounded-lg border border-dashed border-border p-4 text-sm text-text-muted">
+              No repository group yet. A maintainer of several repositories groups them so agents can search and trace
+              calls across them.
+            </p>
           ) : (
-            <ul ref={list} className="space-y-2" aria-label="Repository groups">
+            <ul ref={list} className="space-y-2" aria-label="Repository groups" aria-busy={reading || undefined}>
               {shown.map((g) => (
                 <GroupRow
                   key={g.repo_group}
