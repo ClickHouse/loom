@@ -152,6 +152,8 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await status_store.failing_streaks(["embedding_worker"], "deploy:web:blue", 3, 6, ch=ch)
     await ops_store.request_errors_by_class(ORG, 15, ch=ch)
+    # The ClickHouse-only mode's read: the failures and the latency objective's windows.
+    await ops_store.request_objectives(ORG, 15, ch=ch)
     # A platform admin's read of every collection, and an org admin's, which leaves out
     # the collections it cannot read (`collection_clause`).
     await source_store.failing_sources(ORG, sample=5, scope="", scope_params={}, ch=ch)

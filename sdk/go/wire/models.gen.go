@@ -13441,15 +13441,26 @@ type OpsIncidentsInput struct {
 
 // OpsIncidentsOutput is the response from ops.incidents.
 type OpsIncidentsOutput struct {
-	IgnoredArgs   *[]string           `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string  `json:"did_you_mean,omitempty"`
-	Mirrored      *bool               `json:"mirrored,omitempty"`
-	Degraded      *[]string           `json:"degraded,omitempty"`
-	Status        string              `json:"status"`
-	Incidents     *[]OpsIncident      `json:"incidents,omitempty"`
-	WindowMinutes int64               `json:"window_minutes"`
-	Requests      string              `json:"requests"`
-	Sources       *OpsIncidentSources `json:"sources,omitempty"`
+	IgnoredArgs   *[]string                `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string       `json:"did_you_mean,omitempty"`
+	Mirrored      *bool                    `json:"mirrored,omitempty"`
+	Degraded      *[]string                `json:"degraded,omitempty"`
+	Status        string                   `json:"status"`
+	Incidents     *[]OpsIncident           `json:"incidents,omitempty"`
+	WindowMinutes int64                    `json:"window_minutes"`
+	Requests      string                   `json:"requests"`
+	Sources       *OpsIncidentSources      `json:"sources,omitempty"`
+	Objectives    Optional[[]OpsObjective] `json:"objectives,omitempty"`
+}
+
+// OpsObjective is a model used by Loom operations.
+type OpsObjective struct {
+	Objective string  `json:"objective"`
+	SloClass  string  `json:"slo_class"`
+	Calls     int64   `json:"calls"`
+	Missed    int64   `json:"missed"`
+	Burn      float64 `json:"burn"`
+	State     string  `json:"state"`
 }
 
 // OpsProjectionFailuresListInput is the request to ops.projection_failures.list.
