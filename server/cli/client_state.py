@@ -140,13 +140,28 @@ _TYPES: Final[dict[str, Any]] = {
     ),
     "closes": lambda v: _pairs(v, lambda k: isinstance(k, str)),
 }
-_REQUIRED: Final = ("session", "ever_off", "spans")
+# The keys the plugin's `isSessionRecord` requires: a record without one keeps its session
+# off there, so it is no record here either. `closes` and later keys may be absent.
+_REQUIRED: Final = (
+    "session",
+    "lineage",
+    "parent",
+    "client",
+    "transcript",
+    "carried",
+    "off",
+    "ever_off",
+    "started_ms",
+    "inherited_before_ms",
+    "spans",
+    "no_recall",
+)
 
 
 def _record(value: object) -> SessionRecord | None:
-    """The record, or None when `value` is not one: `v` is not 1, a field this reader
-    needs is missing, or a known field has the wrong type. Unknown keys are ignored, so a
-    field a later plugin adds never makes a record unreadable."""
+    """The record, or None when `value` is not one: `v` is not 1, a field the plugin
+    requires is missing, or a known field has the wrong type. Unknown keys are ignored, so
+    a field a later plugin adds never makes a record unreadable."""
     if not isinstance(value, dict) or value.get("v") != 1 or isinstance(value.get("v"), bool):
         return None
     if any(k not in value for k in _REQUIRED):
@@ -157,7 +172,7 @@ def _record(value: object) -> SessionRecord | None:
         session=value["session"],
         ever_off=value["ever_off"],
         spans=tuple((int(s), None if e is None else int(e)) for s, e in value["spans"]),
-        inherited_before_ms=int(value.get("inherited_before_ms", 0)),
+        inherited_before_ms=int(value["inherited_before_ms"]),
         closes=tuple((int(end), key) for end, key in value.get("closes", ())),
     )
 

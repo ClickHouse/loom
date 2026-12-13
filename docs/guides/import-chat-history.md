@@ -51,6 +51,7 @@ listed index or a conversation id. `--list` does not need a token.
 ```console
 $ loom ingest-transcript --file export.zip --namespace local --title Cache
 ✓ ingested 2 turns across 1 claude conversation(s) on local (0 skipped)
+undo: loom ingest-transcript --undo imp_5e81f2c04a9d7b36 --namespace local
 ```
 
 Each selected conversation is its own thread. The thread id is the export's conversation
@@ -128,8 +129,9 @@ plugin's turns under the plugin's agent, the import's under `ingest-cli`.
 
 ### Undo an import
 
-`--undo` with the batch id removes the turns that run wrote. Alone it counts them;
-`--apply` removes them:
+An import that wrote a turn ends with its `undo:` line, and so does one that Ctrl-C stops
+after it sent a turn. `--undo` with the batch id removes the turns that run wrote. Alone
+it counts them; `--apply` removes them:
 
 ```console
 $ loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local

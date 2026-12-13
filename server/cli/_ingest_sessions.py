@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final, TextIO
@@ -82,7 +82,7 @@ UNDO_BUSY_RETRIES: Final = 3
 _MAX_UNDO_CALLS: Final = 10_000
 # not a setting: conversation.threads lists 30 days unless asked for more
 _THREADS_WINDOW_DAYS: Final = 30
-# not a setting: the import throttle, as before: a pause after every 30 turns
+# not a setting: the import throttle: a pause after every 30 posts of a run
 _THROTTLE_EVERY: Final = 30
 _UNDO_ALONE: Final = (
     "file",
@@ -251,6 +251,11 @@ def prepare_args(args: argparse.Namespace) -> int | None:
     return None
 
 
+def _nothing_to_apply(args: argparse.Namespace) -> None:
+    """--apply would write nothing either: no `re-run with --apply` hint after the run."""
+    args.apply_gated = False
+
+
 # ---- one import -------------------------------------------------------------------------
 
 
@@ -283,18 +288,14 @@ def import_target(args: argparse.Namespace, token: str, batch: str) -> ImportTar
 
 @dataclass
 class Tally:
+    """One run's posts, shared by every thread it writes, so the throttle spans threads."""
+
+    sent: int = 0  # posts sent, answered or not
     written: int = 0
     duplicate: int = 0
     deleted: int = 0
-    off_record: int = 0
     logging_off: bool = False
     rc: int = 0
-
-    def add(self, other: Tally) -> None:
-        self.written += other.written
-        self.duplicate += other.duplicate
-        self.deleted += other.deleted
-        self.off_record += other.off_record
 
 
 def import_turns(
@@ -305,9 +306,10 @@ def import_turns(
     source: str,
     use_import: bool,
     tally: Tally,
-) -> Tally:
-    """Post the turns in order, each carrying the run's batch id; stop at the first
-    error, at an ignored `ts`/`source_class` (exit 4) or when recording is off."""
+) -> None:
+    """Post the turns in order, each carrying the run's batch id, counting into `tally`
+    as each answer arrives; stop at the first error, at an ignored `ts`/`source_class`
+    (exit 4) or when recording is off."""
     meta: dict[str, str] = {"import_batch": target.batch} | ({"source": source} if source else {})
     for i, t in enumerate(turns):
         body: dict[str, object] = {
@@ -324,6 +326,7 @@ def import_turns(
             body["source_class"] = "imported"
             if t.ts is not None:
                 body["ts"] = t.ts.isoformat()
+        tally.sent += 1
         rc, resp = post_turn(
             target.base,
             target.headers,
@@ -353,9 +356,8 @@ def import_turns(
             tally.duplicate += 1
         else:
             tally.written += 1
-        if i % _THROTTLE_EVERY == _THROTTLE_EVERY - 1:
+        if tally.sent % _THROTTLE_EVERY == 0:
             time.sleep(0.5)
-    return tally
 
 
 def _native_msg_id(client_id: str, turn: SessionTurn) -> str:
@@ -407,6 +409,15 @@ def recording_off_line(
         f"{head} A namespace admin{named} turns it on on the dashboard's Conversations page, "
         f"or with {call} and an admin token."
     )
+
+
+def interrupted(target: ImportTarget, tally: Tally) -> int:
+    """Ctrl-C: the turns written and, once a post was sent, the undo line, since the
+    post in flight may have been stored (exit 130)."""
+    print(f"interrupted after {tally.written} new turn(s)")
+    if tally.sent:
+        print(undo_line(target.batch, target.namespace))
+    return 130
 
 
 def finish_import(target: ImportTarget, tally: Tally, done: str) -> int:
@@ -471,9 +482,18 @@ def ingest_jsonl_file(
     rc = check_op(target.base, target.headers, "conversation.import", "importing sessions")
     if rc:
         return rc
-    tally = import_turns(
-        target, thread_id=thread_id, turns=turns, source=info.client, use_import=True, tally=Tally()
-    )
+    tally = Tally()
+    try:
+        import_turns(
+            target,
+            thread_id=thread_id,
+            turns=turns,
+            source=info.client,
+            use_import=True,
+            tally=tally,
+        )
+    except KeyboardInterrupt:
+        return interrupted(target, tally)
     done = f"✓ ingested {tally.written} turns into thread {thread_id} on {target.namespace}"
     return finish_import(target, tally, done + kept_note)
 
@@ -575,6 +595,7 @@ def _find(run: _Run, cwd: Path) -> list[SessionInfo] | int:
     ids = ", ".join(clients)
     if _arg(args, "discover"):
         print(f"No sessions found (clients: {ids}).")
+        _nothing_to_apply(args)
         return 0
     print(
         f"ERROR: no sessions matched {scope} (clients: {ids}); --discover lists every project",
@@ -652,6 +673,7 @@ def _read_target(run: _Run) -> int | None:
     print(f"target: namespace {t.namespace}: {_who(run)}")
     if run.policy is not None and not run.policy.recording:
         print(recording_off_line(t.org, t.namespace, run.policy, run.who))
+        _nothing_to_apply(run.args)
         return 0
     return None
 
@@ -708,6 +730,8 @@ def _list_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
         f"record; {skipped} skipped; {past} past retention){into}{unchecked}"
     )
     _old_sessions_hint(listed)
+    if not total_turns:
+        _nothing_to_apply(run.args)
     return 0
 
 
@@ -718,6 +742,8 @@ def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
     if rc:
         return rc
     print(f"importing {len(sessions)} session(s) into {t.namespace} ({past} past retention)")
+    # One tally for the run, so a Ctrl-C mid-session counts what that session stored; a
+    # session's line shows what it added.
     total, stored, imported = Tally(), 0, []
     try:
         for i, info in enumerate(sessions, 1):
@@ -727,33 +753,31 @@ def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
             if p.skip:
                 print(f"{head}: skipped: {p.skip}")
                 continue
-            tally = import_turns(
+            before = replace(total)
+            import_turns(
                 t,
                 thread_id=info.session_id,
                 turns=p.turns,
                 source=info.client,
                 use_import=True,
-                tally=Tally(off_record=p.off),
+                tally=total,
             )
-            total.add(tally)
-            if tally.rc or tally.logging_off:
-                if tally.logging_off:
+            if total.rc or total.logging_off:
+                if total.logging_off:
                     print(recording_off_line(t.org, t.namespace, run.policy, run.who))
                     print(f"stopped after {total.written} turn(s)")
                 if total.written:
                     print(undo_line(t.batch, t.namespace))
-                return tally.rc
-            stored += tally.written > 0
+                return total.rc
+            new = total.written - before.written
+            stored += new > 0
             imported.append(info)
-            line = f"{head}: {tally.written} new, {tally.duplicate} already stored, "
-            line += f"{tally.deleted} skipped"
+            line = f"{head}: {new} new, {total.duplicate - before.duplicate} already stored, "
+            line += f"{total.deleted - before.deleted} skipped"
             print(line + (f", {p.off} kept off the record" if p.off else ""))
     except KeyboardInterrupt:
         run.status.clear()
-        print(f"interrupted after {total.written} new turn(s)")
-        if total.written:
-            print(undo_line(t.batch, t.namespace))
-        return 130
+        return interrupted(t, total)
     print(f"✓ imported {stored} session(s) ({total.written} new turns) into {t.namespace}")
     if total.written:
         print(undo_line(t.batch, t.namespace))
@@ -868,11 +892,13 @@ def run_undo(args: argparse.Namespace) -> int:
         if (failed := _undo_failed(r, 0)) is not None:
             return failed
         n, threads = int(r.body.get("turns_removed") or 0), int(r.body.get("threads") or 0)
+        if not n:
+            print(nothing)
+            _nothing_to_apply(args)
+            return 0
         print(
             f"would remove {n} turns in {threads} threads of batch {batch} from {ns}; turns "
             "removed this way are not imported again by a later run"
-            if n
-            else nothing
         )
         return 0
     total = 0

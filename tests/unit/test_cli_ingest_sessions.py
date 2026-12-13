@@ -14,6 +14,7 @@ import re
 import sys
 import time
 import urllib.request
+import zipfile
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -146,6 +147,26 @@ def test_file_dry_run_prints_no_apply_hint(
     args = _args("--file", str(src), "--namespace", "n", "--dry-run")
     assert args.func(args) == 0
     assert args.dry_run is True and dry_run_hint(args, 0) is None
+
+
+def test_no_apply_hint_when_apply_would_write_nothing(home: Path, srv: Server) -> None:
+    """Fails when a dry run tells the person to re-run with --apply although --apply
+    would write nothing either."""
+
+    def hint(*argv: str) -> str | None:
+        args = _args(*argv)
+        assert args.func(args) == 0
+        return dry_run_hint(args, 0)
+
+    assert hint("--discover", *LISTED) is None  # no sessions found
+    write_claude_session(home, "s1", TURNS, start=datetime.now(UTC) - timedelta(days=40))
+    assert hint("--discover", "--retention-days", "30", *LISTED) is None  # 0 turns listed
+    assert hint("--discover", *LISTED) == APPLY_HINT
+    srv.recording = False
+    assert hint("--discover", *LISTED) is None
+    srv.undo_answers = [(200, {}, {"turns_removed": 0, "threads": 0, "more": False})]
+    assert hint("--undo", UNDO, *LISTED) is None
+    assert srv.posted("conversation.import") == []
 
 
 def test_apply_help_names_the_file_default() -> None:
@@ -364,26 +385,125 @@ def test_discover_apply_imports_every_listed_project(
     assert "✓ imported 3 session(s) (6 new turns) into n" in _out(capsys)
 
 
-def test_interrupt_prints_the_undo_line(
-    home: Path, srv: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    write_claude_session(home, "c1", TURNS, start=datetime.now(UTC) - timedelta(hours=2))
-    write_claude_session(home, "c2", TURNS, start=datetime.now(UTC) - timedelta(hours=1))
-    answer = srv.urlopen
+def _interrupt(monkeypatch: pytest.MonkeyPatch, srv: Server, op: str, nth: int) -> None:
+    """Ctrl-C while the `nth` request to `op` is being sent."""
+    answer, sent = srv.urlopen, itertools.count(1)
 
     def urlopen(req: Any, timeout: float = 0) -> Any:
-        if req.full_url.endswith("/conversation.import") and len(srv.calls) == 2:
+        if req.full_url.endswith(f"/{op}") and next(sent) == nth:
             raise KeyboardInterrupt
         return answer(req, timeout)
 
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+
+
+UNDO_LINE = re.compile(r"^undo: loom ingest-transcript --undo imp_[0-9a-f]{16} --namespace n$")
+
+
+@pytest.mark.parametrize(
+    ("op", "nth", "written"),
+    [
+        ("conversation.import", 3, 2),  # the first post of the second session
+        ("conversation.import", 2, 1),  # mid-session: what that session stored counts
+        ("conversation.import", 1, 0),  # the post in flight may have been stored
+        ("run.list", 1, None),  # no post sent yet: nothing to undo
+    ],
+)
+def test_interrupt_prints_the_undo_line(
+    home: Path,
+    srv: Server,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    op: str,
+    nth: int,
+    written: int | None,
+) -> None:
+    write_claude_session(home, "c1", TURNS, start=datetime.now(UTC) - timedelta(hours=2))
+    write_claude_session(home, "c2", TURNS, start=datetime.now(UTC) - timedelta(hours=1))
+    _interrupt(monkeypatch, srv, op, nth)
     assert _run("--discover", *APPLY) == 130
     out = _out(capsys)
-    batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
+    if written is None:
+        assert out[-1] == "interrupted after 0 new turn(s)"
+        assert not any(UNDO_LINE.match(line) for line in out)
+        return
+    assert out[-2] == f"interrupted after {written} new turn(s)" and UNDO_LINE.match(out[-1])
+    batches = {b["metadata"]["import_batch"] for b in srv.posted("conversation.import")}
+    assert batches <= {out[-1].split()[4]}
+
+
+def _claude_zip(path: Path, conversations: int) -> Path:
+    """A Claude account export of `conversations` two-turn conversations."""
+    convs = [
+        {
+            "uuid": f"conv-{c}",
+            "name": f"chat {c}",
+            "created_at": "2025-02-10T10:00:00Z",
+            "chat_messages": [
+                {"uuid": f"c{c}-m{m}", "sender": sender, "text": f"{sender} {c}"}
+                for m, sender in enumerate(("human", "assistant"))
+            ],
+        }
+        for c in range(conversations)
+    ]
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("conversations.json", json.dumps(convs))
+    return path
+
+
+def _md(home: Path, tmp_path: Path) -> tuple[Path, str]:
+    src = tmp_path / "chat.md"
+    src.write_text("# user\nhello\n# assistant\nhi there\n")
+    return src, "conversation.append"
+
+
+def _jsonl(home: Path, tmp_path: Path) -> tuple[Path, str]:
+    return write_claude_session(home, "c1", TURNS), "conversation.import"
+
+
+def _zip(home: Path, tmp_path: Path) -> tuple[Path, str]:
+    return _claude_zip(tmp_path / "export.zip", 1), "conversation.import"
+
+
+FILE = ("--namespace", "n", "--token", TOKEN, "--select", "all")
+
+
+@pytest.mark.parametrize("write", [_md, _jsonl, _zip], ids=["md", "jsonl", "zip"])
+def test_interrupting_a_file_import_prints_the_undo_line(
+    home: Path,
+    tmp_path: Path,
+    srv: Server,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    write: Callable[[Path, Path], tuple[Path, str]],
+) -> None:
+    """Fails when Ctrl-C during a file import ends in a traceback: the turns it stored
+    carry a batch id nobody was shown, so `--undo` cannot remove them."""
+    src, op = write(home, tmp_path)
+    _interrupt(monkeypatch, srv, op, 2)
+    argv = FILE if src.suffix == ".zip" else FILE[:4]
+    assert _run("--file", str(src), *argv) == 130
+    out = _out(capsys)
+    batch = srv.calls[0]["metadata"]["import_batch"]
     assert out[-2:] == [
-        "interrupted after 2 new turn(s)",
+        "interrupted after 1 new turn(s)",
         f"undo: loom ingest-transcript --undo {batch} --namespace n",
     ]
+
+
+@pytest.mark.parametrize("mode", ["zip", "sessions"])
+def test_the_throttle_counts_posts_across_threads(
+    home: Path, tmp_path: Path, srv: Server, sleeps: list[float], mode: str
+) -> None:
+    """Fails when the pause after every 30th post restarts with each thread: an import of
+    many short conversations would never pause and drain the namespace's write bucket."""
+    if mode == "zip":
+        assert _run("--file", str(_claude_zip(tmp_path / "export.zip", 16)), *FILE) == 0
+    else:
+        for i in range(16):
+            write_codex_session(home, f"x{i}", TURNS)
+        assert _run("--discover", *APPLY) == 0
+    assert len(srv.calls) == 32 and sleeps == [0.5]
 
 
 # ---- source times and duplicates --------------------------------------------------------

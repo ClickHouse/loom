@@ -25,6 +25,7 @@ from server.cli._transcripts.sqlite_read import has_columns, read_store, tables
 UNKNOWN = "unknown opencode database format"
 _SESSION_COLS = ("id", "directory", "title", "parent_id", "time_created", "time_updated")
 _V2_MESSAGE_COLS = ("id", "session_id", "type", "time_created", "data", "seq")
+_V2_PART_COLS = ("message_id", "session_id", "type", "ordinal", "data")  # session_part: optional
 _V1_MESSAGE_COLS = ("id", "session_id", "time_created", "data")
 _V1_PART_COLS = ("id", "message_id", "session_id", "data")
 _GENERATIONS = ("v2", "v1", "tree")
@@ -40,6 +41,7 @@ def _generations(conn: sqlite3.Connection) -> tuple[str, ...]:
             {"session_v2", "session_message"} <= have
             and has_columns(conn, "session_v2", _SESSION_COLS)
             and has_columns(conn, "session_message", _V2_MESSAGE_COLS)
+            and ("session_part" not in have or has_columns(conn, "session_part", _V2_PART_COLS))
         ):
             return ()
         gens.append("v2")

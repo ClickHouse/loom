@@ -86,10 +86,10 @@ def test_unreadable_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cas
     assert got.reason
 
 
-def test_unknown_keys_are_ignored_and_known_defaults_apply(tmp_path: Path) -> None:
+def test_unknown_keys_are_ignored_and_closes_may_be_absent(tmp_path: Path) -> None:
     path = write_session_record(tmp_path, "s1", spans=[(5, None)])
     record = json.loads(path.read_text())
-    del record["inherited_before_ms"], record["closes"]
+    del record["closes"]
     path.write_text(json.dumps({**record, "later_field": {"x": 1}}))
     assert cs.session_record("s1", home=tmp_path) == cs.SessionRecord(
         session="s1", ever_off=True, spans=((5, None),)
@@ -148,6 +148,44 @@ def _plugin(script: str, stdin: str, home: Path) -> Any:
 
 def _lib(module: str) -> str:
     return json.dumps((PLUGIN / "lib" / module).as_uri())
+
+
+def _record_variants(tmp_path: Path) -> dict[str, dict[str, Any]]:
+    """The plugin's own record with each key it requires left out, with `closes` left
+    out, and with a key it does not know."""
+    whole = json.loads(write_session_record(tmp_path, "s1", spans=[(5, None)]).read_text())
+    variants = {
+        f"without {k}": {key: v for key, v in whole.items() if key != k} for k in whole if k != "v"
+    }
+    return {"whole": whole, **variants, "with a later key": {**whole, "main_root": "/w"}}
+
+
+def test_record_readability_agrees_with_the_plugin(tmp_path: Path) -> None:
+    """Fails when the plugin's `readDurable` and `session_record` disagree on whether a
+    record is readable: a record the plugin cannot read keeps its session off there, so
+    an import that reads it would send turns the plugin never would (a missing
+    `inherited_before_ms` would send copied fork history)."""
+    variants = _record_variants(tmp_path / "make")
+    path = cs.session_record_path("s1", home=tmp_path)
+    path.parent.mkdir(parents=True, mode=0o700)
+    ours: dict[str, bool] = {}
+    for name, record in variants.items():
+        path.write_text(json.dumps(record))
+        ours[name] = isinstance(cs.session_record("s1", home=tmp_path), cs.SessionRecord)
+    script = (
+        f"import {{ readDurable }} from {_lib('durable-state.mjs')};"
+        "import { readFileSync, writeFileSync } from 'node:fs';"
+        "const [file, variants] = JSON.parse(readFileSync(0, 'utf8'));"
+        "const out = {};"
+        "for (const [name, record] of Object.entries(variants)) {"
+        " writeFileSync(file, JSON.stringify(record));"
+        " out[name] = readDurable(file).state === 'ok'; }"
+        "console.log(JSON.stringify(out));"
+    )
+    plugin = _plugin(script, json.dumps([str(path), variants]), tmp_path)
+    assert plugin == ours
+    readable = {name for name, ok in ours.items() if ok}
+    assert readable == {"whole", "without closes", "with a later key"}
 
 
 def test_state_paths_match_the_plugin(tmp_path: Path) -> None:

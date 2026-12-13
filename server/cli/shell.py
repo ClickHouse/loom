@@ -29,6 +29,7 @@ from server.cli._ingest_sessions import (
     import_turns,
     ingest_jsonl_file,
     ingest_mode,
+    interrupted,
     new_batch_id,
     prepare_args,
     run_sessions,
@@ -350,20 +351,24 @@ def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
     if cap_code != 0:
         return cap_code
     tally = Tally()
-    for c in picked:
-        redacted = [
-            ExportTurn(t.role, redact_head(t.content, token=token), t.msg_id, t.ts) for t in c.turns
-        ]
-        import_turns(
-            target,
-            thread_id=args.thread_id or c.conv_id,
-            turns=redacted,
-            source="",
-            use_import=True,
-            tally=tally,
-        )
-        if tally.rc or tally.logging_off:
-            break
+    try:
+        for c in picked:
+            redacted = [
+                ExportTurn(t.role, redact_head(t.content, token=token), t.msg_id, t.ts)
+                for t in c.turns
+            ]
+            import_turns(
+                target,
+                thread_id=args.thread_id or c.conv_id,
+                turns=redacted,
+                source="",
+                use_import=True,
+                tally=tally,
+            )
+            if tally.rc or tally.logging_off:
+                break
+    except KeyboardInterrupt:
+        return interrupted(target, tally)
     done = (
         f"✓ ingested {tally.written} turns across {len(picked)} {fmt} conversation(s) "
         f"on {target.namespace} ({tally.duplicate + tally.deleted} skipped)"
@@ -485,9 +490,13 @@ def _ingest_file(args: argparse.Namespace) -> int:
         ExportTurn(t["role"], t["content"], mid, None) for t, mid in zip(turns, ids, strict=True)
     ]
     # No source times in these formats: conversation.append stamps each turn now.
-    tally = import_turns(
-        target, thread_id=thread_id, turns=export, source="", use_import=False, tally=Tally()
-    )
+    tally = Tally()
+    try:
+        import_turns(
+            target, thread_id=thread_id, turns=export, source="", use_import=False, tally=tally
+        )
+    except KeyboardInterrupt:
+        return interrupted(target, tally)
     done = f"✓ ingested {tally.written} turns into thread {thread_id} on {target.namespace}"
     return finish_import(target, tally, done)
 

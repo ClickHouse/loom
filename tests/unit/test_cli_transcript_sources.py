@@ -277,11 +277,22 @@ def _unknown_opencode(home: Path) -> Path:
     return path
 
 
+def _unknown_opencode_parts(home: Path) -> Path:
+    """A 2.x store whose `session_part` has columns the turn read does not know."""
+    path = write_opencode_db(
+        _oc_dir(home) / "opencode.db", v2=[oc_session("s", TURNS)], parts=False
+    )
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE session_part (id TEXT, body TEXT)")
+    return path
+
+
 @pytest.mark.parametrize(
     ("client_id", "write", "reason"),
     [
         ("gemini", _unknown_gemini, "unknown Gemini CLI session format"),
         ("opencode", _unknown_opencode, "unknown opencode database format"),
+        ("opencode", _unknown_opencode_parts, "unknown opencode database format"),
     ],
 )
 def test_unknown_format_is_skipped_naming_the_file(
@@ -293,6 +304,30 @@ def test_unknown_format_is_skipped_naming_the_file(
     found = scan_sessions(ctx, [client_id, "claude-code"])
     assert [i.session_id for i in found] == ["fine"]
     assert [(s.path, s.reason) for s in ctx.skipped] == [(path, reason)]
+
+
+def test_a_root_that_cannot_be_entered_skips_only_its_client(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a client's root raising on stat (Python 3.12's `is_dir` re-raises
+    EACCES) ends the scan: the other clients are still read and the root is named."""
+    write_claude_session(home, "fine", TURNS)
+    write_codex_session(home, "x1", TURNS)
+    codex_root = home / ".codex" / "sessions"
+    is_dir = Path.is_dir
+
+    def refusing(self: Path) -> bool:
+        if self == codex_root:
+            raise PermissionError(13, "Permission denied", str(self))
+        return is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", refusing)
+    ctx = _ctx(home)
+    found = scan_sessions(ctx, ["codex", "claude-code"])
+    assert [i.session_id for i in found] == ["fine"]
+    assert [(s.path, s.reason) for s in ctx.skipped] == [
+        (codex_root, "cannot read: PermissionError")
+    ]
 
 
 def test_client_ids_are_install_ids_or_copilot_cli() -> None:

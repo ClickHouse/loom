@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,7 @@ from server.cli._transcripts.model import (
     ScanContext,
     SessionInfo,
     SessionTurn,
+    Skipped,
     TranscriptClient,
     _read_jsonl_records,
     session_sort_key,
@@ -47,16 +49,22 @@ def scan_sessions(ctx: ScanContext, clients: Sequence[str] = ()) -> list[Session
         if clients and c.id not in clients:
             continue
         found = 0
-        for info in c.scan(ctx):
-            found += 1
-            ctx.show(f"scanning {c.label} sessions… {found} found")
-            key = (info.client, info.session_id)
-            held = best.get(key)
-            if held is None or (session_sort_key(info), info.size_bytes) > (
-                session_sort_key(held),
-                held.size_bytes,
-            ):
-                best[key] = info
+        try:
+            for info in c.scan(ctx):
+                found += 1
+                ctx.show(f"scanning {c.label} sessions… {found} found")
+                key = (info.client, info.session_id)
+                held = best.get(key)
+                if held is None or (session_sort_key(info), info.size_bytes) > (
+                    session_sort_key(held),
+                    held.size_bytes,
+                ):
+                    best[key] = info
+        except (OSError, sqlite3.Error, ValueError) as e:
+            # A root the client cannot stat (a folder this user cannot enter) ends only
+            # that client's scan; what it found before stays.
+            where = Path(str(getattr(e, "filename", None) or c.label))
+            ctx.skipped.append(Skipped(where, f"cannot read: {type(e).__name__}"))
     return sorted(best.values(), key=session_sort_key, reverse=True)
 
 

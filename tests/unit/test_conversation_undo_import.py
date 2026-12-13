@@ -278,3 +278,12 @@ def test_batch_id_pattern_is_enforced(batch_id: str) -> None:
     with pytest.raises(ValidationError):
         ConversationUndoImportInput(org="o", namespace="n", batch_id=batch_id)
     assert ConversationUndoImportInput(org="o", namespace="n", batch_id=BATCH).dry_run is False
+
+
+def test_undo_is_in_the_destructive_group() -> None:
+    """Fails when a policy that denies `Destructive` actions would still allow the op: it
+    tombstones stored turns although no word of its name says delete."""
+    from server.knowledge.api.ops_conversations import conversation_undo_import
+    from server.transport.action_schema import effect_class
+
+    assert effect_class(conversation_undo_import) == "destructive"

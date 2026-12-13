@@ -187,6 +187,7 @@ conversation_undo_import = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     audit=True,
+    destructive=True,  # it tombstones the batch's turns, although its name says undo
 )
 
 conversation_search = Operation(
