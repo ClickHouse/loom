@@ -125,7 +125,7 @@ async def rechunk_namespace(
                     tags=list(row.tags or []),
                     metadata=meta if isinstance(meta, dict) else {},
                 ),
-                # Under the Postgres authority a write since the read refuses this one.
+                # A write of the source since the read refuses this one.
                 read_version=row.version,
             )
         except PublicationPending:

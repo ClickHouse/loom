@@ -20,6 +20,8 @@ Rules, all enforced here rather than trusted from the body:
     checked before the lookup; by memory_id, the namespace holding the id is the
     one the caller can write (`id_namespace.namespace_for_id`), and a row it
     cannot reach reads as not found.
+  * A row whose `expires_at` has passed reads as not found, as `memory.get` reads
+    its key: it takes no attestation and no revoke.
   * `if_match_sha256` names the content the caller read: another live hash
     answers 409 before anything is written, for an attestation and a revoke alike.
     The 409 carries the live hash, except for a `high` row.
@@ -46,7 +48,7 @@ from server.auth.authz import row_in_scope, unwielded_note, wielding_admits_read
 from server.auth.context import current_auth
 from server.auth.single_user import single_user_person, single_user_subject
 from server.core.ch import get_client
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -103,7 +105,7 @@ async def _resolve_row(input: MemoryVerifyInput) -> MemoryRow | None:
         namespace = await namespace_for_id(input.org, input.memory_id, Role.WRITER, strong=True)
         if namespace is None:
             return None
-        return await memory_repo.get_by_id(
+        row = await memory_repo.get_by_id(
             input.memory_id,
             org=input.org,
             namespace=namespace,
@@ -111,6 +113,14 @@ async def _resolve_row(input: MemoryVerifyInput) -> MemoryRow | None:
             strong=True,
             scope=WHOLE_NAMESPACE,
         )
+        # A read by id has no expiry filter: the row past its expiry is dropped here.
+        if (
+            row is not None
+            and row.expires_at is not None
+            and to_naive_utc(row.expires_at) <= naive_utc_now()
+        ):
+            return None
+        return row
     if not (input.namespace and input.memory_key):
         raise HTTPException(
             status_code=422,
@@ -130,9 +140,14 @@ async def _resolve_row(input: MemoryVerifyInput) -> MemoryRow | None:
         session_id=input.session_id,
     )
     # Read current: verify often follows set in the same breath, and the attestation is a
-    # version built from what this reads.
+    # version built from what this reads. A row past its expiry is not read.
     return await memory_repo.get_by_key(
-        identity, input.memory_key, fresh=True, strong=True, scope=WHOLE_NAMESPACE
+        identity,
+        input.memory_key,
+        fresh=True,
+        strong=True,
+        scope=WHOLE_NAMESPACE,
+        include_expired=False,
     )
 
 

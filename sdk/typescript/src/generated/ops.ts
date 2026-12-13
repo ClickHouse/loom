@@ -1283,6 +1283,31 @@ export interface CodeHistoryOutput {
   trace_run_id?: string;
 }
 
+export interface CodeHookEventsInput {
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  /** The client's session id; required. */
+  session_id: string;
+  /** The hook client id, in any letter case; a value that names no hook client lets the X-Loom-Client header decide, and the row stores unknown when neither does. */
+  client?: string;
+  /** The plugin or bundle version that wrote the events. */
+  hook_version?: string;
+  /** Up to 200 events of this session, each checked on its own; the event fields are listed on the agent-use page. */
+  events: Array<Record<string, unknown>>;
+}
+
+export interface CodeHookEventsOutput {
+  /** Events stored. */
+  recorded: number;
+  /** Events not stored; recorded + dropped = events posted. */
+  dropped: number;
+  /** Events not stored, by reason: invalid, stale_ts, future_ts, unknown_reason, log_off (the deployment records no code telemetry). */
+  dropped_reasons?: Record<string, number>;
+}
+
 export interface CodeImpactInput {
   include_lessons?: boolean;
   lesson_namespaces?: string[];
@@ -2773,6 +2798,7 @@ export interface ContextPackInput {
   include_decisions?: boolean;
   reviewed_only?: boolean;
   deadline_ms?: number;
+  scoped_ended_since?: string | null;
 }
 
 export interface ContextBlock {
@@ -2792,6 +2818,11 @@ export interface ContextUseGuidance {
   /** Zero-based item index within the rendered section. */
   item_index: number;
   use_guidance: UseGuidance;
+}
+
+export interface ScopedEnded {
+  count?: number;
+  keys?: string[];
 }
 
 export interface ContextPackOutput {
@@ -2814,6 +2845,7 @@ export interface ContextPackOutput {
   procedure_keys_withheld?: string[];
   partial?: boolean;
   partial_reason?: string;
+  scoped_ended?: ScopedEnded | null;
 }
 
 export interface ConversationAppendInput {
@@ -4585,6 +4617,10 @@ export interface KnowledgeAddInput {
 }
 
 export interface KnowledgeAddOutput {
+  outcome?: "published" | "unchanged" | "deleted" | "updated" | null;
+  revision?: number | null;
+  written?: boolean | null;
+  conflict?: boolean;
   doc_id: string;
   chunks_created: number;
   embedding_model: string;
@@ -4631,10 +4667,25 @@ export interface DocumentChecksHeld {
   content_sha256?: string;
 }
 
+export interface KnowledgeBulkEntryOutcome {
+  source_uri: string;
+  outcome: "published" | "unchanged" | "refused";
+  revision: number;
+  written: boolean;
+  conflict?: boolean;
+  refused?: KnowledgeEntryRefusal | null;
+}
+
+export interface KnowledgeEntryRefusal {
+  code: string;
+  reason?: string;
+}
+
 export interface KnowledgeBulkAddOutput {
   written: KnowledgeBulkEntryResult[];
   unchanged?: string[];
   skipped_checks_required?: DocumentChecksHeld[];
+  outcomes?: KnowledgeBulkEntryOutcome[] | null;
   embedding_model: string;
   embedding_dim: number;
 }
@@ -5262,6 +5313,10 @@ export interface KnowledgeDeleteInput {
 }
 
 export interface KnowledgeDeleteOutput {
+  outcome?: "published" | "unchanged" | "deleted" | "updated" | null;
+  revision?: number | null;
+  written?: boolean | null;
+  conflict?: boolean;
   deleted: boolean;
   chunks_tombstoned: number;
 }
@@ -7794,6 +7849,10 @@ export interface KnowledgeUpdateMetadataInput {
 }
 
 export interface KnowledgeUpdateMetadataOutput {
+  outcome?: "published" | "unchanged" | "deleted" | "updated" | null;
+  revision?: number | null;
+  written?: boolean | null;
+  conflict?: boolean;
   updated: boolean;
   title?: string;
   description?: string;
@@ -7821,6 +7880,10 @@ export interface KnowledgeUpsertInput {
 }
 
 export interface KnowledgeUpsertOutput {
+  outcome?: "published" | "unchanged" | "deleted" | "updated" | null;
+  revision?: number | null;
+  written?: boolean | null;
+  conflict?: boolean;
   doc_id: string;
   chunks_created: number;
   chunks_superseded: number;
@@ -8385,6 +8448,7 @@ export interface MemorySearchHit {
   fact_scope?: "everywhere" | "session" | "branch" | "person";
   fact_branch?: string;
   fact_scope_label?: string;
+  fact_scope_ended?: boolean;
   derived_from?: string[];
   score_components?: Record<string, number>;
   resolved_from?: string | null;
@@ -10250,7 +10314,7 @@ export interface MemoryListInput {
   contains?: string | null;
   marker?: string;
   instruction_state?: "" | "present" | "declined";
-  applies?: "" | "session" | "branch" | "person";
+  applies?: "" | "session" | "branch" | "person" | "ended";
   pinned_only?: boolean;
   conflicted_only?: boolean;
   undecided_only?: boolean;
@@ -10289,6 +10353,7 @@ export interface MemoryListEntry {
   fact_scope?: "everywhere" | "session" | "branch" | "person";
   fact_branch?: string;
   fact_scope_label?: string;
+  fact_scope_ended?: boolean;
   evidence_count?: number;
   recall_count?: number;
   last_recalled_at?: string | null;
@@ -15791,6 +15856,7 @@ export type OpName =
   | "code.first_build"
   | "code.grep"
   | "code.history"
+  | "code.hook_events"
   | "code.impact"
   | "code.index_errors"
   | "code.index_status"
@@ -16279,6 +16345,7 @@ export interface OpMap {
   "code.first_build": { input: CodeFirstBuildInput; output: CodeFirstBuildOutput };
   "code.grep": { input: CodeGrepInput; output: CodeGrepOutput };
   "code.history": { input: CodeHistoryInput; output: CodeHistoryOutput };
+  "code.hook_events": { input: CodeHookEventsInput; output: CodeHookEventsOutput };
   "code.impact": { input: CodeImpactInput; output: CodeImpactOutput };
   "code.index_errors": { input: CodeIndexErrorsInput; output: CodeIndexErrorsOutput };
   "code.index_status": { input: CodeIndexStatusInput; output: CodeIndexStatusOutput };
@@ -16767,6 +16834,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.first_build", group: "code", method: "firstBuild", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2500, audit: false, readOnly: true },
   { name: "code.grep", group: "code", method: "grep", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 600, audit: false, readOnly: true },
   { name: "code.history", group: "code", method: "history", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "code.hook_events", group: "code", method: "hookEvents", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "code.impact", group: "code", method: "impact", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "code.index_errors", group: "code", method: "indexErrors", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "code.index_status", group: "code", method: "indexStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
@@ -16887,7 +16955,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "instance.transfer.delete", group: "instance", method: "transferDelete", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "instance.transfer.get", group: "instance", method: "transferGet", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "instance.transfer.list", group: "instance", method: "transferList", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
-  { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: false },
+  { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 115, audit: false, readOnly: false },
   { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
@@ -16902,7 +16970,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.dataset_get", group: "knowledge", method: "datasetGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "knowledge.dedup_list", group: "knowledge", method: "dedupList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.dedup_resolve", group: "knowledge", method: "dedupResolve", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "knowledge.delete", group: "knowledge", method: "delete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
+  { name: "knowledge.delete", group: "knowledge", method: "delete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: true, readOnly: false },
   { name: "knowledge.formats", group: "knowledge", method: "formats", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5500, audit: false, readOnly: true },
   { name: "knowledge.gaps.draft", group: "knowledge", method: "gapsDraft", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.gaps.list", group: "knowledge", method: "gapsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
@@ -16970,7 +17038,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.suites.submit_results", group: "knowledge", method: "suitesSubmitResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
+  { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false },
   { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
   { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "learnings.list", group: "learnings", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },

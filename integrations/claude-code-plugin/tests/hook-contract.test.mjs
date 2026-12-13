@@ -22,20 +22,21 @@ const root = path.join(here, "..");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "hooks", "hooks.json"), "utf8"));
 const generic = JSON.parse(fs.readFileSync(path.join(root, "hooks", "hooks.generic.json"), "utf8"));
 
-/** [{event, script}] for every command hooks.json wires. */
+/** [{event, script}] for every command hooks.json wires, once: the code
+ *  hook's handlers differ only in their `if`, which these payloads never reach. */
 function wired() {
-  const out = [];
+  const out = new Map();
   for (const [event, groups] of Object.entries(manifest.hooks)) {
     for (const g of groups) {
       for (const h of g.hooks) {
         const m = (h.args?.[0] ?? "").match(/hooks\/([a-z-]+\.mjs)$/);
         assert.ok(m, `unparsed hook: ${JSON.stringify(h)}`);
         assert.equal(h.args[1], event, `${h.args[0]} names the event it is wired under`);
-        out.push({ event, script: m[1] });
+        out.set(`${event} ${m[1]}`, { event, script: m[1] });
       }
     }
   }
-  return out;
+  return [...out.values()];
 }
 
 /** [{event, script, generic: true}] for every command hooks.generic.json
@@ -226,10 +227,10 @@ function baseEnv(box, serverUrl, extra = {}) {
     LOOM_AUTO_SIGNUP: "off",
     LOOM_CONV_SETTLE_MS: "0",
     LOOM_HOOK_TIMEOUT_MS: "700",
-    // The shunt's repository lookup has its own bound, 8 s by default: 1000,
-    // the floor resolveTimeoutMs allows, keeps a hanging server's cost near
-    // the other hooks'. code-hooks-failopen.test.mjs holds the hook to its
-    // deadline (4 s in all with a 1000 ms lookup bound).
+    // The repository lookup has its own bound, 8 s by default (2 s at most in
+    // the code hook): 1000, the floor resolveTimeoutMs allows, keeps a hanging
+    // server's cost near the other hooks'. code-hooks-failopen.test.mjs holds
+    // the code hook to its 4 s deadline.
     LOOM_SHUNT_RESOLVE_TIMEOUT_MS: "1000",
     // A hook's swallowed error then reaches stderr, which every case checks.
     LOOM_HOOK_DEBUG: "on",
@@ -351,9 +352,9 @@ test("server unreachable, answering 401, or hanging: every hook stays within its
       cases.push({ ...h, label: "hang", stdin, env: env(hang.url) });
     }
     // A hanging server costs a hook at most a few request bounds (700 ms
-    // here, and the shunt's lookup at its 1000 ms floor) plus node start-up;
-    // far below any host timeout. The shunt's shipped lookup bound (8 s, a
-    // 12 s deadline) is not run here.
+    // here, and the lookup at its 1000 ms floor) plus node start-up; far below
+    // any host timeout. The code hook's shipped bounds (a 2 s lookup, a 4 s
+    // deadline) are held in code-hooks-failopen.test.mjs.
     assertContract(await runAll(cases), 8000);
   } finally {
     await unauthorized.close();

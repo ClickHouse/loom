@@ -1,22 +1,22 @@
 """A document delete's second look: under the ClickHouse authority `knowledge.delete`
 and `knowledge.bulk_delete` read their addresses' live chunks once their rows are in,
-and retire the ones a write stored after the delete's first retirement ran. A delete
-that raced no write pays that one read."""
+and retire the ones a write stored after the delete's first retirement ran: a write of
+an older build, which takes no source claim. A delete that raced no write pays that one
+read."""
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
+import contextvars
 import itertools
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
 
 import pytest
 
 from server.core.ch import sequential_reads_active
-from server.core.errors import BackendUnavailableError
 from server.knowledge.api.models_knowledge import (
     KnowledgeAddInput,
     KnowledgeBulkAddInput,
@@ -24,7 +24,6 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeDeleteInput,
     KnowledgeUpsertInput,
 )
-from server.knowledge.app import ingest_run
 from server.knowledge.app import writes as kh
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
@@ -46,7 +45,6 @@ class _Deletes(_Writes):
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, postgres: bool = False) -> None:
         super().__init__(monkeypatch, postgres=postgres)
         self.fails = ""  # the step of the second look that fails
-        self.claimable = True
         self.lagging: set[tuple[str, int]] = set()  # chunk versions on another replica
         self.stamps: dict[tuple[str, int], datetime] = {}  # when a delete retired each
         self.before_tombstone: Callable[[], Awaitable[None]] | None = None
@@ -62,7 +60,6 @@ class _Deletes(_Writes):
         monkeypatch.setattr(knowledge_repo, "count_active_by_uri", self.count_active_by_uri)
         monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", self.mark_doc_superseded)
         monkeypatch.setattr(datasets_repo, "forget_published", none)
-        monkeypatch.setattr(ingest_run, "claim_source", self.claim_source)
 
     def _retire(self, uri: str, below: int, at: datetime) -> None:
         for c in self.chunks:
@@ -114,11 +111,6 @@ class _Deletes(_Writes):
         if self.fails == "retirement":
             raise RuntimeError("the retirement was cut off")
         self._retire(uri, before_version, when)
-
-    @contextlib.asynccontextmanager
-    async def claim_source(self, org: str, namespace: str, uri: str) -> AsyncIterator[bool]:
-        self.log.append("claimed")
-        yield self.claimable and self.fails != "claim"
 
     def restore(self, uri: str) -> None:
         """A restore of `uri`, by `knowledge.restore`'s rule: the chunk versions of the
@@ -181,10 +173,11 @@ DELETES = pytest.mark.parametrize("delete", [_delete, _bulk_delete])
 async def _raced(
     monkeypatch: pytest.MonkeyPatch, store: _Deletes, write: Op, delete: Op
 ) -> asyncio.Task[int]:
-    """The order neither side's first retirement covers, on a document already written:
-    `write` stamps its version, `delete` retires what is stored, the write's chunks land
-    on another replica, its row lands and it reads the address, and only then does the
-    delete's row land. Answers the delete, finished or failed."""
+    """The order neither side's first retirement covers, on a document already written,
+    when the write is an older build's, which takes no claim: `write` stamps its version,
+    `delete` retires what is stored, the write's chunks land on another replica, its row
+    lands and it reads the address, and only then does the delete's row land. Answers
+    the delete, finished or failed."""
     retired, wrote = asyncio.Event(), asyncio.Event()
     deleting: list[asyncio.Task[int]] = []
     insert_chunks = store.insert_chunks
@@ -194,8 +187,8 @@ async def _raced(
         await wrote.wait()
 
     async def after_the_retirement(rows: list[Any]) -> int:
-        if not deleting:  # the write's version is stamped
-            deleting.append(asyncio.create_task(delete()))
+        if not deleting:  # the write's version is stamped; the delete is another request
+            deleting.append(asyncio.create_task(delete(), context=contextvars.Context()))
         await asyncio.wait_for(retired.wait(), 5)
         store.lagging |= {(r["source_uri"], r["doc_version"]) for r in rows}
         return await insert_chunks(rows)
@@ -237,16 +230,19 @@ def test_a_delete_that_raced_no_write_reads_versions_only_and_retires_nothing(
     monkeypatch: pytest.MonkeyPatch, delete: Op
 ) -> None:
     """Fails when a delete no write raced reads more than its addresses' live chunk
-    versions once its row is in, takes the address's claim, or retires a second time."""
+    versions once its row is in, takes a second claim, or retires a second time."""
     store = _Deletes(monkeypatch)
 
     async def run() -> int:
         await _bulk_add("first text")
-        return await delete()
+        claims = len(store.claims.takes)
+        deleted = await delete()
+        assert len(store.claims.takes) == claims + 1
+        return deleted
 
     assert asyncio.run(run()) == 1
     assert store.after_the_row() == ["chunk versions read"]
-    assert "claimed" not in store.log and "retired" not in store.log
+    assert "retired" not in store.log
     assert store.live(URI) == set()
 
 
@@ -321,13 +317,13 @@ def test_a_version_tied_with_the_delete_is_left_to_its_write(
     assert store.live(URI) == {tied[0]} and store.live_text(URI) == {"tied text"}
 
 
-def test_a_delete_that_raced_a_tied_version_alone_takes_no_claim(
+def test_a_delete_that_raced_a_tied_version_alone_retires_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the second look of `knowledge.delete` counts chunks at the tombstone's
-    own version: the delete would take the address's claim for a write it leaves alone.
-    A bulk delete's one read is bounded by its newest tombstone, so it may take the
-    claim of an address with an older one, and retires nothing there."""
+    own version: the delete would retire again for a write it leaves alone. A bulk
+    delete's one read is bounded by its newest tombstone, so it may read the address of
+    an older one again, and retires nothing there."""
     store = _Deletes(monkeypatch)
     tied = _a_tied_write(monkeypatch, store)
 
@@ -337,7 +333,7 @@ def test_a_delete_that_raced_a_tied_version_alone_takes_no_claim(
 
     assert asyncio.run(run()) == 1
     assert store.after_the_row() == ["chunk versions read"]
-    assert "claimed" not in store.log and "retired" not in store.log
+    assert "retired" not in store.log
     assert store.live(URI) == {tied[0]} and store.live_text(URI) == {"tied text"}
 
 
@@ -380,13 +376,13 @@ def test_the_postgres_authority_path_is_unchanged(
 
 
 @DELETES
-@pytest.mark.parametrize("step", ["read", "claim", "retirement"])
+@pytest.mark.parametrize("step", ["read", "retirement"])
 def test_a_failed_second_look_is_not_a_silent_pass(
     monkeypatch: pytest.MonkeyPatch, delete: Op, step: str
 ) -> None:
-    """Fails when a delete whose second look could not read the chunks, take the
-    address's claim or retire what it found answers as if the address held no live
-    chunk, or when its repeat leaves the racing write's chunks live."""
+    """Fails when a delete whose second look could not read the chunks or retire what it
+    found answers as if the address held no live chunk, or when its repeat leaves the
+    racing write's chunks live."""
     store = _Deletes(monkeypatch)
     store.fails = step
 
@@ -394,7 +390,7 @@ def test_a_failed_second_look_is_not_a_silent_pass(
         await _upsert("first text")
         deleting = await _raced(monkeypatch, store, _upsert, delete)
         refused = deleting.exception()
-        assert isinstance(refused, BackendUnavailableError if step == "claim" else RuntimeError)
+        assert isinstance(refused, RuntimeError)
         assert store.documents[URI].superseded_at is not None
         assert store.live_text(URI) == {"second text"}
         store.fails = ""

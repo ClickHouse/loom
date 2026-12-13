@@ -57,6 +57,7 @@ from server.memory.domain.event_refs import (
     to_event_ref,
     to_flag,
 )
+from server.memory.domain.fact_scope import ascii_lower
 from server.memory.store import code_links as link_store
 from server.memory.store import event_refs as store
 from server.observability import degradations
@@ -87,10 +88,11 @@ async def item_states_of(
     org: str, refs: Sequence[Mapping[str, Any]]
 ) -> dict[tuple[str, str], ItemState]:
     """(code namespace, ref) -> the item's state as the mirror holds it now, for each ref
-    among `refs`: a number's PR or issue, or the newest merged PR opened from a branch.
-    One read per repository for numbers and one for branches, all side by side. A ref
-    the mirror does not hold reads unknown, and so never marks. A failed number read
-    raises; a failed branch read leaves only the branches unknown (`_branch_states`)."""
+    among `refs`: a number's PR or issue, or the newest merged PR opened from a branch
+    (named in any case). One read per repository for numbers and one for branches, all
+    side by side. A ref the mirror does not hold reads unknown, and so never marks. A
+    failed number read raises; a failed branch read leaves only the branches unknown
+    (`_branch_states`)."""
     numbers: dict[str, set[int]] = defaultdict(set)
     branches: dict[str, set[str]] = defaultdict(set)
     for r in refs:
@@ -104,7 +106,12 @@ async def item_states_of(
         asyncio.gather(
             *(code.item_states(org, cns, sorted(numbers[cns])) for cns in number_trunks)
         ),
-        asyncio.gather(*(_branch_states(org, cns, sorted(branches[cns])) for cns in branch_trunks)),
+        asyncio.gather(
+            *(
+                _branch_states(org, cns, sorted({ascii_lower(b) for b in branches[cns]}))
+                for cns in branch_trunks
+            )
+        ),
     )
     states = {
         (cns, str(n)): item_state(rows.get(n, []))
@@ -112,8 +119,9 @@ async def item_states_of(
         for n in numbers[cns]
     }
     for cns, merged in zip(branch_trunks, branch_reads, strict=True):
-        for name, row in merged.items():
-            states[(cns, name)] = branch_state(row)
+        for name in branches[cns]:
+            if (row := merged.get(ascii_lower(name))) is not None:
+                states[(cns, name)] = branch_state(row)
     return states
 
 

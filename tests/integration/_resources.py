@@ -8,8 +8,8 @@ nothing is left. Only ids of the minted shape are ever purged, so a shared
 dev stack keeps every other tenant's rows. `memory_rows` reads a tenant's
 memory rows for a check that an op wrote nothing. `minted_identity` gives a test a
 fresh org and a writer token for it. `remove_worker_sources` deletes the source
-registry rows a test wrote for a source worker, which the restore drills cannot run
-beside, and `worker_history_orgs` names the orgs that hold one. `past_rate_limit`
+registry rows a test wrote for a source worker, which the restore drills would verify,
+remove or refuse, and `worker_history_orgs` names the orgs that hold one. `past_rate_limit`
 sends a call again after a rate limit refuses it, the namespace's, the org's or the
 credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
@@ -113,8 +113,8 @@ def minted_orgs() -> frozenset[str]:
 
 def worker_history_orgs(client: Any, orgs: Iterable[str] | None = None) -> dict[str, int]:
     """Raw source registry rows that carry the worker marker, counted by org and read
-    without FINAL, as `loom reconcile` reads them before it refuses; `orgs` narrows the
-    count to those orgs."""
+    without FINAL, as `loom reconcile` reads them after a ClickHouse restore; `orgs`
+    narrows the count to those orgs."""
     from server.knowledge.domain.source_bindings import WORKER_HISTORY
 
     where, parameters = WORKER_HISTORY, {}
@@ -130,9 +130,10 @@ def worker_history_orgs(client: Any, orgs: Iterable[str] | None = None) -> dict[
 
 def remove_worker_sources(client: Any, orgs: Iterable[str]) -> None:
     """Delete every raw worker-marked source registry row of `orgs`, then fail unless
-    none is left. `loom reconcile` refuses a deployment that holds one; the session
-    purge comes after the restore drills of the same run and never reaches an org
-    `unique_org` did not mint."""
+    none is left. After a ClickHouse restore `loom reconcile` verifies each against the
+    worker accounts in Postgres: it removes a registration whose account is gone and
+    refuses a row no account can vouch for. The session purge comes after the restore
+    drills of the same run and never reaches an org `unique_org` did not mint."""
     from server.knowledge.domain.source_bindings import WORKER_HISTORY
 
     named = sorted(set(orgs))

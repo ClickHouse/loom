@@ -81,7 +81,7 @@ async with Agent("acme", "support", "review-bot") as agent:
 code op is callable by name or through `loom_op`:
 `loom_op {"op": "code.index_status", "arguments": {"namespace": "code-myrepo"}}`. These
 are served over HTTP and the SDKs only: `code.outcome`, `code.changed_paths`,
-`code.refresh`, `code.reindex`, `code.calibrate`, `code.context_packs`,
+`code.hook_events`, `code.refresh`, `code.reindex`, `code.calibrate`, `code.context_packs`,
 `code.coverage.watch`, `code.coverage.unwatch`, `code.scip_ingest`, `code.scip_status`;
 `LOOM_MCP_CODE_UPLOAD_TOOLS=true` serves the last two over MCP as well. An op's MCP tool
 name is `loom_` plus its name with dots as underscores. Toolsets:
@@ -1105,23 +1105,24 @@ no GitHub call; a title alone never reads as a duplicate.
 
 ## Status and administration
 
-| Op                      | Role   | Returns                                                                                                                                                                       |
-| ----------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.repos`            | viewer | readable entries with freshness, access and bootstrap stage; `repo` / `repos` narrow it to one checkout (a fork named by its `github.com` URL resolves to its parent's index) |
-| `code.index_status`     | viewer | watermarks, lags, tiers, `commit_coverage` ([freshness.md](freshness.md#is-one-commit-in-every-tier))                                                                         |
-| `code.coverage`         | viewer | per-language files, chunks, symbols per tier, edges, and `gaps` — what the index does not know                                                                                |
-| `code.index_errors`     | viewer | files the indexer failed on                                                                                                                                                   |
-| `code.recent_commits`   | viewer | recently ingested commits                                                                                                                                                     |
-| `code.context_packs`    | viewer | stored PR packs                                                                                                                                                               |
-| `code.outcome`          | viewer | records what you did with a result (`opened_file`, `used_in_answer`, `fell_back_grep`, `ignored`)                                                                             |
-| `code.changed_paths`    | viewer | the paths that differ between a commit your checkout holds and the indexed commit, from this host's mirror; `known: false` with a `reason` when the list is not complete      |
-| `code.coverage.watch`   | viewer | a `code.coverage.ready` task event on your inbox once a commit is covered; needs writer on the inbox's owner namespace                                                        |
-| `code.coverage.unwatch` | viewer | drops a pending watch                                                                                                                                                         |
-| `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                  |
-| `code.refresh`          | writer | trigger an ingest pass now ([freshness.md](freshness.md#pushing-freshness-from-ci))                                                                                           |
-| `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                                         |
-| `code.reindex`          | admin  | move an indexed namespace's ingest watermark to a commit                                                                                                                      |
-| `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                                       |
+| Op                      | Role   | Returns                                                                                                                                                                                                              |
+| ----------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.repos`            | viewer | readable entries with freshness, access and bootstrap stage; `repo` / `repos` narrow it to one checkout (a fork named by its `github.com` URL resolves to its parent's index)                                        |
+| `code.index_status`     | viewer | watermarks, lags, tiers, `commit_coverage` ([freshness.md](freshness.md#is-one-commit-in-every-tier))                                                                                                                |
+| `code.coverage`         | viewer | per-language files, chunks, symbols per tier, edges, and `gaps` — what the index does not know                                                                                                                       |
+| `code.index_errors`     | viewer | files the indexer failed on                                                                                                                                                                                          |
+| `code.recent_commits`   | viewer | recently ingested commits                                                                                                                                                                                            |
+| `code.context_packs`    | viewer | stored PR packs                                                                                                                                                                                                      |
+| `code.outcome`          | viewer | records what you did with a result (`opened_file`, `used_in_answer`, `fell_back_grep`, `ignored`)                                                                                                                    |
+| `code.changed_paths`    | viewer | the paths that differ between a commit your checkout holds and the indexed commit, from this host's mirror; `known: false` with a `reason` when the list is not complete                                             |
+| `code.hook_events`      | viewer | records what a code hook decided about the local reads and searches of one session ([agent-use.md](agent-use.md#what-a-code-hook-records), [`code.hook_events`](../../reference/operations/code.md#codehook_events)) |
+| `code.coverage.watch`   | viewer | a `code.coverage.ready` task event on your inbox once a commit is covered; needs writer on the inbox's owner namespace                                                                                               |
+| `code.coverage.unwatch` | viewer | drops a pending watch                                                                                                                                                                                                |
+| `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                                                         |
+| `code.refresh`          | writer | trigger an ingest pass now ([freshness.md](freshness.md#pushing-freshness-from-ci))                                                                                                                                  |
+| `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                                                                                |
+| `code.reindex`          | admin  | move an indexed namespace's ingest watermark to a commit                                                                                                                                                             |
+| `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                                                                              |
 
 Each `code.repos` row names its repository's `default_branch`: the branch the remote's
 HEAD named when this host cloned the mirror. It is empty when this host keeps no mirror

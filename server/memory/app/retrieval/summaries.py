@@ -9,6 +9,7 @@ import logging
 from typing import Any
 
 from server.core.errors import caller_text
+from server.core.ttl_cache import TtlCache
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_types import SearchHit
@@ -192,8 +193,13 @@ async def fetch_session_summaries(
 # not only @handles) without an LLM enrichment call or a
 # per-query round trip. Keyed by (org, sorted namespaces); values are lowercased
 # entity strings. Populated only while the read leg is enabled.
-# (org, namespaces) -> (read_at, entities, failed read's text or "")
-_SUMMARY_ENTITY_CACHE: dict[tuple[str, tuple[str, ...]], tuple[float, frozenset[str], str]] = {}
+# (org, namespaces) -> (read's start, entities, failed read's text or ""); the reader checks
+# the start against the live TTL too.
+_SUMMARY_ENTITY_CACHE: TtlCache[tuple[str, tuple[str, ...]], tuple[float, frozenset[str], str]] = (
+    TtlCache(
+        lambda: settings.memory_summary_entity_ttl_s, name="memory.summary_entities", maxsize=4096
+    )
+)
 
 
 async def summary_entities_present(ch: Any, org: str, namespaces: list[str]) -> frozenset[str]:
@@ -230,7 +236,7 @@ async def summary_entities_present(ch: Any, org: str, namespaces: list[str]) -> 
         degradations.partial("memory.search", "summary_entities_unread", e)
         log.warning("summary_entities_present failed (fail-open): %s", e)
         ents, failure = frozenset(), caller_text(e)
-    _SUMMARY_ENTITY_CACHE[key] = (now, ents, failure)
+    _SUMMARY_ENTITY_CACHE.put(key, (now, ents, failure), started=now)
     return ents
 
 

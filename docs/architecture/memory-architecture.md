@@ -1807,6 +1807,15 @@ flushed, older than the ledger's 180 days or written without ids, and a chain of
 than three merges. A failed read raises and answers no id. The reader authorizes
 nothing: its caller asks only about namespaces it may read.
 
+`memory_code_links` follows each repository's links with the code plane's follow engine
+(`server/code/app/anchor_follow.py`), which decides how the linked code moved, changed or
+went between two commits. Memories' links are one subject of that engine
+(`code_link_recheck.MEMORY_LINKS`): the subject reads and writes `loom.memory_code_links`
+and keeps the engine's cursors under `memory_code_links` and the checked head under
+`memory_links_checked` in `loom.code_index_state`. The pass itself settles pending
+names, re-hashes links after a rules change and runs the policies
+([following code](living-documents.md#following-code)).
+
 `memory_code_links` calls the model only under a namespace's `revise` policy. It is the
 one worker that revises a memory's text unasked: when a link follows a definition
 renamed or moved, with its code unchanged or edited, the pass swaps the old name or path
@@ -1912,8 +1921,10 @@ passes consumed while both served (rolling-upgrades rule 208). The ref sweep (cu
 dropping the refs of memories that are gone and the tombstones older than seven days.
 
 No item state is stored. A read asks the mirror for each cued ref's item: a number's PR
-or issue, and for a branch the newest PR merged from it (`code_pr_history.head_ref`,
-filled by the PR-history sync from the forge's `head.ref`). A branch read that fails
+or issue, and for a branch the newest PR merged from it, matched in any case
+(`code_pr_history.head_ref`, filled by the PR-history sync from the forge's `head.ref`
+when the head branch is in the repository itself, `''` for a fork's PR). A branch read
+that fails
 leaves only the branch refs unmarked and notes `event_refs: branch_state_unknown`. It
 marks the memory (`marks`) when the ref is cued with a class the build knows, of a
 repository indexed here, made from the memory's current inputs; the item merged or closed
@@ -2772,6 +2783,52 @@ person. Tags match as stored, case-sensitively.
   key also lists a deleted memory's versions). A row named by id is found through
   `namespace_for_id` with the writer role and by key through `row_reach`; a row the
   caller cannot write answers `not_found`, as a missing one does.
+- **Ending.** A session row ends once its lineage has had no run open for
+  `memory_session_scope_idle_seconds` (default a day): its runs in `loom.agent_runs`,
+  those of the lineage's own id and of each session of the lineage that wrote a row
+  read, exist, none is active, and the last ended that long ago. A run opened again in
+  the lineage reopens them. A row written with no session (`-`) and no `lineage:` tag
+  names no lineage and never ends: the runs with no session are every SDK call's. A
+  branch row ends when a pull request from its branch merged at or after the row was
+  written, as the code namespace's `code_pr_history` records it, the head branch matched
+  in any case (`memory_links.branch_states`, the read the out-of-date marks use):
+  `head_ref` holds the head branch only when it is in the repository itself, so a fork's
+  pull request ends nothing (`server/clients/github.py::pr_head_ref`, which the Forgejo
+  client shares; a PR an older build synced holds a fork's branch too). Only a code
+  namespace the caller may read is asked (`code_link_reads.readable_namespaces`): a branch
+  of any other reads as never merged, so no label, list or count tells the caller that a
+  pull request merged in a repository it cannot read. Ending changes how a row is served
+  and labelled, never its content or its history (`server/memory/app/scope_ended.py`,
+  statements in `server/memory/store/scope_ended.py`). On the automatic surfaces the
+  request's line carries when its branch merged (`ServeLine.branch_merged_at`, read once
+  a minute per branch, one read for the sections of a pack that ask together), and
+  `in_line` / `in_line_sql` leave out the branch's rows written by then; a session row of
+  another lineage is off the line already. The explicit reads label what ended:
+  `mark_ended` runs after the `memory.search` and `memory.list` ops (not
+  `procedure.list`, which lists through the list handler) and `loom_search` with
+  `include_scoped`, reads the request's line only when an item is kept for a session or
+  a branch, sets `fact_scope_ended` and, on a search hit, the label
+  `(session ended)` or `(branch <b> merged)` (the `memory.search` op renders its
+  `reader_block` again when a label changed); a session that has not ended reads
+  `(applies to: session of 12 Dec, "<goal>")`, the goal of its newest run, cleaned and cut
+  to 40 characters, only when that run is on the record and its user is in the caller's
+  read scope. `memory.list`'s `applies: "ended"` resolves the namespace's ended lineages
+  and merged branches first, from the lines of its newest 1000 scoped rows inside the
+  caller's read scope (a full read notes the answer as partial), binds them to its list
+  and count reads, and marks every entry it lists ended. What has ended moves with time,
+  not with the namespace version, so that list counts again on every read and answers a
+  `known_version` it matches in full. A startup `context.pack` that names
+  `scoped_ended_since` answers `scoped_ended` (how many of the caller's session and
+  branch rows of the request's repository, inside its read scope, ended since then, and
+  the first five distinct keys), which the plugins print as a weekly attention line
+  naming the keys that fit it; the count runs beside the sections but is not one, so a
+  deadline that cuts it leaves the pack whole and answers no count. Runs are read through
+  `agent_runs`' `session_id` bloom index, a thousand sessions a statement, each session
+  under the id its rows store and lowercased; each read is cached a minute per session
+  or branch, and a read that fails ends nothing, answers no weekly count and notes
+  `fact_scope_unverified` as partial. `context.pack`, prompt recall, `memory.for_file`,
+  the default `loom_search` and `memory.ask` read no run and no pull request for it
+  beyond the cached merge of the request's own branch.
 - **Cost.** The line comes from request state and one SHA-256; the SQL surfaces add one
   array predicate over rows their key prefix already reads (a negated `hasAny` cannot use
   the skip index), and the Python surfaces scan at most `top_k` plus ten hits.
@@ -2822,8 +2879,10 @@ person. Tags match as stored, case-sensitively.
   scope key, and an `apply_everywhere` revision is checked against everywhere peers. A
   peer row read without its scope tags is never a peer.
 - **Rolling upgrade.** N-1 ignores the headers and serves scoped rows on every line
-  ([rule 224](rolling-upgrades.md#the-rules)), and N stamps no scope tag until every
-  replica has the one-scope rules ([rule 232](rolling-upgrades.md#the-rules)).
+  ([rule 224](rolling-upgrades.md#the-rules)), N stamps no scope tag until every
+  replica has the one-scope rules ([rule 232](rolling-upgrades.md#the-rules)), and a
+  fork's pull request that N-1 synced can end a branch row
+  ([rule 236](rolling-upgrades.md#the-rules)).
 
 ## Audit rows
 

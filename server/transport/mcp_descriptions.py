@@ -1183,10 +1183,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "session.brief_save": (
         "Save where this line of work stands so a later session (after a "
         "compaction, tomorrow, a teammate, another client) can resume it. Pass "
-        "`sections` you write from your own context: goal, status, decisions "
-        "(what + why), dead_ends (tried + why_not), open_questions, next_steps, "
+        "`sections` you write from your own context: goal, status, "
+        "verification (last check + result), decisions (what + why), dead_ends "
+        "(tried + why_not), done (what + ref), open_questions, next_steps, "
         "files, constraints, pointers. Filled sections replace the stored ones; "
-        "decisions and dead ends append. `brief_key` names it (default "
+        "constraints and pointers merge, and decisions, dead ends and done "
+        "items append. `brief_key` names it (default "
         "auto/<project>/<branch>). Not for facts; those belong in memory.set."
     ),
     "session.brief_get": (
@@ -1925,6 +1927,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "error). Free relevance labels: the ranking fold and the weekly "
         "eval read them."
     ),
+    "code.hook_events": (
+        "Record what a code hook decided about local reads and searches in one session: "
+        "up to 200 events, each kept or dropped on its own; the reply counts both."
+    ),
     "code.examples": (
         "Real call sites of a symbol, ranked test-covered-first — a "
         "current, tested usage example beats the deprecated one grep "
@@ -2590,7 +2596,7 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
 def coding_search_description(core_text: str) -> str:
     """The coding tier's `loom_search` text, derived from the core text: the
     two store parentheticals the coding client never writes to go; every
-    call / one-call / citing / paging / do-not-call sentence stays."""
+    call / one-call / paging / do-not-call sentence stays."""
     return core_text.replace(
         "profile (always-loaded persona sections), knowledge (uploaded documents)",
         "profile, knowledge",

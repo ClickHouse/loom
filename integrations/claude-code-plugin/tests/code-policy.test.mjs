@@ -16,6 +16,7 @@ import { DECISIONS, RAN_LOCALLY_REASONS, TOOL_RE, judge } from "../lib/code-poli
 import { mcpTool } from "../lib/adapters/claude-code.mjs";
 import { judgeTracker } from "../lib/tracker-shunt.mjs";
 import { parseBashBulkSegments, ghIssueSearchInCommand } from "../lib/shell-command.mjs";
+import { cachePathFor, resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { tmpStatePath } from "../lib/tmp-state.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
@@ -66,6 +67,24 @@ function checkout() {
 
 const headOf = (dir) => execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir }).toString().trim();
 
+/** The hook's environment in a session of `tmp` against `url`: every Loom
+ *  setting and plugin option of this process unset, `env` on top. */
+function sessionVars(tmp, url, env = {}) {
+  const settings = Object.fromEntries(
+    Object.keys(process.env)
+      .filter((k) => /^(LOOM_|CLAUDE_PLUGIN_OPTION_|CLAUDE_PLUGIN_ROOT$)/.test(k))
+      .map((k) => [k, undefined]),
+  );
+  return hostEnv({
+    ...settings,
+    TMPDIR: tmp,
+    LOOM_BASE_URL: url,
+    LOOM_API_KEY: "t",
+    LOOM_SHUNT_REPORT: "off",
+    ...env,
+  });
+}
+
 /** `fn(ctx)` against a stub server, in a fresh checkout and TMPDIR whose
  *  repository entry (with `entry` on top) is seeded, with the hook's settings
  *  reset and `env` on top. An answer that is a function is called with the
@@ -105,19 +124,7 @@ async function inSession(answers, env, fn, entry = {}) {
     asOf,
   });
   placeCache(tmp, url, "t");
-  const settings = Object.fromEntries(
-    Object.keys(process.env)
-      .filter((k) => /^(LOOM_|CLAUDE_PLUGIN_OPTION_|CLAUDE_PLUGIN_ROOT$)/.test(k))
-      .map((k) => [k, undefined]),
-  );
-  const vars = hostEnv({
-    ...settings,
-    TMPDIR: tmp,
-    LOOM_BASE_URL: url,
-    LOOM_API_KEY: "t",
-    LOOM_SHUNT_REPORT: "off",
-    ...env,
-  });
+  const vars = sessionVars(tmp, url, env);
   const log = () => {
     try {
       return fs.readFileSync(tmpStatePath("shunt-log", process.getuid?.() ?? "", { ext: ".log", tmp }), "utf8");
@@ -275,6 +282,19 @@ test("a command of several parts gives one event per read or search and is never
   });
 });
 
+test("a search's event names its own program, git grep as git-grep", async () => {
+  await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir }) => {
+    const v = await judgeShell(
+      shellCall(dir, "git grep -n renameTempPartAndAdd src/a.h; rg renameTempPartAndAdd src; awk '/f1/' src/a.cpp"),
+    );
+    assert.deepEqual(
+      v.events.map((e) => e.tool),
+      ["Bash:git-grep", "Bash:rg", "Bash:awk"],
+    );
+    assertContract(v);
+  });
+});
+
 test("a lookup the deadline leaves no time for is not made: the read or symbol grep runs, and is answered later", async () => {
   await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir, seen }) => {
     const late = () => ({ deadline: Date.now() + 300, segments: [] });
@@ -336,6 +356,75 @@ test("a git call the deadline leaves under 50 ms for is skipped: the call runs a
     );
     assert.equal((await judge(read, ample())).action, "deny");
   });
+});
+
+test("a repository lookup the cache cannot answer waits at most 2 s, whatever the resolve bound", async () => {
+  // A cold lookup costs a judged call 2 s at most: past it the call runs
+  // unjudged, with no event, and the lookup is recorded as unresolved, so the
+  // next call within a minute waits for nothing.
+  const dir = checkout();
+  execFileSync("git", ["remote", "add", "origin", "git@github.com:x/y.git"], { cwd: dir });
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-policy-tmp-")));
+  const seen = [];
+  const server = http.createServer((req) => seen.push(req.url)); // never answers
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const vars = sessionVars(tmp, url, { LOOM_SHUNT_RESOLVE_TIMEOUT_MS: "8000" });
+  try {
+    await withEnv(vars, async () => {
+      const started = Date.now();
+      const v = await judge(readCall(dir, "src/a.cpp"), ample());
+      const ms = Date.now() - started;
+      assert.deepEqual(v, { action: "allow", events: [] });
+      assert.ok(ms >= 1900 && ms < 3000, `${ms} ms`);
+      assert.deepEqual(seen, ["/v1/code.repos"]);
+      const entry = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp, { serverUrl: url, token: "t" }), "utf8"));
+      assert.deepEqual([entry.indexed, entry.unresolved], [false, true]);
+      const again = Date.now();
+      assert.deepEqual(await judge(readCall(dir, "src/a.cpp"), ample()), { action: "allow", events: [] });
+      assert.ok(Date.now() - again < 1000, "the unresolved entry is read from the cache");
+      assert.equal(seen.length, 1);
+    });
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("a lookup the 2 s bound cut short does not stand for a hook that would wait longer", async () => {
+  // code.repos answers in 3 s. The code hook gives up at 2 s and records the
+  // lookup unresolved with that bound; a hook at the 8 s default (the blast
+  // radius, the test gate) asks again instead of taking the entry for a minute.
+  const dir = checkout();
+  execFileSync("git", ["remote", "add", "origin", "git@github.com:x/y.git"], { cwd: dir });
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-policy-tmp-")));
+  const seen = [];
+  const listed = { repos: [{ repo: "x/y", org: "o", namespace: "code-x", branch: "main", readable: true }] };
+  const server = http.createServer((req, res) => {
+    seen.push(req.url);
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/v1/code.repos") setTimeout(() => res.end(JSON.stringify(listed)), 3000);
+    else res.end("{}");
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  try {
+    await withEnv(sessionVars(tmp, url), async () => {
+      assert.deepEqual(await judge(readCall(dir, "src/a.cpp"), ample()), { action: "allow", events: [] });
+      const cut = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp, { serverUrl: url, token: "t" }), "utf8"));
+      assert.deepEqual([cut.unresolved, cut.boundMs], [true, 2000]);
+      const entry = await resolveIndexedRepo(dir);
+      assert.deepEqual([entry.indexed, entry.namespace], [true, "code-x"]);
+      assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.repos", "/v1/code.index_status"]);
+    });
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("a one-file grep that asks for lines runs as content, and a symbol grep is answered once per session", async () => {

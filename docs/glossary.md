@@ -198,7 +198,8 @@ it recalled and wrote. See [runs](features/runs.md).
 **Scope** — where a memory applies: everywhere, or one session (`scope:session`), one
 branch of one repository (`scope:branch`) or one person (`scope:person`), from its tags.
 A coding-session capture stores an instruction the user limits to this session or branch
-with that scope, and a write is compared only with rows of its own scope.
+with that scope, and a write is compared only with rows of its own scope. A session
+memory ends once its session lineage idles, a branch memory once its branch merges.
 `memory.apply_everywhere` makes a scoped memory apply everywhere. Scope decides relevance;
 read scope decides what a read can reach.
 

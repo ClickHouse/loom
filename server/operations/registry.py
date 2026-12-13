@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from server.assistant.api import ops as assistant
 from server.code.api import ops as code
+from server.code.api import ops_agent_use as code_agent_use
 from server.code.api import ops_coverage_watch as code_watch
 from server.code.api import ops_diagram as code_diagram
 from server.code.api import ops_repo_groups as code_repo_groups
@@ -141,6 +142,7 @@ _OPERATION_MODULES = (
     code_watch,
     code_repo_groups,
     code_diagram,
+    code_agent_use,
     policy,
     tracker,
     task,

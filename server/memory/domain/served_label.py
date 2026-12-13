@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import datetime
 from typing import Any, Final, NamedTuple
 
 from server.memory.domain import decision_statement, memory_stage
@@ -94,6 +95,11 @@ def label_text(raw: str, limit: int) -> str:
     return " ".join(kept.split())[:limit].rstrip()
 
 
+def written_day(at: datetime | None) -> str:
+    """`12 Dec` for a time, "" for none."""
+    return f"{at.day} {at:%b}" if at else ""
+
+
 def scope_label(
     scope: str,
     *,
@@ -101,19 +107,29 @@ def scope_label(
     branch: str = "",
     owner_is_caller: bool = False,
     owner: str = "",
+    ended: bool = False,
     written: str = "",
+    goal: str = "",
 ) -> str:
     """The parenthetical of a scoped row, "" for one that applies everywhere. `here`: the
     request's line is the row's (`fact_scope.in_line`); `branch` the row's branch;
     `owner_is_caller`: a person row is the caller's own, else `owner` names its writer;
-    `written` the day a session row of another session was written (`12 Dec`)."""
+    `ended`: the row's session idled or its branch merged (`scope_ended`); `written` the
+    day a session row of another session was written (`12 Dec`), `goal` that session's."""
     if scope == "session":
         if here:
             return "(this session only)"
-        return f"(applies to: session of {written})" if written else "(applies to: another session)"
+        if ended:
+            return "(session ended)"
+        shown_goal = label_text(goal, 40)
+        parts = [f"session of {written}" if written else "another session"]
+        parts += [f'"{shown_goal}"'] if shown_goal else []
+        return f"(applies to: {', '.join(parts)})"
     if scope == "branch":
         shown = label_text(branch, 200)
-        return f"(branch {shown} only)" if shown else "(applies to one branch)"
+        if not shown:
+            return "(applies to one branch)"
+        return f"(branch {shown} merged)" if ended else f"(branch {shown} only)"
     if scope == "person":
         if owner_is_caller:
             return "(applies to you)"

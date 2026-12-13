@@ -8,6 +8,7 @@ export default {
     "entity-graph",
     "runs",
     "tasks-and-decisions",
+    "plans-and-handoffs",
     "skills",
     "regression-suites",
     "dashboard",

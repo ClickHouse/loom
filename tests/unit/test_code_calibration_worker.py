@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,6 +19,7 @@ from server.code.domain.index import repos as repos_mod
 from server.code.domain.index.state import STAGE_KEY
 from server.code.store import index as cr
 from server.code.workers import calibration as w
+from server.core import ttl_cache
 from server.llm import customer
 from server.memory.app import embedder_calibration as ec
 from server.workers import pass_context, registry
@@ -266,7 +268,7 @@ async def test_a_failed_namespace_is_tried_again_after_the_cooldown(
     monkeypatch.setattr(settings, "code_calibration_interval_seconds", 7)
     assert w.cooldown_seconds() == 21.0
     clock = [1000.0]
-    monkeypatch.setattr(w, "_now", lambda: clock[0])
+    monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     world.failing = {"a"}
     _namespaces(monkeypatch, {"a": (0, 5)}, {})
     await _pass()
