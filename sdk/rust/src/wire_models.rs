@@ -8571,6 +8571,12 @@ pub struct CalibrationGetOutput {
     pub similar_pairs_n: Integer,
     #[serde(default = "default_calibration_get_output_distractor_pairs_n")]
     pub distractor_pairs_n: Integer,
+    #[serde(default = "default_calibration_get_output_instruction_close_threshold")]
+    pub instruction_close_threshold: f64,
+    #[serde(default = "default_calibration_get_output_rule_paraphrase_p10")]
+    pub rule_paraphrase_p10: f64,
+    #[serde(default = "default_calibration_get_output_rule_distractor_p90")]
+    pub rule_distractor_p90: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24629,6 +24635,19 @@ pub struct TuneApply {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CuratorCorrectionLink {
+    pub correction_id: String,
+    pub state: String,
+    #[serde(default = "default_curator_correction_link_result")]
+    pub result: String,
+    #[serde(default = "default_curator_correction_link_plan_state")]
+    pub plan_state: String,
+    #[serde(default = "default_curator_correction_link_by_curator")]
+    pub by_curator: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CuratorFinding {
     pub memory_id: String,
     pub memory_key: String,
@@ -24644,6 +24663,8 @@ pub struct CuratorFinding {
     pub r#ref: String,
     #[serde(default = "default_curator_finding_apply")]
     pub apply: Option<TuneApply>,
+    #[serde(default = "default_curator_finding_correction")]
+    pub correction: Option<CuratorCorrectionLink>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24694,6 +24715,8 @@ pub struct CuratorFlagged {
     pub citing_unavailable: String,
     #[serde(default = "default_curator_flagged_reports")]
     pub reports: Option<CuratorReports>,
+    #[serde(default = "default_curator_flagged_corrections_unavailable")]
+    pub corrections_unavailable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83186,6 +83209,15 @@ fn default_calibration_get_output_similar_pairs_n() -> Integer {
 fn default_calibration_get_output_distractor_pairs_n() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_calibration_get_output_instruction_close_threshold() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_calibration_get_output_rule_paraphrase_p10() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_calibration_get_output_rule_distractor_p90() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
 fn default_code_ask_output_answer() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -85853,6 +85885,18 @@ fn default_tune_apply_args_complete() -> bool {
 fn default_curator_finding_apply() -> Option<TuneApply> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_curator_correction_link_result() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_correction_link_plan_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_correction_link_by_curator() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_curator_finding_correction() -> Option<CuratorCorrectionLink> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_curator_flagged_items() -> Vec<CuratorFinding> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -85888,6 +85932,9 @@ fn default_curator_reports_unavailable() -> String {
 }
 fn default_curator_flagged_reports() -> Option<CuratorReports> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_flagged_corrections_unavailable() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_curator_status_output_flagged() -> Option<CuratorFlagged> {
     serde_json::from_str("null").expect("schema default")

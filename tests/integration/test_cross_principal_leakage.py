@@ -4059,6 +4059,69 @@ def test_an_unreadable_run_namespace_refuses_alike_for_a_report_that_exists_and_
     assert item.revisions(item.admin, report_id=report_id)["found"] is True
 
 
+# A correction row as the store holds one that is closed with a plan awaiting review.
+_CORRECTION_LINK_ROW = [
+    "org",
+    "namespace",
+    "correction_id",
+    "version",
+    "attempt",
+    "opened_by",
+    "report_ids",
+    "inputs",
+    "limits",
+    "max_idle_s",
+    "state",
+    "result",
+    "plan_state",
+    "opened_at",
+    "updated_at",
+]
+
+
+def test_another_tenants_correction_on_the_same_report_id_is_not_linked_from_the_status(
+    control_plane_url, ch_client, mint_test_token
+) -> None:
+    """A correction of another organization under the same namespace name, and one of
+    another namespace of the same organization, name the id of a report on this
+    namespace's fact, and both changed after this namespace's own correction on it.
+    Fails when `curator.status` links the reported fact to either, or its `flagged`
+    section holds either's id."""
+    item = _ReportedItem(control_plane_url, ch_client, mint_test_token, "status-correction-link")
+    report_id = item.file()
+    foreign, sibling, own = (f"cor-{who}-{item.tag}-01" for who in ("foreign", "sibling", "own"))
+
+    def stored(org: str, namespace: str, correction_id: str, age_s: int) -> None:
+        """A correction that names the report, last changed `age_s` seconds ago."""
+        at = item.now - timedelta(seconds=age_s)
+        row = [org, namespace, correction_id, 1, 1, "sa:desk", [report_id], "[]", "{}", 900]
+        row += ["closed", "awaiting_review", "awaiting_review", at, at]
+        item.ch.insert("loom.corrections", [row], column_names=_CORRECTION_LINK_ROW)
+
+    def linked() -> Any:
+        """The correction the status links the reported fact to."""
+        flagged = item.ok(item.admin, "curator.status", sections=["flagged"])["flagged"]
+        (row,) = flagged["items"]
+        assert (row["code"], row["ref"]) == ("problem_reported", report_id)
+        assert flagged["corrections_unavailable"] is False
+        assert foreign not in json.dumps(flagged) and sibling not in json.dumps(flagged)
+        return row["correction"]
+
+    stored(unique_org("status-correction-other"), item.ns, foreign, 60)
+    stored(item.org, f"other-{item.tag}", sibling, 60)
+    assert linked() is None
+    # Positive control: the namespace's own correction is linked, though the other two
+    # changed after it, so the read ran and chose by scope before it chose by time.
+    stored(item.org, item.ns, own, 3600)
+    assert linked() == {
+        "correction_id": own,
+        "state": "closed",
+        "result": "awaiting_review",
+        "plan_state": "awaiting_review",
+        "by_curator": False,
+    }
+
+
 def test_two_principals_under_one_label_each_see_only_their_runs_window(
     control_plane_url, ch_client, mint_test_token
 ) -> None:

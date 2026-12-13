@@ -542,27 +542,30 @@ type CalibrationGetInput struct {
 
 // CalibrationGetOutput is the response from calibration.get.
 type CalibrationGetOutput struct {
-	IgnoredArgs           *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored              *bool              `json:"mirrored,omitempty"`
-	Degraded              *[]string          `json:"degraded,omitempty"`
-	Source                string             `json:"source"`
-	EmbedderModel         *string            `json:"embedder_model,omitempty"`
-	NoiseFloor            float64            `json:"noise_floor"`
-	RerankSkipAbove       float64            `json:"rerank_skip_above"`
-	HydeFallbackThreshold float64            `json:"hyde_fallback_threshold"`
-	QueryRewriteThreshold float64            `json:"query_rewrite_threshold"`
-	AbstainThreshold      float64            `json:"abstain_threshold"`
-	ConflictThreshold     float64            `json:"conflict_threshold"`
-	DuplicateThreshold    float64            `json:"duplicate_threshold"`
-	SimilarP10            *float64           `json:"similar_p10,omitempty"`
-	SimilarP25            *float64           `json:"similar_p25,omitempty"`
-	SimilarP50            *float64           `json:"similar_p50,omitempty"`
-	SimilarP75            *float64           `json:"similar_p75,omitempty"`
-	DistractorP50         *float64           `json:"distractor_p50,omitempty"`
-	DistractorP90         *float64           `json:"distractor_p90,omitempty"`
-	SimilarPairsN         *int64             `json:"similar_pairs_n,omitempty"`
-	DistractorPairsN      *int64             `json:"distractor_pairs_n,omitempty"`
+	IgnoredArgs               *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean                *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored                  *bool              `json:"mirrored,omitempty"`
+	Degraded                  *[]string          `json:"degraded,omitempty"`
+	Source                    string             `json:"source"`
+	EmbedderModel             *string            `json:"embedder_model,omitempty"`
+	NoiseFloor                float64            `json:"noise_floor"`
+	RerankSkipAbove           float64            `json:"rerank_skip_above"`
+	HydeFallbackThreshold     float64            `json:"hyde_fallback_threshold"`
+	QueryRewriteThreshold     float64            `json:"query_rewrite_threshold"`
+	AbstainThreshold          float64            `json:"abstain_threshold"`
+	ConflictThreshold         float64            `json:"conflict_threshold"`
+	DuplicateThreshold        float64            `json:"duplicate_threshold"`
+	SimilarP10                *float64           `json:"similar_p10,omitempty"`
+	SimilarP25                *float64           `json:"similar_p25,omitempty"`
+	SimilarP50                *float64           `json:"similar_p50,omitempty"`
+	SimilarP75                *float64           `json:"similar_p75,omitempty"`
+	DistractorP50             *float64           `json:"distractor_p50,omitempty"`
+	DistractorP90             *float64           `json:"distractor_p90,omitempty"`
+	SimilarPairsN             *int64             `json:"similar_pairs_n,omitempty"`
+	DistractorPairsN          *int64             `json:"distractor_pairs_n,omitempty"`
+	InstructionCloseThreshold *float64           `json:"instruction_close_threshold,omitempty"`
+	RuleParaphraseP10         *float64           `json:"rule_paraphrase_p10,omitempty"`
+	RuleDistractorP90         *float64           `json:"rule_distractor_p90,omitempty"`
 }
 
 // CatalogColumn is a model used by Loom operations.
@@ -4630,6 +4633,15 @@ type CuratorCorrectionCount struct {
 	Count int64  `json:"count"`
 }
 
+// CuratorCorrectionLink is a model used by Loom operations.
+type CuratorCorrectionLink struct {
+	CorrectionID string  `json:"correction_id"`
+	State        string  `json:"state"`
+	Result       *string `json:"result,omitempty"`
+	PlanState    *string `json:"plan_state,omitempty"`
+	ByCurator    *bool   `json:"by_curator,omitempty"`
+}
+
 // CuratorDraft is a model used by Loom operations.
 type CuratorDraft struct {
 	CandidateID      string               `json:"candidate_id"`
@@ -4675,15 +4687,16 @@ type CuratorEstimate struct {
 
 // CuratorFinding is a model used by Loom operations.
 type CuratorFinding struct {
-	MemoryID  string              `json:"memory_id"`
-	MemoryKey string              `json:"memory_key"`
-	Code      string              `json:"code"`
-	Title     string              `json:"title"`
-	Count     *int64              `json:"count,omitempty"`
-	Readers   Optional[int64]     `json:"readers,omitempty"`
-	Sessions  Optional[int64]     `json:"sessions,omitempty"`
-	Ref       *string             `json:"ref,omitempty"`
-	Apply     Optional[TuneApply] `json:"apply,omitempty"`
+	MemoryID   string                          `json:"memory_id"`
+	MemoryKey  string                          `json:"memory_key"`
+	Code       string                          `json:"code"`
+	Title      string                          `json:"title"`
+	Count      *int64                          `json:"count,omitempty"`
+	Readers    Optional[int64]                 `json:"readers,omitempty"`
+	Sessions   Optional[int64]                 `json:"sessions,omitempty"`
+	Ref        *string                         `json:"ref,omitempty"`
+	Apply      Optional[TuneApply]             `json:"apply,omitempty"`
+	Correction Optional[CuratorCorrectionLink] `json:"correction,omitempty"`
 }
 
 // CuratorFindings is a model used by Loom operations.
@@ -4696,11 +4709,12 @@ type CuratorFindings struct {
 
 // CuratorFlagged is a model used by Loom operations.
 type CuratorFlagged struct {
-	Items             *[]CuratorFinding        `json:"items,omitempty"`
-	Unavailable       *string                  `json:"unavailable,omitempty"`
-	Partial           Optional[CuratorCode]    `json:"partial,omitempty"`
-	CitingUnavailable *string                  `json:"citing_unavailable,omitempty"`
-	Reports           Optional[CuratorReports] `json:"reports,omitempty"`
+	Items                  *[]CuratorFinding        `json:"items,omitempty"`
+	Unavailable            *string                  `json:"unavailable,omitempty"`
+	Partial                Optional[CuratorCode]    `json:"partial,omitempty"`
+	CitingUnavailable      *string                  `json:"citing_unavailable,omitempty"`
+	Reports                Optional[CuratorReports] `json:"reports,omitempty"`
+	CorrectionsUnavailable *bool                    `json:"corrections_unavailable,omitempty"`
 }
 
 // CuratorLastPass is a model used by Loom operations.

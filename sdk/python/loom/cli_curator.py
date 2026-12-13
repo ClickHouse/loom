@@ -568,7 +568,7 @@ def _state(answer: Mapping[str, Any]) -> list[str]:
             f"last pass: {_line(last.get('run_id'))}, started {_line(last.get('started_at'))}, "
             f"{_line(last.get('status'))}{outcome}{took}{counted}"
         )
-        out += _model(last) + _questions(last)
+        out += _model(last) + _questions(last) + _corrections(last)
     return out + _mirrored(answer) + _budget(answer)
 
 
@@ -613,6 +613,23 @@ def _questions(last: Mapping[str, Any]) -> list[str]:
             f"{int(e.get('count') or 0)} {_line(e.get('code'))}"
             + (f" ({_line(e['title'])})" if e.get("title") else "")
             for e in entries
+        )
+    ]
+
+
+def _corrections(last: Mapping[str, Any]) -> list[str]:
+    """The corrections line of a pass that took up the namespace's reported facts: how
+    many it ended each way, in the server's words for the code and in the order sent.
+    No line for a pass that took up none, and none from a server that sends no such
+    counts."""
+    counted = last.get("corrections")
+    entries = [e for e in counted if isinstance(e, Mapping)] if isinstance(counted, list) else []
+    if not entries:
+        return []
+    return [
+        "corrections: "
+        + ", ".join(
+            f"{int(e.get('count') or 0)} {_line(e.get('title') or e.get('code'))}" for e in entries
         )
     ]
 
@@ -810,6 +827,19 @@ def _served(item: Mapping[str, Any]) -> str:
     return said
 
 
+def _correction(item: Mapping[str, Any]) -> str:
+    """The newest correction on a reported fact's report: its id, then where it stands
+    in the server's codes, the plan's state first, else how the correction ended, else
+    its state. '' for a fact with none, as every fact is from a server that sends none."""
+    link = item.get("correction")
+    if not isinstance(link, Mapping) or not link.get("correction_id"):
+        return ""
+    stands = link.get("plan_state") or link.get("result") or link.get("state")
+    return f"  correction {_line(link['correction_id'])}" + (
+        f" ({_line(stands)})" if stands else ""
+    )
+
+
 def _finding(item: Mapping[str, Any]) -> str:
     if item.get("code") == "served_often":
         count = f" ({_served(item)})"
@@ -821,7 +851,7 @@ def _finding(item: Mapping[str, Any]) -> str:
     apply = item.get("apply") or {}
     fix = f"fix with {_line(apply['op'])}" if apply.get("op") else "no guarded write"
     return f"  {_line(item.get('title') or item.get('code'))}{count}: " + (
-        f"{_line(item.get('memory_key'))}{ref}  {fix}"
+        f"{_line(item.get('memory_key'))}{ref}  {fix}{_correction(item)}"
     )
 
 
@@ -980,6 +1010,9 @@ def render(
             # The stale section lists its other facts and none for its cited document.
             code = _line(section["citing_unavailable"])
             out.append(f"  facts that cite a document: not computed ({code})")
+        if name == "flagged" and section.get("corrections_unavailable"):
+            # No row then names a correction, which is not a fact with none.
+            out.append("  prepared corrections: not read")
         out += [_finding(i) for i in items]
         out += _reports(section.get("reports"), at) if name == "flagged" else []
         listed += len(items)
