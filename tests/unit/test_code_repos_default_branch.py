@@ -4,6 +4,7 @@ a row the caller may not read."""
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,9 +28,17 @@ ORG = "o"  # repo_config's org
 
 
 def _mirror(root: Path, head: bytes) -> str:
-    """A directory standing for a bare clone whose HEAD file holds `head`."""
-    root.mkdir(parents=True, exist_ok=True)
+    """A bare clone whose HEAD file holds `head`."""
+    subprocess.run(["git", "init", "-q", "--bare", str(root)], check=True)
     (root / "HEAD").write_bytes(head)
+    return str(root)
+
+
+def _reftable_mirror(root: Path, branch: str) -> str:
+    """A bare clone in the reftable format whose HEAD names `branch`."""
+    argv = ["git", "init", "-q", "--bare", "--ref-format=reftable", "-b", branch, str(root)]
+    if subprocess.run(argv, capture_output=True).returncode:
+        pytest.skip("this git has no reftable format (git 2.45 added it)")
     return str(root)
 
 
@@ -46,6 +55,8 @@ def _history_on(monkeypatch: pytest.MonkeyPatch) -> None:
         (b"ref: refs/heads/caf\xc3\xa9\n", "caf\u00e9"),
         (b"0123456789abcdef0123456789abcdef01234567\n", ""),  # detached
         (b"ref: refs/tags/v1\n", ""),
+        # the placeholder a mirror in the reftable format keeps in its HEAD file
+        (b"ref: refs/heads/.invalid\n", ""),
         # not UTF-8: names no branch rather than raising
         (b"ref: refs/heads/caf\xe9\n", ""),
         (b"\x00\xff garbage", ""),
@@ -59,7 +70,15 @@ async def test_the_default_branch_is_the_branch_the_mirrors_head_names(
     assert await mirrors.default_branch(repo_config(git_dir=git_dir)) == branch
 
 
-async def test_no_mirror_here_names_no_branch(tmp_path: Path, monkeypatch) -> None:
+async def test_a_reftable_mirror_names_the_branch_its_head_names(tmp_path: Path) -> None:
+    """Its HEAD file holds only the placeholder `ref: refs/heads/.invalid`."""
+    git_dir = _reftable_mirror(tmp_path / "app.git", "develop")
+    assert await mirrors.default_branch(repo_config(git_dir=git_dir)) == "develop"
+
+
+async def test_no_mirror_here_names_no_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     assert await mirrors.default_branch(repo_config(git_dir=str(tmp_path / "absent.git"))) == ""
     git_dir = _mirror(tmp_path / "app.git", b"ref: refs/heads/main\n")
     # another Loom instance indexes it: a directory left at its path is not read
@@ -129,9 +148,9 @@ def listing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[dict[st
     reads: list[str] = []
     real = mirrors._head_branch
 
-    def _counted(path: str) -> str:
+    async def _counted(path: str) -> str:
         reads.append(path)
-        return real(path)
+        return await real(path)
 
     monkeypatch.setattr(mirrors, "_head_branch", _counted)
     nc.reset()

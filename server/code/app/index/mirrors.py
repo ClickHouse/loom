@@ -24,12 +24,10 @@ import glob
 import logging
 import os
 import random
-import re
 import shutil
 import time
 from collections import Counter
 from collections.abc import AsyncIterator
-from pathlib import Path
 from typing import Any
 
 from server.code.app.index import gitrepo, pass_fetch, repo_registry, sandbox
@@ -79,7 +77,6 @@ _TASK: asyncio.Task[None] | None = None
 # git_dir → the branch its HEAD names. Every branch entry of a repository shares the
 # mirror, so one read answers for all of them.
 _DEFAULT_BRANCH: TtlCache[str, str] = TtlCache(600, name="code.mirror_default_branch", maxsize=1024)
-_HEAD_REF = re.compile(r"ref: refs/heads/(\S+)")
 
 
 def _groups(cfgs: list[Any]) -> dict[str, list[Any]]:
@@ -138,24 +135,26 @@ async def default_branch(cfg: Any) -> str:
     """The remote's default branch as this host's mirror records it: `git clone` names
     it in the bare clone's HEAD, and a fetch leaves HEAD as it is, so a remote that
     changes its default branch keeps the old name until the mirror is cloned again. ''
-    without a mirror here, or with a HEAD that names no branch or is not UTF-8. Cached ten
-    minutes per mirror."""
+    without a mirror here, when git fails on it, or with a HEAD that names no branch or a
+    name that is not UTF-8. Cached ten minutes per mirror."""
     git_dir = await present_dir(cfg)
     if not git_dir:
         return ""
     if (branch := _DEFAULT_BRANCH.get(git_dir)) is None:
-        branch = await asyncio.to_thread(_head_branch, git_dir)
+        branch = await _head_branch(git_dir)
         _DEFAULT_BRANCH.put(git_dir, branch)
     return branch
 
 
-def _head_branch(git_dir: str) -> str:
+async def _head_branch(git_dir: str) -> str:
+    # Asked of git, not read from the HEAD file, which a mirror in the reftable format
+    # keeps as a placeholder. Not `--short`: it shortens refs/tags/v1 to v1 as well.
     try:
-        text = Path(git_dir, "HEAD").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        ref = (await gitrepo.run(git_dir, "symbolic-ref", "--quiet", "HEAD")).strip()
+    except gitrepo.GitError:
         return ""
-    m = _HEAD_REF.fullmatch(text.strip())
-    return m.group(1) if m else ""
+    branch = ref.removeprefix("refs/heads/")
+    return "" if branch == ref or "\ufffd" in branch else branch
 
 
 def _standing_gap(cfg: Any) -> str:

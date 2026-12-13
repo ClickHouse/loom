@@ -33,8 +33,8 @@ class CodeChangedPathsOutput(BaseModel):
     # True exactly when `paths` is the complete list; false means nothing is known.
     known: bool
     # Why the list is not known: base_unknown (the mirror lacks `base_commit`), no_mirror
-    # (this host reads no mirror of the repository, or git failed on it), capped (more
-    # than 5,000 paths differ) or as_of_unknown (no indexed head, or the mirror lacks it).
+    # (no mirror here, or git failed on it), capped (more than 5,000 paths differ) or
+    # as_of_unknown (no indexed head, or the mirror lacks it).
     reason: ChangedPathsReason = ""
     # The request's `base_commit`.
     base_commit: str

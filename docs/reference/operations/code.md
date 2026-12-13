@@ -388,7 +388,7 @@ Paths that differ between a commit the checkout holds and the indexed commit.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `known` | `bool` | True exactly when `paths` is the complete list; false means nothing is known. |
-| `reason` | `Literal['', 'base_unknown', 'no_mirror', 'capped', 'as_of_unknown']` | Why the list is not known: base_unknown (the mirror lacks `base_commit`), no_mirror (this host reads no mirror of the repository, or git failed on it), capped (more than 5,000 paths differ) or as_of_unknown (no indexed head, or the mirror… |
+| `reason` | `Literal['', 'base_unknown', 'no_mirror', 'capped', 'as_of_unknown']` | Why the list is not known: base_unknown (the mirror lacks `base_commit`), no_mirror (no mirror here, or git failed on it), capped (more than 5,000 paths differ) or as_of_unknown (no indexed head, or the mirror lacks it). |
 | `base_commit` | `str` | The request's `base_commit`. |
 | `as_of` | `str` | The indexed commit compared: the request's `as_of`, else the namespace's indexed head ('' when it has none). |
 | `paths` | `list[str]` | Repo-relative paths added, modified or deleted between the two commits, sorted; a rename lists both names. |
