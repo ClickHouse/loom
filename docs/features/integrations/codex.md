@@ -95,7 +95,7 @@ output_token_limit = 25000
 output_token_limit = 25000
 ```
 
-Without the two `tools` tables, Codex cuts a long reply of those tools to its default
+Without the `tools` tables, Codex cuts a long reply of those tools to its default
 output limit.
 
 Codex runs the helper through `sh -c` on macOS and Linux and through `cmd.exe` on

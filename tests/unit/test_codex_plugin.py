@@ -266,7 +266,7 @@ def test_codex_plugin_entry_gives_large_replies_their_token_limit() -> None:
     assert entry["tools"] == codex_tool_limits()
 
 
-def test_codex_page_override_carries_the_shipped_helper() -> None:
+def test_codex_page_override_carries_the_shipped_helper_and_tool_limits() -> None:
     """The config.toml override on the Codex page replaces the plugin's entry
     whole, so its helper and tool limits must be the ones the plugin ships."""
     page = (ROOT / "docs" / "features" / "integrations" / "codex.md").read_text()
