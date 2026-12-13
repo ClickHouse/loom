@@ -415,6 +415,39 @@ to null on the wire, so an SDK decodes the answer of a build that predates them:
 | `knowledge.update_metadata`         | `updated` when the title, description or tags changed or `reindex` rewrote the chunks; else `unchanged`; with a guard, `conflict`                                       |
 | each `knowledge.bulk_add` entry     | `published`; `unchanged` for an entry `replace` skipped or a guarded one the document holds; `conflict`; `refused` (with `refused.code`) for one a required suite holds |
 
+### From the Library
+
+The dashboard guards every Library write of one document through one helper,
+`frontend/src/lib/guardedWrite.ts`, and shows every conflict with one component,
+`frontend/src/components/WriteConflictNotice.tsx`:
+
+- **The guard.** An add sends `expected_revision: 0`. A replace, an edit of details and a
+  delete send the revision the view loaded: the preview's `knowledge.get`, or else one
+  read as the dialog opens or as the delete is confirmed (`liveRevision`, a
+  `knowledge.get` of the first line, so only that line is sent). A delete that finds
+  nothing live sends `0`. A document at revision 0 is written without the field, as
+  [the guard](#the-guard) asks.
+- **The list row.** A row's dialog is filled from its `knowledge.list` row, which serves
+  no revision and can be older than the revision read. `changedSinceListed` compares the
+  row's `ingested_at`, title and tags with the read's: a write of the text renews
+  `ingested_at`, and an edit of details keeps it but can change the title or tags, so a
+  difference means the document changed since the list was read, and the dialog or the
+  delete sends nothing. The check does not see an edit of the description alone, which
+  `knowledge.get` does not serve, and the guard sees no edit of details, which keeps the
+  revision.
+- **A file.** An ingest meets its guard only when its job publishes, after the
+  extraction, so the dialog compares the live revision with the guard before it uploads,
+  and reads it again when the job fails `revision_conflict`; that read gives the
+  revision but no writer.
+- **The answer.** `conflictOf` reads `outcome: "conflict"` and `current`; the notice
+  prints the live revision, its writer and write time, and the served `note` as it is,
+  and keeps the form as typed. An answer without `outcome` comes from a build a release
+  behind, which stored the write, and is read as stored.
+
+A batch upload sends no guard for the documents it replaces, since `knowledge.list`
+serves no revision, and `expected_revision: 0` for its new files.
+`knowledge.bulk_delete` and `knowledge.move` take no `expected_revision`.
+
 ### During a rolling upgrade
 
 A build a release behind takes the same key only for its ingests, restores, moves,
@@ -646,6 +679,9 @@ text says, and no model reads it.
 - `server/knowledge/app/writes.py`: `prepare_text`, `commit_text`,
   `_store_bulk_under_claim`; `server/knowledge/domain/write_outcome.py`: `Outcome`,
   `live_of`.
+- `frontend/src/lib/guardedWrite.ts`: `CREATE_ONLY`, `overRevision`, `conflictOf`,
+  `liveConflict`, `changedSinceListed`, `useOpenedRevision`;
+  `frontend/src/components/WriteConflictNotice.tsx`.
 - `server/knowledge/app/list_directory.py`: `list_directory`, the folder listing and its
   cursor; `server/knowledge/store/documents.py`: `directory_entries`, `list_rows_at`.
 - `server/knowledge/domain/list_filters.py`: `DELIMITER_EXCLUSIVE`, the filters that refuse

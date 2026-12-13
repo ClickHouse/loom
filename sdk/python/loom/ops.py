@@ -13129,6 +13129,7 @@ class ErasureRequestOutput(TypedDict, total=False):
     purge: NotRequired[bool]
     failure_reason: NotRequired[str]
     steps_completed: NotRequired[list[str]]
+    ignored_args: NotRequired[list[str]]
 
 
 class ErasureStepResult(TypedDict, total=False):

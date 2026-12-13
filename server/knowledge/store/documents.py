@@ -321,7 +321,7 @@ async def _newest(
         rows = await _read(org, namespace, source_uris, True, ch, columns)
     newest = {r["source_uri"]: r for r in rows}
     # A head that owes nothing is published: a replica showing nothing at its version is
-    # behind, or a build that keeps no heads erased it (a purge leaves older writers'
+    # behind, or a build that keeps no heads erased it (an erasure leaves older writers'
     # rows). Confirmed with sequential consistency, then dropped.
     unbacked = [
         u

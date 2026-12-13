@@ -238,12 +238,6 @@ def test_charge_then_erase_per_item(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert len(_positions(world, "erasure.request", probe)) == 1
     assert _positions(world, "erasure.request", probe)[0] < calibrate
     assert world.erased == [probe, first, second]
-    # A one-namespace erasure tombstones, so the last line names every namespace to purge.
-    purge = printed.rstrip().splitlines()[-1]
-    org = record["plan"]["org"]
-    assert purge == raw_sessions.purge_line(org, [probe, first, second])
-    assert f"--org {org} --include-registered --idle-hours 0 --erase" in purge
-    assert all(f"--namespace {ns}" in purge for ns in (probe, first, second))
 
 
 class SlowServer(FakeWorld):

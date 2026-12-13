@@ -59,9 +59,7 @@ async def delete_by_namespace(
         params["cut"] = before
     n = 0
     for table in LIVING_TABLES:
-        n += await delete_scoped(
-            table, org=org, scope_where=where, params=params, ch=ch, lightweight=True
-        )
+        n += await delete_scoped(table, org=org, scope_where=where, params=params, ch=ch)
     return n
 
 
