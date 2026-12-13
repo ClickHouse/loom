@@ -116,7 +116,8 @@ RESULT_SIZE_HINT_CHARS = 100_000
 # The MCP tools whose replies run to MCP_REPLY_MAX_CHARS (loom_op runs the ops no listing
 # names): tools/list hints the ones it lists, and every Codex setup gives each its own output
 # token limit. A tool added here reaches an existing config.toml only when
-# `loom install --client codex` runs again, so its changelog entry says so.
+# `loom install --client codex` runs again, or when the user adds its table to tables they
+# wrote by hand (a plugin override, the token dialog's), so its changelog entry says so.
 LARGE_REPLY_TOOLS: tuple[str, ...] = ("loom_code_read", "loom_op")
 
 
