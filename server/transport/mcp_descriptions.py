@@ -60,6 +60,8 @@ _CALLERS_DIAGRAM = "; code.diagram kind=calls draws them as a Mermaid diagram"
 _IMPACT_DIAGRAM = "; code.diagram kind=change draws a diff's or PR's blast radius in Mermaid"
 # shorter: the compact listing's cut keeps the coding text's `risk` sentence
 _IMPACT_DIAGRAM_CODING = "; code.diagram kind=change draws diffs in Mermaid"
+# Where a `repo_group` value comes from, on the code.search, code.grep and code.symbol texts.
+_GROUP_SOURCE = " from code.repo_group.list"
 # The clauses a tool's text carries that point at another op, by the tool's op: (the op
 # pointed at, the clause as the text spells it). A listing whose client can neither call
 # the op pointed at nor route it through `loom_op` (a listing of code tools alone) serves
@@ -67,6 +69,9 @@ _IMPACT_DIAGRAM_CODING = "; code.diagram kind=change draws diffs in Mermaid"
 OP_POINTERS: dict[str, tuple[tuple[str, str], ...]] = {
     "code.callers": (("code.diagram", _CALLERS_DIAGRAM),),
     "code.impact": (("code.diagram", _IMPACT_DIAGRAM), ("code.diagram", _IMPACT_DIAGRAM_CODING)),
+    "code.search": (("code.repo_group.list", _GROUP_SOURCE),),
+    "code.grep": (("code.repo_group.list", _GROUP_SOURCE),),
+    "code.symbol": (("code.repo_group.list", _GROUP_SOURCE),),
 }
 
 
@@ -1656,8 +1661,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`mode: 'presence'` checks `namespaces`. "
         "Check coverage. Use code.files for paths and local tools for uncommitted source."
     ),
+    # One paragraph: the compact and plugin profiles keep the first paragraph alone, and
+    # the bundle is how a session reads a directory.
     "code.read": (
-        "Read indexed lines. Ranges take path:start-end or path + [[start,end]].\n\n"
+        "Read indexed lines. Ranges take path:start-end or path + [[start,end]]. "
         "`prefix` reads a directory as one bundle within `token_budget`: whole files when "
         "they fit, else every file's outline plus the most-called bodies; `count_only` "
         "sizes it first."
@@ -1702,7 +1709,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Use local tools on request, for uncommitted or unindexed code, or if the index "
         "is unavailable or abstains. For synthesized answers use code.ask. "
         "`expand: true` adds a model call for vocabulary. "
-        "`namespaces` or a `repo_group` searches several indexes. "
+        f"`namespaces` or a `repo_group`{_GROUP_SOURCE} searches several indexes. "
         "`deadline_ms` can return a partial page."
     ),
     "code.ask": (
@@ -2080,6 +2087,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(symbol_stats_rows/at, unit_risk_rows/at; 0 = not written yet). "
         "Use to check freshness before trusting results, or to see whether "
         "this project's repo is indexed at all."
+    ),
+    "code.coverage": (
+        "What the index holds per language and how far it reads each: a language's `tier` "
+        "is `compiler`, `fast` or `text_search_only`. Read it before trusting callers or "
+        "impact for a language. `text_languages` lists the source languages searched only "
+        "as text: code.search and code.grep find them, no symbol or caller does. A name "
+        'ending in "(not re-read yet)" is a language this build parses whose files are '
+        "still text, and its `next_step` is the operator command that re-reads them. "
+        "`gaps` says what the index does not know."
     ),
     # The task inbox plane: one durable queue per agent, listed on the
     # `tasks` toolset. Agents push their writes and pull their work; nothing
@@ -2584,7 +2600,7 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         "tests and changing PRs lead, then source and links. "
         "For an edit, use code.edit_context. `include_examples: false` omits examples. "
         "Check freshness and source elision.\n\n"
-        "`presence: true` also takes `repo_group`."
+        f"`presence: true` also takes a `repo_group`{_GROUP_SOURCE}."
     ),
     "code.grep": (
         "Batch exact code and test literals with path_globs. Keep default bodies for edits; "
@@ -2597,7 +2613,7 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Use code.search for behavior, code.edit_context for a known definition. "
         "Prefixes and misses can return related source. "
         "`definitions_partial` flags missing source. Check coverage. "
-        "`mode: 'presence'` takes `repo_group`."
+        f"`mode: 'presence'` takes a `repo_group`{_GROUP_SOURCE}."
     ),
     # The coding tier lists blast radius with the sentences a coding session
     # acts on; the paging / overlay detail stays on `tracker` / `all`.

@@ -210,7 +210,7 @@ test("the entry's static imports reach only Node's built-in modules", () => {
     }
   };
   visit(path.join(PLUGIN, "hooks", "loom-code-shunt.mjs"));
-  const expected = ["allow-output", "hook-client", "hook-stdin", "shell-command"];
+  const expected = ["allow-output", "code-contract", "hook-client", "hook-stdin", "shell-command"];
   assert.deepEqual(
     [...closure].map((file) => path.relative(PLUGIN, file)).sort(),
     expected.map((name) => path.join("lib", `${name}.mjs`)),

@@ -1591,6 +1591,16 @@ Postgres deployment with no router has none, and its org ops answer 503
   `LOOM_ORG_REGISTRY_REQUIRED` on, boot refuses a pattern whose literal prefix cannot begin
   a name the rule accepts.
 
+A platform admin runs the org ops from the API, an SDK, `loom call` or the dashboard's
+**Orgs** page (`/admin/orgs`), which lists the directory, creates orgs, changes one at its
+row's version (its display name, a new owner claim, a suspension or a reactivation) and
+deletes a suspended one. The page and its entry show only to a token that wields
+`platform_admin` on a deployment that requires sign-in, since with auth off no org op runs
+([the admin drawer](../features/dashboard.md#the-admin-drawer)). A Postgres deployment with
+no router, and a router cell other than the first, answer the page's org ops 503
+`ORG_REGISTRY_UNAVAILABLE`, so there the page says it has no org directory and offers no
+action.
+
 ### Where new orgs go
 
 A created org (`org.create`, a verified self-service sign-up) goes to the open cell with

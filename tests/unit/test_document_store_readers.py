@@ -233,6 +233,7 @@ APPLIES = frozenset(
         "knowledge.app.download_routes._download",
         "knowledge.app.grep.run_grep",
         "knowledge.app.hit_documents.fill",
+        "knowledge.app.hit_documents.source_states",
         "knowledge.app.inspect._Inspect.extraction",
         "knowledge.app.inspect._Inspect.findings",
         "knowledge.app.inspect._Inspect.hides",

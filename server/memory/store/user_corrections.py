@@ -117,6 +117,10 @@ async def weekly_counts(
     )
 
 
+# The groups `open_offers` keeps, by the columns its SELECT names.
+_OPEN_OFFERS_HAVING = "n >= 2 AND accepted = 0 AND last_correction > last_decline"
+
+
 async def open_offers(
     org: str, namespace: str, author: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
@@ -143,7 +147,7 @@ async def open_offers(
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND kind IN ('correction', 'decline', 'accept') AND author = {{author:String}}
         GROUP BY group_key
-        HAVING n >= 2 AND accepted = 0 AND last_correction > last_decline
+        HAVING {_OPEN_OFFERS_HAVING}
         ORDER BY last_correction DESC
         LIMIT 20
         """,

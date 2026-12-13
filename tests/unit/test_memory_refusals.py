@@ -745,6 +745,40 @@ def test_every_extraction_field_has_an_explicit_content_classification():
     )
 
 
+# One value per content field, holding the probe where a caller's text goes.
+_PROBE = "retired copper lark"
+_CONTENT_PROBES = {
+    "messages": [{"role": "user", "content": _PROBE}],
+    "last_messages": [{"role": "user", "content": _PROBE}],
+    "session_values": [_PROBE],
+    "changed_files": [{"path": _PROBE, "modified_at": "2025-01-01T12:00:00Z"}],
+    "extra_tags": [_PROBE],
+    "served_keys": [_PROBE],
+    "extraction_instructions": _PROBE,
+    "record_schema": {"choice": [_PROBE]},
+    "pipeline_steps": [{"step": "custom", "note": _PROBE}],
+    "observation_date": _PROBE,
+    "memory_key": _PROBE,
+}
+
+
+def test_the_refusal_scan_reads_every_content_field():
+    """Fails when a field classified as content is not read by `transcript_content`, the
+    scan of the intake check, a queue transition and an erasure's payload capture."""
+    from server.memory.domain.refusals import (
+        EXTRACTION_CONTENT_FIELDS,
+        payload_fingerprints,
+        transcript_content,
+    )
+
+    assert set(_CONTENT_PROBES) == EXTRACTION_CONTENT_FIELDS
+    patterns = set(fingerprint(_PROBE))
+    for field, value in _CONTENT_PROBES.items():
+        payload = {field: value}
+        assert matches(transcript_content(payload), patterns), field
+        assert patterns <= payload_fingerprints(payload), field
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
@@ -769,6 +803,7 @@ def test_every_extraction_field_has_an_explicit_content_classification():
             ],
         ),
         ("extra_tags", ["retired copper lark"]),
+        ("served_keys", ["retired copper lark"]),
         ("record_schema", {"choice": ["retired copper lark"]}),
         ("pipeline_steps", [{"step": "custom", "note": "retired copper lark"}]),
         ("observation_date", "retired copper lark"),
