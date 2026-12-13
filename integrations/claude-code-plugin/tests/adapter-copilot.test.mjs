@@ -6,7 +6,6 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import path from "node:path";
 import { ALLOW_BY_CLIENT } from "../lib/allow-output.mjs";
 import {
   ALLOW_OUTPUT,
@@ -32,14 +31,14 @@ import {
   runEntry,
 } from "./code-hook-entry.mjs";
 
-const CWD = path.resolve("/work/repo");
+const CWD = "/work/repo";
 const posix = process.platform !== "win32";
 const base = { client: "copilot", session_id: "5d1c2a90-cp01", prompt_id: "", cwd: CWD };
 const deny = (text) => JSON.stringify({ permissionDecision: "deny", permissionDecisionReason: text });
 /** A call without its derived id, which `ids` checks apart. */
 const withoutId = ({ tool_use_id, ...call }) => call;
 
-test("Copilot's view, grep, rg and bash payloads are the policy's calls; view, grep and rg are only observed", () => {
+test("Copilot's view, grep, rg and bash payloads are the policy's calls; view, grep, rg and bash in an earlier shell are only observed", () => {
   assert.deepEqual(withoutId(parse(payload("copilot", "view", CWD))), {
     ...base,
     tool: "view",
@@ -63,6 +62,21 @@ test("Copilot's view, grep, rg and bash payloads are the policy's calls; view, g
     shell: { command: "cat src/a.cpp", cwd: CWD },
     enforce: true,
   });
+  // Sent after a `cd src` call in shell 3: Copilot runs it in src; the payload names the session's directory.
+  assert.deepEqual(withoutId(parse(payload("copilot", "bash-shell-id", CWD))), {
+    ...base,
+    tool: "bash",
+    kind: "shell",
+    shell: { command: "cat a.cpp", cwd: CWD },
+    enforce: false,
+  });
+  const bash = payload("copilot", "bash", CWD);
+  const named = (shellId) => parse({ ...bash, toolArgs: { ...bash.toolArgs, shellId } }).enforce;
+  assert.deepEqual(
+    [named(3), named(""), named(null)],
+    [false, false, true],
+    "only a call naming no shell starts a new one",
+  );
   const view = payload("copilot", "view", CWD);
   const span = (view_range) => parse({ ...view, toolArgs: { file_path: "a.cpp", view_range } })?.read;
   assert.deepEqual(span(undefined), { path: "a.cpp" }, "no range: the whole file");
@@ -201,25 +215,27 @@ test("a closed stdout ends Copilot's hook with exit 0", { skip: !posix }, async 
   }
 });
 
-test("in an indexed checkout Copilot's view of a file and rg are observed, a view of anything else records nothing, a bash read is refused, the named tool's call followed, and the session's events posted at its end", async () => {
+test("in an indexed checkout Copilot's view of a file, rg and a bash read in an earlier shell are observed, a view of anything else records nothing, a bash read is refused, the named tool's call followed, and the session's events posted at its end", async () => {
   const session = await indexedSession({
     "/v1/code.outline": outlineAt,
-    "/v1/code.hook_events": () => ({ accepted: 4 }),
+    "/v1/code.hook_events": () => ({ accepted: 5 }),
   });
   try {
     const { dir } = session;
     const view = (at) => ({ ...payload("copilot", "view", dir), toolArgs: { path: `${dir}/${at}` } });
+    const roam = payload("copilot", "bash-shell-id", dir);
     // A view of a directory or of a missing path is no read of a file: no event.
     for (const p of [
       view("src"),
       view("src/gone.cpp"),
       view("src/a.cpp"),
       payload("copilot", "grep-args-string", dir),
+      { ...roam, toolArgs: { ...roam.toolArgs, command: "cat src/a.cpp" } },
     ]) {
       const r = await session.run(["PreToolUse", "copilot"], p);
       assert.deepEqual([r.status, r.stdout], [0, "{}\n"], p.toolArgs.path || p.toolName);
     }
-    assert.deepEqual(session.seen, [], "view and rg are never refused, so the index is not asked");
+    assert.deepEqual(session.seen, [], "none of these is ever refused, so the index is not asked");
     const bash = await session.run(["PreToolUse", "copilot"], payload("copilot", "bash", dir));
     const reason = JSON.parse(bash.stdout).permissionDecisionReason;
     assert.equal(JSON.parse(bash.stdout).permissionDecision, "deny");
@@ -236,11 +252,12 @@ test("in an indexed checkout Copilot's view of a file and rg are observed, a vie
       [
         ["copilot", "5d1c2a90-cp01", "view", "observed", "refusal_unverified", "none"],
         ["copilot", "5d1c2a90-cp01", "rg", "observed", "refusal_unverified", "none"],
+        ["copilot", "5d1c2a90-cp01", "Bash:cat", "observed", "refusal_unverified", "none"],
         ["copilot", "5d1c2a90-cp01", "Bash:cat", "answered", "", "none"],
         ["copilot", "5d1c2a90-cp01", "loom_code_symbol", "observed", "tool_follow", "followed"],
       ],
     );
-    assert.equal(lines[3].ev.follows_event, lines[2].ev.event_id);
+    assert.equal(lines[4].ev.follows_event, lines[3].ev.event_id);
     session.takeEvents();
     const end = await session.run(["SessionEnd", "copilot"], payload("copilot", "session-end", dir));
     assert.deepEqual([end.status, end.stdout], [0, "{}\n"]);

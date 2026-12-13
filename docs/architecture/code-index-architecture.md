@@ -1691,18 +1691,23 @@ No Loom command installs the Cursor and Copilot CLI hook entries yet. A call the
 may not show a refusal of (the adapter's `enforce: false`) is never refused: where the
 rules would refuse it, it runs as `observed`, `refusal_unverified`, and the index is not
 asked. Cursor leaves a `Read`'s line range out of the payload and has run reads its hook
-refused; Copilot CLI does not document the arguments of `view`, `grep` and `rg`. A call
-that lacks the field it is judged by (a path, a pattern, a command, Cursor's directory) is
-not judged, and neither is a read of a directory or of a missing path. Cursor's hook
-reference lists `permission` as the one required `preToolUse` output and says output its
-schema rejects blocks the call. Its allow output is `{}`, which names no permission, where
-`{"permission":"allow"}` would grant one past the user's own rules; no hook has run in
-Cursor, so whether Cursor accepts `{}` is not verified. Copilot CLI denies a call whose
-hook exits non-zero, which the entry never does. Copilot's payload names no call, so the
-call's id is a digest of the session, the time, the tool and its arguments. A shell
-segment's tool is `Bash:<program>`, or `Shell:<program>` under Cursor, after the client's
-shell tool. Only the Loom plugins (Claude Code, Codex) answer a GitHub issue search from
-the tracker.
+refused; Copilot CLI does not document the arguments of `view`, `grep` and `rg`. A shell
+command is refused only where the payload names the directory it runs in. Cursor runs a
+`Shell` command in `tool_input.cwd`, a relative one under the workspace root, and one with
+no `cwd` where the conversation's shell stands, which an earlier `cd` moves: that one is
+only observed. Copilot CLI's `cwd` is the session's directory, where a `bash` call with no
+`shellId` starts a new shell; a call that names a `shellId` runs in that earlier shell and
+is only observed. A call that lacks the field it is judged by (a path, a pattern, a
+command, Cursor's directory) is not judged, and neither is a read of a directory or of a
+missing path. Cursor's hook reference lists `permission` as the one required `preToolUse`
+output and says output its schema rejects blocks the call. Its allow output is `{}`, which
+names no permission, where `{"permission":"allow"}` would grant one past the user's own
+rules; no hook has run in Cursor, so whether Cursor accepts `{}` is not verified. Copilot
+CLI denies a call whose hook exits non-zero, which the entry never does. Copilot's payload
+names no call, so the call's id is a digest of the session, the time, the tool and its
+arguments. A shell segment's tool is `Bash:<program>`, or `Shell:<program>` under Cursor,
+after the client's shell tool. Only the Loom plugins (Claude Code, Codex) answer a GitHub
+issue search from the tracker.
 
 ### Hook events
 

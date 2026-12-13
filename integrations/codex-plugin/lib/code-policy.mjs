@@ -734,24 +734,14 @@ function decided(job, tool, verdict, { tokens = 0, path: rel = "", span = { star
   return text ? { event, text, answer } : { event };
 }
 
-function countLines(abs) {
+/** The line count of the regular file `abs`, `size` bytes long; 0 when it cannot be read. */
+function countLines(abs, size) {
+  if (size > 4 * 1024 * 1024) return Number.MAX_SAFE_INTEGER; // huge: certainly bulk
   try {
-    const st = fs.statSync(abs);
-    if (!st.isFile()) return 0;
-    if (st.size > 4 * 1024 * 1024) return Number.MAX_SAFE_INTEGER; // huge: certainly bulk
     const buf = fs.readFileSync(abs);
     let n = 0;
     for (let i = 0; i < buf.length; i++) if (buf[i] === 10) n++;
     return n + (buf.length && buf[buf.length - 1] !== 10 ? 1 : 0);
-  } catch {
-    return 0;
-  }
-}
-
-function fileBytes(abs) {
-  try {
-    const st = fs.statSync(abs);
-    return st.isFile() ? st.size : 0;
   } catch {
     return 0;
   }
@@ -891,20 +881,26 @@ async function readDeclarations(job, rel, span, missKey) {
  * inside a `compound` command, or when the file's cap budget is spent, and is
  * only observed where the client may not show a refusal; else it is refused
  * with the declarations of the lines asked for, or runs when the index does
- * not hold them all. A path that is no regular file is not judged: the read
- * fails itself. `fromEnd`: the slice is the file's last
+ * not hold them all. A path that is no regular file is not judged: it holds
+ * no lines the index could answer for. `fromEnd`: the slice is the file's last
  * `limit` lines (`tail -n N`). `word` names the tool in the refusal.
  */
 async function readShapedItem(job, opts) {
   const { tool, word, rel, abs, limit, fromEnd, compound } = opts;
-  if (isFileAt(abs) !== true) return null;
-  const lineCount = countLines(abs);
+  let st;
+  try {
+    st = fs.statSync(abs);
+  } catch {
+    return null;
+  }
+  if (!st.isFile()) return null;
+  const lineCount = countLines(abs, st.size);
   const offset = fromEnd ? Math.max(1, lineCount - limit + 1) : opts.offset;
   const ranged = offset != null || limit != null;
   const span = readSpan({ lineCount, offset, limit });
   // What the read lets into the context: the whole file, or the span of a
   // ranged read, cut to what the client shows of one call.
-  const read = estimateTokensRead({ bytes: fileBytes(abs), lineCount, offset, limit, cap: job.readCap });
+  const read = estimateTokensRead({ bytes: st.size, lineCount, offset, limit, cap: job.readCap });
   const ran = (verdict, follow = {}) =>
     decided(job, tool, { ...verdict, ...follow }, { tokens: read, path: rel, span });
   const shape = { rel, abs, span, ranged, lineCount };

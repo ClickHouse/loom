@@ -7,7 +7,9 @@
 // time, the tool and its arguments, which may arrive as a JSON string. The
 // argument names of `view`, `grep` and `rg` are not documented, so those calls
 // are only observed (`enforce: false`), and one with no path or no pattern is
-// not judged.
+// not judged. The payload's `cwd` is the session's directory, where a `bash`
+// call with no `shellId` starts a new shell. One that names a `shellId` runs
+// in that earlier shell, which a `cd` may have moved, so it is only observed.
 
 import crypto from "node:crypto";
 import { ALLOW_BY_CLIENT } from "../allow-output.mjs";
@@ -71,9 +73,10 @@ export function parse(payload) {
     prompt_id: "",
     cwd: field(payload.cwd) || process.cwd(),
     tool,
+    enforce: true,
   };
   const op = answerToolOp(tool);
-  if (op) return { ...call, tool: loomTool(op), kind: "tool_call", tool_call: { op }, enforce: true };
+  if (op) return { ...call, tool: loomTool(op), kind: "tool_call", tool_call: { op } };
   const args = argsOf(payload);
   if (tool === "view") {
     const file = field(args.path) || field(args.file_path);
@@ -94,7 +97,8 @@ export function parse(payload) {
   }
   if (tool === "bash") {
     const command = field(args.command);
-    return command ? { ...call, kind: "shell", shell: { command, cwd: call.cwd }, enforce: true } : null;
+    if (!command) return null;
+    return { ...call, kind: "shell", shell: { command, cwd: call.cwd }, enforce: args.shellId == null };
   }
   return null;
 }

@@ -1,12 +1,15 @@
 // Cursor's (Grok Build's) side of the code hook: its preToolUse payload as the
 // policy's call, and the verdict as the hook output Cursor reads. Cursor names
 // the session `conversation_id` (`session_id` at sessionEnd, the same id) and
-// the prompt `generation_id`, runs a shell command in `tool_input.cwd`, and
-// passes an MCP tool as `MCP:<tool>`.
+// the prompt `generation_id`, runs a shell command in `tool_input.cwd`, a
+// relative one under the workspace root (`workspace_roots[0]`), and passes an
+// MCP tool as `MCP:<tool>`.
 //
 // A Read payload carries no offset or limit, so every Read reads as a whole
 // one, and Cursor has been seen to run a read whose hook denied it: a Read is
-// only observed (`enforce: false`). The Grep payload's field names are not
+// only observed (`enforce: false`). So is a Shell command with no `cwd`:
+// Cursor runs it where the conversation's shell stands, which an earlier `cd`
+// moves and the payload does not name. The Grep payload's field names are not
 // documented: one with no pattern is not judged, and one with no path
 // searches the tree, which is never refused.
 
@@ -38,7 +41,8 @@ export function sessionOf(payload) {
 export function parse(payload) {
   const tool = field(payload.tool_name);
   const roots = Array.isArray(payload.workspace_roots) ? payload.workspace_roots : [];
-  const cwd = field(payload.cwd) || field(roots[0]);
+  const root = field(roots[0]);
+  const cwd = field(payload.cwd) || root;
   if (!cwd) return null;
   const call = {
     client: CLIENT,
@@ -47,9 +51,10 @@ export function parse(payload) {
     prompt_id: field(payload.generation_id),
     cwd,
     tool,
+    enforce: true,
   };
   const op = answerToolOp(tool);
-  if (op) return { ...call, tool: loomTool(op), kind: "tool_call", tool_call: { op }, enforce: true };
+  if (op) return { ...call, tool: loomTool(op), kind: "tool_call", tool_call: { op } };
   const input = toolInput(payload);
   if (tool === "Read") {
     const file = field(input.file_path);
@@ -65,13 +70,15 @@ export function parse(payload) {
       output_mode: field(input.output_mode),
       wants_lines: false,
     };
-    return { ...call, kind: "grep", grep, enforce: true };
+    return { ...call, kind: "grep", grep };
   }
   if (tool === "Shell") {
     const command = field(input.command);
     if (!command) return null;
-    const dir = field(input.cwd) ? path.resolve(cwd, field(input.cwd)) : cwd;
-    return { ...call, cwd: dir, kind: "shell", shell: { command, cwd: dir }, enforce: true };
+    const at = field(input.cwd);
+    if (!at) return { ...call, kind: "shell", shell: { command, cwd }, enforce: false };
+    const dir = path.resolve(root || cwd, at);
+    return { ...call, cwd: dir, kind: "shell", shell: { command, cwd: dir } };
   }
   return null;
 }

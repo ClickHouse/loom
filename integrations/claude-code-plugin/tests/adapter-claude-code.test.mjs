@@ -29,7 +29,7 @@ const CWD = "/work/repo";
 const posix = process.platform !== "win32";
 
 test("Claude Code's Read, Grep and Bash payloads are the policy's calls; any other tool is not judged", () => {
-  const base = { client: "claude-code", session_id: "0b9d3c1e-cc01", cwd: CWD, prompt_id: "" };
+  const base = { client: "claude-code", session_id: "0b9d3c1e-cc01", cwd: CWD, prompt_id: "", enforce: true };
   assert.deepEqual(parse(payload("claude-code", "read", CWD)), {
     ...base,
     tool_use_id: "toolu_01read",

@@ -98,6 +98,7 @@ export function parse(payload) {
     prompt_id: field(promptIdOf(payload)),
     cwd,
     tool,
+    enforce: true,
   };
   if (tool === "Read") {
     return { ...call, kind: "read", read: { path: field(input.file_path), offset: input.offset, limit: input.limit } };

@@ -32,7 +32,7 @@ import {
   runEntry,
 } from "./code-hook-entry.mjs";
 
-const CWD = path.resolve("/work/repo");
+const CWD = "/work/repo";
 const posix = process.platform !== "win32";
 const base = {
   client: "cursor",
@@ -60,8 +60,8 @@ test("Cursor's Read, Grep and Shell payloads are the policy's calls; a Read is o
     grep: { pattern: "renameTempPartAndAdd", path: "src/a.h", glob: "", output_mode: "", wants_lines: false },
     enforce: true,
   });
-  // A Shell call runs in its own directory; with no `cwd` the workspace root stands in.
-  const src = path.join(CWD, "src");
+  // A Shell call runs in its own directory.
+  const src = path.resolve(CWD, "src");
   assert.deepEqual(parse(payload("cursor", "shell", CWD)), {
     ...base,
     tool_use_id: "tool_03shell",
@@ -71,6 +71,23 @@ test("Cursor's Read, Grep and Shell payloads are the policy's calls; a Read is o
     shell: { command: "cat a.cpp", cwd: src },
     enforce: true,
   });
+});
+
+test("a Cursor Shell command with no cwd is only observed, and a relative cwd is the workspace root's", () => {
+  // Made after a `cd src` call: Cursor runs it in src, and the payload names no directory.
+  assert.deepEqual(parse(payload("cursor", "shell-no-cwd", CWD)), {
+    ...base,
+    tool_use_id: "tool_05shell",
+    tool: "Shell",
+    kind: "shell",
+    shell: { command: "cat a.cpp", cwd: CWD },
+    enforce: false,
+  });
+  // Cursor resolves a relative cwd against the workspace root, whatever the payload's own cwd.
+  const shell = payload("cursor", "shell", CWD);
+  const call = parse({ ...shell, cwd: "src", tool_input: { ...shell.tool_input, cwd: "src" } });
+  const src = path.resolve(CWD, "src");
+  assert.deepEqual([call.cwd, call.shell.cwd, call.enforce], [src, src, true]);
 });
 
 test("a Cursor call that lacks the field it is judged by, or names no directory, is not judged", () => {
@@ -198,16 +215,22 @@ test("a closed stdout ends Cursor's hook with exit 0", { skip: !posix }, async (
   }
 });
 
-test("in an indexed checkout a Cursor Read is observed, a Shell read refused, the named tool's call followed, and the session's events posted at its end", async () => {
+test("in an indexed checkout a Cursor Read and a Shell read with no cwd are observed, a Shell read refused, the named tool's call followed, and the session's events posted at its end", async () => {
   const session = await indexedSession({
     "/v1/code.outline": outlineAt,
-    "/v1/code.hook_events": () => ({ accepted: 3 }),
+    "/v1/code.hook_events": () => ({ accepted: 4 }),
   });
   try {
     const { dir } = session;
     const read = await session.run(["PreToolUse", "cursor"], payload("cursor", "read", dir));
     assert.deepEqual([read.status, read.stdout], [0, `${CURSOR_ALLOW}\n`]);
-    assert.deepEqual(session.seen, [], "a Read is never refused, so the index is not asked");
+    const roam = payload("cursor", "shell-no-cwd", dir);
+    const roamed = await session.run(["PreToolUse", "cursor"], {
+      ...roam,
+      tool_input: { ...roam.tool_input, command: "cat src/a.cpp" },
+    });
+    assert.deepEqual([roamed.status, roamed.stdout], [0, `${CURSOR_ALLOW}\n`]);
+    assert.deepEqual(session.seen, [], "neither call is ever refused, so the index is not asked");
     const shell = await session.run(["PreToolUse", "cursor"], payload("cursor", "shell", dir));
     const out = JSON.parse(shell.stdout);
     assert.equal(out.permission, "deny");
@@ -224,11 +247,12 @@ test("in an indexed checkout a Cursor Read is observed, a Shell read refused, th
       lines.map((l) => [l.client, l.session_id, l.ev.tool, l.ev.decision, l.ev.reason, l.ev.follow]),
       [
         ["cursor", "668320d2-cu01", "Read", "observed", "refusal_unverified", "none"],
+        ["cursor", "668320d2-cu01", "Shell:cat", "observed", "refusal_unverified", "none"],
         ["cursor", "668320d2-cu01", "Shell:cat", "answered", "", "none"],
         ["cursor", "668320d2-cu01", "loom_code_symbol", "observed", "tool_follow", "followed"],
       ],
     );
-    assert.equal(lines[2].ev.follows_event, lines[1].ev.event_id);
+    assert.equal(lines[3].ev.follows_event, lines[2].ev.event_id);
     session.takeEvents();
     const end = await session.run(["SessionEnd", "cursor"], payload("cursor", "session-end", dir));
     assert.deepEqual([end.status, end.stdout], [0, `${CURSOR_ALLOW}\n`]);

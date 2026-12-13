@@ -34,6 +34,7 @@ export function parse(payload) {
     session_id: sessionOf(payload),
     tool_use_id: field(payload.tool_use_id),
     prompt_id: field(promptIdOf(payload)),
+    enforce: true,
   };
   const op = answerToolOp(tool);
   if (op) {

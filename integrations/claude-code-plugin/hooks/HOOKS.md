@@ -969,9 +969,12 @@ in.
   records no event, and only Claude Code and Codex answer one. The code hook
   bundle runs in Cursor (Grok Build) and Copilot CLI as `PreToolUse <client>`,
   and as `SessionEnd <client>`, which flushes the session's spool; no Loom
-  command installs those entries yet. A Cursor Read and a Copilot view, grep
-  or rg are only observed (refusal_unverified), never refused, and a read of
-  a directory or of a missing path is not judged.
+  command installs those entries yet. A Cursor Read, a Cursor Shell command
+  that names no cwd, a Copilot view, grep or rg, and a Copilot bash command
+  that names a shellId are never refused: one the rules would refuse is
+  recorded as observed, refusal_unverified. Such a Shell or bash command runs
+  in a shell an earlier cd may have moved, which the payload does not name.
+  A read of a directory or of a missing path is not judged.
   LOOM_CODE_SHUNT=off, local_first and `git config loom.codeShunt off` (one
   repository) stand it down; the calls then run and are recorded as shunt_off.
 - **loom-mentor-hint.** On a loom tool result, lifts the store's one `hint`
