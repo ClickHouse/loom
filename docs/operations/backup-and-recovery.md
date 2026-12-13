@@ -649,7 +649,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   suspended: start the deployment, resume a suspended org, send `erasure.request` for the
   session until it completes, then stop the deployment and export again. A deleted org's are
   left out: its deletion erased the sessions, and an org a restore brings back is deleted
-  again (the table above). Any other erasure requested before those 89 days is not in it:
+  again (the table above). A build older than migration `224_session_erasure_receipts.sql`
+  wrote both audit rows after the ledger's and passed a failed write, so a session it erased
+  may have neither once the ledger drops the saga: the file holds session erasures from the
+  last beat of such a build's process in `loom.instances`, which keeps it for good, plus
+  the time it may have run on after it (`receipts_from`). Any other erasure requested
+  before those 89 days is not in it:
   restore a backup younger than that less the longest an erasure runs. It holds no
   memory value, but it holds unsalted SHA-256 digests of the deleted and redacted values,
   and of the value the head of a redacted version's key serves when the version's row or
@@ -684,7 +689,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   first and skips it. The apply refuses a file of another deployment, one cut off or
   unread, a point later than the export, and a run while a worker reported a pass within
   two lease terms (a minute by default). A point older than the erasures the file holds,
-  or than the session erasures the audit log kept, is refused too;
+  than the session erasures the audit log kept, or than the last run of such an older
+  build, is refused too;
   `--past-erasure-window` carries every other kind and the session erasures the ledger
   still held, and says the others are not carried. The apply names each
   erasure whose refusals the file holds from the point on and which it does not carry,

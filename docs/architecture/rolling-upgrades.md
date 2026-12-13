@@ -4957,19 +4957,24 @@ full stop covers it.
      the parse records and anchors (rule 247). A rollback leaves the tables, which N-1
      ignores; their open marks stay open until N runs again.
 
-254. **A session erasure's audit rows around its ledger rows** (no migration): N writes a
-     session saga's `erasure.started` audit row before its `in_progress` row and fails the
-     request when the write fails, and its `erasure.completed` row before the completed
-     ledger row, recording the saga `failed` when that write fails, which the recovery
-     worker runs again. `loom restore-carry export` refuses while the ledger no longer
-     holds a session saga whose `erasure.started` row no `erasure.completed` row of its
-     session follows. N-1 writes both after those rows and passes a failed write, so
-     a session erasure N-1 ran may have neither once the ledger's 6 days have passed, and
-     the export neither carries nor names it. For a backup from before N served alone,
-     send `erasure.request` again for each session N-1 erased since the backup that the
-     apply does not name
+254. **A session erasure's audit rows around its ledger rows** (migration
+     `224_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+     from N-1's): N writes a session saga's `erasure.started` audit row before its
+     `in_progress` row and fails the request when the write fails, and its
+     `erasure.completed` row before the completed ledger row, recording the saga `failed`
+     when that write fails, which the recovery worker runs again. `loom restore-carry
+     export` refuses while the ledger no longer holds a session saga whose
+     `erasure.started` row no `erasure.completed` row of its session follows. N-1 writes
+     both after those rows and passes a failed write, so a session erasure N-1 ran may have
+     neither once the ledger's 6 days have passed, and the export neither carries nor names
+     it. The export's file holds session erasures from the last beat of an N-1 process in
+     `loom.instances` (`read_below`), plus a live window and the shutdown drain
+     (`receipts_from`), and the apply refuses a point before then. With
+     `--past-erasure-window` it carries the rest and exits 3: send `erasure.request` again
+     for each session N-1 erased since the point
      ([restore-carry](../operations/backup-and-recovery.md#a-backup-from-before-a-delete)).
-     A rollback changes no data. `tests/unit/test_erasure_session_scope.py` and
+     A rollback changes no data, and N's export after it holds session erasures from the
+     rollback's last N-1 beat on. `tests/unit/test_erasure_session_scope.py` and
      `tests/unit/test_restore_carry_cli.py` check N's side, and the mixed-version gate does
      not check this rule.
 

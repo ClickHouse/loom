@@ -476,7 +476,10 @@ ledger rows expire after 7: its `erasure.started` and `erasure.completed` audit 
 the lasting record. The request writes the first before the saga's `in_progress` row, and
 one not written fails the request before any delete. The saga writes the second before its
 completed row, and a write that fails fails the saga, which the recovery worker runs
-again, so a session erasure its saga completed has it.
+again, so a session erasure its saga completed has it. A build older than migration
+`224_session_erasure_receipts.sql` wrote both after the ledger's rows and passed a failed
+write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
+holds session erasures from the last time such a build ran.
 
 `erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
 live replica runs a build that knows it ([rolling upgrades](../../architecture/rolling-upgrades.md)).

@@ -164,6 +164,10 @@ def input_from_ledger_row(row: Mapping[str, Any]) -> ErasureRequestInput:
 # The actor the recovery worker writes as: a process, no principal.
 RECOVERY_WORKER_ACTOR = "erasure-recovery-worker"
 
+# The first schema whose builds write a session saga's audit rows before its ledger rows,
+# failing the step when one is not written (`begin_erasure`, `audit.receipt`).
+SESSION_RECEIPTS_MIGRATION = 224
+
 
 def audit_actor(row: Mapping[str, Any]) -> str:
     """The actor of a saga's failed and completed rows: the ledger row's, else (a

@@ -385,7 +385,8 @@ def _add_restore_carry_parser(sub: Any) -> None:
         action="store_true",
         help="apply although the point is older than the erasures the record holds (its "
         "export less the ledger's 89 days), or than its session erasures (less "
-        "LOOM_RETENTION_AUDIT_LOG_DAYS): every other kind is carried, and an erasure "
+        "LOOM_RETENTION_AUDIT_LOG_DAYS, and from the last run of a build that wrote their "
+        "audit rows best effort): every other kind is carried, and an erasure "
         "requested before then is not. The apply names the line of the record that holds "
         "the refusals of each, says when session erasures may be missing, and exits 3: "
         "send `erasure.request` for its user, namespace or session again",
@@ -666,6 +667,20 @@ async def _audit_days(ch: Any) -> int:
     return 0 if recorded.default_days == FOREVER_DAYS else recorded.default_days
 
 
+async def _receipts_from(ch: Any, now: datetime) -> datetime:
+    """From when every process that ran wrote a session saga's audit rows strictly: the
+    last beat of one below `SESSION_RECEIPTS_MIGRATION`, which the heartbeats keep for good
+    (`instances.read_below`), plus how long it may have run a saga after it, a live window
+    while its beats failed, then its shutdown drain. A session such a build erased may
+    have neither row once the ledger drops the saga."""
+    from server.core import instances
+    from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
+
+    age_ms, _live = await instances.read_below(ch, SESSION_RECEIPTS_MIGRATION)
+    after = instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
+    return now - timedelta(milliseconds=age_ms) + timedelta(seconds=after)
+
+
 def _start_line(r: dict[str, Any]) -> str:
     """The export's refusal's line for one open session start, its org's state with it."""
     org = f"{r['org']} {r['state']}" if r["state"] else r["org"]
@@ -738,6 +753,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             "exported_at": now.isoformat(),
             "erasures_from": (now - timedelta(days=LIVE_LEDGER_DAYS)).isoformat(),
             "sessions_from": (now - timedelta(days=audited)).isoformat() if audited else None,
+            "receipts_from": (await _receipts_from(ch, now)).isoformat(),
         }
         try:
             f = _created(out)
@@ -785,6 +801,7 @@ def _checked(path: Path) -> dict[str, Any]:
         try:
             _instant(header, "erasures_from", f"{path}:1")
             _sessions_from(header, f"{path}:1")
+            _instant(header, "receipts_from", f"{path}:1")
             _instant(header, "exported_at", f"{path}:1")
             if not isinstance(header["deployment_id"], str):
                 raise TypeError("deployment_id")
@@ -873,6 +890,15 @@ async def _apply_refusal(
             "LOOM_RETENTION_AUDIT_LOG_DAYS. Pass --past-erasure-window to carry every other "
             "kind, then send `erasure.request` again for each session erased since the point"
         )
+    receipts_from = _instant(header, "receipts_from", "")
+    if point < receipts_from and not past_window:
+        return (
+            f"the point {point.isoformat()} is older than the last run of a build that "
+            f"wrote a session erasure's audit rows best effort ({receipts_from.isoformat()}): "
+            "a session it erased may have neither row. Pass --past-erasure-window to carry "
+            "every other kind, then send `erasure.request` again for each session erased "
+            "since the point"
+        )
     return await _workers_ran(ch)
 
 
@@ -927,6 +953,7 @@ async def apply_record(
             exported=_instant(header, "exported_at", ""),
             since=_since(point),
             sessions_from=_sessions_from(header, ""),
+            receipts_from=_instant(header, "receipts_from", ""),
             newest=_newest_deletes(path),
         )
         return await _apply_run(path, run, checkpoints_after_point)
@@ -1097,16 +1124,24 @@ def _uncarried_erasures(path: Path, run: _Apply) -> int:
 
 def _uncarried_sessions(run: _Apply) -> bool:
     """Whether the point is older than the session erasures the record holds
-    (`--past-erasure-window`), with the line that says so: a session's erasure records
+    (`--past-erasure-window`), with the lines that say so: a session's erasure records
     no refusal, so none erased since the point is named."""
-    if run.sessions_from is None or run.point >= run.sessions_from:
-        return False
-    print(
-        f"  the session erasures completed before {run.sessions_from.isoformat()} are "
-        "carried only where the ledger still held them: the store's audit log, which "
-        "LOOM_RETENTION_AUDIT_LOG_DAYS bounds, no longer held their receipts"
-    )
-    return True
+    lines = []
+    if run.sessions_from is not None and run.point < run.sessions_from:
+        lines.append(
+            f"  the session erasures completed before {run.sessions_from.isoformat()} are "
+            "carried only where the ledger still held them: the store's audit log, which "
+            "LOOM_RETENTION_AUDIT_LOG_DAYS bounds, no longer held their receipts"
+        )
+    if run.point < run.receipts_from:
+        lines.append(
+            "  the session erasures an older build ran, to "
+            f"{run.receipts_from.isoformat()}, are carried only where the ledger or a "
+            "receipt still held them: that build wrote their audit rows best effort"
+        )
+    for line in lines:
+        print(line)
+    return bool(lines)
 
 
 def _since(point: datetime) -> datetime:
@@ -1196,8 +1231,10 @@ class _Apply:
     exported: datetime
     since: datetime
     # From when the record holds the session erasures the ledger no longer does
-    # (`_sessions_from`).
+    # (`_sessions_from`), and from when every build that ran wrote their audit rows
+    # strictly (`_receipts_from`).
     sessions_from: datetime | None = None
+    receipts_from: datetime = UNIX_EPOCH
     # The marks this run's redaction calls returned, to the second as they are stored, by
     # (org, namespace): a call marks copies on its key and profile versions in its
     # namespace, and a version of the namespace holding one was marked by this run.

@@ -264,7 +264,9 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     # Only this org's entries: the store is shared with other tests' erasures.
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
-    entries = [json.loads(line) for line in record.read_text().splitlines()[1:]]
+    header, *entries = [json.loads(line) for line in record.read_text().splitlines()]
+    # This build ran alone, writing every session erasure's audit rows strictly.
+    assert datetime.fromisoformat(header["receipts_from"]) < point, header
     kinds = [e["kind"] for e in entries]
     assert {"refusal", "memory_delete", "blacklist", "erasure", "grant_revoke"} <= set(kinds)
     (carried_session,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == old_session]
@@ -460,3 +462,29 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     assert deletes_of_k12(carried) == {max(deletes_of_k12(entries))}
     head_sql = "SELECT max(version) FROM loom.memory WHERE org = {o:String} AND memory_key = 'k12'"
     assert _count(ch_client, head_sql, o.org) > max(deletes_of_k12(entries))
+
+    # A process of a build below the session receipts' migration that beat since the
+    # point: a session erasure it ran may have neither audit row, so the point is refused.
+    from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
+
+    older = f"restore-carry-drill-{uuid.uuid4()}"
+    ch_client.insert(
+        "loom.instances",
+        [[older, SESSION_RECEIPTS_MIGRATION - 1, 1]],
+        column_names=["instance_id", "schema_version", "stopped"],
+    )
+    try:
+        mixed = tmp_path / "mixed.jsonl"
+        assert await restore_carry.export(store, mixed, orgs={o.org}) == 0
+        since = json.loads(mixed.read_text().splitlines()[0])["receipts_from"]
+        assert datetime.fromisoformat(since) > point
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(mixed, point, apply=True, ch=store)
+        assert rc == 2
+        err = capsys.readouterr().err
+        assert "older than the last run of a build that wrote a session erasure's" in err, err
+    finally:
+        ch_client.command(
+            "ALTER TABLE loom.instances DELETE WHERE instance_id = {i:String}",
+            parameters={"i": older},
+        )

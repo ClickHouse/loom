@@ -23,6 +23,7 @@ from tests.unit.ch_fake import RecordingCH
 DEPLOYMENT = "d-1"
 SECRET = "the vault code is 4417"
 NOW = datetime.now(UTC).replace(microsecond=0)
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 POINT = NOW - timedelta(hours=2)
 BEFORE = POINT - timedelta(minutes=5)
 AFTER = POINT + timedelta(minutes=5)
@@ -60,6 +61,14 @@ _RETENTION_TIMES = (
 )
 
 
+def _instances(ch: RecordingCH, older_build: timedelta | None = None) -> RecordingCH:
+    """`ch` with the heartbeats' answer: the last beat of a process below the session
+    receipts' migration `older_build` ago, by default none ever (the epoch)."""
+    age = older_build if older_build is not None else datetime.now(UTC) - EPOCH
+    row = {"newest_age_ms": age // timedelta(milliseconds=1), "live": 0}
+    return ch.on("FROM loom.instances", [row])
+
+
 def _store(
     *,
     patterns: bool = True,
@@ -68,13 +77,16 @@ def _store(
     started: list[dict[str, Any]] | None = None,
     states: dict[str, str] | None = None,
     audit_days: int = 0,
+    older_build: timedelta | None = None,
 ) -> RecordingCH:
     """A current store holding one removal of each kind and no running erasure; with
     `patterns` false, its blacklist read fails. `tombstone` overrides columns of the
     delete's; `sessions` are the audit rows of session erasures the ledger no longer
     holds, `started` those of sessions no receipt follows; `states` the directory's orgs
-    that are not active; `audit_days` the audit log's retention the server recorded."""
-    ch = _authority(RecordingCH())
+    that are not active; `audit_days` the audit log's retention the server recorded;
+    `older_build` how long ago a process of a build below the session receipts' migration
+    last beat (none ever, by default)."""
+    ch = _instances(_authority(RecordingCH()), older_build)
     ch.on("FROM loom.org_directory", [{"org": o, "state": st} for o, st in (states or {}).items()])
     recorded = {"table_name": "loom.audit_log", "default_days": audit_days}
     recorded |= dict.fromkeys(_RETENTION_TIMES)
@@ -291,7 +303,12 @@ def test_both_commands_refuse_under_the_postgres_authority(
 # --------------------------------------------------------------------------- apply
 
 
-def _record(tmp_path: Path, *entries: dict[str, Any], deployment: str = DEPLOYMENT) -> Path:
+def _record(
+    tmp_path: Path,
+    *entries: dict[str, Any],
+    deployment: str = DEPLOYMENT,
+    receipts_from: datetime = EPOCH,
+) -> Path:
     path = tmp_path / "carry.jsonl"
     header = {
         "format": "loom-restore-carry",
@@ -300,6 +317,7 @@ def _record(tmp_path: Path, *entries: dict[str, Any], deployment: str = DEPLOYME
         "exported_at": _iso(NOW),
         "erasures_from": _iso(NOW - timedelta(days=89)),
         "sessions_from": None,
+        "receipts_from": _iso(receipts_from),
     }
     end = {"kind": "end", "entries": len(entries)}
     path.write_text("".join(json.dumps(line) + "\n" for line in (header, *entries, end)))
@@ -951,7 +969,7 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
         return [dict(zip(columns, k, strict=True)) for k in deleted]
 
     monkeypatch.setattr(restore_carry, "_UNHASHED_PAGE", 2)
-    ch = _authority(RecordingCH())
+    ch = _instances(_authority(RecordingCH()))
     ch.on("FROM loom.org_directory", []).on("FROM loom.retention_tables", [])
     ch.on("toString(digest) AS digest FROM loom.memory_refusals", held)
     ch.on("FROM loom.erasure_requests", [])
@@ -1771,6 +1789,53 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
     # No erasure is named: the summary says so, and counts none.
     assert "the record may lack session erasures since the point" in captured.err
     assert "erasures are not carried" not in captured.err
+
+
+def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A build below the session receipts' migration wrote a session erasure's audit rows
+    best effort, so one it ran may have neither once the ledger drops the saga, whatever
+    the audit log keeps. The record holds session erasures from that build's last beat,
+    and the time it may have run on after it; a point before then is refused."""
+    from server.core import instances
+    from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
+
+    out = tmp_path / "carry.jsonl"
+    store = _store(older_build=timedelta(days=2))  # the audit log kept for good
+    assert asyncio.run(restore_carry.export(store, out)) == 0
+    header = json.loads(out.read_text().splitlines()[0])
+    assert header["sessions_from"] is None
+    exported = datetime.fromisoformat(header["exported_at"])
+    after = timedelta(seconds=instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S)
+    cutover = exported - timedelta(days=2) + after
+    assert datetime.fromisoformat(header["receipts_from"]) == cutover
+    (read,) = store.statements("FROM loom.instances")
+    assert read.params["migration"] == SESSION_RECEIPTS_MIGRATION
+    # A store no older build ever ran on holds them all.
+    fresh = tmp_path / "fresh.jsonl"
+    assert asyncio.run(restore_carry.export(_store(), fresh)) == 0
+    since = json.loads(fresh.read_text().splitlines()[0])["receipts_from"]
+    assert datetime.fromisoformat(since) - EPOCH < timedelta(minutes=5)
+
+    copy = _Copy(monkeypatch, _copy())
+    before = cutover - timedelta(seconds=1)
+    assert _run(out, apply=True, ch=copy.ch, point=before) == 2
+    err = capsys.readouterr().err
+    assert "older than the last run of a build that wrote a session erasure's audit" in err
+    assert f"best effort ({cutover.isoformat()})" in err and "--past-erasure-window" in err
+    assert copy.issued == []
+    rc = asyncio.run(
+        restore_carry.apply_record(out, before, apply=False, ch=copy.ch, past_window=True)
+    )
+    assert rc == restore_carry.UNCARRIED_EXIT
+    captured = capsys.readouterr()
+    assert f"the session erasures an older build ran, to {cutover.isoformat()}" in captured.out
+    assert "the record may lack session erasures since the point" in captured.err
+    # From the cutover on, the record holds them all.
+    assert _run(out, apply=False, ch=copy.ch, point=cutover) == 0
+    captured = capsys.readouterr()
+    assert "older build" not in captured.out + captured.err
 
 
 def test_the_copys_unfinished_erasures_leave_out_a_stale_session_row(
