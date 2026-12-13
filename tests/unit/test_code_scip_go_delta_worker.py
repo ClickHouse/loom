@@ -2053,3 +2053,52 @@ async def test_the_deletions_of_a_window_are_the_paths_it_deletes_or_renames_awa
     head = git("rev-parse", "HEAD")
     deleted = await w._changed_paths(tmp_path, base, head, deleted_only=True)
     assert sorted(deleted) == ["a/gone.go", "a/moved.go"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.revision_marks
+@pytest.mark.parametrize("held", [False, True], ids=["settled", "fence-held"])
+async def test_a_pass_settles_the_go_rows_fence_and_ties_the_rows_before_the_watermark_moves(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, held: bool
+) -> None:
+    """A fast tier whose mirror is ahead of this one can write a Go row from a commit past
+    the target before the pass's stamp: once every Go row stamped before then has landed
+    (the fence taken and given up), the rows the move reads current are tied to the
+    target (`mark_uncovered`), and the watermark moves after. A held fence leaves the
+    watermark and the window for the next pass."""
+    from contextlib import asynccontextmanager
+
+    from server.code.store.index import base as store_base
+    from server.core.lease_writes import FenceUnavailableError
+
+    _host(monkeypatch, tmp_path)
+    state = {"git_head": _T, w.WATERMARK: _B}
+    repo = _stateful_repo(state)
+    calls: list[str] = []
+
+    @asynccontextmanager
+    async def fence(namespaces: list[tuple[str, str]], **kw: Any):
+        if held:
+            raise FenceUnavailableError("a previous leased write is still settling", kind="busy")
+        calls.append("fence")
+        yield lambda _: None
+
+    async def written_after(org, ns, key, suffixes, **kw: Any) -> list[str]:
+        assert (key, kw["other_than"]) == (w.WATERMARK, _T) and w.WATERMARK not in repo.writes
+        calls.append("read")
+        return []
+
+    monkeypatch.setattr(store_base, "go_rows_fence", fence)
+    repo.paths_written_after.side_effect = written_after
+    monkeypatch.setattr(w, "_unnamed_module_failure", AsyncMock(return_value=False))
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=[]))
+    result = w.CodeScipGoDeltaResult()
+    await w._run_repo(repo, _Cfg(git_branch=""), result)
+    if held:
+        assert state[w.WATERMARK] == _B and repo.writes == [] and calls == []
+        assert result.skipped == [f"code-go: {w.FENCE_HELD}"]
+    else:
+        assert calls == ["fence", "read"]
+        assert state[w.WATERMARK] == _T and repo.writes == [w.WATERMARK]

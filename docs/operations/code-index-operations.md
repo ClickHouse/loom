@@ -1713,9 +1713,27 @@ fetched the commit that changed the file. A later pass that finds the tier curre
 the stamp forward to its own start when every file row newer than the stamp was indexed at
 the commit the tier built, and those files read current again; a newer row of another
 commit, from a fast tier whose mirror is ahead of this one, keeps them stale until the tier
-builds again. The Python and C++ workers, and `code_scip_apply` for an uploaded batch,
-stamp the watermark when they write it, so on those tiers a file the fast tier writes while
-a build runs can read current against that build.
+builds again. The Python and C++ workers stamp the watermark when they write it, so on
+those tiers a file the fast tier writes while a build runs can read current against that
+build; `code_scip_apply` stamps an uploaded batch's two seconds before its last read of
+the files to mark.
+
+A row's age alone does not say which commit's bytes it holds. A delayed batch of an older
+commit can publish after the fast tier indexed a later one, and a native build on a
+mirror that lags another host's reads a branch head the fast tier has passed. So each
+build ties the rows to the commit it built: an apply checks the fast-tier row of each file
+it applied, and each watermark move, the uploaded batch's and the TypeScript and Go
+workers', the rows newer than the watermark it replaces, which the move reads current. A
+row indexed at a commit the build's commit does not contain (a later one, another line's,
+or one this host's mirror does not hold), with a blob other than the file's at the
+build's commit, is marked stale at that commit (`scip_stale:<tier>:<path>`), and the mark
+ends when an apply of the file finds its row covered. A row indexed at the build's commit
+or an ancestor reads by its age, as before: the fast tier may be behind the build. A Go
+pass takes and gives up the Go-rows fence before that read (below). The check reads the
+entry's mirror on the host that runs the build or the apply. Where that host has no
+mirror, or one without the build's commit, the rows read by their age alone, and the log
+says `rows not tied to it`. A change reverted before the next build leaves its mark until
+an apply of the file, as no window lists it.
 
 On an entry that both the native Go worker and Go uploads feed, a batch moves
 `scip_commit_go` for the modules it holds, and a file of another module that the fast tier

@@ -166,16 +166,20 @@ async def _run(result: CodeScipApplyResult) -> None:
 
 
 async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *, tier: str) -> bool:
-    """Move the batch's producer's watermark and record the batch applied. A Go batch first takes
-    and releases its namespace's Go-rows fence (`go_rows_fence`), after which every Go
-    row insert admitted before it has landed or can no longer land; it marks the files it
-    does not hold (`_mark_unlisted`); then, inside the fence again, it marks those of the
-    rows stamped since it first took the fence, which the first read may not have seen,
-    and stamps the watermark `CLOCK_MARGIN` before the second it took the fence in: a Go
-    row the fast tier inserts after that is stamped after it (`insert_rows`). False, the
-    batch left pending, when it cannot take the fence or its work in the fence runs past
-    the fence's deadline, before or after the watermark moved: each pass applies its
-    delta again until one records it applied."""
+    """Move the batch's producer's watermark and record the batch applied. Before it moves,
+    the files whose fast-tier row the move reads as current and that hold bytes the
+    batch's commit lacks are marked (`mark_uncovered`), and it is stamped `CLOCK_MARGIN`
+    before that read. A Go batch first takes and releases its namespace's Go-rows fence
+    (`go_rows_fence`), after which every Go row insert admitted before it has landed or
+    can no longer land; it marks those files and the ones it does not hold
+    (`_mark_unlisted`); then, inside the fence again, it marks both of the rows stamped
+    since it first took the fence, which the first read may not have seen, and stamps
+    the watermark `CLOCK_MARGIN` before the second it took the fence in: a Go row the
+    fast tier inserts after that is stamped after it (`insert_rows`). False, the batch
+    left pending, when it cannot take the fence or its work in the fence runs past the
+    fence's deadline, before or after the watermark moved: each pass applies its delta
+    again until one records it applied."""
+    from server.code.app.index.scip_delta import mark_uncovered
     from server.code.store.index.base import go_rows_fence
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
@@ -196,6 +200,9 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
                 # a Go row the first read missed was inserted after the fence was first
                 # released, and so stamped at `settled` or later
                 await _mark_unlisted(repo, org, ns, delta, since=settled)
+            else:
+                holds_to = naive_utc_now_seconds() - CLOCK_MARGIN
+                await mark_uncovered(repo, org, ns, tier, commit)
             # Each producer moves its own tier's watermark: a shared key would let one
             # tier's batch at an older commit move another's back. It moves first, so a
             # batch that reads applied has moved it.
@@ -229,18 +236,23 @@ async def _mark_unlisted(
 ) -> None:
     """The Go producer uploads a batch per module it builds (`run_go_monorepo_delta.sh`),
     so the watermark a batch moves vouches only for the files it lists. Before it moves,
-    mark stale, at the batch's commit, each Go file with compiler rows that the batch does
-    not list and that reads stale by age (`paths_written_after`; with `since`, of the rows
-    written at or after it): a file of a module the producer could not build, or of one
-    whose batch has not applied yet. A delta that applies the file ends the mark, and a
-    mark in force stands. The reads see what the batches before this one wrote, or they
-    would mark the files those applied. A file an earlier batch applied that the fast tier
-    wrote again since is marked too. The paths are read `_MARKS_PAGE` at a time."""
+    mark stale, at the batch's commit, each Go file with compiler rows that reads stale by
+    age (`paths_written_after`; with `since`, of the rows written at or after it) and that
+    the batch does not list, or lists while its row holds bytes the batch's commit lacks
+    (`uncovered_of`, as `mark_uncovered` reads them): a file of a module the producer
+    could not build, or of one whose batch has not applied yet, or one the fast tier wrote
+    from a later commit before this batch applied. A delta that applies the file ends the
+    mark, and a mark in force stands. The reads see what the batches before this one
+    wrote, or they would mark the files those applied. A file an earlier batch applied
+    that the fast tier wrote again since is marked too. The paths are read `_MARKS_PAGE`
+    at a time."""
+    from server.code.app.index.scip_delta import uncovered_of
     from server.code.domain.index.compiler_tiers import SUFFIXES
     from server.code.domain.index.state import SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads
 
-    listed = {f.path for f in delta.files} | {*delta.deleted_files, *delta.skipped_files}
+    held = {f.path for f in delta.files}
+    listed = held | {*delta.deleted_files, *delta.skipped_files}
     after = ""
     while True:
         with own_write_reads():
@@ -253,7 +265,10 @@ async def _mark_unlisted(
                 after=after,
                 since=since,
             )
-            to_mark = await repo.scip_covered_paths(org, ns, [p for p in page if p not in listed])
+            asked = [p for p in page if p in held]
+            uncovered = await uncovered_of(repo, org, ns, delta.commit, asked, since=since)
+            asked = [p for p in page if p not in listed or p in uncovered]
+            to_mark = await repo.scip_covered_paths(org, ns, asked)
             if to_mark:
                 to_mark -= await repo.scip_stale_marks(org, ns, "go", paths=sorted(to_mark))
         if to_mark:

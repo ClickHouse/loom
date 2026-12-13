@@ -62,6 +62,8 @@ from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from server.code.domain.index.repos import RepoConfig
     from server.code.store.index import CodeRepo
 
@@ -106,6 +108,16 @@ def _resolve_paths(cfg: RepoConfig) -> tuple[Path, Path, str | None]:
     if not binary.exists():
         return checkout, bare, f"scip-typescript missing at {binary}"
     return checkout, bare, None
+
+
+async def _move_watermark(repo: CodeRepo, cfg: RepoConfig, target: str, stamp: datetime) -> None:
+    """Move the watermark to `target`, stamped `stamp`, after marking the files whose
+    fast-tier row the move reads as current and that hold bytes the target lacks
+    (`mark_uncovered`): a fast tier whose mirror is ahead of this one wrote them."""
+    from server.code.app.index.scip_delta import mark_uncovered
+
+    await mark_uncovered(repo, cfg.org, cfg.namespace, PRODUCER, target)
+    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp)
 
 
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResult) -> None:
@@ -170,7 +182,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
         except FileNotFoundError:
             # the harness exits 0 with no delta when no TypeScript file changed
             logger.info("code_scip_ts_delta: %s no TypeScript changes in window", cfg.namespace)
-            await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp)
+            await _move_watermark(repo, cfg, target, stamp)
             return
         from server.code.app.index.scip_delta import apply_delta
 
@@ -184,7 +196,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
                 PRODUCER,
             )
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
-    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp)
+    await _move_watermark(repo, cfg, target, stamp)
     result.deltas_applied += 1
     logger.info(
         "code_scip_ts_delta: %s %s..%s applied %s",

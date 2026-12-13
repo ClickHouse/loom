@@ -23,6 +23,8 @@ from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import FenceUnavailableError
 from server.core.leases import LeaseUnavailable
 
+pytestmark = pytest.mark.revision_marks
+
 C = "c" * 40
 _WRITTEN = ["a/x.go", "a/new.go", "b/y.go", "b/gone.go", "b/bad.go", "web/app.ts"]
 
@@ -59,6 +61,8 @@ class _Uploads:
         self.fenced = False  # one is held now
         self.refusals: list[Exception | None] = []  # the next takes fail with these, in turn
         self.calls: list[tuple[str, bool]] = []  # each call, and whether a fence was held
+        # the commit and blob of the fast tier's row of a file, where a test names one
+        self.revisions: dict[str, tuple[str, str]] = {}
 
     @asynccontextmanager
     async def fence(
@@ -98,15 +102,27 @@ class _Uploads:
         limit: int,
         after: str = "",
         since: datetime | None = None,
+        other_than: str = "",
     ) -> list[str]:
-        """`late` holds the rows stamped at `since` or later, `written` the rows before."""
+        """`late` holds the rows stamped at `since` or later, `written` the rows before.
+        Another tier's batch reads only the rows to tie to its commit (`mark_uncovered`)."""
+        if key != "scip_commit_go":
+            assert other_than == C
+            self.calls.append((f"read {key}", self.fenced))
+            return sorted(p for p in self.written if p.lower().endswith(suffixes) and p > after)
         assert (key, suffixes) == ("scip_commit_go", SUFFIXES["go"])
+        assert not other_than  # a Go batch reads its rows once for both marks
         self.calls.append(("read", self.fenced))
         self.pages.append((after, since))
         written = self.written if sequential_reads_active() else self.written_before
         if since is not None:
             written = self.late if self.fenced else []
         return sorted(p for p in written if p.lower().endswith(suffixes) and p > after)[:limit]
+
+    async def file_revisions(
+        self, org: str, ns: str, paths: list[str], *, since: datetime | None = None
+    ) -> dict[str, tuple[str, str]]:
+        return {p: self.revisions[p] for p in paths if p in self.revisions}
 
     async def scip_covered_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         self.covered_reads.append((list(paths), self.fenced))
@@ -193,6 +209,82 @@ async def test_the_next_batch_of_a_pass_ends_the_mark_the_one_before_wrote(
     ]
 
 
+# a commit past the batch's: a fast tier whose mirror is ahead wrote its rows
+LATER = "d" * 40
+
+
+def _ties(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The mirror's answer (`uncovered_rows`): a row indexed at `LATER` holds bytes `C`
+    lacks, one at `C` the bytes it built."""
+
+    async def uncovered(org: str, ns: str, commit: str, revisions: dict) -> set[str]:
+        assert commit == C
+        return {p for p, (indexed, _) in revisions.items() if indexed == LATER}
+
+    monkeypatch.setattr(scip_delta, "uncovered_rows", uncovered)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer", [True, False], ids=["newer-than-watermark", "older"])
+async def test_a_go_batch_of_an_older_commit_marks_a_file_it_holds_whose_row_is_later(
+    monkeypatch: pytest.MonkeyPatch, newer: bool
+) -> None:
+    """The fast tier wrote `b/y.go` from a later commit before this batch of `C` applied:
+    the batch's edges for it are `C`'s, so it is marked at `C` before the watermark
+    moves, whether the row is newer than the watermark (the batch's own read) or older
+    (the apply's check of the files it applied, after a build of the later commit)."""
+    _ties(monkeypatch)
+    repo = _Uploads([_module_b()], rows={"b/y.go"}, written=["b/y.go"] if newer else [])
+    repo.revisions = {"b/y.go": (LATER, "blob")}
+    assert not (await _run(monkeypatch, repo)).errors
+    assert repo.writes[-1] == ("scip_commit_go", C)
+    marks = [rows for key, rows in repo.writes if key == "marks"]
+    assert {"scip_stale:go:b/y.go": C} in marks
+    assert repo.marks == {"scip_stale:go:b/y.go": C}
+
+
+@pytest.mark.asyncio
+async def test_a_go_batch_marks_in_its_fence_a_later_row_of_a_file_it_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`b/y.go`'s later row lands after the batch's first read: the read in the fence
+    ties it to `C` and marks it before the watermark moves."""
+    _ties(monkeypatch)
+    repo = _Uploads([_module_b()], rows={"b/y.go"}, written=[])
+    repo.late = ["b/y.go"]
+    repo.revisions = {"b/y.go": (LATER, "blob")}
+    assert not (await _run(monkeypatch, repo)).errors
+    assert repo.writes == [("marks", {"scip_stale:go:b/y.go": C}), ("scip_commit_go", C)]
+    assert repo.covered_reads[-1] == (["b/y.go"], True)
+
+
+@pytest.mark.asyncio
+async def test_a_go_batch_leaves_a_file_it_holds_whose_row_is_its_commit_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _ties(monkeypatch)
+    repo = _Uploads([_module_b()], rows={"b/y.go"}, written=["b/y.go"])
+    repo.revisions = {"b/y.go": (C, "blob")}
+    assert not (await _run(monkeypatch, repo)).errors
+    assert repo.writes == [("scip_commit_go", C)]
+
+
+@pytest.mark.asyncio
+async def test_another_tiers_batch_marks_a_later_row_its_watermark_would_read_current(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A TypeScript batch of `C` vouches for its tier's files whose rows are newer than its
+    watermark: one the fast tier wrote from a later commit is marked before it moves."""
+    _ties(monkeypatch)
+    repo = _Uploads([ScipDelta(commit=C)], "scip-typescript", rows={"web/app.ts"})
+    repo.revisions = {"web/app.ts": (LATER, "blob")}
+    assert not (await _run(monkeypatch, repo)).errors
+    assert repo.writes == [
+        ("marks", {"scip_stale:typescript:web/app.ts": C}),
+        ("scip_commit_ts", C),
+    ]
+
+
 @pytest.mark.asyncio
 async def test_a_go_batch_leaves_a_mark_in_force(monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _Uploads([_module_b()], rows={"a/x.go"})
@@ -210,10 +302,13 @@ async def test_another_tiers_batch_marks_nothing(
     window: a file the fast tier wrote late is in no window, and a mark would outlive the
     change the tier already applied."""
     repo = _Uploads([ScipDelta(commit=C)], producer, rows={"a/x.go"})
-    repo.paths_written_after = AsyncMock(side_effect=AssertionError("read"))  # type: ignore[method-assign]
     assert not (await _run(monkeypatch, repo)).errors
-    assert [key for key, _ in repo.writes] == [scip_apply.watermark_key_for(producer)]
-    assert repo.stamps == [None]  # stamped when written
+    key = scip_apply.watermark_key_for(producer)
+    assert [key for key, _ in repo.writes] == [key]
+    # its own rows tied to its commit first, and stamped before that read
+    assert [c for c, _ in repo.calls] == [f"read {key}", key, "batch applied"]
+    (stamp,) = repo.stamps
+    assert stamp is not None and stamp.microsecond == 0
     assert repo.fences == []
 
 

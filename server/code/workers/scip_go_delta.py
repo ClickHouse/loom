@@ -119,6 +119,7 @@ RETRY = f"{WATERMARK}_retry"
 # are still to retire (`_retire_deleted`)
 DELETED_SINCE = f"{WATERMARK}_deleted_since"
 _MODULE_FILES = ("go.mod", "go.sum")
+FENCE_HELD = "Go-rows fence held; the watermark moves next pass"
 # A mark `_mark_unbuilt` writes holds this and the base of the run that did not build the
 # file's module; a delta that skips a document marks it with the delta's commit instead.
 _UNBUILT = "unbuilt:"
@@ -459,16 +460,33 @@ async def _move_watermark(
     stamp: datetime,
     kept: list[str],
     owed: list[str],
-) -> None:
+    result: CodeScipGoDeltaResult,
+) -> bool:
     """Move the watermark to `target`, stamped `stamp`, then leave `DELETED_SINCE`, which
     held the `kept` commits, holding the `owed` ones: the pass retired the other windows'
     deletions (`_retire_owed`). An owed commit the key did not hold, an upload's, is added
-    before the watermark moves past it, so a pass that stops in between still owes it."""
+    before the watermark moves past it, so a pass that stops in between still owes it.
+    First the files whose fast-tier row the move reads as current and that hold bytes the
+    target lacks are marked (`mark_uncovered`: a fast tier whose mirror is ahead of this
+    one wrote them), after the namespace's Go-rows fence settled the Go rows stamped
+    before `stamp`. False, with nothing written and the entry skipped in `result`, when
+    the fence is held."""
+    from server.code.app.index.scip_delta import mark_uncovered
+    from server.core.lease_writes import FenceUnavailableError
+    from server.core.leases import LeaseUnavailable
+
+    try:
+        await mark_uncovered(repo, cfg.org, cfg.namespace, PRODUCER, target)
+    except (FenceUnavailableError, LeaseUnavailable) as e:
+        logger.warning("code_scip_go_delta: %s waits for its Go-rows fence: %s", cfg.namespace, e)
+        result.skipped.append(f"{cfg.namespace}: {FENCE_HELD}")
+        return False
     if set(owed) - set(kept):
         await _keep_owed(repo, cfg, kept, both := sorted({*kept, *owed}))
         kept = both
     await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp)
     await _keep_owed(repo, cfg, kept, owed)
+    return True
 
 
 async def _checkout_at(cfg: RepoConfig, target: str, result: CodeScipGoDeltaResult) -> Path | None:
@@ -564,7 +582,8 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
                 runs.setdefault(scip_commit, []).extend(window)
         if not runs:
             logger.info("code_scip_go_delta: %s no Go change in window", cfg.namespace)
-            await _move_watermark(repo, cfg, target, stamp, kept, owed)
+            if not await _move_watermark(repo, cfg, target, stamp, kept, owed, result):
+                return False
             return not await _kept_when_nothing_built(repo, cfg)
 
     broken, unreachable, held, still_failing, applied = await _build(
@@ -575,7 +594,8 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     if still_failing or retry:
         value = json.dumps(still_failing, sort_keys=True) if still_failing else ""
         await repo.set_state(cfg.org, cfg.namespace, RETRY, value)
-    await _move_watermark(repo, cfg, target, stamp, kept, owed)
+    if not await _move_watermark(repo, cfg, target, stamp, kept, owed, result):
+        return False  # the deltas applied: the next pass builds the window again
     result.deltas_applied += 1
     logger.info(
         "code_scip_go_delta: %s %s..%s: %d module deltas",

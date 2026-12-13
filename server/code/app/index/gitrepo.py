@@ -19,7 +19,7 @@ import re
 import signal
 import struct
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
@@ -914,6 +914,38 @@ async def missing_commits(
     out = await _git(git_dir, "cat-file", "--batch-check", stdin=payload, timeout_s=timeout_s)
     lines = out.splitlines()
     return [x for i, x in enumerate(wanted) if i >= len(lines) or " missing" in lines[i]]
+
+
+async def not_contained(git_dir: str, shas: Iterable[str], tip: str) -> set[str]:
+    """The commits of `shas` that `tip` does not contain (it contains itself and its
+    ancestors): one `cat-file --batch-check`, then one `rev-list` past `tip` from those
+    the clone holds as commits. One the clone does not hold as a commit counts as not
+    contained, since the clone cannot show that `tip` holds it; a value that is no sha is
+    left out. `tip` is an object id the clone holds (GitError otherwise)."""
+    tip = _object_id(tip)
+    wanted = [
+        x
+        for x in dict.fromkeys(s.strip().lower() for s in shas)
+        if _SHA40.fullmatch(x) and x != tip
+    ]
+    if not wanted:
+        return set()
+    out = await _git(
+        git_dir,
+        "cat-file",
+        "--batch-check=%(objecttype)",
+        stdin="".join(f"{x}\n" for x in wanted).encode(),
+    )
+    kinds = out.splitlines()
+    if len(kinds) != len(wanted):
+        raise GitError(f"git cat-file --batch-check answered {len(kinds)} of {len(wanted)} names")
+    held = [x for x, kind in zip(wanted, kinds, strict=True) if kind == "commit"]
+    beyond = set(wanted) - set(held)
+    if held:
+        payload = "".join([f"^{tip}\n", *(f"{x}\n" for x in held)]).encode()
+        reached = set((await _git(git_dir, "rev-list", "--stdin", stdin=payload)).split())
+        beyond |= reached.intersection(held)
+    return beyond
 
 
 async def branch_tip(git_dir: str, branch: str) -> str:

@@ -210,6 +210,31 @@ def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterat
 
 
 @pytest.fixture(autouse=True)
+def _no_revision_marks(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A compiler-tier apply ties the fast tier's rows of the files it applied to its
+    commit (`scip_delta.uncovered_of`), and so does each watermark move for the rows it
+    reads current (`mark_uncovered`). The unit fakes hold no fast-tier revisions and no
+    mirror, so neither reads nor marks unless a test is marked `revision_marks` and
+    answers them. No `monkeypatch`: requesting it would set it up ahead of the settings
+    guard."""
+    from server.code.app.index import scip_delta
+
+    before = scip_delta.uncovered_of, scip_delta.mark_uncovered
+    if not request.node.get_closest_marker("revision_marks"):
+
+        async def _none(*_: Any, **__: Any) -> set[str]:
+            return set()
+
+        async def _skip(*_: Any, **__: Any) -> None:
+            return None
+
+        scip_delta.uncovered_of = _none  # type: ignore[assignment]
+        scip_delta.mark_uncovered = _skip  # type: ignore[assignment]
+    yield
+    scip_delta.uncovered_of, scip_delta.mark_uncovered = before
+
+
+@pytest.fixture(autouse=True)
 def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
     """A `knowledge.search` page reads its hits' documents for their title, link and
     date (`hit_documents`). The unit fakes rank chunks and hold no document rows, so

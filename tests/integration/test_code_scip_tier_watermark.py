@@ -41,15 +41,22 @@ def _ago(minutes: int) -> datetime:
 
 
 def _fast_tier_writes(
-    ch_client: Any, org: str, ns: str, paths: list[str], at: datetime, commit: str = ""
+    ch_client: Any,
+    org: str,
+    ns: str,
+    paths: list[str],
+    at: datetime,
+    commit: str = "",
+    blobs: dict[str, str] | None = None,
 ) -> None:
-    """The fast tier's row of each file, indexed at `commit` and written when its bytes
-    changed at `at`. The raw client reads a naive datetime as the host's local time, so
-    it gets `at` marked UTC."""
+    """The fast tier's row of each file, indexed at `commit`, holding the blob `blobs`
+    names for it, and written when its bytes changed at `at`. The raw client reads a
+    naive datetime as the host's local time, so it gets `at` marked UTC."""
+    blobs = blobs or {}
     ch_client.insert(
         "loom.code_files",
-        [[org, ns, p, at.replace(tzinfo=UTC), commit] for p in paths],
-        column_names=["org", "namespace", "path", "created_at", "indexed_commit"],
+        [[org, ns, p, at.replace(tzinfo=UTC), commit, blobs.get(p, "")] for p in paths],
+        column_names=["org", "namespace", "path", "created_at", "indexed_commit", "blob_sha"],
     )
 
 
@@ -296,11 +303,11 @@ async def test_the_marks_of_given_paths_are_read_under_their_tier_or_every_tier(
     assert await repo.scip_stale_marks(org, ns, paths=[]) == set()
 
 
-async def _upload(repo: CodeRepo, org: str, ns: str, commit: str, path: str) -> None:
+async def _upload(repo: CodeRepo, org: str, ns: str, commit: str, *paths: str) -> None:
     """The batch the Go producer uploads for a module it built (`run_go_monorepo_delta.sh`
     in upload mode): the module's full index at `commit`, staged as `code.scip_ingest`
     stages it."""
-    payload = ScipDelta(commit=commit, files=[_go_file(path)]).model_dump_json()
+    payload = ScipDelta(commit=commit, files=[_go_file(p) for p in paths]).model_dump_json()
     batch = uuid.uuid4().hex
     digest = hashlib.sha256(payload.encode()).hexdigest()
     await repo.insert_scip_part(org, ns, batch, 0, payload, digest)
@@ -707,3 +714,122 @@ async def test_a_native_pass_after_an_upload_s_batch_indexes_every_module(
     assert gone not in live if head == C3 else gone in live
     entry = await repo.get_state_entry(org, ns, go_worker.WATERMARK)
     assert entry is not None and (entry["value"], entry["detail"]) == (head, "")
+
+
+def _git(root: Path, *args: str) -> str:
+    import subprocess
+
+    return subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _history(tmp_path: Path, paths: list[str], *, ahead: bool = True) -> tuple[str, dict, dict]:
+    """A mirror whose `main` changes `paths[0]` at `a` and at `b`, `a`'s child; the other
+    paths keep their bytes from `base` on. Without `ahead` the mirror ends at `a`: `b`
+    came from a fast tier whose mirror is ahead of this one. Returns the git dir, the
+    commits by name, and each path's blob at each commit."""
+    root = tmp_path / "mirror"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    commits: dict[str, str] = {}
+    for name in ("base", "a", "b"):
+        for i, path in enumerate(paths):
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(f"// {name if i == 0 else 'same'}\n")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-qm", name)
+        commits[name] = _git(root, "rev-parse", "HEAD")
+    blobs = {
+        name: {path: _git(root, "rev-parse", f"{sha}:{path}") for path in paths}
+        for name, sha in commits.items()
+    }
+    if not ahead:
+        _git(root, "reset", "-q", "--hard", commits["a"])
+        _git(root, "reflog", "expire", "--expire=now", "--all")
+        _git(root, "gc", "-q", "--prune=now")
+    return str(root / ".git"), commits, blobs
+
+
+def _entry(monkeypatch: pytest.MonkeyPatch, org: str, ns: str, git_dir: str, **kw: Any) -> Any:
+    cfg = repo_config(org=org, namespace=ns, git_dir=git_dir, git_branch="main", **kw)
+    monkeypatch.setattr(
+        "server.code.domain.index.repos.repo_for_namespace",
+        lambda o, n: cfg if (o, n) == (org, ns) else None,
+    )
+    return cfg
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("built_later", [False, True], ids=["row-newer", "after-a-later-build"])
+async def test_a_late_go_batch_of_an_older_commit_leaves_its_later_row_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, built_later: bool
+) -> None:
+    """The fast tier indexed `GO_A` at `b` before the producer's batch of `a` published:
+    the batch's edges for it are `a`'s, so it reads stale, whether its row is newer than
+    the watermark the batch found or older (a build of `b` applied it first), until a
+    build of `b` applies it again. `GO_B`, rewritten at `b` with the bytes `a` holds,
+    reads current."""
+    git_dir, c, blobs = _history(tmp_path, [GO_A, GO_B])
+    org, ns = unique_org("scip-go-late"), "code-go-late"
+    _entry(monkeypatch, org, ns, git_dir)
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B], _ago(180), c["base"], blobs["base"])
+    await _upload(repo, org, ns, c["base"], GO_A, GO_B)
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B], _ago(60), c["b"], blobs["b"])
+    if built_later:
+        await _upload(repo, org, ns, c["b"], GO_A, GO_B)
+        await _apply_uploads(org, monkeypatch, _ago(50))
+        assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == set()
+    await _upload(repo, org, ns, c["a"], GO_A, GO_B)  # the late batch
+    await _apply_uploads(org, monkeypatch, _ago(30))
+    assert await repo.get_state(org, ns, "scip_commit_go") == c["a"]
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}
+    assert await repo.scip_stale_marks(org, ns, "go", value=c["a"]) == {GO_A}
+    await _upload(repo, org, ns, c["b"], GO_A, GO_B)
+    await _apply_uploads(org, monkeypatch, _ago(20))
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == set()
+    assert await repo.scip_stale_marks(org, ns, "go") == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tier", ["go", "typescript"])
+async def test_a_native_pass_on_a_lagging_mirror_leaves_a_later_row_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str
+) -> None:
+    """This host's mirror ends at `a`; a fast tier whose mirror is ahead wrote the file's
+    row at `b` before the native pass began. The window to `a` holds no change to the
+    file, so the pass applies nothing of it, and still reads its row against `a` as it
+    moves the watermark: it reads stale. A row of `a` reads current."""
+    from server.code.workers import scip_ts_delta as ts_worker
+
+    worker = go_worker if tier == "go" else ts_worker
+    path = GO_A if tier == "go" else TS
+    git_dir, c, blobs = _history(tmp_path, [path, "README.md"], ahead=False)
+    org, ns = unique_org(f"scip-{tier}-lag"), f"code-{tier}-lag"
+    cfg = _entry(monkeypatch, org, ns, git_dir, scip_producer=tier)
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [path], _ago(180), c["base"], blobs["base"])
+    await apply_delta(repo, org, ns, ScipDelta(commit=c["base"], files=[_go_file(path)]), tier=tier)
+    await _tiers_ran(repo, org, ns, _ago(120), [worker.WATERMARK], monkeypatch, commit=c["base"])
+    await repo.set_state(org, ns, "git_head", c["a"])
+    _fast_tier_writes(ch_client, org, ns, [path], _ago(30), c["b"], blobs["b"])
+    monkeypatch.setattr(worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
+    monkeypatch.setattr(worker, "git", AsyncMock())
+    if tier == "go":
+        monkeypatch.setattr(worker, "_module_dirs", AsyncMock(return_value=["a"]))
+        monkeypatch.setattr(worker, "_changed_paths", AsyncMock(return_value=[]))
+    else:
+        monkeypatch.setattr(worker, "_run_harness", AsyncMock())  # writes no delta
+        monkeypatch.setattr(worker, "prepare_dependencies", AsyncMock())
+        monkeypatch.setattr(worker, "_lockfile_changed", AsyncMock(return_value=False))
+    with monkeypatch.context() as clock:
+        clock.setattr(worker, "target_stamp", lambda: _ago(10))
+        await worker._run_repo(repo, cfg, getattr(worker, _RESULTS[tier])())
+    assert await repo.get_state(org, ns, worker.WATERMARK) == c["a"]
+    assert await repo.scip_stale_paths(org, ns, [path]) == {path}
+    assert await repo.scip_stale_marks(org, ns, tier, value=c["a"]) == {path}

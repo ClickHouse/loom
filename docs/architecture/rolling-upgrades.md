@@ -4818,6 +4818,23 @@ full stop covers it.
      the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
      the mixed-version gate does not check this rule.
 
+246. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+     compiler delta marks each file it applied whose fast-tier row was indexed at a
+     commit the delta's commit does not contain, with a blob other than the file's
+     there, by the entry's mirror (`scip_stale:<tier>:<path>`, value the commit), and so
+     does each N watermark move (an uploaded batch's, and the TypeScript and Go
+     workers') for such a row newer than the watermark it replaces. An apply that finds
+     the row covered ends the mark. N-1 reads the mark as in force, as it reads any
+     non-empty one, and empties it when it applies the file without checking the row, so
+     on N-1 the file then reads by its age. N-1 writes no such mark: while N-1 applies
+     the batches or runs the native passes, a late batch of an older commit, or a build
+     on a mirror behind another host's fast tier, can leave a later row reading current,
+     as it did before. N stamps a batch of another tier than Go two seconds before its
+     read of the rows, where N-1 stamps it when it writes it. A rollback leaves the
+     marks, which read stale as above until an apply of the file.
+     `tests/integration/test_code_scip_tier_watermark.py` checks N's marks; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
