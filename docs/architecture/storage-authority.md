@@ -2011,10 +2011,10 @@ A ClickHouse-authority server opens no Postgres connection. Two tests hold this:
 Code reads the mode one way: a decision calls `pg.enabled()` on the module, never a by-name
 import of it, and code that shows or compares the mode's name calls `pg.authority()`, which
 `enabled()` decides. A unit test that patches `pg.enabled` then reaches every mode branch.
-`tests/unit/test_mode_reads.py` fails on any other read of the mode outside
-`server/core/pg.py` and `server/settings/`, such as `settings.storage_authority` or
-`pg.authority()` compared with a literal, and on either call in an `api/` or `domain/`
-package.
+`tests/unit/test_mode_reads.py` fails on a read of `storage_authority` (an attribute or a
+`getattr`) outside `server/core/pg.py` and `server/settings/`, on a by-name import of
+`enabled` from `server.core.pg`, on `pg.authority()` compared or matched with a literal, and
+on either call in an `api/` or `domain/` package.
 
 ## Recorded authority
 

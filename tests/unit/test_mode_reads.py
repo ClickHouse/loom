@@ -1,11 +1,12 @@
 """The storage mode is read one way.
 
 A mode decision calls `pg.enabled()`; code that needs the mode's name calls
-`pg.authority()`, which `enabled()` decides. A test that patches `pg.enabled` then
-reaches every mode decision, and the two reads cannot drift apart. The scan reads every
-module under server/ with ast and fails on:
+`pg.authority()`, which `enabled()` decides. A test that patches `pg.enabled` then reaches
+every mode decision, and the two reads cannot drift apart. The scan reads every module under
+server/ with ast and fails on:
 
-- a read of `storage_authority` outside server/core/pg.py and server/settings/;
+- a read of `storage_authority` (an attribute or a `getattr`) outside server/core/pg.py and
+  server/settings/;
 - `from server.core.pg import enabled`, a binding a patch of `pg.enabled` misses;
 - `pg.authority()` compared or matched with a literal, a second spelling of
   `pg.enabled()`;
