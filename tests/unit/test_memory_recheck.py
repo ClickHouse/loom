@@ -420,6 +420,36 @@ def test_a_changed_source_and_a_passed_recheck_time_name_their_reason_once() -> 
     assert (both.freshness.source, both.freshness.recheck) == ("changed", "due")
 
 
+@pytest.mark.asyncio
+async def test_a_postgres_head_serves_its_recheck_time_to_the_guidance_as_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Postgres holds a head as JSON, its recheck time as text: the guidance read decodes
+    it (`pg_memory.decode_row`), so a hit's guidance reads a due row as due there too."""
+    from server.core import pg
+    from server.memory.store import reads
+
+    key = ("o", "ns", "a", "", "", "k")
+    stored = {**_guidance_row(), "recheck_at": "2026-09-11T12:00:00"}
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        identity = dict(
+            zip(
+                ("org", "namespace", "agent", "user_id", "session_id", "memory_key"),
+                key,
+                strict=True,
+            )
+        )
+        return [{**identity, "evidence": stored, "procedure_fields": None}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    head = (await reads.guidance_heads([key]))[key]
+    assert head["recheck_at"] == _NOW
+    guidance = guidance_for_row(head, code_state="not_applicable", dispute="none")
+    assert recheck_due(guidance) and guidance.next_step == "recheck_source"
+
+
 def test_the_rust_fixture_holds_the_guidance_a_due_hit_is_served_with() -> None:
     """`sdk/rust/tests/fixtures/due_search_hit.json` is the hit the Rust SDK's compatibility
     test parses with its closed enums: a due row's guidance as the server serializes it."""
