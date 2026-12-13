@@ -124,8 +124,9 @@ def test_every_migration_is_additive() -> None:
 
 def names_object(obj: str, server_src: str) -> bool:
     """`loom.<obj>` in SQL, or `<obj>` as a quoted literal (a table map's key).
-    A bare word is not enough: a Python module can share the table's name."""
-    return re.search(rf"\bloom\.{obj}\b|[\"']{obj}[\"']", server_src) is not None
+    A bare word is not enough: a Python module can share the table's name, and a
+    metric can be `loom.<obj>.<name>`."""
+    return re.search(rf"\bloom\.{obj}\b(?!\.\w)|[\"']{obj}[\"']", server_src) is not None
 
 
 def drop_violations(migrations: list[tuple[str, str]], server_src: str) -> list[str]:
@@ -294,6 +295,12 @@ def test_a_module_sharing_the_tables_name_does_not_name_it() -> None:
     drop = ("002_drop.sql", "DROP TABLE IF EXISTS loom.old;")
     assert drop_violations([_BASE, drop], server_src="from server.memory.app.old import x") == []
     assert len(drop_violations([_BASE, drop], server_src='TABLES = {"old": 1}')) == 1
+
+
+def test_a_metric_under_the_tables_name_does_not_name_it() -> None:
+    drop = ("002_drop.sql", "DROP TABLE IF EXISTS loom.old;")
+    assert drop_violations([_BASE, drop], server_src='name="loom.old.drift"') == []
+    assert len(drop_violations([_BASE, drop], server_src="SELECT loom.old.a FROM loom.old")) == 1
 
 
 def test_the_operator_tools_are_searched_with_the_server() -> None:

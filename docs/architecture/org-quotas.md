@@ -127,13 +127,12 @@ limit set.
 ## Tables and upgrades
 
 `loom.org_usage_counts` (Postgres migration `030_org_usage_counts.sql`) holds counts, no
-content: erasure has nothing to remove in it ([storage layout](storage-layout.md)). No process
-reads or writes the ClickHouse table `loom.org_usage`, which holds counts and no content
-either. A build that predates the limits skips the `tenant.quota` overrides and checks
-nothing; its commits change heads uncounted, so the recount counts an org only once no
-process that runs a schema below ClickHouse migration `182_org_usage_counts_gate.sql` is live
-or stopped within the margin [above](#usage), and unmarks every count taken before such a
-process last beat plus that margin.
+content: erasure has nothing to remove in it ([storage layout](storage-layout.md)). A build
+that predates the limits skips the `tenant.quota` overrides and checks nothing; its commits
+change heads uncounted, so the recount counts an org only once no process that runs a schema
+below ClickHouse migration `182_org_usage_counts_gate.sql` is live or stopped within the
+margin [above](#usage), and unmarks every count taken before such a process last beat plus
+that margin.
 
 `loom authority migrate` copies no counter row: after the switch every org starts uncounted,
 and its limit holds once the recount has counted it. A Postgres deployment with no router
