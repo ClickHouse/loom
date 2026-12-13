@@ -204,7 +204,7 @@ def test_a_checked_namespace_prints_its_last_check() -> None:
 
 
 def test_the_statistics_rebuild_writes_no_postings_slot(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`loom lexical-stats-rebuild` rebuilds document frequencies and nothing else.
+    """`loom lexical-stats-rebuild` rebuilds the lexical statistics and no postings.
     Fails when it writes a row of the state table or a posting: a rebuild of the
     statistics would then delete and refill a namespace's postings."""
     ch = RecordingCH(strict=False)
