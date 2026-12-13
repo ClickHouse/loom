@@ -18,7 +18,9 @@ from tests.unit.code_fixtures import linear_sample_context, middle, untraced
 if TYPE_CHECKING:
     from types import ModuleType
 
+    from server.code.domain.extract.chunker import Chunk
     from server.code.domain.extract.edges_treesitter import Edge
+    from server.code.domain.extract.lang_sql_model import Facet
     from server.code.domain.extract.treesitter import ParsedFile
 
 
@@ -239,12 +241,28 @@ def _php_edges(text: str) -> object:
     return lane_edges(lang_php, lang_php.parse_php("a.php", text.encode()))
 
 
-def _php_chunks(text: str) -> object:
+def _php_chunks(text: str) -> tuple[list[Chunk], dict[int, str], list[Facet]]:
     from server.code.app.index.ingest_chunks import _chunks_for
     from server.code.domain.extract.lang_php import parse_php
 
     source = text.encode()
     return _chunks_for(parse_php("a.php", source), "a.php", source, 6000)
+
+
+def _php_chunk_rows() -> Callable[[str], object]:
+    """The bytes the ingest writes for the symbol ids of a PHP file's chunks: each row's copy
+    (`chunk_row`), flattened into the insert's array column and encoded. The chunks are kept
+    per text and `walk_cost` runs each size once before the pairs it judges, so those time
+    the writes alone."""
+    kept: dict[str, list[Chunk]] = {}
+
+    def walk(text: str) -> object:
+        if text not in kept:
+            kept[text] = _php_chunks(text)[0]
+        rows = [list(c.symbol_ids) for c in kept[text]]
+        return [sid.encode() for ids in rows for sid in ids]
+
+    return walk
 
 
 def _php_deep_uses(text: str) -> object:
@@ -560,6 +578,24 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
         _run("<?php\n", "// */\nfunction a(){}\n"),
     ),
     ("php-functions-ending-in-comments", _php_chunks, _run("<?php\n", "function a(){} /**/\n")),
+    # the pieces of an oversized unit list each symbol it holds once between them: here
+    # the methods of an interface, the functions inside a function, and an interface on
+    # one line, which the chunker cuts mid-line
+    (
+        "php-interface-of-bodyless-methods",
+        _php_chunk_rows(),
+        lambda n: "<?php interface I {\n" + _numbered("function a{}();\n")(n) + "}\n",
+    ),
+    (
+        "php-functions-in-a-function",
+        _php_chunk_rows(),
+        lambda n: "<?php function o() {\n" + _numbered("function a{}(){{}}\n")(n) + "}\n",
+    ),
+    (
+        "php-interface-on-one-line",
+        _php_chunk_rows(),
+        lambda n: "<?php interface I { " + _numbered("function a{}(); ")(n) + "}\n",
+    ),
     ("go-imports", _wanted("go"), _numbered("m/p{}\n")),
     ("proto-imports", _wanted("proto"), _numbered("p{}.proto\n")),
     ("thrift-includes", _wanted("thrift"), _numbered("t{}.thrift\n")),

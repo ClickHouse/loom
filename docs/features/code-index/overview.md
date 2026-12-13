@@ -202,19 +202,19 @@ is named after the function. An extension function is a member of its receiver t
 every definition, such as a Gradle script's top level, calls from no unit.
 
 A PHP `use` resolves to the file PSR-4 would load, guessed without the autoload map:
-`App\Models\Order` is `App/Models/Order.php` or `app/Models/Order.php`, then
-`Models/Order.php` and `Order.php`, each under the importing file's directory, its
+`App\Models\Order` is `App/Models/Order.php`, `app/Models/Order.php`, `Models/Order.php`,
+`models/Order.php`, then `Order.php`, each under the importing file's directory, its
 ancestors and the root, nearest first. A class from a package the repository does not hold
 resolves to nothing, unless a file at the end of its path (`Eloquent/Model.php` or
 `Model.php` for `Illuminate\Database\Eloquent\Model`) is under the importing file's
 directory, an ancestor or the root; then the edge names that file. A `require` or
 `include` of a literal path resolves beside the file when it starts with `./` or `../` or
-is joined to `__DIR__`, and under the same directories otherwise; `require 'helpers'`
-names a file called `helpers`, not `helpers.php`. A bare call (`b()`) binds a free
-function and a call on an object or a class (`$a->b()`, `A::b()`) a method of any class:
-the class `A::b()` names is not read, as a receiver's type is not, so a facade call such
-as `Auth::user()` binds the repository's only `user()` method. A name a `use … as`
-declares binds the class or function it imports: after
+is joined to `__DIR__` or `dirname(__FILE__)`, and under the same directories otherwise;
+`require 'helpers'` names a file called `helpers`, not `helpers.php`. A bare call (`b()`)
+binds a free function and a call on an object or a class (`$a->b()`, `A::b()`) a method of
+any class: the class `A::b()` names is not read, as a receiver's type is not, so a facade
+call such as `Auth::user()` binds the repository's only `user()` method. A name a
+`use … as` declares binds the class or function it imports: after
 `use Illuminate\Routing\Controller as BaseController`, `extends BaseController` names
 `Controller`, not the repository's own `BaseController`. PHP names bind as written, though
 PHP itself reads function and class names whatever their case.

@@ -162,7 +162,8 @@ def span_chunks(
     header lines (`header_prefixes`, comments, blanks), and every leftover
     run of lines as an `other` chunk. Symbols that sit inside another
     symbol's span (a nested message, an rpc inside a service) ride the
-    enclosing block's chunk and are listed in its `symbol_ids`. A block
+    enclosing block's chunk and are listed in its `symbol_ids`, those of an
+    oversize block in the first piece their first line is in. A block
     comment (`comment_blocks`: opener / closer pairs, `{{/* … */}}` for a
     template) directly above a unit rides the unit like a line comment. With
     `unit_kinds`, only symbols of those kinds with a body are units (a Ruby method, not the
@@ -257,9 +258,9 @@ def _unit_chunks(
         if end < start:
             continue
         # units share a line at most, so each symbol is read for two units at most
-        held = by_start[bisect_left(starts, top.start_line) : bisect_right(starts, top.end_line)]
-        inner = [s.id for s in held if s is not top and s.end_line <= top.end_line]
-        ids = [top.id, *dict.fromkeys(inner)]
+        lo = bisect_left(starts, top.start_line)
+        hi = bisect_right(starts, top.end_line)
+        top_id = top.id
         content = "".join(src_lines[start - 1 : end])
         for i in range(start, end + 1):
             covered[i] = True
@@ -270,6 +271,11 @@ def _unit_chunks(
             else _split_oversized(content, header, start, max_chars, leader=leader)
         )
         for piece, s_ln, e_ln in pieces:
+            # a held symbol rides the first piece its start line is in, so the pieces of a
+            # unit list each of its symbols once between them, a line cut mid-way included
+            cut = bisect_right(starts, e_ln, lo, hi)
+            inner = [s.id for s in by_start[lo:cut] if s is not top and s.end_line <= top.end_line]
+            lo = cut
             chunks.append(
                 Chunk(
                     path=pf.path,
@@ -278,7 +284,7 @@ def _unit_chunks(
                     start_line=s_ln,
                     end_line=e_ln,
                     content=piece,
-                    symbol_ids=ids,
+                    symbol_ids=[top_id, *dict.fromkeys(inner)],
                 )
             )
     return chunks
@@ -480,9 +486,9 @@ def bind_sites(
                 if rule.lands_on(s.kind, s.qualified_name)
             ]
             same = same_rungs[rung] = _Rung(mine, rule.prefer_kinds)
-        caller = None if rule.caller_counts else src.qualified_name
-        if same.holds(caller):  # several same-file definitions never fall to the repository
-            hit, conf = same.pick(caller), 1.0
+        left_out = None if rule.caller_counts else src.qualified_name
+        if same.holds(left_out):  # several same-file definitions never fall to the repository
+            hit, conf = same.pick(left_out), 1.0
         elif rule.allow_repo_wide:
             repo = repo_rungs.get(rung)
             if repo is None:
@@ -493,8 +499,8 @@ def bind_sites(
                 ]
                 repo = repo_rungs[rung] = _Rung(cands, rule.prefer_kinds)
             # nothing inherits from itself: `class Admin::User < ::User` names another User
-            caller = src.qualified_name if rule.edge_kind == "inherits" else None
-            hit, conf = repo.pick(caller), REPO_WIDE_CONFIDENCE
+            left_out = src.qualified_name if rule.edge_kind == "inherits" else None
+            hit, conf = repo.pick(left_out), REPO_WIDE_CONFIDENCE
         else:
             continue
         if hit is None or hit[1] == src.qualified_name:

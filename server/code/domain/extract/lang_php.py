@@ -332,8 +332,9 @@ class _PhpWalk(LaneWalk):
 
     def _include_spec(self, arg: Any) -> str:
         """The path a `require` or `include` names: a literal as written, or a literal
-        joined to `__DIR__` as a path beside the file (`./…`); '' for anything else. A left
-        operand longer than `_MAX_FILE_DIR_BYTES` names neither and is not read."""
+        joined to `__DIR__` or `dirname(__FILE__)` as a path beside the file (`./…`); '' for
+        anything else. A left operand longer than `_MAX_FILE_DIR_BYTES` names neither and is
+        not read."""
         while arg is not None and arg.type == "parenthesized_expression":
             arg = arg.named_children[0] if arg.named_children else None
         if arg is None:

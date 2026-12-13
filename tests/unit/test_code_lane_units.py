@@ -238,6 +238,36 @@ def test_bodyless_unit_kind_is_not_a_unit() -> None:
     assert chunk.symbol_ids == [s.id for s in pf.symbols]
 
 
+def test_an_oversize_unit_lists_each_member_once_in_the_first_piece_holding_its_line() -> None:
+    # every piece carries the unit, and a member rides the first piece its line is in, so a
+    # unit's pieces hold as many ids as it holds symbols: one member per line in IAudit, all
+    # of them on the one line of IOne, which the chunker cuts mid-line
+    audit_lines = "".join(f"    void M{i}();\n" for i in range(40))
+    one_line = "interface IOne { " + " ".join(f"void N{i}();" for i in range(40)) + " }\n"
+    audit = _sym("src.A::IAudit", "interface", 1, 43)
+    one = _sym("src.A::IOne", "interface", 44, 44)
+
+    def member(qn: str, line: int) -> Symbol:
+        return _sym(qn, "function", line, line, has_body=False)
+
+    units = [
+        (audit, [member(f"src.A::IAudit::M{i}", 3 + i) for i in range(40)]),
+        (one, [member(f"src.A::IOne::N{i}", 44) for i in range(40)]),
+    ]
+    members = [m for _, held in units for m in held]
+    pf = _pf("interface IAudit\n{\n" + audit_lines + "}\n" + one_line, audit, one, *members)
+    chunks = span_chunks(
+        pf, 200, unit_kinds=frozenset({"function"}), leaf_kinds=frozenset({"interface"})
+    )
+    for unit, held in units:
+        pieces = [c for c in chunks if c.scope == unit.qualified_name]
+        assert len(pieces) > 1 and all(c.symbol_ids[0] == unit.id for c in pieces)
+        assert [i for c in pieces for i in c.symbol_ids[1:]] == [m.id for m in held]
+        for m in held:
+            first = next(c for c in pieces if c.start_line <= m.start_line <= c.end_line)
+            assert m.id in first.symbol_ids
+
+
 def test_lane_modules_table_matches_LANE_UNIT_LANGS() -> None:
     for lang in sorted(LANE_UNIT_LANGS):
         lane = _lane_module(lang)
