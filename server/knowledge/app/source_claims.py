@@ -24,20 +24,17 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.observability.otel import traced
 
-# Not a setting: bounds one publish's few statements (the block gets 24 s, each
-# statement 9 s).
-SOURCE_CLAIM_S = 60.0
-# Not a setting: how long a request waits for another writer's claim.
-SOURCE_WAIT_S = 10.0
-# The `retry_after_s` of a `source_busy` refusal.
-BUSY_RETRY_AFTER_S = 2
+# The claim's key TTL: the block it covers gets 24 s of it, each statement 9 s.
+SOURCE_CLAIM_S = 60.0  # not a setting: bounds one publish's few statements
+# How long a request waits for another writer's claim before it answers `source_busy`.
+SOURCE_WAIT_S = 10.0  # not a setting: the wire contract states the wait
+BUSY_RETRY_AFTER_S = 2  # not a setting: the `retry_after_s` the wire contract states
 # The first pause between attempts on a busy claim, growing by half up to the cap; each
 # pause is jittered, so writers that started together do not poll in step.
-_POLL_S = 0.02
-_POLL_MAX_S = 0.25
-# Keys per lease-table insert when one write claims many sources: a wave of keys is
-# taken in one statement.
-_WAVE_MAX = 100
+_POLL_S = 0.02  # not a setting: paces the polls inside SOURCE_WAIT_S
+_POLL_MAX_S = 0.25  # not a setting: paces the polls inside SOURCE_WAIT_S
+# Keys per lease-table insert when one write claims many sources.
+_WAVE_MAX = 100  # not a setting: a bound on one statement's size
 
 
 def claim_name(org: str, namespace: str, source_uri: str) -> str:

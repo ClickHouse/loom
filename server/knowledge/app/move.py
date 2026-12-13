@@ -243,7 +243,7 @@ async def _move(
     finally:
         if uri in moved:
             # Its tombstone is in: the move is made, whatever ends this call. Outside the
-            # claims, as a delete's, and run to its end; a failure is only logged.
+            # claims, and run to its end; a failure is only logged.
             await to_its_end(_forget_tables(doc), name=f"knowledge.move tables {uri}")
     return reason
 
@@ -425,7 +425,8 @@ async def _copy(
         except PublicationPending:
             pass  # committed: the delivery worker publishes it
         # Under the ClickHouse authority `over` is not checked: a write there since
-        # `there` was read (a text write takes no claim) with a later version wins.
+        # `there` was read (an older build's text write takes no claim) with a later
+        # version wins.
         head = await documents_repo.get_one(doc.org, dst, doc.source_uri, include_superseded=True)
         if documents_repo.version_of(head) != version:
             raise _TakenBack
@@ -449,8 +450,8 @@ def _tables_of(catalogs: list[dict[str, Any]], dst: str, version: int) -> list[d
 
 
 async def _head_is(doc: DocumentRow) -> bool:
-    """Whether the source's head is still `doc`: a text write takes no claim, and `over`
-    is not checked under the ClickHouse authority."""
+    """Whether the source's head is still `doc`: an older build's text write takes no
+    claim, and `over` is not checked under the ClickHouse authority."""
     head = await documents_repo.get_one(
         doc.org, doc.namespace, doc.source_uri, include_superseded=True
     )

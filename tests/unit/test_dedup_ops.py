@@ -12,13 +12,7 @@ from server.core.hashing import sha256_value
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store.dedup import CanonicalRef, DuplicateCluster
 from server.memory.store.rows import MemoryRow
-from tests.unit.source_claims_fake import FakeLeases
-
-
-@pytest.fixture(autouse=True)
-def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
-    """Source claims in memory: every document write takes its sources'."""
-    return FakeLeases.install(monkeypatch)
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 
 @pytest.mark.asyncio

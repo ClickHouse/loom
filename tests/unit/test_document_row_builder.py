@@ -21,18 +21,12 @@ from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.schema_ddl import column_names
-from tests.unit.source_claims_fake import FakeLeases
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 ERASED = datetime(2026, 5, 1, 12, 0, 0)
 INGESTED = datetime(2026, 4, 1, 9, 0, 0)
 LISTED_ACCESS = access_list.AccessList(emails=("a@example.com",))
 LISTED = access_list.to_json(LISTED_ACCESS)
-
-
-@pytest.fixture(autouse=True)
-def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
-    """Source claims in memory: every document write takes its sources'."""
-    return FakeLeases.install(monkeypatch)
 
 
 def _doc(**over: Any) -> DocumentRow:
@@ -652,12 +646,14 @@ def test_a_delete_of_a_deleted_source_whose_chunks_are_all_newer_deletes_nothing
 def test_a_source_written_while_its_leftovers_wait_keeps_its_chunks(monkeypatch, claims) -> None:
     """A write that takes no claim (an older build's) lands between the delete's reads:
     the delete reads the document again under the claim, with sequential consistency,
-    finds it live, and retires nothing; it answers that nothing was deleted."""
+    finds it live, and retires nothing; it answers that nothing was deleted, with the
+    live revision."""
     from server.core.ch import sequential_reads_active
     from server.knowledge.api.models_knowledge import KnowledgeDeleteInput
 
     gone = _doc().model_copy(update={"superseded_at": datetime(2026, 1, 2)})
-    reads = [gone, _doc()]  # deleted when the delete first reads it, then written again
+    again = _doc(version=2, revision=2)
+    reads = [gone, again, again]  # deleted when the delete first reads it, then written again
     retired: list[Any] = []
 
     async def _count(*a, **kw):
@@ -683,6 +679,7 @@ def test_a_source_written_while_its_leftovers_wait_keeps_its_chunks(monkeypatch,
     )
     assert retired == [] and reads == []
     assert (out.deleted, out.chunks_tombstoned) == (False, 0)
+    assert (out.outcome, out.revision, out.written) == ("unchanged", 2, False)
 
 
 def test_a_bulk_delete_counts_a_source_written_meanwhile_as_not_deleted(monkeypatch) -> None:

@@ -6759,9 +6759,9 @@ type KnowledgeAddOutput struct {
 	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored       *bool              `json:"mirrored,omitempty"`
 	Degraded       *[]string          `json:"degraded,omitempty"`
-	Outcome        string             `json:"outcome"`
-	Revision       int64              `json:"revision"`
-	Written        bool               `json:"written"`
+	Outcome        Optional[string]   `json:"outcome,omitempty"`
+	Revision       Optional[int64]    `json:"revision,omitempty"`
+	Written        Optional[bool]     `json:"written,omitempty"`
 	Conflict       *bool              `json:"conflict,omitempty"`
 	DocID          string             `json:"doc_id"`
 	ChunksCreated  int64              `json:"chunks_created"`
@@ -6784,16 +6784,16 @@ type KnowledgeBulkAddInput struct {
 
 // KnowledgeBulkAddOutput is the response from knowledge.bulk_add.
 type KnowledgeBulkAddOutput struct {
-	IgnoredArgs           *[]string                   `json:"ignored_args,omitempty"`
-	DidYouMean            *map[string]string          `json:"did_you_mean,omitempty"`
-	Mirrored              *bool                       `json:"mirrored,omitempty"`
-	Degraded              *[]string                   `json:"degraded,omitempty"`
-	Written               []KnowledgeBulkEntryResult  `json:"written"`
-	Unchanged             *[]string                   `json:"unchanged,omitempty"`
-	SkippedChecksRequired *[]DocumentChecksHeld       `json:"skipped_checks_required,omitempty"`
-	Outcomes              []KnowledgeBulkEntryOutcome `json:"outcomes"`
-	EmbeddingModel        string                      `json:"embedding_model"`
-	EmbeddingDim          int64                       `json:"embedding_dim"`
+	IgnoredArgs           *[]string                             `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string                    `json:"did_you_mean,omitempty"`
+	Mirrored              *bool                                 `json:"mirrored,omitempty"`
+	Degraded              *[]string                             `json:"degraded,omitempty"`
+	Written               []KnowledgeBulkEntryResult            `json:"written"`
+	Unchanged             *[]string                             `json:"unchanged,omitempty"`
+	SkippedChecksRequired *[]DocumentChecksHeld                 `json:"skipped_checks_required,omitempty"`
+	Outcomes              Optional[[]KnowledgeBulkEntryOutcome] `json:"outcomes,omitempty"`
+	EmbeddingModel        string                                `json:"embedding_model"`
+	EmbeddingDim          int64                                 `json:"embedding_dim"`
 }
 
 // KnowledgeBulkDeleteInput is the request to knowledge.bulk_delete.
@@ -7108,9 +7108,9 @@ type KnowledgeDeleteOutput struct {
 	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored         *bool              `json:"mirrored,omitempty"`
 	Degraded         *[]string          `json:"degraded,omitempty"`
-	Outcome          string             `json:"outcome"`
-	Revision         int64              `json:"revision"`
-	Written          bool               `json:"written"`
+	Outcome          Optional[string]   `json:"outcome,omitempty"`
+	Revision         Optional[int64]    `json:"revision,omitempty"`
+	Written          Optional[bool]     `json:"written,omitempty"`
 	Conflict         *bool              `json:"conflict,omitempty"`
 	Deleted          bool               `json:"deleted"`
 	ChunksTombstoned int64              `json:"chunks_tombstoned"`
@@ -8821,9 +8821,9 @@ type KnowledgeUpdateMetadataOutput struct {
 	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored        *bool              `json:"mirrored,omitempty"`
 	Degraded        *[]string          `json:"degraded,omitempty"`
-	Outcome         string             `json:"outcome"`
-	Revision        int64              `json:"revision"`
-	Written         bool               `json:"written"`
+	Outcome         Optional[string]   `json:"outcome,omitempty"`
+	Revision        Optional[int64]    `json:"revision,omitempty"`
+	Written         Optional[bool]     `json:"written,omitempty"`
 	Conflict        *bool              `json:"conflict,omitempty"`
 	Updated         bool               `json:"updated"`
 	Title           *string            `json:"title,omitempty"`
@@ -8858,9 +8858,9 @@ type KnowledgeUpsertOutput struct {
 	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored            *bool              `json:"mirrored,omitempty"`
 	Degraded            *[]string          `json:"degraded,omitempty"`
-	Outcome             string             `json:"outcome"`
-	Revision            int64              `json:"revision"`
-	Written             bool               `json:"written"`
+	Outcome             Optional[string]   `json:"outcome,omitempty"`
+	Revision            Optional[int64]    `json:"revision,omitempty"`
+	Written             Optional[bool]     `json:"written,omitempty"`
 	Conflict            *bool              `json:"conflict,omitempty"`
 	DocID               string             `json:"doc_id"`
 	ChunksCreated       int64              `json:"chunks_created"`

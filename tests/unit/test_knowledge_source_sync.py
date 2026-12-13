@@ -47,7 +47,7 @@ from server.memory.domain.corpus_synthesis import ground_citations
 from server.memory.domain.provenance import pipeline_actor_var
 from server.observability import audit
 from server.settings import settings
-from tests.unit.source_claims_fake import FakeLeases
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 ORG, NS = "acme", "code-acme-app"
 FOLDER = "1AbCdEfGhIjKlMnOp"
@@ -58,12 +58,6 @@ PDF = "application/pdf"
 PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 KEY = '{"type": "service_account", "client_email": "a@b", "private_key": "k"}'
-
-
-@pytest.fixture(autouse=True)
-def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
-    """Source claims in memory: every document write takes its sources'."""
-    return FakeLeases.install(monkeypatch)
 
 
 def _file(file_id: str, mime: str, modified: str, **kw: Any) -> dict[str, Any]:

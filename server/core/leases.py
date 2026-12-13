@@ -715,11 +715,11 @@ async def _claim_block(
     from server.core import rmt_carry
     from server.core.ch import statement_timeout
 
-    # From when the winning attempt was sent, not when its reply came: a reply held
-    # up past the TTL must not open the block beside the claim's next holder.
-    renewed = min(lease.renewed_at for lease in held)
-    end = renewed + ttl_s * _WORK_SHARE
+    # From when the earliest winning attempt was sent, not when its reply came: a reply
+    # held up past the TTL must not open the block beside the claim's next holder.
+    end = time.monotonic() + min(work_left(lease, ttl_s) for lease in held)
     if settle_writes:
+        renewed = min(lease.renewed_at for lease in held)
         with statement_timeout(statement_bound(ttl_s)):
             end = min(end, renewed + ttl_s - rmt_carry.send_bound_s())
     pending: set[str] = set()

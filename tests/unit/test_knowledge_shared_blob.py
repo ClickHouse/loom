@@ -14,13 +14,7 @@ import pytest
 from server.knowledge.api.models_knowledge import KnowledgeAddInput
 from server.knowledge.app import writes as kh
 from server.knowledge.store import documents as documents_repo
-from tests.unit.source_claims_fake import FakeLeases
-
-
-@pytest.fixture(autouse=True)
-def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
-    """Source claims in memory: every document write takes its sources'."""
-    return FakeLeases.install(monkeypatch)
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 
 class _Store:

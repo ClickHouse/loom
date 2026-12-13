@@ -3889,9 +3889,24 @@ fn knowledge_add() {
     let value: clickhouse_loom::KnowledgeAddInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"source_uri\":\"sample\",\"content\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::KnowledgeAddOutput = serde_json::from_str("{\"outcome\":\"published\",\"revision\":1,\"written\":false,\"doc_id\":\"sample\",\"chunks_created\":1,\"embedding_model\":\"sample\",\"embedding_dim\":1}").unwrap();
+    let value: clickhouse_loom::KnowledgeAddOutput = serde_json::from_str("{\"doc_id\":\"sample\",\"chunks_created\":1,\"embedding_model\":\"sample\",\"embedding_dim\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["outcome"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.add:outcome"
+    );
+    assert_eq!(
+        encoded["revision"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.add:revision"
+    );
+    assert_eq!(
+        encoded["written"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.add:written"
+    );
     assert_eq!(
         encoded["conflict"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
@@ -3929,9 +3944,24 @@ fn knowledge_upsert() {
     let value: clickhouse_loom::KnowledgeUpsertInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"source_uri\":\"sample\",\"content\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::KnowledgeUpsertOutput = serde_json::from_str("{\"outcome\":\"published\",\"revision\":1,\"written\":false,\"doc_id\":\"sample\",\"chunks_created\":1,\"chunks_superseded\":1,\"embedding_model\":\"sample\",\"embedding_dim\":1}").unwrap();
+    let value: clickhouse_loom::KnowledgeUpsertOutput = serde_json::from_str("{\"doc_id\":\"sample\",\"chunks_created\":1,\"chunks_superseded\":1,\"embedding_model\":\"sample\",\"embedding_dim\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["outcome"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.upsert:outcome"
+    );
+    assert_eq!(
+        encoded["revision"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.upsert:revision"
+    );
+    assert_eq!(
+        encoded["written"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.upsert:written"
+    );
     assert_eq!(
         encoded["conflict"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
@@ -4018,9 +4048,25 @@ fn knowledge_delete() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::KnowledgeDeleteOutput = serde_json::from_str("{\"outcome\":\"published\",\"revision\":1,\"written\":false,\"deleted\":false,\"chunks_tombstoned\":1}").unwrap();
+    let value: clickhouse_loom::KnowledgeDeleteOutput =
+        serde_json::from_str("{\"deleted\":false,\"chunks_tombstoned\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["outcome"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.delete:outcome"
+    );
+    assert_eq!(
+        encoded["revision"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.delete:revision"
+    );
+    assert_eq!(
+        encoded["written"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.delete:written"
+    );
     assert_eq!(
         encoded["conflict"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
@@ -4093,12 +4139,25 @@ fn knowledge_update_metadata() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::KnowledgeUpdateMetadataOutput = serde_json::from_str(
-        "{\"outcome\":\"published\",\"revision\":1,\"written\":false,\"updated\":false}",
-    )
-    .unwrap();
+    let value: clickhouse_loom::KnowledgeUpdateMetadataOutput =
+        serde_json::from_str("{\"updated\":false}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["outcome"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.update_metadata:outcome"
+    );
+    assert_eq!(
+        encoded["revision"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.update_metadata:revision"
+    );
+    assert_eq!(
+        encoded["written"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.update_metadata:written"
+    );
     assert_eq!(
         encoded["conflict"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
@@ -4410,10 +4469,9 @@ fn knowledge_bulk_add() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::KnowledgeBulkAddOutput = serde_json::from_str(
-        "{\"written\":[],\"outcomes\":[],\"embedding_model\":\"sample\",\"embedding_dim\":1}",
-    )
-    .unwrap();
+    let value: clickhouse_loom::KnowledgeBulkAddOutput =
+        serde_json::from_str("{\"written\":[],\"embedding_model\":\"sample\",\"embedding_dim\":1}")
+            .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
@@ -4425,6 +4483,11 @@ fn knowledge_bulk_add() {
         encoded["skipped_checks_required"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.bulk_add:skipped_checks_required"
+    );
+    assert_eq!(
+        encoded["outcomes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.bulk_add:outcomes"
     );
 }
 #[test]

@@ -27,17 +27,11 @@ from server.knowledge.store import source_retirements as queue
 from server.knowledge.store import sources as store
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from tests.unit import test_source_worker_ops as ops
-from tests.unit.source_claims_fake import FakeLeases
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_knowledge_sources import NS, ORG, _add
 from tests.unit.test_knowledge_sources import fake as fake
 from tests.unit.test_source_worker_ops import library as library
 from tests.unit.test_source_worker_ops import world as world
-
-
-@pytest.fixture(autouse=True)
-def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
-    """Source claims in memory: every document write takes its sources'."""
-    return FakeLeases.install(monkeypatch)
 
 
 @pytest.mark.parametrize("delete_documents", [False, True])

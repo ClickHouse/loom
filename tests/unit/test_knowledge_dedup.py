@@ -19,13 +19,7 @@ import pytest
 from server.core import pg
 from server.core.pg import PostgresUnavailableError
 from server.knowledge.domain.document_gate import DocumentAdmission
-from tests.unit.source_claims_fake import FakeLeases
-
-
-@pytest.fixture(autouse=True)
-def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
-    """Source claims in memory: every document write takes its sources'."""
-    return FakeLeases.install(monkeypatch)
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 
 def _content_sha256(text: str, title: str = "") -> str:

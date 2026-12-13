@@ -3376,8 +3376,9 @@ entry `replace` skipped, or `refused` for an entry a required regression suite h
 `refused.code` is `CHECKS_REQUIRED`. Its `written`, `unchanged` and
 `skipped_checks_required` lists keep their meaning.
 
-A server a release behind, during a rolling upgrade, answers without `outcome` or
-`outcomes`, and its text writes take no claim
+A server a release behind, during a rolling upgrade, answers without `outcome`,
+`revision`, `written` or `outcomes`, which every SDK reads as null, and its text writes
+take no claim
 ([rolling upgrades](../architecture/rolling-upgrades.md)); the checks above for a write a
 delete overtook cover such a write. How the claim is held:
 [living documents](../architecture/living-documents.md#concurrent-writes).

@@ -3302,9 +3302,12 @@ pub enum KnowledgeAddOutputOutcome {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeAddOutput {
-    pub outcome: KnowledgeAddOutputOutcome,
-    pub revision: Integer,
-    pub written: bool,
+    #[serde(default = "default_knowledge_add_output_outcome")]
+    pub outcome: Option<KnowledgeAddOutputOutcome>,
+    #[serde(default = "default_knowledge_add_output_revision")]
+    pub revision: Option<Integer>,
+    #[serde(default = "default_knowledge_add_output_written")]
+    pub written: Option<bool>,
     #[serde(default = "default_knowledge_add_output_conflict")]
     pub conflict: bool,
     pub doc_id: String,
@@ -29485,7 +29488,8 @@ pub struct KnowledgeBulkAddOutput {
     pub unchanged: Vec<String>,
     #[serde(default = "default_knowledge_bulk_add_output_skipped_checks_required")]
     pub skipped_checks_required: Vec<DocumentChecksHeld>,
-    pub outcomes: Vec<KnowledgeBulkEntryOutcome>,
+    #[serde(default = "default_knowledge_bulk_add_output_outcomes")]
+    pub outcomes: Option<Vec<KnowledgeBulkEntryOutcome>>,
     pub embedding_model: String,
     pub embedding_dim: Integer,
 }
@@ -31737,9 +31741,12 @@ pub enum KnowledgeDeleteOutputOutcome {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeDeleteOutput {
-    pub outcome: KnowledgeDeleteOutputOutcome,
-    pub revision: Integer,
-    pub written: bool,
+    #[serde(default = "default_knowledge_delete_output_outcome")]
+    pub outcome: Option<KnowledgeDeleteOutputOutcome>,
+    #[serde(default = "default_knowledge_delete_output_revision")]
+    pub revision: Option<Integer>,
+    #[serde(default = "default_knowledge_delete_output_written")]
+    pub written: Option<bool>,
     #[serde(default = "default_knowledge_delete_output_conflict")]
     pub conflict: bool,
     pub deleted: bool,
@@ -41087,9 +41094,12 @@ pub enum KnowledgeUpdateMetadataOutputOutcome {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeUpdateMetadataOutput {
-    pub outcome: KnowledgeUpdateMetadataOutputOutcome,
-    pub revision: Integer,
-    pub written: bool,
+    #[serde(default = "default_knowledge_update_metadata_output_outcome")]
+    pub outcome: Option<KnowledgeUpdateMetadataOutputOutcome>,
+    #[serde(default = "default_knowledge_update_metadata_output_revision")]
+    pub revision: Option<Integer>,
+    #[serde(default = "default_knowledge_update_metadata_output_written")]
+    pub written: Option<bool>,
     #[serde(default = "default_knowledge_update_metadata_output_conflict")]
     pub conflict: bool,
     pub updated: bool,
@@ -41219,9 +41229,12 @@ pub enum KnowledgeUpsertOutputOutcome {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeUpsertOutput {
-    pub outcome: KnowledgeUpsertOutputOutcome,
-    pub revision: Integer,
-    pub written: bool,
+    #[serde(default = "default_knowledge_upsert_output_outcome")]
+    pub outcome: Option<KnowledgeUpsertOutputOutcome>,
+    #[serde(default = "default_knowledge_upsert_output_revision")]
+    pub revision: Option<Integer>,
+    #[serde(default = "default_knowledge_upsert_output_written")]
+    pub written: Option<bool>,
     #[serde(default = "default_knowledge_upsert_output_conflict")]
     pub conflict: bool,
     pub doc_id: String,
@@ -82268,6 +82281,15 @@ fn default_scoped_ended_keys() -> Vec<String> {
 fn default_context_pack_output_scoped_ended() -> Option<ScopedEnded> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_add_output_outcome() -> Option<KnowledgeAddOutputOutcome> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_add_output_revision() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_add_output_written() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_add_output_conflict() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -86456,6 +86478,9 @@ fn default_knowledge_entry_refusal_reason() -> String {
 fn default_knowledge_bulk_entry_outcome_refused() -> Option<KnowledgeEntryRefusal> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_bulk_add_output_outcomes() -> Option<Vec<KnowledgeBulkEntryOutcome>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_citation_answer_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -86854,6 +86879,15 @@ fn default_knowledge_dedup_list_output_chunk_clusters() -> Vec<KnowledgeChunkClu
 }
 fn default_knowledge_dedup_resolve_output_superseded_uri() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_delete_output_outcome() -> Option<KnowledgeDeleteOutputOutcome> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_delete_output_revision() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_delete_output_written() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_delete_output_conflict() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -88270,6 +88304,16 @@ fn default_knowledge_synthesize_output_calculations() -> Vec<SynthesizeCalculati
 fn default_knowledge_synthesize_output_model() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_update_metadata_output_outcome() -> Option<KnowledgeUpdateMetadataOutputOutcome>
+{
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_update_metadata_output_revision() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_update_metadata_output_written() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_update_metadata_output_conflict() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -88284,6 +88328,15 @@ fn default_knowledge_update_metadata_output_tags() -> Vec<String> {
 }
 fn default_knowledge_update_metadata_output_chunks_reindexed() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_upsert_output_outcome() -> Option<KnowledgeUpsertOutputOutcome> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_upsert_output_revision() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_upsert_output_written() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_upsert_output_conflict() -> bool {
     serde_json::from_str("false").expect("schema default")

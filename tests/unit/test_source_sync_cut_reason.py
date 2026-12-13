@@ -32,7 +32,7 @@ from server.knowledge.workers import source_sync as sync_worker
 from server.knowledge.workers.source_sync import outcome
 from server.settings import settings
 from server.workers.status import get_registry
-from tests.unit.source_claims_fake import FakeLeases
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_knowledge_source_requests import _pass as _request_pass
 from tests.unit.test_knowledge_source_requests import setup as setup  # the fixture
 from tests.unit.test_knowledge_source_sync import (
@@ -49,12 +49,6 @@ from tests.unit.test_knowledge_source_sync_mirror import _mirrored, _own
 from tests.unit.test_knowledge_source_sync_mirror import mirror as mirror  # the fixture
 
 APP = Path(__file__).resolve().parents[2] / "server" / "knowledge" / "app"
-
-
-@pytest.fixture(autouse=True)
-def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
-    """Source claims in memory: every document write takes its sources'."""
-    return FakeLeases.install(monkeypatch)
 
 
 def _two_docs(world: _World) -> None:

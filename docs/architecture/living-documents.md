@@ -172,7 +172,8 @@ nothing to do with each other.
 
 Every answer carries `outcome`, `revision` (the live revision after the call, 0 when none
 is live), `written` and `conflict`; a `knowledge.bulk_add` answer carries `outcomes`, one
-per entry in input order (`server/knowledge/domain/write_outcome.py`):
+per entry in input order (`server/knowledge/domain/write_outcome.py`). The fields default
+to null on the wire, so an SDK decodes the answer of a build that predates them:
 
 | Op                                  | `outcome`                                                                                                               |
 | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -192,7 +193,8 @@ that case: once its row is in it looks for a newer delete at its address and ret
 own chunks there, and a delete reads its address's live chunks again and retires those
 a write stored after its first retirement. Under the Postgres authority such a write is
 refused with 409 `PRECONDITION_FAILED`. A build a release behind answers without
-`outcome` or `outcomes` ([rolling upgrades](rolling-upgrades.md)).
+`outcome` or `outcomes`, which every SDK reads as null
+([rolling upgrades](rolling-upgrades.md)).
 
 ### Cost
 

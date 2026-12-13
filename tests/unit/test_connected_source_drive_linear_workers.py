@@ -17,7 +17,6 @@ from server.knowledge.domain.access_list import AccessList, from_json
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, mirror_uri
 from server.knowledge.store import documents
 from server.knowledge.store import sources as source_store
-from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.test_connected_source_authority import _REFRESH as _INITIAL_REFRESH
 from tests.unit.test_connected_source_authority import _SCOPES as _DRIVE_SCOPES
 from tests.unit.test_connected_source_publication import _MIRROR
@@ -33,12 +32,6 @@ _ACCESS = "drive-linear-worker-access"
 _REPLACEMENT = "drive-linear-worker-refresh"
 _REVISION = "2026-01-01T00:00:00.000Z"
 _KINDS = ("gdrive", "linear")
-
-
-@pytest.fixture(autouse=True)
-def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
-    """Source claims in memory: every document write takes its sources'."""
-    return FakeLeases.install(monkeypatch)
 
 
 class _World(_NotionWorld):

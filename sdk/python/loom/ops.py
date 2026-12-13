@@ -13818,9 +13818,9 @@ class KnowledgeAddBody(TypedDict, total=False):
 
 
 class KnowledgeAddOutput(TypedDict, total=False):
-    outcome: Required[Literal["published", "unchanged", "deleted", "updated"]]
-    revision: Required[int]
-    written: Required[bool]
+    outcome: NotRequired[Optional[Literal["published", "unchanged", "deleted", "updated"]]]
+    revision: NotRequired[Optional[int]]
+    written: NotRequired[Optional[bool]]
     conflict: NotRequired[bool]
     doc_id: Required[str]
     chunks_created: Required[int]
@@ -13869,7 +13869,7 @@ class KnowledgeBulkAddOutput(TypedDict, total=False):
     written: Required[list["KnowledgeBulkEntryResult"]]
     unchanged: NotRequired[list[str]]
     skipped_checks_required: NotRequired[list["DocumentChecksHeld"]]
-    outcomes: Required[list["KnowledgeBulkEntryOutcome"]]
+    outcomes: NotRequired[Optional[list["KnowledgeBulkEntryOutcome"]]]
     embedding_model: Required[str]
     embedding_dim: Required[int]
 
@@ -14615,9 +14615,9 @@ class KnowledgeDeleteBody(TypedDict, total=False):
 
 
 class KnowledgeDeleteOutput(TypedDict, total=False):
-    outcome: Required[Literal["published", "unchanged", "deleted", "updated"]]
-    revision: Required[int]
-    written: Required[bool]
+    outcome: NotRequired[Optional[Literal["published", "unchanged", "deleted", "updated"]]]
+    revision: NotRequired[Optional[int]]
+    written: NotRequired[Optional[bool]]
     conflict: NotRequired[bool]
     deleted: Required[bool]
     chunks_tombstoned: Required[int]
@@ -17841,9 +17841,9 @@ class KnowledgeUpdateMetadataBody(TypedDict, total=False):
 
 
 class KnowledgeUpdateMetadataOutput(TypedDict, total=False):
-    outcome: Required[Literal["published", "unchanged", "deleted", "updated"]]
-    revision: Required[int]
-    written: Required[bool]
+    outcome: NotRequired[Optional[Literal["published", "unchanged", "deleted", "updated"]]]
+    revision: NotRequired[Optional[int]]
+    written: NotRequired[Optional[bool]]
     conflict: NotRequired[bool]
     updated: Required[bool]
     title: NotRequired[str]
@@ -17895,9 +17895,9 @@ class KnowledgeUpsertBody(TypedDict, total=False):
 
 
 class KnowledgeUpsertOutput(TypedDict, total=False):
-    outcome: Required[Literal["published", "unchanged", "deleted", "updated"]]
-    revision: Required[int]
-    written: Required[bool]
+    outcome: NotRequired[Optional[Literal["published", "unchanged", "deleted", "updated"]]]
+    revision: NotRequired[Optional[int]]
+    written: NotRequired[Optional[bool]]
     conflict: NotRequired[bool]
     doc_id: Required[str]
     chunks_created: Required[int]

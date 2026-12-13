@@ -101,13 +101,14 @@ class KnowledgeAddInput(BaseModel):
 class _DocumentWriteAnswer(BaseModel):
     # What the call did: `published` (a new revision is live), `unchanged` (nothing was
     # stored), `deleted`, or `updated` (the title, description or tags changed, or
-    # `reindex` rewrote it).
-    outcome: Outcome
+    # `reindex` rewrote it). Null from a server that does not report it, as `revision`
+    # and `written` are.
+    outcome: Outcome | None = None
     # The live revision after the call; 0 when no document is live.
-    revision: int
+    revision: int | None = None
     # True when the call stored something (outcome `published`, `deleted` or `updated`),
     # as skill.save's.
-    written: bool
+    written: bool | None = None
     # True when the call stored nothing because the live revision was not the one it was
     # to replace, as skill.save's.
     conflict: bool = False
@@ -621,8 +622,9 @@ class KnowledgeBulkAddOutput(BaseModel):
     # namespace records passing results for an entry's `content_sha256`, the same entry
     # is written.
     skipped_checks_required: list[DocumentChecksHeld] = Field(default_factory=list)
-    # One per entry, in input order: what was done with it.
-    outcomes: list[_KnowledgeBulkEntryOutcome]
+    # One per entry, in input order: what was done with it. Null from a server that does
+    # not report it.
+    outcomes: list[_KnowledgeBulkEntryOutcome] | None = None
     # Embedding model that produced the chunk vectors.
     embedding_model: str
     # Dimension of the chunk vectors.

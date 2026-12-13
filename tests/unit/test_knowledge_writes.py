@@ -28,7 +28,7 @@ from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import ingestions
 from server.memory.domain.provenance import pipeline_actor
-from tests.unit.source_claims_fake import FakeLeases
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_document_row_builder import _capture_inserts, _doc, _FakeEmbedder
 
 LINK = "https://pages.example.com/page-1?tab=2"
@@ -45,12 +45,6 @@ WRITES = pytest.mark.parametrize(
     ],
     ids=["add", "upsert"],
 )
-
-
-@pytest.fixture(autouse=True)
-def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
-    """Source claims in memory: every document write takes its sources'."""
-    return FakeLeases.install(monkeypatch)
 
 
 class _Store:

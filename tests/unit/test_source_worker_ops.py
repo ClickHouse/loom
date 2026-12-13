@@ -88,12 +88,6 @@ BOUND = 600
 INTERVAL = 900
 
 
-@pytest.fixture(autouse=True)
-def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
-    """Source claims in memory: every document write takes its sources'."""
-    return FakeLeases.install(monkeypatch)
-
-
 class _World:
     """The registry rows, the sync states, the lease table and the clock."""
 
@@ -239,6 +233,7 @@ class _World:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     fake = _World()
+    FakeLeases.install(monkeypatch)  # source claims in memory, wherever the world is used
 
     class Lease:
         def __init__(self, name: str, *, ttl_s: float, holder: str, **_: Any) -> None:

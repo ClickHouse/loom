@@ -22,19 +22,13 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.settings import settings
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.principals import acting_as, principal
-from tests.unit.source_claims_fake import FakeLeases
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
 
 # What one commit carries at most: the engine's page of observations.
 PAGE = 40
 FULL_INTERVAL = 86_400
-
-
-@pytest.fixture(autouse=True)
-def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
-    """Source claims in memory: every document write takes its sources'."""
-    return FakeLeases.install(monkeypatch)
 
 
 def _ids(count: int, start: int = 0) -> list[str]:

@@ -26,19 +26,13 @@ from server.knowledge.domain.document_gate import (
 )
 from server.knowledge.store import documents as documents_repo
 from tests.unit.document_admission import admitting
-from tests.unit.source_claims_fake import FakeLeases
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_document_row_builder import _capture_inserts, _doc
 from tests.unit.test_documents_repo import StubCH, _doc_row
 
 ROOT = Path(__file__).resolve().parents[2]
 URI = "kb://policy.md"
 NEW, LIVE = "a" * 64, "b" * 64
-
-
-@pytest.fixture(autouse=True)
-def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
-    """Source claims in memory: every document write takes its sources'."""
-    return FakeLeases.install(monkeypatch)
 
 
 def _check(state: str = "missing", **over: Any) -> suite_checks.Checks:

@@ -34,7 +34,7 @@ from server.memory.domain.provenance import pipeline_actor_var
 from server.observability import audit
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
-from tests.unit.source_claims_fake import FakeLeases
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 ORG, NS = "acme", "code-acme-app"
 TOKEN = "ntn_integration_token_for_tests"
@@ -47,12 +47,6 @@ CHILD = "99999999-9999-4999-8999-999999999999"
 GRANDCHILD = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 # A block that holds children (a toggle) inside a page.
 TOGGLE = "abababab-abab-4bab-8bab-abababababab"
-
-
-@pytest.fixture(autouse=True)
-def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
-    """Source claims in memory: every document write takes its sources'."""
-    return FakeLeases.install(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

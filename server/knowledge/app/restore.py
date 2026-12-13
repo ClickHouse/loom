@@ -205,8 +205,9 @@ async def _write_back(
     try:
         if versions:
             await chunk_writes.unretire(org, ns, uri, versions, at)
-        # Over the version read under the claim: a text write takes no claim, and one
-        # committed since refuses this restore (under the Postgres authority).
+        # Over the version read under the claim: an older build's text write takes no
+        # claim, and one committed since refuses this restore (under the Postgres
+        # authority).
         await documents_repo.insert_one(
             documents_repo.build_document_row(
                 doc, version=restored_version, superseded_at=None, **dropped

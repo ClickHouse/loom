@@ -4617,9 +4617,9 @@ export interface KnowledgeAddInput {
 }
 
 export interface KnowledgeAddOutput {
-  outcome: "published" | "unchanged" | "deleted" | "updated";
-  revision: number;
-  written: boolean;
+  outcome?: "published" | "unchanged" | "deleted" | "updated" | null;
+  revision?: number | null;
+  written?: boolean | null;
   conflict?: boolean;
   doc_id: string;
   chunks_created: number;
@@ -4685,7 +4685,7 @@ export interface KnowledgeBulkAddOutput {
   written: KnowledgeBulkEntryResult[];
   unchanged?: string[];
   skipped_checks_required?: DocumentChecksHeld[];
-  outcomes: KnowledgeBulkEntryOutcome[];
+  outcomes?: KnowledgeBulkEntryOutcome[] | null;
   embedding_model: string;
   embedding_dim: number;
 }
@@ -5313,9 +5313,9 @@ export interface KnowledgeDeleteInput {
 }
 
 export interface KnowledgeDeleteOutput {
-  outcome: "published" | "unchanged" | "deleted" | "updated";
-  revision: number;
-  written: boolean;
+  outcome?: "published" | "unchanged" | "deleted" | "updated" | null;
+  revision?: number | null;
+  written?: boolean | null;
   conflict?: boolean;
   deleted: boolean;
   chunks_tombstoned: number;
@@ -7849,9 +7849,9 @@ export interface KnowledgeUpdateMetadataInput {
 }
 
 export interface KnowledgeUpdateMetadataOutput {
-  outcome: "published" | "unchanged" | "deleted" | "updated";
-  revision: number;
-  written: boolean;
+  outcome?: "published" | "unchanged" | "deleted" | "updated" | null;
+  revision?: number | null;
+  written?: boolean | null;
   conflict?: boolean;
   updated: boolean;
   title?: string;
@@ -7880,9 +7880,9 @@ export interface KnowledgeUpsertInput {
 }
 
 export interface KnowledgeUpsertOutput {
-  outcome: "published" | "unchanged" | "deleted" | "updated";
-  revision: number;
-  written: boolean;
+  outcome?: "published" | "unchanged" | "deleted" | "updated" | null;
+  revision?: number | null;
+  written?: boolean | null;
   conflict?: boolean;
   doc_id: string;
   chunks_created: number;

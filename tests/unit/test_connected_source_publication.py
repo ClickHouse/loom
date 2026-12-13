@@ -36,12 +36,6 @@ _MIRROR = "acl-" + "a" * 24
 _PERMISSIONS = AccessList(owner="person", emails=("reader@example.com",))
 
 
-@pytest.fixture(autouse=True)
-def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
-    """Source claims in memory: every document write takes its sources'."""
-    return FakeLeases.install(monkeypatch)
-
-
 class _World(_AuthorityWorld):
     """External embedding/storage writes and the lease store's scheduling boundary."""
 
@@ -51,6 +45,7 @@ class _World(_AuthorityWorld):
     def __init__(self, monkeypatch: pytest.MonkeyPatch, http: httpx.AsyncClient) -> None:
         self.events: list[str] = []
         self.held: dict[asyncio.Task[Any], list[str]] = {}
+        FakeLeases.install(monkeypatch)  # source claims in memory, for every world built on it
         super().__init__(monkeypatch, http)
         assert self.source is not None
         self.source = replace(self.source, mirror=_MIRROR)

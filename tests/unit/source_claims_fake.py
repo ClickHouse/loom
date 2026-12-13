@@ -2,7 +2,10 @@
 `FakeLeases.install(monkeypatch)` stands in for `leases.holding_all`, which every
 `source_claims` take goes through, records each take, can hold names for another writer
 (`busy`) or answer as a lease store that is down (`down`), and reads each source's head
-under the claim from the test's own document reads (`documents.get_one`)."""
+under the claim from the test's own document reads (`documents.get_one`). A test world
+that writes documents installs it where it is built; a module whose tests write without
+one imports the autouse `claims` fixture (`from tests.unit.source_claims_fake import
+claims as claims`)."""
 
 from __future__ import annotations
 
@@ -42,9 +45,13 @@ class FakeLeases:
 
     @classmethod
     def install(cls, monkeypatch: pytest.MonkeyPatch, *, heads: bool = True) -> FakeLeases:
-        """Claims in memory; with `heads`, each source's head under the claim is the row the
-        test's `documents.get_one` answers, so a source no other write moved reads as it
-        was read before the claim."""
+        """Claims in memory, or the fake this test installed already, so a world and the
+        `claims` fixture share one; with `heads`, each source's head under the claim is
+        the row the test's `documents.get_one` answers, so a source no other write moved
+        reads as it was read before the claim."""
+        installed = getattr(leases.holding_all, "__self__", None)
+        if isinstance(installed, cls):  # monkeypatch undoes it when the test ends
+            return installed
         fake = cls()
         monkeypatch.setattr(leases, "holding_all", fake.holding_all)
         if heads:
@@ -79,6 +86,13 @@ class FakeLeases:
     def taken(self) -> list[list[str]]:
         """The names of each take, in order."""
         return [t.names for t in self.takes]
+
+
+@pytest.fixture(autouse=True)
+def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
+    """Source claims in memory for every test of the module that imports it: each
+    document write takes its sources'."""
+    return FakeLeases.install(monkeypatch)
 
 
 async def heads_from_reads(

@@ -856,7 +856,8 @@ async def handle_knowledge_delete(
 
 def _delete_answer(doc: DocumentRow | None, *, deleted: bool, chunks: int) -> KnowledgeDeleteOutput:
     """`knowledge.delete`'s answer: `deleted` when it deleted anything, else `unchanged`,
-    with the live revision of `doc`, the row it read (0 after a delete)."""
+    with the live revision of `doc`, the source's head the delete read last (0 after a
+    delete)."""
     outcome: write_outcome.Outcome = "deleted" if deleted else "unchanged"
     return KnowledgeDeleteOutput(
         deleted=deleted,
@@ -925,7 +926,8 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
         # Counted by what went: a newer write's chunks, still to commit, stay.
         left = await _retire_leftovers(input.org, input.namespace, input.source_uri)
         if left is None:  # written again meanwhile: nothing of it is deleted
-            return _delete_answer(doc, deleted=False, chunks=0)
+            again = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
+            return _delete_answer(again, deleted=False, chunks=0)
         active = left
     # Unserved once the document is gone; deleted without waiting.
     await datasets_repo.forget_published(
@@ -1106,10 +1108,8 @@ async def handle_knowledge_update_metadata(
     with own_write_reads():
         async with source_claims.holding_source(input.org, input.namespace, input.source_uri):
             edit = await _edit_under_claim(input, existing, admission)
-    chunks_reindexed, revision = 0, edit.live.revision
-    if input.reindex:  # a retry after a reindex that did not finish completes it
-        upsert_out = await _reindex(input, edit)
-        chunks_reindexed, revision = upsert_out.chunks_superseded, upsert_out.revision
+    # A retry after a reindex that did not finish completes it.
+    reindexed = await _reindex(input, edit) if input.reindex else None
     if edit.pending is not None:
         raise edit.pending
     outcome: write_outcome.Outcome = "updated" if edit.changed or input.reindex else "unchanged"
@@ -1118,9 +1118,9 @@ async def handle_knowledge_update_metadata(
         title=edit.edited["title"],
         description=edit.edited["description"],
         tags=edit.edited["tags"],
-        chunks_reindexed=chunks_reindexed,
+        chunks_reindexed=0 if reindexed is None else reindexed.chunks_superseded,
         outcome=outcome,
-        revision=revision,
+        revision=edit.live.revision if reindexed is None else reindexed.revision,
         written=write_outcome.written(outcome),
     )
 

@@ -20,19 +20,13 @@ from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.store import documents as documents_repo
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.principals import acting_as
-from tests.unit.source_claims_fake import FakeLeases
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
 
 DATED = "2026-02-27T10:00:00+02:00"
 STORED_DATE = "2026-02-27T08:00:00+00:00"
 MOVED = "https://pages.example.com/harbour/tide-tables"
-
-
-@pytest.fixture(autouse=True)
-def claims(monkeypatch: pytest.MonkeyPatch) -> FakeLeases:
-    """Source claims in memory: every document write takes its sources'."""
-    return FakeLeases.install(monkeypatch)
 
 
 def _first(

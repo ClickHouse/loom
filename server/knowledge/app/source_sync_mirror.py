@@ -30,7 +30,7 @@ import dataclasses
 import functools
 import time
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from server.clients import gdrive
 from server.clients._checked_access import Credential
@@ -64,6 +64,17 @@ _HELD_BACK = {
 }
 # List rewrites read and written in one round trip each.
 _REWRITE_BATCH = 100  # not a setting: a bound on one statement's size
+# Why a changed list was left as it was for the next turn to write.
+_Unwritten = Literal["not_ours", "busy"]
+_UNWRITTEN: dict[_Unwritten, str] = {
+    "not_ours": "permissions: a stored copy is not this source's to write",
+    "busy": "permissions: another write held a stored copy; its list is written next turn",
+}
+
+
+def unwritten_note(unwritten: set[_Unwritten]) -> str:
+    """What a turn records for the lists `_write_lists` left as they were."""
+    return "; ".join(_UNWRITTEN[reason] for reason in sorted(unwritten))
 
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
@@ -242,9 +253,9 @@ async def _refresh_lists(
 ) -> tuple[bool, str | None]:
     """Rewrite each stored copy's list to the store's, in the order given, compared
     with the one the storage authority holds and written a batch at a time. Whether
-    every changed list was written (a copy not this source's keeps its own), and the
-    first copy whose list the lists' half of the share left unread, None when there was
-    none."""
+    every changed list was written (a copy not this source's keeps its own, and one
+    another write held keeps its old one for the next turn), and the first copy whose
+    list the lists' half of the share left unread, None when there was none."""
     all_written = True
     stopped_at: str | None = None
     # Half of what is left of the leg, so the new and changed files still get time.
@@ -281,9 +292,9 @@ async def _refresh_lists(
         except _Refused:
             await _write_lists(src, changed)  # what was read is written all the same
             raise
-        if not await _write_lists(src, changed):
+        if unwritten := await _write_lists(src, changed):
             # A listing must not vouch for a list it could not write; later batches go on.
-            _note(result, "permissions: a stored copy is not this source's to write")
+            _note(result, unwritten_note(unwritten))
             all_written = False
     if stopped_at is not None:
         _note(result, "permissions: the lists go on from a cursor next turn")
@@ -327,33 +338,33 @@ async def _file_access(
     return access_list.from_drive_permissions(f.get("permissions"))
 
 
-async def _write_lists(src: KnowledgeSource, lists: dict[str, access_list.AccessList]) -> bool:
+async def _write_lists(
+    src: KnowledgeSource, lists: dict[str, access_list.AccessList]
+) -> set[_Unwritten]:
     """Write each stored document's new list as a new row with everything else as it
     was: its chunks are kept, so nothing is embedded again. The rows are read and
-    written under the documents' claims, held together. False when a document is no
-    longer this source's (a guard: this turn is its addresses' only writer), or when
-    another write holds a document's claim, so the lists stay as they were for the
-    next turn to write."""
+    written under the documents' claims, held together. Answers why some lists stay
+    as they were for the next turn to write, none when every one was written:
+    `not_ours` when a document is no longer this source's (a guard: this turn is its
+    addresses' only writer), `busy` when another write held a document's claim."""
     if not lists:
-        return True
+        return set()
     if len(lists) > _REWRITE_BATCH:
         items = list(lists.items())
-        complete = True
+        unwritten: set[_Unwritten] = set()
         for start in range(0, len(items), _REWRITE_BATCH):
-            complete = (
-                await _write_lists(src, dict(items[start : start + _REWRITE_BATCH])) and complete
-            )
-        return complete
+            unwritten |= await _write_lists(src, dict(items[start : start + _REWRITE_BATCH]))
+        return unwritten
     pass_context.check_stop()
     async with source_claims.claim_sources(src.org, src.mirror, list(lists)) as held:
         if not held:
-            return False
+            return {"busy"}
         with sequential_reads():  # a replica behind the last write would carry old content
             found = await documents.get_many_by_uris(src.org, src.mirror, list(lists))
         docs = [d for d in found if sync.ours(src, d)]
         if docs:
             await _rewrite_lists(src, docs, lists)
-    return len(docs) == len(found)
+    return set() if len(docs) == len(found) else {"not_ours"}
 
 
 async def _rewrite_lists(
@@ -382,4 +393,4 @@ async def _rewrite_lists(
             )
 
 
-__all__ = ["PERMISSIONS_PACE_S", "turn"]
+__all__ = ["PERMISSIONS_PACE_S", "turn", "unwritten_note"]
