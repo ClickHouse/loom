@@ -32,6 +32,10 @@ EXEMPT: dict[str, str] = {
     # derived
     "loom.chunk_supersessions": _DERIVED,
     "loom.document_anchors": "served through the document's live parse row, which the census reads",
+    "loom.document_mark_events": (
+        "records document mark transitions read only as counts by repository. The "
+        "census reads the document and mark rows."
+    ),
     "loom.chunk_vector_state": (
         "the method, reset requests and build state of the name's document vector index, "
         "and the state of its postings; no content, and both are built only from the "

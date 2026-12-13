@@ -16,6 +16,7 @@ from server.knowledge.domain import marks
 from server.knowledge.domain.marks import Close, Mark, PartChange
 from server.knowledge.store import document_marks
 from server.knowledge.store.document_marks import DocIdentity, DocRow
+from tests.unit.schema_ddl import column_names
 
 AT = datetime(2026, 11, 2, 9, 30)
 ORG, NS, URI = "acme", "docs", "doc://billing.md"
@@ -200,6 +201,8 @@ def test_a_mark_survives_its_rows() -> None:
     whose = DocRow(ORG, DocIdentity("agent-1", "ada", "-"), "human:ada", {}, 123)
     episode = document_marks.mark_row(m, whose)
     open_row = document_marks.open_row(m, whose)
+    assert set(episode) == set(column_names("document_marks"))
+    assert set(open_row) == set(column_names("document_open_marks"))
     for row in (episode, open_row):
         back = document_marks.mark_of(row)
         assert back.parts == m.parts and back.mark_id == m.mark_id
