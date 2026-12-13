@@ -1,6 +1,7 @@
 // How the dashboard words out-of-date memories: a memory that names a PR or issue as
-// unfinished when it has since merged or closed. The Memory inspector's Events row and its
-// Still true action, and the Memories page's "Out of date" chip and its tooltip.
+// unfinished when it has since merged or closed, and a memory past the recheck time its
+// writer set. The Memory inspector's Events and Recheck rows and their Still true action,
+// and the Memories page's "Out of date" chip and its tooltip.
 import type { EventRef, MemoryDetail } from "../api";
 import type { EventCoverage, MemoryHealth } from "../api/maintenance";
 import { parseChTime } from "./chTime";
@@ -67,7 +68,7 @@ export function recheckLine(detail: MemoryDetail): string | null {
  *  version and `attester` the actor the attestation records. The second sentence follows
  *  the server's rule for "verified by another person" (a person's attestation whose actor
  *  is not the writer's), so the signer knows the memory will pass that filter. */
-export function stillTrueMessage(writer: string, attester: string, what: StillTrueFor = "event"): string {
+export function stillTrueMessage(writer: string, attester: string, what: StillTrueFor): string {
   const signs =
     what === "event"
       ? "This signs the memory as checked by you after the event."

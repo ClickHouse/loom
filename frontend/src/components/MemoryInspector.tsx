@@ -872,6 +872,25 @@ export function MemoryInspector({
     }
   };
 
+  // Still true, and the drawer's own Edit where the footer offers it: what settles a memory
+  // that may be out of date.
+  const checkedActions = (what: StillTrueFor) => (
+    <>
+      <Unavailable reason={stillTrueReason}>
+        <Button type="secondary" htmlType="button" iconLeft="check" onClick={() => onStillTrue(what)}>
+          Still true
+        </Button>
+      </Unavailable>
+      {!editing && !renaming && !valueLocked && (
+        <Unavailable reason={setReason}>
+          <Button type="secondary" htmlType="button" iconLeft="pencil" onClick={onStartEdit}>
+            Edit
+          </Button>
+        </Unavailable>
+      )}
+    </>
+  );
+
   // A person's verdict on the fact: it helped, or relying on it went badly.
   const onOutcome = async (outcome: "positive" | "negative") => {
     if (!detail?.memory_id) return;
@@ -1478,19 +1497,7 @@ export function MemoryInspector({
                 <TrustPanel detail={detail} conflictCount={conflictCount} />
                 <CodeLinks links={detail.code ?? []} />
                 <OutOfDateEvents detail={detail}>
-                  <Unavailable reason={stillTrueReason}>
-                    <Button type="secondary" htmlType="button" iconLeft="check" onClick={() => onStillTrue("event")}>
-                      Still true
-                    </Button>
-                  </Unavailable>
-                  {/* The drawer's own Edit and Delete, offered where the footer offers them. */}
-                  {!editing && !renaming && !valueLocked && (
-                    <Unavailable reason={setReason}>
-                      <Button type="secondary" htmlType="button" iconLeft="pencil" onClick={onStartEdit}>
-                        Edit
-                      </Button>
-                    </Unavailable>
-                  )}
+                  {checkedActions("event")}
                   {!deleteLocked && (
                     <Unavailable reason={deleteReason}>
                       <Button type="danger" htmlType="button" iconLeft="trash" onClick={onDelete}>
@@ -1499,20 +1506,7 @@ export function MemoryInspector({
                     </Unavailable>
                   )}
                 </OutOfDateEvents>
-                <RecheckDue detail={detail}>
-                  <Unavailable reason={stillTrueReason}>
-                    <Button type="secondary" htmlType="button" iconLeft="check" onClick={() => onStillTrue("recheck")}>
-                      Still true
-                    </Button>
-                  </Unavailable>
-                  {!editing && !renaming && !valueLocked && (
-                    <Unavailable reason={setReason}>
-                      <Button type="secondary" htmlType="button" iconLeft="pencil" onClick={onStartEdit}>
-                        Edit
-                      </Button>
-                    </Unavailable>
-                  )}
-                </RecheckDue>
+                <RecheckDue detail={detail}>{checkedActions("recheck")}</RecheckDue>
                 {renaming && (
                   <RenameForm
                     identity={identity}
@@ -2685,6 +2679,8 @@ function CodeLinks({ links }: { links: CodeLink[] }) {
 function OutOfDateEvents({ detail, children }: { detail: MemoryDetail; children: React.ReactNode }) {
   const { events, verifiedBefore } = outOfDateLines(detail);
   if (events.length === 0) return null;
+  // A memory also past its recheck time says so here: one Still true settles both.
+  const due = recheckLine(detail);
   return (
     <section aria-label="Out of date" className="rounded-xl border border-border bg-surface px-4 py-3">
       <div className="flex items-start gap-2">
@@ -2695,6 +2691,7 @@ function OutOfDateEvents({ detail, children }: { detail: MemoryDetail; children:
               {line}
             </p>
           ))}
+          {due && <p className="text-sm font-medium text-warn">{due}</p>}
           {verifiedBefore && <p className="text-xs text-text-muted">{verifiedBefore}</p>}
         </div>
       </div>
@@ -2704,10 +2701,11 @@ function OutOfDateEvents({ detail, children }: { detail: MemoryDetail; children:
 }
 
 /** A memory past the recheck time its writer set, with what settles it: Still true, which
- *  attests and never revokes, so a verified memory need not lose its attestation first. */
+ *  attests and never revokes, so a verified memory need not lose its attestation first.
+ *  A memory an event also makes out of date says it in that row instead. */
 function RecheckDue({ detail, children }: { detail: MemoryDetail; children: React.ReactNode }) {
   const line = recheckLine(detail);
-  if (!line) return null;
+  if (!line || outOfDateLines(detail).events.length > 0) return null;
   return (
     <section aria-label="Due for a recheck" className="rounded-xl border border-border bg-surface px-4 py-3">
       <div className="flex items-start gap-2">

@@ -315,6 +315,17 @@ describe("MemoryInspector recheck due", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
   });
 
+  it("says it in the Out of date row of a memory an event also marks, with one Still true", async () => {
+    const events = await open({ ...DUE, events: [{ ...MERGED, marks: true }] });
+    expect(
+      within(events).getByText(
+        "Due for a recheck since 2026-12-09: check it at its source, then mark it still true or edit it.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Still true" })).toHaveLength(1);
+  });
+
   it("shows a viewer Still true and Edit unavailable with the role they need", async () => {
     await openDrawer(DUE, bob, "viewer");
     for (const name of ["Still true", "Edit"]) {
