@@ -658,12 +658,13 @@ ingestion by its number and is not combined with a time
 
 - **Levels.** A document not written since the time asked is answered whole
   (`as_recorded: "exact"`). One written since is `identified`: the passages recorded
-  then, with today's title, tags and metadata, since the full text and the row of an
-  earlier ingestion are not stored. A mirrored copy keeps no history: it answers
-  `found: false` with the kind at `none`.
-- **What is today's.** `todays` names `access` on every answer; `title` and `tags` on
-  passages of an earlier ingestion; `ranking` and `vectors` on a search, which ranks
-  with the model, the statistics and the reranker in use now.
+  then, with today's title, description, tags and metadata, since the full text and the
+  row of an earlier ingestion are not stored. A mirrored copy keeps no history: it
+  answers `found: false` with the kind at `none`.
+- **What is today's.** `todays` names `access` on every answer; `title`, `description`
+  and `tags` on a `knowledge.get` of passages of an earlier ingestion; `title`, `tags`,
+  `ranking` and `vectors` on a search, which ranks with the model, the statistics and
+  the reranker in use now.
 - **Gaps.** `todays` counts the answers whose text is an earlier ingestion's.
   `before_retained_history`: the time is before the namespace's oldest stored
   ingestion. `retention_window`: the time is older than the chunk retention window,

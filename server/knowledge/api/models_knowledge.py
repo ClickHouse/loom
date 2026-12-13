@@ -976,8 +976,8 @@ class KnowledgeGetOutput(BaseModel):
     # `identified` answer, which returns no text.
     properties: dict[str, str] | None = None
     # With `known_as_of` or `revision`: `exact` when the answer is the document's current
-    # row, unchanged since the time asked; `identified` when it is the passages an
-    # earlier ingestion wrote, with today's title, tags and metadata. '' otherwise.
+    # row, unchanged since the time asked; `identified` when it is an earlier ingestion's
+    # passages, with today's title, description, tags and metadata; else ''.
     as_recorded: Literal["", "exact", "identified"] = ""
     # On an `identified` answer: the passages in document order. `content`, `format`,
     # `parser`, `coverage` and `content_sha256` are then null: the full text of an

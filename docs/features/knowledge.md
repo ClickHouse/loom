@@ -4104,11 +4104,12 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN"
   answer is today's read. It is `identified` when it has: the full text of an earlier
   ingestion is not stored, so `content` is null and `passages` holds the chunks of the
   ingestion that was live then, in order, each with its `section_path`, `doc_version`
-  and `revision`; `title`, `tags` and `metadata` are today's. `doc_version` and
-  `recorded_at` name that ingestion, `since` is `current`, `changed` or `deleted`, and
-  `superseded_at` is when it was retired. A document deleted since is returned by its
-  address with `since: "deleted"` and without title, tags or metadata. A document not
-  yet written, or deleted at the time asked, answers `found: false`.
+  and `revision`; `title`, `description`, `tags` and `metadata` are today's.
+  `doc_version` and `recorded_at` name that ingestion, `since` is `current`, `changed`
+  or `deleted`, and `superseded_at` is when it was retired. A document deleted since is
+  returned by its address with `since: "deleted"` and without title, description, tags
+  or metadata. A document not yet written, or deleted at the time asked, answers
+  `found: false`.
 - **`knowledge.get` with `revision`** answers the passages of the ingestion that
   recorded that revision, with the same fields. It is not combined with `known_as_of`.
   The block names that ingestion's record time and lists `pending` while it is inside

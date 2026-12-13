@@ -208,16 +208,16 @@ async def test_head_row_exact_when_unchanged(control_plane_url: str) -> None:
     assert got["history_coverage"]["todays"] == ["access"]
 
 
-async def test_title_and_tags_named_todays(control_plane_url: str) -> None:
-    # Fails when an answer of earlier passages does not say its title and tags are
-    # today's, in `todays` and as a counted gap.
+async def test_title_description_and_tags_named_todays(control_plane_url: str) -> None:
+    # Fails when an answer of earlier passages does not say its title, description and
+    # tags are today's, in `todays` and as a counted gap.
     s = await _story(control_plane_url)
     got = await s.space.get(s.a, known_as_of=_iso(s.k1))
     assert got["title"] == "two"  # the title written after the time asked
     block = got["history_coverage"]
-    assert block["todays"] == ["access", "title", "tags"]
+    assert block["todays"] == ["access", "title", "description", "tags"]
     assert _gaps(block)["todays"] == 1 and block["complete"] is False
-    assert "Title and tags are today's." in block["summary"]
+    assert "Title, description and tags are today's." in block["summary"]
     found = await s.space.search("teal giraffes north ridge", known_as_of=_iso(s.k1))
     assert found["coverage"]["todays"] == ["access", "title", "tags", "ranking", "vectors"]
     changed = sum(1 for h in found["results"] if h["since"] != "current")

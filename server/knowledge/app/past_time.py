@@ -5,7 +5,7 @@ Documents have one clock, the record time. `loom.chunks` keeps the chunks of eve
 published ingestion and `loom.chunk_supersessions` when each was retired, so the
 passages a namespace served at a record time are read with `live_chunk_at_sql`. A
 document unchanged since the time asked answers its current row (`exact`); one written
-since answers the passages of then with today's title, tags and metadata
+since answers the passages of then with today's title, description, tags and metadata
 (`identified`): the full text of an earlier ingestion is not stored.
 
 What such a read never returns: a chunk an erasure stamped, a document an unfinished
@@ -70,7 +70,7 @@ _NO_ORDINARY_ROW = "mirrored copies keep no history"
 _IDENTIFIED = KIND_LEVELS["documents"][1]
 
 _TODAYS_EXACT = ["access"]
-_TODAYS_PASSAGES = ["access", "title", "tags"]
+_TODAYS_PASSAGES = ["access", "title", "description", "tags"]
 _TODAYS_SEARCH = ["access", "title", "tags", "ranking", "vectors"]
 # The words of the gap `cut` on a search that left out a document it could return.
 _UNSEARCHED = (
@@ -115,7 +115,8 @@ class _Found:
     level: Level = "identified"
     reason: str | None = _IDENTIFIED
     todays: list[str] = dataclasses.field(default_factory=lambda: list(_TODAYS_PASSAGES))
-    # Answers whose text is an earlier ingestion's while their title and tags are today's.
+    # Answers whose text is an earlier ingestion's while their title, description and tags
+    # are today's.
     todays_count: int = 0
     # Documents served although a restore without a recorded delete followed the time.
     unrecorded: int = 0
