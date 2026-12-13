@@ -216,6 +216,25 @@ class PassBudget:
             return self
         return PassBudget(self.started, self.started + self.seconds * (1.0 - share_left))
 
+    def leave(self, share: float) -> PassBudget:
+        """The budget a leg runs under when it must leave `share` of the time this one has
+        left from now to the legs after it — the same start, an earlier stop. 0 leaves
+        nothing (this budget itself)."""
+        share = min(1.0, max(0.0, float(share)))
+        if share <= 0.0:
+            return self
+        now = time.monotonic()
+        return PassBudget(self.started, now + max(0.0, self.stop_after - now) * (1.0 - share))
+
+    def part(self, entries: int) -> PassBudget:
+        """The budget of one of `entries` entries still to be served in what is left: an
+        equal part of the time from now, so an entry that needs hours cannot take the
+        turn of the ones behind it."""
+        now = time.monotonic()
+        return PassBudget(
+            self.started, now + max(0.0, self.stop_after - now) / max(1, int(entries))
+        )
+
 
 def pass_budget(started: float | None = None) -> PassBudget:
     started = time.monotonic() if started is None else started

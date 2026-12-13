@@ -1463,6 +1463,11 @@ class CodeSettings(BaseModel):
     # deadline) the commit phase leaves to the walk (reconcile heal,
     # extractor re-chunk). 0 = commits may take it all.
     code_ingest_walk_budget_share: float = 0.3
+    # Share of the time the pass has left once its commits are done that the first-index
+    # (bootstrap) legs leave to the walk and the documents leg, while an entry owes either.
+    # Each first index also takes an equal part of what its leg has, so the first entry's
+    # hours of work never starve the next or the walk. 0 = the bootstrap legs may take it all.
+    code_ingest_walk_leg_share: float = Field(default=0.5, ge=0.0, lt=1.0)
     # Files per round in the walk, the bootstrap slice and a commit's file
     # list; a round prefetches its per-file resolution reads in two
     # statements. 0 = per-file reads.

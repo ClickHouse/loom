@@ -212,17 +212,26 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
         if plan is not None:
             plans.append(plan)
     await ingest_round_robin(plans, result, commit_budget)
+    # The first indexes take the time the commits left, less what the walk and the documents
+    # are owed: a first index is hours of slices, and the pass's whole budget in the one
+    # entry that comes first starved the next first index and the heal for every pass.
+    later_legs_owed = any(p.walk or p.documents for p in plans)
     for leg, run, owing in (
         ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
         ("walk", _walk_leg, [p for p in plans if p.walk]),
         ("documents", _documents_leg, [p for p in plans if p.documents]),
     ):
+        first_index = leg == "bootstrap"
+        leg_budget = budget
+        if first_index and later_legs_owed:
+            leg_budget = budget.leave(settings.code_ingest_walk_leg_share)
         await _run_leg(
             result,
-            budget,
+            leg_budget,
             rotate_to(owing, starts.get(leg, ""), key=lambda p: cut_key(p.cfg)),
             leg,
             run,
+            equal_parts=first_index,
         )
     for plan in plans:
         pass_context.set_namespace(plan.cfg.namespace)
@@ -262,9 +271,13 @@ async def _run_leg(
     plans: list[RepoPass],
     leg: str,
     run: Any,
+    *,
+    equal_parts: bool = False,
 ) -> None:
     """One leg over the entries that owe it, the budget checked before each;
-    an entry's failure is recorded, never fatal."""
+    an entry's failure is recorded, never fatal. With `equal_parts` each entry runs under
+    an equal part of the time the leg has left (`PassBudget.part`), so one entry's long
+    work leaves the entries behind it their turn."""
     for i, plan in enumerate(plans):
         if budget.exhausted():
             for unserved in plans[i:]:
@@ -285,7 +298,7 @@ async def _run_leg(
             with customer.for_org(
                 plan.cfg.org, namespace=plan.cfg.namespace, subject=current_caller()[0]
             ):
-                await run(plan, result, budget)
+                await run(plan, result, budget.part(len(plans) - i) if equal_parts else budget)
         except customer.HOLDS:
             # a held call is no failure: the leg runs once the org is back
             result.held(plan.cfg)

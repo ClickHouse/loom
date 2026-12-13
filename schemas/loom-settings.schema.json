@@ -1518,6 +1518,13 @@
           "type": "number",
           "description": "Share of the ingest pass budget (`code_ingest_pass_budget_fraction` of the deadline) the commit phase leaves to the walk (reconcile heal, extractor re-chunk). 0 = commits may take it all."
         },
+        "code_ingest_walk_leg_share": {
+          "default": 0.5,
+          "exclusiveMaximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Share of the time the pass has left once its commits are done that the first-index (bootstrap) legs leave to the walk and the documents leg, while an entry owes either. Each first index also takes an equal part of what its leg has, so the first entry's hours of work never starve the next or the walk. 0 = the bootstrap legs may take it all."
+        },
         "code_intel_enabled": {
           "default": true,
           "type": "boolean",

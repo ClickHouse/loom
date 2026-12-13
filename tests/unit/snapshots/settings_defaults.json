@@ -262,6 +262,7 @@
  "code_ingest_sibling_text_ttl_s": 600.0,
  "code_ingest_slice_share": 0.5,
  "code_ingest_walk_budget_share": 0.3,
+ "code_ingest_walk_leg_share": 0.5,
  "code_intel_enabled": true,
  "code_jit_risk_max_age_days": 183,
  "code_jit_risk_refit_interval_s": 604800,
