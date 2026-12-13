@@ -21,8 +21,11 @@ ones ordinary data reads above zero (`ABOVE_ZERO_ON_ORDINARY_DATA`).
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -139,6 +142,9 @@ ABOVE_ZERO_ON_ORDINARY_DATA = {
     "loom.integrity.tombstone_status_drift",
     "loom.integrity.active_past_valid_to",
 }
+# Left out too: the relink pass that counts these links them.
+FIXED_BY_THEIR_PASS = {"loom.integrity.graph_facts_unlinked"}
+RULES = ROOT / "deploy" / "helm" / "loom" / "rules" / "workers.rules.yaml"
 
 
 def test_descriptions_say_what_ordinary_data_reads() -> None:
@@ -148,10 +154,21 @@ def test_descriptions_say_what_ordinary_data_reads() -> None:
     src = METRICS.read_text()
     for gauge in INVARIANT_GAUGES:
         idx = src.index(f'name="{gauge}"')
-        block = src[idx : idx + 600]
+        # Up to the next gauge, whose description must not answer for this one.
+        block = src[idx:].split("meter.create_observable_gauge", 1)[0]
         expected = (
             "Reads above 0 on ordinary data"
             if gauge in ABOVE_ZERO_ON_ORDINARY_DATA
             else "Should be 0"
         )
         assert expected in block, f"{gauge}'s description must say {expected!r}"
+
+
+def test_the_alert_rule_reads_every_gauge_that_should_be_0() -> None:
+    """A gauge that reads above 0 on ordinary data would keep the rule firing, and an
+    invariant whose gauge it leaves out would break with no alert."""
+    (group,) = yaml.safe_load(RULES.read_text(encoding="utf-8"))["groups"]
+    (rule,) = [r for r in group["rules"] if r.get("alert") == "LoomIntegrityInvariantBroken"]
+    read = set(re.findall(r"loom_integrity_(\w+)_ratio", rule["expr"]))
+    should_be_0 = set(INVARIANT_GAUGES) - ABOVE_ZERO_ON_ORDINARY_DATA - FIXED_BY_THEIR_PASS
+    assert read == {g.removeprefix("loom.integrity.") for g in should_be_0}
