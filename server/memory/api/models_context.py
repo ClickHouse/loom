@@ -154,7 +154,7 @@ class ContextPackInput(_Identity):
 
 
 class ScopedEnded(BaseModel):
-    # How many ended, and the keys of the newest five.
+    # How many ended, and the newest five distinct keys.
     count: int = 0
     keys: list[str] = Field(default_factory=list)
 

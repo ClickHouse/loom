@@ -40,10 +40,10 @@ from server.memory.api.models_search import (
     MemoryAggregateOutput,
     _AggregateRow,
 )
-from server.memory.app import scope_ended
+from server.memory.app import scope_ended, serve_line
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
 from server.memory.app.provenance import writer_actor
-from server.memory.app.serve_line import current_serve_line, person_label
+from server.memory.app.serve_line import person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
 from server.memory.domain import memory_stage
 from server.memory.domain import trust as _trust
@@ -511,8 +511,7 @@ async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
         for e in today:
             e.fact_scope_ended = True
     else:
-        line = await current_serve_line(input.org, input.namespace)
-        await scope_ended.mark_ended(input.org, input.namespace, today, line, op="memory.list")
+        await serve_line.mark_ended(input.org, input.namespace, today, op="memory.list")
     return out
 
 

@@ -302,8 +302,9 @@ after it was written, as the code namespace's pull request history records it; a
 request from a fork ends nothing. An ended memory
 keeps its content and history. The automatic surfaces stop serving a branch memory on
 its branch once the branch merged. `memory.search`, `memory.list` and `loom_search`
-with `include_scoped` mark it with `fact_scope_ended`, and a search hit reads `(session
-ended)` or `(branch feat/x merged)`; another session's memory that has not ended reads
+with `include_scoped` mark it with `fact_scope_ended`, and a search hit, in `reader_block`
+too, reads `(session ended)` or `(branch feat/x merged)`; another session's memory that
+has not ended reads
 `(applies to: session of 12 Dec, "fix flaky test")`, with the goal of that session's
 newest run when the run is on the record and the caller may read that user's rows.
 `memory.list` takes `applies: "ended"` to list the ended ones, and the coding plugins

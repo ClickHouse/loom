@@ -429,6 +429,30 @@ async def test_weekly_count_since(world: World, monkeypatch: pytest.MonkeyPatch)
     assert len(world.ch.calls) == calls
 
 
+async def test_weekly_keys_are_distinct(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each session writes a session key again, under its own row: the weekly count counts
+    every row that ended and names each key once, newest first."""
+    world.runs.update({"s-a": _run(72), "s-b": _run(48)})
+    world.memory = [
+        {
+            "memory_key": key,
+            "session_id": sid,
+            "lineage": sid,
+            "tags": ["scope:session"],
+            "created_at": NOW - timedelta(days=days),
+        }
+        for key, sid, days in (
+            ("test_policy_this_session", "s-b", 2),
+            ("release_notes", "s-a", 3),
+            ("test_policy_this_session", "s-a", 4),
+        )
+    ]
+    monkeypatch.setattr(scope_ended, "session_owner", lambda: "human:dana@example.com")
+    out = await scope_ended.scoped_ended("o", "ns", NOW - timedelta(days=7))
+    assert out is not None and out.count == 3
+    assert out.keys == ["test_policy_this_session", "release_notes"]
+
+
 async def test_applies_ended_params(world: World) -> None:
     world.runs.update({"s-ended": _run(48), "s-open": _run(1, active=1)})
     world.merges["feat/x"] = NOW - timedelta(days=3)
@@ -663,6 +687,71 @@ async def test_search_op_labels_ended(world: World, monkeypatch: pytest.MonkeyPa
     )
     assert [e.fact_scope_ended for e in listed.entries] == [True]
     assert len(world.ch.calls) == calls
+
+
+async def test_search_op_reader_block_says_ended(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The search renders `reader_block` before the op marks its hits: a hit the op labels
+    is rendered again, so the block says what the hit says."""
+    from server.memory.app.search import handler, output
+
+    world.runs["s-old"] = _run(48)
+    world.merges["feat/x"] = NOW - timedelta(days=2)
+
+    async def search(settled: MemorySearchInput) -> MemorySearchOutput:
+        hits = [
+            _hit("old_note", ["scope:session"], "s-old"),
+            _hit("branch_note", BRANCH_TAGS),
+            _hit("everywhere", []),
+        ]
+        serve_line.mark_hits("o", hits, await serve_line.current_serve_line("o", "ns"))
+        # as `_build_search_output` and `_finish_search_output` leave it
+        found = MemorySearchOutput(results=hits, embedding_model="fake")
+        found._reader_rows = tuple(hits)
+        found._settled_input = settled
+        found.reader_block = output._reader_block(hits, settled)
+        assert "(branch feat/x only)" in found.reader_block
+        return found
+
+    monkeypatch.setattr(handler, "handle_memory_search", search)
+    monkeypatch.setattr(handler.scan_ceiling, "refuse_search", lambda *_a: None)
+    out = await handler.handle_memory_search_op(
+        MemorySearchInput(org="o", namespace="ns", agent="a", query="flaky", render="reader")
+    )
+    assert [h.fact_scope_label for h in out.results] == [
+        "(session ended)",
+        "(branch feat/x merged)",
+        "",
+    ]
+    block = out.reader_block
+    assert "(session ended) text of old_note" in block
+    assert "(branch feat/x merged) text of branch_note" in block
+    assert "only)" not in block and "applies to" not in block
+    assert "text of everywhere" in block
+
+
+async def test_line_read_only_for_a_scoped_item(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the repository and branch headers the plugins send, an answer with no session
+    or branch item reads no merge: the line is read only when an item can be marked."""
+    world.merges["feat/y"] = NOW - timedelta(days=1)
+    set_request_repo(REPO_TAG)
+    set_request_branch("feat/y")
+    monkeypatch.setattr(serve_line, "session_owner", lambda: "")
+    everywhere = _hit("everywhere", ["topic"])
+    person = _hit("theirs", ["scope:person", "person:0123456789abcdef"])
+    assert not await serve_line.mark_ended("o", "ns", [everywhere, person], op="memory.search")
+    hits = [everywhere, person]
+    await serve_line.drop_off_line_search_hits("o", "ns", hits, include_scoped=True)
+    assert len(hits) == 2
+    assert not world.ch.calls
+
+    # A session item reads the line, and the merge of its branch with it.
+    old = _hit("old_note", ["scope:session"], "s-old")
+    assert not await serve_line.mark_ended("o", "ns", [everywhere, old], op="memory.search")
+    assert len(world.ch.statements("FROM loom.code_pr_history")) == 1
 
 
 async def test_goal_hidden_outside_read_scope(

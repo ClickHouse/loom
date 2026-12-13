@@ -57,7 +57,7 @@ _merged: TtlCache[tuple[str, str, str], datetime | None] = TtlCache(
 # The merge reads running now, by (org, code namespace, branches): the sections of one
 # context.pack ask for the request's branch together, and share one read.
 _reading: dict[tuple[str, str, tuple[str, ...]], asyncio.Task[dict[str, datetime | None]]] = {}
-# How many keys of ended rows the weekly count names.
+# How many distinct keys of ended rows the weekly count names.
 _KEYS_SHOWN = 5
 
 
@@ -196,13 +196,13 @@ def _goal(runs: Sequence[tuple[str, SessionRuns]], session: str, lineage: str) -
 
 async def mark_ended(
     org: str, namespace: str, items: Sequence[Any], line: ServeLine, *, op: str
-) -> None:
+) -> bool:
     """Set `fact_scope_ended` on each session or branch item (search hits of `namespace`
     unless they name their own, or entries of its list) that is off `line` and has
     ended, and on a search hit the label that says so: `(session ended)`, `(branch <b>
-    merged)`, or for a session that has not ended its day and goal. Reads nothing when no
-    such item is off the line; at most one runs read per namespace and one merge read per
-    code namespace."""
+    merged)`, or for a session that has not ended its day and goal. Whether it set a
+    label. Reads nothing when no such item is off the line; at most one runs read per
+    namespace and one merge read per code namespace."""
     sessions: dict[str, dict[str, list[tuple[Any, str]]]] = {}  # ns -> lineage -> items
     branches: dict[str, list[tuple[Any, tuple[str, str], datetime | None]]] = {}  # ns -> items
     for item in items:
@@ -217,6 +217,7 @@ async def mark_ended(
             sessions.setdefault(ns, {}).setdefault(lineage, []).append((item, session))
         else:
             branches.setdefault(ns, []).append((item, _branch_pair(tags), created_at))
+    labelled = False
     try:
         now = naive_utc_now()
         for ns, by_lineage in sessions.items():
@@ -226,7 +227,8 @@ async def mark_ended(
             for lineage, held in by_lineage.items():
                 ended = _ended_at(runs[lineage], now) is not None
                 for item, session in held:
-                    _mark_session(item, ended=ended, goal=_goal(runs[lineage], session, lineage))
+                    goal = _goal(runs[lineage], session, lineage)
+                    labelled |= _mark_session(item, ended=ended, goal=goal)
         for ns, held_branches in branches.items():
             merges = await _merges(org, ns, {pair for _, pair, _ in held_branches})
             for item, pair, created_at in held_branches:
@@ -237,20 +239,25 @@ async def mark_ended(
                         item.fact_scope_label = served_label.scope_label(
                             "branch", here=False, branch=item.fact_branch, ended=True
                         )
+                        labelled = True
     except Exception as e:  # noqa: BLE001 — an unread end leaves the rows labelled as not ended
         degradations.partial(op, "fact_scope_unverified", e)
+    return labelled
 
 
-def _mark_session(item: Any, *, ended: bool, goal: str) -> None:
+def _mark_session(item: Any, *, ended: bool, goal: str) -> bool:
+    """Mark a session item; whether that set its label."""
     item.fact_scope_ended = ended
-    if isinstance(item, _MemorySearchHit) and (ended or goal):
-        item.fact_scope_label = served_label.scope_label(
-            "session",
-            here=False,
-            ended=ended,
-            written=served_label.written_day(parse_iso_dt(item.created_at)),
-            goal=goal,
-        )
+    if not (isinstance(item, _MemorySearchHit) and (ended or goal)):
+        return False
+    item.fact_scope_label = served_label.scope_label(
+        "session",
+        here=False,
+        ended=ended,
+        written=served_label.written_day(parse_iso_dt(item.created_at)),
+        goal=goal,
+    )
+    return True
 
 
 async def ended_filter(
@@ -290,9 +297,10 @@ async def ended_filter(
 
 async def scoped_ended(org: str, namespace: str, since: datetime) -> ScopedEnded | None:
     """How many of the caller's session and branch rows of the request's repository,
-    inside its read scope, ended between `since` and now, newest first, with the keys of
-    the first few. Zero with no caller to name; None when a read failed (noted as
-    partial), so the caller asks again."""
+    inside its read scope, ended between `since` and now, newest first, with the first few
+    distinct keys: each session writes a session key again, under its own row. Zero with
+    no caller to name; None when a read failed (noted as partial), so the caller asks
+    again."""
     try:
         actors = sorted({a for a in (session_owner(), writer_actor()) if a})
         if not actors:
@@ -324,7 +332,7 @@ async def scoped_ended(org: str, namespace: str, since: datetime) -> ScopedEnded
             done = at is not None and since <= at and r.created_at <= at
         if done:
             ended.append(r.memory_key)
-    return ScopedEnded(count=len(ended), keys=ended[:_KEYS_SHOWN])
+    return ScopedEnded(count=len(ended), keys=list(dict.fromkeys(ended))[:_KEYS_SHOWN])
 
 
 def _branch_pair(tags: Sequence[str]) -> tuple[str, str]:

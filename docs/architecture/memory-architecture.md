@@ -2806,8 +2806,10 @@ person. Tags match as stored, case-sensitively.
   another lineage is off the line already. The explicit reads label what ended:
   `mark_ended` runs after the `memory.search` and `memory.list` ops (not
   `procedure.list`, which lists through the list handler) and `loom_search` with
-  `include_scoped`, sets `fact_scope_ended` and, on a search hit, the label
-  `(session ended)` or `(branch <b> merged)`; a session that has not ended reads
+  `include_scoped`, reads the request's line only when an item is kept for a session or
+  a branch, sets `fact_scope_ended` and, on a search hit, the label
+  `(session ended)` or `(branch <b> merged)` (the `memory.search` op renders its
+  `reader_block` again when a label changed); a session that has not ended reads
   `(applies to: session of 12 Dec, "<goal>")`, the goal of its newest run, cleaned and cut
   to 40 characters, only when that run is on the record and its user is in the caller's
   read scope. `memory.list`'s `applies: "ended"` resolves the namespace's ended lineages
@@ -2818,9 +2820,9 @@ person. Tags match as stored, case-sensitively.
   `known_version` it matches in full. A startup `context.pack` that names
   `scoped_ended_since` answers `scoped_ended` (how many of the caller's session and
   branch rows of the request's repository, inside its read scope, ended since then, and
-  the first five keys), which the plugins print as a weekly attention line naming the
-  keys that fit it; the count runs beside the sections but is not one, so a deadline that
-  cuts it leaves the pack whole and answers no count. Runs are read through
+  the first five distinct keys), which the plugins print as a weekly attention line
+  naming the keys that fit it; the count runs beside the sections but is not one, so a
+  deadline that cuts it leaves the pack whole and answers no count. Runs are read through
   `agent_runs`' `session_id` bloom index, a thousand sessions a statement, each session
   under the id its rows store and lowercased; each read is cached a minute per session
   or branch, and a read that fails ends nothing, answers no weekly count and notes

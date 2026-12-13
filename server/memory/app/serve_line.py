@@ -119,11 +119,21 @@ async def drop_off_line_search_hits(
     """`loom_search`'s memory hits, in place: the ones off the request's line leave
     unless the call asked for `include_scoped`, which serves them labelled, an ended one
     as ended."""
-    line = await current_serve_line(org, namespace)
     if include_scoped:
-        await scope_ended.mark_ended(org, namespace, hits, line, op="search.query")
+        await mark_ended(org, namespace, hits, op="search.query")
     else:
+        line = await current_serve_line(org, namespace)
         drop_out_of_line(hits, line, op="search.query", surface="loom_search")
+
+
+async def mark_ended(org: str, namespace: str, items: Sequence[Any], *, op: str) -> bool:
+    """`scope_ended.mark_ended` on the request's line, which is read (its branch's merge
+    with it) only when an item is kept for a session or a branch, the only items marked.
+    Whether it set a label."""
+    if not any(item.fact_scope in ("session", "branch") for item in items):
+        return False
+    line = await current_serve_line(org, namespace)
+    return await scope_ended.mark_ended(org, namespace, items, line, op=op)
 
 
 def _owner_label(org: str, tags: Sequence[str], actor: str, person: str) -> str:
