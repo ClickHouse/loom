@@ -27,6 +27,7 @@ from server.knowledge.domain.access_list import AccessList
 from server.knowledge.store import source_candidates
 from server.memory.api.models_lifecycle import MemoryStackInput, _StackEntry
 from server.memory.app import stack
+from server.observability import degradations
 from server.settings import settings
 from tests.unit.test_knowledge_search_synced_from import _address, _copy, _state, _Store
 
@@ -276,7 +277,7 @@ async def test_a_copy_only_the_mixed_selection_holds_is_served_with_its_source_s
 
 async def test_the_procedures_and_the_knowledge_section_run_together(world, monkeypatch):
     """A stack that matches procedures collects its knowledge beside them, so the
-    knowledge section's reads add no time after the procedures. The procedures here end
+    knowledge section's reads run beside the procedure match. The procedures here end
     only once the knowledge section's first search has begun. Fails when the two run one
     after the other: the procedures wait out their bound. The entries keep their order,
     the procedure ahead of the knowledge."""
@@ -306,6 +307,28 @@ async def test_the_procedures_and_the_knowledge_section_run_together(world, monk
     values = [entry.value for entry in checked.output.entries]
     assert values == ["prefix", "matched", "private", "first-a"]
     assert world.state.queries == [2, 8]
+
+
+@pytest.mark.parametrize(
+    "asked", [{"seed_query": "", "procedure_limit": 3}, {"procedure_limit": 0}]
+)
+async def test_a_stack_that_asks_for_no_procedure_matches_none(monkeypatch, asked):
+    """The procedure section holds its own condition, so the stack collects it beside the
+    knowledge whatever the request asks: with no `seed_query`, or a `procedure_limit` of
+    0, it matches no procedure and notes nothing. Fails when the section leaves the
+    condition to its caller: the match refuses its input and the stack is noted
+    `procedures_dropped`."""
+    matched = []
+
+    async def match(match_input):
+        matched.append(match_input)
+        raise RuntimeError("no match is asked for")
+
+    monkeypatch.setattr("server.memory.app.procedure.handle_procedure_match", match)
+    fill = stack._StackFill(budget=1000)
+    with degradations.scoped() as noted:
+        await stack._stack_procedures(request().model_copy(update=asked), fill)
+    assert (matched, fill.entries, noted) == ([], [], [])
 
 
 async def test_optional_wider_failure_keeps_the_first_ordinary_pass_without_retry(world, caplog):

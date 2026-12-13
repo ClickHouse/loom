@@ -348,7 +348,10 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
 async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
     """Section 4 (optional): matched procedures via procedure.match. Only when
     seed_query is set — the recall-excerpt fallback is too vague for
-    procedural matching to be worth the embed + cosine."""
+    procedural matching to be worth the embed + cosine — and `procedure_limit` is
+    above 0."""
+    if not (input.seed_query and input.procedure_limit > 0):
+        return
     try:
         from server.memory.api.models_procedure import ProcedureMatchInput
         from server.memory.app.procedure import handle_procedure_match, own_procedures
@@ -388,10 +391,6 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
     except Exception as e:  # noqa: BLE001 — a failed procedure section must not fail the stack
         degradations.partial("memory.stack", "procedures_dropped", e)
         log.warning("memory.stack: procedure.match fan-out failed (non-fatal): %s", e)
-
-
-async def _no_section() -> None:
-    """A section the request did not ask for."""
 
 
 async def _stack_knowledge(
@@ -525,10 +524,7 @@ async def run_checked_stack(input: MemoryStackInput, plan: ReadPlan) -> CheckedS
             # The procedures fill the stack and the knowledge is rendered after them; the
             # two read nothing of each other, so they are collected together.
             _, knowledge = await asyncio.gather(
-                _stack_procedures(input, fill)
-                if input.seed_query and input.procedure_limit > 0
-                else _no_section(),
-                _stack_knowledge(input, seed, plan),
+                _stack_procedures(input, fill), _stack_knowledge(input, seed, plan)
             )
         # held as it stands, with its groups and `unkeepable` mark
         return CheckedStack(fill, knowledge, plan.marked, degradations.hold(noted))
