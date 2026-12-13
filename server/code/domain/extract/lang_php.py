@@ -98,8 +98,9 @@ _FILE_DIRS = frozenset({"__DIR__", "dirname(__FILE__)"})
 # so it is read for `_FILE_DIRS` only up to a width past `dirname( __FILE__ )`
 # not a setting: it bounds what a crafted file costs
 _MAX_FILE_DIR_BYTES = 64
-# a parameter list holds the functions declared in its default values, so a signature reads
-# its first bytes only: `MAX_SIGNATURE` characters and the whitespace `squash` drops
+# a parameter list holds the functions declared in its default values, and a union return
+# type can run the file's length, so each is read from its first bytes only: `MAX_SIGNATURE`
+# characters and the whitespace `squash` drops
 # not a setting: it bounds what a crafted file costs, and changing it changes stored ids
 _MAX_PARAMS_BYTES = 4 * MAX_SIGNATURE
 # a group repeats its prefix in every name it holds, so a long prefix is copied once per name
@@ -255,19 +256,21 @@ class _PhpWalk(LaneWalk):
             self.text(name),
             KIND_FUNCTION,
             frame,
-            signature=self._signature(params),
+            signature=self._bounded_text(params),
             has_body=node.child_by_field_name("body") is not None,
-            return_type=squash(self.text(returns)) if returns is not None else "",
+            return_type=self._bounded_text(returns),
             doc=self.doc_above(),
         )
 
-    def _signature(self, params: Any) -> str:
-        """A parameter list's text, whitespace collapsed, read from its first
-        `_MAX_PARAMS_BYTES` bytes: `declare` keeps `MAX_SIGNATURE` characters of it."""
-        if params is None:
+    def _bounded_text(self, node: Any) -> str:
+        """A parameter list's or a return type's text, whitespace collapsed and cut at
+        `MAX_SIGNATURE` characters, read from its first `_MAX_PARAMS_BYTES` bytes; '' for no
+        node."""
+        if node is None:
             return ""
-        end = min(params.end_byte, params.start_byte + _MAX_PARAMS_BYTES)
-        return squash(self.source[params.start_byte : end].decode("utf-8", "replace"))
+        end = min(node.end_byte, node.start_byte + _MAX_PARAMS_BYTES)
+        text = self.source[node.start_byte : end].decode("utf-8", "replace")
+        return squash(text)[:MAX_SIGNATURE]
 
     def _named(self, ref: Any, aliases: dict[str, str]) -> tuple[Any, str]:
         """The name node a class or function reference ends in, and the name it binds: an

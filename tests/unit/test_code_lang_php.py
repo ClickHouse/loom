@@ -170,6 +170,13 @@ def test_doc_comment_return_type_and_attribute_lines() -> None:
     assert (by_name["make"].return_type, by_name["__construct"].return_type) == ("static", "")
 
 
+def test_a_return_type_is_cut_as_a_signature_is() -> None:
+    union = "A" + "|A" * 100_000
+    src = f"<?php\nfunction a(): {union} {{}}\nfunction b(): A  |  B {{}}\n".encode()
+    a, b = parse_php("lib/a.php", src).symbols
+    assert (a.return_type, b.return_type) == (union[:300], "A | B")
+
+
 def test_html_around_php_blocks_keeps_symbols_and_lines() -> None:
     src = b"""<!doctype html>
 <h1>Orders</h1>
