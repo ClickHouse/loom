@@ -3364,11 +3364,11 @@ answers 503 `BACKEND_UNAVAILABLE` and stores nothing.
 
 Every answer says what the call did:
 
-| Op                                  | `outcome`                                                                                               | `revision`                                                | `written`            |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | -------------------- |
-| `knowledge.add`, `knowledge.upsert` | `published`                                                                                             | the revision the call wrote                               | `true`               |
-| `knowledge.delete`                  | `deleted`, or `unchanged` when there was nothing to delete                                              | `0`                                                       | `true` for `deleted` |
-| `knowledge.update_metadata`         | `updated` when the title, description or tags changed or `reindex` rewrote the chunks, else `unchanged` | the live revision after the call: only `reindex` moves it | `true` for `updated` |
+| Op                                  | `outcome`                                                                                               | `revision`                                                                                    | `written`            |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | -------------------- |
+| `knowledge.add`, `knowledge.upsert` | `published`                                                                                             | the revision the call wrote                                                                   | `true`               |
+| `knowledge.delete`                  | `deleted`, or `unchanged` when there was nothing to delete                                              | `0`, or the live revision when a write of the previous build wrote the source again meanwhile | `true` for `deleted` |
+| `knowledge.update_metadata`         | `updated` when the title, description or tags changed or `reindex` rewrote the chunks, else `unchanged` | the live revision after the call: only `reindex` moves it                                     | `true` for `updated` |
 
 `knowledge.bulk_add` answers `outcomes`, one per entry in input order, each with the
 entry's `source_uri`, `outcome`, `revision` and `written`: `published`, `unchanged` for an
