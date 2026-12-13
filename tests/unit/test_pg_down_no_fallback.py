@@ -5,10 +5,11 @@ it never falls back to a ClickHouse-only path.
 Every memory.* and knowledge.* op of the registry is sent here (`BODIES`) or exempt with
 its reason (`EXEMPT`), so a new op fails the census until it is classified. ClickHouse
 answers a live shared copy, a matching chunk, a matching document and its clock, and the
-caller's open user-correction offers and correction events, so a demotion, a document
-search, a grep, a move and a user-correction decision reach the step that asks Postgres,
-and no other row. The only ClickHouse write allowed is a lease in `loom._migration_lock`,
-such as the per-key lease a write takes in ClickHouse, which the Postgres head replaces.
+caller's open user-correction offers, a correction event and a decline, so a demotion, a
+document search, a grep, a move and a user-correction decision reach the step that asks
+Postgres, and no other row. The only ClickHouse write allowed is a lease in
+`loom._migration_lock`, such as the per-key lease a write takes in ClickHouse, which the
+Postgres head replaces.
 """
 
 from __future__ import annotations
@@ -379,8 +380,8 @@ _OFFERS = [
     }
     for group, stated_key in ((_GROUP, ""), (_STATED_GROUP, "k"))
 ]
-# A served correction of `k`, answered to the read of the rows a dismiss or an undecline
-# rewrites.
+# A served correction of `k`, answered to the dismiss's read of the rows it rewrites. Its
+# claim stops the dismiss at the refusal probe that blanks forgotten text.
 _EVENT = user_corrections.event_row(
     org="o",
     namespace="n",
@@ -392,6 +393,17 @@ _EVENT = user_corrections.event_row(
     claim="uses npm",
     memory_key="k",
     served=1,
+)
+# The caller's decline of the offer, answered to the undecline's read. A decline holds a
+# subject and no text, so the undecline reaches the refusal fence of the insert.
+_DECLINE = user_corrections.event_row(
+    org="o",
+    namespace="n",
+    kind="decline",
+    group_key=_GROUP,
+    event_id="d",
+    observed_at=datetime(2026, 1, 1),
+    subject="package manager",
 )
 _CHUNK = {
     "namespace": "n",
@@ -414,8 +426,8 @@ _CHUNK = {
 def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     """A Postgres-authority server whose Postgres refuses every connection, over a
     ClickHouse that answers a live shared copy, a chunk, a document, its clock, the
-    caller's open user-correction offers and a correction event, and no other row, and
-    records each call."""
+    caller's open user-correction offers, a correction event and a decline, and no other
+    row, and records each call."""
     import asyncpg
 
     from server.transport import http as http_mod
@@ -439,6 +451,8 @@ def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
         .on(re.compile(r"revision, content\s+FROM loom\.documents FINAL"), [_DOCUMENT])
         .on("toUnixTimestamp64Milli(now64(3))", [{"cutoff_ms": 1_767_225_600_000}])
         .on("HAVING n >= 2 AND accepted = 0", _OFFERS)
+        # The undecline's read; the next route's needle matches it too.
+        .on("kind = 'decline' AND (subject", [_DECLINE])
         .on("dismissed_by, version FROM loom.memory_user_corrections FINAL", [_EVENT])
     )
     monkeypatch.setattr(ch, "_ch", recording)
