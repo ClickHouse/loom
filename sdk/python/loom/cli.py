@@ -8,7 +8,7 @@ with only the SDK installed; the server's `loom` command hands these commands to
 
   loom call grants.pending_for_me
   loom call grants.approve namespace=support subject=bob@example.com decision=approve
-  loom call memory.search query="deploy window" top_k:=5 --namespace support
+  loom call memory.search query="deploy window" top_k=5 --namespace support
   loom call /v1/me/service_accounts
   loom call /v1/me/service_accounts.create --data '{"name": "ci", "namespaces": ["support"]}'
 
@@ -72,9 +72,31 @@ for every repository you can read, a repository group or one repository
 (`loom agent-use --help`).
 
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
-token (`--org`, `--namespace` override). A path starting with `/` is sent as
-given: GET without a body, POST with one. `key=value` sends text as it is;
-`key:=json` sends a JSON value (`top_k:=5`, `tags:='["a"]'`, `pinned:=true`).
+token (`--org`, `--namespace` override). Its fields are typed from the op table of
+the installed SDK. `name=text` sends a number or a boolean where the field takes
+only that (`top_k=5`, `explain=true`; the booleans are `true` and `false`) and the
+text as typed where it takes text (`memory_key=2024` stays text). A list field
+takes one token per element (`tags=a tags=b`), and `lines.start=10` sets the key
+`start` inside the object `lines`. `name:=json` sends a JSON value and replaces what
+the body holds there (`tags:='["a"]'`); an object or a list of objects is written
+that way. `value=@notes.txt` reads the text from a file, less one trailing newline,
+and `value=@-` reads it from standard input, which one field or `--data -` may read;
+`name:=@file` reads JSON. A text that starts with `@` is written as JSON
+(`name:='"@x"'`). A text another program supplies is passed as JSON (`name:=`) or in
+`--data`, never as `name=$TEXT`, which reads a file when the text starts with `@`.
+`--data` is the body the fields are applied to: a field wins over it, a list field
+appends to its list, and its keys are sent as given. A name the op lacks, a field
+that is not a list given twice, and text where the field takes a number, a boolean
+or JSON are refused before any request (exit 2); a field this SDK does not know goes
+in `--data`.
+
+A path starting with `/` is sent as given: GET without a body, POST with one. Its
+`key=value` sends text as it is and `key:=json` a JSON value: nothing is typed, read
+from a file or checked.
+
+A field the server served the call without is named on standard error after the
+answer: `not applied by the server: <field>`.
+
 `--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so
 the run lists what the call read; it adds nothing to the body and filters nothing.
 `--show-request-id` prints `request-id: <id>` on standard error after the answer:
@@ -105,10 +127,12 @@ from loom import (
     cli_corrections,
     cli_curator,
     cli_docs,
+    cli_fields,
     cli_history,
     cli_instructions,
     cli_memory,
     cli_namespace,
+    cli_output,
     cli_proposals,
     cli_repo_groups,
     cli_skill,
@@ -181,8 +205,36 @@ def _body(args: argparse.Namespace) -> dict[str, Any] | None:
     body = json.loads(data) if data else {}
     if not isinstance(body, dict):
         raise ValueError("--data must be a JSON object")
-    body.update(dict(args.fields))
+    target = args.target or ""
+    if target.startswith("/"):
+        # A route is sent as given: its fields are untyped and no name is checked.
+        body.update(dict(map(_field, args.fields)))
+    elif target in OPS:
+        body = cli_fields.build_body(target, args.fields, body, stdin_taken=args.data == "-")
     return body if (args.data or args.fields) else None
+
+
+def _take_tokens(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, extra: list[str]
+) -> None:
+    """Take the arguments argparse left over. Field tokens may follow options
+    (`--namespace x query=…`), for `loom call` and for a command that declares the op
+    its tokens belong to (`set_defaults(tokens_op=...)`); anything else left over is a
+    mistake. Sets `args.body` for `call` and `args.token_fields` for such a command."""
+    tokens_op = getattr(args, "tokens_op", None)
+    takes = args.cmd == "call" or tokens_op is not None
+    if extra and (not takes or any(x.startswith("-") for x in extra)):
+        parser.error(f"unrecognized arguments: {' '.join(extra)}")
+    try:
+        if args.cmd == "call":
+            args.fields = [*args.fields, *extra]
+            args.body = _body(args)
+        elif tokens_op is not None:
+            args.token_fields = cli_fields.build_body(tokens_op, extra)
+    except (cli_fields.FieldError, argparse.ArgumentTypeError) as e:
+        parser.error(str(e))
+    except (ValueError, OSError) as e:
+        parser.error(f"--data: {e}")
 
 
 def _server(args: argparse.Namespace) -> str | None:
@@ -542,25 +594,42 @@ def _run(args: argparse.Namespace) -> int:
         elif args.list:
             _list_ops()
         else:
-            if not args.target or not (args.target.startswith("/") or args.target in OPS):
-                what = (
-                    f"unknown operation {args.target!r}" if args.target else "name an op or a /path"
-                )
-                print(f"loom call: {what} (`loom call --list` lists the ops)", file=sys.stderr)
-                return 2
-            result, request_id = asyncio.run(_call(args))
-            if result is not None:
-                print(json.dumps(result, indent=2, default=str))
-            if args.show_request_id and request_id:
-                # After the answer, and on standard error: a script reads the answer alone.
-                sys.stdout.flush()
-                print(f"request-id: {request_id}", file=sys.stderr)
-            if hint := answer_hint(args.target, result):
-                print(hint, file=sys.stderr)
+            return _run_call(args)
     # A declared command's capsule withholds an answer it cannot observe.
     except (LoomError, httpx.HTTPError, ValueError, OSError, SessionProtectionUnavailable) as e:
         _report(args.cmd, e)
         return 1
+    return 0
+
+
+def _run_call(args: argparse.Namespace) -> int:
+    """`loom call <op | /path>`: the answer as JSON on standard output, then on standard
+    error the fields the server did not apply and, when asked, the request id."""
+    target = args.target
+    if not target:
+        print(
+            "loom call: name an op or a /path (`loom call --list` lists the ops)", file=sys.stderr
+        )
+        return 2
+    if not (target.startswith("/") or target in OPS):
+        print(
+            f"loom call: unknown operation {target!r}: `loom call --list` lists the ops this "
+            "SDK knows; an op of a newer server is called by its route, "
+            f"`loom call /v1/{target}`, which fills in and types nothing",
+            file=sys.stderr,
+        )
+        return 2
+    result, request_id = asyncio.run(_call(args))
+    if result is not None:
+        print(json.dumps(result, indent=2, default=str))
+    # After the answer, and on standard error: a script reads the answer alone.
+    sys.stdout.flush()
+    if ignored := cli_output.ignored_line(result):
+        print(ignored, file=sys.stderr)
+    if args.show_request_id and request_id:
+        print(f"request-id: {request_id}", file=sys.stderr)
+    if hint := answer_hint(target, result):
+        print(hint, file=sys.stderr)
     return 0
 
 
@@ -619,7 +688,9 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
         if name == "call":
             p.add_argument("target", nargs="?", help="an op name (memory.search) or a /path")
             p.add_argument(
-                "fields", nargs="*", type=_field, help="key=text or key:=json body fields"
+                "fields",
+                nargs="*",
+                help="name=text, name:=json, a.b=text or name=@file body fields",
             )
             p.add_argument("--data", help="a JSON body, @file, or - for stdin")
             p.add_argument("--org", help="org for an op (default: the token's)")
@@ -655,16 +726,8 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
         cli_agent_use,
     ):
         command.add_parser(sub)
-    # Fields may follow options (`--namespace x query=…`), which argparse
-    # leaves over; anything else left over is a mistake.
     args, extra = parser.parse_known_args(argv)
-    if extra and (args.cmd != "call" or any(x.startswith("-") for x in extra)):
-        parser.error(f"unrecognized arguments: {' '.join(extra)}")
-    if extra:
-        try:
-            args.fields = [*args.fields, *map(_field, extra)]
-        except argparse.ArgumentTypeError as e:
-            parser.error(str(e))
+    _take_tokens(parser, args, extra)
     if args.cmd == "login" and args.org == "":
         parser.error("--org needs an org")
     if args.cmd == "login" and args.wait is not None:
@@ -674,9 +737,4 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
             parser.error("--wait is a number of seconds, 0 or more")
     if args.cmd == "call" and args.run_id is not None and (args.target or "").startswith("/"):
         parser.error("--run-id labels an op call, not a /path")
-    if args.cmd == "call":
-        try:
-            args.body = _body(args)
-        except (ValueError, OSError) as e:
-            parser.error(f"--data: {e}")
     return run(args)
