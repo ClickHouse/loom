@@ -99,7 +99,16 @@ UNIT_COLUMNS = (
     "closed",
 )
 # the anchor worker's counts that mean a pass found work
-WORK = ("raised", "advanced", "returned", "baselined", "resolved", "reparsed", "gone", "busy")
+PASS_WORK_COUNTS = (
+    "raised",
+    "advanced",
+    "returned",
+    "baselined",
+    "resolved",
+    "reparsed",
+    "gone",
+    "busy",
+)
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _PR_SUFFIX = re.compile(r"\(#(\d+)\)\s*$")
 _PR_MERGE = re.compile(r"Merge pull request #(\d+)")
@@ -453,7 +462,7 @@ async def reach(org: str, ns: str, tip: str) -> None:
     for _ in range(ROUNDS_MAX):
         passes = [await doc_anchors.run_reconcile_pass(), await doc_anchors.run_pass()]
         checked = await repo.get_state(org, ns, CHECKED_MARK) == tip
-        idle = not any(p[k] for p in passes for k in WORK)
+        idle = not any(p[k] for p in passes for k in PASS_WORK_COUNTS)
         if idle and (checked or not await document_anchors.holds_live(org, ns)):
             return
     raise SystemExit(f"{ns}: the anchor worker was not idle at {tip[:12]} in {ROUNDS_MAX} rounds")

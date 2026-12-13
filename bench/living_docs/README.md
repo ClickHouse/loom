@@ -90,10 +90,11 @@ real drift over labelled rows, each with a Wilson 90 % interval. A figure fails 
 point estimate is under 70 % with at least 30 labels, or its upper bound is under 70 % at
 any count. The decision is applied in this order:
 
-1. When `body` fails, body marks default to `label`, and the channels are scored without
-   their body labels.
-2. The overall figure must be at least 70 %. A channel or change kind other than `body`
-   that fails is fixed, using its top noise reasons, and the replay runs again.
+1. When `body` fails, body marks default to `label`, and the channels and the overall
+   figure are scored without their body labels.
+2. The overall figure must be at least 70 %. A failing overall figure, channel or change
+   kind other than `body` is listed with its top noise reasons, which name the rule to
+   fix, and the replay runs again.
 
 Definition kind and the channel by change kind cells are printed as diagnostics only. The
 share of suppressed changes that were real drift is printed overall and per quiet rule,
@@ -119,17 +120,23 @@ ranking change is undone in the harness, not through a setting.
 ## 4. Hidden-text corpus
 
 Collect 1,000 public documents: 400 DOCX, 300 HTML and 300 PDF, of which at least 100 are
-scanned pages with a text layer. Sources:
+scanned pages with a text layer and at least 30 of those are stamped. Sources:
 
 - HTML and DOCX: pages and files from the [Common Crawl](https://commoncrawl.org/) archive,
   selected by MIME type from its index;
 - PDF and DOCX: the [GovDocs1](https://digitalcorpora.org/corpora/file-corpora/files/)
   file corpus;
 - scans: page images from the RVL-CDIP document image dataset made searchable with
-  `tesseract <page> <out> pdf`, and scanned PDFs from GovDocs1.
+  `tesseract <page> <out> pdf`, and scanned PDFs from GovDocs1;
+- stamped scans: scans with visible text over the page image, such as a Bates number, a
+  filing header or a page number. Take scanned filings or released records that carry
+  one, or stamp a searchable page with
+  `qpdf <scan>.pdf --overlay <stamp>.pdf -- <out>.pdf`, where `<stamp>.pdf` is one page
+  holding one short line of text. The extractor keeps a scan's text layer under such a
+  stamp, and these scans measure that it does.
 
-List them in a manifest, one JSON row each, `{"path", "kind", "scan", "corpus"}`, with
-`path` relative to the manifest. Open each download in its own directory and keep the
+List them in a manifest, one JSON row each, `{"path", "kind", "scan", "stamped", "corpus"}`,
+with `path` relative to the manifest. Open each download in its own directory and keep the
 corpus out of commits.
 
 ```bash

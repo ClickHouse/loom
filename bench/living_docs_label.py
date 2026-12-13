@@ -22,12 +22,12 @@ suppressed_labels.jsonl row's `label` to `would_have_been_real_drift` or `not_dr
 
 The decision rule (`decide`), in order:
   1. Body first. When the `body` marginal fails, BODY_MARKS_DEFAULT becomes `label` and the
-     release notes say so; the channels are then scored without labelled body marks,
-     which no longer demote, so one noisy kind is not counted twice.
+     release notes say so; the channels and the overall figure are then scored without
+     labelled body marks, which no longer demote, so one noisy kind is not counted twice.
   2. The overall figure and every other marginal. The release needs the overall point
-     estimate at 70 % or more, at any count; a channel or change kind that fails has its
-     rule fixed (its top noise reasons name what) and the replay is run again before the
-     release.
+     estimate at 70 % or more, at any count. The overall figure, a channel or a change
+     kind that fails is listed with its top noise reasons, which name the rule to fix,
+     and the replay is run again before the release.
 A marginal fails when its point estimate is under 70 % with at least FLOOR labels, or its
 Wilson upper bound is under 70 % at any count: a small marginal never fails on its point
 estimate alone. Definition kind and the crossed channel x change kind cells are printed as
@@ -247,18 +247,21 @@ def decide(labels: Sequence[Mapping[str, Any]], small: frozenset[str]) -> dict[s
         return marginal_rows(rows, field, value, small=f"{field}={value}" in small)
 
     body_fails = fails(rate_of(read(labels, "change_kind", "body")))
-    # labelled body marks no longer demote, so they no longer count against a channel
-    channel_rows = [r for r in labels if r["change_kind"] != "body"] if body_fails else labels
+    # labelled body marks no longer demote, so they no longer count against a channel or
+    # the overall figure
+    alarms = [r for r in labels if r["change_kind"] != "body"] if body_fails else labels
     scored = {
-        **{f"channel={c}": read(channel_rows, "channel", c) for c in CHANNELS},
+        **{f"channel={c}": read(alarms, "channel", c) for c in CHANNELS},
         **{f"change_kind={k}": read(labels, "change_kind", k) for k in CHANGE_KINDS},
     }
     marginals = {key: rate_of(rows) for key, rows in scored.items()}
-    overall = rate_of(r for r in labels if not r["top_up"])
+    uniform = [r for r in alarms if not r["top_up"]]
+    overall = rate_of(uniform)
     # the release needs the overall point estimate at BAR, whatever the count
     overall_fails = overall.point is None or overall.point < BAR
     # what to fix is read on the labels the failing figure was scored on
-    fix = {
+    fix = {"overall": top_reasons(uniform)} if overall_fails else {}
+    fix |= {
         key: top_reasons(scored[key])
         for key, rate in marginals.items()
         if key != BODY and fails(rate)
@@ -273,7 +276,7 @@ def decide(labels: Sequence[Mapping[str, Any]], small: frozenset[str]) -> dict[s
         },
         "body_marks_default": "label" if body_fails else "demote",
         "fix_before_release": fix,
-        "release": complete and not overall_fails and not fix,
+        "release": complete and not fix,
     }
 
 
@@ -375,7 +378,10 @@ def render(report: Mapping[str, Any]) -> str:
         "- Fix before the release, then replay again:"
         if fix
         else "- Fix before the release: none.",
-        *(f"  - `{key}`: top noise reasons {', '.join(reasons)}." for key, reasons in fix.items()),
+        *(
+            f"  - `{key}`: top noise reasons {', '.join(reasons) or 'none labelled'}."
+            for key, reasons in fix.items()
+        ),
         f"- Release: {'yes' if report['release'] else 'no'}"
         + ("." if report["complete"] else f" ({report['unlabelled']} rows unlabelled)."),
     ]

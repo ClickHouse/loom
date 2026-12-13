@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from bench.living_docs_hidden import STAMPED_MIN
 from bench.living_docs_hidden import score as hidden_score
 from bench.living_docs_label import (
     FLOOR,
@@ -43,6 +44,8 @@ from bench.living_docs_replay import (
     unit_row,
 )
 from bench.living_docs_search_replay import QUERIES_MAX, corpus_queries, reduction
+from server.knowledge.domain.anchor_grammar import anchor_key
+from server.knowledge.domain.sections import DOCUMENT_KEY
 
 NO_SMALL: frozenset[str] = frozenset()
 MARK_FIELDS = ("event", *LABEL_FIELDS)
@@ -114,6 +117,27 @@ def test_body_is_decided_first_and_a_failing_body_leaves_the_channels() -> None:
     assert report["release"]
 
 
+def test_a_failing_body_leaves_the_overall_figure_too() -> None:
+    """Half the uniform draw is body marks at 40 %: with them the overall figure reads
+    65 %; without them, as the channels are scored, it reads 90 % and the release ships
+    with body marks labelled."""
+    rows = labels("inline", "body", 60, 90)
+    for channel, kind in (
+        ("inline", "signature"),
+        ("frontmatter", "signature"),
+        ("frontmatter", "moved"),
+        ("automatic", "signature"),
+        ("automatic", "missing"),
+    ):
+        rows += labels(channel, kind, 27, 3)
+    report = decide(rows, NO_SMALL)
+    assert report["body_marks_default"] == "label"
+    overall = report["overall"]
+    assert (overall["k"], overall["n"], overall["fails"]) == (135, 150, False)
+    assert report["fix_before_release"] == {}
+    assert report["release"]
+
+
 def test_a_passing_body_keeps_its_labels_in_the_channels() -> None:
     rows = [*labels("inline", "body", 36, 4), *labels("inline", "signature", 27, 3)]
     report = decide(rows + passing_rest(), NO_SMALL)
@@ -146,10 +170,16 @@ def test_a_failing_channel_is_fixed_on_the_labels_it_was_scored_on_when_body_fai
 
 
 def test_the_release_needs_the_overall_figure_at_seventy_percent_whatever_the_count() -> None:
-    rows = labels("inline", "body", 3, 3)
+    """Six rows at 50 %: every marginal is small and its upper bound clears 70 %, so the
+    overall figure alone stops the release, and names what to fix."""
+    rows = labels("inline", "body", 3, 3, reasons=("docstring",))
     report = decide(rows, small_marginals(rows))
+    assert not any(m["fails"] for m in report["marginals"].values())
     assert report["overall"]["fails"]
+    assert report["fix_before_release"] == {"overall": ["docstring"]}
     assert not report["release"]
+    printed = render(report | {"diagnostics": {}, "busy_repositories": {}, "unlabelled": 0})
+    assert "  - `overall`: top noise reasons docstring." in printed
 
 
 def test_a_small_marginal_fails_only_on_its_upper_bound() -> None:
@@ -318,43 +348,106 @@ def test_a_restarted_unit_keeps_the_quiet_rule_changes_its_first_attempt_noted(
     assert rows[0]["diff_url"] == "https://github.com/o/n/compare/base...tip"
 
 
-async def test_two_documents_declaring_one_anchor_note_a_quiet_change_each(
-    tmp_path: Path,
-) -> None:
-    """A frontmatter declaration has one anchor key in every document that makes it."""
-    from server.knowledge.app.anchor_subject import DocumentAnchors
-    from server.knowledge.domain.anchor_grammar import anchor_key
-    from server.knowledge.domain.sections import DOCUMENT_KEY
-
-    key = anchor_key(DOCUMENT_KEY, "frontmatter", "Invoice")
-    row: Any = {
+def invoice_row(section_key: str = DOCUMENT_KEY, **fields: Any) -> Any:
+    """A frontmatter anchor row of `Invoice` in billing.py, declared in docs/a.md."""
+    return {
         "org": "o",
         "code_namespace": "code-lib",
         "path": "billing.py",
         "qualified_name": "billing::Invoice",
         "namespace": "code-lib",
-        "anchor_key": key,
+        "source_uri": "repo-doc:r:docs/a.md",
+        "anchor_key": anchor_key(section_key, "frontmatter", "Invoice"),
         "declared": "Invoice",
-        "section_key": DOCUMENT_KEY,
-        "doc_blind_hash": "h1",
-    }
-    link: Any = SimpleNamespace(
+        "channel": "frontmatter",
+        "section_key": section_key,
+    } | fields
+
+
+def quiet_engine(**fields: Any) -> Any:
+    """The anchor engine's state the quiet rules and their notes read."""
+    counts = SimpleNamespace(doc_only=0, member_only=0)
+    return SimpleNamespace(counts=counts, cns="code-lib", head="tip", **fields)
+
+
+@pytest.fixture
+def notes(tmp_path: Path) -> Notes:
+    """The notes of a unit in progress."""
+    out = Notes()
+    out.path = tmp_path / "suppressed.lib.0.jsonl"
+    return out
+
+
+def noted(notes: Notes) -> list[tuple[str, str]]:
+    """(document, rule) of each change in `notes`, as suppressed.jsonl lists them."""
+    assert notes.path is not None
+    held = read_jsonl(notes.path) if notes.path.exists() else []
+    spec = Spec("lib", "https://github.com/o/n", "")
+    rows = suppressed_rows(spec, Unit("tip", "base", "push", 1, ""), held)
+    return sorted((r["document"], r["rule"]) for r in rows)
+
+
+async def test_two_documents_declaring_one_anchor_note_a_quiet_change_each(notes: Notes) -> None:
+    """A frontmatter declaration has one anchor key in every document that makes it."""
+    from server.knowledge.app.anchor_subject import DocumentAnchors
+
+    row = invoice_row(doc_blind_hash="h1")
+    link = SimpleNamespace(
         path="billing.py", qualified_name="billing::Invoice", checked_doc_blind_hash="h1"
     )
-    engine: Any = SimpleNamespace(
-        counts=SimpleNamespace(doc_only=0, member_only=0), cns="code-lib", head="tip"
-    )
-    notes = Notes()
-    notes.path = tmp_path / "suppressed.lib.0.jsonl"
     with quiet_rules_watched(notes):
         for uri in ("repo-doc:r:docs/a.md", "repo-doc:r:docs/b.md"):
-            assert await DocumentAnchors._quiet_change(engine, row | {"source_uri": uri}, link)
-    spec = Spec("lib", "https://github.com/o/n", "")
-    rows = suppressed_rows(spec, Unit("tip", "base", "push", 1, ""), read_jsonl(notes.path))
-    assert sorted((r["document"], r["rule"]) for r in rows) == [
+            r = row | {"source_uri": uri}
+            assert await DocumentAnchors._quiet_change(quiet_engine(), r, link)
+    assert noted(notes) == [
         ("repo-doc:r:docs/a.md", "doc_only"),
         ("repo-doc:r:docs/b.md", "doc_only"),
     ]
+
+
+async def test_a_container_whose_uncited_members_changed_is_noted_member_only(
+    notes: Notes,
+) -> None:
+    """Only `tax` changed in Invoice: a.md's section cites `total` alone and is noted
+    `member_only`; b.md's cites `tax`, so its change is no quiet one."""
+    from server.knowledge.app.anchor_subject import DocumentAnchors
+
+    async def defs(*_: str) -> list[Any]:
+        return [SimpleNamespace(member_prints=(("total", "p1"), ("tax", "p2")))]
+
+    engine = quiet_engine(files=SimpleNamespace(defs=defs))
+    row = invoice_row(def_kind="container", own_hash="o1", doc_blind_hash="h1")
+    row |= {"baseline_commit": "", "anchored_commit": "c0"}
+    row |= {"anchored_path": "billing.py", "anchored_name": "billing::Invoice"}
+    link = SimpleNamespace(
+        path="billing.py",
+        qualified_name="billing::Invoice",
+        checked_doc_blind_hash="h2",
+        checked_own_hash="o1",
+        checked_member_prints=(("total", "p1"), ("tax", "p3")),
+    )
+    with quiet_rules_watched(notes):
+        assert await DocumentAnchors._quiet_change(engine, row | {"cited_names": ["total"]}, link)
+        cites_tax = row | {"source_uri": "repo-doc:r:docs/b.md", "cited_names": ["tax"]}
+        assert not await DocumentAnchors._quiet_change(engine, cites_tax, link)
+    assert noted(notes) == [("repo-doc:r:docs/a.md", "member_only")]
+
+
+def test_a_companion_row_is_noted_when_its_document_row_raises_its_move(notes: Notes) -> None:
+    """A frontmatter file anchor's section row raises only `changed`: its move, which the
+    document row raises, is noted `companion`; a row back to fresh, or a muted row's move,
+    would raise nothing on its own and is not noted."""
+    from server.knowledge.app.anchor_subject import DocumentAnchors
+
+    row = invoice_row("s1", kind="file", qualified_name="", tracks=1, resolvable=1)
+    row |= {"mark_id": "", "state": "fresh"}
+    cases = {"a.md": ("moved", None), "b.md": ("fresh", None), "c.md": ("moved", "t0")}
+    with quiet_rules_watched(notes):
+        for doc, (state, muted_at) in cases.items():
+            r = row | {"source_uri": f"repo-doc:r:docs/{doc}", "muted_at": muted_at}
+            new = {"state": state, "path": "billing/invoice.py", "qualified_name": ""}
+            assert DocumentAnchors.part_change(quiet_engine(), r, new, None) is None
+    assert noted(notes) == [("repo-doc:r:docs/a.md", "companion")]
 
 
 @pytest.mark.parametrize(
@@ -401,13 +494,19 @@ def test_fetch_units_are_pull_requests_or_series_pushed_together() -> None:
 
 
 def hidden_run(
-    tmp_path: Path, labels: Sequence[str], *, scan_flag: bool = False, html: int = 300
+    tmp_path: Path,
+    passage_labels: Sequence[str],
+    *,
+    scan_flag: bool = False,
+    html: int = 300,
+    stamped: int = STAMPED_MIN,
 ) -> dict[str, Any]:
-    """The hidden-text score of the planned corpus (but `html` HTML documents), with a
-    flagged DOCX passage per label and, when asked, a flag on a scan."""
+    """The hidden-text score of the planned corpus (but `html` HTML documents and `stamped`
+    stamped scans), with a flagged DOCX passage per label and, when asked, a flag on a scan."""
     plan = {"docx": 400, "html": html, "pdf": 300}
     docs = [
-        {"path": f"{kind}/{i}", "kind": kind, "scan": kind == "pdf" and i < 100, "corpus": "c"}
+        {"path": f"{kind}/{i}", "kind": kind, "corpus": "c"}
+        | {"scan": kind == "pdf" and i < 100, "stamped": kind == "pdf" and i < stamped}
         | {"checked": True, "flags": 0, "error": ""}
         for kind, n in plan.items()
         for i in range(n)
@@ -415,11 +514,11 @@ def hidden_run(
     flags = [
         {"flag_id": f"docx/{i}#b1", "path": f"docx/{i}", "kind": "docx", "scan": False}
         | {"reason": "white_text", "place": "run", "text": "x"}
-        for i in range(len(labels))
+        for i in range(len(passage_labels))
     ]
     write_jsonl(
         tmp_path / "hidden_labels.jsonl",
-        [f | {"label": x} for f, x in zip(flags, labels, strict=True)],
+        [f | {"label": x} for f, x in zip(flags, passage_labels, strict=True)],
     )
     if scan_flag:
         flags.append(
@@ -440,6 +539,9 @@ def test_hidden_text_passes_at_half_a_percent_on_the_planned_corpus_fully_labell
     assert unlabelled["unlabelled"] == 1 and not unlabelled["passes"]
     off_plan = hidden_run(tmp_path, one_in_200, html=299)
     assert not off_plan["corpus"]["as_planned"] and not off_plan["passes"]
+    few_stamped = hidden_run(tmp_path, one_in_200, stamped=STAMPED_MIN - 1)
+    assert few_stamped["corpus"]["stamped"] == STAMPED_MIN - 1
+    assert not few_stamped["corpus"]["as_planned"] and not few_stamped["passes"]
 
 
 def test_a_flag_on_a_scan_fails_the_hidden_text_run(tmp_path: Path) -> None:

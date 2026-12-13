@@ -3,10 +3,13 @@ the rendered original can see (the target: at most 0.5 % of flagged passages on 
 1,000-document corpus with 100 searchable scans, and none on the scans).
 
 The corpus is 1,000 public documents, 400 DOCX, 300 HTML and 300 PDF of which at least 100
-are scanned or OCR'd PDFs, from the public corpora bench/living_docs/README.md names. A
-manifest lists them: JSONL rows `{path, kind, scan, corpus}`, `kind` one of docx, html, pdf,
-`scan` true for a scanned page with a text layer, `path` relative to the manifest. Neither
-the manifest nor the documents are committed.
+are scanned or OCR'd PDFs and at least 30 of those stamped, from the public corpora
+bench/living_docs/README.md names. A manifest lists them: JSONL rows
+`{path, kind, scan, stamped, corpus}`, `kind` one of docx, html, pdf, `scan` true for a
+scanned page with a text layer, `stamped` true for a scan with visible text over its page
+image (a Bates number, a filing header, a page number: the extractor keeps such a scan's
+text layer, `pdffile._STAMP_SHARE`), `path` relative to the manifest. Neither the manifest
+nor the documents are committed.
 
     extract  each document through the reference extractor (`extractor/`, in this process):
              documents.jsonl (kind, scan, whether it was checked, its flags, an error) and
@@ -48,6 +51,7 @@ from bench.living_docs_label import Rate, read_jsonl, write_jsonl, write_new  # 
 FALSE_POSITIVE_MAX = 0.005  # the target
 MAKE_UP = {"docx": 400, "html": 300, "pdf": 300}
 SCANS_MIN = 100
+STAMPED_MIN = 30  # of the scans
 SAMPLE = 100
 TEXT_CHARS = 500  # of a passage, in the label file
 LABELS = ("visible", "hidden")
@@ -57,7 +61,7 @@ def flags_of(path: Path, row: Mapping[str, Any]) -> tuple[dict[str, Any], list[d
     """A document's documents.jsonl row and its flags.jsonl rows."""
     from loom_extractor.source import ExtractionError, extract
 
-    doc = {k: row[k] for k in ("path", "kind", "scan", "corpus")}
+    doc = {k: row[k] for k in ("path", "kind", "scan", "stamped", "corpus")}
     try:
         artifact = extract(path.read_bytes(), path.name)
     except (ExtractionError, OSError) as e:
@@ -98,14 +102,19 @@ def draw(flags: Sequence[Mapping[str, Any]], n: int, seed: int) -> list[dict[str
 
 
 def make_up(docs: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
-    """The corpus's documents by kind and its scans, against MAKE_UP and SCANS_MIN."""
+    """The corpus's documents by kind, its scans and its stamped scans, against MAKE_UP,
+    SCANS_MIN and STAMPED_MIN."""
     listed = list(docs)
     kinds = Counter(d["kind"] for d in listed)
     scans = sum(1 for d in listed if d["scan"])
+    stamped = sum(1 for d in listed if d["scan"] and d["stamped"])
     return {
         "kinds": dict(sorted(kinds.items())),
         "scans": scans,
-        "as_planned": all(kinds[k] == n for k, n in MAKE_UP.items()) and scans >= SCANS_MIN,
+        "stamped": stamped,
+        "as_planned": all(kinds[k] == n for k, n in MAKE_UP.items())
+        and scans >= SCANS_MIN
+        and stamped >= STAMPED_MIN,
         "unchecked": sum(1 for d in listed if not d["checked"]),
         "errors": sum(1 for d in listed if d["error"]),
     }
