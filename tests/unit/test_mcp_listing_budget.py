@@ -970,7 +970,9 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # One entry may list the union, within the two budgets added
     union = _listing("core", True) and asyncio.run(mt._tools_descriptor(toolset="coding+tracker"))
     assert len(union) == len(_MCP_CODING_OPS | _MCP_CODE_CORE_OPS | _MCP_TRACKER_OPS) + 3
-    assert _tok({"tools": union}) <= 12_000
+    # `repo_group` on code.callers and code.impact, with the clause in each text on the
+    # `cross_repo` block it adds (66 tokens).
+    assert _tok({"tools": union}) <= 12_066
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 

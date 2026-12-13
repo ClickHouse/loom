@@ -141,13 +141,13 @@ Each row of `cross_repo.rows` is one call site:
 
 The block also carries `per_member`, the rows shown for each other member, zero included; `keys`, how many contract keys the target has; `note`, the block in words; `truncated`; and `causes`:
 
-| Cause                          | Means                                                                                                                       |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| `contract_match`               | rows were found                                                                                                             |
-| `deployment_unknown`           | the lookup ran: a gateway, a rewrite, a dynamic URL or a client the index does not extract hides a caller                   |
-| `truncated`                    | a member had more than 10 sites, or the 50 in all cut some                                                                  |
-| `calls_not_extracted:<member>` | the member holds no extracted call, reference or import: run `loom code backfill --contract-facets` on it (at most 5 named) |
-| `deadline`                     | the lookup ran past 1.5 seconds and answered nothing                                                                        |
+| Cause                          | Means                                                                                                                                                                           |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `contract_match`               | rows were found                                                                                                                                                                 |
+| `deployment_unknown`           | the lookup ran: a gateway, a rewrite, a dynamic URL or a client the index does not extract hides a caller                                                                       |
+| `truncated`                    | a member had more than 10 sites, or the 50 in all cut some                                                                                                                      |
+| `calls_not_extracted:<member>` | the member holds no extracted call, reference or import (at most 5 named): run `loom code backfill --contract-facets` on it; the cause clears within 10 minutes of the backfill |
+| `deadline`                     | the lookup ran past 1.5 seconds and answered nothing                                                                                                                            |
 
 The block is always `lower_bound`. When the target has a contract key, the answer's own `epistemic` is `lower_bound` too and its `causes` end with `contract_match`, since callers in other repositories are not in `edges`. A member that indexes the same repository as the call's namespace, another branch of it, is not searched. A lookup that fails answers `deployment_unknown` and lists `code_index: cross_repo_failed` in `degraded`; one past its deadline lists `code_index: cross_repo_deadline`. The rest of the answer is the same either way.
 

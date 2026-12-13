@@ -103,14 +103,14 @@ The fields, causes and limits are in
 
 ## Troubleshooting
 
-| Answer                                      | Cause                                                                          | Fix                                                                            |
-| ------------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| `calls_not_extracted:<namespace>` in causes | that repository's index holds no extracted call, reference or import           | run `loom code backfill --contract-facets --org <org> --namespace <namespace>` |
-| `cross_repo.keys` is 0                      | the target serves no route, defines no IDL type and is in no published package | call it on the handler, the message or the exported symbol itself              |
-| `deadline` in `cross_repo.causes`           | the lookup ran past 1.5 seconds                                                | call again; the rest of the answer is whole                                    |
-| 422 "is not a member of repository group"   | `namespace` is not a member                                                    | set the namespace of the target's repository                                   |
-| 422 on `code.callees`                       | `code.callees` takes no group                                                  | call `code.callers` or `code.impact`                                           |
-| 403 "has members you cannot read"           | you cannot read a member of the group                                          | **Request access** on each member it names, or call again without the group    |
+| Answer                                      | Cause                                                                          | Fix                                                                                                                                |
+| ------------------------------------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `calls_not_extracted:<namespace>` in causes | that repository's index holds no extracted call, reference or import           | run `loom code backfill --contract-facets --org <org> --namespace <namespace>`; the cause clears within 10 minutes of the backfill |
+| `cross_repo.keys` is 0                      | the target serves no route, defines no IDL type and is in no published package | call it on the handler, the message or the exported symbol itself                                                                  |
+| `deadline` in `cross_repo.causes`           | the lookup ran past 1.5 seconds                                                | call again; the rest of the answer is whole                                                                                        |
+| 422 "is not a member of repository group"   | `namespace` is not a member                                                    | set the namespace of the target's repository                                                                                       |
+| 422 on `code.callees`                       | `code.callees` takes no group                                                  | call `code.callers` or `code.impact`                                                                                               |
+| 403 "has members you cannot read"           | you cannot read a member of the group                                          | **Request access** on each member it names, or call again without the group                                                        |
 
 ## Related
 

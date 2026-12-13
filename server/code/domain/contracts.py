@@ -305,12 +305,13 @@ def target_keys_at(
 def capped_keys(
     routes: Iterable[str], idl: Iterable[str], packages: Iterable[str]
 ) -> dict[str, Match]:
-    """Consumer key -> match, routes first, then IDL, then packages, a key keeping its
-    first match, cut at `MAX_TARGET_KEYS`."""
+    """Consumer key -> match, IDL first, then routes, then packages, a key keeping its
+    first match, cut at `MAX_TARGET_KEYS`. A definition has a few IDL names and a route
+    up to 40 spellings, so the cut takes routes and never a changed message."""
     keys: dict[str, Match] = {}
     ordered: tuple[tuple[Match, Iterable[str]], ...] = (
-        (MATCH_ROUTE, routes),
         (MATCH_IDL, idl),
+        (MATCH_ROUTE, routes),
         (MATCH_PACKAGE, packages),
     )
     for match, names in ordered:

@@ -337,7 +337,8 @@ async def target_keys(
     defined at their first lines and the keys of the published packages they are in
     (`contracts.target_keys_at`). With `registration`, a handler whose route is
     registered elsewhere (an Express `router.get(path, handler)`, a Django `path(...)`)
-    also takes that route's keys when no route is served inside a span."""
+    also takes that route's keys when no route is served inside a span. The IDL names
+    come first under the key cap (`contracts.capped_keys`)."""
     targets = targets[:MAX_TARGETS]
     paths = sorted({str(t.get("path") or "") for t in targets} - {""})
     if not paths:

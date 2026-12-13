@@ -380,13 +380,13 @@ def test_a_top_level_function_has_no_owner() -> None:
     assert contracts.symbol_and_owner(GET_ORDER) == ("get_order", "")
 
 
-def test_keys_are_capped_routes_first_and_a_key_keeps_its_first_match() -> None:
-    routes = [f"^GET /r{i}" for i in range(300)]
-    idl = ["^GET /r0", *(f"proto:T{i}" for i in range(300))]
+def test_keys_are_capped_idl_first_and_a_key_keeps_its_first_match() -> None:
+    idl = [f"proto:T{i}" for i in range(300)]
+    routes = ["proto:T0", *(f"^GET /r{i}" for i in range(300))]
     keys = contracts.capped_keys(routes, idl, ["npm:x#Y"])
     assert len(keys) == contracts.MAX_TARGET_KEYS == 400
-    assert keys["^GET /r0"] == "http_route"
-    assert sum(v == "idl" for v in keys.values()) == 100 and "npm:x#Y" not in keys
+    assert keys["proto:T0"] == "idl"
+    assert sum(v == "http_route" for v in keys.values()) == 100 and "npm:x#Y" not in keys
 
 
 _PROTO_DIFF = """--- a/acme/orders/v1/orders.proto
@@ -471,6 +471,23 @@ async def test_a_changed_message_is_keyed_however_many_definitions_the_change_to
     ((_, _members, keys),) = repo.called("match_contract_keys")
     assert "proto:acme.orders.v1.OrderRequest" in keys
     assert block is not None and [r.site for r in block.rows] == ["billing/charge.py:5"]
+
+
+async def test_a_changed_message_is_keyed_beside_touched_routes_past_the_key_cap() -> None:
+    """A touched controller whose span serves routes worth more than the 400 keys leaves
+    the changed message its keys: the cap cuts routes."""
+    proto = ORDER_REQUEST["path"]
+    controller = {**GET_ORDER, "qualified_name": "app.orders::Orders", "end_line": 200}
+    routes = [_route(GET_ORDER["path"], 10 + i, f"ANY /api/v1/orders{i}/{{id}}") for i in range(15)]
+    repo = _Repo(facets=[_idl(proto, 4, "proto:acme.orders.v1.OrderRequest"), *routes])
+    repo.definitions = [ORDER_REQUEST]
+    side = cross_repo.Side([API, "billing"])
+    with patch.dict(REPOS, {"billing": ("acme/billing", "github.com/acme/billing")}):
+        side.start(repo, ORG, API, [controller], hunks=_PROTO_HUNKS)
+        await side.merge(_envelope())
+    ((_, _members, keys),) = repo.called("match_contract_keys")
+    assert len(keys) == contracts.MAX_TARGET_KEYS
+    assert "proto:acme.orders.v1.OrderRequest" in keys
 
 
 async def test_without_a_group_holding_the_namespace_a_change_reads_no_definition() -> None:
@@ -789,9 +806,7 @@ def _callers(repo: _CallersRepo, **kw: Any) -> Any:
     return asyncio.run(go())
 
 
-def test_callers_with_a_group_carries_the_block_and_the_lower_bound(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_callers_with_a_group_carries_the_block_and_the_lower_bound() -> None:
     repo = _CallersRepo(
         facets=[_route("app/orders.py", 9, "GET /v1/orders/{order_id}")],
         matched=[_site("web", "src/orders.ts", 12)],
@@ -804,7 +819,7 @@ def test_callers_with_a_group_carries_the_block_and_the_lower_bound(
     assert wire["cross_repo"]["per_member"] == {"web": 1, "mobile": 0}
 
 
-def test_callers_answers_when_the_leg_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_callers_answers_when_the_leg_fails() -> None:
     repo = _CallersRepo(
         facets=[_route("app/orders.py", 9, "GET /v1/orders/{order_id}")],
         fail="match_contract_keys",

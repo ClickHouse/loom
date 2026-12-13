@@ -648,10 +648,10 @@ async def _impact(
     symbol_rows: list[dict[str, Any]] = []
     gate_rows: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
     unplaced: list[str] = []
-    hunks: dict[str, list[Hunk]] = {}
+    changes: dict[str, list[Hunk]] = {}
     if diff_shaped:
         diffed = await _diff_seeds(repo, org, ns, in_files, in_diff, overlay, input.new_side_sha)
-        seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows, unplaced, hunks = diffed
+        seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows, unplaced, changes = diffed
         seeds = touched_rows
         touched_symbols, touched_source_left_out = _touched_wire(
             touched_rows, ids=input.touched_ids
@@ -660,7 +660,7 @@ async def _impact(
         seeds, seed_ids, seed_paths, dispatch_rows, dispatch_n = await _symbol_seeds(
             repo, org, ns, input
         )
-    side.start(repo, org, ns, seeds, hunks=hunks, files=in_files)
+    side.start(repo, org, ns, seeds, hunks=changes, files=in_files)
 
     if diff_shaped:
         known_paths, bare_paths = _graph_paths(list(seed_paths), symbol_rows)
