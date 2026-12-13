@@ -527,6 +527,14 @@ export function decodeTokenClaims(token) {
   }
 }
 
+/** The token's `jti`, the id Loom revokes it by: what a cache or a spool names
+ *  a token by, so nothing derived from its secret is hashed or kept. "" for a
+ *  token without one, such as an outside issuer's. */
+export function tokenId(token) {
+  const { jti } = decodeTokenClaims(token);
+  return typeof jti === "string" ? jti : "";
+}
+
 /**
  * Project-scoping resolver. The git-toplevel basename becomes the project
  * name; sibling repos stay isolated. Precedence:
@@ -684,13 +692,15 @@ const rootKey = (root) => (isAbsolute(String(root)) ? realPath(root) : String(ro
 /** The state file of `kind` for what one server answered one token about the
  *  checkout at `root`: named, as every state file is, by a short hash of its
  *  key (`tmpStatePath`), here the checkout's root, the server's URL and the
- *  token. Which repositories a lookup lists depends on all three, so two
- *  sessions in one checkout that talk to different servers, or as different
- *  principals, never read each other's answer.
+ *  token's `tokenId` (the token itself for one without a jti). Which
+ *  repositories a lookup lists depends on all three, so two sessions in one
+ *  checkout that talk to different servers, or as different principals, never
+ *  read each other's answer.
  *  `asked` is {serverUrl, token}; unset, this process's own. */
 export function askedStatePath(kind, root, tmp = tmpdir(), asked = {}) {
   const server = normalizeUrl(asked.serverUrl ?? resolveServerUrl());
-  return tmpStatePath(kind, `${rootKey(root)}\n${server}\n${asked.token ?? resolveToken()}`, { tmp });
+  const token = asked.token ?? resolveToken();
+  return tmpStatePath(kind, `${rootKey(root)}\n${server}\n${tokenId(token) || token}`, { tmp });
 }
 
 /** The repository cache the hooks of one checkout share for one server and

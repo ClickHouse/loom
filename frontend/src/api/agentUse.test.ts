@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AGENT_USE_DEFAULT_DAYS, codeAgentUse } from "./agentUse";
+import { AGENT_SESSIONS_PAGE, AGENT_USE_DEFAULT_DAYS, codeAgentSessions, codeAgentUse } from "./agentUse";
 
-// What the adoption report client sends.
+// What the adoption report and session list clients send.
 
 function stubFetch(body: unknown) {
   const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify(body)));
@@ -56,6 +56,51 @@ describe("the adoption report client", () => {
       branch: "code-api-rel",
       since_days: 7,
       client: "codex",
+    });
+  });
+});
+
+const SESSIONS = { sessions: [], next_cursor: "", visible: "own", empty_reason: "no_own_sessions" };
+
+describe("the session list client", () => {
+  // Fails if a field is left out: a missing since_days or limit would not be the tab's
+  // window or page, and a missing namespace lets the server fill in its default.
+  it("asks for page 1 of every readable repository over the default window", async () => {
+    const fetchMock = stubFetch(SESSIONS);
+    expect(await codeAgentSessions({ org: "acme" })).toEqual(SESSIONS);
+    expect(sent(fetchMock)).toEqual({
+      url: expect.stringMatching(/\/v1\/code\.agent_sessions$/),
+      body: {
+        org: "acme",
+        namespace: "",
+        branch: "",
+        since_days: AGENT_USE_DEFAULT_DAYS,
+        client: "",
+        limit: AGENT_SESSIONS_PAGE,
+        cursor: "",
+      },
+    });
+  });
+
+  // Fails if a filter or the cursor is dropped: page 2 would repeat page 1 or be refused.
+  it("sends a repository, a branch, a window, a client and the next page's cursor", async () => {
+    const fetchMock = stubFetch(SESSIONS);
+    await codeAgentSessions({
+      org: "acme",
+      namespace: "code-api",
+      branch: "code-api-rel",
+      since_days: 7,
+      client: "codex",
+      cursor: "eyJ2IjoxfQ",
+    });
+    expect(sent(fetchMock).body).toEqual({
+      org: "acme",
+      namespace: "code-api",
+      branch: "code-api-rel",
+      since_days: 7,
+      client: "codex",
+      limit: AGENT_SESSIONS_PAGE,
+      cursor: "eyJ2IjoxfQ",
     });
   });
 });

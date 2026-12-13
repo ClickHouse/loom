@@ -80,6 +80,7 @@ CACHE_NAMES = frozenset(
         "code.coverage_note",
         "code.covered",
         "code.ctor_coverage",
+        "code.diagram_diff",
         "code.diagram_service",
         "code.empty_verdicts",
         "code.error_codes",

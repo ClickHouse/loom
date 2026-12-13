@@ -313,6 +313,7 @@ async def test_a_request_over_a_complete_and_an_incomplete_namespace_merges_both
     [ranking], [text] = ch.rankings(), ch.text_rankings()
     assert ranking["nss"] == ["n"] and text["nss"] == ["old"]
     assert counted["ranked"] == [("postings", 1), ("text", 1)]
+    assert page.methods == ("postings", "text")
 
     single = await lexical_leg._text_page(dataclasses.replace(q, top_k=16), ch)
     assert page.hits == single.hits[:6]
@@ -335,7 +336,7 @@ async def test_a_state_row_ahead_of_its_postings_is_not_trusted(
     assert sorted(h.source_uri for h in page.hits) == sorted(
         [f"old/doc{i}" for i in range(2)] + [f"new/doc{i}" for i in range(3)]
     )
-    assert counted["ranked"] == [("text", 1)]
+    assert counted["ranked"] == [("text", 1)] and page.methods == ("text",)
     assert not ch.rankings() and len(ch.text_statements()) == 1
     # A state that cannot be read ranks from text too.
     index_state.reset_cache()
@@ -360,7 +361,7 @@ async def test_a_search_at_a_past_time_ranks_from_text(
     an_hour_ago = record_bound_ns(datetime.now(UTC) - timedelta(hours=1))
     page = await lexical_leg.rank(_q(["deploy"], record_ns=an_hour_ago), ch=ch)
     assert sorted(h.source_uri for h in page.hits) == ["kept", "retired"]
-    assert counted["ranked"] == [("text", 1)] and not ch.rankings()
+    assert counted["ranked"] == [("text", 1)] and page.methods == ("text",) and not ch.rankings()
     # Read now, the same namespace ranks from its postings and the version is retired.
     now = await lexical_leg.rank(_q(["deploy"]), ch=ch)
     assert [h.source_uri for h in now.hits] == ["kept"]
@@ -457,7 +458,8 @@ async def test_the_text_statement_is_never_issued_for_a_complete_namespace(
     nearest = await lexical_leg._text_page(_q(["deploy"], top_k=2), ch)
     assert tied_page.hits == nearest.hits
     ch.sent.clear()
-    assert await lexical_leg.rank(_q(["absent"], top_k=3), ch=ch) == lexical_leg.LexicalPage([])
+    absent = await lexical_leg.rank(_q(["absent"], top_k=3), ch=ch)
+    assert absent == lexical_leg.LexicalPage([], methods=("postings",))
     filtered = await lexical_leg.rank(_q(["window"], top_k=3, tags=["red"]), ch=ch)
     assert _keys(filtered.hits) == [("guide", 0, 7)]
     assert len((await lexical_leg.rank(_q(["rollback", "deploy"], top_k=20), ch=ch)).hits) == 10

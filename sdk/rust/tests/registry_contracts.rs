@@ -4050,6 +4050,16 @@ fn knowledge_search() {
         "knowledge.search:vector_index_skipped"
     );
     assert_eq!(
+        encoded["lexical_methods"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.search:lexical_methods"
+    );
+    assert_eq!(
+        encoded["tie_shortlisted_legs"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.search:tie_shortlisted_legs"
+    );
+    assert_eq!(
         encoded["next_cursor"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.search:next_cursor"
@@ -14919,6 +14929,11 @@ fn code_diagram() {
         "code.diagram:node_index"
     );
     assert_eq!(
+        encoded["unplaced"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.diagram:unplaced"
+    );
+    assert_eq!(
         encoded["cached"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "code.diagram:cached"
@@ -14962,6 +14977,26 @@ fn code_agent_use() {
         encoded["notes"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.agent_use:notes"
+    );
+}
+#[test]
+fn code_agent_sessions() {
+    let value: clickhouse_loom::CodeAgentSessionsInput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeAgentSessionsOutput =
+        serde_json::from_str("{\"sessions\":[],\"visible\":\"all\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.agent_sessions:next_cursor"
+    );
+    assert_eq!(
+        encoded["empty_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.agent_sessions:empty_reason"
     );
 }
 #[test]

@@ -233,6 +233,12 @@ type CitedChunk = wire.CitedChunk
 // CitedDocument is a model used by Loom operations.
 type CitedDocument = wire.CitedDocument
 
+// CodeAgentSessionsInput is the request to code.agent_sessions.
+type CodeAgentSessionsInput = wire.CodeAgentSessionsInput
+
+// CodeAgentSessionsOutput is the response from code.agent_sessions.
+type CodeAgentSessionsOutput = wire.CodeAgentSessionsOutput
+
 // CodeAgentUseInput is the request to code.agent_use.
 type CodeAgentUseInput = wire.CodeAgentUseInput
 
@@ -4037,6 +4043,9 @@ type SessionBriefStats = wire.SessionBriefStats
 // SessionBriefSummary is a model used by Loom operations.
 type SessionBriefSummary = wire.SessionBriefSummary
 
+// SessionRow is a model used by Loom operations.
+type SessionRow = wire.SessionRow
+
 // SessionTurn is a model used by Loom operations.
 type SessionTurn = wire.SessionTurn
 
@@ -5124,6 +5133,19 @@ func (s CalibrationService) Get(ctx context.Context, opts ...Option[CalibrationG
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CalibrationGetOutput](s.client, ctx, "calibration.get", in)
+}
+
+// AgentSessions calls code.agent_sessions.
+// Use WithInput to supply additional request fields.
+func (s CodeService) AgentSessions(ctx context.Context, opts ...Option[CodeAgentSessionsInput]) (*CodeAgentSessionsOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeAgentSessionsOutput](s.client, ctx, "code.agent_sessions", in)
 }
 
 // AgentUse calls code.agent_use.
@@ -11686,6 +11708,7 @@ var operationPolicies = map[string]operationPolicy{
 	"blacklist.remove":                       {idempotent: true, readOnly: false},
 	"blacklist.sweep":                        {idempotent: true, readOnly: false},
 	"calibration.get":                        {idempotent: true, readOnly: true},
+	"code.agent_sessions":                    {idempotent: true, readOnly: true},
 	"code.agent_use":                         {idempotent: true, readOnly: true},
 	"code.ask":                               {idempotent: true, readOnly: true},
 	"code.backport_gap":                      {idempotent: true, readOnly: true},

@@ -19,6 +19,7 @@ module ClickHouse
         "blacklist.remove" => OpSpec.new("blacklist.remove", "blacklist", "remove", true, false, "admin", "experimental", %w[org pattern_id removed_by reason].freeze, %w[org pattern_id].freeze),
         "blacklist.sweep" => OpSpec.new("blacklist.sweep", "blacklist", "sweep", true, false, "writer", "experimental", %w[org namespace pattern_id].freeze, %w[org namespace pattern_id].freeze),
         "calibration.get" => OpSpec.new("calibration.get", "calibration", "get", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
+        "code.agent_sessions" => OpSpec.new("code.agent_sessions", "code", "agent_sessions", true, true, "viewer", "stable", %w[org namespace branch repo_group since_days client limit cursor].freeze, [].freeze),
         "code.agent_use" => OpSpec.new("code.agent_use", "code", "agent_use", true, true, "viewer", "stable", %w[org namespace branch repo_group since_days client].freeze, [].freeze),
         "code.ask" => OpSpec.new("code.ask", "code", "ask", true, true, "viewer", "stable", %w[org namespace agent user_id consumer question synthesize rerank no_cache token_budget].freeze, %w[question].freeze),
         "code.backport_gap" => OpSpec.new("code.backport_gap", "code", "backport_gap", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer pr_number issue_number branches max_symbols exact history].freeze, [].freeze),
@@ -36,7 +37,7 @@ module ClickHouse
         "code.coverage.unwatch" => OpSpec.new("code.coverage.unwatch", "code", "coverage_unwatch", true, false, "viewer", "stable", %w[org namespace agent user_id consumer commit inbox].freeze, %w[commit inbox].freeze),
         "code.coverage.watch" => OpSpec.new("code.coverage.watch", "code", "coverage_watch", true, false, "viewer", "stable", %w[org namespace agent user_id consumer commit inbox].freeze, %w[commit inbox].freeze),
         "code.coverage_claim" => OpSpec.new("code.coverage_claim", "code", "coverage_claim", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer symbol path setting limit].freeze, [].freeze),
-        "code.diagram" => OpSpec.new("code.diagram", "code", "diagram", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer kind prefix depth name symbol_id direction repo_group max_nodes max_edges].freeze, %w[kind].freeze),
+        "code.diagram" => OpSpec.new("code.diagram", "code", "diagram", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer kind prefix depth name symbol_id direction repo_group pr_number diff max_nodes max_edges].freeze, %w[kind].freeze),
         "code.edit_context" => OpSpec.new("code.edit_context", "code", "edit_context", true, true, "viewer", "experimental", %w[include_lessons lesson_namespaces org namespace agent user_id consumer name clues names include_related_source at_commit diff token_budget].freeze, [].freeze),
         "code.enclosing" => OpSpec.new("code.enclosing", "code", "enclosing", true, true, "viewer", "stable", %w[include_lessons lesson_namespaces org namespace agent user_id consumer locations include_body token_budget neighbours neighbour_k].freeze, %w[locations].freeze),
         "code.examples" => OpSpec.new("code.examples", "code", "examples", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer name symbol_id top_k].freeze, [].freeze),
@@ -601,6 +602,12 @@ module ClickHouse
 
       # The `code.*` operations.
       class CodeOps < OpGroup
+        # `code.agent_sessions` (viewer, read-only).
+        # The coding-agent sessions of a scope the caller may see, latest activity first.
+        def agent_sessions(body = nil, request_options: nil, **fields)
+          call_op("code.agent_sessions", body, fields, request_options)
+        end
+
         # `code.agent_use` (viewer, read-only).
         # How coding agents used the code index, per repository, client and week.
         def agent_use(body = nil, request_options: nil, **fields)

@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from tests.integration._eventually import acl_change_adopted
+from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import past_rate_limit_sync, unique_org
 
 _ROWS = (
@@ -697,11 +697,17 @@ def test_publish_get_and_list_carry_documents(
     kept = _ok(url, admin, "knowledge.suites.get", get)
     assert (kept["source_uris"], kept["source_uri_prefixes"]) == ([RUNBOOK], [PAGES])
 
-    audit = _ok(url, admin, "audit.list", {**base, "limit": 100})
-    assert "docs.example.com" not in str(audit["rows"])
+    def published() -> list[dict[str, Any]] | None:
+        rows = _ok(url, admin, "audit.list", {**base, "limit": 100})["rows"]
+        mine = [r for r in rows if r["event_type"] == "knowledge.suites.publish"]
+        return rows if len(mine) >= 5 else None
+
+    # The transport's row lands after the call answers.
+    rows = wait_until(published, description="the publishes' audit rows")
+    assert "docs.example.com" not in str(rows)
     subjects = [
         json.loads(r["subject"]) if isinstance(r["subject"], str) else r["subject"]
-        for r in audit["rows"]
+        for r in rows
         if r["event_type"] == "knowledge.suites.publish"
     ]
     counted = [

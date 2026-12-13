@@ -40,7 +40,7 @@ import { writeRecording } from "../lib/recording.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { SWITCHES_LINE } from "../lib/session-switches.mjs";
 import { readJsonFile, sessionStatePath, tmpStatePath } from "../lib/tmp-state.mjs";
-import { IDLE_MS, eventId, tokenId } from "../lib/code-events.mjs";
+import { IDLE_MS, eventId } from "../lib/code-events.mjs";
 import { processIdentity, projectReceiptKey } from "../lib/mcp-project.mjs";
 import {
   dropClaim,
@@ -51,7 +51,7 @@ import {
   writeCache,
 } from "../lib/repo-scope.mjs";
 import { readCache } from "../lib/repo-due.mjs";
-import { askedStatePath, checkoutDir, repoIdentity, writePrivateFile } from "../lib/loom-client.mjs";
+import { askedStatePath, checkoutDir, repoIdentity, tokenId, writePrivateFile } from "../lib/loom-client.mjs";
 import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { installPointers } from "../lib/plugin-options.mjs";
@@ -98,22 +98,40 @@ test("the start pack asks for the ended scoped memories since the weekly item la
   assert.equal(scopedEndedSince(key, { now: now + WEEK_MS, durable }), now);
 });
 
-test("an answered ended count is asked again in a week, whether its line printed or not", (t) => {
+test("an ended count of none is asked again in a week, and a count left in Also waiting at the next start", (t) => {
   const durable = fs.mkdtempSync(path.join(os.tmpdir(), "loom-ended-answered-"));
   t.after(() => fs.rmSync(durable, { recursive: true, force: true }));
   const now = Date.UTC(2026, 11, 12, 9, 0);
+  const hour = 3600 * 1000;
   const key = "https://loom.example|o|coding";
   // An older server, or a count it could not read, answers no field: asked at the next start.
   scopedEndedAnswered(key, undefined, { now, durable });
-  assert.equal(scopedEndedSince(key, { now: now + 3600 * 1000, durable }), now + 3600 * 1000 - WEEK_MS);
+  assert.equal(scopedEndedSince(key, { now: now + hour, durable }), now + hour - WEEK_MS);
   // None ended: no line, and no ask for a week; then since this answer.
   scopedEndedAnswered(key, { count: 0, keys: [] }, { now, durable });
-  assert.equal(scopedEndedSince(key, { now: now + 3600 * 1000, durable }), 0);
+  assert.equal(scopedEndedSince(key, { now: now + hour, durable }), 0);
   assert.equal(scopedEndedSince(key, { now: now + WEEK_MS, durable }), now);
-  // A count that ended within the week still prints at the next ask.
+  // Two ended behind an operator gap: the gap takes slot 6's line, and the count is
+  // asked again at the next start, since the same time, where its line prints.
   const later = now + WEEK_MS;
-  const items = endedScopeAttention({ scopedEnded: { count: 2 }, since: now });
-  assert.deepEqual(compose({ items, scopeKey: key, now: later, durable, tmp: durable }).printed, ["scoped-ended"]);
+  const gap = {
+    slot: 6,
+    key: "gap",
+    line: "unavailable: f — c; x",
+    noun: ["operator gap", "operator gaps"],
+    weekly: true,
+  };
+  const items = [gap, ...endedScopeAttention({ scopedEnded: { count: 2 }, since: now })];
+  const startAt = (at) => {
+    const { printed } = compose({ items, scopeKey: key, now: at, durable, tmp: durable });
+    scopedEndedAnswered(key, { count: 2 }, { now: at, durable });
+    return printed;
+  };
+  assert.deepEqual(startAt(later), ["gap"]);
+  assert.equal(scopedEndedSince(key, { now: later + hour, durable }), now);
+  assert.deepEqual(startAt(later + hour), ["scoped-ended"]);
+  assert.equal(scopedEndedSince(key, { now: later + 2 * hour, durable }), 0);
+  assert.equal(scopedEndedSince(key, { now: later + hour + WEEK_MS, durable }), later + hour);
 });
 
 test("LOOM_CONTEXT_RUNS=on asks for the runs manifest", () => {
@@ -2208,7 +2226,7 @@ test("SessionStart syncs the default branch's markers before the pack, and an N-
   assert.equal(same(after), same(primer));
 });
 
-test("native item follows operator gaps; its notice yields to conflicts", async (t) => {
+test("native item waits behind an operator gap; its notice yields to conflicts", async (t) => {
   const loom = await fakeLoom({
     answers: { "conflicts.list": () => ({ total: 2 }), health: () => ({ extraction_queue_enabled: false }) },
   });
@@ -2225,18 +2243,54 @@ test("native item follows operator gaps; its notice yields to conflicts", async 
   const lines = first.hookSpecificOutput.additionalContext.split(`${HEADER}\n`)[1].trimEnd().split("\n");
   assert.match(lines[0], /^2 memories in code-x conflict;/);
   assert.match(lines[1], /^unavailable: session search over extracted turns/);
-  assert.equal(
-    lines[2],
-    "1 Claude Code auto memory note for this project sits beside Loom; if asked where memories go, explain, but never change that setting.",
-  );
+  // Slot 6 prints one line: the native item, a slot-6 item behind the gap, is counted.
+  assert.equal(lines[2], "Also waiting: 1 Claude Code auto memory note.");
   const second = JSON.parse(await start());
   assert.match(
     second.systemMessage,
     /^Loom: Claude Code auto memory keeps 1 note for this project beside Loom\. To switch it off, set "autoMemoryEnabled": false in /,
   );
-  assert.doesNotMatch(second.hookSpecificOutput?.additionalContext ?? "", /needs attention/, "each line weekly");
+  // The conflicts and gap lines are weekly; the native line was not printed, so it is now.
+  assert.equal(
+    second.hookSpecificOutput.additionalContext.split(`${HEADER}\n`)[1].trimEnd(),
+    "1 Claude Code auto memory note for this project sits beside Loom; if asked where memories go, explain, but never change that setting.",
+  );
   assert.doesNotMatch(await start(), /auto memory/, "the notice shows once");
   assert.deepEqual(fs.readdirSync(memory), ["build_flags.md"], "the hook writes nothing there");
+});
+
+test("ended notes behind an operator gap are counted, asked again and printed at the next start", async (t) => {
+  const ended = { count: 2, keys: ["deploy_url", "skip_e2e"] };
+  const loom = await fakeLoom({
+    pack: (body) => (body.scoped_ended_since ? { scoped_ended: ended } : {}),
+    answers: { health: () => ({ extraction_queue_enabled: false }) },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const start = async () => {
+    const asked = loom.packs.length;
+    const out = await startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) });
+    // Plain text without a notice, and the hook's JSON with one.
+    const primer = out.startsWith("{") ? (JSON.parse(out).hookSpecificOutput?.additionalContext ?? "") : out;
+    const section = primer.split(`${HEADER}\n`)[1] ?? "";
+    return { lines: section.trimEnd().split("\n"), since: loom.packs.slice(asked).map((p) => p.scoped_ended_since) };
+  };
+  const first = await start();
+  assert.match(first.lines[0], /^unavailable: session search over extracted turns/);
+  assert.equal(first.lines[1], "Also waiting: 2 ended session or branch notes.");
+  assert.equal(first.lines.length, 2);
+  // Not printed, so not marked: the next start asks for the count again.
+  const second = await start();
+  assert.ok(second.since.length > 0 && second.since.every(Boolean), "asked again");
+  assert.equal(second.lines.length, 1);
+  assert.match(
+    second.lines[0],
+    /^2 session or branch notes ended since \d{1,2} [A-Z][a-z]{2} \("deploy_url", "skip_e2e"\); offer to apply one everywhere with loom_op memory\.apply_everywhere\.$/,
+  );
+  // Printed now: not asked for a week.
+  const third = await start();
+  assert.ok(third.since.length > 0 && !third.since.some(Boolean), "not asked within the week");
+  assert.deepEqual(third.lines, [""]);
 });
 
 test("session start passes recordRoot to startSession", async (t) => {

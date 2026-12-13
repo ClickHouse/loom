@@ -698,7 +698,10 @@ in.
   all, header included; items that do not fit, and an item whose line is
   empty, are counted in one `Also waiting: …` line. When that line does not
   fit either, it takes the last item line's place, never one of the first
-  slot's, and then leaves out its groups from the last slot back. It counts
+  slot's, and then leaves out its groups from the last slot back. The last
+  slot (operator gaps, native memory, ended notes, the capture review gap)
+  prints one line, its first item's; the others are counted and keep no
+  marker, so a later start prints them. It counts
   inside `LOOM_CONTEXT_TOKEN_BUDGET`: a primer over the budget loses whole
   trailing lines of the pack text, inside the recalled-data block, and
   nothing else. A primer already over it without
@@ -733,7 +736,10 @@ in.
   the notice is the hook's `systemMessage` and the primer its
   `additionalContext`; without a notice the hook prints plain text. Under
   Codex or a hand-wired client the notice is the section's first line,
-  `Tell the user once: …`, inside its limits. The once and weekly markers
+  `Tell the user once: …`, inside its limits; there a notice of the last
+  priority (conflicts, the switches, native memory) that would leave no room
+  for the first slot's first item and its trailer is not shown and not
+  marked, so a later start shows it. The once and weekly markers
   live under `~/.loom/state/` (directory mode 0700), so a reboot or the daily
   sweep of tmp state files does not show them again; the daily throttle's
   marker is a tmp state file. `namespace.get` is read whenever the memory

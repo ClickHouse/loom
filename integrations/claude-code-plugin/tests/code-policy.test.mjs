@@ -32,6 +32,9 @@ import { tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
 
+/** A JWT-shaped token whose one claim is `jti: "t"`, the id its spool lines carry. */
+const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
+
 const BIG = Array.from({ length: 900 }, (_, i) => `int f${i}() { return ${i}; }`).join("\n") + "\n";
 // The index's outline of src/a.cpp, read at the entry's indexed commit: it
 // also lists the definition SYMBOL names, so a symbol answer is confirmed.
@@ -90,7 +93,7 @@ function sessionVars(tmp, url, env = {}) {
     ...settings,
     TMPDIR: tmp,
     LOOM_BASE_URL: url,
-    LOOM_API_KEY: "t",
+    LOOM_API_KEY: TOKEN,
     ...env,
   });
 }
@@ -136,7 +139,7 @@ async function inSession(answers, env, fn, entry = {}) {
     ...entry,
     asOf,
   });
-  placeCache(tmp, url, "t");
+  placeCache(tmp, url, TOKEN);
   const vars = sessionVars(tmp, url, env);
   // A server that answered code.hook_events with 404: nothing is flushed for an hour.
   writeJsonFile(tmpStatePath("code-events-n1", url, { tmp }), { ts: Date.now() });
@@ -441,7 +444,7 @@ test("a repository lookup the cache cannot answer waits at most 2 s, whatever th
       assert.deepEqual(v, { action: "allow", events: [] });
       assert.ok(ms >= 1900 && ms < 3000, `${ms} ms`);
       assert.deepEqual(seen, ["/v1/code.repos"]);
-      const entry = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp, { serverUrl: url, token: "t" }), "utf8"));
+      const entry = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp, { serverUrl: url, token: TOKEN }), "utf8"));
       assert.deepEqual([entry.indexed, entry.unresolved], [false, true]);
       const again = Date.now();
       assert.deepEqual(await judge(readCall(dir, "src/a.cpp"), ample()), { action: "allow", events: [] });
@@ -476,7 +479,7 @@ test("a lookup the 2 s bound cut short does not stand for a hook that would wait
   try {
     await withEnv(sessionVars(tmp, url), async () => {
       assert.deepEqual(await judge(readCall(dir, "src/a.cpp"), ample()), { action: "allow", events: [] });
-      const cut = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp, { serverUrl: url, token: "t" }), "utf8"));
+      const cut = JSON.parse(fs.readFileSync(cachePathFor(dir, tmp, { serverUrl: url, token: TOKEN }), "utf8"));
       assert.deepEqual([cut.unresolved, cut.boundMs], [true, 2000]);
       const entry = await resolveIndexedRepo(dir);
       assert.deepEqual([entry.indexed, entry.namespace], [true, "code-x"]);

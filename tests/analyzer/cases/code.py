@@ -536,7 +536,8 @@ async def _cross_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _agent_use(ch: RecordingCH, c: dict[str, Any]) -> None:
     """code.agent_use's reads: the scope's activity, org-wide or within its namespaces,
-    then every report statement over one scope."""
+    then every report statement over one scope; and code.agent_sessions' list, page 1
+    and a later page."""
     from server.code.domain.agent_use import ReportQuery, Window
     from server.code.domain.clients import REPORT_CLIENTS
 
@@ -560,6 +561,17 @@ async def _agent_use(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.legacy_shunt_count(q)
     await repo.has_own_rows(q, ["alice"])
     await repo.has_rows_before(q)
+    after = (datetime(2026, 1, 20, tzinfo=UTC), "sess-1") if c["scope"] == "named" else None
+    await repo.session_list(
+        ORG,
+        window,
+        REPORT_CLIENTS,
+        namespaces=list(q.namespaces),
+        admin_ns=[NS],
+        own=["alice"],
+        after=after,
+        limit=51,
+    )
 
 
 async def _repo_directory(ch: RecordingCH, c: dict[str, Any]) -> None:

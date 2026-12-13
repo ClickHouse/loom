@@ -355,8 +355,8 @@ class NamespaceGetOutput(BaseModel):
     active: bool | None = None
     # True when conversation transcripts are captured; false when off or never set.
     conversation_logging_enabled: bool | None = None
-    # When a build that records it last changed `conversation_logging_enabled`, in epoch
-    # milliseconds; 0 when no such build changed it.
+    # When a build that records it last changed `conversation_logging_enabled`, or sent it
+    # false where no change time was stored, in epoch milliseconds; 0 when no such build did.
     conversation_logging_set_at: int = 0
     # True only when the namespace is `own`, its recording is off and nobody ever set the
     # switch: the one case a coding-agent plugin may turn recording on by itself.

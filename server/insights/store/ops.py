@@ -195,16 +195,13 @@ async def request_objectives(
 
 
 async def parts_lacking(
-    table: str, columns: list[str], indexes: dict[str, str], *, ch: _CHClient | None = None
+    table: str, indexes: dict[str, str], *, ch: _CHClient | None = None
 ) -> dict[str, int]:
-    """name -> active parts of loom.<table> that do not store it, for each of
-    the MATERIALIZED `columns` and each text index in `indexes` (name ->
-    its expression), as `server.core.schema.build_check` tells them."""
+    """index name -> active parts of loom.<table> that do not store it, for
+    each text index in `indexes` (name -> its expression), from the probe
+    `server.core.schema.build_check` describes."""
     ch = ch or _default_client()
-    parts = await ch.query_all(build_check.PARTS_SQL, {"table": table})
-    total = sum(int(r["parts"]) for r in parts)
-    stored = await ch.query_all(build_check.COLUMN_PARTS_SQL, {"table": table, "columns": columns})
-    out = {c: total - sum(int(r["parts"]) for r in stored if r["column"] == c) for c in columns}
+    out: dict[str, int] = {}
     for name, expr in indexes.items():
         plan = await ch.query_all(
             build_check.index_probe_sql(f"loom.{table}", expr, in_partition=False)

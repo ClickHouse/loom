@@ -41,6 +41,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "code.agent_sessions": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.agent_use": (
         "sdk_method",
         "dashboard",

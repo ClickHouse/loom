@@ -753,6 +753,30 @@ type CitedDocument struct {
 	Missed    *int64  `json:"missed,omitempty"`
 }
 
+// CodeAgentSessionsInput is the request to code.agent_sessions.
+type CodeAgentSessionsInput struct {
+	Org       *string `json:"org,omitempty"`
+	Namespace *string `json:"namespace,omitempty"`
+	Branch    *string `json:"branch,omitempty"`
+	RepoGroup *string `json:"repo_group,omitempty"`
+	SinceDays *int64  `json:"since_days,omitempty"`
+	Client    *string `json:"client,omitempty"`
+	Limit     *int64  `json:"limit,omitempty"`
+	Cursor    *string `json:"cursor,omitempty"`
+}
+
+// CodeAgentSessionsOutput is the response from code.agent_sessions.
+type CodeAgentSessionsOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Sessions    []SessionRow       `json:"sessions"`
+	NextCursor  *string            `json:"next_cursor,omitempty"`
+	Visible     string             `json:"visible"`
+	EmptyReason *string            `json:"empty_reason,omitempty"`
+}
+
 // CodeAgentUseInput is the request to code.agent_use.
 type CodeAgentUseInput struct {
 	Org       *string `json:"org,omitempty"`
@@ -1441,6 +1465,8 @@ type CodeDiagramInput struct {
 	SymbolID  *string         `json:"symbol_id,omitempty"`
 	Direction *string         `json:"direction,omitempty"`
 	RepoGroup *string         `json:"repo_group,omitempty"`
+	PrNumber  *int64          `json:"pr_number,omitempty"`
+	Diff      *string         `json:"diff,omitempty"`
 	MaxNodes  *int64          `json:"max_nodes,omitempty"`
 	MaxEdges  *int64          `json:"max_edges,omitempty"`
 }
@@ -1463,6 +1489,7 @@ type CodeDiagramOutput struct {
 	OmittedNodes *int64             `json:"omitted_nodes,omitempty"`
 	OmittedEdges *int64             `json:"omitted_edges,omitempty"`
 	NodeIndex    *[]DiagramNode     `json:"node_index,omitempty"`
+	Unplaced     *[]string          `json:"unplaced,omitempty"`
 	Cached       *bool              `json:"cached,omitempty"`
 	TraceRunID   *string            `json:"trace_run_id,omitempty"`
 }
@@ -7999,6 +8026,8 @@ type KnowledgeSearchOutput struct {
 	StaleDropped       *int64                         `json:"stale_dropped,omitempty"`
 	VectorMethods      *[]string                      `json:"vector_methods,omitempty"`
 	VectorIndexSkipped *[]VectorIndexSkip             `json:"vector_index_skipped,omitempty"`
+	LexicalMethods     *[]string                      `json:"lexical_methods,omitempty"`
+	TieShortlistedLegs *[]string                      `json:"tie_shortlisted_legs,omitempty"`
 	NextCursor         Optional[string]               `json:"next_cursor,omitempty"`
 	Live               Optional[KnowledgeLiveResults] `json:"live,omitempty"`
 	Coverage           Optional[Coverage]             `json:"coverage,omitempty"`
@@ -16290,6 +16319,22 @@ type SessionBriefSummary struct {
 	UpdatedAt  Optional[string] `json:"updated_at,omitempty"`
 	AgeSeconds *int64           `json:"age_seconds,omitempty"`
 	BriefChars *int64           `json:"brief_chars,omitempty"`
+}
+
+// SessionRow is a model used by Loom operations.
+type SessionRow struct {
+	SessionID    string   `json:"session_id"`
+	Client       string   `json:"client"`
+	Actor        string   `json:"actor"`
+	Own          bool     `json:"own"`
+	FirstTs      string   `json:"first_ts"`
+	LastTs       string   `json:"last_ts"`
+	Namespaces   []string `json:"namespaces"`
+	Checked      int64    `json:"checked"`
+	Answered     int64    `json:"answered"`
+	ReRan        int64    `json:"re_ran"`
+	WorkedAround int64    `json:"worked_around"`
+	MCPCalls     int64    `json:"mcp_calls"`
 }
 
 // SessionTurn is a model used by Loom operations.

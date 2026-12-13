@@ -37,7 +37,6 @@ import {
   ownShaped,
   readEntry,
   supports,
-  tokenId,
   updateEntry,
   verb,
 } from "../lib/capture-review.mjs";
@@ -48,6 +47,7 @@ import {
   resolveScope,
   resolveServerUrl,
   resolveToken,
+  tokenId,
   writeConfigMerged,
 } from "../lib/loom-client.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";

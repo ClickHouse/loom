@@ -25,8 +25,10 @@ import {
   writeJsonFile,
   writeSessionState,
 } from "../lib/tmp-state.mjs";
-import { tokenId } from "../lib/code-events.mjs";
 import { hostEnv } from "./host-env.mjs";
+
+/** A JWT-shaped token whose one claim is `jti: "t"`, the id its spool lines carry. */
+const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
 
 const SPOOL_RE = /^loom-code-events-[0-9a-f]{12}\.events\.jsonl$/;
 /** The events the spools in `tmp` hold, in the order each was written. */
@@ -106,7 +108,7 @@ function runHook(payload, { tmp, url = "http://127.0.0.1:9", env = {}, client = 
         HOME: tmp,
         TMPDIR: tmp,
         LOOM_BASE_URL: url,
-        LOOM_API_KEY: "t",
+        LOOM_API_KEY: TOKEN,
         ...env,
       }),
       stdio: ["pipe", "pipe", "ignore"],
@@ -203,7 +205,7 @@ test("under an invalid installed endpoint the shunt and the file-context hook ex
           PATH: process.env.PATH,
           HOME: tmp,
           TMPDIR: tmp,
-          LOOM_API_KEY: "t",
+          LOOM_API_KEY: TOKEN,
           CLAUDE_PLUGIN_ROOT: path.join(path.dirname(HOOK), ".."),
           // An origin-only `server_url`, which is invalid.
           CLAUDE_PLUGIN_OPTION_SERVER_URL: "http://127.0.0.1:9",
@@ -805,7 +807,7 @@ test("a symbol grep the index answers with several definitions runs, and so does
 // The spool of the seeded repository (o/code-x), the server at `url`,
 // runHook's token and a session.
 const spoolPath = (tmp, url, session = "e2e", namespace = "code-x") =>
-  tmpStatePath("code-events", `${url}|${tokenId("t")}|o/${namespace}|${session}`, { ext: ".events.jsonl", tmp });
+  tmpStatePath("code-events", `${url}|${"t"}|o/${namespace}|${session}`, { ext: ".events.jsonl", tmp });
 const reading = { LOOM_SHUNT_READ_CAP: "200" };
 const rangedRead = (dir, limit = 500) => ({
   ...readOf(dir, "src/a.cpp"),
@@ -823,7 +825,7 @@ const plantedLine = (url, session = "e2e", namespace = "code-x") =>
   JSON.stringify({
     v: 1,
     srv: url,
-    tid: tokenId("t"),
+    tid: "t",
     org: "o",
     namespace,
     session_id: session,
@@ -855,7 +857,7 @@ test("a session's first event is posted to code.hook_events by a detached flushe
       },
     );
     assert.match(body.hook_version, /^\d+\.\d+\.\d+/);
-    assert.equal(headers.authorization, "Bearer t");
+    assert.equal(headers.authorization, `Bearer ${TOKEN}`);
     assert.equal(fs.existsSync(spoolPath(tmp, url)), false);
     // The next event waits for the minute since that post to pass.
     const next = await runHook(rangedRead(dir, 40), { tmp, url, flush: true });

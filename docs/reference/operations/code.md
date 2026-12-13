@@ -8,6 +8,30 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
+## `code.agent_sessions`
+
+The coding-agent sessions of a scope the caller may see, latest activity first.
+
+`POST /v1/code.agent_sessions` · not served over MCP · role `viewer` · read
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | Any branch namespace of the repository; lists sessions on every indexed branch of it. |
+| `branch` | `str` | `''` | One branch namespace of that repository, to list its sessions alone. |
+| `repo_group` | `str` | `''` | A repository group, exclusive with namespace; with neither, every repository you can read. |
+| `since_days` | `int` | `28` | Days back from now the list covers. |
+| `client` | `str` | `''` | List one client id's sessions only. |
+| `limit` | `int` | `50` | Sessions per page. |
+| `cursor` | `str` | `''` | next_cursor of the previous page, sent with the same filters. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `sessions` | `list[SessionRow]` | One page of sessions, latest activity first. |
+| `next_cursor` | `str` | Pass as cursor for the next page; '' at the end. |
+| `visible` | `Literal['all', 'own']` | Whose sessions the list holds: everyone's to a maintainer of every repository in the scope, else the caller's own and everyone's on the namespaces it maintains. |
+| `empty_reason` | `str` | Why page 1 is empty; '' when it is not. |
+
 ## `code.agent_use`
 
 How coding agents used the code index, per repository, client and week.
@@ -649,13 +673,15 @@ One Mermaid flowchart drawn from index rows.
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
-| `kind` | `Literal['module', 'calls', 'service']` | required | module: directories and the calls between them; calls: a symbol's callers and callees; service: a repository group's repositories and the contract edges between them. |
+| `kind` | `Literal['module', 'calls', 'service', 'change']` | required | module: directories and their calls; calls: a symbol's callers and callees; service: a group's repositories and contracts; change: what a PR or diff touches. |
 | `prefix` | `str` | `''` | module: the directory prefix to draw; '' (default) is the repository root. |
 | `depth` | `int \| None` | `None` | module: directory levels (default 2, at most 4); calls: hops (default 1, at most 3). |
 | `name` | `str` | `''` | calls: the symbol as a name, path:symbol or path:line, as code.symbol takes it. |
 | `symbol_id` | `str` | `''` | calls: an index symbol id; wins over `name`. |
 | `direction` | `Literal['callers', 'callees', 'both']` | `'both'` | calls: which side of the symbol to walk (default both). |
 | `repo_group` | `str` | `''` | service: the repository group to draw (code.repo_group.list names them); a namespace the request names must be one of its members, and is highlighted. |
+| `pr_number` | `int` | `0` | change: a pull request merged inside the indexed commit, or an open one whose head the mirror holds. |
+| `diff` | `str` | `''` | change: a unified diff against the indexed commit, as code.impact takes it. |
 | `max_nodes` | `int` | `60` | The most nodes drawn (default 60); the rest fold into one 'N more not shown' node. |
 | `max_edges` | `int` | `120` | The most edges drawn (default 120). |
 
@@ -665,7 +691,7 @@ One Mermaid flowchart drawn from index rows.
 | `as_of` | `str` | The indexed commit the diagram was drawn at; for service, every member's, as `<namespace>@<first 12 hex>`, or `<namespace>@unindexed` for a member with no indexed commit, sorted by namespace and joined by ", ". |
 | `tier` | `str` | scip when every edge is compiler-resolved, treesitter when none is, mixed, contract for service, or '' without edges. |
 | `epistemic` | `str` | exact or lower_bound: whether the diagram may miss nodes or edges. |
-| `causes` | `list[str]` | Why it may: calls_only, module_edges_skipped and module_edges_capped (module), contract_match and deployment_unknown (service), truncated, treesitter_only_files and the other coverage causes of code.callers. |
+| `causes` | `list[str]` | Why it may: truncated and the coverage causes of code.callers; calls_only, module_edges_skipped, module_edges_capped (module); contract_match, deployment_unknown (service); touched_symbols_capped, drifted_since_merge, diff_cut (change). |
 | `mermaid` | `str` | The flowchart; paste it unchanged into a code block whose language is mermaid. |
 | `nodes` | `int` | The nodes drawn, the `more` node aside. |
 | `edges` | `int` | The edges drawn. |
@@ -673,7 +699,8 @@ One Mermaid flowchart drawn from index rows.
 | `omitted_nodes` | `int` | The nodes the `more` node stands for. |
 | `omitted_edges` | `int` | The edges read but not drawn: past the cap, or with an end not drawn. |
 | `node_index` | `list[DiagramNode]` | One row per node in id order, the `more` node included. |
-| `cached` | `bool` | Served from the per-commit cache; for service, from this replica's own cache. |
+| `unplaced` | `list[str]` | change: "path:line" of each run of changed lines no touched symbol holds, at its first old line, or its first new line if it only adds lines (a merged PR's diff runs from the merge to its parent); at most 50 entries and 6,000 characters. |
+| `cached` | `bool` | Served from the per-commit cache; for service, and for change from a diff, from this replica's own cache. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.edit_context`

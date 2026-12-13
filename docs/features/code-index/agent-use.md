@@ -1,6 +1,6 @@
 # Agent use of the code index
 
-A coding agent reaches the code index in two ways: it calls a code op itself, or its code hook checks a local file read or search before the agent runs it and answers it from the index when it can. Loom records each code op call with the client and the person behind it, and with the session when the call names one. A code hook that records its decisions posts them to `code.hook_events`, which stores each one with its session, client and person. This page covers what a hook event holds, which clients have a code hook, the adoption report built from those records, and how to turn recording off. How the server stamps, stores and erases these rows is in [agent-use telemetry](../../architecture/agent-use-telemetry.md).
+A coding agent reaches the code index in two ways: it calls a code op itself, or its code hook checks a local file read or search before the agent runs it and answers it from the index when it can. Loom records each code op call with the client and the person behind it, and with the session when the call names one. A code hook that records its decisions posts them to `code.hook_events`, which stores each one with its session, client and person. This page covers what a hook event holds, which clients have a code hook, the adoption report built from those records and the sessions behind it, the dashboard tab that shows it, and how to turn recording off. How the server stamps, stores and erases these rows is in [agent-use telemetry](../../architecture/agent-use-telemetry.md).
 
 ## What a code hook records
 
@@ -95,7 +95,7 @@ Each row counts one repository, client and week. `totals` sums each client's row
 | `answered`, `ran_locally`, `no_full_answer`, `observed` | the calls by decision; `ran_locally_reasons` and `no_full_answer_reasons` say why, with the tokens of the local results |
 | `outcomes`                                              | answers by what the agent did next: `followed`, `worked_around`, `re_ran` or `none`                                     |
 | `tokens_saved_net`                                      | estimated tokens the answers saved, net of their size and of the reads that followed them; `null` when not measured     |
-| `sessions`                                              | sessions with a hook event or a code call                                                                               |
+| `sessions`                                              | sessions with a hook event or a code call; one that names no session is in none                                         |
 | `mcp`                                                   | the code ops the agent called itself, and the MCP answers a local read followed or a grep fell back from                |
 | `new_ops`                                               | the agent's own calls of `code.rename_plan`, `code.diagram`, and `code.read` on a directory                             |
 
@@ -103,7 +103,7 @@ An answer is `followed` when the agent read the answered path within 10 minutes 
 
 The net saving of an answer is the local result it replaced, less the answer's size and the reads that followed it, floored at 0. An answer the agent re-ran or worked around counts minus its size, and a grep answer counts 0, since the size of a grep's local output is unknown. A total can therefore be negative. `method` states the rule with how tokens are estimated. A client whose refusals Loom has not verified reach the model, such as an experimental client or an older plugin, shows "not measured" (`null`): its agent may have read the file anyway.
 
-`notes` say what the counts leave out and the next step: a client that calls the index over MCP with no code hook (`mcp_without_hook`), events from a plugin too old to name its client (`client_unknown_events`), the first day the scope has data (`data_starts`), a client whose support is experimental (`client_experimental`), a figure not measured (`savings_not_measured`, `follow_by_tool_unmeasured`), or repositories left out of an org-wide report (`repositories_truncated`); `no_hook_events` and `trace_log_off` also appear beside rows, and `no_own_sessions` says none of your own sessions are in the window when you see only your own. An empty report names why in `empty_reason`:
+`notes` say what the counts leave out and the next step: a client that calls the index over MCP with no code hook (`mcp_without_hook`), events from a plugin too old to name its client (`client_unknown_events`), the first day the scope has data (`data_starts`), a client whose support is experimental (`client_experimental`), a figure not measured (`savings_not_measured`, `follow_by_tool_unmeasured`), or repositories left out of an org-wide report (`repositories_truncated`); `no_hook_events` and `trace_log_off` also appear beside rows, and `no_own_sessions` says none of your own sessions are in the window when you do not maintain every repository the report shows. An empty report names why in `empty_reason`:
 
 | `empty_reason`             | Meaning                                                                    |
 | -------------------------- | -------------------------------------------------------------------------- |
@@ -112,6 +112,122 @@ The net saving of an answer is the local result it replaced, less the answer's s
 | `no_hook_events`           | no code hook event or code call in the window                              |
 
 `sessions_visible` says whose sessions the scope shows you: everyone's when you maintain every repository in it (admin on each namespace), else your own. A report is cached for 60 seconds. A scope too large to report within the op's latency budget (3 seconds by default) answers 422 `SCOPE_TOO_LARGE`, which names how to narrow it: fewer days, one branch or one client.
+
+## Sessions
+
+[`code.agent_sessions`](../../reference/operations/code.md#codeagent_sessions) lists the coding-agent sessions behind a report, latest activity first; a hook event or code call that names no session is in none, as in the report's `sessions`. It takes the report's scope and filters (`namespace`, `branch`, `repo_group`, `since_days`, `client`) and is served over HTTP and the SDKs, not as an MCP tool. You see every session on a namespace you maintain (admin on it) and your own sessions elsewhere; another person's session on a repository you only read is never listed, and a namespace you cannot read gives an empty list, never a refusal. `visible` is `all` when you maintain every repository in the scope, else `own`, as `sessions_visible` in the report.
+
+Each session row holds:
+
+| Field                     | Holds                                                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `session_id`              | the session id the client sent                                                                         |
+| `client`, `actor`         | the client and the principal of the session's latest event or call                                     |
+| `own`                     | `true` when the session is yours: its actor is one of your spellings, folded as the server stores them |
+| `first_ts`, `last_ts`     | the session's first and latest activity in the window                                                  |
+| `namespaces`              | the session's namespaces in the scope, the first 16 by name                                            |
+| `checked`, `answered`     | local reads and searches a code hook checked, and those the index answered                             |
+| `re_ran`, `worked_around` | answers the agent ran again, and answered paths it read another way                                    |
+| `mcp_calls`               | code ops the agent called itself                                                                       |
+
+A page holds `limit` sessions (1 to 200, default 50). When more follow, `next_cursor` is set: send it as `cursor` with the same filters for the next page, and change `limit` if you want. Every page reads up to the minute page 1 read up to, so activity after it does not move a session from one page to another. A cursor sent with other filters answers `CURSOR_FILTERS_CHANGED`, and one that cannot be read `CURSOR_INVALID`: start again without it. The cursor holds a position only, so who may see which session is decided again on every page.
+
+An empty page 1 names why in `empty_reason`: `trace_log_off`, `no_readable_repositories`, `no_own_sessions` (you maintain no repository in the scope and none of your sessions is in the window) or `no_hook_events`. A scope too large to list within the op's 2-second budget answers the same 422 `SCOPE_TOO_LARGE` as the report, which names how to narrow it.
+
+## Compare repositories from the terminal
+
+`loom agent-use` prints the report one line per repository, so you can compare the repositories of a group, or every repository you can read, at a glance:
+
+```bash
+loom agent-use                                    # every repository you can read
+loom agent-use --repo-group platform --days 7
+loom agent-use --namespace code-api --branch code-api-release --client codex
+```
+
+It prints the report's `summary`, then one line per repository, busiest first, adding up the repository's rows of every client and week:
+
+```text
+REPO          CHECKED  ANSWERED (OF ELIGIBLE)  RE-RAN OR WORKED AROUND (OF ANSWERS)  EST. TOKENS SAVED
+acme/app          900  280 of 300              12 of 280                                        61,200
+acme/billing      300  30 of 40                3 of 30                                    not measured
+```
+
+"not measured" stands where no client of the repository has a measured saving. The report's notes and its `method` follow the table, and `--json` prints the answer as served. `--days` takes 1 to 180 (default 28), and `--namespace` and `--repo-group` exclude each other. The command uses the session `loom login` stored, in its org unless `--org` names another. It exits 0 for an answer, an empty one included, 1 when the server refuses the request, `SCOPE_TOO_LARGE` included (narrow it with fewer `--days`, one `--branch` or one `--client`), and 2 for `--branch` without `--namespace` or with no stored session and no `--org`.
+
+## The Agent use tab
+
+A repository's **Agent use** tab on the dashboard's **Repositories** page (`/repositories?repo=<namespace>&tab=agent-use`) shows its adoption report. It covers every indexed branch of the repository that you can read, over the last 28 days, and when the repository's data starts inside the window, a line under the tab's introduction names that day. The filters narrow it:
+
+- **Window**: the last 7, 28, 90 or 180 days.
+- **Branch**: every branch, or one.
+- **Client**: every coding agent client, or one; a client's name in the **By client** table picks it too. People's own code calls from the dashboard are not part of the report.
+
+**Refresh** reads the report again; the server caches it for 60 seconds. When the repository has too much activity to report in time and nothing is on screen, the tab offers **Last 28 days** when the window is longer, and **Retry**; with a report on screen, it keeps that report and says the read was too big.
+
+The funnel draws three steps: the reads and searches the code hook checked, the share of them the index could have answered, and the share it answered. Under it come the calls that ran locally by design, the calls the index had no full answer for, the answers the agent re-ran or worked around, the estimated tokens saved (with how they are estimated), the sessions, and the calls only recorded, when there are any.
+
+The **By client** and **By week** tables share their columns, whose header tips give these definitions:
+
+| Column                     | Definition                                                                                                                                                                                                                                       |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Reads and searches checked | Every local read or search the code hook judged in a checkout of this repository.                                                                                                                                                                |
+| Eligible                   | Calls the index could have answered: answered plus index had no full answer.                                                                                                                                                                     |
+| Answered from the index    | The hook refused the local call and gave the index's answer in its place.                                                                                                                                                                        |
+| Ran locally by design      | Not eligible: the file differs from the indexed commit, the read is a range, the file is short, the search covers the whole tree, the command has several parts, and so on.                                                                      |
+| Index had no full answer   | Eligible, but the index timed out, found nothing or answered in part, so the call ran.                                                                                                                                                           |
+| Re-ran or worked around    | Within 10 minutes of an answer, the agent repeated the refused call or read the same unchanged file another way.                                                                                                                                 |
+| Est. tokens saved (net)    | Per answer: the local result it replaced, minus the answer and the agent's follow-up reads of that file, floored at zero; an answer the agent re-ran or worked around counts minus its own size; searches count zero. The total can be negative. |
+
+A client whose savings are not measured shows "not measured", and a week's total names the clients it excludes. A badge beside a client says its support is experimental, or that its "followed" count is a lower bound because its hook cannot see which tool the agent called next; with the client filter set, which hides the **By client** table, these show as alerts above the report. An alert above the report names a client that calls the code tools with no code hook, with a link to [install one](#clients-with-a-code-hook), and events from a plugin too old to name its client.
+
+**Why calls ran locally** lists the reasons by count. The four a person can fix come first, as warnings under "Can be fixed:", with the fix in their tip; the rest are by design. **Why the index had no full answer** lists the index's reasons:
+
+| Reason                | Badge                                           | Meaning                                                                                                          |
+| --------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `shunt_off`           | the code hook is turned off                     | Can be fixed: a developer turned the hook off (`LOOM_CODE_SHUNT`, `local_first` or git config `loom.codeShunt`). |
+| `index_base_unknown`  | the server does not know this checkout's commit | Can be fixed: push or pull in that checkout, then the index can answer.                                          |
+| `base_diff_capped`    | too many changes since the indexed commit       | Can be fixed: the checkout is far from the indexed commit; pull, or index the branch it is on.                   |
+| `budget_unrecorded`   | the hook could not keep count                   | Can be fixed: the hook could not write its session state; check that the temp directory is writable.             |
+| `modified`            | changed in the working tree                     | The file has uncommitted changes in the checkout, so the index cannot describe it.                               |
+| `untracked`           | a file git does not track                       | Git does not track the file (new or ignored), so the index never held it.                                        |
+| `targeted_span`       | a read of chosen lines                          | The read named a line range: the agent already knew where to look.                                               |
+| `under_max_lines`     | a short file                                    | Reading a short file costs less than an answer about it.                                                         |
+| `not_indexed`         | a path the index does not cover                 | The path is outside the paths this repository indexes.                                                           |
+| `binary`              | a binary file                                   | A binary file has no symbols to answer with.                                                                     |
+| `single_file_grep`    | a search in one file                            | A search inside one file is already targeted.                                                                    |
+| `file_grep_lines`     | a one-file search for lines                     | A search in one file that asks for matching lines or context runs as it is.                                      |
+| `tree_content_grep`   | a search of the whole tree                      | A search of every file for matching lines costs less than redirecting it.                                        |
+| `file_list_grep`      | a search that lists files                       | A search that lists files or counts matches returns no lines to replace.                                         |
+| `compound_command`    | a command of several parts                      | Refusing a command of several parts would hold back every part.                                                  |
+| `cap_spent`           | this file was answered already                  | The index already answered reads of this file as often as it may in a session.                                   |
+| `symbol_grep_spent`   | this symbol was answered already                | The index already answered a search for this symbol in this session.                                             |
+| `changed_since_index` | changed since the indexed commit                | The file changed between the indexed commit and this checkout.                                                   |
+| `repeat_allowed`      | asked again after an answer                     | The index answered this file or symbol within the last 10 minutes, so the hook lets a second request for it run. |
+| `index_timeout`       | the index took too long                         | The index did not answer in time, so the call ran.                                                               |
+| `index_empty`         | the index found nothing                         | The index had no answer for this call.                                                                           |
+| `index_partial`       | the index answered in part                      | The index's answer was not complete, so the call ran.                                                            |
+| `index_ambiguous`     | more than one match                             | The name matched more than one definition, so the call ran.                                                      |
+| `index_error`         | the index failed                                | The index answered with an error, so the call ran.                                                               |
+
+**After an answer** counts what the agent did next, out of every answer: followed it, re-ran the refused call, worked around it by reading the file another way, or nothing related.
+
+**Code tool calls** counts the calls the agent made to the code tools itself, not through the code hook: the calls and their sessions, the times the index abstained, the answers after which the agent read a returned file, the searches it ran after the index abstained, and the calls from a client whose connection does not say which session they belong to.
+
+**Newer tools** counts the agent's own calls of rename plans (`code.rename_plan`), diagrams (`code.diagram`) and scope reads (`code.read` on a directory).
+
+**Answers agents re-ran or worked around** lists the files whose answers agents re-ran or worked around most, with the branch and the counts: the replies to improve first. It leaves out a restricted namespace's files and a search that named no path; when it can list none of those answers, the section says why.
+
+An empty report says why: no code hook event or code call in the window, with a link to [the clients with a code hook](#clients-with-a-code-hook); a deployment that records no code lookups; or no repository you can read. With a client or branch filter set, it says nothing from that client or on that branch was recorded, and offers to clear the filter.
+
+## What the numbers do not say
+
+The tab describes how agents used the index, not whether their tasks succeeded: a high answered share does not show that an agent finished its work sooner or better. The tokens saved are an estimate, from the server's character-rate token counts, net of what the agent read after each answer ([agent-use telemetry](../../architecture/agent-use-telemetry.md#outcomes)). To measure the index's effect on a task, run the paired code benchmarks ([running the benchmarks](../../benchmarks/running.md#code-index)).
+
+## Who sees what
+
+- Every reader of a repository sees its tab: counts, never a session id or a person.
+- The paths list leaves out a restricted namespace's files.
+- Code lookups and the paths of local reads and searches are recorded per session, with the client and the person; the repository's maintainers (admin on its namespace) see every session.
 
 ## Turning it off
 

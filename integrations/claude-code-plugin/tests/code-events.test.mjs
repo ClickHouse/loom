@@ -22,7 +22,6 @@ import {
   flushSession,
   postClaims,
   sweepIdleSpools,
-  tokenId,
 } from "../lib/code-events.mjs";
 import { READ_CAPS as CLAUDE_CAPS } from "../lib/adapters/claude-code.mjs";
 import { READ_CAPS as CODEX_CAPS } from "../lib/adapters/codex.mjs";
@@ -30,6 +29,9 @@ import { TOKENS_MAX } from "../lib/code-contract.mjs";
 import { resolveServerUrl } from "../lib/loom-client.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import { tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+/** A JWT-shaped token whose one claim is `jti: "t"`, the id its spool lines carry. */
+const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
+
 import { hostEnv, withEnv } from "./host-env.mjs";
 
 const URL_ = "http://127.0.0.1:9";
@@ -56,7 +58,7 @@ async function inTmp(fn, env = {}) {
     return true;
   };
   try {
-    const vars = { ...settings, HOME: home, TMPDIR: tmp, LOOM_BASE_URL: URL_, LOOM_API_KEY: "t", ...env };
+    const vars = { ...settings, HOME: home, TMPDIR: tmp, LOOM_BASE_URL: URL_, LOOM_API_KEY: TOKEN, ...env };
     return await withEnv(hostEnv(vars), () => fn({ tmp, jobs, spawn }));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -87,7 +89,7 @@ function server(status = 200) {
 }
 /** The spool of `scope` and `call` under runHook's server and token. */
 const spoolOf = (tmp, scope = SCOPE, call = CALL) =>
-  tmpStatePath("code-events", `${URL_}|${tokenId("t")}|${scope.org}/${scope.namespace}|${call.session_id}`, {
+  tmpStatePath("code-events", `${URL_}|${"t"}|${scope.org}/${scope.namespace}|${call.session_id}`, {
     ext: ".events.jsonl",
     tmp,
   });
@@ -140,7 +142,7 @@ test("a spool line names its server, token, scope, session, client and the hook'
       {
         v: 1,
         srv: URL_,
-        tid: tokenId("t"),
+        tid: "t",
         org: "o",
         namespace: "code-x",
         session_id: "s1",
@@ -150,14 +152,14 @@ test("a spool line names its server, token, scope, session, client and the hook'
       },
     );
     assert.match(line.hook_version, /^\d+\.\d+\.\d+/);
-    assert.match(line.tid, /^[0-9a-f]{16}$/);
-    assert.ok(!fs.readFileSync(path.join(tmp, named(tmp, SPOOL_RE)[0]), "utf8").includes('"t"'));
+    assert.equal(line.tid, "t", "the token's jti");
+    assert.ok(!fs.readFileSync(path.join(tmp, named(tmp, SPOOL_RE)[0]), "utf8").includes(TOKEN));
     if (process.platform !== "win32") assert.equal(fs.statSync(spoolOf(tmp)).mode & 0o777, 0o600);
   });
 });
 
-test("nothing is kept with LOOM_SHUNT_REPORT off, without a token, for a session id the server would not store, or where tmp cannot be written", async () => {
-  for (const env of [{ LOOM_SHUNT_REPORT: "off" }, { LOOM_API_KEY: undefined }]) {
+test("nothing is kept with LOOM_SHUNT_REPORT off, without a token or its jti, for a session id the server would not store, or where tmp cannot be written", async () => {
+  for (const env of [{ LOOM_SHUNT_REPORT: "off" }, { LOOM_API_KEY: undefined }, { LOOM_API_KEY: "t" }]) {
     await inTmp(({ tmp, jobs, spawn }) => {
       appendEvents(SCOPE, CALL, [event()], { tmp, spawn });
       assert.deepEqual([named(tmp, SPOOL_RE), jobs], [[], []], JSON.stringify(env));
@@ -314,7 +316,7 @@ test("a flush posts the retry files first, each as the chunk it holds; one that 
 
 /** A retry file in `tmp` of `lines` lines of SCOPE and CALL that token id
  *  `tid` judged, written `ageMs` ago: its events. */
-function retryFile(tmp, ageMs, { lines = 1, tid = tokenId("t") } = {}) {
+function retryFile(tmp, ageMs, { lines = 1, tid = "t" } = {}) {
   const events = Array.from({ length: lines }, () => event());
   const text = events.map(
     (ev) => `${JSON.stringify({ v: 1, srv: URL_, tid, ...SCOPE, ...CALL, hook_version: "1.0.0", ev })}\n`,
@@ -417,7 +419,7 @@ test("a user's retry files hold at most 2,000 lines: past that the oldest files 
   await inTmp(async ({ tmp, jobs, spawn }) => {
     // Eleven chunks of 200 lines another token judged: this flush leaves them for it.
     const files = Array.from({ length: 11 }, (_, i) =>
-      retryFile(tmp, (20 - i) * 1000, { lines: CHUNK_EVENTS, tid: tokenId("other") }),
+      retryFile(tmp, (20 - i) * 1000, { lines: CHUNK_EVENTS, tid: "other" }),
     );
     const failed = event();
     const { posts, post } = server(503);
@@ -443,7 +445,7 @@ test("a flush drops lines older than seven days, posts each scope apart in chunk
     appendEvents(other, CALL, [event(now)], { tmp, now, spawn });
     // A line another token judged: posted only by that token.
     const spool = spoolOf(tmp, other);
-    const foreign = JSON.stringify({ ...JSON.parse(fs.readFileSync(spool, "utf8")), tid: tokenId("other") });
+    const foreign = JSON.stringify({ ...JSON.parse(fs.readFileSync(spool, "utf8")), tid: "other" });
     fs.appendFileSync(spool, `${foreign}\n`);
     assert.equal(flushSession("s1", { tmp, now, spawn }), true);
     assert.equal(jobs.length, 2);
@@ -460,7 +462,7 @@ test("a flush drops lines older than seven days, posts each scope apart in chunk
     );
     assert.deepEqual(
       spoolLines(tmp).map((l) => [l.namespace, l.tid]),
-      [["code-y", tokenId("other")]],
+      [["code-y", "other"]],
       "the other token's line is back in its spool",
     );
   });
@@ -470,7 +472,7 @@ test("a flusher reads only claims of its own tmp", async () => {
   await inTmp(async ({ tmp }) => {
     const elsewhere = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-events-other-")));
     try {
-      const line = JSON.stringify({ v: 1, srv: URL_, tid: tokenId("t"), org: "o", namespace: "code-x", ev: event() });
+      const line = JSON.stringify({ v: 1, srv: URL_, tid: "t", org: "o", namespace: "code-x", ev: event() });
       const outside = path.join(elsewhere, "loom-code-events-claim-0123456789ab.events.jsonl");
       const misnamed = path.join(tmp, "victim.jsonl");
       for (const f of [outside, misnamed]) fs.writeFileSync(f, `${line}\n`, { mode: 0o600 });
@@ -517,7 +519,7 @@ test("the idle sweep never throws: with an unresolvable server it drops week-old
   await inTmp(
     ({ tmp, jobs, spawn }) => {
       const line = (ev, session_id) =>
-        `${JSON.stringify({ v: 1, srv: URL_, tid: tokenId("t"), ...SCOPE, ...CALL, session_id, hook_version: "1.0.0", ev })}\n`;
+        `${JSON.stringify({ v: 1, srv: URL_, tid: "t", ...SCOPE, ...CALL, session_id, hook_version: "1.0.0", ev })}\n`;
       const idle = spoolOf(tmp);
       const old = spoolOf(tmp, SCOPE, { ...CALL, session_id: "s2" });
       fs.writeFileSync(idle, line(event(), "s1"), { mode: 0o600 });

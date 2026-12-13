@@ -22323,7 +22323,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Skip memory excerpts",
+       "help": "Skip memory excerpts (their BM25 statistics and spelling counts)",
        "metavar": null
       },
       {
@@ -24155,6 +24155,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "agent-use": {
+     "prog": "loom agent-use",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -24247,7 +24271,8 @@
     "namespace": "loom namespace",
     "instructions": "loom instructions",
     "repo-group": "loom repo-group",
-    "docs": "loom docs"
+    "docs": "loom docs",
+    "agent-use": "loom agent-use"
    },
    "choices_help": [
     {
@@ -24567,7 +24592,7 @@
     },
     {
      "dest": "lexical-stats-rebuild",
-     "help": "Recompute BM25 document frequency for a namespace from its live rows (the term-frequency views only see inserts; supersession and tombstones leave stale vocabulary behind), or fill the session statistics of every namespace with --backfill.",
+     "help": "Recompute BM25 document frequency and the spelling counts for a namespace from its live rows (the views that fold them only see inserts; supersession and tombstones leave stale vocabulary behind), or fill the session statistics of every namespace with --backfill.",
      "metavar": "lexical-stats-rebuild"
     },
     {
@@ -24699,6 +24724,11 @@
      "dest": "docs",
      "help": "Loom's documents from a terminal with the stored session (`loom docs --help`; `loom knowledge` runs on the server host).",
      "metavar": "docs"
+    },
+    {
+     "dest": "agent-use",
+     "help": "Print how coding agents used the code index, one row per repository (`loom agent-use --help`).",
+     "metavar": "agent-use"
     }
    ]
   }

@@ -120,34 +120,45 @@ headers already established by admission. The error response also keeps its own
 headers, including retry and authentication challenges. Body framing and cookies
 from the injected success response do not transfer to an error response.
 
-| Phase                | Code                                           | Refusal                                                                                                                                                                                                                                                     |
-| -------------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Begin                | `_begin_request`                               | None. Sets `X-Request-Id` (the caller's when it is 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID), `X-Schema-Version` and the query tag `"<op> <request_id>"`.                                                                                |
-| Verify token         | `_extract_auth`                                | 401 `AUTH_INVALID` (missing when auth is on, foreign scheme, failing token); 503 `AUTH_UNAVAILABLE` until the revocation list is loaded.                                                                                                                    |
-| Read body            | `_read_body`                                   | 400 `VALIDATION_FAILED` on invalid JSON; 422 `VALIDATION_FAILED` naming an identity field that holds a lone surrogate; 422 `UNKNOWN_ARGUMENT` when a write op's unknown key is close to one of its fields.                                                  |
-| Fill identity        | `gates.with_single_user_identity`              | None. On a single-user server, for a call with no token: the install's org on every op but `code.*` and `tracker.*`, and its namespace and the op's agent on the everyday memory and search ops ([which ops](../reference/http-api.md#request)). HTTP only. |
-| Validate             | `gates.with_resolved_org`, `_validate_payload` | 422 `VALIDATION_FAILED` naming the fields. A blank or `"-"` org is the org the call acts in, and a blank or `"-"` namespace is left out first, so an op that requires one is refused as missing on both transports.                                         |
-| Authorize            | `_authorize` → `gates.authorize`               | 400 `IDENTITY_INCOMPLETE` (no namespace or org), 403 `AUTH_INSUFFICIENT`.                                                                                                                                                                                   |
-| Bind context, policy | `_bind_context_and_policy`                     | Sets the auth context and the ledger run (`X-Loom-Run-Id`); 403 `POLICY_FORBIDDEN` when a history policy denies in `enforce` mode.                                                                                                                          |
-| Rate limit           | `_rate_limit` → `gates.rate_limit`             | 429 `RATE_LIMITED` with `Retry-After`; `X-RateLimit-*` headers on every limited call.                                                                                                                                                                       |
-| Idempotency          | `_idempotency_gate`                            | Replays a stored answer (`X-Idempotent-Replay: true`), or 409 `IDEMPOTENT_CONFLICT` when the key is reused with a different body.                                                                                                                           |
-| Handler              | `_run_handler`                                 | The handler's `HTTPException`, a `LoomServerError`'s code and status, or 500 `INTERNAL_ERROR`.                                                                                                                                                              |
-| After success        | `_finish_success`, `post_handler_rows`         | None. Ledger row, metrics, the body with `ignored_args`, then budget-violation, audit and idempotency rows.                                                                                                                                                 |
+| Phase                | Code                                              | Refusal                                                                                                                                                                                                                                                     |
+| -------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Begin                | `_begin_request`                                  | None. Sets `X-Request-Id` (the caller's when it is 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID), `X-Schema-Version` and the query tag `"<op> <request_id>"`.                                                                                |
+| Verify token         | `_extract_auth`                                   | 401 `AUTH_INVALID` (missing when auth is on, foreign scheme, failing token); 503 `AUTH_UNAVAILABLE` until the revocation list is loaded.                                                                                                                    |
+| Parse body           | `_parse_body`                                     | 400 `VALIDATION_FAILED` on invalid JSON; 429 `SERVER_BUSY` or 413 `PAYLOAD_TOO_LARGE` when the process cannot hold the parsed body.                                                                                                                         |
+| Early charge         | `_charge` → `gates.charge_call`                   | 429 `RATE_LIMITED` with `Retry-After` when the token's org bucket or its credential's is empty. Sets the `X-RateLimit-*` headers.                                                                                                                           |
+| Org slot             | `_hold_tenant_slot` → `gates.tenant_slot`         | 429 `RATE_LIMITED` with `Retry-After` when the org's in-flight share is all in use. A call whose token names no org takes its slot after Authorize.                                                                                                         |
+| Session protection   | `gates.session_content`                           | On an op that carries session content: 409 `SESSION_PROTECTION_REQUIRED` or 503 `BACKEND_UNAVAILABLE` ([the session rule](document-sources.md#the-session-rule)).                                                                                           |
+| Check body           | `_checked_body`                                   | 422 `VALIDATION_FAILED` naming an identity field that holds a lone surrogate; 422 `UNKNOWN_ARGUMENT` when a write op's unknown key is close to one of its fields.                                                                                           |
+| Fill identity        | `gates.with_single_user_identity`                 | None. On a single-user server, for a call with no token: the install's org on every op but `code.*` and `tracker.*`, and its namespace and the op's agent on the everyday memory and search ops ([which ops](../reference/http-api.md#request)). HTTP only. |
+| Resolve branch       | `_resolve_branch_name` → `gates.with_branch_name` | 404 `UNKNOWN_BRANCH` when a code op names `<repository>@<branch>` and the caller can read no such branch; 403 `AUTH_INSUFFICIENT` when that read check could not run.                                                                                       |
+| Validate             | `gates.with_resolved_org`, `_validate_payload`    | 422 `VALIDATION_FAILED` naming the fields. A blank or `"-"` org is the org the call acts in, and a blank or `"-"` namespace is left out first, so an op that requires one is refused as missing on both transports.                                         |
+| Authorize            | `_authorize` → `gates.authorize`                  | 400 `IDENTITY_INCOMPLETE` (no namespace or org), 403 `AUTH_INSUFFICIENT`.                                                                                                                                                                                   |
+| Rate limit           | `_rate_limit` → `gates.rate_limit`                | 429 `RATE_LIMITED` with `Retry-After` when the namespace's bucket or the actor's is empty. The `X-RateLimit-*` headers show whichever of this tier and the early charge has less room left.                                                                 |
+| Admitted             | `gates.admitted`                                  | None. Writes the `namespace.restricted_access` audit row of a restricted namespace and registers a namespace on its first write.                                                                                                                            |
+| Bind context, policy | `_bind_context_and_policy`                        | Sets the auth context and the ledger run (`X-Loom-Run-Id`); 403 `POLICY_FORBIDDEN` when a history policy denies in `enforce` mode.                                                                                                                          |
+| Idempotency          | `_idempotency_gate`                               | Replays a stored answer (`X-Idempotent-Replay: true`), or 409 `IDEMPOTENT_CONFLICT` when the key is reused with a different body.                                                                                                                           |
+| Handler              | `_run_handler`                                    | The handler's `HTTPException`, a `LoomServerError`'s code and status, or 500 `INTERNAL_ERROR`.                                                                                                                                                              |
+| After success        | `_finish_success`, `post_handler_rows`            | None. Ledger row, metrics, the body with `ignored_args`, then budget-violation, audit and idempotency rows.                                                                                                                                                 |
 
 Why this order:
 
 - **Token before body.** An anonymous request the deployment refuses gets its 401 before
   its body is read. It leaves no ledger row, learns no field errors and touches no
   tenant's rate-limit bucket.
-- **Authorize before limiting.** The limiter draws from the verified token's org
-  (`gates._rate_limit_org`), never from a body value alone.
+- **The early charge before any store read.** It is drawn from the verified token and
+  the parsed body alone, before any gate reads a store, so a call it refuses costs no
+  read ([rate limits](failure-and-recovery.md#rate-limits)).
+- **The namespace tier after authorization.** It is drawn from the verified token's org
+  (`gates._rate_limit_org`), never from a body value alone, and before the audit row and
+  the registration of an admitted call, so a call it refuses leaves neither.
 - **Idempotency after admission.** The replay key is scoped to the caller's org, subject
   and op (`server/core/idempotency.py`, `scoped_key`). A replay never reaches an anonymous
   caller, another tenant or another op.
 
 **Fail-open gates.** Traffic classification and the rate limiter are availability
 controls. When either raises, the call is admitted and the failure is counted and logged
-at most once a minute (`gates._fail_open`). Authentication and authorization fail closed.
+at most once a minute (`fail_open.note` in `server/core/fail_open.py`). Authentication
+and authorization fail closed.
 
 **Unknown arguments.** Input models ignore unknown top-level keys, so `server/transport/arg_check.py`
 names them: the response carries `ignored_args` (and `did_you_mean` for a close field
@@ -169,13 +180,14 @@ gates above count against the budget; `Server-Timing` carries it as `app` and th
 part as `handler`. The budget judges Loom time (`budgets.loom_ms`): latency less the waits
 on model providers, which the provider clients note on the request
 (`request_work.provider_wait`) and `Server-Timing` carries as `provider`. A gate's wait that
-depends on the caller or the namespace rather than on the op ([the
-ledger](../features/observability/telemetry.md#the-ledger) lists them) is added to the
+depends on the caller or the namespace rather than on the op
+([the ledger](../features/observability/telemetry.md#the-ledger) lists them) is added to the
 budget (`budgets.judged_budget_ms`). The budget-violation row (Loom time over
 `budget_p99_ms` × `LOOM_LATENCY_BUDGET_MULTIPLIER`), the audit row (when `op.audit`) and the
-idempotency row go in one round trip (`gather_best_effort`). Each is best effort. Every
-ClickHouse statement of the request carries `log_comment = "<op> <request_id>"` ([query
-attribution](clickhouse.md#query-attribution)).
+idempotency row go in one round trip (`gather_best_effort`), which does not wait for the
+audit row to land ([batched inserts](clickhouse.md#batched-inserts)). Each is best effort.
+Every ClickHouse statement of the request carries `log_comment = "<op> <request_id>"`
+([query attribution](clickhouse.md#query-attribution)).
 
 ### MCP
 
@@ -278,9 +290,9 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
    failure is an `isError` result with the field errors, the likely intended field for
    each unknown key, the op's arguments and an example call (`arg_feedback.py`).
 6. **Authorize** (`_authorize_call`), the shared gate.
-7. **Admission** (`_admission_refusal`): traffic class, history policy, rate limit. On a 429
-   with a short hint the transport waits once and re-checks (at most
-   `LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S`).
+7. **Admission** (`_admission_refusal`): traffic class, the namespace rate tier, what an
+   admitted call leaves, read scope, history policy. On a 429 with a short hint the
+   transport waits once and re-checks (at most `LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S`).
 8. **Idempotency replay**, for an admitted caller only.
 9. **Handler.**
 10. **Response.** `structuredContent` drops ranking and accounting detail

@@ -13,9 +13,9 @@ the text of a version, and what this module scrubs:
     row stays `rejected`), `entities` and `concepts` (terms extracted from it).
     `value_preview` is MATERIALIZED from `value` and is recomputed by the mutation.
   loom.memory_embeddings, one row per identity, key, scope and model
-    (`content_excerpt`, its lc/stem/lemma forms and its cased/plain word
-    columns, `embedding`, `entities`, `concepts`), and loom.memory_chunks,
-    the verbatim chunks of a long value (`content`, `caption`, `embedding`):
+    (`content_excerpt` and its lc/stem/lemma forms, `embedding`, `entities`,
+    `concepts`), and loom.memory_chunks, the verbatim chunks of a long value
+    (`content`, `caption`, `embedding`):
     these are keyed per key, not per version, and hold the text of whichever
     version wrote them. Every row of the key that does not hold the live head's
     text is deleted: an embedding row judged by its real content hash (64

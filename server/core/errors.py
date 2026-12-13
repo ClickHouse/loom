@@ -54,12 +54,12 @@ class VectorInputTooLargeError(ValidationError):
 
 
 class ScopeTooLargeError(ValidationError):
-    """422 — the scope is too large: a memory.search or memory.search_trace over a
-    namespace with more vector rows than `search_scope_ceiling_rows`, or a `code.agent_use`
-    report past its latency budget. Narrow a search with read_scope (own_user with user_id,
-    own_session with session_id), user_id, session_id or session_ids, or an agent under
-    scope private; narrow a report with fewer days (since_days), one branch or one
-    client."""
+    """422 — the scope is too large: a memory.search or memory.search_trace of a namespace
+    past `search_scope_ceiling_rows` vector rows, or a `code.agent_use` or
+    `code.agent_sessions` read past its budget. Narrow a search with read_scope (own_user
+    with user_id, own_session with session_id), user_id, session_id or session_ids, or an
+    agent under scope private; narrow the code read with fewer days (since_days), one
+    branch or one client."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -142,24 +142,25 @@ class TooManyTokensError(ValidationError):
 
 
 class CursorInvalidError(ValidationError):
-    """422 — the `cursor` of a `knowledge.search` cannot be read as one this op issued:
-    start again without a cursor."""
+    """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`)
+    cannot be read as one this op issued: start again without a cursor."""
 
     code = "CURSOR_INVALID"
     status_code = 422
 
 
 class CursorVersionUnknownError(ValidationError):
-    """422 — the `cursor` of a `knowledge.search` was issued in a form this build does
-    not read: start again without a cursor."""
+    """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`) was
+    issued in a form this build does not read: start again without a cursor."""
 
     code = "CURSOR_VERSION_UNKNOWN"
     status_code = 422
 
 
 class CursorFiltersChangedError(ValidationError):
-    """422 — the `cursor` of a `knowledge.search` was issued for another query or other
-    filters: send the ones it was made with, or start again without it."""
+    """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`) was
+    issued for another query or other filters: send the ones it was made with, or start
+    again without it."""
 
     code = "CURSOR_FILTERS_CHANGED"
     status_code = 422
@@ -929,7 +930,7 @@ class BackendUnavailableError(LoomServerError):
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of
     shared memory or at its limit of simultaneous queries. The session-content gate runs
-    it before the body is read, so resending that refusal is safe on any op.
+    it before the body is validated, so resending that refusal is safe on any op.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.

@@ -57,12 +57,16 @@ REVIEW_RULE_WRITES = (
 
 
 _CALLERS_DIAGRAM = "; code.diagram kind=calls draws them as a Mermaid diagram"
+_IMPACT_DIAGRAM = "; code.diagram kind=change draws a diff's or PR's blast radius in Mermaid"
+# shorter: the compact listing's cut keeps the coding text's `risk` sentence
+_IMPACT_DIAGRAM_CODING = "; code.diagram kind=change draws diffs in Mermaid"
 # The clauses a tool's text carries that point at another op, by the tool's op: (the op
 # pointed at, the clause as the text spells it). A listing whose client can neither call
 # the op pointed at nor route it through `loom_op` (a listing of code tools alone) serves
 # the text without the clause (`mcp_tools._tools_descriptor`).
 OP_POINTERS: dict[str, tuple[tuple[str, str], ...]] = {
     "code.callers": (("code.diagram", _CALLERS_DIAGRAM),),
+    "code.impact": (("code.diagram", _IMPACT_DIAGRAM), ("code.diagram", _IMPACT_DIAGRAM_CODING)),
 }
 
 
@@ -1807,9 +1811,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Draw a Mermaid diagram of code from the index. kind=module: directories under "
         "`prefix` with call counts between them; calls: a symbol's callers and callees "
         "(`depth` 1-3); service: a `repo_group`'s repositories and the HTTP, IDL and "
-        "package contracts between them. Paste `mermaid` unchanged inside a ```mermaid "
-        "code block. Symbol nodes carry path:line; edges come only from index rows; "
-        "`summary` says what was cut and how to narrow."
+        "package contracts between them; change: a merged or open `pr_number`, or a "
+        "`diff` — touched symbols highlighted with their callers and callees, changed call "
+        "sites drawn thick, lines no symbol holds in `unplaced`. For a `diff`, an indented "
+        "line added directly after a touched definition counts as part of it, and a new "
+        "column-0 statement is listed. Paste `mermaid` unchanged inside a ```mermaid code "
+        "block. Symbol nodes carry path:line; edges come only from index rows; `summary` "
+        "says what was cut and how to narrow."
     ),
     "code.context_pack": (
         "Briefing at the START of a task, instead of exploring file by file. "
@@ -1911,7 +1919,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Blast radius of changing a symbol: reverse edges (depth<=2), the "
         "tests linked to it, each with the evidence in `why`, "
         "and files that historically "
-        "co-change with it in merged PRs. `epistemic` ('exact' | "
+        f"co-change with it in merged PRs{_IMPACT_DIAGRAM}. `epistemic` ('exact' | "
         "'lower_bound' + `causes`) says whether the radius is the whole "
         "answer; `by_hop_counts` holds the true per-hop totals and rows are "
         "paged per hop (per_hop_limit/offset) so a hub's hop 1 never hides "
@@ -1954,6 +1962,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "How coding agents used the code index, per repository, client and week: the "
         "reads and searches their hooks checked and answered, what they did next, and "
         "their own code calls; aggregates only, for one repository, a group or all."
+    ),
+    "code.agent_sessions": (
+        "The coding-agent sessions on the code index you may see, latest first and paged: "
+        "everyone's on repositories you maintain, your own elsewhere, each with its counts."
     ),
     "code.examples": (
         "Real call sites of a symbol, ranked test-covered-first — a "
@@ -2580,8 +2592,9 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
     # The coding tier lists blast radius with the sentences a coding session
     # acts on; the paging / overlay detail stays on `tracker` / `all`.
     "code.impact": (
-        "Change impact for a symbol or diff: callers up to two hops, linked tests, "
-        "and files that co-change. `epistemic` distinguishes exact and lower-bound results. "
+        "Change impact for a symbol or diff: callers up to two hops, linked tests, and "
+        f"files that co-change{_IMPACT_DIAGRAM_CODING}. "
+        "`epistemic` distinguishes exact and lower-bound results. "
         "Grep before deleting or renaming when `risk` is 'unknown'. Empty results carry a "
         "`verdict` and `paths_seen` classifies touched paths. Pass `pr_number` for an open PR. "
         "`repo_group` adds `cross_repo`, the group's repositories that consume it."
