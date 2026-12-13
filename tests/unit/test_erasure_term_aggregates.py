@@ -256,16 +256,12 @@ def test_a_user_with_no_rows_rebuilds_nothing() -> None:
 
 
 def test_the_user_saga_rebuilds_the_spelling_counts_after_the_search_rows_leave() -> None:
-    # `memory.retire` rebuilds them, after the steps that retire the search rows
+    # `memory.retire` rebuilds them, after the steps that delete the search rows
     from server.erasure.app.saga_steps import USER_STEPS
 
     names = [name for name, _ in USER_STEPS]
     at = names.index("memory.retire")
-    for before in (
-        "memory_embeddings.tombstone",
-        "consolidated.tombstone",
-        "shared_embeddings.tombstone",
-    ):
+    for before in ("memory_embeddings.tombstone", "consolidated.tombstone", "shared.tombstone"):
         assert names.index(before) < at, before
 
 
@@ -281,8 +277,9 @@ def _clocked(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
 def test_the_spelling_steps_wait_until_the_refresh_folds_past_the_newest_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A pass folds a row once it is 10 s old and reads no FINAL: a live version
-    # tombstoned since could be folded after the delete unless a pass got past it.
+    # A pass folds a row once it is 10 s old and reads no FINAL: one running when the
+    # erasure's delete landed could fold the deleted rows after the rebuild's delete unless
+    # a pass got past them.
     from server.erasure.store.steps_memory import rebuild_spellings_by_user
 
     clock = _clocked(monkeypatch)
@@ -314,8 +311,8 @@ def test_a_refresh_that_never_folds_past_the_rows_fails_the_step(
 def test_a_namespace_erasure_waits_out_a_rebuild_that_holds_the_namespace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A rebuild that read the namespace's rows before their tombstone lands its fold
-    # while it holds the claim: the delete comes after it.
+    # A rebuild that read the namespace's rows before their delete lands its fold while it
+    # holds the claim: the delete comes after it.
     from server.erasure.store.steps_memory import delete_term_aggregates_by_namespace
 
     clock = _clocked(monkeypatch)
@@ -411,15 +408,14 @@ async def test_a_rebuild_cut_off_mid_fold_leaves_its_claims_to_expire(
     assert spelling_rollup_sql.CLAIM_TTL_S / 2 > spelling_rollup_sql.FOLD_TIMEOUT_S
 
 
-@pytest.mark.parametrize("purge", [False, True])
 def test_memory_retire_rebuilds_the_spellings_after_the_search_rows_written_since(
-    monkeypatch: pytest.MonkeyPatch, purge: bool
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # A summary written since `consolidated.tombstone`, or a copy promoted since
-    # `shared_embeddings.tombstone`, loses its search row first. Every run rebuilds, so a
-    # rerun after a failed rebuild, which finds nothing left to retire, still does, and
+    # `memory_embeddings.tombstone`, loses its search row first. Every run rebuilds, so a
+    # rerun after a failed rebuild, which finds nothing left to delete, still does, and
     # before the user's rows, which name the namespaces, are deleted.
-    from server.erasure.store import mutations, steps_graph
+    from server.erasure.store import steps_graph
 
     calls: list[str] = []
 
@@ -432,17 +428,17 @@ def test_memory_retire_rebuilds_the_spellings_after_the_search_rows_written_sinc
 
     monkeypatch.setattr(steps_graph, "_retire_summaries", step("summaries", (0, [])))
     for name in (
-        "tombstone_shared_embeddings_by_user",
+        "delete_shared_embeddings_by_user",
         "rebuild_spellings_by_user",
-        "tombstone_shared_by_user",
-        "delete_shared_versions_by_user",
         "tombstone_scoped",
-        "_delete_quoting_answers",
+        "delete_llm_response_cache_by_user",
+        "delete_ask_precedents_by_user",
+        "delete_code_answers_by_user",
+        "delete_memory_by_user",
     ):
         monkeypatch.setattr(steps_graph, name, step(name))
     monkeypatch.setattr(steps_graph, "_SUMMARY_DERIVED_STEPS", ())
-    with mutations.purge_scope(purge):
-        asyncio.run(steps_graph.retire_memory_by_user("o", "alice", ch=object()))
+    asyncio.run(steps_graph.retire_memory_by_user("o", "alice", ch=object()))
     at = calls.index("rebuild_spellings_by_user")
-    assert calls.index("summaries") < calls.index("tombstone_shared_embeddings_by_user") < at
-    assert "tombstone_scoped" in calls[at:]
+    assert calls.index("summaries") < calls.index("delete_shared_embeddings_by_user") < at
+    assert calls.index("tombstone_scoped") < at < calls.index("delete_memory_by_user")

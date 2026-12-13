@@ -305,8 +305,7 @@ async def test_a_user_erasure_leaves_no_spelling_only_that_user_wrote(ch_client,
     tokens = ["datalakecatalog", "prewhere"]
     assert await _rollup(ach, ns, tokens) == {"DataLakeCatalog": 3, "PREWHERE": 1}
     # alice deleted her keys just before the erasure: each key's newest version is
-    # tombstoned, so `memory_embeddings.tombstone` finds nothing live to stamp and the
-    # older live versions stay unstamped.
+    # tombstoned and its older live version is still there for a pass to fold.
     rows = [(f"a{i}", "the DataLakeCatalog engine", "alice", "s", now + 1) for i in range(2)]
     erased_at = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     _insert(ch_client, ns, rows, status="tombstoned", tombstoned_at=erased_at)
@@ -320,12 +319,11 @@ async def test_a_user_erasure_leaves_no_spelling_only_that_user_wrote(ch_client,
     assert residue[TABLE] == 0
 
 
-@pytest.mark.parametrize("purge", [False, True])
-async def test_memory_retire_rebuilds_the_counts_after_retiring_a_summary_written_since(
-    ch_client, ach, ns, purge
+async def test_memory_retire_rebuilds_the_counts_after_deleting_a_summary_written_since(
+    ch_client, ach, ns
 ):
     # A summary of alice's memory, under another identity, written after
-    # `consolidated.tombstone` ran: `memory.retire` retires its search row, then rebuilds
+    # `consolidated.tombstone` ran: `memory.retire` deletes its search row, then rebuilds
     # the counts, which lose its words with it.
     ch_client.insert(
         "loom.memory",
@@ -338,14 +336,14 @@ async def test_memory_retire_rebuilds_the_counts_after_retiring_a_summary_writte
     await _rebuild(ach, ns)
     tokens = ["datalakecatalog", "prewhere"]
     assert await _rollup(ach, ns, tokens) == {"DataLakeCatalog": 1, "PREWHERE": 1}
-    with erasure_mutations.step_scope("memory.retire"), erasure_mutations.purge_scope(purge):
+    with erasure_mutations.step_scope("memory.retire"):
         await graph_steps.retire_memory_by_user(ORG, "alice", ch=ach)
     assert await _rollup(ach, ns, tokens) == {"PREWHERE": 1}
 
 
 async def test_a_rebuild_waits_while_another_holds_the_namespace(ch_client, ach, ns):
     # A fold lands when it ends: one rebuild at a time per namespace, so no fold that read
-    # rows another rebuild's erasure has since tombstoned lands after that one's delete.
+    # rows another rebuild's erasure has since deleted lands after that one's delete.
     _insert(ch_client, ns, [(f"c{i}", "the DataLakeCatalog engine", "u", "s", 1) for i in range(2)])
     other = await leases.take(rebuild_claim(ORG, ns), ttl_s=30, ch=ach)
     assert other is not None

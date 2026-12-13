@@ -14,7 +14,6 @@ from typing import Any
 import pytest
 
 from server.erasure.store import census as erasure_census
-from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.memory.store import redaction
@@ -197,15 +196,14 @@ def test_a_user_erasure_deletes_the_answers_that_quoted_the_users_keys(tmp_path)
     assert _census(ch, "user_id", "alice") == 0
 
 
-def test_a_user_purge_reads_the_users_keys_before_their_memory_rows_go(tmp_path) -> None:
+def test_a_user_erasure_reads_the_users_keys_before_their_memory_rows_go(tmp_path) -> None:
     ch = _LocalCH(tmp_path)
 
     async def saga() -> int:
         await memory_steps.tombstone_memory_by_user("o", "alice", ch=ch)
         return await graph_steps.delete_code_answers_by_user("o", "alice", ch=ch)
 
-    with erasure_mutations.purge_scope(True):
-        assert asyncio.run(saga()) == 2
+    assert asyncio.run(saga()) == 2
     assert ch.left() == ["answer 2", "answer 3", "answer 4"]
     # tombstoned, not deleted: `memory.retire` deletes the rows once every step ran
     assert run([], "SELECT count() AS n FROM loom.memory", path=ch.path) == [{"n": 1}]

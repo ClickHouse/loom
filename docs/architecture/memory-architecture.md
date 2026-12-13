@@ -2333,17 +2333,17 @@ claim held by another run of the same saga writes nothing and answers `in_progre
 `_recover_one` does not abandon it. The exhausted sweep (`list_unabandoned_exhausted`)
 still can, when that run checkpointed an earlier step at the attempts budget before it
 stepped aside. Configured external backends (Langfuse traces and ClickStack rows)
-are steps too and fail the saga closed. A namespace erasure tombstones the namespace's
-promoted rows in `loom.shared` (`shared.tombstone`) and deletes their history in
+are steps too and fail the saga closed. A namespace erasure deletes the namespace's
+promoted rows in `loom.shared` (`shared.tombstone`) and their history in
 `loom.shared_versions` (`shared_versions.delete`); a user erasure matches both by
-provenance, and its census counts the history rows of the copies promoted from the
-user's memories, and of those promoted from a summary of them that `loom.memory` still
-names when the census runs. Under a purge it names none, and a summary rebuilt without
-the user, which only the deleted history named, is not counted. A namespace scope that
-holds a document mirror is erased as a purge, in one
-pass over the named namespaces and their mirrors, whatever the request asked. After the
-Loom steps that erase the mirrors' rows, `knowledge_mirrors.forget` writes the mirrors
-`deleted` ([document sources](document-sources.md#the-mirror)).
+provenance, and its census counts the history rows of the copies promoted from the user's
+memories, and of those promoted from a summary of them that `loom.memory` still names when
+the census runs. By then `memory.retire` has deleted those summaries, so it names none,
+and a summary rebuilt without the user, which only the deleted history named, is not
+counted. A namespace scope that holds a document mirror is erased in one pass over the
+named namespaces and their mirrors. After the Loom steps that erase the mirrors' rows,
+`knowledge_mirrors.forget` writes the mirrors `deleted`
+([document sources](document-sources.md#the-mirror)).
 
 The last step is a residue census over every table the read paths touch and, with a
 document bucket configured, the bucket objects left under the erased namespaces
@@ -2351,12 +2351,12 @@ document bucket configured, the bucket objects left under the erased namespaces
 namespace); a non-zero count re-opens `documents.tombstone`. The registry is in
 `server/erasure/store/census.py`:
 
-| List                     | Holds                                                                                                                                                                                       |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `_CENSUS`                | One `Substrate(table, live, user_pred, ns_step, user_step, final)` per table that can hold content in scope. Any live row in scope fails the saga.                                          |
-| `STEP_ONLY_TABLES`       | Tables a step clears that the census does not count (the shared embeddings a user erasure tombstones, consolidated tombstones, term aggregates, session outcomes, the code index purge, …). |
-| `CANONICAL_OWNER_TABLES` | Authentication registries keyed by canonical sign-in subject, erased by their owning lifecycle rather than a memory `user_id` or namespace saga.                                            |
-| `NO_MEMORY_CONTENT`      | Every other table, each with the reason it holds no content in scope.                                                                                                                       |
+| List                     | Holds                                                                                                                                                                                    |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `_CENSUS`                | One `Substrate(table, live, user_pred, ns_step, user_step, final)` per table that can hold content in scope. Any row in scope fails the saga.                                            |
+| `STEP_ONLY_TABLES`       | Tables a step clears that the census does not count (the shared embeddings a user erasure deletes, consolidated tombstones, term aggregates, session outcomes, the code index purge, …). |
+| `CANONICAL_OWNER_TABLES` | Authentication registries keyed by canonical sign-in subject, erased by their owning lifecycle rather than a memory `user_id` or namespace saga.                                         |
+| `NO_MEMORY_CONTENT`      | Every other table, each with the reason it holds no content in scope.                                                                                                                    |
 
 The row links (`entity_triple_rows`, `entity_edge_rows`, `entity_type_rows`) carry the
 row's writer as `user_id`, so a user's erasure finds them after the row itself is gone.
@@ -2364,22 +2364,21 @@ The copy of a triple or pair link the relink worker writes with its row's key ca
 same `user_id`: one that lands after the erasure's delete is counted by the residue
 census, which runs the step again.
 
-The `chunk_terms.erase` step follows `chunks.supersede` in both sagas, in purge mode and
-outside it. It deletes the scope's postings from `loom.chunk_terms`, the words of each
-chunk's text and their counts: those of the named namespaces, or, for a user, those of
-the chunks whose chunk row carries the user's `user_id`, in every namespace of the org.
-It reads the chunk rows and no row of `loom.chunks`, so it finds a user's postings after
-a purge deleted the chunks. It deletes term rows before chunk rows, and the chunk rows
-only once a count finds no term row of their chunks: a term row carries no `user_id`,
-so a chunk row stays for as long as one is stored. The second delete names every row of
-those chunks, so the term rows of a chunk written after the count leave with its chunk
-row. A step that stopped part way, or
-whose delete of term rows did not apply, leaves chunk rows that the census counts and
-its next run finds ([postings](clickhouse.md#postings)). Before it deletes, the step
-waits what is left of 130 s since the newest fill statement the postings worker started
-in its scope, which the namespace's `terms` row records: a statement that read a chunk
-before `chunks.supersede` ended would otherwise write its postings after the delete.
-With no fill that recent, it does not wait.
+The `chunk_terms.erase` step follows `chunks.supersede` in both sagas. It deletes the
+scope's postings from `loom.chunk_terms`, the words of each chunk's text and their
+counts: those of the named namespaces, or, for a user, those of the chunks whose chunk
+row carries the user's `user_id`, in every namespace of the org. It reads the chunk rows
+and no row of `loom.chunks`, so it finds a user's postings after the step before deleted
+the chunks. It deletes term rows before chunk rows, and the chunk rows only once a count
+finds no term row of their chunks: a term row carries no `user_id`, so a chunk row stays
+for as long as one is stored. The second delete names every row of those chunks, so the
+term rows of a chunk written after the count leave with its chunk row. A step that
+stopped part way, or whose delete of term rows did not apply, leaves chunk rows that the
+census counts and its next run finds ([postings](clickhouse.md#postings)). Before it
+deletes, the step waits what is left of 130 s since the newest fill statement the
+postings worker started in its scope, which the namespace's `terms` row records: a
+statement that read a chunk before `chunks.supersede` ended would otherwise write its
+postings after the delete. With no fill that recent, it does not wait.
 
 The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
 scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of
@@ -2426,9 +2425,10 @@ owns stays cancelled.
 The terminal row carries `residue_count`, `residue` (per table, and the object count),
 `verified_at` and `census` (every count, zeros included, when the census counted every
 store). A resumed saga re-runs the owning step of any table the last census found rows in,
-and always re-runs `verify.residue`. `purge=true` hard-deletes: lightweight `DELETE FROM` on
-the tables in `LIGHTWEIGHT_PURGE_TABLES`, `ALTER TABLE … DELETE` on the rest, each mutation
-tagged and polled to completion. `tests/unit/test_every_table_is_classified.py` fails on a
+and always re-runs `verify.residue`. Every step deletes, none tombstones: lightweight
+`DELETE FROM` on the tables in `LIGHTWEIGHT_PURGE_TABLES`, `ALTER TABLE … DELETE` on the
+rest, each mutation tagged and polled to completion, and the census counts every row of
+the scope. `tests/unit/test_every_table_is_classified.py` fails on a
 table in none of the four lists.
 
 A user-scope step reaches a table with no `user_id` column through a predicate that holds
@@ -2446,10 +2446,10 @@ the stamp, so each slice waits for its own mutation, two steps that submit one s
 wait for their own, and a step re-run after a crash re-reads its slices and waits for any
 of its own still pending.
 
-The user-scope steps read the user's memory keys from `loom.memory`, so a user purge
-tombstones those rows in `memory.tombstone` and deletes them in `memory.retire`, after the
-last step that reads them; the consolidated summaries built from them are deleted there
-too, after their vectors and code links.
+The user-scope steps read the user's memory keys from `loom.memory`, so a user erasure
+stamps those rows in `memory.tombstone`, which hides them from every read, and deletes
+them in `memory.retire`, after the last step that reads them; the consolidated summaries
+built from them are deleted there too, after their vectors and code links.
 
 The steps that reach the user's chunks, entity vectors, graph rows and version history
 treat those summaries as the user's rows, and the census counts them the same way:
@@ -2460,58 +2460,53 @@ treat those summaries as the user's rows, and the census counts them the same wa
   reopens leaves none unlinked.
 - `memory_versions.delete` runs after the cache steps, which find an answer that quoted a
   summary by its history.
-- `shared_embeddings.tombstone` runs before `shared.tombstone`: it finds the search rows
-  through the shared rows, which a purge deletes.
-- `memory.retire` retires a summary written since, its shared copies and the answers that
-  quoted it; in a purge it also runs the chunk, vector, graph-link and history steps again
-  before it deletes the rows that name the summary.
-- Once those search rows are retired, and in a purge before the user's rows that name the
-  namespaces are deleted, `memory.retire` rebuilds the spelling counts. The spelling
-  roll-up (`loom.memory_spelling_freq`) keeps no user, so it folds each namespace that held
-  a row of the user again from its live rows: no spelling only the user wrote stays
-  counted. Every run of the step rebuilds, so a rerun after a failed rebuild does too. It
-  first runs `memory_spelling_freq_refresh` until a pass has folded past the newest search
-  row of those namespaces. A pass folds a version once it is 10 s old and reads no
-  `FINAL`. The erasure's tombstone stamps every version of a live key, but a key deleted
-  just before the erasure keeps its older live version unstamped: its newest version is
-  already tombstoned, so the tombstone finds nothing live to stamp, and a pass that has not
-  reached the older version would fold it. So could a pass that was running when the
-  tombstone landed. `term_aggregates.delete` waits the same way. The rebuild deletes and
-  folds under each namespace's claim, which every rebuild holds (the
-  `loom lexical-stats-rebuild` command too), so no other rebuild's fold that read the
-  user's rows lands after the delete; `term_aggregates.delete` waits until no rebuild holds
-  the claim of its namespaces. A rebuild folds a namespace one range of its sort key a
-  statement, cut at keys sampled from the namespace so that each range holds about 200,000
-  rows, each statement reading only its range's granules under a 60 s deadline. ClickHouse
-  runs a statement cut off on its client on to that deadline, so a rebuild that fails, is
-  cancelled or loses its lease leaves its claims to expire instead of releasing them, and a
-  claim's TTL outlasts the deadline. A step that finds a claim held past its wait fails as
-  one that finds a credit-retraction claim held does (`step_claims.StepClaimBusy`, judged by
-  its holder). The census counts the roll-up rows of a namespace that still holds a live
-  search row of the user, so a write that lands during the saga runs
-  `memory_embeddings.tombstone` and `memory.retire` again.
+- `memory_embeddings.tombstone` runs after `consolidated.tombstone`, once nothing can
+  promote the user's rows or the summaries, and before `shared.tombstone`: it finds the
+  shared copies' search rows through the copies, which `shared.tombstone` deletes.
+  `shared.tombstone` deletes those search rows again before the copies, so a resumed saga
+  whose checkpoint names `memory_embeddings.tombstone` without them still leaves none, and
+  both steps run before `memory_vectors.drop`.
+- `memory.retire` also takes a summary written since, its shared copies and the answers
+  that quoted it: it runs the chunk, vector, graph-link and history steps again before it
+  deletes the rows that name the summary.
+- Once those search rows are deleted, and while the user's rows still name the namespaces,
+  `memory.retire` rebuilds the spelling counts. The spelling roll-up
+  (`loom.memory_spelling_freq`) keeps no user, so it folds each namespace that held a row of
+  the user again from its live rows: no spelling only the user wrote stays counted. Every
+  run of the step rebuilds, so a rerun after a failed rebuild does too. It first runs
+  `memory_spelling_freq_refresh` until a pass has folded past the newest search row of those
+  namespaces. A pass folds a version once it is 10 s old and reads no `FINAL`, so one that
+  was running when the erasure's delete landed may have read the deleted rows.
+  `term_aggregates.delete` waits the same way. The rebuild deletes and folds under each
+  namespace's claim, which every rebuild holds (the `loom lexical-stats-rebuild` command
+  too), so no other rebuild's fold that read the user's rows lands after the delete;
+  `term_aggregates.delete` waits until no rebuild holds the claim of its namespaces. A
+  rebuild folds a namespace one range of its sort key a statement, cut at keys sampled from
+  the namespace so that each range holds about 200,000 rows, each statement reading only its
+  range's granules under a 60 s deadline. ClickHouse runs a statement cut off on its client
+  on to that deadline, so a rebuild that fails, is cancelled or loses its lease leaves its
+  claims to expire instead of releasing them, and a claim's TTL outlasts the deadline. A
+  step that finds a claim held past its wait fails as one that finds a credit-retraction
+  claim held does (`step_claims.StepClaimBusy`, judged by its holder). The census counts the
+  roll-up rows of a namespace that still holds a live search row of the user, so a write
+  that lands during the saga runs `memory_embeddings.tombstone` and `memory.retire` again.
 
 A `src:` tag names a key, not its writer: where two users of a namespace hold the same
 key, erasing one also takes a summary built from the other's row, with its history,
 chunks, entity vectors and graph links, the graph rows only those links held, and the
 namespace-wide copies promoted from it, which nothing promotes again. A copy of a summary
 rebuilt without the user goes too, as its history still names the user: a copy does not
-record which version it took. The erasure takes every summary that may quote the user;
-the summary's current row is only tombstoned outside a purge, and consolidation rebuilds
-it from the rows that remain.
-Outside a purge the user's tombstoned keys stay, so such a rebuild counts as the user's
-too, and so does a summary `memory.restore` revives: a saga still running retires it
-again, and a later census of the erasure reports it.
+record which version it took. The erasure takes every summary that may quote the user,
+and consolidation rebuilds it from the rows that remain.
 
 Under the Postgres authority the journal's revisions of a summary go with it when its
-current head names the user; a summary rebuilt without the user keeps its older
-revisions there. The user-scope census counts a summary's row, not its
-`loom.memory_embeddings` or `loom.memory_code_links` rows or its `loom.shared` copies,
-which `consolidated.tombstone`, `shared_embeddings.tombstone`, `shared.tombstone` and
-`memory.retire` retire with it. A copy an older build promoted with `agent="*"` names
-`*` for its source agent and the request's user: no user erasure finds one of a
-summary, and one of a user's own row is found only by the user the request named; a
-namespace erasure takes either with the namespace's other promoted rows.
+current head names the user; a summary rebuilt without the user keeps its older revisions
+there. The user-scope census counts a summary's row, its `loom.memory_embeddings` rows and
+its `loom.shared` copies with their search rows, not its `loom.memory_code_links` rows,
+which `consolidated.tombstone` and `memory.retire` retire with it. A copy an older build
+promoted with `agent="*"` names `*` for its source agent and the request's user: no user
+erasure finds one of a summary, and one of a user's own row is found only by the user the
+request named; a namespace erasure takes either with the namespace's other promoted rows.
 
 An erasure in an org, at any scope, deletes the whole org's cached query vectors in
 `loom.embedding_cache`, not only the erased scope's: the rows carry the org but no

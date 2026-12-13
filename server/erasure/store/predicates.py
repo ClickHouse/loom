@@ -194,17 +194,15 @@ COMMUNITY_ROWS_IN = (
 )
 
 
-# The live predicate of a soft-delete table, and the user-scope predicate of a
-# table with a user_id column.
-LIVE = "tombstoned_at IS NULL"
+# The user-scope predicate of a table with a user_id column.
 UID = "user_id = {uid:String}"
-# The namespaces where a search row of the user is still live at its latest version:
-# their spelling roll-up (`loom.memory_spelling_freq`, no user axis) may still count
-# it. `memory.retire` rebuilds them after the user's search rows are tombstoned, so a
-# census that finds such a row re-opens it with `memory_embeddings.tombstone`.
+# The namespaces where a search row of the user is still live at its latest version: their
+# spelling roll-up (`loom.memory_spelling_freq`, no user axis) may still count it.
+# `memory.retire` rebuilds them after the user's search rows are deleted, so a census that
+# finds such a row re-opens it with `memory_embeddings.tombstone`.
 USER_LIVE_SEARCH_NAMESPACES = (
     "namespace IN (SELECT namespace FROM loom.memory_embeddings FINAL "
-    f"WHERE org = {{org:String}} AND {UID} AND {LIVE})"
+    f"WHERE org = {{org:String}} AND {UID} AND tombstoned_at IS NULL)"
 )
 # A shared row promoted from one of the user's memories: an entry of
 # `promoted_from` (`org/namespace/agent/user_id/session_id/memory_key`) whose
@@ -218,6 +216,14 @@ PROMOTED_FROM_USER_SUMMARY = (
     "hasAny(promoted_from, (SELECT groupUniqArray(concat({org:String}, '/', "
     "toString(namespace), '/', agent, '/', user_id, '/', session_id, '/', memory_key)) "
     f"{SUMMARY_ROWS_FROM}))"
+)
+# A shared copy of the user: promoted from one of their memories or from a summary of them.
+USER_PROMOTED = f"({PROMOTED_FROM_USER} OR {PROMOTED_FROM_USER_SUMMARY})"
+# The search rows of those copies, by the copy's (namespace, key): the read form of what
+# `delete_shared_embeddings_by_user` binds.
+USER_SHARED_COPY_ROWS = (
+    "(scope = 'shared' AND (namespace, memory_key) IN (SELECT namespace, memory_key "
+    f"FROM loom.shared FINAL WHERE org = {{org:String}} AND {USER_PROMOTED}))"
 )
 # A version of a shared copy that a re-verify of a completed erasure counts and deletes
 # from the history of shared copies: one stamped before the second the census finished in

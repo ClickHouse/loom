@@ -39,7 +39,7 @@ from server.erasure.store import steps_living_documents as living_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
-from server.erasure.store.mutations import current_saga, namespaces_of, purge_scope, recorded
+from server.erasure.store.mutations import current_saga, namespaces_of, recorded
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
 from server.knowledge.app.sources import retire_sources_of
@@ -205,14 +205,14 @@ async def _step_delete_living_documents_by_ns(org: str, namespace: _NS) -> int:
     return await living_steps.delete_by_namespace(org, namespace)
 
 
-async def _step_tombstone_documents_by_ns(org: str, namespace: _NS) -> int:
-    """Erase the namespace's uploaded originals, then supersede its
-    whole-document rows (a purge deletes them). The originals go first, while
+async def _step_delete_documents_by_ns(org: str, namespace: _NS) -> int:
+    """Erase the namespace's uploaded originals, then delete its
+    whole-document rows. The originals go first, while
     the rows their erasure is stamped on still exist. One step owns both, so
     the census rows for loom.documents and loom.document_blobs re-open it."""
     await _step_erase_blobs_by_ns(org, namespace)
     await memory_steps.delete_ingestions_by_namespace(org, namespace)
-    return await memory_steps.tombstone_documents_by_namespace(org, namespace)
+    return await memory_steps.delete_documents_by_namespace(org, namespace)
 
 
 async def _step_delete_usage_events_by_ns(org: str, namespace: _NS) -> int:
@@ -338,15 +338,14 @@ async def erased_scope(
     org: str, scope_type: str, scope_value: _NS, *, ch: _CHClient | None = None
 ) -> AsyncIterator[_NS]:
     """The scope a namespace step erases and a census counts: when it holds a mirror,
-    every named namespace and every mirror they have had, as a purge."""
+    every named namespace and every mirror they have had."""
     names = namespaces_of(scope_value) if scope_type == "namespace" else []
     mirrors = list(await _mirrors_of(org, names, ch=ch))
     if not mirrors and not any(is_mirror_name(ns) for ns in names):
         yield scope_value
         return
-    with purge_scope(True):
-        # A scope that names one of its own mirrors lists it once.
-        yield list(dict.fromkeys([*names, *mirrors]))
+    # A scope that names one of its own mirrors lists it once.
+    yield list(dict.fromkeys([*names, *mirrors]))
 
 
 async def _step_forget_mirrors_by_ns(org: str, namespace: _NS) -> int:
@@ -372,12 +371,12 @@ async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
             return await principal_steps.forget_collection_owner_by_user(org, user_id)
 
 
-async def _step_tombstone_documents_by_user(org: str, user_id: str) -> int:
-    """The user's originals first, as `_step_tombstone_documents_by_ns`, then
+async def _step_delete_documents_by_user(org: str, user_id: str) -> int:
+    """The user's originals first, as `_step_delete_documents_by_ns`, then
     the documents they wrote."""
     await memory_steps.erase_blobs_by_user(org, user_id)
     await memory_steps.delete_ingestions_by_user(org, user_id)
-    return await memory_steps.tombstone_documents_by_user(org, user_id)
+    return await memory_steps.delete_documents_by_user(org, user_id)
 
 
 async def _step_erase_blobs_by_ns(org: str, namespace: _NS) -> int:
@@ -592,10 +591,10 @@ async def _step_forget_copy_by_user(org: str, user_id: str) -> int:
     return await authority_copy.forget_user(copy, org, user_id)
 
 
-# The steps that run after the memory steps; each deletes or tombstones its own tables.
+# The steps that run after the memory steps; each deletes its own tables.
 _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
-    ("conversations.tombstone", ledger_steps.tombstone_conversations_by_namespace),
-    ("context_blobs.tombstone", ledger_steps.tombstone_context_blobs_by_namespace),
+    ("conversations.tombstone", ledger_steps.delete_conversations_by_namespace),
+    ("context_blobs.tombstone", ledger_steps.delete_context_blobs_by_namespace),
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_namespace),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_namespace),
     ("read_receipts.delete", ledger_steps.delete_read_receipts_by_namespace),
@@ -618,7 +617,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("knowledge_suites.delete", ledger_steps.delete_knowledge_suites_by_namespace),
     ("tasks.delete", ledger_steps.delete_tasks_by_namespace),
     ("agent_runs.delete", ledger_steps.delete_agent_runs_by_namespace),
-    ("curation.tombstone", ledger_steps.tombstone_curation_by_namespace),
+    ("curation.tombstone", ledger_steps.delete_curation_by_namespace),
     ("consolidation_runs.delete", ledger_steps.delete_consolidation_runs_by_namespace),
     ("projection_failures.delete", ledger_steps.delete_projection_failures_by_namespace),
     ("idempotency.delete", ledger_steps.delete_idempotency_by_namespace),
@@ -627,8 +626,8 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
 )
 _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("tasks.delete", ledger_steps.delete_task_events_by_user),
-    ("conversations.tombstone", ledger_steps.tombstone_conversations_by_user),
-    ("context_blobs.tombstone", ledger_steps.tombstone_context_blobs_by_user),
+    ("conversations.tombstone", ledger_steps.delete_conversations_by_user),
+    ("context_blobs.tombstone", ledger_steps.delete_context_blobs_by_user),
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_user),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_user),
     ("read_receipts.delete", _step_delete_read_receipts_by_user),
@@ -687,28 +686,31 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("memory.refusals.delivered", refusal_steps.capture_delivered_by_user),
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_user),
     ("memory.tombstone", memory_steps.tombstone_memory_by_user),
-    ("memory_embeddings.tombstone", memory_steps.tombstone_embeddings_by_user),
     # The summaries built from the user's memories, under another identity: retired
     # with the user's rows, before the steps that remove what was derived from either.
     ("consolidated.tombstone", graph_steps.tombstone_consolidated_dependents_by_user),
+    # The search rows of the user, of those summaries and of the shared copies of either,
+    # once neither can be promoted again: the copies' are found through the copies.
+    ("memory_embeddings.tombstone", graph_steps.delete_search_rows_by_user),
     ("code_links.delete", _step_delete_code_links_by_user),
-    ("working_memory.tombstone", memory_steps.tombstone_working_memory_by_user),
-    # The search rows first: they are found through the shared rows, which a purge deletes.
-    ("shared_embeddings.tombstone", memory_steps.tombstone_shared_embeddings_by_user),
-    # The memory index's partitions of every namespace that holds a vector or a memory
-    # row of the user, after the last step that removes the search documents they are
-    # copies of, and before `memory.retire`, which deletes those memory rows in a purge.
-    ("memory_vectors.drop", _step_drop_memory_vectors_by_user),
-    ("shared.tombstone", memory_steps.tombstone_shared_by_user),
+    ("working_memory.tombstone", memory_steps.delete_working_memory_by_user),
+    # The copies' search rows again, then the copies: a checkpoint that names
+    # `memory_embeddings.tombstone` from a build where it took only the user's own rows
+    # leaves the copies' rows to this step.
+    ("shared.tombstone", memory_steps.delete_shared_by_user),
     # The history a read at a past record time serves a shared copy from.
     ("shared_versions.delete", memory_steps.delete_shared_versions_by_user),
+    # The memory index's partitions of every namespace that holds a vector or a memory
+    # row of the user, after the last step that removes the search documents they are
+    # copies of, and before `memory.retire`, which deletes those memory rows.
+    ("memory_vectors.drop", _step_drop_memory_vectors_by_user),
     ("agent_events.scrub", _step_scrub_events_by_user),
     ("memory_usage_events.scrub", _step_scrub_usage_labels_by_user),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_user),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_user),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_user),
-    ("memory_chunks.tombstone", memory_steps.tombstone_memory_chunks_by_user),
-    ("source_links.tombstone", graph_steps.tombstone_source_links_by_user),
+    ("memory_chunks.tombstone", memory_steps.delete_memory_chunks_by_user),
+    ("source_links.tombstone", graph_steps.delete_source_links_by_user),
     ("entity_vectors.delete", graph_steps.delete_entity_vectors_by_user),
     # With the links, the triples, edges and community rows only this user's memories (or
     # summaries of them) carried, read from the links first.
@@ -721,26 +723,26 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("code_answers.delete", graph_steps.delete_code_answers_by_user),
     # After the cache steps, which read a summary's history.
     ("memory_versions.delete", memory_steps.delete_memory_versions_by_user),
-    ("summaries.tombstone", graph_steps.tombstone_summaries_by_user),
-    ("records.tombstone", graph_steps.tombstone_records_by_user),
+    ("summaries.tombstone", graph_steps.delete_summaries_by_user),
+    ("records.tombstone", graph_steps.delete_records_by_user),
     ("session_outcomes.delete", memory_steps.delete_session_outcomes_by_user),
-    # Last of the steps that find rows by the user's memory keys: a purge deletes
-    # the memory rows here, not in `memory.tombstone`, so those steps can read them.
-    # It also rebuilds the spelling counts of the user's namespaces, after the last
-    # search row built from the user's rows is retired.
+    # Last of the steps that find rows by the user's memory keys: the memory rows are
+    # deleted here, not in `memory.tombstone`, so those steps can read them. It also
+    # rebuilds the spelling counts of the user's namespaces, after the last search row built
+    # from the user's rows is deleted.
     ("memory.retire", graph_steps.retire_memory_by_user),
     # The knowledge the user wrote, in any namespace of the org; chunks first, as for a
     # namespace.
-    ("chunks.supersede", memory_steps.supersede_chunks_by_user),
+    ("chunks.supersede", memory_steps.delete_chunks_by_user),
     # The postings of the user's chunks, found by their chunk rows and not through
-    # loom.chunks, whose rows a purge has deleted by now. The step first waits out a
-    # fill statement of the postings worker that began before the step above ended.
+    # loom.chunks, whose rows the step above deleted. The step first waits out a fill
+    # statement of the postings worker that began before the step above ended.
     ("chunk_terms.erase", _step_erase_chunk_terms_by_user),
     # The index table's partitions of every namespace that holds a row of the user,
     # after the chunks they are copies of.
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_user),
-    ("documents.tombstone", _step_tombstone_documents_by_user),
-    # After the documents: a parse that read a document before its tombstone and wrote
+    ("documents.tombstone", _step_delete_documents_by_user),
+    # After the documents: a parse that read a document before its delete and wrote
     # after this step is residue the census finds, and a resumed saga runs it again.
     ("living_documents.delete", _step_delete_living_documents_by_user),
     # The user as a principal (`user:<user_id>`): what a grant, a group or the
@@ -782,27 +784,27 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("worker_credentials.revoke", _step_revoke_worker_credentials_by_ns),
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_namespace),
     ("query_history_sources.delete", ledger_steps.delete_query_history_by_namespace),
-    ("memory.tombstone", memory_steps.tombstone_memory_by_namespace),
-    ("memory_embeddings.tombstone", memory_steps.tombstone_embeddings_by_namespace),
-    ("shared.tombstone", memory_steps.tombstone_shared_by_namespace),
+    ("memory.tombstone", memory_steps.delete_memory_by_namespace),
+    ("memory_embeddings.tombstone", memory_steps.delete_embeddings_by_namespace),
+    ("shared.tombstone", memory_steps.delete_shared_by_namespace),
     ("shared_versions.delete", memory_steps.delete_shared_versions_by_namespace),
     ("memory_versions.delete", memory_steps.delete_memory_versions_by_namespace),
     ("code_links.delete", _step_delete_code_links_by_ns),
-    ("working_memory.tombstone", memory_steps.tombstone_working_memory_by_namespace),
+    ("working_memory.tombstone", memory_steps.delete_working_memory_by_namespace),
     (
         "entity_canonical_map.tombstone",
-        memory_steps.tombstone_entity_canonical_map_by_namespace,
+        memory_steps.delete_entity_canonical_map_by_namespace,
     ),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_namespace),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_namespace),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_namespace),
-    ("memory_chunks.tombstone", memory_steps.tombstone_memory_chunks_by_namespace),
-    ("source_links.tombstone", graph_steps.tombstone_source_links_by_namespace),
+    ("memory_chunks.tombstone", memory_steps.delete_memory_chunks_by_namespace),
+    ("source_links.tombstone", graph_steps.delete_source_links_by_namespace),
     ("graph_links.delete", graph_steps.delete_graph_links_by_namespace),
     ("entity_graph.delete", graph_steps.delete_entity_graph_by_namespace),
     ("entity_vectors.delete", graph_steps.delete_entity_vectors_by_namespace),
-    ("summaries.tombstone", graph_steps.tombstone_summaries_by_namespace),
-    ("records.tombstone", graph_steps.tombstone_records_by_namespace),
+    ("summaries.tombstone", graph_steps.delete_summaries_by_namespace),
+    ("records.tombstone", graph_steps.delete_records_by_namespace),
     ("entity_communities.delete", graph_steps.delete_entity_communities_by_namespace),
     ("ask_precedents.delete", graph_steps.delete_ask_precedents_by_namespace),
     ("llm_response_cache.delete", graph_steps.delete_llm_response_cache_by_namespace),
@@ -811,14 +813,14 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("query_nodes.delete", memory_steps.delete_query_nodes_by_namespace),
     ("session_outcomes.delete", memory_steps.delete_session_outcomes_by_namespace),
     ("term_aggregates.delete", memory_steps.delete_term_aggregates_by_namespace),
-    # The chunk supersede hides the RAG-projected text; documents.tombstone then
-    # deletes the original blob bytes and tombstones the whole-document rows.
-    ("chunks.supersede", memory_steps.supersede_chunks_by_namespace),
-    # The postings of the namespace's chunks: the words of the text the step above hid.
+    # The chunks go first; documents.tombstone then deletes the original blob bytes and
+    # the whole-document rows.
+    ("chunks.supersede", memory_steps.delete_chunks_by_namespace),
+    # The postings of the namespace's chunks: the words of the text the step above deleted.
     ("chunk_terms.erase", _step_erase_chunk_terms_by_ns),
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
-    ("documents.tombstone", _step_tombstone_documents_by_ns),
+    ("documents.tombstone", _step_delete_documents_by_ns),
     ("living_documents.delete", _step_delete_living_documents_by_ns),
     *_LATE_STEPS_NS,
     # After every step that removes memory content: the pre-copy's next pass copies the
@@ -844,7 +846,7 @@ async def _step_drop_transfers_of_session(org: str, namespace: str, session_id: 
 # has one owner name in every scope. None is an authority's own step: a session's raw
 # turns are only in ClickHouse, under either authority.
 SESSION_STEPS: tuple[SessionStep, ...] = (
-    ("conversations.tombstone", ledger_steps.tombstone_conversations_by_session),
+    ("conversations.tombstone", ledger_steps.delete_conversations_by_session),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_session),
     ("instance_transfers.drop", _step_drop_transfers_of_session),
 )
