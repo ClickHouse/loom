@@ -389,7 +389,7 @@ await session.note(blob.pointer); // the next turn's pack carries the pointer, n
 await session.close(); // flush → extraction
 ```
 
-If the namespace has conversation logging off (the default; an admin enables it with `conversation.set_logging`), the session warns once, sets `transcriptStored = false` and keeps extracting.
+If the namespace has conversation logging off (the default; an admin of the namespace, or a writer in a namespace of their own, turns it on with `conversation.set_logging`), the session warns once, sets `transcriptStored = false` and keeps extracting.
 
 `bot.tools(scope)` gives a model six loom verbs — `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_fetch`, `loom_note` — as tool definitions in the shape each provider expects, and one dispatcher:
 
