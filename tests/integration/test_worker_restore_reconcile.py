@@ -187,7 +187,7 @@ async def test_an_owners_deletion_is_run_again_in_a_restored_registry(
         assert await _registry(org) == untouched and await _queued(org) == retirement
     finally:
         remove_worker_sources(ch_client, [org])
-        # No worker runs here: end the entry and the mirror as a retirement would.
+        # No worker runs here: end the entry as a retirement does, the mirror as an erasure does.
         if handbook:
             ended = queue.Retirement(org, _TEAM, "handbook", handbook, "mcp", mirror)
             await queue.write(ended, pending=False)
