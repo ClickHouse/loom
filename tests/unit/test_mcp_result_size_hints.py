@@ -83,7 +83,7 @@ DEFAULT_LIMIT_CODE_TOOLS = {
 }
 
 
-def test_each_code_tool_the_coding_listing_adds_is_sized_one_way_or_the_other():
+def test_each_listed_code_tool_is_a_long_reply_tool_or_left_at_the_default_limit():
     code = {t["name"] for t in _listing("coding") if t["name"].startswith("loom_code_")}
     assert code - set(LARGE_REPLY_TOOLS) == DEFAULT_LIMIT_CODE_TOOLS
 
@@ -203,8 +203,7 @@ def test_the_append_keeps_a_users_own_table(tmp_path: Path):
     _add(path)
     parsed = tomllib.loads(path.read_text())
     tools = parsed["mcp_servers"]["loom"]["tools"]
-    assert tools["loom_op"] == {"output_token_limit": 9000, "enabled": True}
-    assert tools["loom_code_read"] == LIMIT
+    assert tools == TABLES | {"loom_op": {"output_token_limit": 9000, "enabled": True}}
     assert path.read_text().count("[mcp_servers.loom.tools.loom_op]") == 1
 
 
