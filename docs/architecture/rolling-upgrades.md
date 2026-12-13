@@ -4650,13 +4650,13 @@ full stop covers it.
      N-1's lack. Each new field has a default on the wire (null, `conflict` false), so a
      generated SDK of N decodes an answer N-1 gave, with the fields null.
 
-236. **Knowledge writes take `expected_revision`** (no migration): N's `knowledge.add`,
+238. **Knowledge writes take `expected_revision`** (no migration): N's `knowledge.add`,
      `upsert`, `delete` and `update_metadata`, and each `knowledge.bulk_add` entry, store
      only over the live revision the field names, and answer `conflict` with `current`
      (and `note` on `add` and `upsert`) otherwise. N-1 ignores the field and stores the
      write: it names the field in `ignored_args`, except in a `bulk_add` entry, which it
      drops in silence, and answers without `outcome` or `outcomes`, which is how a client
-     tells. During a rollout an N-1 write takes no claim (rule 235), so it can land
+     tells. During a rollout an N-1 write takes no claim (rule 237), so it can land
      between a guarded N write's check and its insert; under the Postgres authority the
      commit refuses that N write (`HeadMoved`), which answers `conflict` when guarded and
      409 when not. After a rollback the guards are ignored again; nothing is stored that
@@ -4684,7 +4684,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is not
   live are stored by neither on a build that knows `expected_revision`, which answers
   `conflict`; a base build that does not names the field in `ignored_args` on the upsert
-  and answers neither `outcome` nor `outcomes` (`guarded_writes_across`, rule 236;
+  and answers neither `outcome` nor `outcomes` (`guarded_writes_across`, rule 238;
   skipped where the base build answers `outcome` without the guard);
 - `memory.changes` on this build lists the keys both builds wrote, with a coverage
   block and no text, and a base build that has no such op answers 404;

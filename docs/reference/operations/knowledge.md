@@ -32,14 +32,17 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `agent` | `str` | `''` | The agent writing the document, stored on it and on every chunk for provenance; an end-user token's signed `agent` takes its place. |
 | `session_id` | `str` | `''` | The session the document was written in (a chat, an agent run): stored on it and on every chunk, and `knowledge.search` filters on it. |
 | `source_class` | `str \| None` | `None` | What the content is, when it is not the writer's own: `derived` (an agent wrote it from other content), `external` (fetched: a page, a tool's result) or `imported`. |
+| `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `outcome` | `Literal['published', 'unchanged', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (nothing was stored), `deleted`, or `updated` (the title, description or tags changed, or `reindex` rewrote it). |
+| `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the live revision is not `expected_revision`; nothing was stored, see `current`)… |
 | `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
 | `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
-| `conflict` | `bool` | True when the call stored nothing because the live revision was not the one it was to replace, as skill.save's. |
-| `doc_id` | `str` | Id of the document version this call wrote (a fresh UUID per write). |
+| `conflict` | `bool` | True when the live revision was not `expected_revision`: nothing was stored and `current` names the live revision, as skill.save's. |
+| `current` | `DocumentCurrent \| None` | With `conflict`: the live revision, its content hash, who wrote it and when; null otherwise. |
+| `note` | `str` | One sentence for the agent when the call stored nothing because of a conflict: why, and what to do; '' otherwise. |
+| `doc_id` | `str` | Id of the document version this call wrote (a fresh UUID per write); with `unchanged` or `conflict`, the live document's ('' when none is live). |
 | `chunks_created` | `int` | How many chunks the content was split into and embedded. |
 | `embedding_model` | `str` | Embedding model that produced the chunk vectors. |
 | `embedding_dim` | `int` | Dimension of the chunk vectors. |
@@ -338,13 +341,15 @@ Soft-delete a document by source_uri: writes its tombstone.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `source_uri` | `str` | required | The document to soft-delete. |
+| `expected_revision` | `int \| None` | `None` | Delete only this live revision, the `revision` knowledge.get answered; a document at another revision answers `outcome: conflict` with `current` and is kept. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `outcome` | `Literal['published', 'unchanged', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (nothing was stored), `deleted`, or `updated` (the title, description or tags changed, or `reindex` rewrote it). |
+| `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the live revision is not `expected_revision`; nothing was stored, see `current`)… |
 | `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
 | `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
-| `conflict` | `bool` | True when the call stored nothing because the live revision was not the one it was to replace, as skill.save's. |
+| `conflict` | `bool` | True when the live revision was not `expected_revision`: nothing was stored and `current` names the live revision, as skill.save's. |
+| `current` | `DocumentCurrent \| None` | With `conflict`: the live revision, its content hash, who wrote it and when; null otherwise. |
 | `deleted` | `bool` | True when a live document was tombstoned, or leftover chunks of a deleted or never committed source were retired. |
 | `chunks_tombstoned` | `int` | The chunks the delete retired; 0 when it had none, or when a deleted source was written again while the delete ran. |
 
@@ -1993,13 +1998,15 @@ Edit doc-level metadata (title, description, tags).
 | `description` | `str \| None` | `None` | New description; None leaves it unchanged, empty string clears it. |
 | `tags` | `list[str] \| None` | `None` | New tag list, replacing the old one; None leaves it unchanged, `[]` clears it. |
 | `reindex` | `bool` | `False` | When True, rewrite every chunk with the new title + description in its context (re-embedded, re-scored by the lexical leg), routed through the upsert flow for identical supersession semantics (same content, fresh chunks). |
+| `expected_revision` | `int \| None` | `None` | Edit only this live revision, the `revision` knowledge.get answered; a document at another revision answers `outcome: conflict` with `current` and is left as it is. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `outcome` | `Literal['published', 'unchanged', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (nothing was stored), `deleted`, or `updated` (the title, description or tags changed, or `reindex` rewrote it). |
+| `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the live revision is not `expected_revision`; nothing was stored, see `current`)… |
 | `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
 | `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
-| `conflict` | `bool` | True when the call stored nothing because the live revision was not the one it was to replace, as skill.save's. |
+| `conflict` | `bool` | True when the live revision was not `expected_revision`: nothing was stored and `current` names the live revision, as skill.save's. |
+| `current` | `DocumentCurrent \| None` | With `conflict`: the live revision, its content hash, who wrote it and when; null otherwise. |
 | `updated` | `bool` | True when the title, description or tags changed; a reindex's rewrite shows in chunks_reindexed. |
 | `title` | `str` | Echo the post-update state so the client doesn't need to refetch. |
 | `description` | `str` | The document's description after the call. |
@@ -2030,14 +2037,17 @@ Same fields as knowledge.add.
 | `agent` | `str` | `''` | The agent writing the document, stored on it and on every chunk for provenance; an end-user token's signed `agent` takes its place. |
 | `session_id` | `str` | `''` | The session the document was written in (a chat, an agent run): stored on it and on every chunk, and `knowledge.search` filters on it. |
 | `source_class` | `str \| None` | `None` | What the content is, when it is not the writer's own: `derived` (an agent wrote it from other content), `external` (fetched: a page, a tool's result) or `imported`. |
+| `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `outcome` | `Literal['published', 'unchanged', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (nothing was stored), `deleted`, or `updated` (the title, description or tags changed, or `reindex` rewrote it). |
+| `outcome` | `Literal['published', 'unchanged', 'conflict', 'deleted', 'updated'] \| None` | What the call did: `published` (a new revision is live), `unchanged` (the live document already held what was sent; nothing was stored), `conflict` (the live revision is not `expected_revision`; nothing was stored, see `current`)… |
 | `revision` | `int \| None` | The live revision after the call; 0 when no document is live. |
 | `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
-| `conflict` | `bool` | True when the call stored nothing because the live revision was not the one it was to replace, as skill.save's. |
-| `doc_id` | `str` | Id of the document version this call wrote (a fresh UUID per write). |
+| `conflict` | `bool` | True when the live revision was not `expected_revision`: nothing was stored and `current` names the live revision, as skill.save's. |
+| `current` | `DocumentCurrent \| None` | With `conflict`: the live revision, its content hash, who wrote it and when; null otherwise. |
+| `note` | `str` | One sentence for the agent when the call stored nothing because of a conflict: why, and what to do; '' otherwise. |
+| `doc_id` | `str` | Id of the document version this call wrote (a fresh UUID per write); with `unchanged` or `conflict`, the live document's ('' when none is live). |
 | `chunks_created` | `int` | How many chunks the new content was split into and embedded. |
 | `chunks_superseded` | `int` | How many live chunks of the prior version were superseded; 0 on a first write. |
 | `embedding_model` | `str` | Embedding model that produced the chunk vectors. |

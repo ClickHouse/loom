@@ -4627,13 +4627,23 @@ export interface KnowledgeAddInput {
   agent?: string;
   session_id?: string;
   source_class?: string | null;
+  expected_revision?: number | null;
+}
+
+export interface DocumentCurrent {
+  revision: number;
+  content_sha256: string;
+  actor: string;
+  written_at: string | null;
 }
 
 export interface KnowledgeAddOutput {
-  outcome?: "published" | "unchanged" | "deleted" | "updated" | null;
+  outcome?: "published" | "unchanged" | "conflict" | "deleted" | "updated" | null;
   revision?: number | null;
   written?: boolean | null;
   conflict?: boolean;
+  current?: DocumentCurrent | null;
+  note?: string;
   doc_id: string;
   chunks_created: number;
   embedding_model: string;
@@ -4651,6 +4661,7 @@ export interface KnowledgeBulkEntry {
   metadata?: Record<string, unknown>;
   source_link?: string | null;
   source_modified_at?: string | null;
+  expected_revision?: number | null;
 }
 
 export interface KnowledgeBulkAddInput {
@@ -4682,10 +4693,11 @@ export interface DocumentChecksHeld {
 
 export interface KnowledgeBulkEntryOutcome {
   source_uri: string;
-  outcome: "published" | "unchanged" | "refused";
+  outcome: "published" | "unchanged" | "conflict" | "refused";
   revision: number;
   written: boolean;
   conflict?: boolean;
+  current?: DocumentCurrent | null;
   refused?: KnowledgeEntryRefusal | null;
 }
 
@@ -5323,13 +5335,15 @@ export interface KnowledgeDeleteInput {
   org: string;
   namespace: string;
   source_uri: string;
+  expected_revision?: number | null;
 }
 
 export interface KnowledgeDeleteOutput {
-  outcome?: "published" | "unchanged" | "deleted" | "updated" | null;
+  outcome?: "published" | "unchanged" | "conflict" | "deleted" | "updated" | null;
   revision?: number | null;
   written?: boolean | null;
   conflict?: boolean;
+  current?: DocumentCurrent | null;
   deleted: boolean;
   chunks_tombstoned: number;
 }
@@ -7859,13 +7873,15 @@ export interface KnowledgeUpdateMetadataInput {
   description?: string | null;
   tags?: string[] | null;
   reindex?: boolean;
+  expected_revision?: number | null;
 }
 
 export interface KnowledgeUpdateMetadataOutput {
-  outcome?: "published" | "unchanged" | "deleted" | "updated" | null;
+  outcome?: "published" | "unchanged" | "conflict" | "deleted" | "updated" | null;
   revision?: number | null;
   written?: boolean | null;
   conflict?: boolean;
+  current?: DocumentCurrent | null;
   updated: boolean;
   title?: string;
   description?: string;
@@ -7890,13 +7906,16 @@ export interface KnowledgeUpsertInput {
   agent?: string;
   session_id?: string;
   source_class?: string | null;
+  expected_revision?: number | null;
 }
 
 export interface KnowledgeUpsertOutput {
-  outcome?: "published" | "unchanged" | "deleted" | "updated" | null;
+  outcome?: "published" | "unchanged" | "conflict" | "deleted" | "updated" | null;
   revision?: number | null;
   written?: boolean | null;
   conflict?: boolean;
+  current?: DocumentCurrent | null;
+  note?: string;
   doc_id: string;
   chunks_created: number;
   chunks_superseded: number;
