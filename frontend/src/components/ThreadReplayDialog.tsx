@@ -51,7 +51,7 @@ export function threadTitle(title: string | null | undefined, firstUserMessage?:
 
 // Role → treatment for the thread replay. The role is a neutral badge on each turn, and the
 // card's fill tells prose turns from the dashed system ones: colour stays for meaning.
-const ROLE_META: Record<string, { label: string; card: string; muted?: boolean }> = {
+export const ROLE_META: Record<string, { label: string; card: string; muted?: boolean }> = {
   user: { label: "You", card: "border-l-2 border-border bg-surface" },
   assistant: { label: "Assistant", card: "border-l-2 border-border bg-surface-2" },
   system: { label: "System", card: "bg-transparent border border-dashed border-border", muted: true },
@@ -60,7 +60,7 @@ const ROLE_META: Record<string, { label: string; card: string; muted?: boolean }
 
 // Click UI's Badge measures its text on every render; a long transcript re-renders each
 // turn on every "Load more", so the badge renders again only when its label changes.
-const RoleBadge = memo(function RoleBadge({ label }: { label: string }) {
+export const RoleBadge = memo(function RoleBadge({ label }: { label: string }) {
   return <Badge text={label} state="neutral" size="sm" />;
 });
 
@@ -99,7 +99,7 @@ function TranscriptCode({ code, lang }: { code: string; lang?: string }) {
 // Render message content: split on ``` fences (code blocks), and within prose
 // render inline `code` and linkify URLs. Zero deps — coding transcripts need
 // code legible, not buried in a gray paragraph.
-function MessageBody({ content, muted = false }: { content: string; muted?: boolean }) {
+export function MessageBody({ content, muted = false }: { content: string; muted?: boolean }) {
   const segs = content.split(/```/);
   return (
     <div className={`text-sm leading-relaxed ${muted ? "text-text-muted" : "text-text"}`}>

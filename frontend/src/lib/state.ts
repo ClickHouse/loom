@@ -164,7 +164,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "passage_match",
     "passage_text",
   ],
-  sessions: ["thread", ...HANDOFF_QUERY_KEYS],
+  // Conversations also carries the search hit whose turns are open (`?ref=`).
+  sessions: ["thread", "ref", ...HANDOFF_QUERY_KEYS],
   // The Runs page also starts its agent filter from the address (`?agent=`), so a link
   // opens on one agent's runs, and keeps the runs that were served one memory (`?served_key=`).
   runs: ["run", "agent", "served_key"],
@@ -337,6 +338,8 @@ export function setViewParam(key: string, value: string | null, state: Record<st
 export const SWITCH_CLEARS = [
   "memory",
   "thread",
+  // A search hit's turns on Conversations.
+  "ref",
   "doc",
   "task",
   "key",
