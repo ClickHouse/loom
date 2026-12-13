@@ -64,7 +64,7 @@ from server.memory.domain.trust import attests, row_content_sha256
 from server.memory.store import key_write_lock, pg_memory
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
-from server.memory.store.pg_memory import AdmissionContendedError
+from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
 from server.memory.store.rows import identity_key, version_over
 from server.observability.budget_shape import note_budget_shape
 
@@ -289,7 +289,13 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
         return MemoryUpdateOutput(updated=False, memory_key=input.memory_key, reason="not_found")
     assert_own_row(existing, op="memory.update")
     with _value_carried(input.value is not None):
-        out = await _update_live_row(input, existing, ch, op="memory.update")
+        try:
+            out = await _update_live_row(input, existing, ch, op="memory.update")
+        except ContendedBeforeCommitError as e:
+            # No version is in and nothing above this point writes (the handler has only
+            # read the key's rows), so the same call can be sent again.
+            e.extra["retryable"] = True
+            raise
     return MemoryUpdateOutput(
         updated=out.updated,
         memory_id=memory_id,
@@ -901,9 +907,9 @@ async def _land_revision(
     """Write the revision over `existing`, the head it was built from, record it
     (`record`: its audit row and announcement) and fence a 'high' one. A head another
     write moved since the read refuses it with nothing written (503
-    `ADMISSION_CONTENDED`). Under Postgres a committed revision whose publication failed
-    returns its PublicationPending, so the caller's follow-ups still run; any other
-    failure raises."""
+    `ADMISSION_CONTENDED`, raised as `ContendedBeforeCommitError`). Under Postgres a
+    committed revision whose publication failed returns its PublicationPending, so the
+    caller's follow-ups still run; any other failure raises."""
     if pg.enabled():
         return await _land_committed(
             existing, memory_row, emb_rows, policy, ch, high=high, record=record, op=op
@@ -1012,16 +1018,21 @@ async def _insert_revision(
     searchable (`retire_vectors`), its vectors retired at its version: each one's
     outcome. The version row goes in only over `existing`, the head it was built from:
     every column it does not set is that head's, so over another head it would bury a
-    write or sit below one. A refused memory insert publishes no search document."""
+    write or sit below one. A moved head raises `ContendedBeforeCommitError`, and a
+    refused memory insert publishes no search document."""
     import server.memory.store as memory_repo
 
-    await insert_memory_versions(
-        [memory_row],
-        ch=ch,
-        expected_heads={identity_key(memory_row): existing},
-        on_send=on_send,
-        on_inserted=on_inserted,
-    )
+    try:
+        await insert_memory_versions(
+            [memory_row],
+            ch=ch,
+            expected_heads={identity_key(memory_row): existing},
+            on_send=on_send,
+            on_inserted=on_inserted,
+        )
+    except AdmissionContendedError as e:
+        # The head check runs inside the key's fence, before the insert is sent.
+        raise ContendedBeforeCommitError(e.message) from None
     writes: list[Awaitable[Any]] = []
     if emb_rows:
         writes.append(memory_repo.insert_embedding_rows(emb_rows, ch=ch))
@@ -1040,7 +1051,8 @@ async def _commit_revision(
     """Under Postgres: the version row committed over the very head the write read
     (`heads_unchanged`, as `_insert_revision` checks it on ClickHouse) and the policy its
     guard ran at, owing its document (the commit decides the old vectors' retirement from
-    the head it replaces). Nothing reaches ClickHouse unless it commits."""
+    the head it replaces). Nothing reaches ClickHouse unless it commits: a head or a
+    policy that moved rolls the commit back and raises `ContendedBeforeCommitError`."""
     from server.memory.app import pg_admission
     from server.memory.store import pg_publish
 
@@ -1055,7 +1067,7 @@ async def _commit_revision(
             ),
         )
     except (pg_memory.AdmissionMoved, pg_memory.HeadMoved):
-        raise AdmissionContendedError(
+        raise ContendedBeforeCommitError(
             "the memory or its policy changed during this write"
         ) from None
     for r in emb_rows:

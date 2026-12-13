@@ -2792,7 +2792,7 @@ Remove the write-time pin from one live memory.
 
 ## `memory.update`
 
-Key-addressed update: the fact changed or got more specific.
+Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call.
 
 `POST /v1/memory.update` · MCP `loom_memory_update` · role `writer` · write
 
@@ -2831,7 +2831,7 @@ Key-addressed update: the fact changed or got more specific.
 
 ## `memory.update_by_id`
 
-Update a memory by UUID with an optimistic concurrency check.
+Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call.
 
 `POST /v1/memory.update_by_id` · MCP `loom_memory_update_by_id` · role `writer` · idempotent
 

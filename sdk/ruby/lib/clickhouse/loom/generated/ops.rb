@@ -2730,13 +2730,14 @@ module ClickHouse
         end
 
         # `memory.update` (writer, writes).
-        # Key-addressed update: the fact changed or got more specific.
+        # Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call.
         # Required: org, namespace, memory_key.
         def update(body = nil, request_options: nil, **fields)
           call_op("memory.update", body, fields, request_options)
         end
 
         # `memory.update_by_id` (writer, writes, Idempotency-Key).
+        # Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call.
         # Required: org, memory_id.
         def update_by_id(body = nil, request_options: nil, **fields)
           call_op("memory.update_by_id", body, fields, request_options)
