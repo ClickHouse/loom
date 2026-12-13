@@ -9,8 +9,9 @@ covered, and a read burst leaves the write bucket full — pinned with the
 injected clock of `test_ratelimit_clock.py` so no wall time is involved.
 Knowledge reads get the same split: `knowledge.search`, `knowledge.query` and
 `knowledge.citations.check` have their own buckets, the other read-only knowledge ops
-but `knowledge.inspect` and `knowledge.schema_checks.list` (each reads the whole
-namespace) draw on `knowledge.read`, as do the reads that change nothing and are not
+but `knowledge.inspect`, `knowledge.schema_checks.list` (each reads the whole
+namespace) and `knowledge.grep` (it scans the text of the documents of the namespaces
+it names) draw on `knowledge.read`, as do the reads that change nothing and are not
 `read_only` because they read above the viewer floor or are not idempotent: the suite
 and corrections reads, a worker account's listing and the assignment preview, and the
 listings `knowledge.reports.list`, `knowledge.gaps.list`,
@@ -217,9 +218,10 @@ _LISTINGS = (
 
 def test_knowledge_reads_draw_from_their_own_bucket() -> None:
     """Every read-only knowledge op but search, query and the citation check (their own
-    buckets, as a worker subject's claim and commit have theirs) and the two that read
-    the whole namespace (inspect and schema_checks.list, kept in the tight bucket) draws
-    on knowledge.read, and so do the reads `_UNMARKED_READS` names: the suites reads, the
+    buckets, as a worker subject's claim and commit have theirs) and the three kept in
+    the tight bucket (inspect and schema_checks.list, which read the whole namespace, and
+    grep, which scans the text of the documents of the namespaces it names) draws on
+    knowledge.read, and so do the reads `_UNMARKED_READS` names: the suites reads, the
     gaps, query-history and worker-profile listings, a source's push status and the
     assignment preview (admin floor), the corrections reads and a worker account's
     listing (writer floor), and the reports list, which is not idempotent. Every other
@@ -240,6 +242,7 @@ def test_knowledge_reads_draw_from_their_own_bucket() -> None:
         read = (op.read_only or op.name in _UNMARKED_READS) and op.name not in (
             "knowledge.inspect",
             "knowledge.schema_checks.list",
+            "knowledge.grep",
         )
         want = "knowledge.read" if read else "knowledge.add"
         assert op_class_for(op.name) == want, op.name
@@ -303,9 +306,15 @@ def test_an_override_of_the_read_class_bounds_the_listings() -> None:
 def test_whole_namespace_reads_stay_in_the_add_bucket() -> None:
     """knowledge.inspect, knowledge.schema_checks.list and knowledge.dedup_list each read
     the whole namespace (knowledge.dedup_list every live document and, on request, every
-    live chunk), so the tight bucket bounds them. knowledge.dedup_list is not `read_only`,
-    so the registry walk alone would not notice it moved."""
+    live chunk), and knowledge.grep scans the text of the documents of the namespaces it
+    names, so the tight bucket bounds them. knowledge.dedup_list is not `read_only`, so
+    the registry walk alone would not notice it moved."""
     registered = {o.name for o in ALL_OPERATIONS}
-    for op in ("knowledge.inspect", "knowledge.schema_checks.list", "knowledge.dedup_list"):
+    for op in (
+        "knowledge.inspect",
+        "knowledge.schema_checks.list",
+        "knowledge.dedup_list",
+        "knowledge.grep",
+    ):
         assert op in registered, f"{op} is not a registered operation"
         assert op_class_for(op) == "knowledge.add", op

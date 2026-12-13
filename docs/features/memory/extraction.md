@@ -1214,6 +1214,31 @@ session's scoped memories and asks which should apply everywhere. During a rolli
 upgrade, a capture stores no scoped memory until every replica can keep scopes apart: a
 scoped fact is dropped (`extract.scope`, `fleet_not_ready`) until then.
 
+Who states an instruction does not change its scope. The extractor sets `scope` from the
+limit the user states, and nothing after that changes the scope from who spoke, so a
+task-only or branch-only limit stays that scope when a senior person states it.
+Capture does not weight a fact by authority. It writes `source_role:` tags for the turns
+the fact cites, and a read derives `said_by` and `stage` from those tags, the row's type,
+its pin and its attestation ([stage and speaker](#stage-and-speaker)). A standing
+expectation the user states about a named reviewer or maintainer is kept as a fact about
+that person, and it follows the same scope rules.
+
+A standing rule later sessions are given is one someone decided holds beyond this session.
+Stating it that way stores it with no scope tag, and a user turn makes the row read
+`decided`. A decision for the task alone does not
+[adopt](#a-users-decision-adopts-a-stored-idea) a stored idea. An idea nobody decided
+stays out of session start until a later capture adopts a user's decision of it, or
+someone pins or edits it on the dashboard
+([undecided memories](../dashboard.md#undecided-memories)). A pin or an edit decides the
+row. `memory.apply_everywhere` lifts a session or branch limit. In a namespace a team
+shares, a pin puts the row in front of every member who took the namespace up
+([a namespace a team shares](../namespaces-and-sharing.md#a-namespace-a-team-shares)).
+Where `review_policy` is `independent`, shared memory from a writer who is not a person
+waits as a proposal until an admin who is not the proposer accepts it in the
+[Review queue](../dashboard.md#the-review-queue)
+([the review rule](./writing.md#the-review-rule),
+[proposals](./writing.md#proposals)).
+
 When a namespace wants a tighter rule, an org admin sets it with `extraction_policy.set`.
 The call's `effective` field is the text an extraction on that namespace is given.
 The policy is an instruction to the model, not a check after the write: a row that

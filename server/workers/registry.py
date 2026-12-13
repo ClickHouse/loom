@@ -876,10 +876,12 @@ RUNS_UNDER_TEXT: dict[Mode, str] = {
 
 def _outside_mode(row: _Worker) -> Mode | None:
     """The mode the row runs under when this process is not in it; None in its mode."""
+    from server.core import pg
+
     if row.runs_under == "cell":
         in_mode = bool(settings.cell)
     else:
-        in_mode = row.runs_under in (None, settings.storage_authority)
+        in_mode = row.runs_under in (None, pg.authority())
     return None if in_mode else row.runs_under
 
 

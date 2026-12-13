@@ -1,9 +1,19 @@
-// The Agent use tab's arithmetic and words: sums of the report's rows, rates as their two
-// counts, and the badges that word a decision. Pure; only the tab's lazy chunk imports it.
+// The Agent use tab's and the session timeline's arithmetic and words: sums of the report's
+// rows, rates as their two counts, the badges that word a decision and a follow-up, and a
+// step's time after the session's start. Pure; only the tab's lazy chunk imports it.
 import type { BadgeState } from "@clickhouse/click-ui/Badge";
 import type { CodeRepoSummary } from "../api/code";
 import type { AgentUseRow, McpUse, Outcomes, Ratio, ReasonCount } from "../api/agentUse";
-import { CLIENT_ORDER, DECISION_STATE, DECISION_WORDS, REASON_WORDS, isClientId } from "./agentUseWords";
+import {
+  CLIENT_ORDER,
+  DECISION_STATE,
+  DECISION_WORDS,
+  FOLLOW_TIPS,
+  FOLLOW_WORDS,
+  REASON_WORDS,
+  isClientId,
+} from "./agentUseWords";
+import { parseChTime } from "./chTime";
 import { ApiError } from "./errors";
 import { fmtInt } from "./format";
 
@@ -148,6 +158,45 @@ export function decisionBadge(
     tip: hint ? `${hint} Code: ${reason}.` : `Code: ${reason}.`,
     state,
   };
+}
+
+const FOLLOW_STATE: Partial<Record<keyof typeof FOLLOW_WORDS, BadgeState>> = {
+  followed: "success",
+  re_ran: "warning",
+  worked_around: "warning",
+};
+
+/** What the agent did after an answer, as a badge: re-ran and worked around are warnings, the
+ *  answers to improve. Null for nothing related or none recorded; a follow-up this build has no
+ *  words for shows its code. */
+export function followBadge(follow: string): { text: string; tip: string; state: BadgeState } | null {
+  if (!follow || follow === "none") return null;
+  if (!Object.hasOwn(FOLLOW_WORDS, follow)) return { text: follow, tip: `Code: ${follow}.`, state: "neutral" };
+  const f = follow as keyof typeof FOLLOW_WORDS;
+  return { text: FOLLOW_WORDS[f], tip: `${FOLLOW_TIPS[f]} Code: ${f}.`, state: FOLLOW_STATE[f] ?? "neutral" };
+}
+
+/** The whole hours, minutes and seconds from `fromIso` to `toIso`; 0 for a time before it. */
+function elapsed(fromIso: string, toIso: string): [number, number, number] {
+  const from = parseChTime(fromIso)?.getTime() ?? 0;
+  const to = parseChTime(toIso)?.getTime() ?? from;
+  const s = Math.max(0, Math.floor((to - from) / 1000));
+  return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60];
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** A step's time after the session started: "+0:42", "+12:04", "+1:02:03". */
+export function elapsedText(fromIso: string, toIso: string): string {
+  const [h, m, s] = elapsed(fromIso, toIso);
+  return h > 0 ? `+${h}:${pad(m)}:${pad(s)}` : `+${m}:${pad(s)}`;
+}
+
+/** What `elapsedText` says, for a screen reader: "12 min 4 s after the session started". */
+export function elapsedLabel(fromIso: string, toIso: string): string {
+  const [h, m, s] = elapsed(fromIso, toIso);
+  const parts = [h > 0 && `${h} h`, m > 0 && `${m} min`, (s > 0 || h + m === 0) && `${s} s`];
+  return `${parts.filter(Boolean).join(" ")} after the session started`;
 }
 
 /** The report's 422 when its statements outran the op's budget: the scope is too busy for

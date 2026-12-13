@@ -35,6 +35,12 @@ type AllowlistRow = wire.AllowlistRow
 // AnalysisColumn is a model used by Loom operations.
 type AnalysisColumn = wire.AnalysisColumn
 
+// AnchorOut is a model used by Loom operations.
+type AnchorOut = wire.AnchorOut
+
+// AnchorWarningOut is a model used by Loom operations.
+type AnchorWarningOut = wire.AnchorWarningOut
+
 // AppendBatchEntry is a model used by Loom operations.
 type AppendBatchEntry = wire.AppendBatchEntry
 

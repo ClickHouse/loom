@@ -185,6 +185,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.idempotency_fences", ()),
     Batch("loom.org_admins", (("subject", "text"),)),
     Batch("loom.namespace_write_stamps", (("namespace", "text"),)),
+    Batch("loom.graph_inflight", (("namespace", "text"), ("token", "uuid"))),
+    Batch("loom.graph_writes", (("namespace", "text"),)),
     # Left behind, the recount would count the deleted org again each interval.
     Batch("loom.org_usage_counts", (("unit", "text"), ("shard", "smallint"))),
 )

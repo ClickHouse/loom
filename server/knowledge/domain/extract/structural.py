@@ -20,8 +20,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from server.knowledge.domain.chunking import SEPARATOR, window
+from server.knowledge.domain.chunking import window
 from server.knowledge.domain.extract.artifact import Artifact, Block, Lines, Locator
+from server.knowledge.domain.section_split import SEPARATOR
 
 # Block types cited one at a time: never packed with a neighbour.
 _ALONE = {"sql_statement"}

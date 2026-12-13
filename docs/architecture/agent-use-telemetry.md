@@ -338,7 +338,7 @@ when to file such an erasure again.
 
 ## Related
 
-- [Agent use of the code index](../features/code-index/agent-use.md)
+- [Agent use and session timelines](../features/code-index/agent-use.md)
 - [Code index architecture](code-index-architecture.md#storage)
 - [Retention and erasure](../features/memory/retention-and-erasure.md)
 - [Rolling upgrades](rolling-upgrades.md)
