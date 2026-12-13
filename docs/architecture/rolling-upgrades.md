@@ -4845,7 +4845,10 @@ full stop covers it.
      names them in `ignored_args` and sets no recheck time. Under the ClickHouse
      authority its version of a row N gave one keeps both columns (rule 2) and moves
      neither, so a restatement, a new value or a `memory.verify` N-1 serves confirms
-     nothing, and a due row stays due until N confirms it. Under the Postgres authority a
+     nothing, and a due row stays due until N confirms it. A row N-1 writes under another
+     key from one N gave a time (`memory.move`, `memory.copy_to`, `memory.cross_promote`,
+     a copy rule's run, a consolidation) keeps the destination key's own time, if it had
+     one, never the source's: set it again once N serves. Under the Postgres authority a
      head is stored as the build that writes it builds it, so N-1's next version of a row
      would drop both columns, and an N-1 delivery worker cannot publish a head that holds
      them: while a live process of any deployment sharing the ClickHouse runs a build

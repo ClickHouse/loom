@@ -23,6 +23,7 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from server.core.datetimes import to_naive_utc, to_naive_utc_second
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 RecheckState = Literal["due", "not_due", "not_set"]
 
@@ -34,10 +35,10 @@ MAX_RECHECK_SECONDS = 10 * 365 * 86_400
 # What a text line of a due row says beside its key.
 RECHECK_NOTE = " (recheck due)"
 # The statuses of a row a read still serves as current: only such a row is due.
-DUE_STATUSES = frozenset({"active", "conflicted"})
+DUE_STATUSES = frozenset(SERVED_STATUSES)
 # What `current` checks, as SQL over loom.memory (the worklist's `recheck_due` kind).
 CURRENT_SQL = (
-    "status IN ('active', 'conflicted') AND redacted_at IS NULL"
+    f"status IN ({', '.join(repr(s) for s in SERVED_STATUSES)}) AND redacted_at IS NULL"
     " AND (expires_at IS NULL OR expires_at > now())"
     " AND (valid_to IS NULL OR valid_to > now())"
 )
@@ -121,8 +122,8 @@ def next_columns(
         return _columns(to_naive_utc_second(due), cadence)
     if first is not None:
         return _columns(to_naive_utc_second(first), 0)
-    held_at = getattr(row, "recheck_at", None)
-    every = int(getattr(row, "recheck_after_seconds", 0) or 0)
+    held_at = _field(row, "recheck_at")
+    every = int(_field(row, "recheck_after_seconds") or 0)
     if not confirmed:
         return _columns(held_at, every)
     if every > 0:
