@@ -51,7 +51,7 @@ def _code(span: str, depth: int = 0) -> str:
     return " ".join(re.sub(r"\\+\|", "|", span).split())
 
 
-def _markdown_spans(tokens: list[Token], lines: list[str]) -> list[_Span]:
+def _expected_spans(tokens: list[Token], lines: list[str]) -> list[_Span]:
     """The spans a page's pairing must match, in order, for the page's masked `lines`."""
     spans, depth = [], 0
     for token in tokens:
@@ -96,8 +96,8 @@ def _first_mispaired_line(text: str) -> int | None:
     newlines = [m.start() for m in re.finditer("\n", text)]
     reported = []
     for masked in ("".join(without_code_blocks), without_fences):
-        markdown = _markdown_spans(tokens, masked.split("\n"))
-        for got, want in itertools.zip_longest(chunks.CODE_SPAN.finditer(masked), markdown):
+        expected = _expected_spans(tokens, masked.split("\n"))
+        for got, want in itertools.zip_longest(chunks.CODE_SPAN.finditer(masked), expected):
             # The pipeline span's line, or Markdown's span's once the pipeline has none left.
             at = bisect.bisect_left(newlines, got.start()) + 1 if got else want.first
             if (
@@ -175,6 +175,8 @@ def _first_mispaired_line(text: str) -> int | None:
             id="image-alt-text-and-inline-html",
         ),
         pytest.param("Use `` `a` `` and `b\n  c` here.\n", None, id="padded-and-wrapped-spans"),
+        pytest.param("Text.\n\n    x = `y`\n", None, id="pair-inside-indented-code"),
+        pytest.param("> ```\n> a `b` c\n> ```\n", None, id="pair-inside-a-quoted-fence"),
         pytest.param(
             "> Use `a\n> b` here.\n\n> > `c\n> > d` and `e\n>     >= f`\n",
             None,
