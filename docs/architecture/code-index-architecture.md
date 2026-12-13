@@ -948,13 +948,12 @@ statements.
     edge rank first, so a lower `max_nodes` folds the changed call sites last.
   - `unplaced` names each run of changed lines (a hunk's run of removed and added lines,
     or a hunk sent without its lines) that holds a line `place_lines` placed on no
-    definition, once (`diff.unplaced_runs`): a run that replaces lines by the first of
-    them left, an old-side line, and one that only adds lines by the first of them left, a
-    new-side line; a blank line is never left. A pull request's file whose head
-    `_new_side` read and parsed (`DiffTouch.new_side`, at most 50 files) has its added
-    lines placed there. A function whose name the file holds a different number of times
-    on each side pairs with no row (`paired_extents`), so a run added in it is named even
-    when its removed lines touch it.
+    definition, once (`diff.unplaced_runs`): a run that replaces lines by its first old
+    line, and one that only adds lines by its first new line. A pull request's file whose
+    new side `_new_side` read and parsed (`DiffTouch.new_side`, at most 50 files) has its
+    added lines placed there. A function whose name the file holds a different number of
+    times on each side pairs with no row (`paired_extents`), so a run added in it is named
+    even when its removed lines touch it.
   - A `diff` has no new side, nor has a pull request's file past those 50 or not parsed,
     so `place_lines` places none of the lines added there, and a run is left off the list
     when the touched definitions' old extents hold it (`_held`, over the extents

@@ -699,7 +699,7 @@ One Mermaid flowchart drawn from index rows.
 | `omitted_nodes` | `int` | The nodes the `more` node stands for. |
 | `omitted_edges` | `int` | The edges read but not drawn: past the cap, or with an end not drawn. |
 | `node_index` | `list[DiagramNode]` | One row per node in id order, the `more` node included. |
-| `unplaced` | `list[str]` | change: "path:line" of each run of changed lines no touched symbol holds, old-side for a run that replaces lines, else new-side; then of a merged PR's files changed since the merge, at a line of the merge; at most 50 entries. |
+| `unplaced` | `list[str]` | change: "path:line" of each run of changed lines no touched symbol holds, at its first old line, or its first new line if it only adds lines; then of a merged PR's files changed since the merge, at a line of the merge; at most 50 entries. |
 | `cached` | `bool` | Served from the per-commit cache; for service, and for change from a diff, from this replica's own cache. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 

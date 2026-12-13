@@ -1060,7 +1060,8 @@ def place_lines(
 class _Run(NamedTuple):
     """A run of changed lines with a line `place_lines` placed on no definition."""
 
-    # the line it is named by (`unplaced_runs`)
+    # the line it is named by: its first old line, or its first new line for a run that
+    # only adds lines
     line: int
     # the old lines it replaces, None for a run that only adds lines
     old: cr.Range | None
@@ -1080,21 +1081,23 @@ def unplaced_runs(
 ) -> list[tuple[str, int]]:
     """`(path, line)` of each run of changed lines that holds a line `place_lines` placed
     on no definition (`unmapped`), once, in path and line order: a run that replaces lines
-    by the first of them left (old side), one that only adds lines by the first of them
-    left (new side). A file not in `new_side` has none of its added lines placed, so there
-    a run is listed only when no `touched` definition of `definitions` holds it (`_held`)."""
+    by its first old line, one that only adds lines by its first new line. A file not in
+    `new_side` has none of its added lines placed, so there a run is listed only when no
+    `touched` definition of `definitions` holds it (`_held`)."""
     touched_ids = {(str(r["path"]), str(r["symbol_id"])) for r in touched}
-    held: dict[str, list[dict[str, Any]]] = {}
+    touched_by_path: dict[str, list[dict[str, Any]]] = {}
     for r in definitions:
         if (str(r["path"]), str(r["symbol_id"])) in touched_ids:
-            held.setdefault(str(r["path"]), []).append(r)
+            touched_by_path.setdefault(str(r["path"]), []).append(r)
     out: list[tuple[str, int]] = []
     for p, lines in unmapped.items():
         hunks = changes.get(p, [])
         runs = _unmapped_runs(hunks, lines)
         if p not in new_side:
             lang = lang_for_path(p)
-            covered = _FileSpans(held.get(p, []), hunks, indented=lang == "python").covered
+            covered = _FileSpans(
+                touched_by_path.get(p, []), hunks, indented=lang == "python"
+            ).covered
             shown = {n: t for h in hunks for n, t in h.old_lines}
             runs = [r for r in runs if not _held(r, covered, shown, lang)]
         out += [(p, r.line) for r in runs]
@@ -1113,30 +1116,27 @@ def _unmapped_runs(hunks: list[Hunk], lines: list[tuple[int, int, Side]]) -> lis
             first, count = h.new
             span = h.removed[0] if h.removed else None
             ins = h.inserted[0].after if h.inserted else None
-            removed = _first_in(old, *span) if span else None
-            if removed is not None:
-                out.append(_Run(removed, span, None))
-            elif ins in after or (
-                count > 0 and _first_in(new, first, first + count - 1) is not None
+            if (
+                (span and _meets(old, *span))
+                or ins in after
+                or (count > 0 and _meets(new, first, first + count - 1))
             ):
                 out.append(_Run(span[0] if span else first, span, None if span else ins))
             continue
         for b in h.blocks:
             span = (b.after + 1, b.after + len(b.removed)) if b.removed else None
-            removed = _first_in(old, *span) if span else None
-            added = _first_in(new, b.new, b.new + len(b.added) - 1) if b.added else None
-            if removed is not None:
-                out.append(_Run(removed, span, None, b.added))
-            elif added is not None:
+            if (span and _meets(old, *span)) or (
+                b.added and _meets(new, b.new, b.new + len(b.added) - 1)
+            ):
                 ins = None if span else b.after
-                out.append(_Run(span[0] if span else added, span, ins, b.added))
+                out.append(_Run(span[0] if span else b.new, span, ins, b.added))
     return out
 
 
-def _first_in(marked: list[cr.Range], a: int, b: int) -> int | None:
-    """The first line of `a` to `b` that `marked` (sorted, disjoint) holds."""
+def _meets(marked: list[cr.Range], a: int, b: int) -> bool:
+    """Whether `marked` (sorted, disjoint) holds a line of `a` to `b`."""
     i = bisect_left(marked, a, key=lambda r: r[1])
-    return max(marked[i][0], a) if i < len(marked) and marked[i][0] <= b else None
+    return i < len(marked) and marked[i][0] <= b
 
 
 def _held(run: _Run, covered: list[cr.Range], shown: dict[int, str], lang: str) -> bool:
@@ -1146,13 +1146,13 @@ def _held(run: _Run, covered: list[cr.Range], shown: dict[int, str], lang: str) 
     statement (`_new_statement`). `    return 1` added after a touched function's last line
     is held, `X = 1` there is not."""
     if run.old is not None:
-        return _first_in(covered, run.old[0], run.old[0]) is not None
+        return _meets(covered, run.old[0], run.old[0])
     if run.after is None or _new_statement(run.added, lang):
         return False
     top = run.after
     while top in shown and is_blank(shown[top]):
         top -= 1
-    return _first_in(covered, top, run.after) is not None
+    return _meets(covered, top, run.after)
 
 
 def _new_statement(added: tuple[str, ...], lang: str) -> bool:

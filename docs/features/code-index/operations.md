@@ -849,8 +849,8 @@ before it answers, and escapes every label.
   those 50 or not parsed, so there a run is placed on the indexed commit. A run that
   replaces lines belongs to the touched symbol holding its first line. A run that only
   adds lines belongs to the touched symbol holding the line above it, or ending just above
-  it past blank lines, unless its first line of code starts at column 0 and closes no
-  bracket: that new top-level statement is listed.
+  it past blank lines, unless its first line of code starts at column 0 and does not start
+  with `}`, `)` or `]`: that new top-level statement is listed.
 
   At most 50 entries and 6,000 characters are listed, and the summary counts them all. A
   file of a merged pull request that changed since the merge in a way its lines cannot be

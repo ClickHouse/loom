@@ -1363,9 +1363,9 @@ _GUARDED += (
         # a class body between its members: the class is not touched
         (_MODULE, ("@@ -7,1 +7,2 @@", "     a = 1", "+    b = 2"), ["src/a.py:8"]),
         # a run that only adds lines and starts with a statement at column 0 is a new
-        # top-level statement, at its first line that is not blank: a new function after
-        # `f`'s last line, and a decorator above `f`
-        (_MODULE, ("@@ -15,1 +15,4 @@", "     return x", "+", "+", "+def g():"), ["src/a.py:18"]),
+        # top-level statement, at its first new line: a new function after `f`'s last
+        # line, and a decorator above `f`
+        (_MODULE, ("@@ -15,1 +15,4 @@", "     return x", "+", "+", "+def g():"), ["src/a.py:16"]),
         (_MODULE, ("@@ -12,1 +12,2 @@", " ", "+@cache"), ["src/a.py:13"]),
         # held by `f`: a run that replaces lines from its first old line in `f`, a rewritten
         # `def` line included, whatever the run adds; a run that only adds lines after a
@@ -1539,7 +1539,7 @@ def test_a_raw_diffs_run_is_unplaced_once_unless_a_touched_function_holds_it(
         # a definition at column 0 after `f`'s last line is one
         (
             ("@@ -2,2 +2,4 @@", "-  return 1;", "+  return 2;", " }", "+", "+int g(void) {"),
-            ["src/a.cc:5"],
+            ["src/a.cc:4"],
         ),
     ],
 )
@@ -1552,10 +1552,11 @@ def test_a_raw_diffs_cpp_run_at_column_0_is_listed_unless_it_closes_a_bracket(
     assert [f"{p}:{n}" for p, n in runs] == unplaced
 
 
-def test_a_run_with_a_new_side_is_named_once_by_the_lines_left():
+def test_a_run_with_a_new_side_is_named_once_by_its_first_line():
     """A file whose new side was read has the lines it adds placed there, and no run is
-    held on the old side: each run left is named once, a replacement by its first old line
-    left."""
+    held on the old side: each run that holds a line left is named once by its first line,
+    whether that line is left or not: a replacement by its first old line, an insertion by
+    its first new line."""
     diff = _file_diff(
         "src/a.py", "@@ -1,2 +1,2 @@", "-import os", "-import re", "+import sys", "+import re"
     )
@@ -1565,7 +1566,7 @@ def test_a_run_with_a_new_side_is_named_once_by_the_lines_left():
         "src/a.py": [(2, 2, "removed"), (1, 2, "added"), (16, 17, "added")]
     }
     read = {"src/a.py"}
-    assert unplaced_runs(unmapped, changes, new_side=read) == [("src/a.py", 2), ("src/a.py", 16)]
+    assert unplaced_runs(unmapped, changes, new_side=read) == [("src/a.py", 1), ("src/a.py", 15)]
     assert unplaced_runs({"src/a.py": [(1, 1, "added")]}, changes, new_side=read) == [
         ("src/a.py", 1)
     ]
