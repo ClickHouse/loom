@@ -39,8 +39,9 @@ class Cursor:
     the sweep under way the namespace it is in, the leg of that namespace and the last
     key that leg read. Every namespace that sorts before (`org`, `namespace`) is done.
     `began` is when the sweep under way began and `since` when the one before it did
-    (ISO, UTC; empty for none). `keyed` counts the sweeps finished since a sweep keys
-    the row links: a read finds a link's row by that key."""
+    (ISO, UTC; empty for none); under Postgres a sweep begins no later than the commit
+    of the oldest memory row Postgres still owed ClickHouse. `keyed` counts the sweeps
+    finished since a sweep keys the row links: a read finds a link's row by that key."""
 
     sweeps: int = 0
     org: str = ""
