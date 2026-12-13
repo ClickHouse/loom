@@ -939,8 +939,9 @@ async def directory_entries(
     """The folder `prefix` of `namespaces` ('' = the top): each entry in path order,
     at most `limit`, after `after`. A document whose address holds no '/' after `prefix`
     is a document entry; the others are counted under the prefix entry that ends at their
-    next '/'. The filters keep the documents `list_with_chunk_counts`'s keep. Reads the
-    key columns and the filtered ones, never a document's text or listing columns.
+    next '/'. Its filter terms are `list_with_chunk_counts`'s, so both keep the same
+    documents. Reads the key columns and the filtered ones, never a document's text or
+    listing columns.
 
     `substring` and `position` count bytes: `plen` is the prefix's UTF-8 length, and a
     cut at '/' (ASCII, never inside a multi-byte sequence) is on a character boundary."""

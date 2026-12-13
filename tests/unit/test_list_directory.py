@@ -35,7 +35,7 @@ def _row(namespace: str, uri: str) -> dict[str, Any]:
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A folder of `entries` and the rows `rows` holds; `asked` records each read."""
-    state: dict[str, Any] = {"entries": [], "rows": {}, "asked": []}
+    state: dict[str, Any] = {"entries": [], "rows": {}, "asked": [], "withheld": Withheld()}
 
     async def entries(org: str, namespaces: list[str], **kw: Any) -> list[DirectoryEntry]:
         state["asked"].append(("entries", namespaces, kw))
@@ -47,7 +47,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return [state["rows"][a] for a in reversed(addresses) if a in state["rows"]]
 
     async def withheld(org: str, namespaces: Any, **_: Any) -> Withheld:
-        return Withheld()
+        return state["withheld"]
 
     async def no_mirror_leg(*_: Any, **__: Any) -> Any:
         raise AssertionError("a folder listing runs no mirror leg")
@@ -111,6 +111,7 @@ async def test_rows_keep_path_order_and_drop_an_entry_deleted_between_reads(
         DirectoryEntry("team", "docs/z.md", False, 1),
     ]
     store["rows"] = {("team", u): _row("team", u) for u in ("docs/a.md", "docs/b.md")}
+    held = store["withheld"] = Withheld(unread=frozenset({"team"}))
     out = await document_reads.handle_knowledge_list(
         _input(uri_prefix=["", "docs/"], limit=4, tags=["Keep"], include_superseded=True)
     )
@@ -121,6 +122,8 @@ async def test_rows_keep_path_order_and_drop_an_entry_deleted_between_reads(
     (_, names, kw), (_, addresses, rows_kw) = store["asked"]
     assert (names, kw["prefix"], kw["after"], kw["limit"]) == (["team"], "docs/", None, 5)
     assert kw["include_superseded"] and kw["tag_filter"] is not None
+    # Withheld copies are left out of the folder's rows and counts in SQL.
+    assert kw["exclude"] == held.sql
     assert addresses == [("team", "docs/a.md"), ("team", "docs/b.md"), ("team", "docs/gone.md")]
     assert rows_kw == {"include_superseded": True}
     # The next page starts after the page's last entry, the one deleted since.

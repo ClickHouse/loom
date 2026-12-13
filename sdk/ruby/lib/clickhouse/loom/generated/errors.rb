@@ -350,7 +350,7 @@ module ClickHouse
       CODE = "CURSOR_NEEDS_ORDER_RECENT"
     end
 
-    # `CURSOR_ORDER_CHANGED`: HTTP 422. 422 — the `cursor` of a `knowledge.list` was issued under the other `order`: start again without a cursor to change the order.
+    # `CURSOR_ORDER_CHANGED`: HTTP 422. 422 — the `cursor` of a `knowledge.list` was issued for another order of the list: under the other `order`, or by a list by time and sent with `delimiter` to list a folder in path order.
     class CursorOrderChanged < Error
       CODE = "CURSOR_ORDER_CHANGED"
     end

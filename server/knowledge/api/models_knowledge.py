@@ -666,8 +666,8 @@ class LineRange(BaseModel):
 
     # The first line to return, from 1.
     start: int = Field(ge=1)
-    # The last line to return, at most 2,000 lines after `start`; past the document's end
-    # the range stops there.
+    # The last line to return; a range holds at most 2,000 lines (end - start < 2,000).
+    # Past the document's end the range stops there.
     end: int = Field(ge=1)
 
 

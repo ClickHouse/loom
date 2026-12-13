@@ -519,7 +519,7 @@ HTTP 422, raised as `server.core.errors.CursorNeedsOrderRecentError`. 422 — a 
 
 #### `CURSOR_ORDER_CHANGED`
 
-HTTP 422, raised as `server.core.errors.CursorOrderChangedError`. 422 — the `cursor` of a `knowledge.list` was issued under the other `order`: start again without a cursor to change the order. Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.CursorOrderChangedError`. 422 — the `cursor` of a `knowledge.list` was issued for another order of the list: under the other `order`, or by a list by time and sent with `delimiter` to list a folder in path order. Category `input`, retryable: no.
 
 #### `CURSOR_VERSION_UNKNOWN`
 
