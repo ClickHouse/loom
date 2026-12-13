@@ -8,6 +8,7 @@ import asyncio
 import io
 import itertools
 import json
+import re
 import shutil
 import subprocess
 import tomllib
@@ -59,6 +60,25 @@ def test_only_the_long_reply_tools_carry_the_size_hint(
     hinted = {t["name"] for t in tools if HINT in t.get("_meta", {})}
     assert hinted == {t["name"] for t in tools} & set(LARGE_REPLY_TOOLS)
     assert all(t["_meta"][HINT] == RESULT_SIZE_HINT_CHARS for t in tools if t["name"] in hinted)
+
+
+# A run of backticked tool names in prose: "`a`", "`a` or `b`", "`a`, `b` and `c`".
+_NAMES = r"((?:`loom_\w+`(?:,? (?:or|and) |, )?)+)"
+
+
+@pytest.mark.parametrize(
+    ("page", "sentence"),
+    [
+        ("docs/features/integrations/codex.md", "Codex cuts a long " + _NAMES + " reply"),
+        ("docs/guides/headless-bots.md", "Codex cuts a long " + _NAMES + " reply"),
+        ("docs/reference/mcp.md", "The entries of " + _NAMES + " set"),
+    ],
+)
+def test_the_pages_name_the_long_reply_tools(page: str, sentence: str):
+    text = " ".join((Path(__file__).resolve().parents[2] / page).read_text().split())
+    found = re.search(sentence, text)
+    assert found, f"{page} no longer has the sentence naming the long-reply tools"
+    assert set(re.findall(r"`(loom_\w+)`", found.group(1))) == set(LARGE_REPLY_TOOLS)
 
 
 def test_the_coding_listing_hints_every_long_reply_tool():
