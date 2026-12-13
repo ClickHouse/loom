@@ -15,8 +15,7 @@ from server.code.app.index.ingest_edges import _lane_site_edges
 from server.code.app.index.ingest_parse import parse_for_ingest
 from server.code.app.index.ingest_resolve import _resolve_lane_includes
 from server.code.domain.extract import lang_php
-from server.code.domain.extract.edges_treesitter import Edge, extract_edges_and_misses
-from server.code.domain.extract.lane_units import bind_lane_sites
+from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
 from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.lang_php import (
     parse_php,
@@ -24,8 +23,9 @@ from server.code.domain.extract.lang_php import (
     resolve_imports,
     wanted_paths,
 )
-from server.code.domain.extract.name_scope import gate_name_table, qualified_name_class
+from server.code.domain.extract.name_scope import qualified_name_class
 from server.code.domain.extract.treesitter import ParsedFile, file_symbol_id
+from tests.unit.lane_walks import NameRepo, edge_rows, lane_edges, name_table
 
 ORDER = b"""<?php
 
@@ -67,28 +67,11 @@ def _parse(path: str, source: bytes) -> ParsedFile:
     return pf
 
 
-def _table(*files: ParsedFile) -> dict[str, list[tuple[str, str, str]]]:
-    table: dict[str, list[tuple[str, str, str]]] = {}
-    for pf in files:
-        for s in pf.symbols:
-            table.setdefault(s.name, []).append((s.id, s.qualified_name, s.kind))
-    return table
-
-
-def _edges(pf: ParsedFile, *others: ParsedFile) -> list[Edge]:
-    table = gate_name_table(_table(pf, *others), pf.lang)
-    return bind_lane_sites(pf, lang_php, reference_sites(pf), table)
-
-
-def _calls(edges: list[Edge]) -> set[tuple[str, str, str, float]]:
-    return {(e.edge_kind, e.from_qualified_name, e.to_qualified_name, e.confidence) for e in edges}
-
-
 def _sites(pf: ParsedFile) -> list[tuple[str, str]]:
     return [(name, kind) for _line, name, kind, _owner in reference_sites(pf)]
 
 
-class _Repo:
+class _Repo(NameRepo):
     """The reads the ingest makes of the index for a PHP file, over a fixed namespace."""
 
     def __init__(
@@ -96,17 +79,11 @@ class _Repo:
         paths: frozenset[str] | set[str] = frozenset(),
         table: dict[str, list[tuple[str, str, str]]] | None = None,
     ) -> None:
-        self.paths, self.table = set(paths), table or {}
-        self.asked: list[str] = []
+        super().__init__(table or {})
+        self.paths = set(paths)
 
     async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> list[str]:
         return [p for p in paths if p in self.paths]
-
-    async def name_candidates(
-        self, org: str, ns: str, names: list[str]
-    ) -> dict[str, list[tuple[str, str, str]]]:
-        self.asked.extend(names)
-        return {n: self.table[n] for n in names if n in self.table}
 
 
 def _resolved(path: str, source: bytes, paths: set[str]) -> list[str]:
@@ -209,7 +186,7 @@ function row_html(array $row): string { return implode(', ', $row); }
 
 
 def test_same_file_call_on_this_binds_at_1() -> None:
-    calls = _calls(_edges(_parse("app/Models/Order.php", ORDER)))
+    calls = edge_rows(lane_edges(lang_php, _parse("app/Models/Order.php", ORDER)))
     assert (
         "calls",
         "app.Models.Order::Order::total",
@@ -221,7 +198,7 @@ def test_same_file_call_on_this_binds_at_1() -> None:
 def test_static_calls_on_self_and_on_a_class() -> None:
     pf = _parse("app/Models/Order.php", ORDER)
     assert ("calls", "app.Models.Order::Order::total", "app.Models.Order::Order::tax", 1.0) in (
-        _calls(_edges(pf))
+        edge_rows(lane_edges(lang_php, pf))
     )
     caller = parse_php(
         "app/Jobs/Ship.php",
@@ -229,7 +206,8 @@ def test_static_calls_on_self_and_on_a_class() -> None:
     )
     assert _sites(caller) == [("make", "call"), ("make", "call")]
     assert {
-        (e.from_qualified_name, e.to_qualified_name, e.confidence) for e in _edges(caller, pf)
+        (e.from_qualified_name, e.to_qualified_name, e.confidence)
+        for e in lane_edges(lang_php, caller, pf)
     } == {("app.Jobs.Ship::Ship::run", "app.Models.Order::Order::make", 0.6)}
 
 
@@ -239,12 +217,73 @@ def test_cross_file_call_binds_repo_unique_at_0_6() -> None:
         "app/Http/Controllers/OrderController.php",
         b"<?php\nclass OrderController\n{\n    function show($o) { return $o->total(); }\n}\n",
     )
-    repo = _Repo(table=_table(order))
+    repo = _Repo(table=name_table(order))
     edges = asyncio.run(_lane_site_edges(repo, "o", "n", controller))  # type: ignore[arg-type]
     assert [(e.to_qualified_name, e.confidence, e.line) for e in edges] == [
         ("app.Models.Order::Order::total", 0.6, 4)
     ]
     assert repo.asked == ["total"]
+
+
+def test_a_bare_call_binds_a_free_function_and_a_receiver_call_a_method() -> None:
+    # PHP has no implicit `$this`: `helper()` in a class that defines `helper` is the free one
+    own = parse_php(
+        "app/A.php",
+        b"<?php\nclass A\n{\n    function helper() {}\n"
+        b"    function run($x) { return helper($x); }\n}\n",
+    )
+    assert edge_rows(lane_edges(lang_php, own)) == set()
+    helpers = parse_php(
+        "app/helpers.php",
+        b"<?php\nfunction helper($x) { return $x; }\nfunction user() { return null; }\n",
+    )
+    assert edge_rows(lane_edges(lang_php, own, helpers)) == {
+        ("calls", "app.A::A::run", "app.helpers::helper", 0.6)
+    }
+    both = parse_php(
+        "app/B.php",
+        b"<?php\nfunction helper($x) { return $x; }\nclass B\n{\n    function helper() {}\n"
+        b"    function run($x) { return helper($x); }\n}\n",
+    )
+    assert edge_rows(lane_edges(lang_php, both)) == {
+        ("calls", "app.B::B::run", "app.B::helper", 1.0)
+    }
+    # a method of the name never makes a bare call ambiguous
+    query = parse_php("wp/Query.php", b"<?php class WP_Query { function user() {} }\n")
+    template = parse_php("wp/single.php", b"<?php\nif (user()) { echo 1; }\n")
+    assert edge_rows(lane_edges(lang_php, template, helpers, query)) == {
+        ("calls", "wp/single.php", "app.helpers::user", 0.6)
+    }
+    # `$x->user()` and `A::user()` never land on the free `user`
+    controller = parse_php(
+        "app/C.php",
+        b"<?php\nclass C\n{\n    function show($request) { return $request->user(); }\n"
+        b"    function current() { return Account::user(); }\n}\n",
+    )
+    assert edge_rows(lane_edges(lang_php, controller, helpers)) == set()
+    assert edge_rows(lane_edges(lang_php, controller, helpers, query)) == {
+        ("calls", "app.C::C::show", "wp.Query::WP_Query::user", 0.6),
+        ("calls", "app.C::C::current", "wp.Query::WP_Query::user", 0.6),
+    }
+
+
+def test_a_function_declared_in_a_function_body_is_a_free_function() -> None:
+    pf = parse_php(
+        "lib/a.php",
+        b"<?php\nfunction outer() {\n    function inner() { return 1; }\n    return inner();\n}\n"
+        b"class K { function m() { function deep() {} return deep(); } }\n",
+    )
+    assert [s.qualified_name for s in pf.symbols] == [
+        "lib.a::outer",
+        "lib.a::inner",
+        "lib.a::K",
+        "lib.a::K::m",
+        "lib.a::deep",
+    ]
+    assert edge_rows(lane_edges(lang_php, pf)) == {
+        ("calls", "lib.a::outer", "lib.a::inner", 1.0),
+        ("calls", "lib.a::K::m", "lib.a::deep", 1.0),
+    }
 
 
 def test_new_binds_to_the_class_not_its_constructor() -> None:
@@ -258,7 +297,8 @@ def test_new_binds_to_the_class_not_its_constructor() -> None:
         b"    function e($cls) { return new $cls(); }\n}\n",
     )
     assert {
-        (e.from_qualified_name, e.to_qualified_name, e.confidence) for e in _edges(caller, order)
+        (e.from_qualified_name, e.to_qualified_name, e.confidence)
+        for e in lane_edges(lang_php, caller, order)
     } == {
         ("app.Make::Make::a", "app.Models.Order::Order", 0.6),
         ("app.Make::Make::b", "app.Models.Order::Order", 0.6),
@@ -274,7 +314,7 @@ def test_extends_implements_and_trait_use_are_inherits() -> None:
     assert pf.inherits == []
     inherits = {
         (e.from_qualified_name, e.to_qualified_name, e.confidence)
-        for e in _edges(pf, model, countable)
+        for e in lane_edges(lang_php, pf, model, countable)
         if e.edge_kind == "inherits"
     }
     assert inherits == {
@@ -415,6 +455,17 @@ def test_a_file_tries_a_fixed_number_of_paths_in_all(monkeypatch: pytest.MonkeyP
     assert resolve_imports("a/C.php", names, {"App/Order.php", "Line.php"}) == ["App/Order.php"]
 
 
+def test_a_file_holds_each_specifier_once_and_as_many_as_it_tries_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prefix = "A\\" * 127  # 254 characters with the group's `\`: each name fits
+    group = f"<?php\nuse {prefix}{{{'B, ' * 1000}B}};\nrequire 'x.php';\nrequire 'x.php';\n"
+    assert parse_php("a.php", group.encode()).includes == ["\\" + prefix + "B", "x.php"]
+    monkeypatch.setattr(lang_php, "_MAX_FILE_CANDIDATES", 2)
+    src = b"<?php\nuse A\\{B, B, C, D};\nrequire 'x.php';\n"
+    assert parse_php("a.php", src).includes == ["\\A\\B", "\\A\\C"]
+
+
 def test_require_once_beside_the_file_resolves() -> None:
     src = (
         b"<?php\nrequire_once __DIR__ . '/../lib/helpers.php';\n"
@@ -511,7 +562,7 @@ function money(float $v): string { return sprintf('%.2f', $v); }
         ("total", -1),
         ("check", 0),
     ]
-    edges = _edges(pf)
+    edges = lane_edges(lang_php, pf)
     assert {(e.from_symbol_id, e.from_qualified_name, e.to_qualified_name) for e in edges} == {
         (file_symbol_id("bootstrap.php"), "bootstrap.php", "root.bootstrap::build"),
         (file_symbol_id("bootstrap.php"), "bootstrap.php", "root.bootstrap::money"),
@@ -552,7 +603,7 @@ def test_truncated_file_does_not_raise() -> None:
     other = parse_php("app/Models/Model.php", b"<?php abstract class Model { function key() {} }\n")
     for end in range(0, len(ORDER) + 1, 97):
         pf = parse_php("app/Models/Order.php", ORDER[:end])
-        _edges(pf, other)
+        lane_edges(lang_php, pf, other)
         _chunks_for(pf, pf.path, pf.source, 6000)
         resolve_imports(pf.path, pf.includes, {"app/Concerns/HasTotals.php"})
 

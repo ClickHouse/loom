@@ -45,11 +45,14 @@ KIND_INTERFACE = "interface"
 KIND_TRAIT = "trait"
 KIND_ENUM = "enum"
 
-# The receiver's class is unknown, so a method the caller's class defines under the same
-# name is as likely a target as another class's
 SITE_RULES: dict[str, SiteRule] = {
-    SITE_CALL: SiteRule("calls", frozenset({KIND_FUNCTION}), caller_counts=True),
-    SITE_BARE: SiteRule("calls", frozenset({KIND_FUNCTION}), caller_counts=True),
+    # `$a->b()` and `A::b()` land on a method, never a free function. The receiver's class
+    # is unknown, so a method the caller's class defines under the same name is as likely a
+    # target as another class's
+    SITE_CALL: SiteRule("calls", frozenset({KIND_FUNCTION}), caller_counts=True, members=True),
+    # `b()` lands on a free function, never a method: PHP has no implicit `$this`. A free
+    # function calling its own name recurses
+    SITE_BARE: SiteRule("calls", frozenset({KIND_FUNCTION}), caller_counts=True, members=False),
     # `new Order()` lands on the class, not on its `__construct`
     SITE_NEW: SiteRule("calls", frozenset({KIND_CLASS})),
     SITE_HERITAGE: SiteRule("inherits", frozenset({KIND_CLASS, KIND_INTERFACE, KIND_TRAIT})),
@@ -91,8 +94,8 @@ _FILE_DIRS = frozenset({"__DIR__", "dirname(__FILE__)"})
 # a group repeats its prefix in every name it holds, so a long prefix is copied once per name
 # not a setting: it bounds what a crafted file costs, and changing it changes the stored rows
 _MAX_USE_CHARS = 256
-# the paths one file's specifiers try in all: a real file's names each walk their whole
-# ladder well within it, and a crafted group of names stops here
+# the paths one file's specifiers try in all, and the specifiers it holds: a real file's names
+# each walk their whole ladder well within it, and a crafted group of names stops here
 # not a setting: for the reason `_MAX_USE_CHARS` gives
 _MAX_FILE_CANDIDATES = 50_000
 
@@ -146,6 +149,7 @@ class _PhpWalk(LaneWalk):
         # the members and clauses of anonymous classes: no symbol and no inherits site, so
         # their calls are the enclosing definition's, as a closure's are
         self._unnamed: set[int] = set()
+        self._specs: set[str] = set()  # what `includes` holds, each once
 
     def visit(self, node: Any, frame: Frame) -> Frame | Skip | None:
         t = node.type
@@ -187,7 +191,7 @@ class _PhpWalk(LaneWalk):
         elif t in _INCLUDES:
             spec = self._include_spec(node.named_children[0] if node.named_children else None)
             if spec:
-                self.includes.append(spec)
+                self._include(spec)
         elif t in ("comment", "text"):
             return SKIP
         return None
@@ -204,6 +208,9 @@ class _PhpWalk(LaneWalk):
         name = node.child_by_field_name("name")
         if name is None or node.id in self._unnamed:
             return None
+        if frame.owner >= 0 and self.in_body(frame):
+            # a function declared in a function's body is a free function all the same
+            frame = Frame((), frame.owner, frame.locals)
         params = node.child_by_field_name("parameters")
         returns = node.child_by_field_name("return_type")
         return self.declare(
@@ -251,7 +258,15 @@ class _PhpWalk(LaneWalk):
             if whole is not None or clause.child_by_field_name("type") is not None:
                 fqn = fqn.rpartition("\\")[0]
             if fqn:
-                self.includes.append(fqn)
+                self._include(fqn)
+
+    def _include(self, spec: str) -> None:
+        """Hold an include specifier once: every name of `use function P\\{f, g}` is `P`. None
+        past the `_MAX_FILE_CANDIDATES`th, as many as the paths `resolve_imports` tries in
+        all: a crafted group stops there, and a real file holds far fewer."""
+        if len(self._specs) < _MAX_FILE_CANDIDATES and spec not in self._specs:
+            self._specs.add(spec)
+            self.includes.append(spec)
 
     def _include_spec(self, arg: Any) -> str:
         """The path a `require` or `include` names: a literal as written, or a literal
@@ -287,8 +302,7 @@ def parse_php(path: str, source: bytes) -> ParsedFile:
     tree = bounded_parse.parse(_parser(), source)
     pf = ParsedFile(path=path, lang=LANG_PHP, tree=tree, source=source)
     walk = _PhpWalk(pf).run()
-    # a repeated specifier resolves once: every name of `use function P\{f, g}` is `P`
-    pf.symbols, pf.includes = walk.symbols, list(dict.fromkeys(walk.includes))
+    pf.symbols, pf.includes = walk.symbols, walk.includes
     return pf
 
 

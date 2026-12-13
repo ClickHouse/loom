@@ -474,6 +474,12 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
         _php_parse,
         lambda n: "<?php use " + "A\\" * (n // 6) + "A\\{" + _numbered("B{},")(n // 2) + "C};\n",
     ),
+    # a prefix of 254 characters with its `\`: each name fits, and the walk holds it once
+    (
+        "php-repeated-group-uses",
+        _php_parse,
+        lambda n: "<?php use " + "A\\" * 127 + "{" + "B," * (n // 2) + "B};\n",
+    ),
     (
         "php-deep-group-uses",
         _php_deep_uses,

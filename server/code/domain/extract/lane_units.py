@@ -50,14 +50,23 @@ OwnedSite = tuple[int, str, str, int]
 class SiteRule:
     """How one kind of site binds: the edge it records, the symbol kinds it may land on,
     whether a repository-unique definition counts, whether the caller's own definition
-    of the name makes a same-file one ambiguous, and the kinds whose name wins on a rung
-    over the members under it (a class over the constructors named after it)."""
+    of the name makes a same-file one ambiguous, the kinds whose name wins on a rung
+    over the members under it (a class over the constructors named after it), and, when
+    set, whether it lands only on members of another definition (`<scope>::<Type>::<name>`)
+    or only on definitions at their file's top (`<scope>::<name>`)."""
 
     edge_kind: str
     target_kinds: frozenset[str]
     allow_repo_wide: bool = True
     caller_counts: bool = False
     prefer_kinds: frozenset[str] = frozenset()
+    members: bool | None = None
+
+    def lands_on(self, kind: str, qualified_name: str) -> bool:
+        """Whether a definition of `kind` named `qualified_name` is a target of the rule."""
+        return kind in self.target_kinds and (
+            self.members is None or (qualified_name.count("::") > 1) == self.members
+        )
 
 
 def dotted_scope(path: str) -> str:
@@ -381,8 +390,8 @@ def bind_sites(
     top_level: Symbol | None = None,
 ) -> list[Edge]:
     """Edges for the sites under `rules`: from an `OwnedSite`'s owner or a `Site`'s innermost
-    enclosing symbol, to the lane's same-file unique definition of a target kind at 1.0 (one
-    qualified name, which a file may write twice, as Ruby reopens a class),
+    enclosing symbol, to the lane's same-file unique target of the rule (`SiteRule.lands_on`)
+    at 1.0 (one qualified name, which a file may write twice, as Ruby reopens a class),
     else the repository-unique candidate (`name_table`: bare name →
     [(symbol_id, qualified_name, kind)], already gated to the lane's
     language class) at `REPO_WIDE_CONFIDENCE` when the rule allows it,
@@ -411,7 +420,7 @@ def bind_sites(
         mine = [
             (s.id, s.qualified_name, s.kind)
             for s in local.get(name, [])
-            if s.kind in rule.target_kinds
+            if rule.lands_on(s.kind, s.qualified_name)
             and (rule.caller_counts or s.qualified_name != src.qualified_name)
         ]
         if mine:  # several same-file definitions do not fall through to the repository
@@ -421,7 +430,7 @@ def bind_sites(
             cands = [
                 c
                 for c in name_table.get(name, [])
-                if c[2] in rule.target_kinds
+                if rule.lands_on(c[2], c[1])
                 and c[0] not in sql_ids
                 and not (rule.edge_kind == "inherits" and c[1] == src.qualified_name)
             ]
