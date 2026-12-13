@@ -647,8 +647,9 @@ session reach (`server/knowledge/app/session_reach.py`):
 
 `conversation.delete` (writer role) applies the same writer list to whole sessions
 (`delete_verdict`, `server/knowledge/domain/session_reach.py`). It reads every writer of
-the session, its recorded and kept turns, live or deleted, in one statement
-(`session_lexical.session_writers`). An admin of the namespace may delete any session. Any
+the session, its recorded, embedded and kept turns, live or deleted, in one statement
+(`session_lexical.session_writers`): retention expires a turn's row but not its embedding,
+which keeps part of the turn's text. An admin of the namespace may delete any session. Any
 other caller may delete only a session whose writers are all in its list. A caller who
 wrote none of it is answered 404, as for a missing session, so the answer never confirms
 that someone else's session exists. One who wrote part of it gets 403, whose message names

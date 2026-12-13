@@ -185,6 +185,16 @@ class LoomChatMemoryRepositoryTest {
   }
 
   @Test
+  void clearThroughTheMemoryOfAnotherWritersThreadThrows() {
+    repo.saveAll("c", List.of(new UserMessage("theirs")));
+    loom.othersThread = true;
+    ChatMemory memory = MessageWindowChatMemory.builder().chatMemoryRepository(repo).build();
+    LoomException e = assertThrows(LoomException.class, () -> memory.clear("c"));
+    assertEquals(404, e.status());
+    assertEquals(List.of(new UserMessage("theirs")), repo.findByConversationId("c"));
+  }
+
+  @Test
   void theClientIsRequired() {
     assertThrows(NullPointerException.class, () -> LoomChatMemoryRepository.builder().build());
   }

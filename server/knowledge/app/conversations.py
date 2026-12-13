@@ -1054,6 +1054,9 @@ async def handle_conversation_update(
 # sagas a page (`refusals.py`), so a person cannot fill it.
 SESSION_SAGAS_PER_REQUESTER = 3
 
+# The steps that delete a session's rows; the saga's census step deletes nothing.
+_SESSION_STEPS = frozenset(name for name, _ in SESSION_STEPS)
+
 
 async def handle_conversation_delete(
     input: ConversationDeleteInput,
@@ -1085,9 +1088,10 @@ async def handle_conversation_delete(
                 ),
             },
         )
-    await _authorize_session_delete(org, namespace, session_id)
+    me = session_owner()
+    await _authorize_session_delete(org, namespace, session_id, me)
 
-    requester = session_owner() or "conversation.delete"
+    requester = me or "conversation.delete"
     async with conversation_repo.saved_message_write_lock(org, namespace, session_id):
         # One read inside the lease, so two deletes of a session on two replicas open one saga.
         open_sagas = await ledger_reads.open_session_sagas(
@@ -1100,9 +1104,8 @@ async def handle_conversation_delete(
                     erasure_id=str(saga["erasure_id"]),
                     status="failed" if saga["state"] == "failed" else "in_progress",
                 )
-        if sum(saga["requester"] == requester for saga in open_sagas) >= (
-            SESSION_SAGAS_PER_REQUESTER
-        ):
+        held = sum(saga["requester"] == requester for saga in open_sagas)
+        if held >= SESSION_SAGAS_PER_REQUESTER:
             raise OverloadedError(
                 "your earlier session deletes have not finished; retry in a minute",
                 retry_after_s=60,
@@ -1120,11 +1123,7 @@ async def handle_conversation_delete(
     )
 
 
-# The steps that delete a session's rows; the saga's census step deletes nothing.
-_SESSION_STEPS = frozenset(name for name, _ in SESSION_STEPS)
-
-
-async def _authorize_session_delete(org: str, namespace: str, session_id: str) -> None:
+async def _authorize_session_delete(org: str, namespace: str, session_id: str, me: str) -> None:
     """Refuse the delete unless `delete_verdict` allows it: a 404 for a caller who wrote
     none of the session (or a session with no rows), a 403 that names no other writer for
     one who wrote part of it, which they already read."""
@@ -1132,7 +1131,7 @@ async def _authorize_session_delete(org: str, namespace: str, session_id: str) -
         session_lexical.session_writers(org, [(namespace, session_id)]),
         authz.row_reach(org, namespace, Role.ADMIN),
     )
-    mine = () if admin else await my_writer_list(org, session_owner())
+    mine = () if admin else await my_writer_list(org, me)
     verdict = delete_verdict(writers.get((namespace, session_id), set()), mine, admin=bool(admin))
     if verdict == "allowed":
         return
@@ -1366,7 +1365,6 @@ async def _conversation_get_reads(
             for r in page
         ]
 
-    session = (input.namespace, input.thread_id)
     return ConversationGetOutput(
         found=True,
         thread_id=thread_id,
@@ -1381,7 +1379,9 @@ async def _conversation_get_reads(
         msg_count=msg_count,
         messages=messages,
         next_cursor=next_cursor,
-        deletable=bool(await deletable_sessions(input.org, {session}, reach.mine)),
+        deletable=bool(
+            await deletable_sessions(input.org, {(input.namespace, thread_id)}, reach.mine)
+        ),
     )
 
 

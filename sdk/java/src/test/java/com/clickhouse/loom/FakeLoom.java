@@ -62,6 +62,9 @@ public final class FakeLoom implements AutoCloseable {
   /** False answers {@code conversation.delete} with 403, as for a writer of part of the thread. */
   public volatile boolean admin = true;
 
+  /** True answers {@code conversation.delete} with 404, as for a thread another writer wrote all of. */
+  public volatile boolean othersThread;
+
   /** When set, the next append answers {@code stored} and {@code reason} with it and stores nothing. */
   public volatile String nextAppendReason;
 
@@ -233,7 +236,7 @@ public final class FakeLoom implements AutoCloseable {
           throw new Refusal(400, "CONFIRM_THREAD_ID_MISMATCH", "confirm_thread_id must equal thread_id");
         }
         Thread t = threads.get(threadId);
-        if (t == null) {
+        if (t == null || othersThread) {
           throw new Refusal(404, "NOT_FOUND", "no session " + threadId + " of yours");
         }
         if (!admin) {

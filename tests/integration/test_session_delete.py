@@ -5,6 +5,7 @@ apart only on a server that enforces auth; skips otherwise."""
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -68,6 +69,58 @@ def _rows_left(ch_client: Any, team: dict[str, Any], session: str) -> dict[str, 
     return left
 
 
+def _store_bundle(ch_client: Any, org: str) -> str:
+    """A stored export bundle of the org, as an instance export leaves one: its ledger row,
+    the row naming the org and one part. Answers its id."""
+    tid = f"bundle-{uuid.uuid4().hex[:12]}"
+    now = datetime.now(UTC)
+    expires = now + timedelta(days=1)
+    ch_client.insert(
+        "loom.instance_transfers",
+        [[tid, 1, "export", "ready", "test", [org], 1, now, now, expires]],
+        column_names=[
+            "id",
+            "version",
+            "kind",
+            "status",
+            "requested_by",
+            "orgs",
+            "parts",
+            "created_at",
+            "updated_at",
+            "expires_at",
+        ],
+    )
+    ch_client.insert(
+        "loom.instance_transfer_orgs",
+        [[org, tid, expires]],
+        column_names=["org", "transfer_id", "expires_at"],
+    )
+    ch_client.insert(
+        "loom.instance_transfer_parts",
+        [[tid, 0, "bytes", expires]],
+        column_names=["transfer_id", "seq", "data", "expires_at"],
+    )
+    return tid
+
+
+def _bundle_left(ch_client: Any, org: str, tid: str) -> tuple[str, int, int]:
+    """The bundle's status, its parts left and the rows naming the org."""
+    status = ch_client.query(
+        "SELECT status FROM loom.instance_transfers FINAL WHERE id = {id:String}",
+        parameters={"id": tid},
+    ).result_rows[0][0]
+    parts = ch_client.query(
+        "SELECT count() FROM loom.instance_transfer_parts WHERE transfer_id = {id:String}",
+        parameters={"id": tid},
+    ).result_rows[0][0]
+    named = ch_client.query(
+        "SELECT count() FROM loom.instance_transfer_orgs WHERE org = {org:String}",
+        parameters={"org": org},
+    ).result_rows[0][0]
+    return status, parts, named
+
+
 def _deletable(team: dict[str, Any], who: str, words: str) -> set[tuple[str, bool]]:
     hits = _ok(team, who, "conversation.search", agent="*", query=words)["hits"]
     return {(h["thread_id"], h["deletable"]) for h in hits}
@@ -103,6 +156,7 @@ async def test_a_writer_deletes_their_session_for_good_and_its_memories_stay(
     assert refused.status_code == 404, refused.text[:400]
     assert _rows_left(ch_client, team, mine)["conversations"] == 2
 
+    bundle = _store_bundle(ch_client, team["org"])
     out = _delete(team, "ana", mine)
     assert out.status_code == 200, out.text[:400]
     done = out.json()
@@ -114,6 +168,8 @@ async def test_a_writer_deletes_their_session_for_good_and_its_memories_stay(
         "conversation_threads": 0,
     }
     assert _ok(team, "ana", "conversation.get", agent="*", thread_id=mine)["found"] is False
+    # The org's stored bundle held the session's turns too: the delete dropped it.
+    assert _bundle_left(ch_client, team["org"], bundle) == ("deleted", 0, 0)
     # The memory learned from the session stays.
     kept = _ok(team, "ana", "memory.get", agent="ana-agent", session_id=mine, memory_key=key)
     assert "keep me" in str(kept)

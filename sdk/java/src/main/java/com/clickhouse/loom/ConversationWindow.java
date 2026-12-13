@@ -159,14 +159,15 @@ public final class ConversationWindow {
 
   /**
    * Delete the thread for good with {@code conversation.delete}: an admin of the namespace may, and
-   * so may the writer of every turn in it. A thread with no turn of this token's is left as it is,
-   * so clearing a memory that holds nothing is not an error.
+   * so may the writer of every turn in it. Clearing a thread that holds nothing is not an error.
+   * The server answers 404 both for that and for a thread none of which this token wrote, so a
+   * 404 counts as done only when the thread reads as not found; otherwise it is thrown.
    */
   public void delete(String threadId) {
     try {
       client.conversationDelete(requireId(threadId));
     } catch (LoomException e) {
-      if (e.status() != 404) {
+      if (e.status() != 404 || client.conversationGet(threadId, 1, 0).found()) {
         throw e;
       }
     }

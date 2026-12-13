@@ -373,9 +373,11 @@ def _evidence_turns(sessions: str, carried: str) -> str:
 async def session_writers(
     org: str, pairs: list[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], set[str]]:
-    """S11: (namespace, session id) -> the writers of every row of that session, recorded or
-    kept for extraction, live or deleted: who may delete it (`delete_verdict`). A row with
-    no writer adds ''. A session with no rows is left out."""
+    """S11: (namespace, session id) -> the writers of every row of that session, recorded,
+    embedded or kept for extraction, live or deleted: who may delete it (`delete_verdict`).
+    The embeddings count on their own: retention expires a turn's row but not its embedding,
+    which keeps part of the turn's text. A row with no writer adds ''. A session with no
+    rows is left out."""
     if not pairs:
         return {}
     ch = ch or _default_client()
@@ -383,6 +385,11 @@ async def session_writers(
         """
         SELECT DISTINCT namespace, thread_id AS session_id, writer
         FROM loom.conversations
+        WHERE org = {org:String}
+          AND (namespace, thread_id) IN {pairs:Array(Tuple(String, String))}
+        UNION ALL
+        SELECT DISTINCT namespace, thread_id AS session_id, writer
+        FROM loom.conversation_embeddings
         WHERE org = {org:String}
           AND (namespace, thread_id) IN {pairs:Array(Tuple(String, String))}
         UNION ALL

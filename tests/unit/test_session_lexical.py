@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.domain.session_reach import NamespaceReach, Reach
+from server.knowledge.domain.session_reach import NamespaceReach, Reach, delete_verdict
 from server.knowledge.store import session_lexical as S
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.session_reach_fakes import everyone
@@ -301,12 +301,16 @@ async def test_session_writers_read_every_row_of_the_session() -> None:
     # deleted rows count too: a writer deletes only a session that was all theirs
     assert "tombstoned_at" not in sql and params["pairs"] == [("ns", "s"), ("ns", "t")]
     assert "FROM loom.conversations" in sql and "FROM loom.memory_evidence" in sql
+    assert "FROM loom.conversation_embeddings" in sql
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
 async def test_session_writers_against_the_schema() -> None:
     ch = LocalCH(
+        # The embeddings' codec is experimental on some clickhouse-local builds.
+        "SET allow_experimental_codecs = 1",
         ddl("conversations"),
+        ddl("conversation_embeddings"),
         ddl("memory_evidence"),
         "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role,"
         " writer, tombstoned_at) VALUES"
@@ -314,9 +318,22 @@ async def test_session_writers_against_the_schema() -> None:
         " ('o', 'ns', 'b', 't', 'm2', 'user', 'human:b', now()),"
         " ('o', 'ns', 'a', 'u', 'm1', 'user', 'human:a', NULL),"
         " ('x', 'ns', 'a', 't', 'm3', 'user', 'human:x', NULL)",
+        # the other writer's turn of `u` expired by retention; its embedding is left
+        "INSERT INTO loom.conversation_embeddings (org, namespace, agent, thread_id, msg_id,"
+        " role, embedding_model, writer, embedding)"
+        " SELECT org, 'ns', 'c', 'u', 'm9', 'user', 'model', writer, arrayWithConstant(3072, 0.)"
+        " FROM values('org String, writer String', ('o', 'human:c'), ('x', 'human:x'))",
         "INSERT INTO loom.memory_evidence (org, namespace, session_id, writer) VALUES"
         " ('o', 'ns', 't', ''), ('o', 'ns', 'v', 'human:a')",
     )
-    got = await S.session_writers("o", [("ns", "t"), ("ns", "v"), ("ns", "w")], ch=ch)
-    # a deleted turn and an unrecorded kept turn are writers too; another org's are not
-    assert got == {("ns", "t"): {"human:a", "human:b", ""}, ("ns", "v"): {"human:a"}}
+    asked = [("ns", "t"), ("ns", "u"), ("ns", "v"), ("ns", "w")]
+    got = await S.session_writers("o", asked, ch=ch)
+    # a deleted turn, an embedding whose turn expired and an unrecorded kept turn are
+    # writers too; another org's are not
+    assert got == {
+        ("ns", "t"): {"human:a", "human:b", ""},
+        ("ns", "u"): {"human:a", "human:c"},
+        ("ns", "v"): {"human:a"},
+    }
+    # so human:a wrote only part of `u`
+    assert delete_verdict(got[("ns", "u")], ("human:a",), admin=False) == "part"

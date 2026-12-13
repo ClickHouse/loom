@@ -19,10 +19,10 @@ interface Thread {
   label: string;
 }
 
-/** A thread row's menu: Rename (conversation.update, WRITER) and Delete
- *  (conversation.delete, WRITER: the server deletes only a session the caller wrote all of,
- *  or any for an admin). Each `…Reason` is why the caller's role cannot use it: the item
- *  stays in the menu, unavailable, with it. */
+/** A thread row's menu: Rename (conversation.update, WRITER) and Delete (an admin's: the
+ *  list does not say which sessions a writer wrote, and conversation.delete refuses a writer
+ *  any other). Each `…Reason` is why the caller's role cannot use it: the item stays in the
+ *  menu, unavailable, with it. */
 export function ThreadActions({
   identity,
   thread,

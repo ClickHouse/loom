@@ -269,6 +269,15 @@ class ConversationWindowTest {
   }
 
   @Test
+  void deletingAThreadAnotherWriterWroteIsTheServersRefusal() {
+    window.replace("t", List.of(U1));
+    loom.othersThread = true;
+    LoomException e = assertThrows(LoomException.class, () -> window.delete("t"));
+    assertEquals(404, e.status());
+    assertEquals(List.of(U1), window.read("t"));
+  }
+
+  @Test
   void deleteWithoutAdminIsTheServersRefusal() {
     window.replace("t", List.of(U1));
     loom.admin = false;

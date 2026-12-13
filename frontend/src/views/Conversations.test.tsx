@@ -968,6 +968,37 @@ describe("Conversations: Delete my session", () => {
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(2));
   });
 
+  it("keeps a writer's recent-thread Delete unavailable while a deletable hit offers it", async () => {
+    const user = userEvent.setup();
+    useStore.setState({
+      whoami: { authenticated: true, subject: "w@x", org: "dev", roles: ["WRITER"], namespaces: ["ns-a"] },
+    });
+    listConversationThreads.mockResolvedValue({ threads: [summary("thread-t", "Listed thread")] });
+    searchConversations.mockResolvedValue({ hits: [{ ...hit("thread-m", "said by me"), deletable: true }] });
+    render(
+      <>
+        <Conversations />
+        <ConfirmViewport />
+      </>,
+    );
+    // The list does not say which sessions the writer wrote, so its Delete is an admin's.
+    await user.click(await screen.findByRole("button", { name: "Actions for Listed thread" }));
+    const del = await screen.findByRole("menuitem", { name: "Delete" });
+    expect(del).toHaveAttribute("aria-disabled", "true");
+    expect(del).toHaveAccessibleDescription("Needs admin on ns-a. An admin of it can grant that.");
+    await user.click(del);
+    expect(deleteThread).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    const box = screen.getByLabelText("Search conversation transcripts");
+    fireEvent.change(box, { target: { value: "said" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await user.click(await screen.findByRole("button", { name: /Actions for .*said by me/ }));
+    expect(await screen.findByRole("menuitem", { name: "Delete my session" })).not.toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+  });
+
   it("offers it in the thread dialog when conversation.get says so, and closes the dialog after", async () => {
     const user = userEvent.setup();
     searchConversations.mockResolvedValue({ hits: [hit("thread-m", "said by me")] });

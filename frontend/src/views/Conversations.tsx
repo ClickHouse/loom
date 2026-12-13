@@ -358,7 +358,9 @@ export function Conversations() {
     : roleReason("admin", roleRead, whoami, identity.namespace);
   const canSetLogging = loggingReason === null;
   const renameReason = callReason("conversation.update", roleRead, whoami, identity.namespace);
-  const deleteReason = callReason("conversation.delete", roleRead, whoami, identity.namespace);
+  // The recent-threads list does not say which sessions the caller wrote, so its Delete is
+  // an admin's; a writer deletes a session of their own from a search hit or its replay.
+  const threadDeleteReason = roleReason("admin", roleRead, whoami, identity.namespace);
 
   const toggleLogging = async () => {
     if (loggingEnabled === null) return;
@@ -451,7 +453,7 @@ export function Conversations() {
                     identity={identity}
                     thread={{ thread_id: t.thread_id, agent: t.agent, title: t.title ?? "", label: title }}
                     renameReason={renameReason}
-                    deleteReason={deleteReason}
+                    deleteReason={threadDeleteReason}
                     onChanged={() => setThreadsRetry((n) => n + 1)}
                   />
                 }

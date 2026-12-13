@@ -607,7 +607,7 @@ async def _delete_session(namespace: str) -> None:
         patch.object(conversations.session_lexical, "session_writers", writers),
         patch.object(conversations, "my_writer_list", AsyncMock(return_value=("me",))),
     ):
-        await conversations._authorize_session_delete(HOME, namespace, "s")
+        await conversations._authorize_session_delete(HOME, namespace, "s", "me")
 
 
 def _copy(from_namespace: str, to_namespace: str) -> Awaitable[Any]:
