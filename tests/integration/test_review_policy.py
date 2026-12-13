@@ -1143,7 +1143,7 @@ async def _count(ch: Any, tag: str, needle: str) -> int:
 
 
 RULE_READ = "toString(review_policy) AS review_policy"
-HELD_KEYS_READ = "SELECT DISTINCT memory_key"
+HELD_KEYS_READ = "SELECT memory_key, groupArray(toString(memory_id)) AS ids"
 
 
 async def test_a_covered_set_issues_exactly_one_rule_read(
@@ -2020,11 +2020,10 @@ CORRECTED = {"me": "build caches", "team": "deploy windows"}
 
 
 async def _offers(space: _Space, ch: Any) -> dict[str, str]:
-    """An open offer of the service account's for each correction in `CORRECTED`, whose
-    instruction carries `MARK`: the correction's rows in two of its sessions, as a capture
-    records them. Returns the offer ids by `apply_to`. Through a capture, the fake model
-    also stores a session's correction as a memory, which the next session's capture names
-    as stating or contradicting its corrections, so no offer would count two sessions."""
+    """Two correction rows, in two sessions, of an open offer of the service account's for
+    each correction in `CORRECTED`, with `MARK` in the instruction. Returns the offer ids by
+    `apply_to`. Not through a capture: the second session's capture names the memory the
+    fake model stored of the first session's correction, which gives it another group."""
     from server.core.datetimes import naive_utc_now
     from server.memory.domain import user_corrections as uc
     from server.memory.domain.trust import actor_for

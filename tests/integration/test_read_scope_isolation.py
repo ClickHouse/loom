@@ -183,7 +183,8 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # memory.apply is per agent, so it refuses `*`; its label is a structured change.
     MemoryApplyInput: {"agent": "a", "label": None},
     # code.session_timeline takes exactly one of session_id and run_id and reads the
-    # identity's '-' as neither, so its model accepts the body and the answer is the gate's.
+    # identity's '-' as neither: a session id makes its model accept the body, and the
+    # answer is the gate's.
     CodeSessionTimelineInput: {"session_id": "canary"},
 }
 
