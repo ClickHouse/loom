@@ -4,6 +4,7 @@ and the two stores are in-memory fakes."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import time
@@ -705,6 +706,45 @@ async def test_a_write_without_a_principal_reads_its_trunk_and_a_sync_copy_its_t
     assert not await anchoring.worker_reads(ORG, "docs", by_person, tag_scope)(
         PRIVATE.code_namespace
     )
+
+
+async def test_a_waves_plans_read_records_once_a_namespace_and_targets_once_a_scope(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a plan of a wave reads its own parse record, or reads the anchor targets
+    of a repository scope another plan of the wave read (concurrently or before)."""
+    record_reads: list[tuple[str, list[str]]] = []
+    target_reads: list[tuple[str, ...]] = []
+    records, targets = document_parses.records, anchoring.anchor_targets
+
+    async def read_records(org: str, ns: str, uris: Sequence[str]) -> dict[str, ParseRow]:
+        record_reads.append((ns, sorted(uris)))
+        return await records(org, ns, uris)
+
+    async def read_targets(org: str, ids: Sequence[str]) -> dict[str, AnchorTarget]:
+        target_reads.append(tuple(ids))
+        await asyncio.sleep(0)  # the wave's other plans ask meanwhile
+        return await targets(org, ids)
+
+    monkeypatch.setattr(document_parses, "records", read_records)
+    monkeypatch.setattr(anchoring, "anchor_targets", read_targets)
+    billing = [_doc(GUIDE).model_copy(update={"source_uri": f"doc://g{i}.md"}) for i in range(5)]
+    docs = [*billing, _doc(GUIDE, namespace="docs")]
+    wave = await anchoring.WaveReads.read((d.org, d.namespace, d.source_uri) for d in docs)
+    plans = await asyncio.gather(
+        *(
+            anchoring.plan_revision(
+                d, writer="ada", writer_reads=_reads(BILLING.code_namespace), at=T0, wave=wave
+            )
+            for d in docs
+        )
+    )
+    assert sorted(record_reads) == [
+        (BILLING.code_namespace, sorted(d.source_uri for d in billing)),
+        ("docs", ["doc://guide.md"]),
+    ]
+    assert sorted(target_reads) == [(), (BILLING.repo_id,)]
+    assert {r["repo_id"] for p in plans[:5] for r in p.anchors} == {BILLING.repo_id}
 
 
 async def test_a_delete_tombstones_the_live_rows_and_the_record_as_the_deleter(

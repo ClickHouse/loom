@@ -3,9 +3,10 @@
 `plan_revision` runs under the document's claim, after the publish, and inserts nothing:
 it reads the previous parse record and the stored anchor rows, parses the text, resolves
 the declarations that need it on the code index of the repositories the writer reads,
-and merges the result (`anchor_plan.plan`). `write_plans` inserts a wave's plans, one
-insert per table, anchors before parse records: the record is the next write's previous
-revision, so it lands last. A metadata-only write in an unchanged scope plans nothing.
+and merges the result (`anchor_plan.plan`). The plans of a wave share their record and
+scope reads (`WaveReads`). `write_plans` inserts a wave's plans, one insert per table,
+anchors before parse records: the record is the next write's previous revision, so it
+lands last. A metadata-only write in an unchanged scope plans nothing.
 
 Resolution reads only repositories the writer reads. A declaration in one the writer
 cannot read is stored refused (`resolvable = 0`), as is one found in none they read when
@@ -19,7 +20,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cached_property
@@ -204,6 +206,48 @@ def _unchanged(row: DocumentRow, rec: ParseRow, warnings: list[AnchorWarning]) -
     return RevisionPlan(row.namespace, row.source_uri, anchors=[], parse=None, outcome=outcome)
 
 
+class WaveReads:
+    """The reads the plans of one wave share: every document's parse record, read before
+    the plans start with one statement per namespace, and each repository scope's anchor
+    targets, read once for all the plans that name it."""
+
+    def __init__(self, records: Mapping[tuple[str, str, str], ParseRow]) -> None:
+        self._records = records  # (org, namespace, source_uri) -> its record
+        self._targets: dict[tuple[str, tuple[str, ...]], dict[str, AnchorTarget]] = {}
+        # Concurrent plans of one scope wait for the first one's read.
+        self._reading: defaultdict[tuple[str, tuple[str, ...]], asyncio.Lock] = defaultdict(
+            asyncio.Lock
+        )
+
+    @classmethod
+    async def read(cls, documents: Iterable[tuple[str, str, str]]) -> WaveReads:
+        """The records of `documents`, each an (org, namespace, source_uri)."""
+        uris: defaultdict[tuple[str, str], list[str]] = defaultdict(list)
+        for org, ns, uri in documents:
+            uris[org, ns].append(uri)
+        with sequential_reads():
+            found = await asyncio.gather(
+                *(document_parses.records(org, ns, u) for (org, ns), u in uris.items())
+            )
+        return cls(
+            {
+                (org, ns, uri): rec
+                for (org, ns), recs in zip(uris, found, strict=True)
+                for uri, rec in recs.items()
+            }
+        )
+
+    def record(self, org: str, namespace: str, source_uri: str) -> ParseRow | None:
+        return self._records.get((org, namespace, source_uri))
+
+    async def targets(self, org: str, repo_ids: Sequence[str]) -> Mapping[str, AnchorTarget]:
+        key = (org, tuple(repo_ids))
+        async with self._reading[key]:
+            if key not in self._targets:
+                self._targets[key] = await anchor_targets(org, repo_ids)
+        return self._targets[key]
+
+
 async def plan_revision(
     row: DocumentRow,
     *,
@@ -211,17 +255,19 @@ async def plan_revision(
     writer_reads: WriterReads | None,
     at: datetime,
     prior: DocumentRow | None = None,
+    wave: WaveReads | None = None,
 ) -> RevisionPlan:
     """What anchoring `row` (just published, under its claim) inserts. Reads only.
     `writer_reads` says whether the writer reads a code namespace; None for a write no
-    principal makes, which reads what `worker_reads` allows."""
+    principal makes, which reads what `worker_reads` allows. `wave`: the reads of the
+    wave `row` is planned in; without one, the plan reads its own."""
     org, ns, uri = row.org, row.namespace, row.source_uri
-    with sequential_reads():
-        rec = (await document_parses.records(org, ns, [uri])).get(uri)
+    wave = wave or await WaveReads.read([(org, ns, uri)])
+    rec = wave.record(org, ns, uri)
     fm = read_frontmatter(row.content)
     inputs = _ScopeInputs.of(org, ns, fm)
     scope = inputs.scope(row, fm)
-    targets = await anchor_targets(org, scope.repo_ids)
+    targets = await wave.targets(org, scope.repo_ids)
     rules = _rules(targets)
     readable = await _readable(targets, writer_reads or worker_reads(org, ns, row, scope))
     reads_scope = not _unread(scope, readable)
@@ -811,13 +857,20 @@ def record_of(
 
 
 async def delete_plan(
-    org: str, namespace: str, source_uri: str, *, writer: str, at: datetime
+    org: str,
+    namespace: str,
+    source_uri: str,
+    *,
+    writer: str,
+    at: datetime,
+    wave: WaveReads | None = None,
 ) -> RevisionPlan:
     """Tombstones of a deleted document's live anchor rows and of its parse record, each
-    written by `writer`, the deleter."""
+    written by `writer`, the deleter. `wave`: as `plan_revision`'s."""
+    wave = wave or await WaveReads.read([(org, namespace, source_uri)])
+    rec = wave.record(org, namespace, source_uri)
+    cns = _code_namespaces(org, rec["repo_ids"] if rec is not None else []) | {""}
     with sequential_reads():
-        rec = (await document_parses.records(org, namespace, [source_uri])).get(source_uri)
-        cns = _code_namespaces(org, rec["repo_ids"] if rec is not None else []) | {""}
         stored = await document_anchors.for_documents(
             org, namespace, [source_uri], code_namespaces=sorted(cns), with_tombstones=False
         )

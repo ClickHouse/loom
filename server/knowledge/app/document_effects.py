@@ -3,7 +3,8 @@
 Every route that publishes or deletes a document calls one of these, inside its claim,
 right after the insert: the document's sections and anchors are recorded
 (`anchoring`). A multi-document route hands its documents over at once; they are planned
-a few at a time and inserted in waves, one insert per table a wave.
+a few at a time over one read of their parse records, and inserted in waves, one insert
+per table a wave.
 
 The effects never fail a write that was stored: a failure is logged and counted, the
 document answers no anchor warnings, and its parse record stays behind its text until
@@ -25,7 +26,7 @@ from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.api.models_anchors import AnchorWarningOut
 from server.knowledge.app import anchoring
-from server.knowledge.app.anchoring import AnchorOutcome, RevisionPlan, WriterReads
+from server.knowledge.app.anchoring import AnchorOutcome, RevisionPlan, WaveReads, WriterReads
 from server.knowledge.app.code_readers import CodeReaders
 from server.knowledge.app.source_claims import ClaimNested
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, row_of
@@ -81,10 +82,12 @@ def _writer_reads(org: str) -> WriterReads | None:
     return None
 
 
-async def _plan(ctx: WriteContext, at: datetime, writer_reads: WriterReads | None) -> RevisionPlan:
+async def _plan(
+    ctx: WriteContext, at: datetime, writer_reads: WriterReads | None, wave: WaveReads
+) -> RevisionPlan:
     if ctx.row is None:
         return await anchoring.delete_plan(
-            ctx.org, ctx.namespace, ctx.source_uri, writer=ctx.actor, at=at
+            ctx.org, ctx.namespace, ctx.source_uri, writer=ctx.actor, at=at, wave=wave
         )
     return await anchoring.plan_revision(
         ctx.row,
@@ -92,6 +95,7 @@ async def _plan(ctx: WriteContext, at: datetime, writer_reads: WriterReads | Non
         writer_reads=writer_reads,
         at=at,
         prior=ctx.prior,
+        wave=wave,
     )
 
 
@@ -124,23 +128,34 @@ def _ms_since(started: float) -> float:
     return (time.perf_counter() - started) * 1000
 
 
-async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
-    """Plan `ctxs` a few at a time, then insert their plans at once."""
-    started = time.perf_counter()
+async def _planned(ctxs: Sequence[WriteContext]) -> list[RevisionPlan | BaseException]:
+    """The plan of each of `ctxs`, or the error that stopped it, made a few at a time over
+    the wave's shared reads."""
     at = naive_utc_now_ms()
     reads = {org: _writer_reads(org) for org in {c.org for c in ctxs}}
+    wave = await WaveReads.read((c.org, c.namespace, c.source_uri) for c in ctxs)
     plans = await bounded_gather(
-        EFFECTS_CONCURRENCY, [_plan(c, at, reads[c.org]) for c in ctxs], return_exceptions=True
+        EFFECTS_CONCURRENCY,
+        [_plan(c, at, reads[c.org], wave) for c in ctxs],
+        return_exceptions=True,
     )
     for p in plans:
         # a nested claim is a bug to answer, never a deferral; cancellation stops the wave
         if isinstance(p, ClaimNested | asyncio.CancelledError):
             raise p
-    ready = [p for p in plans if isinstance(p, RevisionPlan)]
-    if any(p.read_index for p in ready):
-        # noted here, in the request's context: the plans ran in tasks of their own
-        note_budget_shape("anchored")
+    return plans
+
+
+async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
+    """Plan `ctxs`, then insert their plans at once. A failed shared read or insert
+    defers the whole wave, a failed plan only its document."""
+    started = time.perf_counter()
     try:
+        plans = await _planned(ctxs)
+        ready = [p for p in plans if isinstance(p, RevisionPlan)]
+        if any(p.read_index for p in ready):
+            # noted here, in the request's context: the plans ran in tasks of their own
+            note_budget_shape("anchored")
         await anchoring.write_plans(ready)
     except ClaimNested:
         raise

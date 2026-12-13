@@ -1,6 +1,6 @@
-"""`document_effects`: a route's documents are planned a few at a time and inserted in
-waves, one insert per table a wave; a failure defers anchoring and never fails the
-write, while a nested claim is raised."""
+"""`document_effects`: a route's documents are planned a few at a time over one read of
+their parse records and inserted in waves, one insert per table a wave; a failure defers
+anchoring and never fails the write, while a nested claim is raised."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from tests.unit.ch_fake import RecordingCH
 pytestmark = pytest.mark.document_anchors
 
 T0 = datetime(2026, 1, 5, 12, 0, tzinfo=UTC)
+RECORDS = "FROM loom.document_parses FINAL"
 
 
 def _ctx(i: int, *, deleted: bool = False) -> WriteContext:
@@ -82,15 +83,18 @@ class _Planner:
         async def revision(row: DocumentRow, **_: Any) -> RevisionPlan:
             return await self.plan(row.source_uri)
 
-        async def deleted(
-            org: str, ns: str, uri: str, *, writer: str, at: datetime
-        ) -> RevisionPlan:
+        async def deleted(org: str, ns: str, uri: str, *, writer: str, **_: Any) -> RevisionPlan:
             self.deleters.append(writer)
             return await self.plan(uri)
 
         monkeypatch.setattr(anchoring, "plan_revision", revision)
         monkeypatch.setattr(anchoring, "delete_plan", deleted)
         return self
+
+
+def _ch(monkeypatch: pytest.MonkeyPatch, records: Sequence[dict[str, Any]] = ()) -> RecordingCH:
+    """A store whose parse record reads answer `records`."""
+    return RecordingCH().on(RECORDS, list(records)).install(monkeypatch)
 
 
 def _inserts(ch: RecordingCH) -> list[tuple[str, int]]:
@@ -100,7 +104,7 @@ def _inserts(ch: RecordingCH) -> list[tuple[str, int]]:
 async def test_bulk_add_of_500_inserts_once_per_table_per_wave(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    ch = RecordingCH().install(monkeypatch)
+    ch = _ch(monkeypatch)
     planner = _Planner().install(monkeypatch)
     ctxs = [_ctx(i) for i in range(500)]
     outcomes = await document_effects.after_publish_many(ctxs)
@@ -111,7 +115,7 @@ async def test_bulk_add_of_500_inserts_once_per_table_per_wave(
 
 
 async def test_a_metadata_write_inserts_no_parse_row(monkeypatch: pytest.MonkeyPatch) -> None:
-    ch = RecordingCH().install(monkeypatch)
+    ch = _ch(monkeypatch)
 
     async def unchanged(row: DocumentRow, **_: Any) -> RevisionPlan:
         return RevisionPlan("docs", row.source_uri, anchors=[], parse=None, outcome=AnchorOutcome())
@@ -122,7 +126,7 @@ async def test_a_metadata_write_inserts_no_parse_row(monkeypatch: pytest.MonkeyP
 
 
 async def test_deletes_run_in_the_same_waves(monkeypatch: pytest.MonkeyPatch) -> None:
-    ch = RecordingCH().install(monkeypatch)
+    ch = _ch(monkeypatch)
     planner = _Planner().install(monkeypatch)
     ctxs = [_ctx(i, deleted=True) for i in range(150)]
     await document_effects.after_delete_many(ctxs)
@@ -138,7 +142,7 @@ async def test_deletes_run_in_the_same_waves(monkeypatch: pytest.MonkeyPatch) ->
 async def test_a_failed_plan_defers_only_its_document_and_each_is_counted_by_outcome(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    ch = RecordingCH().install(monkeypatch)
+    ch = _ch(monkeypatch)
     failed = {"doc://d1.md": RuntimeError("index read failed")}
     _Planner(failed, current=frozenset({"doc://d3.md"})).install(monkeypatch)
     counted: list[tuple[str, int]] = []
@@ -162,6 +166,7 @@ async def test_a_failed_insert_defers_the_wave_and_the_write_stands(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Every document of the wave answers no warning, and one log line names the cause."""
+    _ch(monkeypatch)
     _Planner().install(monkeypatch)
 
     async def refused(plans: Sequence[RevisionPlan]) -> None:
@@ -177,10 +182,45 @@ async def test_a_failed_insert_defers_the_wave_and_the_write_stands(
     ]
 
 
+async def test_a_wave_reads_its_parse_records_once_and_hands_each_plan_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a plan reads its own record (a statement per document), or a wave's
+    read hands a document another one's record."""
+    ch = _ch(monkeypatch, [{"source_uri": "doc://d1.md", "sections": [], "fm_links": []}])
+    seen: dict[str, ParseRow | None] = {}
+
+    async def revision(row: DocumentRow, *, wave: anchoring.WaveReads, **_: Any) -> RevisionPlan:
+        seen[row.source_uri] = wave.record(row.org, row.namespace, row.source_uri)
+        return _plan_of(row.source_uri)
+
+    async def deleted(org: str, ns: str, uri: str, *, wave: anchoring.WaveReads, **_: Any) -> Any:
+        seen[uri] = wave.record(org, ns, uri)
+        return _plan_of(uri)
+
+    monkeypatch.setattr(anchoring, "plan_revision", revision)
+    monkeypatch.setattr(anchoring, "delete_plan", deleted)
+    ctxs = [_ctx(i, deleted=i == 2) for i in range(150)]
+    await document_effects.after_publish_many(ctxs)
+    reads = [c for c in ch.calls if c.kind != "insert" and RECORDS in c.sql]
+    assert [len(c.params["uris"]) for c in reads] == [100, 50]  # one read a wave
+    assert seen.pop("doc://d1.md") == {"source_uri": "doc://d1.md", "sections": [], "fm_links": []}
+    assert set(seen) == {c.source_uri for c in ctxs} - {"doc://d1.md"}
+    assert set(seen.values()) == {None}
+
+
+async def test_a_failed_record_read_defers_the_wave(monkeypatch: pytest.MonkeyPatch) -> None:
+    ch = RecordingCH().install(monkeypatch)  # the record read is unrouted: it fails
+    planner = _Planner().install(monkeypatch)
+    outcomes = await document_effects.after_publish_many([_ctx(i) for i in range(3)])
+    assert outcomes == [AnchorOutcome()] * 3
+    assert planner.most == 0 and _inserts(ch) == []
+
+
 async def test_a_wave_asks_once_whether_the_writer_reads_a_code_namespace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    RecordingCH().install(monkeypatch)
+    _ch(monkeypatch)
     asked: list[str] = []
 
     async def reach(org: str, namespace: str, role: object) -> bool:
@@ -203,7 +243,7 @@ async def test_a_wave_asks_once_whether_the_writer_reads_a_code_namespace(
 async def test_a_nested_claim_is_raised_never_deferred(
     monkeypatch: pytest.MonkeyPatch, where: str
 ) -> None:
-    RecordingCH().install(monkeypatch)
+    _ch(monkeypatch)
     _Planner({"doc://d0.md": ClaimNested("nested")} if where == "plan" else {}).install(monkeypatch)
     if where == "insert":
 
@@ -218,7 +258,7 @@ async def test_a_nested_claim_is_raised_never_deferred(
 async def test_a_write_with_no_principal_on_an_authenticated_deployment_reads_as_a_worker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    RecordingCH().install(monkeypatch)
+    _ch(monkeypatch)
     seen: list[object] = []
 
     async def revision(row: DocumentRow, *, writer_reads: object, **_: Any) -> RevisionPlan:
