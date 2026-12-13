@@ -121,8 +121,8 @@ In order:
 4. A claim on the namespace's suites, held for the rest of the call. A publish that
    cannot take it within 5 seconds answers 503. Under the Postgres authority, the
    namespace's suite lock held exclusive instead, waited for 2 seconds.
-5. Under the claim or the lock, two reads: the current revision of every suite of the namespace
-   (coverage only) and this suite's current row with its cases.
+5. Under the claim or the lock, two reads: the current revision of every suite of the
+   namespace (coverage only) and this suite's current row with its cases.
 6. The coverage rules, on the selections in force after the publish: a first revision
    covers a key, a key prefix, a document address or an address prefix, and a suite
    that covers something holds a case. Then the origin rule (below), which needs the

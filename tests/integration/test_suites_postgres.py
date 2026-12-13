@@ -287,19 +287,24 @@ async def test_two_boots_at_once_copy_each_row_once(
     assert await stores.fetchval("SELECT copied_through FROM loom.suites_backfill") is not None
 
 
-async def test_a_walk_ended_elsewhere_is_never_moved_or_ended_again(stores: Any) -> None:
+async def test_a_walk_ended_elsewhere_is_never_moved_reopened_or_ended_again(
+    stores: Any,
+) -> None:
     import asyncpg
 
     conn = await asyncpg.connect(settings.pg_dsn)
     try:
         walk = await pg_suites.open_walk(conn)
-        assert walk.after == ("", "")
+        assert walk is not None and walk.after == ("", "")
         assert await pg_suites.advance_walk(conn, walk, "o", "b")
         assert await pg_suites.advance_walk(conn, walk, "o", "a")  # never back
         assert (await pg_suites.open_walk(conn)) == pg_suites.Walk(walk.started, ("o", "b"))
         await pg_suites.end_walk(conn, walk)
-        assert await pg_suites.copied_through(conn) == walk.started
+        marker = await conn.fetchval("SELECT copied_through FROM loom.suites_backfill")
+        assert marker == walk.started
         assert not await pg_suites.advance_walk(conn, walk, "o", "c")
+        # Once the walk has ended, no boot opens another.
+        assert await pg_suites.open_walk(conn) is None
     finally:
         await conn.close()
 

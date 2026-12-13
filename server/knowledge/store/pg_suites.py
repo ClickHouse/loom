@@ -375,13 +375,6 @@ async def copy(conn: Any, table: str, org: str, namespace: str, rows: list[dict[
 # --- the copy at boot ------------------------------------------------------------------
 
 
-async def copied_through(conn: Any) -> datetime | None:
-    """The start of the copy of the rows a ClickHouse-only deployment left, once it has
-    ended: every such row written before it is here. None before."""
-    row = await conn.fetchrow("SELECT copied_through FROM loom.suites_backfill")
-    return None if row is None else row["copied_through"]
-
-
 class Walk(NamedTuple):
     """The copy's walk over the namespaces: when it started and the last namespace it
     copied."""
@@ -390,14 +383,18 @@ class Walk(NamedTuple):
     after: tuple[str, str]
 
 
-async def open_walk(conn: Any) -> Walk:
-    """The walk in progress, or a new one started at the Postgres clock."""
+async def open_walk(conn: Any) -> Walk | None:
+    """The walk in progress, or a new one started at the Postgres clock; None once a
+    copy has ended, so no boot copies after another process ended the walk."""
     row = await conn.fetchrow(
         "INSERT INTO loom.suites_backfill (id, walk_started) VALUES (true, clock_timestamp()) "
         "ON CONFLICT (id) DO UPDATE SET walk_started = "
         "coalesce(loom.suites_backfill.walk_started, EXCLUDED.walk_started) "
+        "WHERE loom.suites_backfill.copied_through IS NULL "
         "RETURNING walk_started, walk_org, walk_namespace"
     )
+    if row is None:
+        return None
     return Walk(row["walk_started"], (row["walk_org"], row["walk_namespace"]))
 
 

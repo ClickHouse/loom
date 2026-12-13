@@ -434,13 +434,14 @@ async def _none_covered(org: str, namespace: str, pairs: Any, _ch: Any) -> Suite
 async def _statements(ch: Any, reads: SuiteReads, tag: str) -> dict[str, int]:
     """How many reads tagged `tag` read the suites and their result sets, and how many
     statements read the shared row of a target key."""
+    counts = await reads.of(ch, tag)  # flushes the query log first
     rows = await ch.query_all(
         "SELECT countIf(positionCaseInsensitive(query, 'FROM loom.shared FINAL') > 0) AS shared "
         "FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select' "
         "AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))",
         params={"tag": tag, "tag_sp": f"{tag} "},
     )
-    return {**await reads.of(ch, tag), "shared": int(rows[0]["shared"])}
+    return {**counts, "shared": int(rows[0]["shared"])}
 
 
 async def test_the_promotion_budgets_hold_with_and_without_a_required_suite(

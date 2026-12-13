@@ -67,7 +67,7 @@ async def namespaces(
     after: tuple[str, str], *, ch: _CHClient | None = None
 ) -> list[tuple[str, str]]:
     """The next page of `(org, namespace)` after `after` holding a row a ClickHouse-only
-    deployment wrote, in key order."""
+    deployment wrote, in key order; sequentially consistent, since the copy runs once."""
     ch = ch or _default_client()
     branches = [
         f"SELECT DISTINCT org, namespace FROM {table} WHERE id = '' "
@@ -75,12 +75,13 @@ async def namespaces(
         for table in TABLES
     ]
     params: dict[str, Any] = {"org": after[0], "ns": after[1], "lim": _PAGE}
-    rows = await ch.query_all(
-        "SELECT DISTINCT org, namespace FROM ("
-        + " UNION ALL ".join(branches)
-        + ") ORDER BY org, namespace LIMIT {lim:UInt32}",
-        params=params,
-    )
+    with sequential_reads():
+        rows = await ch.query_all(
+            "SELECT DISTINCT org, namespace FROM ("
+            + " UNION ALL ".join(branches)
+            + ") ORDER BY org, namespace LIMIT {lim:UInt32}",
+            params=params,
+        )
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
 

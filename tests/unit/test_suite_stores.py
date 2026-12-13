@@ -39,7 +39,8 @@ ADMIN = principal("admin", namespaces=("ns",), subject="lead@example.com", servi
 AT = datetime(2026, 12, 1, 12, 0, 0)
 KEY = "billing/refunds"
 SHA = "a" * 64
-# The real claim: `_Stores` replaces it with one that records its place in the log.
+# The real claim: `_Stores` replaces it with one that raises, and the ClickHouse-only
+# publish puts it back.
 _HOLDING = leases.holding
 
 
@@ -48,8 +49,6 @@ def _head(revision: int, **fields: Any) -> dict[str, Any]:
         "suite": "billing",
         "revision": revision,
         "required": 0,
-        "required_revision": revision,
-        "documents_revision": 0,
         "source_uris": [],
         "source_uri_prefixes": [],
         "memory_keys": [KEY],
@@ -174,7 +173,7 @@ class _Stores:
 
 
 @pytest.fixture
-def both(monkeypatch: pytest.MonkeyPatch) -> _Stores:
+def stores(monkeypatch: pytest.MonkeyPatch) -> _Stores:
     return _Stores(monkeypatch)
 
 
@@ -233,11 +232,11 @@ def _shape(log: list[str]) -> list[str]:
     return [line.rsplit(" loom.", 1)[0] for line in log]
 
 
-def test_a_publish_takes_no_claim_and_writes_postgres_alone(both: _Stores) -> None:
+def test_a_publish_takes_no_claim_and_writes_postgres_alone(stores: _Stores) -> None:
     out = _publish()
     assert (out.written, out.revision) == (True, 1)
-    assert both.classes == ["short"]
-    assert _shape(both.log) == [
+    assert stores.classes == ["short"]
+    assert _shape(stores.log) == [
         "pg: BEGIN",
         "pg: SET LOCAL",
         "pg: lock",
@@ -246,13 +245,13 @@ def test_a_publish_takes_no_claim_and_writes_postgres_alone(both: _Stores) -> No
         "pg: INSERT",
         "pg: COMMIT",
     ]
-    assert "pg: INSERT loom.suite_revisions" in both.log
-    (row,) = both.conn.inserted
+    assert "pg: INSERT loom.suite_revisions" in stores.log
+    (row,) = stores.conn.inserted
     assert row["id"] and row["copied"] is False
 
 
-def test_a_publish_numbers_its_revision_above_the_postgres_head(both: _Stores) -> None:
-    both.heads = [_head(2)]
+def test_a_publish_numbers_its_revision_above_the_postgres_head(stores: _Stores) -> None:
+    stores.heads = [_head(2)]
     out = _publish(expected=2)
     assert (out.written, out.revision) == (True, 3)
     assert _publish(expected=1).conflict is True
@@ -260,27 +259,27 @@ def test_a_publish_numbers_its_revision_above_the_postgres_head(both: _Stores) -
 
 @pytest.mark.parametrize("write", [_submit, _add_draft, _dismiss])
 def test_results_and_drafts_take_the_lock_shared_before_their_insert(
-    both: _Stores, write: Any
+    stores: _Stores, write: Any
 ) -> None:
-    both.heads = [_head(1)]
+    stores.heads = [_head(1)]
     write()
-    assert both.classes == ["short"]
+    assert stores.classes == ["short"]
     # shared: writes of these kinds to one namespace do not wait for each other
-    shape = _shape(both.log)
+    shape = _shape(stores.log)
     assert shape[:3] == ["pg: BEGIN", "pg: SET LOCAL", "pg: lock shared"]
     assert shape[-2:] == ["pg: INSERT", "pg: COMMIT"]
 
 
-def test_the_transaction_sets_its_bounds(both: _Stores) -> None:
+def test_the_transaction_sets_its_bounds(stores: _Stores) -> None:
     _publish()
-    idle, lock, statement = both.conn.settings
+    idle, lock, statement = stores.conn.settings
     assert idle == f"{pg_suites._idle_ms()}ms"
     assert lock == f"{pg_suites.SUITES_LOCK_WAIT_MS}ms"
     assert statement == f"{pg_suites.SUITES_LOCK_WAIT_MS + 1000}ms"
     # every statement on the session has a client bound past the server's
-    assert both.conn.timeouts and all(
+    assert stores.conn.timeouts and all(
         t is not None and t > (pg_suites.SUITES_LOCK_WAIT_MS + 1000) / 1000
-        for t in both.conn.timeouts
+        for t in stores.conn.timeouts
     )
 
 
@@ -293,25 +292,25 @@ def test_the_idle_bound_outlasts_a_publish_audit_insert() -> None:
 
 @pytest.mark.parametrize("write", [_publish, _submit, _add_draft, _dismiss])
 def test_a_lock_wait_past_its_bound_answers_503_and_writes_nothing(
-    both: _Stores, write: Any
+    stores: _Stores, write: Any
 ) -> None:
-    both.heads = [_head(1)]
-    both.conn.busy = True
+    stores.heads = [_head(1)]
+    stores.conn.busy = True
     with pytest.raises(OverloadedError):
         write()
-    assert not any(line.startswith("pg: INSERT") for line in both.log)
+    assert not any(line.startswith("pg: INSERT") for line in stores.log)
 
 
-def test_a_lost_commit_answer_is_503_with_its_outcome_unknown(both: _Stores) -> None:
-    both.heads = [_head(1)]
-    both.conn.commit_lost = True
+def test_a_lost_commit_answer_is_503_with_its_outcome_unknown(stores: _Stores) -> None:
+    stores.heads = [_head(1)]
+    stores.conn.commit_lost = True
     with pytest.raises(pg.PostgresUnavailableError) as raised:
         _submit()
     assert raised.value.extra["outcome_unknown"]
 
 
-def test_a_request_cancelled_after_its_insert_still_commits(both: _Stores) -> None:
-    both.heads = [_head(1)]
+def test_a_request_cancelled_after_its_insert_still_commits(stores: _Stores) -> None:
+    stores.heads = [_head(1)]
 
     async def run() -> None:
         started = asyncio.Event()
@@ -320,7 +319,7 @@ def test_a_request_cancelled_after_its_insert_still_commits(both: _Stores) -> No
             started.set()
             await asyncio.sleep(0.05)
 
-        both.conn.after_insert = hold
+        stores.conn.after_insert = hold
         with acting_as(ADMIN):
             task = asyncio.create_task(
                 results_app.handle_knowledge_suites_submit_results(_submit_body())
@@ -331,7 +330,7 @@ def test_a_request_cancelled_after_its_insert_still_commits(both: _Stores) -> No
                 await task
 
     asyncio.run(run())
-    assert both.log[-1] == "pg: COMMIT"
+    assert stores.log[-1] == "pg: COMMIT"
 
 
 @pytest.mark.parametrize(
@@ -344,40 +343,40 @@ def test_a_request_cancelled_after_its_insert_still_commits(both: _Stores) -> No
     ],
 )
 def test_every_write_stamps_whole_milliseconds_in_utc(
-    both: _Stores, monkeypatch: pytest.MonkeyPatch, write: Any, module: Any, stamp: str
+    stores: _Stores, monkeypatch: pytest.MonkeyPatch, write: Any, module: Any, stamp: str
 ) -> None:
     """A suite row copied from ClickHouse keeps milliseconds: a write here stamps them
     too, so the sets of one millisecond order as they did there."""
     monkeypatch.setattr(module, "naive_utc_now_ms", lambda: AT.replace(microsecond=123000))
     if write is not _publish:
-        both.heads = [_head(1)]
+        stores.heads = [_head(1)]
     write()
-    assert both.conn.inserted[0][stamp] == AT.replace(microsecond=123000, tzinfo=UTC)
+    assert stores.conn.inserted[0][stamp] == AT.replace(microsecond=123000, tzinfo=UTC)
 
 
 # --- the ClickHouse authority ---------------------------------------------------------
 
 
 def test_the_clickhouse_authority_writes_as_before(
-    both: _Stores, monkeypatch: pytest.MonkeyPatch
+    stores: _Stores, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     inserted: list[dict[str, Any]] = []
 
     @asynccontextmanager
     async def claim(*a: Any, **k: Any) -> AsyncIterator[bool]:
-        both.log.append("claim")
+        stores.log.append("claim")
         yield True
 
     async def ch_insert(rows: list[dict[str, Any]]) -> None:
-        both.log.append("ch: insert")
+        stores.log.append("ch: insert")
         inserted.extend(rows)
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(suites_app.leases, "holding", claim)
     monkeypatch.setattr(suites_repo, "insert_rows", ch_insert)
     _publish()
-    assert both.log == ["claim", "read", "read", "ch: insert"]
-    assert both.classes == [] and "id" not in inserted[0]
+    assert stores.log == ["claim", "read", "read", "ch: insert"]
+    assert stores.classes == [] and "id" not in inserted[0]
 
 
 class _Lease:
@@ -396,7 +395,7 @@ class _Lease:
 
 
 def test_a_clickhouse_only_publish_takes_and_releases_its_claim_at_the_class_defaults(
-    both: _Stores, monkeypatch: pytest.MonkeyPatch
+    stores: _Stores, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bounds: list[float] = []
 
@@ -405,7 +404,7 @@ def test_a_clickhouse_only_publish_takes_and_releases_its_claim_at_the_class_def
         return _Lease(name, bounds)
 
     async def ch_insert(rows: list[dict[str, Any]]) -> None:
-        both.log.append("ch: insert")
+        stores.log.append("ch: insert")
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(leases, "holding", _HOLDING)
@@ -413,7 +412,7 @@ def test_a_clickhouse_only_publish_takes_and_releases_its_claim_at_the_class_def
     monkeypatch.setattr(suites_repo, "insert_rows", ch_insert)
     _publish()
     assert bounds == [ch.class_timeout_s("write"), ch.class_timeout_s("ddl")]
-    assert both.classes == []
+    assert stores.classes == []
 
 
 # --- the session class ----------------------------------------------------------------

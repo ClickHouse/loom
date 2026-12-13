@@ -141,26 +141,3 @@ async def test_a_begin_clears_its_namespaces_stale_rows_and_writes_count_up(
     assert snap.written is not None and snap.written <= snap.now
     await layout.end(org, ns, token)
     assert (await layout.snapshot(org, ns, stale_s=15)).busy == frozenset()
-
-
-async def test_the_projection_begin_p50_in_each_store(stores: Any) -> None:
-    """What `memory.set` waits on beside its audit insert (step 5), timed in Postgres and
-    in the KeeperMap it replaces; printed, not judged."""
-    import statistics
-
-    org, ns = _namespace()
-    ch = get_client()
-
-    async def p50(begin: Any) -> float:
-        took = []
-        for _ in range(16):  # within the KeeperMap's 32 slots, none ended
-            t0 = time.perf_counter()
-            await begin()
-            took.append(time.perf_counter() - t0)
-        return statistics.median(took) * 1000
-
-    pg_layout, keeper = gp.PostgresLayout(), gp.KeeperLayout()
-    in_pg = await p50(lambda: pg_layout.begin(org, ns, stale_s=15))
-    in_keeper = await p50(lambda: keeper.begin(ch, org, ns, stale_s=15))
-    print(f"projection begin p50: Postgres {in_pg:.2f} ms, KeeperMap {in_keeper:.2f} ms")
-    assert in_pg > 0 and in_keeper > 0

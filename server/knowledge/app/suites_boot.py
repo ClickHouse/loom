@@ -38,9 +38,10 @@ async def copy_at_boot(ch: Any) -> int:
         # The boot's own session: no statement timeout, so a publish or an erasure that
         # holds a namespace's lock delays the copy and never fails the boot.
         async with pg.migration_session() as conn:
-            if await pg_suites.copied_through(conn) is not None:
+            walk = await pg_suites.open_walk(conn)
+            if walk is None:
                 return 0
-            copied = await _walk(conn, await pg_suites.open_walk(conn), ch)
+            copied = await _walk(conn, walk, ch)
     if copied:
         log.info("copied %d regression suite rows a ClickHouse-only deployment left", copied)
     return copied

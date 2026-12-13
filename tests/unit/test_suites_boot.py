@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.core.ch import sequential_reads_active
 from server.knowledge.app import suites_boot
 from server.knowledge.domain.suites import PG_TABLES
 from server.knowledge.store import pg_suites, suite_copies
@@ -62,8 +63,7 @@ class _Boot:
         self.log: list[str] = []
         self.conn = _Conn(self.log)
         self.rows: dict[tuple[str, str], dict[str, list[dict[str, Any]]]] = {}
-        self.copied_through: datetime | None = None
-        self.walk = pg_suites.Walk(STARTED, ("", ""))
+        self.walk: pg_suites.Walk | None = pg_suites.Walk(STARTED, ("", ""))
         self.ended_elsewhere_after: tuple[str, str] | None = None
         self.sessions = 0
 
@@ -72,10 +72,7 @@ class _Boot:
             self.sessions += 1
             yield self.conn
 
-        async def copied_through(conn: Any) -> datetime | None:
-            return self.copied_through
-
-        async def open_walk(conn: Any) -> pg_suites.Walk:
+        async def open_walk(conn: Any) -> pg_suites.Walk | None:
             self.log.append("open walk")
             return self.walk
 
@@ -104,7 +101,6 @@ class _Boot:
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(pg, "migration_session", session)
         monkeypatch.setattr(pg, "idle_across_ch_read_ms", lambda: 1234)
-        monkeypatch.setattr(pg_suites, "copied_through", copied_through)
         monkeypatch.setattr(pg_suites, "open_walk", open_walk)
         monkeypatch.setattr(pg_suites, "advance_walk", advance_walk)
         monkeypatch.setattr(pg_suites, "end_walk", end_walk)
@@ -136,10 +132,10 @@ def test_the_clickhouse_authority_copies_nothing(
 
 
 def test_a_copy_that_ended_is_not_run_again(boot: _Boot) -> None:
-    boot.copied_through = STARTED
+    boot.walk = None
     boot.rows = {("o", "a"): {SUITES: _revisions(1)}}
     assert _copy() == 0
-    assert boot.log == [] and boot.sessions == 1
+    assert boot.log == ["open walk"] and boot.sessions == 1
 
 
 def _pages(org: str, ns: str, tables: list[str]) -> list[str]:
@@ -227,3 +223,23 @@ def test_a_name_postgres_cannot_store_is_passed_over(boot: _Boot) -> None:
     _copy()
     assert not any("bad" in line for line in boot.log if not line.startswith("namespaces"))
     assert "walked o/c" in boot.log and boot.log[-1] == "end walk"
+
+
+class _Reads:
+    """A ClickHouse client that records whether each read was sequentially consistent."""
+
+    def __init__(self) -> None:
+        self.sequential: list[bool] = []
+
+    async def query_all(self, sql: str, **_: Any) -> list[Any]:
+        self.sequential.append(sequential_reads_active())
+        return []
+
+
+def test_the_copys_clickhouse_reads_are_sequentially_consistent() -> None:
+    """Fails when a read of the copy may miss what a lagging replica has not fetched: the
+    copy runs once, so a namespace or a row it misses is never copied."""
+    reads: Any = _Reads()
+    asyncio.run(suite_copies.namespaces(("", ""), ch=reads))
+    asyncio.run(suite_copies.page(SUITES, "o", "a", None, ch=reads))
+    assert reads.sequential == [True, True]
