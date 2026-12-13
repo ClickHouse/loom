@@ -29,7 +29,8 @@ from server.memory.store.sql import _SEQUENTIAL, _is_full_row, read_your_writes_
 class HistoryVersion:
     """One version of a key as `list_history` reads it; `value` is the stored
     text ('' when the value read found none) and `value_json` the version's JSON
-    column, which together give the value the version serves (`served_row_value`)."""
+    column as ClickHouse holds it, which with the text gives the value a ClickHouse
+    head serves (`served_row_value`)."""
 
     memory_id: str
     version: int

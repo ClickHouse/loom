@@ -160,7 +160,8 @@ the key. `content_sha256` is the hash of the value the version serves: the hash
 results take. Under the ClickHouse authority an object's stored text can hold a null
 member, an empty object, a whole float or a dotted key that the served value drops or
 renders otherwise, so the hash of that text can differ. Under the Postgres authority a
-head serves its stored text.
+head serves its stored text. A history row's `value` is the stored text, so for such an
+object under ClickHouse `content_sha256` is not the hash of `value`.
 
 A version whose `status` is `rejected` carries `rejection_reason`: the reason
 `memory.reject` was called with, or the one stored for a rejected proposal, which is

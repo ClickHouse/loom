@@ -29,7 +29,6 @@ from server.core.cursors import (
 )
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.errors import ChecksRequiredError, QuotaExceededError, caller_text
-from server.core.hashing import served_row_value, sha256_value
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
@@ -78,6 +77,7 @@ from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.provenance import CURATED_DOC_UNNAMED
 from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
 from server.memory.domain.sensitivity import listed_text, value_reads_high
+from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store.history import HistoryTarget, HistoryVersion
@@ -442,7 +442,7 @@ def _served_sha256(r: HistoryVersion) -> str:
     from server.core import pg
 
     column = "" if pg.enabled() else r.value_json
-    return sha256_value(served_row_value({"value": r.value, "value_json": column}))
+    return served_hash({"value": r.value, "value_json": column})
 
 
 def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
