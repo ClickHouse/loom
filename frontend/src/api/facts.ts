@@ -152,7 +152,8 @@ export async function pathFacts(
 }
 
 // Typed triples about an entity (facts.list), with the rows behind each and
-// the "stale" flag — an open triple whose every source row is superseded.
+// the "stale" flag: a served triple with no live source row. A source's `status` is
+// its row's, "deleted" for a deleted memory.
 export interface FactSourceRef {
   memory_key: string;
   status: string;
@@ -167,6 +168,10 @@ export interface FactRow {
   source_keys: string[];
   sources: FactSourceRef[];
   stale: boolean;
+  // The accepted entity type of each end, "" when it has none; absent from a server a
+  // release behind.
+  subject_type?: string;
+  object_type?: string;
 }
 
 export async function listFacts(

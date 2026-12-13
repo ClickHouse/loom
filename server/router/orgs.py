@@ -25,6 +25,8 @@ from server.core import org_names
 from server.router import cell_choice, directory
 from server.router.directory import ACTIVE, SUSPENDED
 
+DELETING, DELETED = org_names.DELETING, org_names.DELETED
+
 FEED_PAGE = 1000  # not a setting: entries per changes answer
 BACKFILL_BATCH = 500  # not a setting: orgs registered per backfill call
 LIST_MAX = 500  # not a setting: rows per org.list page
@@ -33,7 +35,8 @@ RECONCILE_RETRY_S = 5  # not a setting: a cell's sync worker reads every 2 s
 _FIELDS = (
     "d.org, d.state, d.display_name, d.legacy_name, d.origin, d.version, d.created_at, "
     "d.updated_at, d.request_hash, d.owner_claim_sha256, d.owner_claim_expires_at, "
-    "d.owner_claim_version, d.claimed_at, d.suspended_at, p.cell, c.host"
+    "d.owner_claim_version, d.claimed_at, d.suspended_at, d.deleting_at, d.deleted_at, "
+    "p.cell, c.host"
 )
 # A row answers the host of the cell its org is placed on, where the org's owner claims it
 # and signs in.
@@ -43,6 +46,15 @@ _ROWS = (
 )
 _CELLS = f"SELECT {directory.CELL_COLUMNS}, reconciled_generation FROM loom_router.cells"
 _CALLER = f"{_CELLS} WHERE cell = $1"
+_TIMES = (
+    "created_at",
+    "updated_at",
+    "owner_claim_expires_at",
+    "claimed_at",
+    "suspended_at",
+    "deleting_at",
+    "deleted_at",
+)
 # The owner claim's columns, as a row answers them: the hash in hex, the times in ISO 8601.
 CLAIM = ("owner_claim_sha256", "owner_claim_expires_at", "owner_claim_version", "claimed_at")
 # The fields a carry posts back beside its version, and the state, which a cell of the
@@ -53,9 +65,18 @@ CARRIED = ("display_name", "legacy_name", "origin", *CLAIM)
 class OrgRefused(directory.Refusal):
     """A refusal the route answers with `status` and `code`."""
 
-    def __init__(self, reason: str, *, status: int, code: str = "", retry_after_s: int = 0) -> None:
+    def __init__(
+        self,
+        reason: str,
+        *,
+        status: int,
+        code: str = "",
+        retry_after_s: int = 0,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(reason)
         self.status, self.code, self.retry_after_s = status, code, retry_after_s
+        self.extra = extra or {}
 
 
 def _unauthorized() -> OrgRefused:
@@ -64,6 +85,12 @@ def _unauthorized() -> OrgRefused:
 
 def _exists(name: str, why: str) -> OrgRefused:
     return OrgRefused(f"org {name!r} exists: {why}", status=409, code="ORG_EXISTS")
+
+
+def _retired(name: str) -> OrgRefused:
+    return OrgRefused(
+        f"org {name!r} was deleted, and its name is retired", status=409, code="ORG_NAME_RETIRED"
+    )
 
 
 def _not_found(name: str) -> OrgRefused:
@@ -87,7 +114,7 @@ def answer(row: Any) -> dict[str, Any]:
             "host",
         )
     }
-    for k in ("created_at", "updated_at", "owner_claim_expires_at", "claimed_at", "suspended_at"):
+    for k in _TIMES:
         out[k] = row[k].isoformat() if row[k] is not None else None
     for k in ("request_hash", "owner_claim_sha256"):
         out[k] = bytes(row[k]).hex() if row[k] is not None else None
@@ -177,6 +204,8 @@ async def create(
         caller = await _caller(conn, cell_name, presented, first=True, lock=True)
         existing = await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name)
         if existing is not None:
+            if existing["state"] in org_names.RETIRED:
+                raise _retired(name)
             if existing["request_hash"] is not None and bytes(existing["request_hash"]) == digest:
                 return answer(existing)
             raise _exists(name, "another request created it, or it was registered")
@@ -331,6 +360,7 @@ async def update(
                 f"org {name!r} is {row['state']}: only an active or suspended org changes",
                 status=409,
                 code="PRECONDITION_FAILED",
+                extra={"reason": "state"},
             )
         if claim is not None and claim[1] != row["owner_claim_version"] + 1:
             raise OrgRefused(
@@ -371,6 +401,100 @@ async def update(
         if state is not None:
             detail["state"] = state
         await _audit(conn, actor, "org_update", detail)
+        return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name))
+
+
+async def delete(
+    cell_name: str,
+    presented: str,
+    *,
+    name: str,
+    actor: str,
+    grace_s: int,
+    immediate: bool,
+    reason: str,
+) -> dict[str, Any]:
+    """Move org `name` from `suspended` to `deleting` for the first cell, in one transaction
+    under the name lock and the row's lock, with an `org_delete` audit row carrying
+    `reason`. An org already deleting or deleted answers its row, so a resend changes
+    nothing; any other state answers 409 `ORG_NOT_SUSPENDED`, and an org suspended less
+    than `grace_s` ago 409 `ORG_DELETE_GRACE` unless `immediate`. Nothing undoes it: the
+    org's cell erases its rows and posts `deleted`."""
+    async with directory.session() as conn, conn.transaction():
+        await directory.lock_names(conn, [name])
+        await _caller(conn, cell_name, presented, first=True)
+        row = await conn.fetchrow(f"{_ROWS} WHERE d.org = $1 FOR UPDATE OF d", name)
+        if row is None:
+            raise _not_found(name)
+        if row["state"] in org_names.RETIRED:
+            return answer(row)
+        if row["state"] != SUSPENDED:
+            raise OrgRefused(
+                f"org {name!r} is {row['state']}: suspend it with org.update before deleting it",
+                status=409,
+                code="ORG_NOT_SUSPENDED",
+            )
+        deletable_at = await conn.fetchval(
+            "SELECT suspended_at + make_interval(secs => $2) FROM loom_router.org_directory "
+            "WHERE org = $1 AND suspended_at + make_interval(secs => $2) > now()",
+            name,
+            grace_s,
+        )
+        if deletable_at is not None and not immediate:
+            raise OrgRefused(
+                f"org {name!r} was suspended less than its grace ago: delete it after "
+                f"{deletable_at.isoformat()}, or now with immediate and a reason",
+                status=409,
+                code="ORG_DELETE_GRACE",
+                extra={"deletable_at": deletable_at.isoformat()},
+            )
+        if refused := _reconciling(await conn.fetchrow(_CALLER, row["cell"])):
+            raise refused
+        await conn.execute(
+            "UPDATE loom_router.org_directory SET state = $2, deleting_at = now(), "
+            "version = version + 1, updated_at = now() WHERE org = $1",
+            name,
+            DELETING,
+        )
+        detail = {"org": name, "immediate": immediate, "reason": reason}
+        await _audit(conn, actor, "org_delete", detail)
+        return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name))
+
+
+async def deleted(cell_name: str, presented: str, name: str) -> dict[str, Any]:
+    """The calling cell's post that it erased org `name`, placed on it: in one transaction
+    under the name lock and the cell row's lock, a `deleting` row becomes `deleted`, loses
+    its display name, request hash and owner claim, and frees its slot of the cell's
+    placement limit (`placed`), with an `org_deleted` audit row. A row already deleted
+    answers as it is and changes no count, so a resend or a re-run's post is harmless; any
+    other state answers 409 `PRECONDITION_FAILED`. The placement stays, so the name is
+    retired."""
+    async with directory.session() as conn, conn.transaction():
+        await directory.lock_names(conn, [name])
+        await _caller(conn, cell_name, presented, lock=True)
+        row = await conn.fetchrow(f"{_ROWS} WHERE d.org = $1 FOR UPDATE OF d", name)
+        if row is None or row["cell"] != cell_name:
+            raise _not_found(name)
+        if row["state"] == DELETED:
+            return answer(row)
+        if row["state"] != DELETING:
+            raise OrgRefused(
+                f"org {name!r} is {row['state']}, not deleting",
+                status=409,
+                code="PRECONDITION_FAILED",
+            )
+        await conn.execute(
+            "UPDATE loom_router.org_directory SET state = $2, deleted_at = now(), "
+            "display_name = '', request_hash = NULL, owner_claim_sha256 = NULL, "
+            "owner_claim_expires_at = NULL, version = version + 1, updated_at = now() "
+            "WHERE org = $1",
+            name,
+            DELETED,
+        )
+        await conn.execute(
+            "UPDATE loom_router.cells SET placed = placed - 1 WHERE cell = $1", cell_name
+        )
+        await _audit(conn, f"cell:{cell_name}", "org_deleted", {"org": name})
         return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name))
 
 
@@ -506,8 +630,10 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
     stays (claimed_at) unless the copy holds a later claim version, a reissue. A copy with
     no claim columns (a cell of the build before owner claims) keeps the directory's claim
     version and drops its live claim: the restore may have rewound a redeem, and a platform
-    admin reissues. A copy with a state (active or suspended) carries a suspension or a
-    reactivation the restore rewound; one with none keeps the directory's state."""
+    admin reissues. A copy with a state carries a suspension, a reactivation or a deletion
+    the restore rewound; one with none keeps the directory's state, and a deleting or
+    deleted row takes no state but a later one. A carried deletion that ended frees the
+    slot again, as the deleted post did before the restore."""
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [org])
         await _caller(conn, cell_name, presented)
@@ -518,28 +644,36 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
                 status=409,
                 code="ORG_NOT_PLACED",
             )
-        held = await conn.fetchval(
-            "SELECT version FROM loom_router.org_directory WHERE org = $1 FOR UPDATE", org
+        held = await conn.fetchrow(
+            "SELECT version, state FROM loom_router.org_directory WHERE org = $1 FOR UPDATE", org
         )
-        if held is not None and held >= row["version"]:
+        if held is not None and held["version"] >= row["version"]:
             raise OrgRefused(
-                f"org {org!r} is at version {held} in the directory: nothing to carry",
+                f"org {org!r} is at version {held['version']} in the directory: nothing to carry",
                 status=409,
                 code="PRECONDITION_FAILED",
             )
+        prior = None if held is None else held["state"]
         # A copy with no claim columns posts no claim version: the directory's claim
         # version and claimed_at stay, and its hash and expiry are dropped.
         claim = claim_values(row) if "owner_claim_version" in row else [None] * 4
-        # Only an active or suspended row takes a carried state.
-        kept = "$11::text IS NULL OR d.state NOT IN ('active', 'suspended')"
+        state = row.get("state")
+        if prior in org_names.RETIRED and not (prior == DELETING and state == DELETED):
+            state = None  # a retired row never comes back, and keeps its times
         await conn.execute(
             "INSERT INTO loom_router.org_directory AS d (org, state, display_name, legacy_name, "
             "origin, version, owner_claim_sha256, owner_claim_expires_at, owner_claim_version, "
-            "claimed_at, suspended_at) VALUES ($1, coalesce($11::text, $2), $3, $4, $5, $6, $7, "
-            "$8, coalesce($9::integer, 0), $10, CASE WHEN $11 = 'suspended' THEN now() END) "
-            f"ON CONFLICT (org) DO UPDATE SET state = CASE WHEN {kept} THEN d.state ELSE $11 END, "
-            f"suspended_at = CASE WHEN {kept} THEN d.suspended_at "
-            "WHEN $11 = 'suspended' THEN coalesce(d.suspended_at, now()) END, "
+            "claimed_at, suspended_at, deleting_at, deleted_at) VALUES ($1, "
+            "coalesce($11::text, $2), $3, $4, $5, $6, $7, $8, coalesce($9::integer, 0), $10, "
+            "CASE WHEN $11 <> 'active' THEN now() END, "
+            "CASE WHEN $11 IN ('deleting', 'deleted') THEN now() END, "
+            "CASE WHEN $11 = 'deleted' THEN now() END) "
+            "ON CONFLICT (org) DO UPDATE SET state = coalesce($11, d.state), "
+            "suspended_at = CASE WHEN $11 IS NULL THEN d.suspended_at "
+            "WHEN $11 <> 'active' THEN coalesce(d.suspended_at, now()) END, "
+            "deleting_at = CASE WHEN $11 IN ('deleting', 'deleted') "
+            "THEN coalesce(d.deleting_at, now()) ELSE d.deleting_at END, "
+            "deleted_at = CASE WHEN $11 = 'deleted' THEN now() ELSE d.deleted_at END, "
             "display_name = excluded.display_name, "
             "legacy_name = excluded.legacy_name, origin = excluded.origin, "
             "version = excluded.version, updated_at = now(), "
@@ -553,7 +687,21 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
             *(row[k] for k in ("display_name", "legacy_name", "origin")),
             row["version"] + 1,
             *claim,
-            row.get("state"),
+            state,
         )
-        await _audit(conn, f"cell:{cell_name}", "org_carry", {"org": org, "cell": cell_name})
+        if state == DELETED:
+            await conn.execute(
+                "UPDATE loom_router.org_directory SET display_name = '', request_hash = NULL, "
+                "owner_claim_sha256 = NULL, owner_claim_expires_at = NULL WHERE org = $1",
+                org,
+            )
+            await conn.execute(
+                "UPDATE loom_router.cells SET placed = placed - 1 WHERE cell = $1", cell_name
+            )
+        await _audit(
+            conn,
+            f"cell:{cell_name}",
+            "org_carry",
+            {"org": org, "cell": cell_name, **({"state": state} if state else {})},
+        )
         return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", org))

@@ -700,7 +700,7 @@ held.
 | `knowledge.move`                           | Once, against the namespace the documents go to, before any claim  | 409 for the whole request; no document moves                                  |
 | `knowledge.ingest`                         | In the job, once the text is extracted and before it is chunked    | The job fails with `checks_required` and the refusal's sentence               |
 | A source's sync turn                       | In the write of each file                                          | The file is recorded as held ([below](#a-held-file-of-a-synced-source))       |
-| `knowledge.source.worker.put`              | In the upload's write                                              | 409; the worker counts the document `failed` and its turn goes on             |
+| `knowledge.source.worker.put`              | In the upload's write                                              | 409; counted `failed` and listed ([below](#a-held-put-of-an-assigned-source)) |
 | `loom instance import`                     | In each document's write                                           | Counted `documents_checks_required`; the import goes on                       |
 | A learning candidate promoted to knowledge | In the write                                                       | 409 from `learnings.review`; the candidate stays pending                      |
 
@@ -736,6 +736,27 @@ nor given up, so the turn does not fail and the stamp moves.
 Why a record and not the given-up list: a given-up file is tried again only when it
 changes upstream, and a held file must be written once results exist for the text it
 already has.
+
+#### A held put of an assigned source
+
+A source assigned to a worker subject lists its held documents in the same two fields.
+The worker's `knowledge.source.worker.put` is answered the refusal, the worker counts
+the document `failed` and its turn goes on, and the put handler records the refusal in
+the source's sync state: the copy's address, the hash of the text, the suite and what
+it said ([a put a required suite holds](document-sources.md#a-worker-subjects-turn)).
+
+- The record is a report and the refusal is the gate: a record that cannot be written
+  changes no answer, and the next put of the document writes it.
+- An entry's suite, revision, state and counts are those of the document's last held
+  put. Nothing reads the suites again between puts, so recorded results do not change
+  a listed entry.
+- Once results exist the document is written by the next listing that names it: the
+  source's next full listing, or at once after `knowledge.source.sync_now` with
+  `full: true`. The admitted put removes the entry.
+- An entry also leaves when a commit reports the document gone, denied or absent, when
+  a full listing completes without a held put of it, and when access is revoked.
+- The record holds 500 entries; a held put past that is counted by a full listing and
+  not recorded.
 
 ## Who reads a suite
 
@@ -887,6 +908,7 @@ suite is required over a source's documents
 | Pairs in a result set's `config`      | 16    |
 | Pending drafts of a suite             | 200   |
 | Draft ids in one dismissal            | 200   |
+| Held writes recorded for one source   | 500   |
 
 The limits are fixed, not settings: they bound the size of one row and of the coverage
 read a publish makes under its claim.

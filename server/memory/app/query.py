@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import uuid
 from datetime import datetime
@@ -17,6 +18,7 @@ from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
+from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_where, session_where, user_where
 from server.memory.api.models_bulk import MemoryBulkGetInput, MemoryBulkGetOutput
@@ -38,8 +40,10 @@ from server.memory.api.models_search import (
     MemoryAggregateOutput,
     _AggregateRow,
 )
+from server.memory.app import scope_ended, serve_line
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
 from server.memory.app.provenance import writer_actor
+from server.memory.app.serve_line import person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
 from server.memory.domain import memory_stage
 from server.memory.domain import trust as _trust
@@ -194,7 +198,12 @@ def _record_read_exposure(operation: str, input: Any, keys: list[str]) -> None:
         log.warning("exposure-ledger schedule failed (non-fatal): %s", e)
 
 
-_list_counts_cache: dict[tuple[Any, ...], tuple[int, int]] = {}
+# A listing's (total, today) counts, keyed by its filters and the namespace version they
+# were read at: a write moves the version, so an entry is never stale and only the bound
+# drops it.
+_list_counts_cache: TtlCache[tuple[Any, ...], tuple[int, int]] = TtlCache(
+    math.inf, name="memory.list_counts", maxsize=2048
+)
 
 
 def reset_list_counts_cache() -> None:
@@ -214,11 +223,16 @@ _STATUS_FLAGS: tuple[
 
 class MemoryIdFilter(TypedDict):
     """The id filters of a list, as the store's list and count reads take them: the ref
-    states an `instruction_state` matches (None = no such filter) and the id prefix a
-    `marker` names ('' = none)."""
+    states an `instruction_state` matches (None = no such filter), the id prefix a
+    `marker` names ('' = none), the scope `applies` asks for ('' = any) and, for
+    `applies="ended"`, the session lineages that ended and the merged branches as (repo
+    tag, branch tag, merged at)."""
 
     ref_states: list[str] | None
     id_prefix: str
+    applies: str
+    ended_lineages: list[str]
+    merged: list[tuple[str, str, datetime]]
 
 
 # The ref states each `instruction_state` lists: a line a reviewer kept is still in the file.
@@ -229,11 +243,12 @@ _INSTRUCTION_STATES: dict[str, tuple[str, ...]] = {
 
 
 async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
-    """The id filters `instruction_state` and `marker` ask for, or None when no memory is in
-    the asked state, so the list reads nothing in loom.memory. The state is gated by the
-    per-replica cache the entries' refs read behind, so the two agree, and an org that never
-    synced pays no refs read. The marker needs no read: a marker in an open rules PR has no
-    ref yet, so the list matches it against loom.memory itself."""
+    """The id filters `instruction_state`, `marker` and `applies` ask for, or None when no
+    memory is in the asked state, so the list reads nothing in loom.memory. The state is
+    gated by the per-replica cache the entries' refs read behind, so the two agree, and an
+    org that never synced pays no refs read. The marker and a scope need no read: a marker
+    in an open rules PR has no ref yet, so the list matches it against loom.memory itself.
+    `applies="ended"` reads which sessions and branches of the namespace ended first."""
     from server.memory.app import instruction_hide
     from server.memory.store import instructions as refs_store
 
@@ -246,7 +261,19 @@ async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
         ):
             return None
     id_prefix = uuid_prefix(parse_marker(input.marker)[0]) if input.marker else ""
-    return {"ref_states": ref_states, "id_prefix": id_prefix}
+    ended_lineages: list[str] = []
+    merged: list[tuple[str, str, datetime]] = []
+    if input.applies == "ended":
+        ended_lineages, merged = await scope_ended.ended_filter(input.org, input.namespace)
+        if not (ended_lineages or merged):
+            return None
+    return {
+        "ref_states": ref_states,
+        "id_prefix": id_prefix,
+        "applies": input.applies,
+        "ended_lineages": ended_lineages,
+        "merged": merged,
+    }
 
 
 async def _instruction_refs(
@@ -350,7 +377,13 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     nsv = await memory_repo.namespace_version(input.org, input.namespace)
     namespace_version = str(nsv) if nsv else ""
     known = input.known_version
-    if known is not None and namespace_version and str(known) == namespace_version:
+    # Not under `applies="ended"`: what has ended moves with time, not with the version.
+    if (
+        known is not None
+        and input.applies != "ended"
+        and namespace_version
+        and str(known) == namespace_version
+    ):
         return MemoryListOutput(
             entries=[],
             truncated=False,
@@ -399,6 +432,9 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     truncated = len(rows) > input.limit
     rows = rows[: input.limit]
     rows_read = len(rows)
+    # A row whose located version was gone before its preview was read is left out, after
+    # the page's own figures are taken: the next read lists it at its head.
+    rows = [r for r in rows if not r.value_unread]
     rows = await _served_by_authority(input, rows, _served)
     if _wants_usage(keep):
         rows = await memory_repo.overlay_usage_totals_many(rows)
@@ -452,6 +488,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
                     content_sha256="" if r.sensitivity == "high" else _trust.row_content_sha256(r),
                     char_limit=r.char_limit,
                     instruction_refs=refs.get(str(r.memory_id), []),
+                    fact_scope_label=person_label(input.org, r.tags, r.actor),
                 )
                 for r, (pv, pcut) in ((r, _preview_for_list(r, preview_chars)) for r in rows)
             ],
@@ -460,6 +497,22 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
         ),
         keep,
     )
+
+
+async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
+    """The memory.list op: `handle_memory_list`, with today's session and branch entries
+    off the request's line marked as ended when they are (`scope_ended.mark_ended`). Under
+    `applies="ended"` every entry is: the filter listed only those. Only the op marks
+    them: procedure.list lists through `handle_memory_list` and serves no such mark. An
+    entry of a list at another time keeps the state it had then."""
+    out = await handle_memory_list(input)
+    today = [e for e in out.entries if e.verdict is None]
+    if input.applies == "ended":
+        for e in today:
+            e.fact_scope_ended = True
+    else:
+        await serve_line.mark_ended(input.org, input.namespace, today, op="memory.list")
+    return out
 
 
 async def _list_counts(
@@ -499,10 +552,13 @@ async def _list_counts(
         bool(input.include_tombstoned),
         tuple(sorted(_served.items())),
         ids["id_prefix"],
+        ids["applies"],
         namespace_version,
         _today_start.date().isoformat(),
     )
-    remembered = bool(namespace_version) and ids["ref_states"] is None
+    # Not under `applies="ended"` either: what has ended moves with time, not with the
+    # namespace version.
+    remembered = bool(namespace_version) and ids["ref_states"] is None and ids["applies"] != "ended"
     cached = _list_counts_cache.get(count_key) if remembered else None
     if cached is not None:
         total, today = cached
@@ -541,9 +597,7 @@ async def _list_counts(
             scope=scope,
         )
         if remembered:
-            if len(_list_counts_cache) > 2048:
-                _list_counts_cache.clear()
-            _list_counts_cache[count_key] = (total, today)
+            _list_counts_cache.put(count_key, (total, today))
     return total, today
 
 
@@ -645,7 +699,7 @@ async def _list_by_score(
             evidence_count, recall_count, last_recalled_at,
             tags, entities, source_trace, sensitivity,
             verified_by, verified_sha256, content_sha256,
-            agent, user_id, session_id, redacted_at,
+            agent, user_id, session_id, actor, redacted_at,
             value_preview AS value,
             value_len > 2048 AS value_truncated
         FROM loom.memory FINAL
@@ -741,6 +795,7 @@ def _score_entry(r: dict[str, Any], refs: list[InstructionRef]) -> _MemoryListEn
         verification=_trust.row_verification(r),
         sensitivity=r.get("sensitivity") or "",
         instruction_refs=refs,
+        fact_scope_label=person_label(r["org"], r.get("tags") or [], r.get("actor") or ""),
     )
 
 

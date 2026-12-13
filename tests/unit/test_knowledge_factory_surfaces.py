@@ -117,10 +117,12 @@ def section(page: Path, heading: str) -> str:
 
 
 def case_modules(kf: Any) -> list[str]:
-    """The files that hold a case's stages or one of its opt-in stages."""
+    """The files that hold a case's stages or one of its opt-in stages, each once: an
+    opt-in stage held in the module of its case is in that module's table."""
     cases = kf.CASES.values()
     held = [case.module for case in cases if case.module]
-    return held + [file_name for case in cases for _, _, file_name in case.opt_in]
+    stages = [file_name for case in cases for _, _, file_name in case.opt_in]
+    return held + [file_name for file_name in stages if file_name not in held]
 
 
 def test_the_cases_page_lists_every_op_of_a_module_with_the_fields_it_sends() -> None:
@@ -148,14 +150,25 @@ def test_the_guide_lists_every_op_of_the_mcp_stage_with_the_fields_it_sends() ->
     needs = load_example(kf.MCP_MODULE).NEEDS
     over_mcp = section(GUIDE, "## Over MCP")
     assert listed_in(over_mcp) == {op: sorted(fields) for op, fields in needs.items()}
-    # Every module beside the entry is a case's, an opt-in stage's or the MCP stage's,
-    # so each is on a page.
-    modules = {*case_modules(kf), kf.MCP_MODULE}
+    # Every module beside the entry is a case's, an opt-in stage's, the MCP stage's or
+    # the agent mode's, so each is on a page.
+    modules = {*case_modules(kf), kf.MCP_MODULE, kf.AGENT_MODULE}
     assert {path.name for path in siblings()} == modules
     # The search goes through its own tool and every other op through `loom_op`.
     for row in surface_rows(over_mcp):
         op = row["Operation"].partition(" with ")[0].strip("`")
         assert row["MCP"] == ("`loom_search`" if op == "search.query" else "`loom_op`"), op
+
+
+def test_the_guide_lists_every_op_of_the_agent_mode_with_the_fields_it_sends() -> None:
+    kf = load_example()
+    needs = load_example(kf.AGENT_MODULE).NEEDS
+    with_a_command = section(GUIDE, "## With an agent command")
+    assert listed_in(with_a_command) == {op: sorted(fields) for op, fields in needs.items()}
+    # The audit log is not served over MCP, and an agent searches through its own tool.
+    for row in surface_rows(with_a_command):
+        op = row["Operation"].partition(" with ")[0].strip("`")
+        assert row["MCP"].startswith("none: ") == (op in ("audit.list", "memory.search")), op
 
 
 def test_a_section_ends_at_the_next_heading_of_its_level(tmp_path: Path) -> None:

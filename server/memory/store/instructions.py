@@ -16,12 +16,13 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch import statement_ceilings
-from server.core.ch_errors import error_code
+from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.instruction_lines import NIL_ID
 from server.memory.store.code_links import erasing_orgs
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -30,13 +31,10 @@ TABLE = "loom.memory_instruction_refs"
 # Rows `refs_for_repo` reads for one repository: far above any real repository, and a
 # bound on a read every sync and every hide of the repository makes.
 REFS_PER_REPO = 5_000
-# Rows of loom.memory the locate may read before it is refused (TOO_MANY_ROWS).
-LOCATE_MAX_ROWS = 10_000_000
-_TOO_MANY_ROWS = 158
 
 
 class LocateTooBroad(Exception):
-    """The locate of a repository's memories passed `LOCATE_MAX_ROWS` rows."""
+    """The locate of a repository's memories passed its row ceiling."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,19 +126,20 @@ async def locate_repo_keys(
     of a memory id's text, `uuid_prefix`), only keys whose memory id starts with one.
     No `FINAL`, so the `tags` bloom filter skips granules; a later version that dropped
     the tag is caught by the caller's head check. Raises `LocateTooBroad` past
-    `LOCATE_MAX_ROWS` rows read."""
+    `memory_instructions_locate_max_rows_to_read` rows read."""
     params: dict[str, Any] = {"org": org, "nss": list(namespaces), "repo": repo_tag, "cap": cap}
     prefix_clause = ""
     if prefixes:
         params["prefixes"] = list(prefixes)
         prefix_clause = "\n  AND substring(toString(memory_id), 1, 13) IN {prefixes:Array(String)}"
     sql = _LOCATE_SQL.format(prefixes=prefix_clause, scope=scope_and(scope, params))
+    ceiling = settings.memory_instructions_locate_max_rows_to_read
     try:
-        with statement_ceilings(max_rows_to_read=LOCATE_MAX_ROWS):
+        with statement_ceilings(max_rows_to_read=ceiling):
             rows = await (ch or _default_client()).query_all(sql, params)
     except Exception as e:
-        if error_code(e) == _TOO_MANY_ROWS:
-            raise LocateTooBroad(str(e)) from e
+        if error_code(e) == TOO_MANY_ROWS_CODE:
+            raise LocateTooBroad from e
         raise
     return [
         Located(

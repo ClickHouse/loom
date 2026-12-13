@@ -1,6 +1,6 @@
 # @clickhouse/loom — TypeScript SDK
 
-Typed client for [ClickHouse Loom](https://loom.clickhouse.com/docs/), a self-hosted server that gives AI agents shared long-term memory, document search and a code index. Every wire operation the server declares is a typed method here; the types are generated from the server's operation registry, so what the deployment serves is what the SDK types.
+Typed client for [ClickHouse Loom](https://loom.clickhouse.com/docs/), memory for coding agents, linked to your code. The server is self-hosted and stores shared long-term memory, documents and a code index. Every wire operation the server declares is a typed method here; the types are generated from the server's operation registry, so what the deployment serves is what the SDK types.
 
 ```bash
 npm install @clickhouse/loom
@@ -660,4 +660,4 @@ LOOM_BASE_URL=… LOOM_API_KEY=… LOOM_ORG=dev npm run test:integ   # against a
 python ../../scripts/codegen/sdk_ts_gen.py     # regenerate the types after a server change
 ```
 
-The package ships ESM (`dist/index.mjs`) and CommonJS (`dist/index.cjs`) with their own declaration files, has no side effects, and imports no Node built-in (it runs on `fetch`). `test/package/exports.test.ts` lists every runtime export; adding one is a deliberate API change. `src/types.test-d.ts` holds the type-level contract (what `call`, the group accessors and `Body<K>` infer and reject), checked by `vitest --typecheck` inside `npm test`. `prepublishOnly` runs both check scripts.
+The package ships ESM (`dist/index.mjs`) and CommonJS (`dist/index.cjs`) with their own declaration files, has no side effects, and imports no Node built-in (it runs on `fetch`). `test/package/root-exports.json` lists every runtime export and `test/package/exports.test.ts` checks both bundles against it; adding one is a deliberate API change. `src/types.test-d.ts` holds the type-level contract (what `call`, the group accessors and `Body<K>` infer and reject), checked by `vitest --typecheck` inside `npm test`. `prepublishOnly` runs both check scripts.

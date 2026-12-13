@@ -20,6 +20,7 @@ from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
     NotFoundError,
+    OrgRegistryRequiredError,
     OrgRegistryUnavailableError,
     PreconditionFailedError,
     ValidationError,
@@ -28,11 +29,13 @@ from server.identity.api.models_org import (
     Org,
     OrgClaimed,
     OrgCreateInput,
+    OrgDeleteInput,
     OrgGetInput,
     OrgListInput,
     OrgListOutput,
     OrgUpdateInput,
 )
+from server.identity.store import org_replica
 from server.memory.app.provenance import writer_actor
 from server.operations.base import Role
 from server.settings import settings
@@ -145,6 +148,30 @@ async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
         raise ValidationError(reason)
     answer = await org_claims.update_row(inp.name, inp.version, actor, display_name=shown)
     return _with_claim(answer, "")
+
+
+async def handle_delete(inp: OrgDeleteInput) -> Org:
+    """Start the deletion of a suspended org: it moves to `deleting`, and the org_delete
+    job of its cell (with no router, of the deployment) erases its rows and moves it to
+    `deleted` (docs/architecture/cells.md, "Deleting an org"). A resend answers the
+    deletion under way."""
+    actor = _admin()
+    reason = inp.reason.strip()
+    if inp.immediate and not reason:
+        raise ValidationError("an immediate delete states its reason")
+    # On a cell a deleted org has no live registry row, which only a required registry
+    # refuses.
+    if not org_admins.local() and (await org_replica.registry_state()).required_at is None:
+        raise OrgRegistryRequiredError(
+            f"cell {settings.cell!r}'s org registry is not required yet, so it would serve a "
+            "deleted org: make it required first"
+        )
+    grace_s = settings.org_delete_grace_days * 86400
+    # The directory writes the audit row with the state, so a resend writes none.
+    row = await org_claims.org_directory().delete(
+        inp.name, actor, grace_s=grace_s, immediate=inp.immediate, reason=reason
+    )
+    return _org(row)
 
 
 async def _remove_admin(name: str, version: int, subject: str, actor: str) -> dict[str, Any]:

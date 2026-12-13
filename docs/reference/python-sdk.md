@@ -229,6 +229,14 @@ process.
   the time fields sent): the server that answered did not read the time field and
   served today's state, as an older build does during a rolling upgrade. The error
   is retryable; `Agent.call` and `Transport.post` raise it too.
+- **Writing over the revision you read.** `knowledge.add`, `knowledge.upsert` and
+  `knowledge.delete` take `expected_revision=`, sent only when given; a
+  `knowledge.bulk_add` entry carries it as a key. A write stores only over that live
+  revision and answers `outcome`: `conflict` stored nothing
+  ([concurrent edits](../features/knowledge.md#concurrent-edits)). An answer that shows a
+  field the call sent was not applied raises `NotAppliedError`, and `OlderReplicaError`
+  for `expected_revision`: an older build stored the write without the check. `Agent.call`
+  and `Transport.post` raise them too.
 
 ### Typed shapes
 
@@ -316,7 +324,16 @@ What an agent framework holds between turns:
   its `run_id` on the writes inside and labels every call inside with it (the
   `X-Loom-Run-Id` header, not a filter, so a call to an op whose input has no `run_id`
   is recorded under the run too), and on exit credits the keys a
-  non-abstained `memory.ask` cited as the run's `memories_used`. A run id that is not a
+  non-abstained `memory.ask` cited as the run's `memories_used`. The scope keeps the
+  version of each key where it knows one: the one the answer named for a cited key
+  (`memory_key_versions`), or the `version` of a hit passed to `used()`, which takes a
+  key or a hit (a mapping with `memory_key` and `version`). The first version recorded
+  for a key stays, and an absent, zero or non-numeric version is unknown. On exit it
+  sends `used_versions` as decimal text beside the keys it sends, `"0"` for a key with
+  no version, and leaves the field out when no key has one.
+  `bot.run.complete(run_id, memories_used=[...], used_versions=[...])` sends the same
+  list for a run closed by hand: one entry for each key, 0 for unknown
+  ([the version a report names](../features/runs.md#the-version-a-report-names)). A run id that is not a
   header value (a character outside printable ASCII) is not sent as the header, and a
   call whose body carries no `run_id` goes out unlabelled. Once the scope's
   `delivered(*keys)` names the keys the client put in front of the model, only the used
@@ -440,6 +457,9 @@ whose body has neither, or one the SDK raised itself:
 - a request that could not be sent (code `NETWORK`) is not retryable on any op: `input`
   for one httpx will not send (an invalid header), `dependency` for a proxy refusal;
 - a 2xx whose body is not a JSON object (`INVALID_RESPONSE`) is `internal`;
+- a 2xx answer that did not apply a field the call sent (`NotAppliedError`) is
+  `dependency`, retryable only when the call stored nothing: another replica may know the
+  field, but a write was already made without it;
 - a `base_url` that is not an http(s) URL with a host is refused when the transport is
   built, with an `input` `LoomError`, not retryable;
 - an error raised before sending is `dependency` and retryable when a service the SDK
@@ -466,7 +486,7 @@ whose body has neither, or one the SDK raised itself:
 | `AuthInvalid`          | `AUTH_INVALID`; status 401                                                      |                                                                                                                                              |
 | `AuthInsufficient`     | `AUTH_INSUFFICIENT`; status 403                                                 |                                                                                                                                              |
 | `NotFound`             | `RESOURCE_NOT_FOUND`; status 404                                                |                                                                                                                                              |
-| `PreconditionFailed`   | `PRECONDITION_FAILED`; status 409, 412 without a known code                     | `.current_sha256`: a write retries without re-reading; `memory.verify` and a definition approval read again first                            |
+| `PreconditionFailed`   | `PRECONDITION_FAILED`; status 409, 412 without a known code                     | `.current_sha256`: a write retries with it; empty for a `high` row, read by key; `memory.verify` and a definition approval read again first  |
 | `IdempotentConflict`   | `IDEMPOTENT_CONFLICT`                                                           |                                                                                                                                              |
 | `WrongCell`            | `WRONG_CELL`                                                                    | subclass of `PreconditionFailed`; `.org` and `.cell` (the org's cell, or ''): look its host up with the router's `GET /cells/lookup`         |
 | `BackendUnavailable`   | `BACKEND_UNAVAILABLE`, any 5xx, and `NETWORK` (no response)                     | `cannot reach <base_url>: …`, `no response from <base_url>: …` (a write that broke off, a timeout), or `response from <base_url> cut off: …` |
@@ -477,6 +497,8 @@ whose body has neither, or one the SDK raised itself:
 | `IdempotentInProgress` | `IDEMPOTENT_IN_PROGRESS`                                                        | subclass of `BackendUnavailable`; `.retry_after_s`; retried by the transport                                                                 |
 | `LoomError`            | any other code on any other status (423 `LOCKED`, …), and `OVERRIDE_NOT_STORED` | match on `.code`; a 409 `PINNED_CONFLICT` is a `PreconditionFailed`                                                                          |
 | `LoomError`            | `INVALID_RESPONSE`                                                              | a 2xx body that is not a JSON object                                                                                                         |
+| `NotAppliedError`      | `NOT_APPLIED`                                                                   | a 2xx answer that shows a field the call sent was not applied; `.fields` (`.field` the first), `.stored`; retryable only when nothing stored |
+| `OlderReplicaError`    | `GUARD_NOT_APPLIED`                                                             | subclass of `NotAppliedError`; a write sent `expected_revision` and was stored without the check: read the document back                     |
 
 A model call the inference gateway refused for its identity raises `AuthInsufficient`
 with code `MODEL_CALL_REFUSED` (403, never retried). One it asked to wait raises
@@ -490,7 +512,8 @@ are not fixed by resending; match on `.code`.
 
 `loom` re-exports `LoomError`, `ValidationError`, `AuthInvalid`,
 `AuthInsufficient`, `NotFound`, `PreconditionFailed`, `IdempotentConflict`, `WrongCell`,
-`BackendUnavailable` and `RateLimited`, with the two codes
+`BackendUnavailable`, `RateLimited`, `PastTimeNotAnswered`, `NotAppliedError` and
+`OlderReplicaError`, with the two codes
 `NETWORK_ERROR_CODE` and `INVALID_RESPONSE_CODE`; `Overloaded`,
 `BackendTimeout`, `SchemaPending` and `IdempotentInProgress` import from `loom.errors`. What each server
 code means and what to do about it is in the [errors reference](./errors.md).

@@ -29,6 +29,7 @@ from server.core.schema import pg_migrate
 from server.erasure.store.steps_pg import PG_CENSUS, PG_NAMESPACE_ONLY, PG_NO_MEMORY_CONTENT
 from server.memory.api.models_bulk import MemoryBulkSetOutput
 from server.memory.app import pg_admission
+from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
 from server.memory.store.pg_publish import ClaimExpired
@@ -259,6 +260,7 @@ def test_a_set_gap_never_clears_a_change_to_one_of_its_peers() -> None:
         reach=0.3,
         peer_ids={str(far["memory_id"])},
         user_id="-",
+        write_scope=EVERYWHERE_KEY,
     )
     assert not check([far])
 
@@ -280,6 +282,7 @@ def test_a_moves_set_gap_clears_a_commit_to_the_key_it_renames() -> None:
             reach=0.3,
             peer_ids=set(),
             user_id="-",
+            write_scope=EVERYWHERE_KEY,
         )
 
     with conflicts.renaming("old"):
@@ -303,6 +306,7 @@ def test_a_set_gap_for_a_named_user_ignores_another_users_unpinned_row() -> None
             reach=0.3,
             peer_ids=set(),
             user_id=user,
+            write_scope=EVERYWHERE_KEY,
         )
         return gap([near])
 
@@ -313,14 +317,17 @@ def test_a_set_gap_for_a_named_user_ignores_another_users_unpinned_row() -> None
 def test_a_named_users_peers_keep_only_its_rows_and_every_pinned_one() -> None:
     from server.memory.app.conflicts import could_be_peer, trim_peers
 
-    alices = {**_row("a1", user_id="alice"), "dist": 0.1}
-    alices_pin = {**_row("a2", user_id="alice", pinned=1), "dist": 0.2}
-    bobs = {**_row("b1", user_id="bob"), "dist": 0.3}
-    assert not could_be_peer(alices, "bob") and could_be_peer(alices, "-")
-    assert could_be_peer(alices_pin, "bob") and could_be_peer(bobs, "bob")
-    kept = trim_peers([alices, alices_pin, bobs], "bob")
+    every = {"scope_tags": [], "tags": []}
+    alices = {**_row("a1", user_id="alice"), "dist": 0.1, **every}
+    alices_pin = {**_row("a2", user_id="alice", pinned=1), "dist": 0.2, **every}
+    bobs = {**_row("b1", user_id="bob"), "dist": 0.3, **every}
+    ew = EVERYWHERE_KEY
+    assert not could_be_peer(alices, "bob", ew) and could_be_peer(alices, "-", ew)
+    assert could_be_peer(alices_pin, "bob", ew) and could_be_peer(bobs, "bob", ew)
+    kept = trim_peers([alices, alices_pin, bobs], "bob", ew)
     assert [r["memory_key"] for r in kept] == ["b1", "a2"]
-    assert len(trim_peers([alices, alices_pin, bobs], "-")) == 3  # a write with no user: every row
+    # a write with no user: every row
+    assert len(trim_peers([alices, alices_pin, bobs], "-", ew)) == 3
 
 
 def test_every_postgres_table_is_classified_for_erasure() -> None:
@@ -2170,17 +2177,21 @@ async def test_a_guard_reads_the_blacklist_again_when_another_replica_changed_it
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The write captured a policy generation the cache was not loaded at: the guard
-    reloads before it checks, whatever the cache's own refresh interval says."""
+    reloads before it checks, whatever the cache's own staleness says, and neither the
+    check nor the reload reads the watermark."""
     from server.memory.app import blacklist_guard
 
-    loads: list[int] = []
+    loads: list[bool] = []
+    checks: list[bool] = []
 
-    async def _refresh() -> None:
-        loads.append(1)
+    async def _refresh(*, watermark: bool = True) -> None:
+        loads.append(watermark)
 
-    async def _fresh() -> bool:
+    async def _fresh(*, watermark: bool = True) -> bool:
+        checks.append(watermark)
         return False
 
+    monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(blacklist_guard, "_refresh_cache", _refresh)
     monkeypatch.setattr(blacklist_guard, "_is_stale", _fresh)
     monkeypatch.setattr(blacklist_guard, "_covered", {})
@@ -2188,7 +2199,8 @@ async def test_a_guard_reads_the_blacklist_again_when_another_replica_changed_it
     await blacklist_guard._ensure_loaded({("o", "*"): 3})
     await blacklist_guard._ensure_loaded({("o", "*"): 4})
     await blacklist_guard._ensure_loaded(None)
-    assert len(loads) == 2
+    assert loads == [False, False]
+    assert checks == [False, True]  # a write without generations keeps the watermark
 
 
 def _hit(key: str, *, user: str | None = "u", version: int = 5, source: str = "fact") -> Any:
@@ -2294,7 +2306,10 @@ async def test_a_hit_made_from_a_chunk_is_judged_by_its_row_and_its_chunk(
     from server.settings import settings
 
     monkeypatch.setattr(settings, "storage_authority", "postgres")
-    live = {("n", "a", "u", "s1", "long", "", 7), ("n", "a", "u", "s1", "long", "semantic", 7)}
+    live = {
+        ("n", "a", "u", "s1", "long", "", 7, ""),
+        ("n", "a", "u", "s1", "long", "semantic", 7, ""),
+    }
     asked: list[Any] = []
 
     async def _live(org: str, ids: list[Any]) -> set[Any]:
@@ -2345,6 +2360,47 @@ async def test_a_hit_made_from_a_chunk_is_judged_by_its_row_and_its_chunk(
         ("s1", "long", "semantic"),
         ("s2", "long", ""),
     ]
+
+
+async def test_a_hit_is_judged_by_the_content_hash_its_document_carries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hit's document hash goes to the authority with its version, so the document of
+    a commit the authority lost is refused though the journal holds an older revision
+    under its version. A hit showing a chunk's passage is judged by the chunk, and a
+    value that is no content hash is not sent."""
+    from server.memory.app.search import pg_validation
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    head, lost = "a" * 64, "b" * 64
+    asked: list[Any] = []
+
+    async def _live(org: str, ids: list[Any]) -> set[Any]:
+        asked.extend(ids)
+        return {i for i in ids if i[7] != lost}
+
+    async def _heads(org: str, ids: list[Any]) -> dict[Any, Any]:
+        return {i: [("the long value", "semantic")] for i in ids}
+
+    monkeypatch.setattr(pg_memory, "live_versions", _live)
+    monkeypatch.setattr(pg_memory, "chunk_heads", _heads)
+    monkeypatch.setattr(
+        pg_validation, "set_chunk_identities", lambda v, t, k, at_least=0: {(0, "sha")}
+    )
+    hits = [_hit(key) for key in ("held", "lost", "unhashed", "placeholder", "lifted")]
+    hits[0]._row_content_sha256 = head
+    hits[1]._row_content_sha256 = lost
+    hits[3]._row_content_sha256 = "0"
+    hits[4]._row_content_sha256, hits[4]._row_chunk = lost, ("a", "u", 0, "sha")
+    assert await pg_validation.stale_flags("o", "n", hits) == [False, True, False, False, False]
+    assert {i[4]: i[7] for i in asked} == {
+        "held": head,
+        "lost": lost,
+        "unhashed": "",
+        "placeholder": "",
+        "lifted": "",
+    }
 
 
 def test_a_parked_page_keeps_what_its_hits_are_checked_by(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2513,6 +2569,74 @@ async def test_a_parked_page_keeps_each_hits_chunk_and_version(
     (back,), _, _ = await _parked_slice(_page_input(1), payload, 0, {"n"})
     assert (back._row_version, back._row_chunk) == (42, ("a", "u", 3, "sha"))
     assert "row_version" not in back.model_dump() and back.version == 0
+
+
+@pytest.mark.parametrize("held_when_parked", [True, False])
+@pytest.mark.asyncio
+async def test_a_later_page_drops_a_hit_whose_document_hash_is_not_its_heads(
+    monkeypatch: pytest.MonkeyPatch, held_when_parked: bool
+) -> None:
+    """A parked hit keeps the content hash of its document's row, and a later page serves
+    it only while the head that page reads holds that hash. The document of a commit the
+    authority lost is dropped and counted, whether its key's head is an older revision
+    or holds another body under the document's version. A page parked after the loss
+    holds only the first: the head read at parking keeps a hit whose head holds another
+    body under its version off the page, uncounted. The journal alone passes all of
+    them: it holds a revision at or below each document's version."""
+    from server.core import pg
+    from server.memory.app.search import guidance
+    from server.memory.app.search.output import _parked_slice
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    head, lost = "a" * 64, "b" * 64
+    # Per key: its document's version and hash, and its head's version after the loss.
+    docs = {"held": (9, head, 9), "older": (9, lost, 5), "reused": (9, lost, 9)}
+
+    async def _live(org: str, ids: list[Any]) -> set[Any]:
+        return {i for i in ids if i[7] in ("", head)}
+
+    async def _chunks(org: str, ids: list[Any]) -> dict[Any, Any]:
+        return {}
+
+    def _heads(*, after_the_loss: bool) -> Any:
+        async def read(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+            held = {k: docs[k[-1]] for k in keys}
+            return {
+                k: {
+                    "version": at if after_the_loss else version,
+                    "content_sha256": head if after_the_loss else sha,
+                    "status": "active",
+                }
+                for k, (version, sha, at) in held.items()
+            }
+
+        return read
+
+    async def _unknown(org: str, rows: list[Any]) -> list[str]:
+        return ["unknown"] * len(rows)
+
+    monkeypatch.setattr(pg_memory, "live_versions", _live)
+    monkeypatch.setattr(pg_memory, "chunk_heads", _chunks)
+    monkeypatch.setattr(guidance, "guidance_code_states", _unknown)
+    monkeypatch.setattr(guidance, "guidance_source_states", _unknown)
+    hits = []
+    for key, (version, sha, _) in docs.items():
+        hit = _hit(key, version=version)
+        hit._row_content_sha256 = sha
+        hits.append(hit)
+    # The tail as a search parks it: after the head read that records what it served.
+    monkeypatch.setattr(guidance, "guidance_heads", _heads(after_the_loss=not held_when_parked))
+    tail = await guidance.attach_search_guidance(_page_input(3), hits, snapshot_only=True)
+    payload = _parked_page(tail)
+    parked = {row["memory_key"]: row["guidance_content_sha256"] for row in payload["hits"]}
+    # A head that holds another body under the document's version refuses it at parking.
+    lost_keys = ["older", "reused"] if held_when_parked else ["older"]
+    assert parked == {"held": head} | dict.fromkeys(lost_keys, lost)
+
+    monkeypatch.setattr(guidance, "guidance_heads", _heads(after_the_loss=True))
+    served, nxt, dropped = await _parked_slice(_page_input(3), payload, 0, {"n"})
+    assert [h.memory_key for h in served] == ["held"]
+    assert (nxt, dropped) == (-1, len(lost_keys))
 
 
 @pytest.mark.asyncio
@@ -2910,13 +3034,76 @@ async def test_a_trace_leaves_out_the_candidates_the_authority_no_longer_serves(
             content_excerpt=k,
             distance=0.1,
             version=7,
+            content_sha256="c" * 64,
             identity=("a", "u", "s"),
         )
         for k in ("kept", "gone")
     ]
     out = await trace._served(SimpleNamespace(org="o", namespace="n"), hits)
     assert [h.memory_key for h in out] == ["kept"]
-    assert [(h._row_identity, h.version) for h in seen] == [(("a", "u", "s"), 7)] * 2
+    assert [(h._row_identity, h.version, h._row_content_sha256) for h in seen] == [
+        (("a", "u", "s"), 7, "c" * 64)
+    ] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_trace_leaves_out_the_document_of_a_rewrite_the_authority_lost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The trace's statement reads each candidate's content hash and the check sends it
+    to the authority, so ClickHouse's document of a lost rewrite is left out though the
+    journal holds an older revision under its version."""
+    from server.memory.app.retrieval import SearchQuery, vector_search_trace
+    from server.memory.app.search import trace
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    head, lost = "a" * 64, "b" * 64
+    asked: list[Any] = []
+
+    async def _live(org: str, ids: list[Any]) -> set[Any]:
+        asked.extend(ids)
+        return {i for i in ids if i[7] != lost}
+
+    async def _heads(org: str, ids: list[Any]) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(pg_memory, "live_versions", _live)
+    monkeypatch.setattr(pg_memory, "chunk_heads", _heads)
+
+    class _Ch:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return [
+                {
+                    "memory_key": key,
+                    "memory_type": "semantic",
+                    "content_excerpt": key,
+                    "status": "active",
+                    "version": 7,
+                    "content_sha256": sha,
+                    "agent": "a",
+                    "user_id": "u",
+                    "session_id": "s",
+                    "distance": 0.1,
+                    "entity_boost": 0.0,
+                    "rank_score": 0.9,
+                }
+                for key, sha in (("held", head), ("rewritten", lost))
+            ]
+
+    q = SearchQuery(
+        org="o",
+        namespace="n",
+        scope="private",
+        agent="a",
+        embedding_model="m",
+        query_vec=[0.1] * 8,
+        top_k=10,
+    )
+    hits = await vector_search_trace(q, ch=_Ch())
+    out = await trace._served(SimpleNamespace(org="o", namespace="n"), hits)
+    assert [h.memory_key for h in out] == ["held"]
+    assert {i[4]: i[6:] for i in asked} == {"held": (7, head), "rewritten": (7, lost)}
 
 
 @pytest.mark.asyncio
@@ -4013,7 +4200,7 @@ async def test_a_verdict_is_never_reached_against_an_erased_peer(
 
     monkeypatch.setattr(pg_memory, "erased_ids", _erased)
     rows = [{"memory_id": gone}, {"memory_id": kept}]
-    assert await conflicts._without_erased("o", "n", rows) == [{"memory_id": kept}]
+    assert await conflicts.without_erased("o", "n", rows) == [{"memory_id": kept}]
 
 
 def _delivery_pass(monkeypatch: pytest.MonkeyPatch, publish: Any) -> dict[str, list[Any]]:
@@ -5948,7 +6135,13 @@ async def test_an_expiry_pass_leaves_a_moved_head_for_the_next_one(
     batches: list[list[str]] = []
 
     async def _over_heads(
-        rows: list[dict[str, Any]], read: Any, *, ch: Any, exact: bool, on_commit: Any
+        rows: list[dict[str, Any]],
+        read: Any,
+        *,
+        ch: Any,
+        exact: bool,
+        on_commit: Any,
+        landed: Any,
     ) -> None:
         assert exact
         batches.append([r["memory_key"] for r in rows])
@@ -5990,7 +6183,13 @@ async def test_an_expiry_batch_refused_again_is_left_whole_for_the_next_pass(
     monkeypatch.setattr(settings, "storage_authority", "postgres")
 
     async def _always_moved(
-        rows: list[dict[str, Any]], read: Any, *, ch: Any, exact: bool, on_commit: Any
+        rows: list[dict[str, Any]],
+        read: Any,
+        *,
+        ch: Any,
+        exact: bool,
+        on_commit: Any,
+        landed: Any,
     ) -> None:
         assert exact
         raise pg_memory.AdmissionContendedError("the memory changed while it was read")
@@ -8315,7 +8514,9 @@ async def test_absorb_rejoins_a_gap_row_only_for_a_write_it_could_be_a_peer_of(
 ) -> None:
     """A commit of Alice's unpinned row inside the reach joins the peers of a write with no
     user, and is no peer of Bob's write, as on the verdict's first round."""
-    alices = _row("hers", user_id="alice", value="Prefers aisle seats", run_id="-", valid_at=None)
+    alices = _row(
+        "hers", user_id="alice", value="Prefers aisle seats", run_id="-", valid_at=None, tags=[]
+    )
     pg_admission.remember(identity_key(alices), 1, [1.0, 0.0])
 
     async def gap(*_a: object) -> tuple[int, list[dict[str, object]]]:
@@ -8339,6 +8540,7 @@ async def test_absorb_rejoins_a_gap_row_only_for_a_write_it_could_be_a_peer_of(
             max_distance=0.3,
             peers=[],
             user_id=user,
+            write_scope=EVERYWHERE_KEY,
         )
         assert out is not None
         return [str(r["memory_key"]) for r in out[1]]
@@ -8354,7 +8556,7 @@ async def test_absorb_leaves_out_a_commit_to_the_key_a_move_renames(
     destination write, which would merge into it; it joins those of any other write."""
     from server.memory.app import conflicts
 
-    old = _row("old", value="Prefers aisle seats", run_id="-", valid_at=None)
+    old = _row("old", value="Prefers aisle seats", run_id="-", valid_at=None, tags=[])
     pg_admission.remember(identity_key(old), 1, [1.0, 0.0])
 
     async def gap(*_a: object) -> tuple[int, list[dict[str, object]]]:
@@ -8378,6 +8580,7 @@ async def test_absorb_leaves_out_a_commit_to_the_key_a_move_renames(
             max_distance=0.3,
             peers=[],
             user_id="-",
+            write_scope=EVERYWHERE_KEY,
         )
         assert out is not None
         return [str(r["memory_key"]) for r in out[1]]
@@ -8486,7 +8689,10 @@ async def test_the_delivery_worker_sends_the_refused_list_and_takes_nothing_gate
         sent.append(list(refused))
         return []
 
-    async def _claim_outbox(limit: int, *, refused: list[str]) -> tuple[list[object], int, float]:
+    async def _claim_outbox(
+        limit: int, *, refused: list[str], org: str | None = None
+    ) -> tuple[list[object], int, float]:
+        assert org is None
         sent.append(list(refused))
         return [], 0, 0.0
 

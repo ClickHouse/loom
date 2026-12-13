@@ -1028,6 +1028,36 @@ async def overlay_for_namespace(repo: Any, org: str, ns: str, pr_number: int) ->
     )
 
 
+class PrTips(NamedTuple):
+    """An open PR's head on the mirror and its merge base with the indexed branch's tip:
+    the range `load_pr_overlay` reads."""
+
+    head_sha: str
+    base_sha: str  # '' when the mirror lacks the branch or the histories are unrelated
+
+
+async def open_pr_tips(cfg: Any, pr_number: int) -> PrTips | None:
+    """`PrTips` of PR `pr_number` from the namespace's mirror as it stands: two git reads,
+    no clone, fetch or overlay build, so a caller can key a result on the PR's range
+    before it loads the overlay. None without a mirror here, without the PR's head ref,
+    or when git fails: the overlay's own load answers then."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.mirrors import history_dir
+
+    git_dir, gap = await history_dir(cfg, clone=False)
+    if gap:
+        return None
+    pull, branch = gitrepo.pull_head_ref(pr_number), f"refs/heads/{cfg.git_branch}"
+    try:
+        tips = await gitrepo.ref_tips(git_dir, pull, branch)
+        head, tip = tips.get(pull, ""), tips.get(branch, "")
+        base = await gitrepo.merge_base(git_dir, head, tip) if head and tip else ""
+    except gitrepo.GitError as e:
+        logger.info("pr_overlay: tips of PR %s not read: %s", pr_number, e)
+        return None
+    return PrTips(head, base) if head else None
+
+
 __all__ = [
     "HEAD_MOVED",
     "HEAD_NOT_IN_MIRROR",
@@ -1042,6 +1072,7 @@ __all__ = [
     "OverlaySymbol",
     "PostImage",
     "PrOverlay",
+    "PrTips",
     "classify_symbols",
     "cut_diff",
     "diff_paths",
@@ -1050,6 +1081,7 @@ __all__ = [
     "merge_edge_rows",
     "merge_name_table",
     "new_side_hunks",
+    "open_pr_tips",
     "overlay_for_namespace",
     "overlay_off",
     "parsable_paths",

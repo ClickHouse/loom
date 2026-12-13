@@ -1,10 +1,17 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ConversationHit, ConversationThreadDetail, ConversationThreadSummary, MemoryListResponse } from "../api";
+import type {
+  ConversationHit,
+  ConversationThreadDetail,
+  ConversationThreadSummary,
+  ConversationWindow,
+  MemoryListResponse,
+} from "../api";
 import { useStore } from "../lib/state";
 import { Conversations } from "./Conversations";
 import { ConfirmViewport } from "../components/ConfirmDialog";
+import { ToastViewport } from "../components/Toast";
 import { must } from "../test/must";
 
 // Conversations stays mounted while threads open and close and while the namespace
@@ -19,6 +26,8 @@ const searchConversations = vi.fn();
 const getNamespace = vi.fn();
 const setConversationLogging = vi.fn();
 const listConversationMessages = vi.fn();
+const deleteThread = vi.fn();
+const getConversationWindow = vi.fn<typeof import("../api").getConversationWindow>();
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
@@ -30,6 +39,8 @@ vi.mock("../api", async (importOriginal) => {
     getNamespace: (...args: unknown[]) => getNamespace(...args),
     setConversationLogging: (...args: unknown[]) => setConversationLogging(...args),
     listConversationMessages: (...args: unknown[]) => listConversationMessages(...args),
+    deleteThread: (...args: unknown[]) => deleteThread(...args),
+    getConversationWindow: (...args: Parameters<typeof actual.getConversationWindow>) => getConversationWindow(...args),
   };
 });
 const roleHere = vi.hoisted(() => ({ role: "admin" as "admin" | "writer" | "viewer", loading: false }));
@@ -102,13 +113,36 @@ const noMemories: MemoryListResponse = { entries: [], truncated: false, total: 0
 const hit = (thread_id: string, content_excerpt: string): ConversationHit => ({
   thread_id,
   msg_id: `${thread_id}-m1`,
-  role: "user",
+  said: "user",
   content_excerpt,
   ts: new Date().toISOString(),
 });
 
+/** Turns 4 to 6 of a session read around its turn 5, as conversation.get answers a ref. */
+const window5 = (thread_id: string, over: Partial<ConversationWindow> = {}): ConversationWindow => ({
+  found: true,
+  thread_id,
+  title: "",
+  source: "conversation",
+  namespace: "ns-a",
+  deletable: false,
+  turns: [4, 5, 6].map((n) => ({
+    ref: `session:${thread_id}#${n}`,
+    said: n % 2 === 0 ? "assistant" : "user",
+    ts: new Date().toISOString(),
+    by: "",
+    content: `turn ${n} of ${thread_id}`,
+    truncated: false,
+  })),
+  ...over,
+});
+
 const setNamespace = (namespace: string) =>
   useStore.setState({ identity: { org: "dev", namespace, agent: "loom-ui" } });
+
+// A test that opens a hit's turns leaves `?ref=` in the address, which the next test's mount
+// would open.
+beforeEach(() => history.replaceState(null, "", "/conversations"));
 
 describe("Conversations: answers follow the current thread and namespace", () => {
   beforeEach(() => {
@@ -224,6 +258,42 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     expect(screen.queryByText("late hit")).toBeNull();
     expect(screen.queryByLabelText("Searching transcripts")).toBeNull();
     expect(screen.getByText("Title A")).toBeInTheDocument();
+  });
+
+  // Fails when a kept turn opens the replay: its session has no thread, so the replay would
+  // say it was deleted. It opens the turns around it instead, which offer no whole thread.
+  it("opens a kept turn's hit at its ref, with no whole thread to open", async () => {
+    listConversationThreads.mockResolvedValue({ threads: [] });
+    getNamespace.mockResolvedValue({ conversation_logging_enabled: false });
+    searchConversations.mockResolvedValueOnce({
+      hits: [
+        {
+          ...hit("session-k", "the retry budget lives in settings"),
+          source: "evidence",
+          ref: "session:session-k#5",
+        },
+      ],
+    });
+    getConversationWindow.mockResolvedValueOnce(window5("session-k", { source: "evidence" }));
+    listMemories.mockResolvedValue(noMemories);
+
+    render(<Conversations />);
+    const box = screen.getByLabelText("Search conversation transcripts");
+    fireEvent.change(box, { target: { value: "retry" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByText("Kept for memories; this session was not recorded.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^You the retry budget lives in settings/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("turn 5 of session-k")).toBeInTheDocument();
+    const [scope, ref, opts] = must(getConversationWindow.mock.calls[0], "the ref read");
+    expect(scope).toMatchObject({ org: "dev", namespace: "ns-a" });
+    expect(ref).toBe("session:session-k#5");
+    expect(opts).toMatchObject({ window: 10 });
+    // The hit's turn, the middle one, is the one ringed.
+    const ringed = [...dialog.querySelectorAll("[data-highlighted]")].map((el) => el.textContent);
+    expect(ringed).toEqual([expect.stringContaining("turn 5 of session-k")]);
+    expect(within(dialog).queryByRole("button", { name: "Open the whole thread" })).toBeNull();
+    expect(getConversationThread).not.toHaveBeenCalled();
   });
 
   it("opens a hit from another namespace in that namespace", async () => {
@@ -344,7 +414,8 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     getNamespace.mockResolvedValue({ conversation_logging_enabled: logging });
     listMemories.mockResolvedValue(noMemories);
     render(<Conversations />);
-    expect(await screen.findByRole("heading", { name: "No conversations yet in this namespace" })).toBeInTheDocument();
+    const title = logging ? "No conversations yet in this namespace" : "No recorded conversations";
+    expect(await screen.findByRole("heading", { name: title })).toBeInTheDocument();
   };
 
   it("draws no empty state while the recording read is out", async () => {
@@ -419,9 +490,13 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     }
   });
 
-  it("with recording off, points whoever may set it at the switch, and offers no connect", async () => {
+  it("with recording off, says kept turns are searchable, points whoever may set it at the switch, and offers no connect", async () => {
     await emptyWith(false);
-    expect(await screen.findByText(/It is off here: turn on Record conversations above/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        "Turns kept for memories can still be searched above. To keep every turn, turn on Record conversations.",
+      ),
+    ).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Record conversations" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Connect an agent" })).toBeNull();
   });
@@ -449,9 +524,7 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     });
     try {
       await emptyWith(false);
-      expect(
-        await screen.findByText(/It is off here; an admin of this namespace can turn it on\./),
-      ).toBeInTheDocument();
+      expect(await screen.findByText("Turns kept for memories can still be searched above.")).toBeInTheDocument();
       // The switch stays in view, off-limits, and its info button says what setting it needs.
       const sw = screen.getByRole("switch", { name: "Record conversations" });
       expect(sw).toBeDisabled();
@@ -474,7 +547,12 @@ describe("Conversations: answers follow the current thread and namespace", () =>
       getNamespace.mockResolvedValue({ conversation_logging_enabled: false, own: true });
       setConversationLogging.mockResolvedValue({});
       listMemories.mockResolvedValue(noMemories);
-      render(<Conversations />);
+      render(
+        <>
+          <Conversations />
+          <ToastViewport />
+        </>,
+      );
       const sw = await screen.findByRole("switch", { name: "Record conversations" });
       expect(sw).toBeEnabled();
       expect(sw).not.toHaveAccessibleDescription();
@@ -484,7 +562,7 @@ describe("Conversations: answers follow the current thread and namespace", () =>
       await user.hover(about);
       await waitFor(() =>
         expect(about).toHaveAccessibleDescription(
-          "When off, new conversation turns are not stored for this namespace.",
+          "Off: Loom keeps only the prompts and replies it learns memories from, searchable by words. On: every turn, with titles, searchable by meaning.",
         ),
       );
       await user.unhover(about);
@@ -496,6 +574,8 @@ describe("Conversations: answers follow the current thread and namespace", () =>
       fireEvent.click(sw);
       await waitFor(() => expect(setConversationLogging).toHaveBeenCalledTimes(2));
       expect(setConversationLogging.mock.calls[1][1]).toBe(false);
+      // Off still keeps the turns Loom learns memories from, and the toast says so.
+      expect(await screen.findByText("Recording off: new turns are kept only for memories")).toBeInTheDocument();
     } finally {
       roleHere.role = "admin";
     }
@@ -540,7 +620,7 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     await user.hover(about);
     await waitFor(() =>
       expect(about).toHaveAccessibleDescription(
-        "When off, new conversation turns are not stored for this namespace. When on, it records everyone's coding sessions (prompts and text replies, secrets removed), and its members can search them.",
+        "Off: Loom keeps only the prompts and replies it learns memories from, searchable by words. On: every turn, with titles, searchable by meaning. When on, it records everyone's coding sessions (prompts and text replies, secrets removed), and its members can search them.",
       ),
     );
     await user.unhover(about);
@@ -621,7 +701,7 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     getNamespace.mockResolvedValue({ conversation_logging_enabled: true });
     const now = new Date().toISOString();
     searchConversations.mockResolvedValueOnce({
-      hits: [{ thread_id: "thread-s", msg_id: "1", role: "user", content_excerpt: "ship the fix", ts: now }],
+      hits: [{ thread_id: "thread-s", msg_id: "1", said: "user", content_excerpt: "ship the fix", ts: now }],
     });
     getConversationThread.mockResolvedValue({
       ...detail("thread-s", "Title S"),
@@ -638,7 +718,7 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     fireEvent.change(box, { target: { value: "ship" } });
     fireEvent.keyDown(box, { key: "Enter" });
     // The hit line, not the row's title (an untitled thread is named by what the user said).
-    fireEvent.click(await screen.findByRole("button", { name: /^User ship the fix$/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^You ship the fix/ }));
     await screen.findAllByText("plan the fix");
     const ringed = [...document.querySelectorAll("[data-highlighted]")].map((el) => el.textContent);
     expect(ringed).toHaveLength(1);
@@ -656,6 +736,298 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     await screen.findByText("Title A");
     fireEvent.keyDown(document.body, { key: "/" });
     expect(box).not.toHaveFocus();
+  });
+});
+
+describe("Conversations: search by words, an exact phrase or meaning", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useStore.setState({
+      authed: true,
+      whoami: { authenticated: false },
+      identity: { org: "dev", namespace: "ns-a", agent: "loom-ui" },
+      view: "sessions",
+    });
+    listConversationThreads.mockResolvedValue({ threads: [] });
+    getNamespace.mockResolvedValue({ conversation_logging_enabled: true });
+    listMemories.mockResolvedValue(noMemories);
+    searchConversations.mockResolvedValue({ hits: [] });
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({ identity: null, whoami: null });
+  });
+
+  const search = (text: string) => {
+    const box = screen.getByLabelText("Search conversation transcripts");
+    fireEvent.change(box, { target: { value: text } });
+    fireEvent.keyDown(box, { key: "Enter" });
+  };
+  /** The query and the options of the latest search sent. */
+  const lastSearch = () => {
+    const call = must(searchConversations.mock.calls.at(-1), "a search");
+    return { query: call[1], opts: call[2] };
+  };
+
+  it("sends Words, Exact phrase and Meaning as the server reads them, and Mine as mine", async () => {
+    const user = userEvent.setup();
+    render(<Conversations />);
+    const mode = screen.getByRole("group", { name: "Search by" });
+    // Ticked with no search on screen, Mine says it narrows the search, not the threads.
+    const mine = screen.getByRole("checkbox", { name: "Mine" });
+    await user.click(mine);
+    expect(mine).toHaveAccessibleDescription("Applies to the search.");
+    expect(searchConversations).not.toHaveBeenCalled();
+    await user.click(mine);
+    expect(screen.queryByText("Applies to the search.")).toBeNull();
+    expect(within(mode).getByRole("button", { name: "Words" })).toHaveAttribute("aria-pressed", "true");
+    search("retry budget");
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(1));
+    expect(lastSearch()).toEqual({
+      query: "retry budget",
+      opts: expect.objectContaining({ search_mode: "lexical", mine: false }),
+    });
+    expect(lastSearch().opts.phrase).toBeUndefined();
+
+    // Each pick searches the text on screen again.
+    await user.click(within(mode).getByRole("button", { name: "Exact phrase" }));
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(2));
+    expect(lastSearch()).toEqual({
+      query: "",
+      opts: expect.objectContaining({ phrase: "retry budget", search_mode: "lexical" }),
+    });
+
+    await user.click(within(mode).getByRole("button", { name: "Meaning" }));
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(3));
+    expect(lastSearch()).toEqual({ query: "retry budget", opts: expect.objectContaining({ search_mode: "semantic" }) });
+
+    await user.click(screen.getByRole("checkbox", { name: "Mine" }));
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(4));
+    expect(lastSearch().opts).toMatchObject({ search_mode: "semantic", mine: true });
+
+    // Pressing the way already picked searches nothing again.
+    await user.click(within(mode).getByRole("button", { name: "Meaning" }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(searchConversations).toHaveBeenCalledTimes(4);
+  });
+
+  // Fails when Meaning is held back where this namespace's recording is off: the search also
+  // reads the caller's other namespaces, and the sessions recorded before recording was
+  // turned off, so Meaning can still find turns.
+  it("with recording off, keeps Meaning and says it finds recorded sessions only", async () => {
+    const user = userEvent.setup();
+    getNamespace.mockResolvedValue({ conversation_logging_enabled: false });
+    render(<Conversations />);
+    const mode = screen.getByRole("group", { name: "Search by" });
+    const meaning = within(mode).getByRole("button", { name: "Meaning" });
+    await waitFor(() =>
+      expect(meaning).toHaveAccessibleDescription("Recording is off here; Meaning finds recorded sessions only."),
+    );
+    expect(meaning).not.toHaveAttribute("aria-disabled");
+    search("retry");
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(1));
+    await user.click(meaning);
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(2));
+    expect(meaning).toHaveAttribute("aria-pressed", "true");
+    expect(lastSearch()).toEqual({ query: "retry", opts: expect.objectContaining({ search_mode: "semantic" }) });
+  });
+
+  it("cuts an exact phrase longer than the server takes after its last whole word", async () => {
+    const user = userEvent.setup();
+    render(<Conversations />);
+    await user.click(
+      within(screen.getByRole("group", { name: "Search by" })).getByRole("button", { name: "Exact phrase" }),
+    );
+    // 269 characters; the 200th falls inside "word30".
+    const words = Array.from({ length: 40 }, (_, i) => `word${i}`).join(" ");
+    search(words);
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(1));
+    const phrase = String(lastSearch().opts.phrase);
+    expect(phrase).toHaveLength(199);
+    expect(phrase.endsWith(" word29")).toBe(true);
+    expect(words.startsWith(`${phrase} word30`)).toBe(true);
+  });
+
+  // Fails when a previous build's answer is shown: it ignores the phrase and Mine, so its
+  // turns need not hold the phrase or be the caller's.
+  it("says the search is not served yet when the server ignores the phrase or Mine", async () => {
+    const user = userEvent.setup();
+    searchConversations.mockResolvedValue({
+      hits: [hit("thread-x", "an unrelated turn")],
+      ignored_args: ["phrase", "search_mode"],
+    });
+    render(<Conversations />);
+    await user.click(
+      within(screen.getByRole("group", { name: "Search by" })).getByRole("button", { name: "Exact phrase" }),
+    );
+    search("retry budget");
+    expect(
+      await screen.findByText("This server does not support this search yet; try again shortly."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("an unrelated turn")).toBeNull();
+
+    searchConversations.mockResolvedValue({ hits: [hit("thread-x", "another turn")], ignored_args: ["mine"] });
+    await user.click(within(screen.getByRole("group", { name: "Search by" })).getByRole("button", { name: "Words" }));
+    await user.click(screen.getByRole("checkbox", { name: "Mine" }));
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(3));
+    expect(
+      await screen.findByText("This server does not support this search yet; try again shortly."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("another turn")).toBeNull();
+  });
+
+  // Fails when a teammate's turn is labelled as the viewer's ("You").
+  it("teammate hit is not you", async () => {
+    searchConversations.mockResolvedValueOnce({
+      hits: [
+        { ...hit("thread-mine", "I asked this"), said: "user", by: "" },
+        { ...hit("thread-mine", "my assistant said this"), said: "assistant", by: "" },
+        { ...hit("thread-ben", "Ben asked this"), said: "user", by: "ben@example.com" },
+        { ...hit("thread-ben", "Ben's assistant said this"), said: "assistant", by: "ben@example.com" },
+      ],
+    });
+    render(<Conversations />);
+    search("asked");
+    // Each hit line is named by its speaker, then its text.
+    expect(await screen.findByRole("button", { name: /^You I asked this/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Assistant my assistant said this/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^ben@example\.com Ben asked this/ })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /^Assistant \(ben@example\.com\) Ben's assistant said this/ }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^You Ben/ })).toBeNull();
+  });
+
+  it("opens a recorded hit at its ref, and Open the whole thread replays its thread", async () => {
+    const user = userEvent.setup();
+    searchConversations.mockResolvedValueOnce({
+      hits: [{ ...hit("thread-r", "where the retry lives"), ref: "session:thread-r#5", title: "Retry design" }],
+    });
+    getConversationWindow.mockResolvedValueOnce(
+      window5("thread-r", {
+        title: "Retry design",
+        turns: window5("thread-r").turns.map((t) => (t.said === "assistant" ? { ...t, by: "ben@example.com" } : t)),
+      }),
+    );
+    getConversationThread.mockResolvedValue(detail("thread-r", "Retry design"));
+    render(<Conversations />);
+    search("retry");
+    // The row is named by the hits' title; it opens the turns around its first hit.
+    await user.click(await screen.findByRole("button", { name: /^Retry design/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Retry design" });
+    expect(await within(dialog).findByText("turn 5 of thread-r")).toBeInTheDocument();
+    expect(must(getConversationWindow.mock.calls[0], "the ref read")[1]).toBe("session:thread-r#5");
+    expect(within(dialog).getByText("You")).toBeInTheDocument();
+    expect(within(dialog).getAllByText("Assistant (ben@example.com)")).toHaveLength(2);
+    expect(within(dialog).queryByRole("button", { name: "Delete my session" })).toBeNull();
+
+    await user.click(within(dialog).getByRole("button", { name: "Open the whole thread" }));
+    const replay = await screen.findByRole("dialog", { name: "Retry design" });
+    expect(await within(replay).findByText("body of thread-r")).toBeInTheDocument();
+    expect(getConversationThread.mock.calls[0].slice(0, 3)).toEqual([
+      { org: "dev", namespace: "ns-a" },
+      "*",
+      "thread-r",
+    ]);
+    expect(screen.queryByText("turn 5 of thread-r")).toBeNull();
+  });
+
+  // Fails when the replay labels a teammate's turns "You", or opens at its first page with
+  // nothing ringed: the thread read names no writer, and the hit names its turn.
+  it("replays a teammate's thread from its turns with their name on the user's turns, at the hit's turn", async () => {
+    const user = userEvent.setup();
+    searchConversations.mockResolvedValueOnce({
+      hits: [{ ...hit("thread-b", "body of"), ref: "session:thread-b#5", title: "Ben's retry", by: "ben@example.com" }],
+    });
+    getConversationWindow.mockResolvedValueOnce(
+      window5("thread-b", {
+        title: "Ben's retry",
+        turns: window5("thread-b").turns.map((t) => ({ ...t, by: "ben@example.com" })),
+      }),
+    );
+    getConversationThread.mockResolvedValue(detail("thread-b", "Ben's retry"));
+    render(<Conversations />);
+    search("body");
+    await user.click(await screen.findByRole("button", { name: /^ben@example\.com body of/ }));
+    const turns = await screen.findByRole("dialog", { name: "Ben's retry" });
+    await user.click(await within(turns).findByRole("button", { name: "Open the whole thread" }));
+    const replay = await screen.findByRole("dialog", { name: "Ben's retry" });
+    const card = must((await within(replay).findByText("body of thread-b")).closest("[id^='msg-']"), "the turn");
+    expect(card).toHaveTextContent("ben@example.com");
+    expect(within(replay).queryByText("You")).toBeNull();
+    await waitFor(() => expect(card).toHaveAttribute("data-highlighted"));
+  });
+
+  // Fails when the row's "Untitled thread" stands in for the session's own words: a session
+  // kept for memories has no title, and its hits here are all the assistant's.
+  it("names an untitled session's turns by the first user turn read", async () => {
+    searchConversations.mockResolvedValueOnce({
+      hits: [
+        {
+          ...hit("session-e", "the assistant's answer"),
+          said: "assistant",
+          source: "evidence",
+          ref: "session:session-e#4",
+        },
+      ],
+    });
+    getConversationWindow.mockResolvedValueOnce(window5("session-e", { source: "evidence" }));
+    render(<Conversations />);
+    search("answer");
+    fireEvent.click(await screen.findByRole("button", { name: /^Assistant the assistant's answer/ }));
+    expect(await screen.findByRole("dialog", { name: "turn 5 of session-e" })).toBeInTheDocument();
+  });
+
+  it("says when a hit's turn can't be shown", async () => {
+    searchConversations.mockResolvedValueOnce({
+      hits: [{ ...hit("thread-g", "gone turn"), ref: "session:thread-g#5", title: "Gone" }],
+    });
+    getConversationWindow.mockResolvedValueOnce({ ...window5("thread-g"), found: false, turns: [] });
+    render(<Conversations />);
+    search("gone");
+    fireEvent.click(await screen.findByRole("button", { name: /^You gone turn/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Gone" });
+    expect(await within(dialog).findByText("This turn can't be shown. It may have been deleted.")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Open the whole thread" })).toBeNull();
+  });
+
+  it("says a failed read of a hit's turns, and Retry reads them again", async () => {
+    searchConversations.mockResolvedValueOnce({
+      hits: [{ ...hit("thread-f", "flaky turn"), ref: "session:thread-f#5", title: "Flaky" }],
+    });
+    getConversationWindow
+      .mockRejectedValueOnce(new Error("down"))
+      .mockResolvedValueOnce(window5("thread-f", { title: "Flaky" }));
+    render(<Conversations />);
+    search("flaky");
+    fireEvent.click(await screen.findByRole("button", { name: /^You flaky turn/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Flaky" });
+    expect(await within(dialog).findByText("Couldn't load the turns")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    expect(await within(dialog).findByText("turn 5 of thread-f")).toBeInTheDocument();
+    expect(getConversationWindow).toHaveBeenCalledTimes(2);
+  });
+
+  it("says why a search found nothing", async () => {
+    searchConversations.mockResolvedValueOnce({
+      hits: [],
+      empty_note: "Only your own sessions are searched in ns-a (its recording is off).",
+    });
+    render(<Conversations />);
+    search("retry");
+    expect(
+      await screen.findByText("Only your own sessions are searched in ns-a (its recording is off)."),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/No conversations match/)).toBeInTheDocument();
+  });
+
+  it("says when older matches were left out", async () => {
+    searchConversations.mockResolvedValueOnce({ hits: [hit("thread-t", "retry again")], lexical_truncated: true });
+    render(<Conversations />);
+    search("retry");
+    expect(await screen.findByText("Older matches were not searched.")).toBeInTheDocument();
   });
 });
 
@@ -871,5 +1243,135 @@ describe("Conversations: thread pages", () => {
       "Page 2 of 2",
     );
     expect(screen.queryByText("No conversations yet in this namespace")).toBeNull();
+  });
+});
+
+describe("Conversations: Delete my session", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    roleHere.role = "writer";
+    useStore.setState({
+      authed: true,
+      whoami: { authenticated: false },
+      identity: { org: "dev", namespace: "ns-a", agent: "loom-ui" },
+      view: "sessions",
+    });
+    listConversationThreads.mockResolvedValue({ threads: [] });
+    getNamespace.mockResolvedValue({ conversation_logging_enabled: true });
+    listMemories.mockResolvedValue(noMemories);
+    deleteThread.mockResolvedValue({ total: 3, status: "completed", deleted_at: "2026-01-01T00:00:00" });
+  });
+  afterEach(() => {
+    cleanup();
+    roleHere.role = "admin";
+    useStore.setState({ identity: null, whoami: null });
+  });
+
+  const search = async () => {
+    render(
+      <>
+        <Conversations />
+        <ConfirmViewport />
+      </>,
+    );
+    const box = screen.getByLabelText("Search conversation transcripts");
+    fireEvent.change(box, { target: { value: "said" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+  };
+
+  it("offers it on a hit the server says the caller may delete, and searches again after", async () => {
+    const user = userEvent.setup();
+    searchConversations.mockResolvedValue({
+      hits: [
+        { ...hit("thread-m", "said by me"), deletable: true },
+        { ...hit("thread-o", "said by others"), deletable: false },
+      ],
+    });
+    await search();
+    await screen.findByText("said by others");
+    // Only the deletable session has the menu.
+    expect(screen.queryByRole("button", { name: /Actions for .*said by others/ })).toBeNull();
+    await user.click(screen.getByRole("button", { name: /Actions for .*said by me/ }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete my session" }));
+    await user.click(await screen.findByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(deleteThread).toHaveBeenCalledTimes(1));
+    const [scope, agent, threadId] = deleteThread.mock.calls[0];
+    expect(scope).toMatchObject({ org: "dev", namespace: "ns-a" });
+    expect([agent, threadId]).toEqual(["-", "thread-m"]);
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(2));
+  });
+
+  it("keeps a writer's recent-thread Delete unavailable while a deletable hit offers it", async () => {
+    const user = userEvent.setup();
+    useStore.setState({
+      whoami: { authenticated: true, subject: "w@x", org: "dev", roles: ["WRITER"], namespaces: ["ns-a"] },
+    });
+    listConversationThreads.mockResolvedValue({ threads: [summary("thread-t", "Listed thread")] });
+    searchConversations.mockResolvedValue({ hits: [{ ...hit("thread-m", "said by me"), deletable: true }] });
+    render(
+      <>
+        <Conversations />
+        <ConfirmViewport />
+      </>,
+    );
+    // The list does not say which sessions the writer wrote, so its Delete is an admin's.
+    await user.click(await screen.findByRole("button", { name: "Actions for Listed thread" }));
+    const del = await screen.findByRole("menuitem", { name: "Delete" });
+    expect(del).toHaveAttribute("aria-disabled", "true");
+    expect(del).toHaveAccessibleDescription("Needs admin on ns-a. An admin of it can grant that.");
+    await user.click(del);
+    expect(deleteThread).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    const box = screen.getByLabelText("Search conversation transcripts");
+    fireEvent.change(box, { target: { value: "said" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await user.click(await screen.findByRole("button", { name: /Actions for .*said by me/ }));
+    expect(await screen.findByRole("menuitem", { name: "Delete my session" })).not.toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+  });
+
+  it("offers it in the thread dialog when conversation.get says so, and closes the dialog after", async () => {
+    const user = userEvent.setup();
+    searchConversations.mockResolvedValue({ hits: [hit("thread-m", "said by me")] });
+    getConversationThread.mockResolvedValueOnce({ ...detail("thread-m", "Mine"), deletable: true });
+    await search();
+    await user.click(await screen.findByText("said by me"));
+    const dialog = await screen.findByRole("dialog", { name: "Mine" });
+    await user.click(await within(dialog).findByRole("button", { name: "Delete my session" }));
+    await user.click(await screen.findByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(deleteThread).toHaveBeenCalledTimes(1));
+    expect(deleteThread.mock.calls[0].slice(1)).toEqual(["claude-code", "thread-m"]);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Mine" })).toBeNull());
+  });
+
+  it("offers it in the turns around a hit when conversation.get says so, and searches again after", async () => {
+    const user = userEvent.setup();
+    searchConversations.mockResolvedValue({ hits: [{ ...hit("thread-m", "said by me"), ref: "session:thread-m#5" }] });
+    getConversationWindow.mockResolvedValueOnce(window5("thread-m", { title: "Mine", deletable: true }));
+    await search();
+    await user.click(await screen.findByText("said by me"));
+    const dialog = await screen.findByRole("dialog", { name: "Mine" });
+    await user.click(await within(dialog).findByRole("button", { name: "Delete my session" }));
+    await user.click(await screen.findByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(deleteThread).toHaveBeenCalledTimes(1));
+    // One delete of the session by its id, every agent's turns.
+    const [scope, agent, threadId] = deleteThread.mock.calls[0];
+    expect(scope).toMatchObject({ org: "dev", namespace: "ns-a" });
+    expect([agent, threadId]).toEqual(["-", "thread-m"]);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Mine" })).toBeNull());
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(2));
+  });
+
+  it("offers nothing in a thread conversation.get does not call deletable", async () => {
+    const user = userEvent.setup();
+    searchConversations.mockResolvedValue({ hits: [hit("thread-o", "said by others")] });
+    getConversationThread.mockResolvedValueOnce(detail("thread-o", "Theirs"));
+    await search();
+    await user.click(await screen.findByText("said by others"));
+    const dialog = await screen.findByRole("dialog", { name: "Theirs" });
+    await within(dialog).findByText("body of thread-o");
+    expect(within(dialog).queryByRole("button", { name: "Delete my session" })).toBeNull();
   });
 });

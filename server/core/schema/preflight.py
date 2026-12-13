@@ -18,6 +18,7 @@ from server.core.ch_names import SCHEMA, TELEMETRY, NamedClient, quote, telemetr
 from server.core.ch_names import database as database_name
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema.migrate_lease import RUNNER_TABLES
+from server.core.schema.replicated_mergetree import LedgerEngineError, resolve_replicated_mergetree
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -32,11 +33,12 @@ TELEMETRY_GRANTS = "CREATE DATABASE, CREATE TABLE, CREATE VIEW, INSERT, SELECT"
 # reads the line below as it is written (tests/unit/test_ci_clickhouse_pin.py).
 # Features of newer servers (the Quantized codec, aiEmbed) are probed where used.
 MIN_VERSION = (26, 4)
-# The grants on loom.* each kind of process needs. A server, whether it
-# migrates or not, sets retention TTLs (ALTER TABLE), compacts (OPTIMIZE),
-# rebuilds provider tables (CREATE, TRUNCATE, DROP) and waits on the spend
-# rollup's refresh for a user erasure (SYSTEM REFRESH VIEW) besides the
-# migrations.
+# The grants on loom.* each kind of process needs. Besides the migrations, a
+# server, whether it migrates or not, sets retention TTLs (ALTER TABLE),
+# compacts (OPTIMIZE), rebuilds provider tables (CREATE, TRUNCATE, DROP) and
+# refreshes or waits on views (SYSTEM REFRESH VIEW): the code views after a
+# purge, the spend rollup in a user erasure and the spelling roll-up in every
+# erasure.
 # ALTER TABLE and ALTER VIEW, not ALTER: from 26.9 the ALTER group holds ALTER
 # HANDLER, which is global only, so `CHECK GRANT ALTER ON loom.*` fails even
 # after GRANT ALL ON loom.*.
@@ -379,12 +381,67 @@ def _refuse_moved_schema(ch: Client) -> None:
     )
 
 
+def _check_ledger_setting(ch: Client, configured: bool) -> None:
+    """Report a setting conflict before suggesting how to set up a fresh install."""
+    # Preflight connects without selecting the Loom database.
+    rows = ch.query(
+        "SELECT engine FROM system.tables WHERE database = {db:String} AND name = '_migrations'",
+        parameters={"db": database_name()},
+    ).result_rows
+    try:
+        resolve_replicated_mergetree(rows[0][0] if rows else None, configured)
+    except LedgerEngineError as e:
+        raise PreflightError(e.reason) from e
+
+
+def require_replicated_databases(ch: Client) -> None:
+    """Check both databases before any migration can create local telemetry storage."""
+    names = [database_name(), telemetry_database()]
+    rows = ch.query(
+        "SELECT name, engine FROM system.databases WHERE name IN {names:Array(String)}",
+        parameters={"names": names},
+    ).result_rows
+    engines = {name: engine for name, engine in rows}
+    for name in names:
+        engine = engines.get(name)
+        if engine != "Replicated":
+            detail = f"found {engine}" if engine else "missing or not visible"
+            raise PreflightError(
+                f"Replicated MergeTree tables require {quote(name)} to use "
+                f"ENGINE = Replicated ({detail}). Create both databases on every "
+                "replica before running migrations."
+            )
+
+
 def _cannot_create(user: str) -> PreflightError:
     return PreflightError(
         f"{user!r} cannot see a database {quote(database_name())} and may not create it: "
         "an admin has to run Loom's setup SQL",
         needs_admin=True,
     )
+
+
+def _handle_missing_database(
+    ch: Client, user: str, *, migrates: bool, create_database: bool
+) -> None:
+    if not migrates:
+        raise PreflightError(
+            f"{user!r} cannot see a database {quote(database_name())} (missing, or no grant on it)",
+            needs_admin=True,
+        )
+    if create_database:
+        try:
+            ch.command(f"CREATE DATABASE IF NOT EXISTS {quote(database_name())}")
+        except Exception as e:
+            if error_code(e) == ACCESS_DENIED:
+                raise _cannot_create(user) from None
+            # Another process or replica may have created it meanwhile
+            # (Cloud answers UNFINISHED, 341): only a still-missing one fails.
+            if not _database_count(ch):
+                raise
+    # The doctor creates nothing; it only says whether boot could.
+    elif str(ch.command(f"CHECK GRANT CREATE DATABASE ON {quote(database_name())}.*")) != "1":
+        raise _cannot_create(user)
 
 
 def check(
@@ -418,26 +475,12 @@ def check(
     _refuse_ambiguous_names()
     if need == "server":
         _refuse_moved_schema(ch)
-    if not database:
-        if not migrates:
-            raise PreflightError(
-                f"{user!r} cannot see a database {quote(database_name())} "
-                "(missing, or no grant on it)",
-                needs_admin=True,
-            )
-        if create_database:
-            try:
-                ch.command(f"CREATE DATABASE IF NOT EXISTS {quote(database_name())}")
-            except Exception as e:
-                if error_code(e) == ACCESS_DENIED:
-                    raise _cannot_create(user) from None
-                # Another process or replica may have created it meanwhile
-                # (Cloud answers UNFINISHED, 341): only a still-missing one fails.
-                if not _database_count(ch):
-                    raise
-        # The doctor creates nothing; it only says whether boot could.
-        elif str(ch.command(f"CHECK GRANT CREATE DATABASE ON {quote(database_name())}.*")) != "1":
-            raise _cannot_create(user)
+    if migrates and settings.ch_replicated_mergetree:
+        if database:
+            _check_ledger_setting(ch, settings.ch_replicated_mergetree)
+        require_replicated_databases(ch)
+    elif not database:
+        _handle_missing_database(ch, user, migrates=migrates, create_database=create_database)
 
     # Strict even with nothing pending: the running server uses them too.
     _require(ch, user, GRANTS[need])

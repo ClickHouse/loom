@@ -32,7 +32,7 @@ flowchart LR
 | Memory        | `memory.search` over every author with `render="reader"`, `paging=true`, `quality_filter=true`, `short_summaries=true`; under a code scope also the `decision` memories in the scoped repository's trunk code namespace, when the caller may read it (1.5 s bound).                                                                  | The hit clears the precision floor (below).                                              |
 | Knowledge     | `knowledge.search`; under a code scope also the scoped repository's docs (1.5 s bound). Leaves out rules promoted for another agent (tagged `agent:<other>`); see [extraction](./memory/extraction.md#rules-the-assistant-states-about-itself). A [noise section](./knowledge.md#searching) ranks below the hits close to the query. | Similarity ≥ `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY` (0.30).                     |
 | Profile       | Profile sections in scope, matched by words, then by cosine against `label` + value.                                                                                                                                                                                                                                                 | A word match, or cosine ≥ `LOOM_MCP_LOOM_SEARCH_PROFILE_MIN_SIMILARITY` (0.38).          |
-| Conversations | `conversation.search` over every author.                                                                                                                                                                                                                                                                                             | Cosine ≥ `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` (0.30).                               |
+| Conversations | `conversation.search` over every author, words and meaning fused; with `phrase` the turns holding it, newest first; words alone with `recipe` `verbatim`.                                                                                                                                                                            | A word match (BM25) or cosine ≥ `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` (0.30).        |
 | Tracker       | `tracker.similar` over readable tracker namespaces. A defect-shaped query under `X-Loom-Code-Scope` uses the duplicate check. One shared 3 s budget includes namespace discovery.                                                                                                                                                    | General matches cite their issue or PR and tracker namespace; a duplicate verdict leads. |
 
 A leg that fails returns `{"error": ...}` under its own key; the other sections still answer.
@@ -40,6 +40,7 @@ A leg that fails returns `{"error": ...}` under its own key; the other sections 
 | Argument        | Meaning                                                                                                                                                                     |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `query`         | Required.                                                                                                                                                                   |
+| `phrase`        | Exact text every past-session turn must hold (an error string, a flag), listed newest first; a leading home fact withholds none. Other sections ignore it.                  |
 | `top_k`         | Default 5, 1–100.                                                                                                                                                           |
 | `tags`          | Filter memory and knowledge rows carrying any of them; profile, conversations and tracker search ignore tags. Coding-session rows carry `project:<folder>` and `repo:<id>`. |
 | `recipe`        | `fast`, `balanced`, `quality`, `verbatim`, `code`, `temporal`, `graph`.                                                                                                     |
@@ -103,7 +104,8 @@ block too. `explain=true` keeps everything these rules withhold.
 2. **Home fact first** (`explain=true` withholds nothing; the fact still goes first). When the lead memory hit is a
    home-namespace fact, or a home fact is within 0.03 similarity of the lead, that fact goes first. The response then
    drops foreign memory hits more than 0.03 below it, home hits more than 0.15 below it, quoted Loom recalls, foreign
-   knowledge hits and the conversation section. At most one transcript chunk stays as evidence. The comparison uses
+   knowledge hits and the past-session turns after the best two, which quote why the fact holds (a `phrase` or
+   `recipe` `verbatim` keeps every turn). At most one transcript chunk stays as evidence. The comparison uses
    similarity, not rank, because rank includes recency and reinforcement boosts. A fact the search ranks down because
    its code changed (moved, or left in place with nothing below it to pass) never leads, even from the top, where
    another home fact within 0.03 of it may lead instead; it withholds nothing, transcript chunks included.
@@ -207,15 +209,32 @@ conversation hit.`), then the sections with hits, then a clause for anything wit
 A knowledge hit's line names its document, so an answer can cite it:
 
 ```text
+Knowledge hits: cite a hit by its link when it has one, else by its [source_uri].
   - [<source_uri>] <title> (<source_link>, <date>) <passage>
 ```
 
 `<title>` is the document's title, `<source_link>` its https link at its source and `<date>` the UTC day that source
 last changed; each part is left out when the document has none, and the structured hit carries the three fields whole
-(`title`, `source_link`, `source_modified_at`; see [searching](./knowledge.md#searching)). The tool's description tells
-the agent to cite the link when a hit has one and its `source_uri` otherwise, on every toolset that lists the tool; the
-compact shapes (`schema_profile=compact` or `plugin`) keep a description's first paragraph, which leaves that sentence
-out, and their hit lines are the same.
+(`title`, `source_link`, `source_modified_at`; see [searching](./knowledge.md#searching)). The section's header tells
+the agent to cite the link when a hit has one and its `source_uri` otherwise, and it is part of the answer, so it
+reaches every toolset and schema profile.
+
+Past-session turns print under the header `context.pack` uses, which says the turns are quotes, not current facts, and
+names the `conversation.get` call that reads around one. Each turn is one line, and the section ends with the
+`conversation.search` call that reads more:
+
+```text
+  - [<ref> <YYYY-MM-DD>[ "<title>"][ said=assistant][ by=<writer>][ ns=<namespace>]] <excerpt>
+  More turns: loom_op {"op": "conversation.search", "arguments": {"query": "<words>", "phrase": "<exact text>", "since": "YYYY-MM-DD"}}
+```
+
+`said=assistant` marks a turn the agent wrote, `by=` a session someone else wrote, and `ns=` a turn outside the
+addressed namespace. A section with no turn prints nothing, except `Past-session turns: <note>` with the search's
+`empty_note` when the call named a `phrase` or `recipe` `verbatim`, or when the note says only the caller's own
+sessions were searched ([searching past sessions](./conversations-and-sessions.md#searching-past-sessions)). The
+structured hit keeps `ref`, `thread_id`, `said`, `ts` to the minute, `title`, `by`, `content_excerpt` and a non-home
+`namespace`, each only when set, and `msg_id` only under `bodies` `full` or `unit`. Unlike `context.pack`, the section
+can hold a turn of the current session: an MCP call carries no client session id.
 
 ### `search.query` over HTTP and the SDKs
 
@@ -293,18 +312,21 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 
 ## `loom_search` or `memory.search`
 
-| You need                                      | Call                                                                          |
-| --------------------------------------------- | ----------------------------------------------------------------------------- |
-| An agent answering a user's question          | `loom_search`                                                                 |
-| One namespace, one plane, explicit filters    | `memory.search` (`namespace_scope` defaults to `this`), `knowledge.search`, … |
-| Ranking knobs (`search_mode`, weights)        | `memory.search`, with `explain=true` for each hit's breakdown                 |
-| What memory held at another time              | `loom_search` or `memory.search` with `known_as_of` or `as_of`                |
-| An answer written from memory, with citations | `memory.ask`                                                                  |
-| Code                                          | `code.search` and the other [code tools](./code-index/overview.md)            |
-| The all-plane search from HTTP or an SDK      | `search.query`                                                                |
+| You need                                      | Call                                                                             |
+| --------------------------------------------- | -------------------------------------------------------------------------------- |
+| An agent answering a user's question          | `loom_search`                                                                    |
+| One namespace, one plane, explicit filters    | `memory.search` (`namespace_scope` defaults to `this`), `knowledge.search`, …    |
+| Ranking knobs (`search_mode`, weights)        | `memory.search`, with `explain=true` for each hit's breakdown                    |
+| What memory held at another time              | `loom_search` or `memory.search` with `known_as_of` or `as_of`                   |
+| An answer written from memory, with citations | `memory.ask`                                                                     |
+| Code                                          | `code.search` and the other [code tools](./code-index/overview.md)               |
+| An exact string or a regex in documents       | `knowledge.grep`, line by line ([grepping lines](./knowledge.md#grepping-lines)) |
+| The all-plane search from HTTP or an SDK      | `search.query`                                                                   |
 
-`memory.search`, `knowledge.search` and `conversation.search` are hidden from MCP: neither listed nor callable through
-`loom_op`. Call them over HTTP or the SDKs. MCP serves `search.query` only as `loom_search`.
+`memory.search` and `knowledge.search` are hidden from MCP: neither listed nor callable through `loom_op`. Call them
+over HTTP or the SDKs. MCP serves `search.query` only as `loom_search`. `conversation.search` is not listed, and an agent
+calls it through `loom_op` to search past sessions by words, phrase or time window. An exact string or a regex in
+documents, line by line, is `knowledge.grep`, which an agent also calls through `loom_op`.
 
 ## `context.pack`
 

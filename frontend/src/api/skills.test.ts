@@ -4,6 +4,7 @@ import {
   countSkillDrafts,
   decideSkill,
   deleteSkill,
+  draftSkillFromMemories,
   forkSkill,
   getLatestSkill,
   getSkill,
@@ -261,6 +262,23 @@ describe("saveSkill and deleteSkill", () => {
     expect(sent(fetchMock)).toMatchObject({ org: "acme", namespace: "team", name: "deploy-notes", revision: 2 });
     await deleteSkill({ org: "acme", namespace: "team" }, "deploy-notes", 0);
     expect(sent(fetchMock, 1)).toMatchObject({ name: "deploy-notes", revision: 0 });
+  });
+});
+
+describe("draftSkillFromMemories", () => {
+  // Fails if the request sends files beside the memories (the server refuses both), names
+  // the draft (the person does, in the editor), or drops what the server did not read.
+  it("asks skill.check for a draft of the memories named, with no files and no name", async () => {
+    const draft = "---\nname:\ndescription:\n---\n\n## deploy-steps\n\nRun the migration first.\n";
+    const evidence = [{ kind: "memory", namespace: "team", id: "0b0e7a52-3c1d-4f6e-9a57-2f4d8f0c6a11" }];
+    const fetchMock = stubFetch({ ok: false, refusals: [], draft, evidence, ignored_args: [] });
+    const memories = [{ namespace: "team", key: "deploy-steps" }];
+    const answer = await draftSkillFromMemories({ org: "acme", namespace: "team" }, memories);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/v1\/skill\.check$/);
+    expect(sent(fetchMock)).toMatchObject({ org: "acme", namespace: "team", files: [], from_memories: memories });
+    expect(sent(fetchMock)).not.toHaveProperty("name");
+    expect(sent(fetchMock)).not.toHaveProperty("description");
+    expect(answer).toMatchObject({ draft, evidence, ignored_args: [] });
   });
 });
 

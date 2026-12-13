@@ -169,14 +169,20 @@ evals/<eval>/conventions.json not found; the corrections study needs a profile w
 conventions (flask has one)`.
 
 ```bash
+curl -L -o tasks.parquet https://huggingface.co/datasets/princeton-nlp/SWE-bench/resolve/e48e2bd1e9fecd5bbd641e9414ac59da9f2e69f6/data/test-00000-of-00001.parquet
 PYTHONPATH=$PWD .venv/bin/python -m examples.software_factory.harbor.corrections plan \
-  --eval flask --repeats 1 --max-spend-usd 300
+  --eval flask --repeats 1 --max-spend-usd 300 --dataset tasks.parquet
 ANTHROPIC_API_KEY=… python3 -m examples.software_factory run --eval flask \
   --study corrections --repeats 1 --max-spend-usd 300 --output ./corr-flask-1
 PYTHONPATH=$PWD .venv/bin/python -m examples.software_factory.harbor.corrections report \
   ./corr-flask-1 ./corr-flask-1-r1
 ```
 
+- **Plan.** `corrections plan` prints the attempts and the spend at the high figure,
+  and the conventions file's replacement pairs. `--dataset` names the suite lock's
+  pinned dataset file, which the `curl` line downloads; the plan then reads the
+  reference patches, prints each convention's applicable tasks and the exact
+  qualification attempts, and refuses a replacement pair they cannot test.
 - **Flags.** `--max-spend-usd` (required) is a controller stop between attempts:
   metered Loom spend, reservations in flight and the solver's receipts, plus one more
   attempt at $3.60, or a whole repeat (32 attempts) before a repeat's first attempt.
@@ -185,8 +191,10 @@ PYTHONPATH=$PWD .venv/bin/python -m examples.software_factory.harbor.corrections
 - **Qualification.** Before the series, No Loom runs 5 times and an oracle that is told
   the conventions runs 3 times on each convention's first applicable task, with no
   correction turn. A convention the model already follows, one the oracle cannot
-  follow, or one whose text or form appears in the checkout is dropped. A relaunch
-  takes the earlier launch's `qualified-conventions.json` after hash checks.
+  follow, or one whose text or form appears in the checkout is dropped, and a
+  replacement pair drops whole. It prints each drop with its reason and
+  `replacement pairs qualified: <n>`. A relaunch takes the earlier launch's
+  `qualified-conventions.json` after hash checks.
 - **The pilot.** A first launch with `--repeats 1` runs qualification and one series per
   arm, then prints the failure rate per arm and a relaunch command whose `--repeats` is
   enough for five kept Loom series at that rate.

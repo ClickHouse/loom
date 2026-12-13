@@ -8,6 +8,7 @@ import { ListRow, TagList } from "./ui";
 import { ListTime } from "./ui/ListTime";
 import { Tip } from "./ui/Tooltip";
 import { refBadge } from "../lib/instructionRefs";
+import { scopeBadge } from "../lib/factScope";
 import { truncate, previewValue, SENSITIVE_LABEL } from "../lib/format";
 import { detectEncodedValue, detectEncodedRecord } from "../lib/encoded";
 import { useAbortableEffect } from "../lib/hooks";
@@ -98,6 +99,10 @@ interface MemoryCardProps {
   onTagClick?: (tag: string) => void;
   /** Tags the list is filtered by, lowercased: their chips read as pressed. */
   activeTags?: ReadonlySet<string>;
+  /** Pressing an undecided row's "undecided" chip calls this (the list's Undecided status). */
+  onStageClick?: () => void;
+  /** The list shows undecided rows only: the "undecided" chip reads as pressed. */
+  stageActive?: boolean;
   /** When set, the card omits its own border + background + padding so
    *  a parent wrapper can host the visual card (e.g. the Recent view's
    *  bulk-select row, where the checkbox lives inside the same card
@@ -129,6 +134,8 @@ export const MemoryCard = memo(function MemoryCard({
   hasConflict = false,
   onTagClick,
   activeTags,
+  onStageClick,
+  stageActive,
   embedded = false,
   value: preloaded,
   meta,
@@ -173,6 +180,7 @@ export const MemoryCard = memo(function MemoryCard({
   );
 
   const shown = preview ?? fetched;
+  const scope = scopeBadge(entry);
   const value = shown ? shown.value : null;
   const encoded = shown ? shown.encoded : false;
   const pairs = shown ? shown.pairs : false;
@@ -215,6 +223,21 @@ export const MemoryCard = memo(function MemoryCard({
               <span className="inline-flex shrink-0">
                 <Badge text="Conflicted" state="warning" size="sm" aria-hidden="true" />
                 <span className="sr-only">, conflicts with another memory in the namespace — open to review</span>
+              </span>
+            )}
+            {/* The server's stage, never a tag: a pin decides a row whatever its tags. The
+                focusable "undecided" chip below carries what it means. */}
+            {entry.stage === "undecided" && (
+              <span className="inline-flex shrink-0">
+                <Badge text="Undecided" state="neutral" size="sm" aria-hidden="true" />
+                <span className="sr-only">, undecided: put forward in a session, never decided</span>
+              </span>
+            )}
+            {/* Where the row applies: an automatic recall serves it only there. */}
+            {scope && (
+              <span className="inline-flex shrink-0">
+                <Badge text={scope} state="neutral" size="sm" aria-hidden="true" />
+                <span className="sr-only">, {scope}</span>
               </span>
             )}
             {entry.verification === "stale" && (
@@ -286,6 +309,9 @@ export const MemoryCard = memo(function MemoryCard({
         tags={entry.tags ?? []}
         onTagClick={onTagClick}
         activeTags={activeTags}
+        stage={entry.stage}
+        onStageClick={onStageClick}
+        stageActive={stageActive}
         className="mt-2 pointer-events-none [&>*]:pointer-events-auto"
       />
     </>

@@ -32,6 +32,7 @@ from server.knowledge.workers import source_sync as sync_worker
 from server.knowledge.workers.source_sync import outcome
 from server.settings import settings
 from server.workers.status import get_registry
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_knowledge_source_requests import _pass as _request_pass
 from tests.unit.test_knowledge_source_requests import setup as setup  # the fixture
 from tests.unit.test_knowledge_source_sync import (

@@ -10,12 +10,12 @@ just far below the answer.
 
 When the top memory hit is a `fact` from the caller's home namespace the
 question is answered by a row the caller wrote; the other namespaces' rows
-and the conversation section add cost, not information. `answer_first`
-withholds: memory hits from other namespaces whose similarity is not within
-`margin` of the lead (and home rows not within `HOME_MARGIN`), knowledge
-hits from other namespaces, and the whole conversation section. Counts ride
-in `payload["withheld"]` and the text summary, and `explain=true` keeps
-everything.
+add cost, not information. `answer_first` withholds: memory hits from other
+namespaces whose similarity is not within `margin` of the lead (and home rows
+not within `HOME_MARGIN`), knowledge hits from other namespaces, and the
+past-session turns after the first `TURNS_BESIDE_A_LEAD`, which quote why
+the fact holds. Counts ride in `payload["withheld"]` and the text summary,
+and `explain=true` keeps everything.
 Pure; no I/O.
 """
 
@@ -189,6 +189,11 @@ def cap_chunks_behind_fact(
     return len(rows) - len(kept)
 
 
+# Past-session turns a leading home fact keeps beside it: the fact answers what holds, the
+# best turns say why. A search for exact text keeps every turn it found instead.
+TURNS_BESIDE_A_LEAD = 2  # not a setting: the answer's shape
+
+
 class Lead(NamedTuple):
     """What `answer_first` decided: the home fact that leads the memory section (one of its
     row dicts), else None, and the ids of the memory rows it would have withheld that
@@ -206,11 +211,13 @@ def answer_first(
     margin: float = 0.03,
     home_margin: float = HOME_MARGIN,
     moved: frozenset[int] = frozenset(),
+    keep_conversations: int | None = TURNS_BESIDE_A_LEAD,
 ) -> Lead:
     """Withhold, in place, the sections of `payload` a leading home fact makes redundant
     (see the module docstring), and put that fact first whether or not anything was
     withheld. Foreign rows stay within `margin` of the lead's similarity, home rows within
-    `home_margin`. The rows kept are the same dict objects (`search_sections` maps each
+    `home_margin`, and the first `keep_conversations` past-session turns (all of them for
+    None). The rows kept are the same dict objects (`search_sections` maps each
     back to its search model by id); a `withheld` dict is added only when something was
     withheld. Under `explain` nothing is withheld: the same lead goes first and every other
     row keeps its place."""
@@ -222,7 +229,14 @@ def answer_first(
         # tracker verdict clips; every other rule replaces a section's rows and edits none.
         trial = {k: dict(v) if isinstance(v, dict) else v for k, v in payload.items()}
         trial.pop("knowledge", None)
-        lead = answer_first(trial, home_ns, margin=margin, home_margin=home_margin, moved=moved)
+        lead = answer_first(
+            trial,
+            home_ns,
+            margin=margin,
+            home_margin=home_margin,
+            moved=moved,
+            keep_conversations=keep_conversations,
+        )
         if lead.row is not None:
             governed = _take_governed(payload)
             mem["results"] = [lead.row] + [h for h in mem["results"] if h is not lead.row]
@@ -231,7 +245,14 @@ def answer_first(
         return Lead(lead.row, frozenset(id(h) for h in mem["results"] if id(h) not in kept))
     # No floor or rule below reads a governed definition: it leads the memory section.
     governed = _take_governed(payload)
-    row = _answer_first(payload, home_ns, margin=margin, home_margin=home_margin, moved=moved)
+    row = _answer_first(
+        payload,
+        home_ns,
+        margin=margin,
+        home_margin=home_margin,
+        moved=moved,
+        keep_conversations=keep_conversations,
+    )
     _restore_governed(payload, governed)
     return Lead(row)
 
@@ -279,6 +300,7 @@ def _answer_first(
     margin: float,
     home_margin: float,
     moved: frozenset[int],
+    keep_conversations: int | None,
 ) -> dict[str, Any] | None:
     _below = apply_precision_floor(payload, home_ns)
     if _defect_answer(payload):  # a tracker verdict leads instead
@@ -321,9 +343,10 @@ def _answer_first(
     conv = payload.get("conversations")
     if isinstance(conv, dict):
         crows = conv.get("results") or conv.get("hits") or []
-        if crows:
-            withheld["conversations"] = len(crows)
-            conv["results"] = []
+        ckept = crows if keep_conversations is None else crows[:keep_conversations]
+        if len(ckept) != len(crows):
+            withheld["conversations"] = len(crows) - len(ckept)
+            conv["results"] = ckept
             conv.pop("hits", None)
     if _below:
         withheld["below_precision_floor"] = _below

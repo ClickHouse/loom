@@ -1,7 +1,8 @@
-"""memory.instructions_sync against a running server: a sync records which memories a
-repository's instruction files carry, memory.get shows the refs, a session in the
-repository no longer receives a memory its instruction file carries, a marker the caller
-cannot reach answers as a random one does, and an erasure deletes the refs.
+"""memory.instructions_sync and memory.instructions_plan against a running server: a sync
+records which memories a repository's instruction files carry, memory.get shows the refs, a
+session in the repository no longer receives a memory its instruction file carries, a
+marker the caller cannot reach answers as a random one does, an erasure deletes the refs,
+and a plan adds a rule a person stated, marks a line in its words and lists a reworded one.
 
 Skips without LOOM_BASE_URL (tests/integration/conftest.py); the residue checks also need
 LOOM_CH_HOST. The marker of a same-org namespace the token cannot read is checked only on
@@ -10,6 +11,7 @@ a server that enforces auth.
 
 from __future__ import annotations
 
+import hashlib
 import time
 import uuid
 from typing import Any
@@ -275,3 +277,113 @@ def test_erasure_deletes_the_refs(
     assert (ns, "-", "synced") in _refs(ch_client, org)
     erase("namespace", ns)
     assert _refs(ch_client, org) == {(kept, "-", "present"), (kept, "-", "synced")}
+
+
+# ---- memory.instructions_plan
+
+_USER = ("source:claude-code", "source_role:user")
+
+
+def _plan_until(base: str, token: str, body: dict[str, Any], *, added: int) -> dict[str, Any]:
+    """The plan once it sees the memories: under the Postgres memory authority the locate
+    reads ClickHouse's copy, which can lag a write by seconds."""
+    for _ in range(30):
+        out = _ok(base, token, "memory.instructions_plan", body)
+        if len(out["added"]) + len(out["already_stated"]) + len(out["close"]) >= added:
+            return out
+        time.sleep(1)
+    pytest.fail("the plan never saw the memories")
+
+
+def test_plan_over_http_and_loom_op(control_plane_url: str, mint_test_token: Any) -> None:
+    """A rule a person stated is added to AGENTS.md with its marker, over HTTP and through
+    loom_op; the plan on the new text adds nothing and edits nothing."""
+    org, ns = unique_org("instructions-plan"), f"app-{uuid.uuid4().hex[:6]}"
+    repo = _Repo(control_plane_url, mint_test_token, org, uuid.uuid4().hex[:10])
+    written = repo.remember(ns, "conventions/format", tags=[repo.tag, *_USER])
+    viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"])
+    body = {
+        "org": org,
+        "namespaces": [ns],
+        "repo": repo.tag,
+        "client": "claude-code",
+        "include_taken_up": False,
+        "files": [{"path": "AGENTS.md", "text": "# App\n"}],
+    }
+    out = _plan_until(control_plane_url, viewer, body, added=1)
+    [entry] = out["added"]
+    assert entry["memory_id"] == written["memory_id"]
+    assert entry["marker"] == _marker(written)
+    assert out["reason"] == "" and _marker(written) in out["new_text"]
+    assert out["base_sha256"] == hashlib.sha256(b"# App\n").hexdigest()
+    assert out["diff"].startswith("diff --git a/AGENTS.md b/AGENTS.md\n")
+
+    rpc = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "loom_op",
+            "arguments": {"op": "memory.instructions_plan", "arguments": body},
+        },
+    }
+    with httpx.Client(base_url=control_plane_url, timeout=60.0) as c:
+        r = c.post(
+            "/mcp",
+            json=rpc,
+            headers={"Authorization": f"Bearer {viewer}", "Accept": "application/json"},
+        )
+    assert r.status_code == 200, r.text[:300]
+    res = r.json()["result"]
+    assert not res.get("isError"), res
+    assert res["structuredContent"]["new_text"] == out["new_text"]
+
+    again = _ok(
+        control_plane_url,
+        viewer,
+        "memory.instructions_plan",
+        body | {"files": [{"path": "AGENTS.md", "text": out["new_text"]}]},
+    )
+    assert (again["reason"], again["diff"], again["new_text"]) == ("all_stated", "", None)
+    assert again["scanned"]["marked"] == 1
+
+
+def test_exact_restatement_marked_paraphrase_close(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A file line in the rule's words gets its marker; a reworded rule is listed as close
+    when the server has an embedder, and added with the `unavailable` line when it has
+    none."""
+    org, ns = unique_org("instructions-close"), f"app-{uuid.uuid4().hex[:6]}"
+    repo = _Repo(control_plane_url, mint_test_token, org, uuid.uuid4().hex[:10])
+    exact = repo.remember(ns, "conventions/format", tags=[repo.tag, *_USER])
+    reworded = repo.remember(
+        ns,
+        "conventions/lint",
+        value="Always run the linter before you push a branch.",
+        tags=[repo.tag, *_USER],
+    )
+    text = (
+        "# App\n\n"
+        "- Run the formatter before each commit (conventions/format).\n"
+        "- Lint every change locally before pushing it.\n"
+    )
+    body = {
+        "org": org,
+        "namespaces": [ns],
+        "repo": repo.tag,
+        "client": "claude-code",
+        "include_taken_up": False,
+        "files": [{"path": "AGENTS.md", "text": text}],
+    }
+    out = _plan_until(control_plane_url, repo.admin, body, added=2)
+    [stated] = out["already_stated"]
+    assert (stated["memory_id"], stated["line"], stated["applied"]) == (exact["memory_id"], 3, True)
+    assert [(e["op"], e["line"]) for e in out["edits"] if e["op"] == "mark"] == [("mark", 3)]
+    no_embedder = any("the server has no embedder" in u for u in out["unavailable"])
+    if no_embedder:
+        assert [a["memory_id"] for a in out["added"]] == [reworded["memory_id"]]
+    else:
+        assert reworded["memory_id"] in [c["memory_id"] for c in out["close"]] + [
+            a["memory_id"] for a in out["added"]
+        ]

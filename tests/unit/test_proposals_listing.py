@@ -24,7 +24,8 @@ from server.memory.api.models_proposals import (
     MemoryProposalsOutput,
     ProposalCitationCheck,
 )
-from server.memory.app import proposals, proposals_ops
+from server.memory.app import capture_review, proposals, proposals_ops
+from server.memory.domain import served_label
 from server.memory.domain.proposal_advice import REASON_TITLES
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.store import proposals as store
@@ -32,6 +33,7 @@ from server.observability import degradations
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
+from tests.unit.session_reach_fakes import every_session
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -79,14 +81,14 @@ def _memory_row(
     return (
         f"('o', '{ns}', '{agent}', '{user}', '{session}', '{mid}', '{key}', '{kind}', "
         f"'{value}', '{status}', '{sensitivity}', '{actor}', '{sha or _sha(mid)}', {list(tags)}, "
-        f"{list(conflict_with)}, '{created}', {version}, {gone})"
+        f"{list(conflict_with)}, '{created}', '{created}', {version}, {gone})"
     )
 
 
 _INSERT_MEMORY = (
     "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_id, "
     "memory_key, memory_type, value, status, sensitivity, actor, content_sha256, tags, "
-    "conflict_with, created_at, version, tombstoned_at) VALUES "
+    "conflict_with, created_at, updated_at, version, tombstoned_at) VALUES "
 )
 # The namespace `n`: four pending proposals, and beside them every row a listing leaves
 # out. `lesson_deploy` holds an older version with another value, so a fetch that read
@@ -193,13 +195,19 @@ _ONE_STATEMENT = """
            actor, memory_type,
            if(sensitivity = 'high', '', substring(value, 1, 400)) AS preview, sensitivity,
            tags, toString(created_at) AS created, conflict_with,
-           cross_promoted_from_namespace AS copied_from, source_trace, source_class
+           cross_promoted_from_namespace AS copied_from, source_trace, source_class,
+           toUnixTimestamp(updated_at) AS updated, pinned, verified_by, verified_sha256
     FROM loom.memory FINAL
     WHERE org = {org:String} AND namespace = {ns:String}
       AND tombstoned_at IS NULL AND status = 'proposed'
     ORDER BY created_at DESC, memory_id DESC
     LIMIT {cap:UInt32}
 """
+
+
+# The capture review fields of an answer that is not a count of `mine`, nor a `mine` page,
+# and the legend of a page whose proposals carry no label.
+_NOT_MINE = {"expiring_3d": 0, "corrected_7d": 0, "capture_ttl_days": 0, "legend": ""}
 
 
 def _reasons(*codes: str) -> list[dict[str, str]]:
@@ -220,7 +228,7 @@ def _answer(
     **fields: Any,
 ) -> dict[str, Any]:
     """One proposal as the one-statement listing answers it, with the advice on it."""
-    return {
+    answer = {
         "memory_key": key,
         "memory_id": mid,
         "content_sha256": _sha(mid),
@@ -237,6 +245,8 @@ def _answer(
         "graded_set_aside": 0,
         "used_count": used[0],
         "harm_count": used[1],
+        # No row of the fixture was written again with the same text.
+        "seen_count": 1,
         "ready": ready,
         "conflict_with": [],
         "advice": advice,
@@ -251,7 +261,18 @@ def _answer(
         # No two rows of the fixture hold one text.
         "same_text_keys": [],
         "same_text_total": 0,
+        # Only a `mine` listing serves the tags a keep writes, and what expires.
+        "kept_tags": [],
+        "expiring": False,
+        # No row of the fixture is a capture: an accept flags every peer it names.
+        "replaces": [],
+        "replaces_total": 0,
+        # No row of the fixture carries a speaker tag, a coding source or a decision.
+        "said_by": "",
+        "stage": "",
+        "label": "",
     } | fields
+    return answer | {"flagged_total": len(answer["conflict_with"])}
 
 
 # The one-statement listing's answer for the namespace `n`, read by the whole namespace
@@ -306,7 +327,7 @@ _ANSWERS = {
 }
 # A row of another user is not named to a caller bound to user `u`, and a run in the
 # caller's other session is not counted under `own_session`.
-_OWN_USER_DEPLOY = _ANSWERS["lesson_deploy"] | {"conflict_with": [_MINE]}
+_OWN_USER_DEPLOY = _ANSWERS["lesson_deploy"] | {"conflict_with": [_MINE], "flagged_total": 1}
 _OWN_SESSION_DEPLOY = _OWN_USER_DEPLOY | {
     "graded_passes": 1,
     "ready": "",
@@ -340,17 +361,22 @@ _HISTORY = "FROM loom.memory_versions"
 
 @pytest.fixture
 def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Runs the handler on `ch` under `scope` and the fixture's policy, at `_NOW`. `graded`
-    answers the graded counts in place of their statement; the usage counters read empty
-    unless `usage` leaves them to their statement."""
+    """Runs the handler on `ch` under `scope` and the fixture's policy, at `_NOW`, in a
+    namespace that is the caller's own, so every capture is listed. `graded` answers the
+    graded counts in place of their statement; the usage counters read empty unless
+    `usage` leaves them to their statement."""
 
     async def _policy(*_a: Any, **_k: Any) -> ProposalPolicy:
         return _POLICY
+
+    async def _own(*_a: Any) -> None:
+        return None
 
     async def _no_usage(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {}
 
     monkeypatch.setattr(proposals, "policy_for", _policy)
+    monkeypatch.setattr(capture_review, "visible_to", _own)
     monkeypatch.setattr(proposals_ops, "_now", lambda: _NOW)
 
     async def read(
@@ -578,6 +604,7 @@ async def test_the_answer_is_unchanged_for_the_fixture_namespace(listing: Any) -
             "proposals": expected,
             "total": total,
             "policy": _POLICY.model_dump(mode="json"),
+            **_NOT_MINE,
         }, name
         assert bool(out.next_cursor) == (name in _CUT), name
 
@@ -595,6 +622,7 @@ async def test_order_oldest_lists_the_longest_waiting_first(
         "total": 4,
         "policy": _POLICY.model_dump(mode="json"),
         "next_cursor": "",
+        **_NOT_MINE,
     }
     page = await listing(ch, usage=True, order="oldest", limit=2)
     assert [p.memory_key for p in page.proposals] == ["lesson_long", "fact_tea"]
@@ -680,6 +708,7 @@ async def test_a_listed_row_carries_the_source_its_trace_states(
     ch = _pending(*rows)
     threads = RecordingCH().on("FROM loom.conversations", [{"thread_id": "t-kept"}])
     threads.install(monkeypatch)
+    monkeypatch.setattr("server.knowledge.app.conversations.session_reach", every_session)
     out = await listing(ch, graded={})
     assert {p.memory_key: p.source.model_dump() for p in out.proposals if p.source} == {
         "kept": {
@@ -1218,3 +1247,94 @@ def test_the_rolling_upgrades_page_states_the_cursor_rule() -> None:
     assert "`cursor`" in text and "`ignored_args`" in text and "`next_cursor`" in text
     assert "no migration" in text
     assert not re.search(r"\brule \d+", text)
+
+
+async def test_a_mine_page_marks_the_rows_its_count_calls_expiring(
+    listing: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a `mine` page marks other rows `expiring` than its `count_only` answer
+    counts as `expiring_3d`, at the cutoff and on either side of it, when either answer
+    omits `capture_ttl_days`, or when `corrected_7d` is read without `corrected`."""
+    from datetime import timedelta
+
+    from server.memory.domain.capture_review import epoch_seconds, expiring_before
+    from server.memory.domain.provenance import pipeline_actor
+
+    async def every_capture(*_a: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(capture_review, "captures_of", every_capture)
+    ttl = settings.memory_capture_proposal_ttl_days
+    offer = _NOW - timedelta(days=1)
+    cut = expiring_before(epoch_seconds(offer), now=epoch_seconds(_NOW), ttl_days=ttl)
+    rows = [
+        {**_located(mid, key, 1), "session_id": "s1", "updated": at}
+        for mid, key, at in (
+            (_DEPLOY, "one", cut - 1),
+            (_SECRET, "two", cut),
+            (_TEA, "three", cut + 1),
+        )
+    ]
+
+    def counted(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        expiring = sum(1 for r in rows if r["updated"] < params["expiring_before"])
+        return [{"waiting": len(rows), "expiring": expiring}]
+
+    with pipeline_actor("process:sa:agent"):
+        page = await listing(_pending(*rows), graded={}, mine=True, offered_before=offer)
+        ch = RecordingCH().on("AS expiring", counted).on("tombstoned_at >=", [{"n": 2}])
+        count = await listing(ch, mine=True, count_only=True, offered_before=offer)
+        both = await listing(ch, mine=True, count_only=True, corrected=True)
+
+    assert [(p.memory_key, p.expiring) for p in page.proposals] == [
+        ("one", True),
+        ("two", False),
+        ("three", False),
+    ]
+    assert (count.total, count.expiring_3d, count.corrected_7d) == (3, 1, 0)
+    assert (both.expiring_3d, both.corrected_7d) == (0, 2)
+    assert page.capture_ttl_days == count.capture_ttl_days == ttl
+    assert len(ch.statements("tombstoned_at >=")) == 1
+
+
+async def test_each_proposal_says_who_said_it_and_the_page_explains_its_labels(
+    listing: Any,
+) -> None:
+    """Fails when a listed proposal's `said_by`, `stage` or `label` is not what
+    `memory_stage` and `served_label` read from its row (a pin or a person's attestation
+    decides an assistant's rule), or when the answer's `legend` explains other labels
+    than the page carries."""
+    assistant = ["source:claude-code", "source_role:assistant"]
+    floated = ["source:codex", "source_role:user", "decision:proposed"]
+    attested = {"verified_by": "human:alice", "verified_sha256": _HASH}
+
+    def row(mid: str, key: str, memory_type: str, tags: list[str], **cols: Any) -> dict[str, Any]:
+        return {**_located(mid, key, 1), "memory_type": memory_type, "tags": tags, **cols}
+
+    rows = [
+        row(_DEPLOY, "idea", "preference", assistant),
+        row(_SECRET, "pinned", "preference", assistant, pinned=1),
+        row(_TEA, "attested", "preference", assistant, **attested),
+        row(_LONG, "floated", "semantic", floated),
+        row(_MINE, "adopted", "preference", [*assistant, "source_role:user"]),
+        row(_THEIRS, "plain", "lesson", []),
+    ]
+    out = await listing(_pending(*rows), graded={})
+
+    assert [(p.memory_key, p.said_by, p.stage, p.label) for p in out.proposals] == [
+        ("idea", "assistant", "undecided", "(undecided, said=assistant)"),
+        ("pinned", "assistant", "decided", ""),
+        ("attested", "assistant", "decided", ""),
+        ("floated", "user", "undecided", "(undecided)"),
+        ("adopted", "mixed", "decided", ""),
+        ("plain", "", "", ""),
+    ]
+    assert out.legend == (
+        "undecided: put forward, never decided; said=assistant: said by the assistant, "
+        "adopted by no user turn; lines marked undecided are not rules: ask the user before "
+        "acting on one."
+    )
+    # Only the labels a page carries are explained: one `(undecided)` names no speaker.
+    alone = await listing(_pending(rows[3]), graded={})
+    assert alone.legend == served_label.legend(["(undecided)"])
+    assert "said=assistant" not in alone.legend

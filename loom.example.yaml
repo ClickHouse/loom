@@ -70,11 +70,22 @@ settings:
   # [restart]
   # ch_secure: null
 
+  # Set to true for replicated MergeTree tables. Create both databases as `Replicated`
+  # first. When unset, follow the `_migrations` engine or use the original DDL on a
+  # fresh install. [restart]
+  # ch_replicated_mergetree: null
+
   # Append `sql:<shape12> <first 200 chars>` of each statement to its `log_comment`
   # ("<op> <request_id>"), so query_log rows group by shape. A statement that carries a
   # secret, or one run as the analyst, gets its shape alone. Off by default: readers
   # that split log_comment on spaces gain tokens. [restart]
   # ch_log_comment_statement_digest: false
+
+  # Append `seq@<module.function>` to the `log_comment` of a sequentially consistent
+  # read: the code that asked for it, which entered its innermost sequential scope or
+  # set the setting on the statement. For CI's statement-shape test; off in production.
+  # [restart]
+  # ch_log_comment_seq_site: false
 
   # A file path: append one JSON line (`digest`, `sql`) per executed statement, to
   # collect the shapes an acceptance run executes for the analyzer corpus. '' = off;
@@ -273,6 +284,11 @@ settings:
   # Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code distance,
   # stage 2 rescores. Only read when the codes setting is sent. [restart]
   # vector_search_quantized_fetch_multiplier: 3.0
+
+  # Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no
+  # floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs.
+  # [live]
+  # vector_search_quantized_min_shortlist: 90
 
   # Seconds between re-reads of which vector columns are coded and which coded tables
   # carry patch parts. A write that embeds reads again on its own when the reading is
@@ -682,6 +698,15 @@ settings:
   # Seconds between recovery worker passes while there is work. [restart]
   # embedding_worker_interval_seconds: 5
 
+  # Stubs one recovery worker pass embeds, and the memories its orphan scans read.
+  # [live]
+  # embedding_worker_batch_size: 100
+
+  # Embedding calls one recovery worker pass has in flight (1: one at a time), each for
+  # one org's stubs; an org with more than a pass's stubs over this value is split up.
+  # [live]
+  # embedding_worker_concurrency: 1
+
   # Sleep after an idle embedding recovery pass (nothing to embed);
   # `embedding_worker_interval_seconds` resumes once a pass writes a row. [restart]
   # embedding_worker_idle_interval_seconds: 30
@@ -975,23 +1000,15 @@ settings:
   # admin reissues an expired one (org.update reissue_owner_claim). [live]
   # org_owner_claim_ttl_hours: 72
 
-  # Live memories one org may hold; 0 = no limit. A per-org limit set through
-  # /v1/admin/tenant_quota.set replaces it. Org sign-up needs this and the next one set.
-  # [live]
+  # Live memories one org may hold under the Postgres memory authority; 0 = no limit. A
+  # per-org limit set through /v1/admin/tenant_quota.set replaces it. Org sign-up there
+  # needs this and the next one set. [live]
   # org_default_max_memories: 0
 
-  # Live knowledge sources one org may hold, each at most knowledge_ingest_max_chunks
-  # chunks; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set
-  # replaces it. [live]
+  # Live knowledge sources one org may hold under the Postgres memory authority, each at
+  # most knowledge_ingest_max_chunks chunks; 0 = no limit. A per-org limit set through
+  # /v1/admin/tenant_quota.set replaces it. [live]
   # org_default_max_documents: 0
-
-  # Seconds between counts of every org's live memories and sources, with no router
-  # under the ClickHouse authority; counted only while a limit is set. At least 60.
-  # [restart]
-  # org_usage_measure_interval_s: 300
-
-  # Seconds between each process's reads of those counts, at least 5. [restart]
-  # org_usage_refresh_s: 30
 
   # Seconds between recounts of an org's live memories and sources under the Postgres
   # authority, which correct its usage counters; at least 3600. An org is first counted
@@ -1174,8 +1191,9 @@ settings:
   # (code.repo.remove), which only deletes. [restart]
   # code_intel_enabled: true
 
-  # Maximum render attempts for code.map and orientation context packs when the indexed
-  # head advances; at least 1. Exhaustion returns a retryable overload. [restart]
+  # Attempts of a head-stable build (code.map, orientation context packs, code.read
+  # scope bundles) when the indexed head advances during it; at least 1. Exhaustion
+  # returns a retryable overload. [restart]
   # code_map_render_attempts: 3
 
   # code.test_gate run recipes (LOOM_CODE_TEST_GATE_RUN_TEMPLATES): JSON list of
@@ -2311,16 +2329,18 @@ settings:
   # Seconds a memoised response, and a cursor's stored pool, stay replayable. [restart]
   # code_search_memo_ttl_s: 1800
 
-  # Max bytes of a response the memo stores; a larger one is not memoised. 0 = no cap.
-  # [restart]
+  # Max bytes of a response the memo stores, and of a per-commit payload
+  # loom.code_commit_cache stores; a larger one is not stored there (a per-commit
+  # payload stays in the process cache). 0 = no cap. [restart]
   # code_search_memo_max_payload_bytes: 200000
 
   # Seconds the BM25 corpus statistics (term df, chunk count, mean length) are cached
-  # per process; 0 = no cache. Bounded by `code_corpus_stats_max_terms`, oldest out.
-  # [restart]
+  # per process; 0 = no cache. Bounded by `code_corpus_stats_max_terms`, least recently
+  # read out. [restart]
   # code_corpus_stats_ttl_s: 300
 
-  # Max terms whose df the per-process cache holds; the oldest goes first. [restart]
+  # Max terms whose df the per-process cache holds, at least 1; the least recently read
+  # goes first. [restart]
   # code_corpus_stats_max_terms: 50000
 
   # A computed code.search / code.grep stores its ranked pool (no bodies) in
@@ -2331,11 +2351,15 @@ settings:
   # Units kept in a cursor's ranked pool; capped at 200. [restart]
   # code_search_cursor_pool: 100
 
-  # Wall deadline (ms) per namespace in a multi-namespace search; a late namespace is
-  # dropped and named in `fanout.dropped`. [restart]
+  # Wall deadline (ms) of a search or presence check over several namespaces, the wait
+  # for a turn included, or the request's `deadline_ms` when that is shorter; a late
+  # namespace is named in `fanout.dropped` (search) or answers `unknown` with reason
+  # `deadline` (presence). [restart]
   # code_search_fanout_timeout_ms: 3000
 
-  # Max namespaces one request fans out to; can only lower the wire cap of 8. [restart]
+  # Max namespaces a `namespaces` list may name, and how many namespaces one request
+  # reads at once (a repository group's up to 16 members take turns); can only lower the
+  # wire cap of 8. [restart]
   # code_search_fanout_max_namespaces: 8
 
   # A `pattern` admitting more files than this is refused with `pattern_too_broad` and
@@ -2848,6 +2872,19 @@ settings:
   # ledger reads). [live]
   # erasure_ledger_days: 89
 
+  # --- org deletion ---
+
+  # Days after an org's suspension before org.delete may delete it; `immediate` with a
+  # reason deletes it sooner. 0 = no grace. [live]
+  # org_delete_grace_days: 30
+
+  # Seconds between passes of the org_delete job, which erases the rows of orgs being
+  # deleted; at least 600. [restart]
+  # org_delete_interval_seconds: 3600
+
+  # Rows one Postgres transaction of the org_delete job deletes, 100 to 10,000. [live]
+  # org_delete_batch_rows: 10000
+
   # --- external erasure backends ---
 
   # The database ClickStack's OTel tables (HyperDX's) live in, on the same ClickHouse
@@ -2896,6 +2933,11 @@ settings:
   # such a capture makes no model call, so no model extracts a fact from its turns (the
   # lowest cost). [live]
   # memory_extract_session_captures: true
+
+  # Whether session captures that declare it (the coding plugins) record user
+  # corrections; false records none anywhere, whatever a namespace's `user_corrections`
+  # switch says. [live]
+  # memory_user_corrections_enabled: true
 
   # Current messages totalling at most this many characters are extracted with the
   # compact system prompt (every rule, the schema anchors a short statement can match,
@@ -3076,12 +3118,16 @@ settings:
   # however far. Stricter than memory recall: chat excerpts are noisy. [live]
   # conversation_search_min_similarity: 0.3
 
-  # Characters of a turn a conversation search hit or a saved-message listing shows; it
-  # changes no stored row. At most 2048, the most an embedding row stores
-  # (EMBEDDED_EXCERPT_CHARS), so the vector path can always fill it. A saved-message
-  # listing reads this many characters and a fixed margin past them, and checks them all
-  # for a high shape before it cuts the excerpt. [live]
-  # conversation_search_excerpt_chars: 240
+  # Characters of a turn a conversation search hit or a saved-message listing shows,
+  # centred on the first match in a search hit; it changes no stored row. A
+  # saved-message listing reads this many characters and a fixed margin past them, and
+  # checks them all for a high shape before it cuts the excerpt. [live]
+  # conversation_search_excerpt_chars: 200
+
+  # The most turns one words ranking of conversation.search scores. When the word
+  # statistics count more matches, the newest months are scored and the answer sets
+  # `lexical_truncated`. [live]
+  # conversation_search_max_candidates: 50000
 
   # LLM-title untitled threads in namespaces with conversation_logging_enabled (the
   # Record conversations switch on the dashboard's Conversations page is the
@@ -3149,9 +3195,12 @@ settings:
   # knowledge_retired_version_purge_seconds: 604800
 
   # Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that
-  # stopped at its 16 delete statements a table or at its time budget (1 to 3600).
-  # [restart]
+  # stopped at its 16 lists of versions or at its time budget (1 to 3600). [restart]
   # knowledge_retired_purge_behind_interval_seconds: 300
+
+  # Seconds knowledge_chunk_terms waits, instead of its 60, after a pass that stopped at
+  # its budget with postings left to write (1 to 60). [restart]
+  # knowledge_chunk_terms_behind_interval_seconds: 10
 
   # Namespaces of one org whose memory search vectors get an HNSW index in
   # loom.memory_vectors, the largest first. 0 turns the memory index off: no write
@@ -3202,11 +3251,13 @@ settings:
   # counted, so a burst of abstentions cannot pile up background reads. [live]
   # knowledge_gaps_max_in_flight: 256
 
-  # Namespaces one pass groups, at most: the ones never built first, then the ones whose
-  # latest build is oldest, so when more than this qualify, each still gets a turn. Each
-  # is rebuilt once every ceil(qualifying / this) passes: keep that many intervals and
-  # pass deadlines, plus one of each (a restart can add an interval), within a build's
-  # 7-day life (a pass's `waiting` counts the ones it left for later). [live]
+  # Namespaces one pass groups, at most. The ones that qualify (at least
+  # knowledge_gaps_min_askers distinct askers in the window, or a live gap) come first,
+  # in the order of their last turn, so when more than this qualify, each still gets a
+  # turn. Each is rebuilt once every ceil(qualifying / this) passes: keep that many
+  # intervals and pass deadlines, plus one of each (a restart can add an interval),
+  # within a build's 7-day life (a pass's `waiting` counts the ones it left for later).
+  # [live]
   # knowledge_gaps_max_namespaces: 500
 
   # --- query-history definitions ---
@@ -3240,8 +3291,8 @@ settings:
   # Sources one pass reads, at most; each turn is separately time bounded. [live]
   # knowledge_query_history_max_sources: 100
 
-  # Query-history circuit states kept per process, at most; older sources are evicted
-  # first. [restart]
+  # Query-history circuit states kept per process, at most; the source read least
+  # recently goes first. [restart]
   # knowledge_query_history_max_breakers: 1000
 
   # --- chunking ---
@@ -3729,6 +3780,19 @@ settings:
   # which print whole outside token_budget; a row past it is left out and named. [live]
   # memory_for_file_whole_tokens: 1500
 
+  # --- scoped memories ---
+
+  # Seconds with no run open in a session lineage after which its session-only memories
+  # have ended (labelled, listed by applies="ended", counted weekly); at least an hour.
+  # [restart]
+  # memory_session_scope_idle_seconds: 86400
+
+  # --- instruction files ---
+
+  # Rows of loom.memory one locate statement of memory.instructions_sync may read; past
+  # it the ids it looks up stay unmatched and the answer notes locate_too_broad. [live]
+  # memory_instructions_locate_max_rows_to_read: 10000000
+
   # --- deployment-specific names the fact filters recognise ---
 
   # Comma-separated names of the people whose sessions this deployment records
@@ -4163,6 +4227,22 @@ settings:
   # [restart]
   # entity_extract_recent_seconds: 7200
 
+  # Rows one entity extraction pass works on: the recent rows first, then backlog keys.
+  # [live]
+  # entity_extract_pass_rows: 40
+
+  # Values one entity extraction model call carries at most, all of one namespace, user
+  # and session. [live]
+  # entity_extract_call_rows: 20
+
+  # Entity extraction model calls one pass has in flight at once. [live]
+  # entity_extract_call_concurrency: 1
+
+  # Seconds an entity extraction pass may run before the supervisor cancels it; it sends
+  # no new group of values to the model in the second half and cuts the calls still
+  # running at three quarters. 0 = four intervals, kept between 60 and 900 s. [restart]
+  # entity_extract_max_pass_seconds: 0.0
+
   # --- dedup and expiry ---
 
   # Bulk-path exact dedup. "session" = a byte-identical value is skipped only under the
@@ -4243,7 +4323,7 @@ settings:
 
   # Namespaces whose vector row count each process keeps for the
   # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past
-  # it the oldest count goes. [live]
+  # it the count read least recently goes. [live]
   # namespace_scan_size_max_namespaces: 4096
 
   # Vector row counts for the `namespace_scan_ceiling_rows` flag and the
@@ -4256,8 +4336,14 @@ settings:
   # A CPU pass over every namespace's edges. [restart]
   # entity_communities_enabled: false
 
-  # Seconds between community partition passes. [restart]
+  # Seconds between walks of the namespaces: the wait after the pass that reaches the
+  # end. [restart]
   # entity_communities_interval_seconds: 21600
+
+  # Seconds between community passes while a walk of the namespaces is unfinished (a
+  # pass stops at three quarters of its deadline), instead of
+  # `entity_communities_interval_seconds`. [restart]
+  # entity_communities_behind_interval_seconds: 60
 
   # Entity pairs read per namespace, strongest first; past it the rest are dropped and
   # the namespace is reported truncated. [restart]
@@ -4523,6 +4609,16 @@ settings:
   # queue nobody is deciding, not a page. A decision whose keys hold more pending
   # proposals than this is refused with a 422. [live]
   # memory_proposals_scan_cap: 2000
+
+  # Days a session memory waiting for its writer's review (capture review) is kept once
+  # it has been offered to them; older offered ones are rejected as `expired` at the
+  # writer's next capture. A deployment setting, not a namespace one. [live]
+  # memory_capture_proposal_ttl_days: 14
+
+  # Offered session memories one writer keeps waiting in a namespace: past it the oldest
+  # are rejected as `backlog` at the next capture, and past three times it the oldest of
+  # all waiting ones. A deployment setting, not a namespace one. [live]
+  # memory_capture_proposal_cap: 30
 
   # Seconds the entity vocabulary of a namespace's summaries is cached for the summary
   # read leg. [live]
@@ -5133,9 +5229,9 @@ settings:
 
   # A query of at most this many words embeds each all-lowercase word of 4+ letters in
   # the identifier spelling the caller's rows in the addressed namespace use most
-  # ("datalakecatalog" -> "DataLakeCatalog"; never "what" -> "What"). A bounded read of
-  # each word's rows through two text indexes, beside the embed, reused for a minute;
-  # fail-open. 0 = off. [live]
+  # ("datalakecatalog" -> "DataLakeCatalog"; never "what" -> "What"). One read beside
+  # the embed, reused for a minute: of the spelling roll-up by key for a whole-namespace
+  # caller, of the caller's own rows for a narrowed one; fail-open. 0 = off. [live]
   # memory_search_query_spelling_max_words: 6
 
   # Body length (chars) for bodies="excerpt" (the MCP search default); a decision or
@@ -5300,9 +5396,9 @@ settings:
 
   # --- timeouts, budgets and caches ---
 
-  # Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss.
-  # Its reads are bounded in rows and time whatever the namespace's size, and its
-  # identifier read stops at three eighths of this bound. [live]
+  # Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss. A
+  # whole-namespace lookup reads the spelling roll-up by key; a narrowed one reads the
+  # caller's own rows. [live]
   # memory_search_spelling_lookup_timeout_s: 0.4
 
   # ===== Memory webhooks: their delivery worker and the URLs they may reach =====
@@ -5610,8 +5706,9 @@ settings:
   # otel_metrics_export_interval_s: 60
 
   # Most series per metric; past it, new attribute sets join one `otel.metric.overflow`
-  # series. loom.requests and loom.request.duration need operations x 3 transports x 3
-  # status classes; loom.request.errors error codes x 3 transports x 2. [restart]
+  # series. loom.request.duration needs operations x 3 transports x 3 status classes,
+  # loom.requests x 4 (ok within its budget or over it, client, server);
+  # loom.request.errors error codes x 3 transports x 2. [restart]
   # otel_metrics_cardinality_limit: 20000
 
   # Delta temporality for counters and histograms (an idle synchronous series writes no
@@ -5840,6 +5937,16 @@ settings:
   # [live]
   # cost_budget_alert_share: 0.8
 
+  # Seconds a namespace's caps and spend, read in one statement, answer this process's
+  # cost checks before they are read again; also the longest a failed read backs off
+  # before the next. 0 reads on every check. [live]
+  # budget_spend_cache_seconds: 60.0
+
+  # Seconds the last read still answers a check that goes ahead uncapped when its read
+  # fails (a request's paid call) while the next reads fail; at least
+  # budget_spend_cache_seconds. [live]
+  # budget_spend_stale_seconds: 600.0
+
   # True: reads call no LLM (ask synthesis: 409), skip the spelling-fix and
   # set-expansion embeddings, and rerank only as named, since a reranker is a model
   # call. [restart]
@@ -5866,7 +5973,9 @@ settings:
   # web_workers: 1
 
   # JSON map {cache name: entries}, each replacing the cap of the process cache it names
-  # (the `cache` attribute of loom.cache.evictions); "" keeps every default. [restart]
+  # (the `cache` attribute of loom.cache.evictions); "" keeps every default. A value
+  # that is not a positive integer stops startup. A name no cache has, or that of a
+  # cache sized by its own setting, is logged and ignored. [restart]
   # process_cache_entries: ""
 
   # Directory of the files one server's web processes share (the rate-limit table); "" =
@@ -6073,7 +6182,8 @@ settings:
   # server/storage/retention_overrides.py: a retention_*_days setting deletes a table's
   # rows older than that many days, at the first TTL merge of their partition after they
   # expire. A partition takes one at most every merge_with_ttl_timeout: a day on
-  # agent_events and agent_events_private, 4 hours by default elsewhere.
+  # agent_events, agent_events_private and memory_usage_events, 4 hours by default
+  # elsewhere.
 
   # Days `loom.audit_log` rows are kept; 0 = forever, independent of namespace
   # retention. A person's Undo of a retirement holds by its record there: one aged out
@@ -6101,6 +6211,16 @@ settings:
   # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.
   # [restart]
   # retention_documents_days: 0
+
+  # Days `loom.memory_usage_events` rows are kept, for every namespace (a namespace's
+  # retention_days does not reach it); 0 = forever, else at least 31. Its readers count
+  # only credits of the last N - 1 days, and only while the credit's label is kept; the
+  # usage totals keep their whole history. The table drops whole parts of its monthly
+  # partitions, so a row stays up to about N + 32 days. After N is set or lowered, the
+  # retention_recalc worker recalculates every partition's expiry, so rows written
+  # before also leave. A change of N can leave out or count again credits between the
+  # two windows' starts until the larger N has passed, never below zero. [restart]
+  # retention_memory_usage_events_days: 0
 
   # The supervisor re-applies table TTLs from settings + namespace rows on this timer as
   # metadata changes (materialize_ttl_after_modify = 0). A manual MATERIALIZE TTL
@@ -6260,7 +6380,7 @@ settings:
   # pg_admission_gap_rows: 200
 
   # Vectors of this process's recent writes kept to rule out a commit landing in another
-  # write's check without reading ClickHouse. [restart]
+  # write's check without reading ClickHouse; at least 1. [restart]
   # pg_admission_recent_vectors: 4096
 
   # Seconds before its lease ends that a publisher stops sending, for clock drift and

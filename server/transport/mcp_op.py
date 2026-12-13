@@ -116,6 +116,12 @@ def _routed(op: Operation, writes: bool) -> bool:
     return not is_hidden(op.name) and (op.read_only or writes)
 
 
+def callable_on_listing(op: Operation, listed: Set[str], *, writes: bool) -> bool:
+    """Whether a client of the listing whose tool names are ``listed`` can call ``op``:
+    the listing carries its tool, or carries `loom_op`, which routes it."""
+    return op.mcp_tool_name in listed or (LOOM_OP_TOOL_NAME in listed and _routed(op, writes))
+
+
 # Tool name → op: how a `tools/call` resolves its op, and how prose naming a
 # tool is read back to its op.
 TOOLS_BY_NAME: dict[str, Operation] = {op.mcp_tool_name: op for op in ALL_OPERATIONS}
@@ -269,6 +275,11 @@ def catalog(
 _COPY_RULE_PERSON = (
     "only a person saves or deletes a copy rule: tell the user; memory.copy_rule.list reads them"
 )
+# One text for both group edits: a maintainer makes them outside the chat.
+_REPO_GROUP_EDIT = (
+    "a maintainer of every member edits repository groups on the Repositories page or "
+    "with loom repo-group set; list them with code.repo_group.list"
+)
 _INSTEAD: dict[str, str] = {
     "memory.append_batch": "a native session client appends its history; nothing to call",
     "memory.bulk_set": "call memory.set once per fact; a batch saves no round trip here",
@@ -285,7 +296,7 @@ _INSTEAD: dict[str, str] = {
     "memory.copy_rule.delete": _COPY_RULE_PERSON,
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "knowledge.search": "call loom_search",
-    "conversation.search": "call loom_search",
+    "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
     "namespace.list": "call namespace.list_mine",
     "run.list": "call run.get with a run id",
     "code.context_packs": "call code.context_pack with the pr_number you want",
@@ -299,6 +310,15 @@ _INSTEAD: dict[str, str] = {
     # Ops a client program calls, not a person: the agent's nearest op, or nothing to call.
     "ui.vitals": "the dashboard posts its own paint timings; nothing to call",
     "code.outcome": "the plugin's hooks report what was done with a code answer; nothing to call",
+    "code.changed_paths": (
+        "the code hook asks which files changed between two commits; nothing to call"
+    ),
+    "code.hook_events": "the code hook posts what it checked; nothing to call",
+    "code.agent_use": "a person's report of how coding agents use the code index; nothing to call",
+    "code.agent_sessions": (
+        "a person's list of the coding-agent sessions on the code index; nothing to call"
+    ),
+    "code.session_timeline": "a person's replay of one coding-agent session; nothing to call",
     "code.coverage.watch": (
         "a bot's watch on its own inbox; for the commit the index has reached, call "
         "code.index_status"
@@ -306,6 +326,8 @@ _INSTEAD: dict[str, str] = {
     "code.coverage.unwatch": "a bot's watch on its own inbox; nothing to call",
     "code.scip_ingest": "a CI job uploads the SCIP index; nothing to call",
     "code.scip_status": "a CI job uploads the SCIP index and polls its batch; nothing to call",
+    "code.repo_group.set": _REPO_GROUP_EDIT,
+    "code.repo_group.delete": _REPO_GROUP_EDIT,
     # The answers an agent is graded against stay out of its context.
     "knowledge.suites.publish": (
         "file the case with knowledge.suites.add_draft; a maintainer publishes it"

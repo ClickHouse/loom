@@ -23,6 +23,11 @@ it holds the content the request was filed on and no row stores an opinion on it
 this revision of the guide. The step and `curator.status` read a namespace's newest
 pass rows and its newest request rows, each range under its own bound
 (docs/architecture/curator.md).
+
+`curator.status` also counts, from the same rows, the decisions a person made against
+a stored opinion (`overridden`): an acceptance of what the model said does not fit, or
+a rejection of what it said fits. The count compares ids, hashes, times and codes in
+the server, and nothing of a decision or an opinion is served with it.
 """
 
 from __future__ import annotations
@@ -189,24 +194,49 @@ def _written_s(row: Mapping[str, Any]) -> tuple[int, bool]:
     return pass_started_s(run_id), False
 
 
-async def _lookback(org: str, namespace: str) -> list[dict[str, Any]]:
-    """The metadata of the namespace's last `OPINION_LOOKBACK_ROWS` passes and of its
-    last `REQUEST_LOOKBACK_ROWS` requests for opinions, the newest row first. Each
-    range has its own bound, so requests push no pass out of the read. The rows are
-    read through the statement every read of a pass uses and the one every read of a
-    request uses, so an opinion planted under an id of either shape is never read."""
+@dataclass(frozen=True, slots=True)
+class Lookback:
+    """One read of a namespace's lookback."""
+
+    # Each row as the second it started and its metadata, the newest row first.
+    rows: tuple[tuple[int, dict[str, Any]], ...] = ()
+    # The second the rows are whole from. A range that returned as many rows as its
+    # bound has older rows that were not read: the start of its oldest row, the later
+    # of the two when both ranges did. Else the start of the oldest row read. None
+    # when no row was read.
+    whole_from_s: int | None = None
+
+
+async def read_lookback(org: str, namespace: str) -> Lookback:
+    """The namespace's last `OPINION_LOOKBACK_ROWS` passes and its last
+    `REQUEST_LOOKBACK_ROWS` requests for opinions, the newest row first. Each range has
+    its own bound, so requests push no pass out of the read. The rows are read through
+    the statement every read of a pass uses and the one every read of a request uses,
+    so an opinion planted under an id of either shape is never read."""
     passes, requests = await asyncio.gather(
         run.pass_rows(org, [namespace], 0, codes.OPINION_LOOKBACK_ROWS),
         run.request_rows(org, [namespace], 0, codes.REQUEST_LOOKBACK_ROWS),
     )
     # Each statement answers newest first: one merge of the two, no sort.
     rows = heapq.merge(requests, passes, key=_written_s, reverse=True)
-    return [run.pass_metadata(row) for row in rows]
+    cut = [
+        _written_s(read[-1])[0]
+        for read, bound in (
+            (passes, codes.OPINION_LOOKBACK_ROWS),
+            (requests, codes.REQUEST_LOOKBACK_ROWS),
+        )
+        if len(read) >= bound
+    ]
+    oldest = [_written_s(read[-1])[0] for read in (passes, requests) if read]
+    return Lookback(
+        rows=tuple((_written_s(row)[0], run.pass_metadata(row)) for row in rows),
+        whole_from_s=max(cut) if cut else min(oldest, default=None),
+    )
 
 
-async def _stored(org: str, namespace: str) -> list[_Stored]:
-    """The opinions of the namespace's last passes and requests, the newest row first."""
-    return [o for metadata in await _lookback(org, namespace) for o in _opinions_of(metadata)]
+async def _lookback(org: str, namespace: str) -> list[dict[str, Any]]:
+    """The metadata of the rows `read_lookback` reads, the newest row first."""
+    return [metadata for _, metadata in (await read_lookback(org, namespace)).rows]
 
 
 async def _landed_lookback(org: str, namespace: str) -> list[dict[str, Any]]:
@@ -436,7 +466,9 @@ async def run_step(
     return work
 
 
-async def current_opinions(org: str, namespace: str) -> CuratorOpinions:
+async def current_opinions(
+    org: str, namespace: str, lookback: Lookback | None = None
+) -> CuratorOpinions:
     """The stored opinions of the pending proposals a model may be sent, the newest
     proposal first. A verdict is served only for a proposal's content now at the
     guide's revision now: the newest opinion whose hash prefix and guide revision are
@@ -444,7 +476,8 @@ async def current_opinions(org: str, namespace: str) -> CuratorOpinions:
     listed as withheld, with `evidence_changed` when one of them is on its content now
     and `proposal_changed` otherwise. Nothing outside `assist` mode, without a guide or
     with no such proposal. With more such proposals than one listing reads the section
-    answers `too_large`: a cut list would read as complete.
+    answers `too_large`: a cut list would read as complete. The stored opinions come
+    from `lookback`, the call's one read of them, when the caller shares it.
 
     The guide is read last and sequentially: a revision saved while the opinions were
     read, or a moment ago on another replica, is the one the comparison uses."""
@@ -456,7 +489,8 @@ async def current_opinions(org: str, namespace: str) -> CuratorOpinions:
         return CuratorOpinions(unavailable=codes.TOO_LARGE)
     if not rows:
         return CuratorOpinions()
-    stored = await _stored(org, namespace)
+    read = lookback if lookback is not None else await read_lookback(org, namespace)
+    stored = [o for _, metadata in read.rows for o in _opinions_of(metadata)]
     with own_write_reads():
         guide = await gates.guide(org, namespace)
     if guide is None:
@@ -502,3 +536,67 @@ async def current_opinions(org: str, namespace: str) -> CuratorOpinions:
                 )
             )
     return out
+
+
+@dataclass(frozen=True, slots=True)
+class Overridden:
+    """The decisions people made against the model's stored opinion."""
+
+    count: int = 0
+    # The second the stored opinions behind `count` reach back to; None when no row
+    # read holds an opinion.
+    since_s: int | None = None
+    # `too_large` when the count was not computed.
+    unavailable: str = ""
+
+
+async def overridden(org: str, namespace: str, read: Lookback) -> Overridden:
+    """How many decisions of the last 30 days a person made against the model's stored
+    opinion, in every curator mode. A decision counts when the newest opinion stored
+    on the decided content, in a pass row or a request row that started before the
+    decision, says the opposite: an acceptance of `does_not_fit`, a rejection of
+    `fits`. An `unclear` verdict, an opinion on other content, one stored after the
+    decision and a decision by anything that is not a person count as none; the
+    guide's revision is not compared.
+
+    The rows read are whole from `since_s` (`Lookback.whole_from_s`): an earlier
+    decision is not counted, and neither is a later one whose opinion is in a row that
+    was not read. With no `fits` or `does_not_fit` opinion in the rows no decision is
+    read. With more decisions than `OVERRIDE_DECISION_ROWS` the count is withheld: a
+    cut count would read as whole."""
+    # Each proposal's judged content, by id and hash prefix: the start and the verdict
+    # of every row that holds an opinion on it, the newest row first. `unclear` is
+    # kept: the newest opinion before a decision is the one compared, so an `unclear`
+    # one hides an older verdict.
+    judged: dict[tuple[str, str], list[tuple[int, str]]] = {}
+    for started_s, metadata in read.rows:
+        for o in _opinions_of(metadata):
+            judged.setdefault((o.memory_id, o.hash_prefix), []).append((started_s, o.verdict))
+    if not judged or read.whole_from_s is None:
+        return Overridden()
+    # A proposal whose opinions are all `unclear` has no decision that could count.
+    ids = {
+        memory_id
+        for (memory_id, _), stored in judged.items()
+        if any(verdict in codes.OVERRIDDEN_BY.values() for _, verdict in stored)
+    }
+    if not ids:
+        return Overridden(since_s=read.whole_from_s)
+    decisions = await store.decisions_by_people(
+        org,
+        namespace,
+        sorted(ids),
+        since_s=read.whole_from_s,
+        limit=codes.OVERRIDE_DECISION_ROWS,
+    )
+    if len(decisions) > codes.OVERRIDE_DECISION_ROWS:
+        return Overridden(unavailable=codes.TOO_LARGE)
+    # The keyed prefix cannot be computed in a statement: the key never leaves the
+    # process. One hash a distinct content, whatever the number of decisions on it.
+    prefixes = {sha: hash_prefix(sha) for sha in {d["content_sha256"] for d in decisions}}
+    count = 0
+    for decision in decisions:
+        stored = judged.get((decision["id"], prefixes[decision["content_sha256"]]), ())
+        said = next((v for started_s, v in stored if started_s * 1000 < decision["decided_ms"]), "")
+        count += said == codes.OVERRIDDEN_BY[decision["event_type"]]
+    return Overridden(count=count, since_s=read.whole_from_s)

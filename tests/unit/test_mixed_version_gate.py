@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from scripts.gates import mixed_version
@@ -68,7 +70,8 @@ def test_an_isolated_container_name_is_removed_only_after_a_successful_start(
     else:
         with mixed_version.clickhouse(False) as port:
             assert port == 18123
-        assert calls[-1] == ["docker", "rm", "-f", "test-mixed-isolated"]
+        # `-v`: the image keeps its data in an anonymous volume the removal must take.
+        assert calls[-1] == ["docker", "rm", "-f", "-v", "test-mixed-isolated"]
     assert calls[0][calls[0].index("--name") + 1] == "test-mixed-isolated"
 
 
@@ -1184,3 +1187,184 @@ def test_a_review_stored_without_a_revision_is_read_as_each_build_knows_the_colu
     assert [s.split(" ", 1)[0] for s in statements] == ["INSERT", "SELECT", "SELECT"]
     assert statements[0].startswith("INSERT INTO loom.stewardship_events")
     assert "target_revision" not in statements[0] and "'review'" in statements[0]
+
+
+_CAPTURED = {"written": [{"memory_key": "gate_deploys_on_tuesdays", "version": 1}]}
+
+
+def _capture_scenario(
+    tmp_path, models_line: str, old: dict | None, listed: bool
+) -> tuple[mixed_version.Scenario, list[tuple[str, str, dict]]]:
+    """A scenario whose N-1 tree's `models_bulk.py` holds `models_line`, whose N-1 answers a
+    capture with `old` and whose N lists the captured key when `listed`; and its calls."""
+    models = tmp_path / "server" / "memory" / "api" / "models_bulk.py"
+    models.parent.mkdir(parents=True)
+    models.write_text(models_line)
+    calls: list[tuple[str, str, dict]] = []
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+
+    def call(build: str, op: str, body: dict) -> dict:
+        calls.append((build, op, body))
+        if op == "memory.set_from_messages":
+            return dict(old or {})
+        return {"entries": [{"memory_key": "gate_deploys_on_tuesdays"}] if listed else []}
+
+    scenario.call = call  # type: ignore[method-assign]
+    return scenario, calls
+
+
+@pytest.mark.parametrize(
+    ("old", "listed", "base_knows", "failures"),
+    [
+        pytest.param({**_CAPTURED, "ignored_args": ["proposed"]}, True, False, 0, id="older"),
+        pytest.param(_CAPTURED, True, False, 1, id="silent"),
+        pytest.param(
+            {**_CAPTURED, "ignored_args": ["proposed"], "proposed": ["gate_deploys_on_tuesdays"]},
+            False,
+            False,
+            2,
+            id="held",
+        ),
+        pytest.param({"written": [], "ignored_args": ["proposed"]}, False, False, 1, id="nothing"),
+        pytest.param(None, False, True, 0, id="base-knows-the-field"),
+    ],
+)
+def test_a_held_capture_is_served_by_a_base_build_without_the_field(
+    tmp_path, old: dict | None, listed: bool, base_knows: bool, failures: int
+) -> None:
+    """Fails when a base build that drops `proposed` silently, holds the capture or writes
+    nothing passes the gate, or when a base build that knows the field is asked."""
+    line = "    proposed: bool = False\n" if base_knows else "    proposed: list[str]\n"
+    scenario, calls = _capture_scenario(tmp_path, line, old, listed)
+    scenario.held_capture_across()
+    assert len(scenario.failures) == failures
+    if base_knows:
+        assert calls == []
+        return
+    assert [(build, op) for build, op, _ in calls] == [
+        ("N-1", "memory.set_from_messages"),
+        ("N", "memory.list"),
+    ]
+    sent, read = calls[0][2], calls[1][2]
+    assert sent["proposed"] is True and sent["session_id"] == read["session_id"] != "-"
+
+
+_OFFER_IGNORED = {"ignored_args": ["expire_offered_before"]}
+
+
+@pytest.mark.parametrize(
+    ("old", "listed", "base_knows", "failures"),
+    [
+        pytest.param({**_CAPTURED, **_OFFER_IGNORED}, True, False, 0, id="older"),
+        pytest.param(_CAPTURED, True, False, 1, id="silent"),
+        pytest.param({"written": [], **_OFFER_IGNORED}, False, False, 1, id="nothing"),
+        pytest.param({**_CAPTURED, **_OFFER_IGNORED}, False, False, 1, id="not-served"),
+        pytest.param(None, False, True, 0, id="base-knows-the-field"),
+    ],
+)
+def test_an_offer_time_is_ignored_by_a_base_build_without_the_field(
+    tmp_path, old: dict | None, listed: bool, base_knows: bool, failures: int
+) -> None:
+    """Fails when a base build that drops `expire_offered_before` silently, writes nothing
+    or leaves its facts unserved passes the gate, or when a base build that knows the field
+    is asked."""
+    line = "    expire_offered_before: datetime | None = None\n" if base_knows else "    x: int\n"
+    scenario, calls = _capture_scenario(tmp_path, line, old, listed)
+    scenario.capture_offer_across()
+    assert len(scenario.failures) == failures
+    if base_knows:
+        assert calls == []
+        return
+    assert [(build, op) for build, op, _ in calls] == [
+        ("N-1", "memory.set_from_messages"),
+        ("N", "memory.list"),
+    ]
+    sent, read = calls[0][2], calls[1][2]
+    assert sent["expire_offered_before"] and "proposed" not in sent
+    assert sent["session_id"] == read["session_id"] != "-"
+
+
+_CONFLICT = {"outcome": "conflict", "current": {"revision": 1}}
+_GUARDED = (_CONFLICT, {"outcomes": [_CONFLICT]})
+
+
+def _guarded_writes(
+    answers: dict[str, tuple[dict[str, object], dict[str, object]]],
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """The failures and the calls of `guarded_writes_across` when each build answers its
+    guarded upsert and bulk_add with `answers[build]`."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = dict.fromkeys(("N-1", "N"))  # type: ignore[assignment]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    calls = []
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        calls.append((build, op))
+        if "expected_revision" not in body and op == "knowledge.upsert":
+            return {"outcome": "published", "revision": 1}
+        upsert, bulk = answers[build]
+        return upsert if op == "knowledge.upsert" else bulk
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.guarded_writes_across()
+    return scenario.failures, calls
+
+
+@pytest.mark.parametrize(
+    ("upsert", "bulk", "failures"),
+    [
+        pytest.param({"ignored_args": ["expected_revision"]}, {"written": []}, 0, id="older"),
+        pytest.param(
+            {"outcome": "published", "ignored_args": ["expected_revision"]},
+            {"outcomes": [{"outcome": "published"}]},
+            0,
+            id="outcome-without-the-guard",
+        ),
+        pytest.param(_CONFLICT, {"outcomes": [{"outcome": "conflict"}]}, 0, id="guarded"),
+        pytest.param({}, {"written": []}, 1, id="silent"),
+        pytest.param(
+            {"ignored_args": ["expected_revision"]},
+            {"outcomes": [{"outcome": "published"}]},
+            1,
+            id="outcomes-without-the-guard",
+        ),
+        pytest.param(_CONFLICT, {"outcomes": [{"outcome": "published"}]}, 1, id="entry-stored"),
+    ],
+)
+def test_each_build_applies_expected_revision_or_shows_it_did_not(
+    upsert: dict[str, object], bulk: dict[str, object], failures: int
+) -> None:
+    """Fails when a base build that stores a guarded write over another revision passes
+    the gate without a sign a client reads: `expected_revision` in `ignored_args` and,
+    for a bulk entry, no `outcomes`."""
+    failed, calls = _guarded_writes({"N-1": (upsert, bulk), "N": _GUARDED})
+    assert len(failed) == failures
+    assert calls == [
+        ("N", "knowledge.upsert"),
+        ("N-1", "knowledge.upsert"),
+        ("N-1", "knowledge.bulk_add"),
+        ("N", "knowledge.upsert"),
+        ("N", "knowledge.upsert"),
+        ("N", "knowledge.bulk_add"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "upsert",
+    [
+        pytest.param({"outcome": "published"}, id="outcome-without-the-guard"),
+        pytest.param({"ignored_args": ["expected_revision"]}, id="older"),
+    ],
+)
+def test_n_that_stores_a_guarded_write_fails_as_such(
+    upsert: dict[str, object], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when N storing a write over a revision it was not named is reported as a
+    missing `ignored_args` name, or skipped as a base build would be."""
+    failed, _ = _guarded_writes({"N-1": _GUARDED, "N": (upsert, {"outcomes": [upsert]})})
+    assert failed == ["N stores no write that names a revision that is not live"]
+    assert "skip" not in capsys.readouterr().out

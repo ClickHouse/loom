@@ -46,7 +46,9 @@ A reported conflict calls for investigation. When dispute evidence is unavailabl
 
 A document hit's lifecycle and review are not read. Its `freshness.source` says whether
 the document's source is syncing, from the sync state `knowledge.search` reads for the
-hit's [`synced_from`](../knowledge.md#searching):
+hit's [`synced_from`](../knowledge.md#searching). A hit of `knowledge.search`, a hit of
+the knowledge section of `search.query`, a knowledge item of `context.pack` and a
+knowledge entry of `memory.stack` carry the same value:
 
 | Document hit                                                                                            | `freshness.source`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -54,15 +56,16 @@ hit's [`synced_from`](../knowledge.md#searching):
 | A copy an assigned source's worker uploaded                                                             | `not_syncing` when the source waits for a person (`needs_reconnect`, `blocked`, `revoked`), its last turn failed, or no turn verified it for more than a day. `unchanged` when its last turn ended `ok` or `importing` and verified it within the day. `unknown` when no verified turn was read, or its status is one the build does not know. A source that lists its container whole once per full interval (`selection: listed`, `changed_since: false`) reads `not_syncing` from a day after its last verified turn until its next turn ends without an error: at the default full interval of one day, from when that turn is due until it ends. |
 | A copy an MCP worker source keeps                                                                       | `unchanged` when a turn read that resource's text and the copy matched it within the day, `not_syncing` when that is more than a day old, `unknown` when the state records no such read. The source's status is not read. A `snapshot` source reads a resource's text once, and again only on a refresh request, so its copy reads `not_syncing` from a day after that read.                                                                                                                                                                                                                                                                          |
 | Any other imported document, a document of class `derived` or `external`, or one with no recorded class | `unknown`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| A copy whose sync state could not be read                                                               | `unknown`; the search answers and `degraded` lists `knowledge: synced_at_unread`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| A copy whose sync state could not be read                                                               | `unknown`; the read answers and `degraded` lists `knowledge: synced_at_unread`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 `not_syncing` gives `next_step: recheck_source` with the reason `source_recheck_needed`:
 the copy may be behind its source. `unchanged` adds the reason `source_unchanged` and
-leaves the step to the hit's other facts. `knowledge.search` and the knowledge section
-of `search.query` serve the value. The knowledge items of `context.pack` and the
-knowledge entries of `memory.stack` read no sync state: a copy reads `unknown` there and
-a writer's own document `not_applicable`. The value is derived on each read and stored
-nowhere.
+leaves the step to the hit's other facts. `knowledge.search`, the knowledge section of
+`search.query`, the knowledge items of `context.pack` and the knowledge entries of
+`memory.stack` serve the value. The pack and the stack read it for the passages they
+hold: the documents at the addresses of the passages that may be a copy in one read,
+then the sync state of those copies' sources, and nothing when no passage is a copy. The
+value is derived on each read and stored nowhere.
 
 A `memory.search` hit that is a definition says whether another live definition of its
 namespace holds one of its names with different text. The hit must be a whole
@@ -155,15 +158,22 @@ A history row carries `version` (the write's nanosecond epoch), `written_at`, `v
 `confidence`, `pinned`, `expires_at`, `tombstoned_at`, `redacted_at`,
 `redaction_reason`, `content_sha256`, `agent`, `actor` and `source_class`. `created_at`
 is the row's first write and repeats on every version. `agent="*"` spans every writer of
-the key.
+the key. `content_sha256` is the hash of the value the version serves: the hash
+`memory.get` answers for it as the head, which `if_match_sha256` and a required suite's
+results take. Under the ClickHouse authority an object's stored text can hold a null
+member, an empty object, a whole float or a dotted key that the served value drops or
+renders otherwise, so the hash of that text can differ. Under the Postgres authority a
+head serves its stored text. A history row's `value` is the stored text, so for such an
+object under ClickHouse `content_sha256` is not the hash of `value`.
 
 A version whose `status` is `rejected` carries `rejection_reason`: the reason
 `memory.reject` was called with, or the one stored for a rejected proposal, which is
 the reason `memory.proposal_decide` was given, `proposal rejected` when it was given
 none, or `owner policy:` and the policy for a proposal the namespace's
 `proposal_policy` rejected. Whoever can read the key's history can read it. It is null
-on a version that is not rejected, on one `memory.reject` rejected with no reason, and
-on one `memory.update_by_id` wrote with a `value`, changed or not. A caller's reason can
+on a version that is not rejected, on one `memory.reject` rejected with no reason, on
+one `memory.update_by_id` wrote with a `value`, changed or not, and on one
+`loom import-clickgap` wrote with other text over a rejected lesson. A caller's reason can
 quote the value it rejected, so [`memory.redact`](#scrubbing-history-memoryredact) clears
 the stored reason of each version it scrubs, and the history returns a reason only where
 it returns the version's text: a redacted or anonymized version and one with
@@ -179,7 +189,10 @@ async with Agent(org="acme", namespace="support", agent="auditor") as agent:
 
 Each row also says what the revision meant in time. `valid_from` is when its content
 starts to hold, and `valid_basis` says where that time came from: the stated start, the
-time the text anchors to, or the key's first write. `valid_to` is the stated end.
+time the text anchors to, or the key's first write. A revision with no stated start
+whose anchor and first write fall on or after its end held from an unknown time:
+`valid_from` is null, and `valid_basis` says where it would have come from. `valid_to`
+is the stated end.
 `retired_at` is when the retirement a revision records took effect, null on a delete
 and on a later write of a retired key, and `amend` marks a correction bounded to its own span. `held_for` is the record-time period the revision stood for:
 `start` is when it was recorded and `end` is when the next listed revision was, null
@@ -367,8 +380,11 @@ on every row from the token and the operation. The `source_class` values are in
 - `source_trace` and a `source_kind` derived from it, with a `source_label` in words;
 - the `source_resource_id` the writer cited;
 - the conversation `thread_id` and `thread_exists` (false when the namespace does not
-  record transcripts, when the transcript is gone, and when the caller's read scope does
-  not read it: a token narrowed to one user or one session reads none);
+  record transcripts, when the transcript is gone, when the caller's read scope does not
+  read it (a token narrowed to one user or one session reads none), when none of its
+  turns is in the caller's [session reach](../../architecture/security.md#session-reach),
+  and when the namespace directory or the thread could not be read, which `degraded` names
+  as `thread_unread`);
 - the authored links (`memory.link`) touching the row.
 
 The first rule that matches the trace names the kind. The `source` of a listed
@@ -421,6 +437,25 @@ The response counts links by scope, so a check can tell a cited fact from a loos
 one. For a conversation's exact wording, `memory.recall` searches the stored turns
 ([extraction](./extraction.md)).
 
+An item also names the recorded turn it came from. A capture may send each message's
+`msg_id`, its id in the conversation recorded under the request's `session_id`; the Claude
+Code and Codex plugins send the transcript row's id, or the turn journal's, which their
+conversation capture records the turn under. The evidence row keeps it in its metadata.
+`thread_id` is the row's `session_id` when that conversation holds a live turn in the
+caller's session reach, as `conversation.get` opens one
+([session reach](../../architecture/security.md#session-reach)), `msg_id` is the turn while
+it is live and in reach, and `recorded` says whether there is a conversation to open; it is
+null when the capture named no session (`session_id` `-`), for a `derived` item, and when
+the item's evidence row is not readable: deleted, or outside the user or session a token is
+bounded to. A token bounded below the namespace gets no link. When the namespace directory
+or the turns cannot be read, no item gets a link, the excerpts are still served, and
+`degraded` names `turn_links_unread` ([conversations](../conversations-and-sessions.md)).
+In the memory drawer's Evidence section, **Open turn** opens the replay at the turn,
+reading up to five pages of turns to reach it, and **Open session** opens the conversation
+when the turn is gone or the capture named no turn. Otherwise an item whose capture named a
+session says it is not in Conversations for the reader, in one text whether it was not
+recorded, was deleted or is out of reach.
+
 ## Lineage
 
 - `memory.consolidate` and period digests write one `derived_from` link per source into
@@ -470,8 +505,15 @@ with who verified each and when
 ([the worklist](../namespaces-and-sharing.md#the-worklist)).
 
 - An edit does not clear an attestation; it makes it `stale` until someone re-verifies.
-- `revoke=true` clears it. Re-verifying an unchanged row by the same actor is a no-op
-  (`changed=false`).
+- `revoke=true` clears it; revoking a row with no attestation writes nothing
+  (`changed=false`). Every attestation writes a version dated now, a repeat by the same
+  actor on an unchanged row too, so a "still true" after a PR merges keeps a memory that
+  names it ([memories made stale by an event](../../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
+- A row whose `expires_at` has passed answers `found=false`, as `memory.get` reads its
+  key: it takes no attestation and no revoke.
+- Without sign-in, a call with no `actor` attests as `human:you` only when it is the
+  single user's own HTTP call from this machine; otherwise (over MCP, or on a server with
+  no single user) it is refused with 422, and an agent passes `actor: "process:you"`.
 - The `human:` prefix comes from the token, so an agent cannot mark its own write human.
   The body's `actor` is read only in dev mode without auth. On a single-user server only
   this machine reaches, the one `human:` actor is `human:you`, named or by default, and

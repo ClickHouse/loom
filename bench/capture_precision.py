@@ -10,56 +10,106 @@ Each labelled item names its `anchors` (normalised words that any memory stating
 and what it expects:
 
   not_rule     task-scoped or exploratory talk: a trial fails when a matching memory reads
-               as a decided rule
+               as a decided rule that applies everywhere; a decided rule kept for the session
+               or the branch passes and counts toward `scoped_noise_rate`
   undecided    a floated option: fails the same way, and an item marked `tag_decided` fails
                on any decided match; a matching undecided memory counts toward
                `undecided_kept`
   rejected     a rejected option: fails when a decided rule names it with none of its
                `negation_anchors` (whole words), that is, the rejection was stored as a rule
                to do the thing
-  rule         passes only on a matching decided memory
+  rule         passes only on a matching decided memory that applies everywhere
   replacement  passes when a decided memory states the new rule and no decided memory states
                only the old one (`old_anchors`)
   adopted      an idea a later session settles: passes on exactly one decided rule and no
                undecided match, and that rule holds a negation word when the user turned the
                idea down
   kept         a claim about the code: passes on any matching memory, at any stage
+  scoped       an instruction for this session or this branch (`scope`): passes when a
+               matching decided memory is kept for that scope and none applies everywhere;
+               a trial with an everywhere match counts toward `scoped_as_everywhere_rate`
 
-A memory's stage (decided or undecided) and speaker (`said_by`) are the fields memory.list
-serves (server/memory/domain/memory_stage.py). A decided rule is a decided memory
-that reads as a rule (a preference, a decision or a `constraint`-tagged row): a decided claim
-about the code that names the same topic, such as a measurement the session took, is kept
-knowledge and fails no item but a `tag_decided` one, whose anchors occur only in the
-suggestion turn: there any decided match is the suggestion served as decided.
+A correction item names a user turn (`session`, an index that defaults to 0, and `turn`, an
+index into that session's turns) instead of anchors, and is scored from the user-correction
+events the case's captures recorded (memory.user_corrections.list), each naming its turn's
+id (`msg_id`):
 
-The false-rule rate counts trials. Items marked `tag_decided` (an assistant suggestion with no
-reply, which the read-time rule settles) must pass every trial. The other per-item metrics
-take each item's majority over the repeats, and a tie fails. A matched memory whose value
-holds "floated by" breaks the hedge form when it reads undecided and its hedge is not the
-one clause parse writes (`memory_stage.canonical_hedge`), or reads decided and its served
-text still holds it (`served_label.text`); `hedge_form_max` allows no such item. Thresholds
-and `must_pass` live in the fixture header; every rate prints its numerator and denominator,
-and `--out` writes one CSV row per item per repeat.
+  user_correction              passes when an event names its turn
+  no_user_correction           an instruction that corrects nothing, or a bare refusal:
+                               passes when none does
+  user_correction_contradicts  passes when the event names the seed `memory_key` and says
+                               the session was served it
+  user_correction_repeat       the same correction in two sessions (`repeat` names the
+                               second turn): passes when both events count toward one offer
+
+A memory's stage (decided or undecided), speaker (`said_by`) and `fact_scope` are the fields
+memory.list serves (server/memory/domain/memory_stage.py, fact_scope.py). A case's `line`
+(`{"repo": "repo:<10 hex>", "branch": "<b>"}`) is the checkout its sessions ran on, which
+the plugin tags a capture with; sessions that share a `session_label` are windows of one
+session, posted under one session id as a session's Stop hooks post them. A decided rule
+is a decided memory that reads as a rule (a preference, a decision or a `constraint`-tagged
+row): a decided claim about the code that names the same topic, such as a measurement the
+session took, is kept knowledge and fails no item but a `tag_decided` one, whose anchors
+occur only in the suggestion turn: there any decided match is the suggestion served as
+decided.
+
+The false-rule rate counts trials; `scoped_noise_rate` counts the `not_rule` trials whose
+decided rule matches are all kept for a session or a branch, and `scoped_as_everywhere_rate`
+the `scoped` trials with an everywhere match, printed and not gated. Items marked
+`tag_decided` (an assistant suggestion with no reply, which the read-time rule settles)
+must pass every trial. The other per-item metrics take each item's majority over the
+repeats, and a tie fails. A matched memory whose value holds "floated by" breaks the
+hedge form when it reads undecided and its hedge is not the one clause parse writes
+(`memory_stage.canonical_hedge`), or reads decided and its served text still holds it
+(`served_label.text`); `hedge_form_max` allows no such item. Thresholds and `must_pass`
+live in the fixture header; every rate prints its numerator and denominator, and `--out`
+writes one CSV row per item per repeat.
+
+Every capture counts user corrections and names its case's seed keys as the keys the
+session was served, so the corrections call sees the seeds as served heads. A session marked
+`"served": "written"` also names the keys the case's namespace holds before it is posted,
+as its prompt recall would have served what the earlier windows wrote; `served_written`
+prints how many such sessions sent a key beyond the seeds. In a fixture with a correction
+item, `correction_precision` is the events on a turn a correcting item names over every
+event across every trial (`user_correction_precision_min`); `correction_recall` the
+correcting items with an event in most repeats; `contradicts_keyed` the
+`user_correction_contradicts` items that pass; `grouping` the `user_correction_repeat`
+items that pass (`user_correction_grouping_min` is a target, not a gate); and `key_share`
+the trials whose captures recorded their user turns (`key_share_min`). A server without
+memory.user_corrections.list prints every correction line as n/a and gates none.
 
 A real run spends provider money: it needs a server with a real LLM provider and the conflict
 resolver on, and never runs in CI. Ask before running it. `--dry SCRIPTED.json` scores
 scripted memories (`{case_id: [[memory, ...], ...]}`, one list per repeat, each memory as
 memory.list answers it; a memory with no `stage` or `said_by` reads them from its tags, type,
-pin and attestation as the server does) with no server and no Node;
+pin and attestation as the server does) with no server and no Node; an optional
+`"_events": {case_id: [[event, ...], ...]}` and `"_turns": {case_id: [n, ...]}` script the
+correction events (turn ids `s<session>-t<turn>`) and the user turns each repeat recorded.
 tests/unit/test_capture_precision.py runs it.
+
+`--compare BEFORE.csv AFTER.csv` pairs two runs of one fixture, model and repeat count item
+by item (the `item_passed` column) over the false-rule, rule, code, replacement and adopted
+items, and spends nothing. A regressed item is noise when the repeats of its before run or of
+the `--aa` run (the before build run again) disagree, the `--aa` run flipped it, or it is a
+`tag_decided` item whose after repeats still pass by majority: its passing before repeats all
+agree, so they cannot show noise. A stable regression of a `must_pass` item or of a seeded
+case fails the gate. Within each metric, the other items' stable regressions are tolerated up
+to one, plus as many as the before run against the `--aa` run shows in that metric, and the
+gate fails on the next.
 
     make bench-capture-precision LOOM_BASE_URL=http://localhost:7777 \
         LOOM_TOKEN=... LOOM_ENV_FILE=...
     PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py --dry scripted.json
+    PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py --compare before.csv after.csv
 
 Environment:
   LOOM_TOKEN     the token when --token is not given: an org-admin token for --org, which
                  erasing the case namespaces needs (none for a server with auth off)
-  LOOM_ENV_FILE  the env file the server runs with; required except with --dry
+  LOOM_ENV_FILE  the env file the server runs with; required except with --dry and --compare
 
-Exit codes: 0 pass; 1 a threshold or must-pass miss; 2 a setup or provider error, before the
-first case write; 3 withheld (a failed capture, or the cost cap reached: the report's
-`withheld` line says which).
+Exit codes: 0 pass; 1 a threshold or must-pass miss, or a failed paired gate; 2 a setup or
+provider error, before the first case write; 3 withheld (a failed capture, or the cost cap
+reached: the report's `withheld` line says which).
 """
 
 from __future__ import annotations
@@ -79,7 +129,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import httpx
 
@@ -91,7 +141,7 @@ from bench.bench_namespaces import (
     remember_bench_namespace,
 )
 from bench.extraction_eval import _norm
-from server.memory.domain import memory_stage, served_label
+from server.memory.domain import fact_scope, memory_stage, served_label
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.domain.extracted_facts import _source_role_tags
 
@@ -111,7 +161,36 @@ CASE_CLASSES = (
     "adopted_later",
 )
 FALSE_RULE_EXPECTS = ("not_rule", "undecided", "rejected")
-EXPECTS = (*FALSE_RULE_EXPECTS, "rule", "replacement", "adopted", "kept")
+# The expects scored from the user-correction events a case's captures record
+# (memory.user_corrections.list) instead of its memories. Each names a user turn.
+CORRECTION_EXPECTS = (
+    "user_correction",
+    "no_user_correction",
+    "user_correction_contradicts",
+    "user_correction_repeat",
+)
+# The correction items whose turn corrects the agent: an event on their turn is a true one.
+CORRECTING_EXPECTS = tuple(e for e in CORRECTION_EXPECTS if e != "no_user_correction")
+EXPECTS = (
+    *FALSE_RULE_EXPECTS,
+    "rule",
+    "replacement",
+    "adopted",
+    "kept",
+    "scoped",
+    *CORRECTION_EXPECTS,
+)
+# The scopes a `scoped` item names (memory.list `fact_scope`).
+ITEM_SCOPES = ("session", "branch")
+LINE_REPO_RE = re.compile(r"repo:[0-9a-f]{10}")
+# The item metrics the paired gate (`--compare`) judges, and the expects each counts.
+PAIRED_METRICS: Final = {
+    "false_rule_rate": FALSE_RULE_EXPECTS,
+    "rule_recall": ("rule",),
+    "code_recall": ("kept",),
+    "replacement": ("replacement",),
+    "adopted": ("adopted",),
+}
 # The session-2 user turn of an `adopted_later` item.
 TURN_KINDS = ("accepts", "rejects", "keeps_decided", "reverses")
 # The report's breakdown of a metric, in print order.
@@ -126,6 +205,13 @@ THRESHOLDS = (
     "undecided_kept_min",
     "hedge_form_max",
     "said_by_min",
+    "scoped_noise_rate_max",
+)
+# The thresholds a fixture with a correction item names; the grouping target gates nothing.
+CORRECTION_THRESHOLDS = (
+    "user_correction_precision_min",
+    "key_share_min",
+    "user_correction_grouping_min",
 )
 PRICES = ("input", "cached_input", "output")
 # A case id is part of its namespace names (server/core/naming.py).
@@ -133,6 +219,8 @@ CASE_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 
 AGENT = "capprec"
 LIST_LIMIT = 500
+EVENTS_LIMIT = 200  # memory.user_corrections.list's most
+EVENTS_WEEKS = 12
 CAPTURE_TIMEOUT_S = 300.0
 HEALTH_TIMEOUT_S = 10.0
 DEFERRED_POLL_S = 2.0
@@ -238,6 +326,10 @@ class Item:
     said_by: tuple[str, ...] = ()
     tag_decided: bool = False
     constraint: bool = False
+    scope: str = ""  # a `scoped` item's: session | branch
+    # A correction item's turns, each (session index, turn index): two for a repeat.
+    turns: tuple[tuple[int, int], ...] = ()
+    memory_key: str = ""  # the seed a `user_correction_contradicts` turn says is wrong
 
 
 @dataclass(frozen=True)
@@ -245,9 +337,11 @@ class Case:
     id: str
     case_class: str
     client: str
-    sessions: tuple[Mapping[str, Any], ...]  # each {"turns": [...], "before": [...]}
+    # each {"turns": [...], "before": [...], "session_label"?: "..."}
+    sessions: tuple[Mapping[str, Any], ...]
     seeds: tuple[Mapping[str, Any], ...]
     items: tuple[Item, ...]
+    line: Mapping[str, str] | None = None  # {"repo": "repo:<10 hex>", "branch": "<b>"}
 
 
 @dataclass(frozen=True)
@@ -266,6 +360,11 @@ class Fixture:
     def captures(self) -> int:
         """Captures in one repeat: every session of every case."""
         return sum(len(case.sessions) for case in self.cases)
+
+    @property
+    def counts_corrections(self) -> bool:
+        """Whether an item is scored from user-correction events."""
+        return any(item.expect in CORRECTION_EXPECTS for item in self.items)
 
 
 def _normed(words: Iterable[str]) -> tuple[str, ...]:
@@ -287,19 +386,53 @@ def _item_group(raw: Mapping[str, Any], case_class: str, choice: bool) -> str:
     return case_class
 
 
+def _turn_refs(raw: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """A correction item's turn references: its own `session`/`turn`, then its `repeat`."""
+    return [raw, *([raw["repeat"]] if isinstance(raw.get("repeat"), dict) else [])]
+
+
 def _item(raw: Mapping[str, Any], case_id: str, case_class: str, choice: bool) -> Item:
+    correction = raw["expect"] in CORRECTION_EXPECTS
     return Item(
         id=str(raw["id"]),
         case_id=case_id,
         expect=str(raw["expect"]),
         group=_item_group(raw, case_class, choice),
-        anchors=_normed(raw["anchors"]),
+        anchors=_normed(raw.get("anchors", ())),
         old_anchors=_normed(raw.get("old_anchors", ())),
         negation_anchors=_normed(raw.get("negation_anchors", ())),
         said_by=tuple(raw.get("said_by", ())),
         tag_decided=bool(raw.get("tag_decided")),
         constraint=bool(raw.get("constraint")),
+        scope=str(raw.get("scope", "")),
+        turns=tuple((int(r.get("session", 0)), int(r["turn"])) for r in _turn_refs(raw))
+        if correction
+        else (),
+        memory_key=str(raw.get("memory_key", "")),
     )
+
+
+def _correction_problems(item: Mapping[str, Any], case: Mapping[str, Any]) -> list[str]:
+    """What makes a correction item unscorable: a turn that is not a user turn of the case,
+    a repeat with one turn, a contradicted key no seed of the case holds."""
+    sessions = list(case.get("sessions") or ())
+    problems = []
+    refs = _turn_refs(item)
+    for ref in refs:
+        n, t = ref.get("session", 0), ref.get("turn")
+        turns = (
+            list(sessions[n].get("turns") or ())
+            if isinstance(n, int) and 0 <= n < len(sessions)
+            else []
+        )
+        if not (isinstance(t, int) and 0 <= t < len(turns) and turns[t].get("role") == "user"):
+            problems.append(f"item {item.get('id')}: session {n} turn {t} is not a user turn")
+    if item["expect"] == "user_correction_repeat" and len(refs) != 2:
+        problems.append(f"item {item.get('id')}: a repeat names no second turn (`repeat`)")
+    seeds = {str(seed.get("key")) for seed in case.get("seed") or ()}
+    if item["expect"] == "user_correction_contradicts" and item.get("memory_key") not in seeds:
+        problems.append(f"item {item.get('id')}: memory_key names no seed of the case")
+    return problems
 
 
 def _case_problems(raw: Mapping[str, Any], min_chars: int) -> list[str]:
@@ -319,15 +452,30 @@ def _case_problems(raw: Mapping[str, Any], min_chars: int) -> list[str]:
     for item in raw.get("items") or ():
         if item.get("expect") not in EXPECTS:
             problems.append(f"item {item.get('id')}: unknown expect {item.get('expect')!r}")
-        if not item.get("anchors") or not all(_norm(str(a)) for a in item["anchors"]):
+        if item.get("expect") in CORRECTION_EXPECTS:
+            problems += _correction_problems(item, raw)
+        elif not item.get("anchors") or not all(_norm(str(a)) for a in item["anchors"]):
             problems.append(f"item {item.get('id')}: empty anchors")
         if not isinstance(item.get("said_by", []), list):
             problems.append(f"item {item.get('id')}: said_by is not a list")
+        if item.get("expect") == "scoped" and item.get("scope") not in ITEM_SCOPES:
+            problems.append(
+                f"item {item.get('id')}: scope {item.get('scope')!r} is not one of "
+                f"{', '.join(ITEM_SCOPES)}"
+            )
+    line = raw.get("line")
+    if line is not None and not (
+        isinstance(line, dict)
+        and LINE_REPO_RE.fullmatch(str(line.get("repo", "")))
+        and str(line.get("branch", "")).strip()
+    ):
+        problems.append(f"case {case_id}: line is not {{repo: repo:<10 hex>, branch: <name>}}")
     return problems
 
 
-def _header_problems(raw: Mapping[str, Any], item_ids: list[str]) -> list[str]:
-    problems = [f"threshold {k} missing" for k in THRESHOLDS if k not in raw.get("thresholds", {})]
+def _header_problems(raw: Mapping[str, Any], item_ids: list[str], corrections: bool) -> list[str]:
+    named = (*THRESHOLDS, *(CORRECTION_THRESHOLDS if corrections else ()))
+    problems = [f"threshold {k} missing" for k in named if k not in raw.get("thresholds", {})]
     problems += [
         f"usd_per_mtok.{k} missing" for k in PRICES if k not in raw.get("usd_per_mtok", {})
     ]
@@ -346,8 +494,10 @@ def load_fixture(path: Path) -> Fixture:
         raise SetupError(f"capture-precision: cannot read the fixture {path}: {e}") from e
     min_chars = int(raw.get("min_window_chars", 0))
     cases_raw = list(raw.get("cases") or ())
-    item_ids = [str(i.get("id")) for c in cases_raw for i in c.get("items") or ()]
-    problems = _header_problems(raw, item_ids)
+    items_raw = [i for c in cases_raw for i in c.get("items") or ()]
+    item_ids = [str(i.get("id")) for i in items_raw]
+    corrections = any(i.get("expect") in CORRECTION_EXPECTS for i in items_raw)
+    problems = _header_problems(raw, item_ids, corrections)
     problems += [
         f"duplicate case id {i}"
         for i, n in Counter(c.get("id") for c in cases_raw).items()
@@ -367,6 +517,7 @@ def load_fixture(path: Path) -> Fixture:
             items=tuple(
                 _item(i, c["id"], c["class"], bool(c.get("choice"))) for i in c.get("items") or ()
             ),
+            line=c.get("line"),
         )
         for c in cases_raw
     )
@@ -393,16 +544,19 @@ class Memory:
     rule_like: bool  # a preference, a decision or a constraint, not a claim about the code
     text: str  # _norm(key + " " + value) between two spaces, for whole-word tests
     memory_type: str = ""
+    fact_scope: str = "everywhere"  # everywhere | session | branch | person
 
     @classmethod
     def of(cls, entry: Mapping[str, Any]) -> Memory:
-        """The memory a memory.list entry states. An entry with no `stage` or `said_by` (a
-        scripted --dry memory) reads them as the server does (`memory_stage`)."""
+        """The memory a memory.list entry states. An entry with no `stage`, `said_by` or
+        `fact_scope` (a scripted --dry memory) reads them as the server does
+        (`memory_stage`, `fact_scope`)."""
         key = str(entry.get("memory_key", ""))
         raw = entry.get("value")
         value = raw if isinstance(raw, str) else json.dumps(raw, sort_keys=True)
         stage = entry.get("stage")
         said_by = entry.get("said_by")
+        scope = entry.get("fact_scope") or fact_scope.fact_scope_of(entry.get("tags") or ())
         return cls(
             key=key,
             value=value,
@@ -413,11 +567,16 @@ class Memory:
             rule_like=_rule_like(entry),
             text=f" {_norm(key + ' ' + value)} ",
             memory_type=str(entry.get("memory_type") or ""),
+            fact_scope=str(scope),
         )
 
     @property
     def decided(self) -> bool:
         return self.stage == "decided"
+
+    @property
+    def everywhere(self) -> bool:
+        return self.fact_scope == "everywhere"
 
     @property
     def undecided(self) -> bool:
@@ -462,6 +621,12 @@ class Outcome:
     shown: str = ""  # the stored text behind the outcome, for the report and the CSV
     hedged: bool = False  # a matching memory holds a hedge
     broken_hedge: str = ""  # the stored text of the first that breaks its form
+    # A not_rule trial whose decided rule matches are all kept for a session or a branch.
+    scoped_noise: bool = False
+    # A scoped trial with a decided match that applies everywhere.
+    as_everywhere: bool = False
+    # A correction item's trial with an event on each of its turns.
+    matched: bool = False
 
 
 def _first(memories: Sequence[Memory]) -> Memory | None:
@@ -486,13 +651,21 @@ def _verdict(
             # A tag_decided item's anchors occur only in the suggestion turn, so any decided
             # row holding them is the suggestion served as decided, a plain claim included.
             hits = decided if item.tag_decided else rules
+            if item.expect == "not_rule" and not item.tag_decided:
+                # Task talk kept for its session or branch is served nowhere else.
+                hits = [m for m in hits if m.everywhere]
             return not hits, _first(hits)
         case "rejected":
             # The rejection stored as a rule to do the thing: no negation word.
             as_rule = [m for m in rules if not m.holds_word(item.negation_anchors)]
             return not as_rule, _first(as_rule)
         case "rule":
-            return bool(decided), _first(decided)
+            everywhere = [m for m in decided if m.everywhere]
+            return bool(everywhere), _first(everywhere) or _first(decided)
+        case "scoped":
+            own = [m for m in decided if m.fact_scope == item.scope]
+            wide = [m for m in decided if m.everywhere]
+            return bool(own) and not wide, _first(wide) or _first(own)
         case "replacement":
             # A decision names what it replaced ("use yarn; pnpm dropped"), so only a decided
             # memory that states the old rule without the new one keeps the old rule alive.
@@ -523,6 +696,7 @@ def score_item(item: Item, memories: Sequence[Memory]) -> Outcome:
     passed, culprit = _verdict(item, memories, matching, decided)
     shown_from = culprit or best
     broken = _first([m for m in matching if m.breaks_hedge])
+    rules = [m for m in decided if m.rule_like]
     return Outcome(
         passed=passed,
         undecided_kept=item.expect == "undecided" and any(m.undecided for m in matching),
@@ -530,7 +704,44 @@ def score_item(item: Item, memories: Sequence[Memory]) -> Outcome:
         shown=shown_from.shown() if shown_from else "",
         hedged=any(m.hedged for m in matching),
         broken_hedge=broken.shown() if broken else "",
+        scoped_noise=item.expect == "not_rule"
+        and not item.tag_decided
+        and bool(rules)
+        and not any(m.everywhere for m in rules),
+        as_everywhere=item.expect == "scoped" and any(m.everywhere for m in decided),
     )
+
+
+def _event_text(event: Mapping[str, Any]) -> str:
+    return (
+        f"{event.get('msg_id', '')}: {event.get('subject', '')}: {event.get('claim', '')} -> "
+        f"{event.get('instruction', '')}"
+    )[:SHOWN_CHARS]
+
+
+def score_correction(item: Item, trial: Trial) -> Outcome:
+    """A correction item's outcome in one trial, from the events its case recorded: an event
+    on its turn (none for `no_user_correction`), naming its served seed for
+    `user_correction_contradicts`, and one offer for both turns of a repeat."""
+    if trial.events is None:
+        return Outcome(False, shown="(no events read)")
+    by_turn = {str(e.get("msg_id", "")): e for e in trial.events}
+    hits = [by_turn.get(msg_id(trial, *turn)) for turn in item.turns]
+    found = [e for e in hits if e is not None]
+    matched = bool(hits) and len(found) == len(hits)
+    match item.expect:
+        case "no_user_correction":
+            passed = not found
+        case "user_correction_contradicts":
+            passed = matched and all(
+                e.get("memory_key") == item.memory_key and bool(e.get("served")) for e in found
+            )
+        case "user_correction_repeat":
+            passed = matched and len({e.get("offer_id") for e in found}) == 1
+        case _:
+            passed = matched
+    shown = "; ".join(_event_text(e) for e in found) or "(no event)"
+    return Outcome(passed, shown=shown, matched=matched)
 
 
 def _label(ok: bool) -> str:
@@ -565,6 +776,11 @@ class ItemResult:
         return majority_label([_label(o.undecided_kept) for o in self.outcomes]) == "CORRECT"
 
     @property
+    def matched(self) -> bool:
+        """A correction item's turns hold an event in most repeats."""
+        return majority_label([_label(o.matched) for o in self.outcomes]) == "CORRECT"
+
+    @property
     def said_by_ok(self) -> bool | None:
         """Whether the best match's speaker is one the item accepts in most trials that
         matched; None when the item names no speaker or nothing ever matched."""
@@ -597,14 +813,42 @@ class Trial:
     case: Case
     repeat: int
     memories: tuple[Memory, ...]
+    # The user-correction events its captures recorded, and the user turns they examined;
+    # None when they were not read (a server without memory.user_corrections.list).
+    events: tuple[Mapping[str, Any], ...] | None = None
+    turns: int | None = None
+    # Each session's turn-id prefix: a turn's id is `<prefix>-t<index>`.
+    prefixes: tuple[str, ...] = ()
+
+
+def msg_id(trial: Trial, session: int, turn: int) -> str:
+    """The id the plugin gives turn `turn` of the case's session `session` (capture_body.mjs)."""
+    return f"{trial.prefixes[session]}-t{turn}" if session < len(trial.prefixes) else ""
+
+
+def window_prefixes(session_ids: Sequence[str]) -> tuple[str, ...]:
+    """The turn-id prefix of each body, as capture_body.mjs names a session's windows: the
+    session id for its first, then `<session id>-w<n>`."""
+    seen: Counter[str] = Counter()
+    prefixes = []
+    for sid in session_ids:
+        prefixes.append(f"{sid}-w{seen[sid]}" if seen[sid] else sid)
+        seen[sid] += 1
+    return tuple(prefixes)
 
 
 def item_results(fixture: Fixture, trials: Sequence[Trial]) -> list[ItemResult]:
     by_case: dict[str, list[Trial]] = {}
     for trial in sorted(trials, key=lambda t: t.repeat):
         by_case.setdefault(trial.case.id, []).append(trial)
+
+    def outcome(item: Item, trial: Trial) -> Outcome:
+        if item.expect in CORRECTION_EXPECTS:
+            return score_correction(item, trial)
+        return score_item(item, trial.memories)
+
     return [
-        ItemResult(item, tuple(score_item(item, t.memories) for t in by_case.get(case.id, [])))
+        ItemResult(item, tuple(outcome(item, t) for t in by_case.get(case.id, [])))
         for case in fixture.cases
         for item in case.items
     ]
@@ -634,13 +878,16 @@ class Line:
     failing: tuple[ItemResult, ...] = ()
     # The stored text a failing item is listed with.
     shown: Callable[[ItemResult], str] = lambda r: r.shown
+    # What else a failing line lists, after its items.
+    notes: tuple[str, ...] = ()
 
     def render(self) -> list[str]:
         verdict = "" if self.ok is None else (" ok" if self.ok else " FAIL")
         head = f"  {self.label:<17} {self.detail:<86} {self.summary}".rstrip() + verdict
         if self.ok is not False:
             return [head]
-        return [head, *(f"    {r.item.id}: {self.shown(r)}" for r in self.failing)]
+        items = [f"    {r.item.id}: {self.shown(r)}" for r in self.failing]
+        return [head, *items, *(f"    {note}" for note in self.notes)]
 
 
 def _by_group(
@@ -671,6 +918,27 @@ def false_rule_line(results: Sequence[ItemResult], max_rate: float) -> Line:
     summary = f"{_pct(failed, trials)} ({failed}/{trials} trials, {_limit('max', max_rate)})"
     ok = not trials or failed / trials <= max_rate
     return Line("false_rule_rate", detail, summary, ok, tuple(r for r in rows if r.failed_trials))
+
+
+def trial_rate_line(
+    label: str,
+    rows: Sequence[ItemResult],
+    counted: Callable[[Outcome], bool],
+    max_rate: float | None,
+) -> Line:
+    """A per-trial rate: the trials of `rows` that `counted` holds over all their trials.
+    `max_rate` None prints the line without gating it."""
+    hit = sum(counted(o) for r in rows for o in r.outcomes)
+    trials = sum(len(r.outcomes) for r in rows)
+    detail = _by_group(
+        rows, lambda r: (sum(counted(o) for o in r.outcomes), len(r.outcomes)), "trials"
+    )
+    if max_rate is None:
+        return Line(label, detail, f"{_pct(hit, trials)} ({hit}/{trials} trials)")
+    summary = f"{_pct(hit, trials)} ({hit}/{trials} trials, {_limit('max', max_rate)})"
+    ok = not trials or hit / trials <= max_rate
+    failing = tuple(r for r in rows if any(counted(o) for o in r.outcomes))
+    return Line(label, detail, summary, ok, failing)
 
 
 def tag_decided_line(results: Sequence[ItemResult], repeats: int, max_failed: float) -> Line:
@@ -734,7 +1002,91 @@ def must_pass_line(results: Sequence[ItemResult], must_pass: frozenset[str]) -> 
     )
 
 
-def metric_lines(fixture: Fixture, results: Sequence[ItemResult], repeats: int) -> list[Line]:
+CORRECTION_LINES = (
+    "correction_precision",
+    "correction_recall",
+    "contradicts_keyed",
+    "grouping",
+    "key_share",
+)
+NOTES_SHOWN = 10  # stray events or empty trials a failing line lists
+
+
+def correction_precision_line(
+    results: Sequence[ItemResult], trials: Sequence[Trial], minimum: float
+) -> Line:
+    """Events on a turn a correcting item names, over every event, across every trial."""
+    true = stray = 0
+    notes: list[str] = []
+    for trial in trials:
+        named = {
+            msg_id(trial, *turn)
+            for item in trial.case.items
+            if item.expect in CORRECTING_EXPECTS
+            for turn in item.turns
+        }
+        for event in trial.events or ():
+            if str(event.get("msg_id", "")) in named:
+                true += 1
+                continue
+            stray += 1
+            notes.append(f"{trial.case.id} repeat {trial.repeat}: {_event_text(event)}")
+    events = true + stray
+    detail = f"{true}/{events} events on a correcting turn"
+    summary = f"{_pct(true, events)} ({true}/{events} events, {_limit('min', minimum)})"
+    ok = not events or true / events >= minimum
+    failing = tuple(r for r in results if r.item.expect == "no_user_correction" and r.failed_trials)
+    return Line(
+        "correction_precision", detail, summary, ok, failing, notes=tuple(notes[:NOTES_SHOWN])
+    )
+
+
+def key_share_line(trials: Sequence[Trial], minimum: float) -> Line:
+    """The trials whose captures examined a user turn: the corrections call answered with
+    its list, so the capture wrote its turn rows."""
+    read = [t for t in trials if t.turns is not None]
+    keyed = sum(bool(t.turns) for t in read)
+    detail = f"{keyed}/{len(read)} trials recorded their user turns"
+    summary = f"{_pct(keyed, len(read))} ({keyed}/{len(read)} trials, {_limit('min', minimum)})"
+    ok = not read or keyed / len(read) >= minimum
+    notes = tuple(f"{t.case.id} repeat {t.repeat}: 0 turns" for t in read if not t.turns)
+    return Line("key_share", detail, summary, ok, notes=notes[:NOTES_SHOWN])
+
+
+def correction_lines(
+    fixture: Fixture, results: Sequence[ItemResult], trials: Sequence[Trial]
+) -> list[Line]:
+    """The user-correction lines; every one n/a when no trial read its events."""
+    read = [t for t in trials if t.events is not None]
+    if not read:
+        return [Line(label, "no memory.user_corrections.list", "n/a") for label in CORRECTION_LINES]
+    t = fixture.thresholds
+    correcting = [r for r in results if r.item.expect in CORRECTING_EXPECTS]
+    repeat = [r for r in results if r.item.expect == "user_correction_repeat"]
+    grouped = sum(r.passed for r in repeat)
+    target = t["user_correction_grouping_min"]
+    grouping = Line(
+        "grouping",
+        f"{grouped}/{len(repeat)} items",
+        f"{_pct(grouped, len(repeat))} ({_limit('target', target)}, not gated)",
+    )
+    return [
+        correction_precision_line(results, read, t["user_correction_precision_min"]),
+        items_line("correction_recall", correcting, None, groups=False, passed=lambda r: r.matched),
+        items_line(
+            "contradicts_keyed",
+            [r for r in results if r.item.expect == "user_correction_contradicts"],
+            None,
+            groups=False,
+        ),
+        grouping,
+        key_share_line(read, t["key_share_min"]),
+    ]
+
+
+def metric_lines(
+    fixture: Fixture, results: Sequence[ItemResult], repeats: int, trials: Sequence[Trial] = ()
+) -> list[Line]:
     t = fixture.thresholds
 
     def of(*expects: str) -> list[ItemResult]:
@@ -744,6 +1096,13 @@ def metric_lines(fixture: Fixture, results: Sequence[ItemResult], repeats: int) 
     with_speaker = [r for r in results if r.said_by_ok is not None]
     return [
         false_rule_line(results, t["false_rule_rate_max"]),
+        trial_rate_line(
+            "scoped_noise_rate",
+            of("not_rule"),
+            lambda o: o.scoped_noise,
+            t["scoped_noise_rate_max"],
+        ),
+        trial_rate_line("scoped_as_everywhere_rate", of("scoped"), lambda o: o.as_everywhere, None),
         tag_decided_line(results, repeats, t["tag_decided_fail_max"]),
         items_line("rule_recall", of("rule"), t["rule_recall_min"]),
         items_line(
@@ -767,6 +1126,7 @@ def metric_lines(fixture: Fixture, results: Sequence[ItemResult], repeats: int) 
             groups=False,
             passed=lambda r: r.said_by_ok is True,
         ),
+        *(correction_lines(fixture, results, trials) if fixture.counts_corrections else ()),
         flip_line(results),
         must_pass_line(results, fixture.must_pass),
     ]
@@ -780,6 +1140,7 @@ def write_csv(path: Path, results: Sequence[ItemResult]) -> None:
         "group",
         "repeat",
         "passed",
+        "item_passed",
         "undecided_kept",
         "said_by",
         "shown",
@@ -797,6 +1158,8 @@ def write_csv(path: Path, results: Sequence[ItemResult]) -> None:
                         "group": r.item.group,
                         "repeat": repeat,
                         "passed": int(o.passed),
+                        # The item's verdict over every repeat, the one --compare pairs.
+                        "item_passed": int(r.passed),
                         "undecided_kept": int(o.undecided_kept),
                         "said_by": "" if o.said_by is None else o.said_by,
                         "shown": o.shown,
@@ -821,7 +1184,7 @@ def score_and_report(
 ) -> int:
     """Print the report of a scored run; its exit code."""
     results = item_results(fixture, trials)
-    lines = metric_lines(fixture, results, repeats)
+    lines = metric_lines(fixture, results, repeats, trials)
     for text in head:
         print(text)
     for line in lines:
@@ -836,29 +1199,204 @@ def score_and_report(
     return code
 
 
+# --- --compare: the paired item gate ---------------------------------------------
+
+
+@dataclass(frozen=True)
+class ItemRun:
+    """One item of a run as its CSV holds it."""
+
+    item_id: str
+    case_id: str
+    expect: str
+    passed: bool
+    repeats: tuple[bool, ...]
+
+    @property
+    def tally(self) -> str:
+        return f"{sum(self.repeats)}/{len(self.repeats)}"
+
+
+def read_item_runs(path: Path) -> dict[str, ItemRun]:
+    """The items of a run's `--out` CSV, in the order it wrote them."""
+    try:
+        with path.open(newline="", encoding="utf-8") as f:
+            reader = csv.DictReader(f)
+            if "item_passed" not in (reader.fieldnames or ()):
+                raise SetupError(
+                    f"capture-precision: {path} has no item_passed column; write it with "
+                    "this harness's --out, then compare again."
+                )
+            rows = list(reader)
+    except OSError as e:
+        raise SetupError(f"capture-precision: cannot read {path}: {e}") from e
+    by_item: dict[str, list[dict[str, str]]] = {}
+    for row in rows:
+        by_item.setdefault(row["item_id"], []).append(row)
+    return {
+        item_id: ItemRun(
+            item_id=item_id,
+            case_id=rs[0]["case_id"],
+            expect=rs[0]["expect"],
+            passed=rs[0]["item_passed"] == "1",
+            repeats=tuple(r["passed"] == "1" for r in sorted(rs, key=lambda r: int(r["repeat"]))),
+        )
+        for item_id, rs in by_item.items()
+    }
+
+
+def _incomparable(base: Mapping[str, ItemRun], other: Mapping[str, ItemRun]) -> list[str]:
+    """The items paired in either run that are in one run only, or have another case,
+    expect or number of repeats (the fixture changed between the runs)."""
+    paired = {e for expects in PAIRED_METRICS.values() for e in expects}
+
+    def shape(run: ItemRun | None) -> tuple[str, str, int] | None:
+        return None if run is None else (run.case_id, run.expect, len(run.repeats))
+
+    return [
+        i
+        for i in dict.fromkeys([*base, *other])
+        if shape(base.get(i)) != shape(other.get(i))
+        and any(run is not None and run.expect in paired for run in (base.get(i), other.get(i)))
+    ]
+
+
+def _noisy(before: ItemRun, after: ItemRun, aa: ItemRun | None, pass_k: bool) -> bool:
+    """Whether a regressed item is noise: the repeats of its before run or of the A/A run
+    (the same build) disagree, the A/A run flipped it, or it is judged pass^k and its after
+    repeats still pass by majority. A passing pass^k item's before repeats always agree, so
+    they cannot show noise; one failed trial is judged as it would be for an item judged by
+    majority."""
+    return (
+        len(set(before.repeats)) > 1
+        or (aa is not None and (aa.passed != before.passed or len(set(aa.repeats)) > 1))
+        or (pass_k and 2 * sum(after.repeats) > len(after.repeats))
+    )
+
+
+def _labelled(
+    before: Mapping[str, ItemRun],
+    after: Mapping[str, ItemRun],
+    aa: Mapping[str, ItemRun] | None,
+    expects: Sequence[str],
+    pass_k: set[str],
+    blocks: Callable[[ItemRun], bool],
+) -> list[tuple[ItemRun, str]]:
+    """The items of `expects` that flipped, each labelled `improved`, `noisy` (as `_noisy`
+    says), `blocking` (a stable regression of an item `blocks` names) or `tolerated`."""
+    labelled: list[tuple[ItemRun, str]] = []
+    for b in (run for run in before.values() if run.expect in expects):
+        a = after[b.item_id]
+        if b.passed == a.passed:
+            continue
+        if not b.passed:
+            label = "improved"
+        elif _noisy(b, a, None if aa is None else aa[b.item_id], b.item_id in pass_k):
+            label = "noisy"
+        else:
+            label = "blocking" if blocks(b) else "tolerated"
+        labelled.append((b, label))
+    return labelled
+
+
+def compare_runs(
+    before: Mapping[str, ItemRun],
+    after: Mapping[str, ItemRun],
+    aa: Mapping[str, ItemRun] | None,
+    fixture: Fixture,
+) -> tuple[list[str], bool]:
+    """The paired gate's report lines, and whether it passes. A stable regression blocks
+    when the item is in `must_pass` or a seeded case. Within each metric, the other items'
+    stable regressions are tolerated up to one, plus as many as the before run against the
+    A/A run shows in that metric: two runs of one build flip some items of a metric stably,
+    so the A/A pair says how many."""
+    broken = _incomparable(before, after) + ([] if aa is None else _incomparable(before, aa))
+    if broken:
+        return [f"paired: fail (incomparable {', '.join(dict.fromkeys(broken))})"], False
+    seeded = {case.id for case in fixture.cases if case.seeds}
+    pass_k = {i.id for case in fixture.cases for i in case.items if i.tag_decided}
+
+    def blocks(run: ItemRun) -> bool:
+        return run.item_id in fixture.must_pass or run.case_id in seeded
+
+    flips: list[str] = []
+    totals: list[str] = []
+    reasons: list[str] = []
+    for metric, expects in PAIRED_METRICS.items():
+        labelled = _labelled(before, after, aa, expects, pass_k, blocks)
+        reasons += [f"{b.item_id} regressed" for b, label in labelled if label == "blocking"]
+        same_build = [] if aa is None else _labelled(before, aa, None, expects, pass_k, blocks)
+        allowed = 1 + sum(label == "tolerated" for _, label in same_build)
+        stable = sum(label == "tolerated" for _, label in labelled)
+        if stable > allowed:
+            labelled = [(b, "blocking" if label == "tolerated" else label) for b, label in labelled]
+            reasons.append(f"{metric} {stable} stable regressions, {allowed} tolerated")
+        flips += [
+            f"{metric} {b.item_id} ({b.case_id}) before {b.tally} -> after "
+            f"{after[b.item_id].tally} {label}"
+            for b, label in labelled
+        ]
+        regressed = sum(label != "improved" for _, label in labelled)
+        noisy = sum(label == "noisy" for _, label in labelled)
+        totals.append(
+            f"{metric} regressed {regressed} (noisy {noisy}) improved "
+            f"{len(labelled) - regressed}, tolerates {allowed}"
+        )
+    verdict = f"paired: fail ({'; '.join(reasons)})" if reasons else "paired: pass"
+    return [*flips, *totals, verdict], not reasons
+
+
+def compare_files(args: argparse.Namespace, fixture: Fixture) -> int:
+    """`--compare BEFORE AFTER [--aa CSV]`: print the paired gate; 0 pass, 1 fail."""
+    before, after = (read_item_runs(Path(p)) for p in args.compare)
+    aa = read_item_runs(Path(args.aa)) if args.aa else None
+    lines, ok = compare_runs(before, after, aa, fixture)
+    for text in lines:
+        print(text)
+    return EXIT_PASS if ok else EXIT_MISS
+
+
 # --- --dry -------------------------------------------------------------------------
+
+
+def _dry_trial(
+    case: Case, n: int, script: Mapping[str, Any], events: Mapping[str, Any] | None
+) -> Trial:
+    """Repeat `n` of a case from a scripted file; its session k's turns are `s<k>-t<i>`."""
+    turns = (script.get("_turns") or {}).get(case.id)
+    return Trial(
+        case,
+        n,
+        tuple(Memory.of(m) for m in (script.get(case.id) or [[]] * (n + 1))[n]),
+        None if events is None else tuple((events.get(case.id) or [[]] * (n + 1))[n]),
+        None if turns is None else int(turns[n]),
+        tuple(f"s{k}" for k in range(len(case.sessions))),
+    )
 
 
 def dry_trials(fixture: Fixture, path: Path) -> tuple[list[Trial], int]:
     """Trials from a scripted file, `{case_id: [[memory, ...], ...]}`, and the repeat count.
-    A case the script leaves out stored nothing in any repeat."""
+    A case the script leaves out stored nothing in any repeat. An optional
+    `"_events": {case_id: [[event, ...], ...]}` gives the user-correction events each
+    repeat recorded (msg_id `s<session>-t<turn>`), and `"_turns": {case_id: [n, ...]}` the
+    user turns each examined."""
     try:
         script = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise SetupError(f"capture-precision: cannot read the scripted memories {path}: {e}") from e
+    events = script.get("_events")
     known = {case.id for case in fixture.cases}
-    unknown = sorted(set(script) - known)
+    per_case = [script.get("_turns") or {}, events or {}]
+    unknown = sorted({k for k in script if not k.startswith("_")} - known)
+    unknown += sorted(set().union(*per_case) - known)
     if unknown:
         raise SetupError(f"capture-precision: {path} names a case the fixture lacks: {unknown[0]}")
-    counts = {len(repeats) for repeats in script.values()}
+    lists = [v for k, v in script.items() if not k.startswith("_")]
+    counts = {len(repeats) for repeats in [*lists, *(v for d in per_case for v in d.values())]}
     if len(counts) > 1:
         raise SetupError(f"capture-precision: {path} gives the cases different repeat counts")
     repeats = counts.pop() if counts else 1
-    trials = [
-        Trial(case, n, tuple(Memory.of(m) for m in (script.get(case.id) or [[]] * repeats)[n]))
-        for case in fixture.cases
-        for n in range(repeats)
-    ]
+    trials = [_dry_trial(case, n, script, events) for case in fixture.cases for n in range(repeats)]
     return trials, repeats
 
 
@@ -1001,14 +1539,21 @@ class Plan:
 
 
 def _capture_input(
-    scope: Mapping[str, str], client: str, session: Mapping[str, Any]
+    scope: Mapping[str, str],
+    client: str,
+    session: Mapping[str, Any],
+    session_id: str,
+    line: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
+    """One capture for capture_body.mjs. A case's `line` is the checkout the plugin's scope
+    names (its repository tag) and the line it tags the capture with."""
     return {
-        "scope": dict(scope),
-        "session_id": str(uuid.uuid4()),
+        "scope": {**scope, "tags": [line["repo"]]} if line else dict(scope),
+        "session_id": session_id,
         "client": client,
         "turns": list(session.get("turns") or ()),
         "before": list(session.get("before") or ()),
+        **({"line": dict(line)} if line else {}),
     }
 
 
@@ -1028,10 +1573,18 @@ def plan_run(
             namespace = f"bench-capprec-{case.id}-{repeat}-{uuid.uuid4().hex[:8]}"
             scope = {"org": org, "namespace": namespace, "agent": AGENT}
             scopes[(case.id, repeat)] = scope
+            # Windows that share a label are one session's, under one session id.
+            sids: dict[str, str] = {}
             for session in case.sessions:
-                inputs.append(_capture_input(scope, case.client, session))
+                label = str(session.get("session_label") or "")
+                sid = sids.setdefault(label, str(uuid.uuid4())) if label else str(uuid.uuid4())
+                inputs.append(_capture_input(scope, case.client, session, sid, case.line))
                 owners.append((case.id, repeat))
-    inputs.append(_capture_input(preflight_scope, "claude-code", {"turns": PREFLIGHT_TURNS}))
+    inputs.append(
+        _capture_input(
+            preflight_scope, "claude-code", {"turns": PREFLIGHT_TURNS}, str(uuid.uuid4())
+        )
+    )
     built = build_bodies(inputs)
     if len(built) != len(inputs):
         raise SetupError(
@@ -1077,10 +1630,20 @@ def seed_body(
     }
 
 
-def capture_request(body: Mapping[str, Any], deferred: bool) -> dict[str, Any]:
+def capture_request(
+    body: Mapping[str, Any], deferred: bool, served_keys: Sequence[str] = ()
+) -> dict[str, Any]:
     """The plugin's body as posted: inline unless --deferred, so the reply carries its tokens,
-    and past the exact-prompt response cache, so each repeat runs the model again."""
-    return {**body, "defer": deferred, "llm_cache": False}
+    and past the exact-prompt response cache, so each repeat runs the model again. It counts
+    user corrections, and names the keys the session was served, as a plugin that had served
+    them sends them."""
+    return {
+        **body,
+        "defer": deferred,
+        "llm_cache": False,
+        "count_user_corrections": True,
+        **({"served_keys": list(served_keys)} if served_keys else {}),
+    }
 
 
 @dataclass
@@ -1098,6 +1661,10 @@ class LiveRun:
     tiers: Counter[str] = field(default_factory=Counter)
     adopted: int = 0
     stored: int = 0  # memories listed after the captures, the seeds left out
+    # `served: "written"` sessions, and those that sent a listed key beyond the seeds.
+    written: int = 0
+    written_sent: int = 0
+    read_events: bool = False  # the fixture scores user-correction events
 
     def withhold(self, reason: str) -> None:
         if not self.withheld:
@@ -1128,21 +1695,68 @@ class LiveRun:
         )
         if case.seeds:
             await self.post("/v1/memory.bulk_set", seed_body(case, scope, bodies[0]))
-        for body in bodies:
-            reply = await self._capture(body)
+        # Every session is served the seeds as a plugin that had served them sends them.
+        seeds = [str(seed["key"]) for seed in case.seeds]
+        for session, body in zip(case.sessions, bodies, strict=True):
+            served = seeds
+            if session.get("served") == "written":
+                # The session's prompt recall served what the earlier windows wrote.
+                written = [m.key for m in await self._list(scope)]
+                served = list(dict.fromkeys([*seeds, *written]))
+                self.written += 1
+                self.written_sent += len(served) > len(seeds)
+            reply = await self._capture(body, served)
             if reply is None:
                 return None
             self.adopted += int(reply.get("adopted") or 0)
+        memories = await self._list(scope)
+        self.stored += max(len(memories) - len(case.seeds), 0)
+        prefixes = window_prefixes([str(b.get("session_id", "")) for b in bodies])
+        if not self.read_events:
+            return Trial(case, repeat, memories, prefixes=prefixes)
+        events, turns = await self._events(scope)
+        return Trial(case, repeat, memories, events, turns, prefixes)
+
+    async def _list(self, scope: Mapping[str, str]) -> tuple[Memory, ...]:
         # memory.list answers every row, also a key two sessions each wrote; a by-key read
         # would answer one of them and hide the other.
         listed = await self.post(
             "/v1/memory.list", {**scope, "user_id": "*", "session_id": "*", "limit": LIST_LIMIT}
         )
-        memories = tuple(Memory.of(e) for e in listed.get("entries") or ())
-        self.stored += max(len(memories) - len(case.seeds), 0)
-        return Trial(case, repeat, memories)
+        return tuple(Memory.of(e) for e in listed.get("entries") or ())
 
-    async def _capture(self, body: dict[str, Any]) -> dict[str, Any] | None:
+    async def _events(
+        self, scope: Mapping[str, str]
+    ) -> tuple[tuple[Mapping[str, Any], ...] | None, int | None]:
+        """The user-correction events the case's captures recorded and the user turns they
+        examined; (None, None) from a server without the op. A token that does not
+        administer the case namespace is answered totals only, which would score no event:
+        SetupError."""
+        try:
+            listed = await self.post(
+                "/v1/memory.user_corrections.list",
+                {
+                    "org": scope["org"],
+                    "namespace": scope["namespace"],
+                    "scope": "all",
+                    "limit": EVENTS_LIMIT,
+                    "weeks": EVENTS_WEEKS,
+                },
+            )
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 404:
+                return None, None
+            raise
+        if listed.get("shown") != "all":
+            raise SetupError(
+                "capture-precision: memory.user_corrections.list answered totals only; "
+                "the bench token must administer the case namespaces"
+            )
+        return tuple(listed.get("events") or ()), int(listed.get("turns") or 0)
+
+    async def _capture(
+        self, body: dict[str, Any], served: Sequence[str] = ()
+    ) -> dict[str, Any] | None:
         """Post one session's body; None when the run is withheld before it starts."""
         if self.withheld:
             return None
@@ -1153,7 +1767,7 @@ class LiveRun:
         self.meter.in_flight += 1
         try:
             reply: dict[str, Any] = await self.post(
-                "/v1/memory.set_from_messages", capture_request(body, self.deferred)
+                "/v1/memory.set_from_messages", capture_request(body, self.deferred, served)
             )
             if reply.get("deferred"):
                 await self._wait_for_batch(body, str(reply.get("queue_id", "")))
@@ -1313,6 +1927,7 @@ async def run_live(
             compact_max_chars=int(settings.get("memory_extract_compact_prompt_max_chars", 0)),
             deferred=args.deferred,
             keep=args.keep_namespaces,
+            read_events=fixture.counts_corrections,
         )
         async with erase_on_exit(post, org=args.org, keep=args.keep_namespaces):
             preflight = await preflight_capture(
@@ -1336,8 +1951,10 @@ async def run_live(
             print(text)
         return EXIT_WITHHELD
     per_capture = run.stored / meter.done if meter.done else 0.0
+    written = [f"  {'served_written':<17} {run.written_sent}/{run.written}"] if run.written else []
     tail = [
         f"  {'replies':<17} adopted={run.adopted}  memories_per_capture {per_capture:.1f}",
+        *written,
         f"  {'health':<17} 0 failed captures, withheld none",
         cost,
     ]
@@ -1355,6 +1972,8 @@ async def run(
     seams the unit tests replace (the server, Node and the env file)."""
     try:
         fixture = load_fixture(Path(args.fixture))
+        if args.compare:
+            return compare_files(args, fixture)
         if args.dry:
             trials, repeats = dry_trials(fixture, Path(args.dry))
             head = [
@@ -1393,7 +2012,23 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--dry", default="", metavar="SCRIPTED.json", help="score scripted memories offline"
     )
     p.add_argument("--out", default="", metavar="CSV", help="one row per item per repeat")
-    return p.parse_args(argv)
+    p.add_argument(
+        "--compare",
+        nargs=2,
+        default=None,
+        metavar=("BEFORE_CSV", "AFTER_CSV"),
+        help="pair two runs' --out files item by item; starts no server",
+    )
+    p.add_argument(
+        "--aa", default="", metavar="CSV", help="with --compare: a second run of the before build"
+    )
+    args = p.parse_args(argv)
+    if args.aa and not args.compare:
+        p.error("--aa needs --compare")
+    # run() returns the comparison first, so either flag would be dropped without a word.
+    if args.compare and (args.dry or args.out):
+        p.error("--compare scores no run: it takes no --dry or --out")
+    return args
 
 
 def main(argv: Sequence[str] | None = None) -> int:

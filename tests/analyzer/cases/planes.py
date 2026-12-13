@@ -17,6 +17,7 @@ import math
 import sys
 import types
 import typing
+from dataclasses import replace
 from typing import Any
 
 from server.core.naming import not_reserved_sql
@@ -28,8 +29,10 @@ from server.identity.domain.read_scope import (
 )
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.date_range import DateRange
+from server.memory.domain import fact_scope
 from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, SMALL_VEC, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
+from tests.unit.session_reach_fakes import mine_only
 
 # An org admin's scope as `resolve_org_scope` builds it: a hidden restricted namespace, no
 # mirror and the collections it cannot read
@@ -370,7 +373,8 @@ def _handler_cases_for(module: str) -> list[tuple[Any, type]]:
             or fn.__module__ != mod.__name__
         ):
             continue
-        params = list(inspect.signature(fn).parameters.values())
+        # The input, plus any keyword a direct caller sets (it keeps its default here).
+        params = [p for p in inspect.signature(fn).parameters.values() if p.default is p.empty]
         if len(params) != 1:
             continue
         ann = params[0].annotation
@@ -539,6 +543,68 @@ def _memory_ops_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
 # --------------------------------------------------------------------------- repos
 
 
+async def _session_search(ch: RecordingCH, reach: Any, scope: Any, f: bool) -> None:
+    """Session search's statements: the word statistics, each source's words ranking scored
+    and unscored and its partition count, the sessions with recordings, each source's turn
+    numbers and the titles; and a ref read's: which namespaces hold the session, and each
+    source's window."""
+    from server.knowledge.app import bm25 as kb
+    from server.knowledge.store import session_lexical as L
+
+    kb.reset_cache()  # a cached answer would leave the statistics read out
+    await kb.session_stats(
+        ch,
+        org=ORG,
+        namespaces=[NS],
+        corpora=("conversation", "evidence"),
+        floor_months={NS: 202606} if f else {},
+        tokens=["deploy", "window"],
+    )
+    turns = L.TurnFilter(
+        org=ORG,
+        namespaces=[NS],
+        reach=reach,
+        mine=f,
+        narrow="any" if f else "all",
+        narrow_tokens=["deploy", "window"],
+        phrase_tokens=["connection", "reset"] if f else [],
+        phrase_re=r"\bconnection\s+reset\b" if f else "",
+        since=_DT if f else None,
+        until=_DT if f else None,
+        agent=AGENT if f else None,
+        thread_id="t1" if f else None,
+        role="user" if f else None,
+        run_id="r1" if f else None,
+        user_id="u1" if f else None,
+        exclude_thread="now" if f else None,
+        repo="2b36" if f else None,
+        saved_only=f,
+        scope=scope,
+        partition_floor="202606" if f else "",
+        named_session=True,
+    )
+    scoring = L.Scoring(tokens=["deploy", "window"], idfs=[1.2, 0.7], avgdl=12.0)
+    counted = ["deploy"]
+    await L.rank_conversations(turns, scoring, window=22, order="relevance", counted=counted, ch=ch)
+    await L.rank_conversations(turns, None, window=22, order="recent", ch=ch)
+    await L.candidate_partitions(turns, ch=ch)
+    # Saved messages are conversations only.
+    kept = replace(turns, saved_only=False)
+    await L.rank_evidence(kept, scoring, window=22, order="relevance", counted=counted, ch=ch)
+    await L.rank_evidence(kept, None, window=22, order="recent", ch=ch)
+    await L.candidate_partitions(kept, table=L.EVIDENCE, ch=ch)
+    await L.sessions_with_conversations(ORG, [(NS, "s1"), (NS, "t1")], ch=ch)
+    await L.conversation_turn_numbers(ORG, [(NS, "t1", "m1"), (NS, "t2", "m1")], ch=ch)
+    await L.session_writers(ORG, [(NS, "s1"), (NS, "t1")], ch=ch)
+    await L.evidence_turn_numbers(ORG, [(NS, "s1", "user", "ab")], ch=ch)
+    await L.thread_titles(ORG, [(NS, "t1")], ch=ch)
+    # conversation.get {ref}: where the session is, then its window from either source.
+    await L.session_source(ORG, [NS, "team"], "s1", ch=ch)
+    writers = ["human:me@x"] if f else None
+    await L.conversation_window(ORG, NS, "t1", 1, 7, writers=writers, ch=ch)
+    await L.evidence_window(ORG, NS, "s1", 1, 7, writers=writers, ch=ch)
+
+
 async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
     from server.knowledge.domain.session_reach import NamespaceReach, Reach
@@ -563,24 +629,10 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         reach=reach,
         ch=ch,
     )
-    await R.search_substring(
-        ORG,
-        [NS],
-        AGENT,
-        "deploy",
-        scope=WHOLE_NAMESPACE,
-        thread_id="t1" if f else None,
-        role="user" if f else None,
-        run_id="r1" if f else None,
-        reach=reach,
-        ch=ch,
-    )
     await R.count_thread_msgs(ORG, NS, AGENT, "t1", reach=reach, ch=ch)
     # Saved-message search under a token pinned to one user.
     pinned = ReadFilters(scope="own_user", user_id="u1", session_id=None)
-    await R.search_substring(
-        ORG, NS, AGENT, "deploy", scope=pinned, user_id="u1", saved_only=f, reach=reach, ch=ch
-    )
+    await _session_search(ch, reach, pinned if f else WHOLE_NAMESPACE, f)
     await R.message_exists(ORG, NS, AGENT, "t1", "m1", live_only=f, ch=ch)
     await R.message_state(ORG, NS, AGENT, "t1", "m1", user_id="u1", ch=ch)
     await R.embedding_state(
@@ -596,18 +648,6 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await R.saved_message_owner(ORG, NS, AGENT, "t1", "m1", ch=ch)
-    await R.lexical_saved_messages(
-        ORG,
-        NS,
-        AGENT if f else "*",
-        ["deploy", "window"],
-        scope=pinned,
-        user_id="u1",
-        conversation_id="t1" if f else None,
-        role="user" if f else None,
-        reach=reach,
-        ch=ch,
-    )
     await R.saved_message_ids(
         ORG, NS, AGENT if f else "*", "t1", ["m1", "m2"], scope=pinned, user_id="u1", ch=ch
     )
@@ -627,19 +667,22 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
             table, ORG, NS, AGENT, "t1", "m1", user_id="u1", remove=f, when=_DT, ch=ch
         )
     await R.namespace_logging_enabled(ORG, NS, ch=ch)
-    await R.tombstone_thread(ORG, NS, AGENT, "t1", when=_DT, ch=ch)
     await R.tombstone_messages(ORG, NS, AGENT, "t1", ["m1"], when=_DT, ch=ch)
     await R.tombstone_embedding_if_message_gone(ORG, NS, AGENT, "t1", "m1", ch=ch)
+    # conversation.undo_import: the batch's size, its next page, that page tombstoned, and
+    # the threads a stopped call left titled.
+    from server.knowledge.store import conversation_batches as B
+
+    writers = ["human:a@x.io", "process:tok"]
+    await B.batch_size(ORG, NS, writers, "imp_0123456789abcdef", ch=ch)
+    await B.batch_page(ORG, NS, writers, "imp_0123456789abcdef", turns=1000, ch=ch)
+    page = {(AGENT, "t1"): ["m1", "m2"], (AGENT, "t2"): ["m3"]}
+    await B.tombstone_batch_page(ORG, NS, writers, "imp_0123456789abcdef", page, when=_DT, ch=ch)
+    await B.left_titled_threads(ORG, NS, writers, "imp_0123456789abcdef", threads=10, ch=ch)
 
 
-# A tombstoned message, so the writer's re-check tombstones its embedding, and one row
-# key for the delete's embeddings pass to reconcile.
-_CONVERSATION_ROWS = rows_by_substring(
-    {
-        "max(tombstoned_at) AS gone": [{"n": 1, "gone": _DT}],
-        "SELECT DISTINCT embedding_model, msg_id": [{"embedding_model": "m", "msg_id": "m1"}],
-    }
-)
+# A tombstoned message, so the writer's re-check tombstones its embedding.
+_CONVERSATION_ROWS = rows_by_substring({"max(tombstoned_at) AS gone": [{"n": 1, "gone": _DT}]})
 
 
 # A transcript turn already stored, unsaved and unowned, whose embedding row is
@@ -1086,6 +1129,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.definition_claims import definition_claims, definition_heads
     from server.memory.store.definition_exceptions import definition_exceptions
 
+    ew = fact_scope.EVERYWHERE_KEY
     f = c["filters"]
     await PF.list_projection_failures(
         org=ORG,
@@ -1142,6 +1186,9 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await EQ.drop_expiring(ch=ch, org_filter=ORG if f else None, namespace_filter=NS if f else None)
     await EC.community_assignment(ch, org=ORG, namespaces=[NS, "n2"], entities=["nate", "sam"])
     await EC.fetch_communities(ch, org=ORG, namespace=NS)
+    # a tested namespace whose read found no pair: the probe, then the removal
+    await EC.has_pass(ch, ORG, NS)
+    await EC.retire_passes(ch, ORG, NS)
     await ER.lookup_canonical_entities(ch, org=ORG, namespaces=[NS], entity_texts=["Nate"])
     await ER.resolve_entities_for_write(ch, org=ORG, namespace=NS, entity_texts=["Nate"])
     await DC.neighbours(
@@ -1161,23 +1208,24 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
         "emb": SMALL_VEC,
         "max_dist": 0.5,
         "dim": len(SMALL_VEC),
+        **fact_scope.peer_params(ew),
     }
-    await ch.query_all(conflict_candidates._peer_candidates_sql(), params={**_peer, "k": 32})
+    await ch.query_all(conflict_candidates._peer_candidates_sql(32), params={**_peer, "k": 32})
     await ch.query_all(
         conflict_candidates._PEER_ROWS_SQL, params={**_peer, "ids": [(AGENT, "-", "-", "k2")]}
     )
     await CF._peer_rows_joined(ch, dict(_peer))
     # A writer bounded to one user: its peers in its scope, others' pinned rows.
     one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
-    await CF.nearest_peer_rows(ch, dict(_peer), one_user)
+    await CF.nearest_peer_rows(ch, dict(_peer), one_user, write_scope=ew)
     scoped = dict(_peer)
     await CF._peer_rows_joined(ch, scoped, scope_and(one_user, scoped, "m"))
-    await CF._foreign_pinned_rows(ch, dict(_peer), one_user)
+    await CF._foreign_pinned_rows(ch, dict(_peer), one_user, write_scope=ew)
     # A move's destination write: the same reads, the key it renames left out.
     renamed = {**_peer, "renamed_key": "k0"}
-    await CF.nearest_peer_rows(ch, dict(renamed))
+    await CF.nearest_peer_rows(ch, dict(renamed), write_scope=ew)
     await CF._peer_rows_joined(ch, renamed, conflict_candidates.not_renamed_key(renamed, "m"))
-    await CF._foreign_pinned_rows(ch, dict(renamed), one_user)
+    await CF._foreign_pinned_rows(ch, dict(renamed), one_user, write_scope=ew)
     await CF.check_against_shared(
         org=ORG, namespace=NS, target_key="k1", memory_type="preference", embedding=SMALL_VEC
     )
@@ -1273,6 +1321,48 @@ async def _conversation_threads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+# memory.instructions_plan: one memory the locate finds, so the served-days read and the head
+# read by identity key render after the locate and the refs read.
+_INSTRUCTIONS_ROWS = rows_by_substring(
+    {
+        "AS last_updated": [
+            {
+                "namespace": NS,
+                "agent": AGENT,
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": "k1",
+                "head_id": _UUID,
+                "head_tags": ["repo:0123456789", "source:claude-code", "source_role:user"],
+                "head_status": "active",
+                "head_live": 1,
+                "head_reinforcement": 1,
+                "last_updated": _DT,
+            }
+        ],
+    }
+)
+
+
+async def _instructions_plan(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.instructions_plan through its input model; a named id the locate did not
+    find adds the head read by id."""
+    from server.memory.api.models_instructions import InstructionFile, InstructionsPlanInput
+    from server.memory.app.instructions_plan import handle_instructions_plan
+
+    named = ["00000000-0000-0000-0000-000000000002"] if c["named"] else []
+    await handle_instructions_plan(
+        InstructionsPlanInput(
+            org=ORG,
+            namespaces=[NS],
+            repo="repo:0123456789",
+            client="claude-code",
+            files=[InstructionFile(path="AGENTS.md", text="# App\n\n- Run make check.\n")],
+            memory_ids=named,
+        )
+    )
+
+
 async def _category_guard(ch: RecordingCH, _v: dict[str, Any]) -> None:
     """namespace.register_category with a precondition: the read of the live category,
     which a register without one never makes."""
@@ -1314,6 +1404,34 @@ async def _reminder_statements(ch: RecordingCH, _v: dict[str, Any]) -> None:
         None,
     )
     await posted.remove_posted(ORG, "reviews", _UUID, ch=ch)
+
+
+async def _user_correction_reads(ch: RecordingCH, v: dict[str, Any]) -> None:
+    """A declared capture's reads of the keys its run was served and of the keys a read in
+    its session served, the namespace switch it checks, and memory.user_corrections.list's
+    events and weekly totals."""
+    from server.identity.store import namespaces
+    from server.memory.store import read_receipts, user_corrections
+
+    await read_receipts.keys_served_to_run(ORG, NS, "run-1", _DT, 32, ch=ch)
+    await read_receipts.keys_read_in_session(
+        ORG, NS, ["k1", "k2"], _DT, session_id="s1", run_id="run-1", ch=ch
+    )
+    # A capture that names no run matches its session alone.
+    await read_receipts.keys_read_in_session(
+        ORG, NS, ["k1"], _DT, session_id="s1", run_id="-", ch=ch
+    )
+    await namespaces.user_corrections_switch(ORG, NS, ch=ch)
+    await user_corrections.corrections(
+        ORG,
+        NS,
+        author="human:alice" if v["own"] else None,
+        since=_DT,
+        include_dismissed=v["own"],
+        limit=50,
+        ch=ch,
+    )
+    await user_corrections.weekly_counts(ORG, NS, _DT, ch=ch)
 
 
 async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
@@ -1369,13 +1487,15 @@ async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
 
 
 async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The session-run ledger reads: the run under an id, the idle sweep's two legs, a
-    run's spend over its window, the items its receipts name, and the time a re-sent
-    turn is recorded with."""
+    """The session-run ledger reads: the run under an id, the sessions of a run, the idle
+    sweep's two legs, a run's spend over its window, the items its receipts name, and the
+    time a re-sent turn is recorded with."""
     from server.insights.store import cost
+    from server.tasks.domain.reliance import Reported
     from server.tasks.store import runs
 
     await runs.active_runs_by_id(ch, ORG, "mcp-" + "0" * 40)
+    await runs.run_sessions(ch, ORG, "r1")
     await runs.idle_session_runs(ch, idle_seconds=1800, limit=500)
     # The client leg: its candidates, then one run's row at the picked version and the
     # newest request under it.
@@ -1388,12 +1508,13 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     # over other namespaces the call names.
     window, session = (_DT, _DT), "mcp-" + "0" * 40
     own, both = runs.run_label("r1", window), runs.run_label("r1", window, session)
-    await runs.receipted_items(ch, ORG, NS, own, ["k1"])
-    await runs.receipted_items(ch, ORG, NS, both, ["k1"])
-    await runs.receipted_items(ch, ORG, NS, own, ["k1"], others=["team"])
-    await runs.receipted_items(ch, ORG, NS, both, ["k1"], others=["team"])
+    report = [Reported("k1", 1)]
+    await runs.receipted_items(ch, ORG, NS, own, report)
+    await runs.receipted_items(ch, ORG, NS, both, report)
+    await runs.receipted_items(ch, ORG, NS, own, report, others=["team"])
+    await runs.receipted_items(ch, ORG, NS, both, report, others=["team"])
     # The same read narrowed to named items, and for one request in place of a run.
-    await runs.receipted_items(ch, ORG, NS, own, ["k1"], keys=["k1"])
+    await runs.receipted_items(ch, ORG, NS, own, report, keys=["k1"])
     await runs.receipted_items(ch, ORG, NS, runs.request_label("q1"), [])
     # Whether receipts were kept when the run began, the passages of the documents it
     # was served, and the runs one item was served to.
@@ -1810,12 +1931,93 @@ async def _facts_pair_support_windowed(ch: RecordingCH, c: dict[str, Any]) -> No
     await _facts_pair_support(ch, c, windowed=True)
 
 
+async def _facts_relation_support(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`facts.list`, `facts.related` and a labeled hop of `facts.traverse` in a namespace
+    the relink pass has gone past: each relation is tested against the rows its links
+    name, now and at a past time, with every candidate tested and with a window."""
+    from server.memory.store import fact_relations
+    from server.memory.store.fact_graph import _traverse_hop_sql
+
+    params = {"org": ORG, "ns": NS, "lim": 51, "ent": ["alice"], "subj": ["alice"]}
+    hop = {"top_k_per_hop": 5, "min_co": 1, "frontier": ["alice"], "visited": ["alice"]}
+    for past in (False, True):
+        at = {**params, "as_of": _dt.datetime(2026, 1, 1)} if past else params
+        interval = fact_relations.interval_sql(past=past)
+        where = ["org = {org:String}", "namespace = {ns:String}", interval]
+        page = {"having": "", "sort_by": "co_occur", "past": past}
+        for named in (False, True):
+            names = [*where, "subject IN {subj:Array(String)}"] if named else where
+            for sql in fact_relations.list_statements(names, **page, named=named):
+                await ch.query_all(sql, params=at)
+        for sql in fact_relations.related_statements(past=past):
+            await ch.query_all(sql, params=at)
+        for rank_by, windowed in (("co_occur", False), ("co_occur", True), ("cosine", True)):
+            walked = _traverse_hop_sql(
+                typed=True,
+                relation_predicate="",
+                validity_predicate=f"AND {interval}",
+                rank_by=rank_by,
+                supported=True,
+                past=past,
+                windowed=windowed,
+            )
+            await ch.query_all(walked, params={**at, **hop})
+
+
+async def _graph_readers_support(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The readers of the graph beside the `facts` operations in a namespace the relink
+    pass has gone past: the expansion hop of a search now and at the query's date, its
+    triple match, the entities a summary and an outline verify, the pairs of the
+    communities pass, the export and the memories a backlink lists."""
+    from server.memory.store import graph_reads
+
+    params = {"org": ORG, "ns": NS}
+    hop = {
+        "org": ORG,
+        "ns_scope": [NS],
+        "tested": [NS],
+        "seeds": ["alice"],
+        "exclude": ["alice"],
+        "min_co": 1,
+        "lim": 20,
+    }
+    for past in (False, True):
+        expansion = graph_reads.expansion_hop_sql("", supported=True, past=past)
+        await ch.query_all(expansion, params={**hop, "qd": "2026-01-01" if past else ""})
+    stated = ["relation IN {rels0:Array(String)}", "subject = {sub0:String}"]
+    match = graph_reads.triple_match_sql([stated], max_keys=50, supported=True)
+    await ch.query_all(match, params={**params, "rels0": ["works_at"], "sub0": "alice"})
+    walked = {"frontier": ["alice"], "visited": [], "top_k_per_hop": 1, "min_co": 1}
+    for named in graph_reads.named_statements():
+        await ch.query_all(named, params={**params, **walked})
+    pairs = graph_reads.community_pairs_sql(supported=True)
+    await ch.query_all(pairs, params={**params, "min_co": 1, "lim": 100})
+    # the count of the pairs that read held, asked when it returns no row
+    counted = graph_reads.community_pairs_sql(counted=True)
+    await ch.query_all(counted, params={**params, "min_co": 1, "lim": 100})
+    await ch.query_all(graph_reads.export_pairs_sql(live_only=True, supported=True), params=params)
+    await ch.query_all(
+        graph_reads.export_relations_sql(live_only=True, supported=True), params=params
+    )
+    sharing = graph_reads.sharing_memories_sql(supported=True)
+    await ch.query_all(sharing, params={**params, "k": "k1", "lim": 20})
+
+
 async def _live_triple_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The row links of a triple joined to the live rows they name, each with the
     sort key a link carried to the row's current value is written with."""
     from server.memory.app import graph_holders
 
     await graph_holders.live_holders(ORG, NS, [("alice", "know", "bob")], ch=ch, rows=[_UUID])
+
+
+async def _single_valued_settle_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a settle after a row stops holding its facts: the facts the rows
+    link, by the link table's sort key, and every observation of their relations."""
+    from server.memory.store import graph_settle
+
+    await graph_settle.linked_facts(ORG, NS, [_UUID], ch=ch)
+    await graph_settle.relation_rows(ORG, NS, [("alice", "lives_in")], ch=ch)
 
 
 async def _restored_pair_link_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1846,7 +2048,9 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await store.proposal_queue(ORG, NS, ch=ch)
     await store.proposals_filed(ORG, NS, ch=ch)
-    await store.proposals_decided(ORG, NS, ch=ch)
+    await store.proposal_decisions(ORG, NS, ch=ch)
+    # The decisions people made on the proposals a stored opinion names.
+    await store.decisions_by_people(ORG, NS, [_UUID], since_s=0, limit=5000, ch=ch)
     await store.harmed(ORG, NS, limit=20, ch=ch)
     await store.failed_keys(ORG, NS, limit=20, ch=ch)
     await store.rows_by_key(ORG, NS, ["k1"], statuses=("active",), limit=20, ch=ch)
@@ -1898,6 +2102,13 @@ async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await store.waiting_corrections(ORG, NS, opened_by=None, limit=20, ch=ch)
     await store.waiting_corrections(ORG, NS, opened_by="human:alice", limit=20, ch=ch)
+
+
+async def _report_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`curator.status`'s read of the newest correction on each report it lists."""
+    from server.knowledge.store import corrections as store
+
+    await store.newest_by_reports(ORG, NS, ["7f3c2a9e5b1d4c60", "2b8e6d1f0a4c7359"], ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1975,7 +2186,8 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     and the comparison undriven. Then the history that gives each key the floor of its
     graded counts and the counts read with it, and the reads of the
     sources a page states: the live threads, the kinds of the review candidates and the
-    sessions that hold a run."""
+    sessions that hold a run. Last, the reads of capture review: the counts of a `mine`
+    listing and a writer's queue of waiting captures, which the expiry pass reads."""
     from server.knowledge.store import conversations
     from server.memory.app import proposals
     from server.memory.store import learnings
@@ -2005,9 +2217,49 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.same_text(ch, ORG, NS, ["ab" * 32], scope)
     await store.text_floors(ch, ORG, NS, [(AGENT, "-", "-", "k1", "ab" * 32)])
     await proposals.graded_counts(ch, ORG, NS, ["k1", "k2"], scope, floors={"k1": 1})
-    await conversations.live_threads(ORG, NS, ["t1", "t2"], ch=ch)
+    await conversations.live_threads(ORG, NS, ["t1", "t2"], reach=mine_only(NS), ch=ch)
     await learnings.candidate_kinds(ORG, NS, [_UUID], ch=ch)
     await runs.sessions_with_runs(ch, ORG, NS, ["s1", "s2"])
+    await store.count_captures(
+        ch,
+        ORG,
+        NS,
+        prefix=prefix,
+        tags=tags,
+        keys=keys,
+        scope=scope,
+        captures_of=AGENT,
+        expiring_before=1_700_000_000,
+    )
+    await store.count_deleted_captures(
+        ch, ORG, NS, scope=scope, captures_of=AGENT, since=1_700_000_000
+    )
+    await store.capture_queue(ch, ORG, NS, AGENT, limit=90)
+
+
+async def _memory_evidence_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The evidence rows `memory.evidence` reads with the thread and turn each names, then,
+    under the whole namespace, the caller's session reach and the live turns of those
+    threads in it."""
+    from server.memory.api.models_lifecycle import MemoryEvidenceInput
+    from server.memory.app import evidence_turns
+
+    scope = (
+        WHOLE_NAMESPACE
+        if c["scope"] == "namespace"
+        else ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    )
+    inp = MemoryEvidenceInput(org=ORG, namespace=NS, agent=AGENT, memory_key="k1")
+    await evidence_turns.evidence_rows(ch, inp, [_UUID], scope)
+
+
+_EVIDENCE_TURN_ROWS = rows_by_substring(
+    {
+        "FROM loom.memory_evidence": [
+            {"eid": _UUID, "role": "user", "content": "x", "ev_session": "t1", "turn_id": "m1"}
+        ],
+    }
+)
 
 
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2021,6 +2273,8 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await gaps.gap_heads(ORG, NS, ["gap"])
     await learnings.pending_curator_drafts(ORG, NS, limit=20, ch=ch)
     await learnings.pending_curator_drafts(ORG, NS, limit=20, candidate_ids=[_UUID], ch=ch)
+    # The drafts decided in the last 30 days, in counts.
+    await learnings.curator_draft_decisions(ORG, NS, ch=ch)
     # The worklist's drafts that wait: their count, then the oldest of them without text.
     await learnings.open_curator_drafts(ORG, NS, limit=20, ch=ch)
     await learnings.open_curator_draft_rows(ORG, NS, limit=20, ch=ch)
@@ -2050,8 +2304,8 @@ async def _curator_question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import documents, gaps
 
     await gaps.latest_gaps(ORG, NS, limit=20, ch=ch)
-    await gaps.namespaces_to_build(7, 10, refused=["held"], ch=ch)
-    await gaps.namespaces_to_build(7, 10, refused=["held"], last=["off"], ch=ch)
+    await gaps.namespaces_to_build(7, 10, refused=["held"], min_askers=3, ch=ch)
+    await gaps.namespaces_to_build(7, 10, refused=["held"], min_askers=3, last=["off"], ch=ch)
     await documents.shared_document_exists(ORG, NS, ch=ch)
     query = HybridSearchQuery(
         org=ORG,
@@ -2099,6 +2353,51 @@ async def _dated_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await hybrid_search(query, ch=ch)
     await lexical_search(query, ch=ch)
     await keys_search(query, ch=ch)
+
+
+async def _postings_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The lexical leg's statements over a namespace's postings: the read of the
+    statistics with the counts the leg compares, the ranking and its next window, the
+    key read and the statement that orders one tie group. `filtered` adds the key set
+    of the request's filters to the ranking."""
+    from server.knowledge.app import bm25 as knowledge_bm25
+    from server.knowledge.app.search import HybridSearchQuery, _common_where
+    from server.knowledge.store import chunk_terms
+
+    at = _DT.replace(tzinfo=None)
+    filters: dict[str, Any] = (
+        {"tags": ["team"], "tags_every": True, "since_seconds": 3600, "dated": DateRange(at, at)}
+        if c["filtered"]
+        else {}
+    )
+    tokens = ["refund", "policy"]
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        tokens=tokens,
+        idfs=[1.0, 2.0],
+        avgdl=10.0,
+        shared_only=c["shared_only"],
+        **filters,
+    )
+    where, common = _common_where(query)
+    params = common | chunk_terms.token_params(tokens) | {"idfs": [1.0, 2.0], "avgdl": 10.0}
+    scope: dict[str, Any] = {
+        "tokens": len(tokens),
+        "shared_only": c["shared_only"],
+        "key_set": where if c["filtered"] else (),
+    }
+    knowledge_bm25.reset_cache()
+    await knowledge_bm25.corpus_stats(ch, org=ORG, namespaces=[NS], embedding_model=MODEL)
+    await chunk_terms.ranked(ch, params, window=8, **scope)
+    await chunk_terms.ranked(ch, params, window=16, after=(1, 2, 0), **scope)
+    await chunk_terms.keys(ch, ORG, [NS], [(1, 0), (2, 3)])
+    await chunk_terms.group_nearest(
+        ch, where, params, tokens=len(tokens), bits=1, places=3, shared_only=c["shared_only"]
+    )
 
 
 # A source past the withhold bound in one namespace, and a namespace whose stamps could
@@ -2324,6 +2623,15 @@ def cases() -> list[Case]:
     ]
     out.append(
         Case(
+            "handlers.instructions_plan",
+            "server.memory.app.instructions_plan",
+            _instructions_plan,
+            {"named": (False, True)},
+            rows=_INSTRUCTIONS_ROWS,
+        )
+    )
+    out.append(
+        Case(
             "handlers.conversation_threads",
             "server.knowledge.app.conversations",
             _conversation_threads,
@@ -2355,6 +2663,15 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "memory_evidence_turns",
+            "server.memory.app.evidence_turns",
+            _memory_evidence_turns,
+            {"scope": ("namespace", "own_session")},
+            rows=_EVIDENCE_TURN_ROWS,
+        )
+    )
+    out.append(
+        Case(
             "definition_draft_reads",
             "server.knowledge.store.query_history",
             _definition_draft_reads,
@@ -2371,6 +2688,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case("knowledge_search.dated_legs", "server.knowledge.app.search", _dated_search_legs, {})
+    )
+    out.append(
+        Case(
+            "knowledge_search.postings_leg",
+            "server.knowledge.store.chunk_terms",
+            _postings_leg,
+            {"shared_only": (False, True), "filtered": (False, True)},
+        )
     )
     out.append(
         Case(
@@ -2407,6 +2732,14 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
+    out.append(
+        Case(
+            "user_corrections.reads",
+            "server.memory.store.user_corrections",
+            _user_correction_reads,
+            {"own": (False, True)},
+        )
+    )
     out.append(
         Case(
             "read_receipts.revision_reads",
@@ -2478,12 +2811,34 @@ def cases() -> list[Case]:
             {},
         )
     )
+    out.append(
+        Case(
+            "facts_relation_support",
+            "server.memory.store.fact_relations",
+            _facts_relation_support,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "graph_readers_support",
+            "server.memory.store.graph_reads",
+            _graph_readers_support,
+            {},
+        )
+    )
     out.extend(
         [
             Case(
                 "live_triple_holders",
                 "server.memory.app.graph_holders",
                 _live_triple_holders,
+                {},
+            ),
+            Case(
+                "single_valued_settle_reads",
+                "server.memory.store.graph_settle",
+                _single_valued_settle_reads,
                 {},
             ),
             Case(
@@ -2515,6 +2870,14 @@ def cases() -> list[Case]:
             "waiting_corrections",
             "server.knowledge.store.corrections",
             _waiting_corrections,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "report_corrections",
+            "server.knowledge.store.corrections",
+            _report_corrections,
             {},
         )
     )
@@ -2634,12 +2997,16 @@ def cases() -> list[Case]:
             "server.knowledge.store.chunks",
             _knowledge,
             {"filters": (False, True)},
-            # A list page with a row, so its chunk counts are read too.
+            # A list page with a row, so its chunk counts are read too, the id of the
+            # deleted version, so the deletes of its postings bind one, and no term row
+            # left by the first of them, so the second renders.
             rows=rows_by_substring(
                 {
                     "content_preview": [
                         {"namespace": NS, "source_uri": "doc://a", "ingested_at": _DT}
-                    ]
+                    ],
+                    "SELECT arrayMap(r -> sipHash64(": [{"ids": [1]}],
+                    "count() AS term_rows": [{"term_rows": 0}],
                 }
             ),
         ),

@@ -8,6 +8,7 @@ import hashlib
 import json
 import time
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -66,7 +67,7 @@ def _old(head: dict[str, Any], cns: str, ref: str, **fields: Any) -> dict[str, A
             memory_key=head["memory_key"],
             code_namespace=cns,
             ref=ref,
-            cue="waiting",
+            cue="in_progress",
             cue_version=CUE_VERSION,
             inputs_hash=memory_inputs(head, cns),
             written_at=FIRST,
@@ -125,7 +126,7 @@ async def test_new_text_gets_its_refs(monkeypatch: pytest.MonkeyPatch) -> None:
     head = _head()
     fake.firsts = {(MID, hash_text(head["sha"])): FIRST}
     result = await _extract(head)
-    assert fake.live() == [("code-widgets", "12", "waiting"), ("code-widgets", "13", "")]
+    assert fake.live() == [("code-widgets", "12", "in_progress"), ("code-widgets", "13", "")]
     row = fake.inserted[0]
     assert row["inputs_hash"] == memory_inputs(head, "code-widgets")
     assert row["cue_version"] == CUE_VERSION
@@ -150,8 +151,8 @@ async def test_a_rewrite_tombstones_the_refs_it_no_longer_names(
     before = _head()
     old = [_old(before, "code-widgets", "12"), _old(before, "code-widgets", "13")]
     fake = FakeStore(monkeypatch, old)
-    await _extract(_head("Still waiting on PR #12."))
-    assert fake.live() == [("code-widgets", "12", "waiting")]
+    await _extract(_head("Still in progress in PR #12."))
+    assert fake.live() == [("code-widgets", "12", "in_progress")]
     assert fake.dropped() == [("code-widgets", "13")]
     assert [r["version"] for r in fake.inserted] == [old[0]["version"] + 1, old[1]["version"] + 1]
 
@@ -191,14 +192,14 @@ async def test_a_full_url_resolves_to_the_repository_it_names(
     does not index is left out."""
     fake = FakeStore(monkeypatch)
     text = (
-        f"Waiting on {GEARS}/pull/5 and https://github.com/other/thing/pull/6. "
-        f"Blocked by {WIDGETS}/issues/7 and #8."
+        f"Draft in {GEARS}/pull/5 and https://github.com/other/thing/pull/6. "
+        f"Keep it until {WIDGETS}/issues/7 and #8 close."
     )
     await _extract(_head(text))
     assert fake.live() == [
-        ("code-gears", "5", "waiting"),
-        ("code-widgets", "7", "blocked"),
-        ("code-widgets", "8", "blocked"),
+        ("code-gears", "5", "draft"),
+        ("code-widgets", "7", "until"),
+        ("code-widgets", "8", "until"),
     ]
 
 
@@ -207,37 +208,56 @@ async def test_a_urls_repository_indexed_since_gets_its_ref(
 ) -> None:
     """The registry is no input of the refs: a memory read again unchanged after the org
     indexed the repository a URL names gets that ref."""
-    head = _head(f"Waiting on #3 and {GEARS}/pull/5.")
+    head = _head(f"In progress in #3 and {GEARS}/pull/5.")
     fake = FakeStore(monkeypatch, [_old(head, "code-widgets", "3")])
     with monkeypatch.context() as unindexed:
         unindexed.delitem(TRUNKS, GEARS_TAG)
         await _extract(head)
     assert fake.inserted == []
     await _extract(head)
-    assert fake.live() == [("code-widgets", "3", "waiting"), ("code-gears", "5", "waiting")]
+    assert fake.live() == [
+        ("code-widgets", "3", "in_progress"),
+        ("code-gears", "5", "in_progress"),
+    ]
 
 
 async def test_unindexed_repo_writes_tag_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     """A memory of a repository not indexed here keeps its plain numbers under its tag;
     a URL is left out, and the history is not asked."""
     fake = FakeStore(monkeypatch)
-    text = f"Waiting on PR #12, see {WIDGETS}/pull/9."
+    text = f"In progress in PR #12, see {WIDGETS}/pull/9."
     result = await _extract(_head(text, tags=[UNINDEXED_TAG]))
-    assert fake.live() == [(UNINDEXED_TAG, "12", "waiting")]
+    assert fake.live() == [(UNINDEXED_TAG, "12", "in_progress")]
     assert fake.asked == [] and result.event_written_fallback == 0
     assert {r["written_at"] for r in fake.inserted} == {UPDATED}
+
+
+async def test_branches_are_stored_in_the_trunk_except_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A branch is stored under the memory's trunk and never under a `repo:` tag; the
+    trunk's own branch, where work lands, is left out."""
+    fake = FakeStore(monkeypatch)
+    monkeypatch.setattr(
+        event_refs, "repo_for_namespace", lambda org, ns: SimpleNamespace(git_branch="dev-main")
+    )
+    await _extract(_head("Auth refactor in progress on branch feat/x, rebased on branch dev-main."))
+    assert fake.live() == [("code-widgets", "feat/x", "in_progress")]
+    fake.inserted.clear()
+    await _extract(_head("Auth refactor in progress on branch feat/x.", tags=[UNINDEXED_TAG]))
+    assert fake.inserted == []
 
 
 async def test_indexed_later_replaces_tag_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     head = _head(tags=[WIDGETS_TAG])
     fake = FakeStore(monkeypatch, [_old(head | {"tags": [WIDGETS_TAG]}, WIDGETS_TAG, "12")])
     await _extract(head)
-    assert fake.live() == [("code-widgets", "12", "waiting"), ("code-widgets", "13", "")]
+    assert fake.live() == [("code-widgets", "12", "in_progress"), ("code-widgets", "13", "")]
     assert fake.dropped() == [(WIDGETS_TAG, "12")]
 
 
 async def test_newer_cue_version_rows_are_left_alone(monkeypatch: pytest.MonkeyPatch) -> None:
-    head = _head("Waiting on PR #12, a rewrite.")
+    head = _head("In progress in PR #12, a rewrite.")
     fake = FakeStore(
         monkeypatch, [_old(_head(), "code-widgets", "13", cue_version=CUE_VERSION + 1)]
     )
@@ -295,7 +315,7 @@ async def test_procedure_has_no_refs(monkeypatch: pytest.MonkeyPatch) -> None:
     await _extract(head)
     assert fake.inserted == []
     await _extract(head | {"memory_type": "semantic"})
-    assert fake.live() == [("code-widgets", "12", "waiting")]
+    assert fake.live() == [("code-widgets", "12", "in_progress")]
 
 
 # --- the event backfill ----------------------------------------------------------------
@@ -311,10 +331,10 @@ class Backfill:
         self.queue_reads: list[Any] = []
         self.queue: list[tuple[list[Any], list[Any]]] = []
 
-        async def link_cursor(name: str) -> str:
+        async def link_cursor(name: str, *, namespace: str) -> str:
             return self.cursors.get(name, "")
 
-        async def set_link_cursor(name: str, value: str) -> None:
+        async def set_link_cursor(name: str, value: str, *, namespace: str) -> None:
             self.cursors[name] = value
 
         async def backfill_page(after: Any, limit: int, cns: Any) -> Any:

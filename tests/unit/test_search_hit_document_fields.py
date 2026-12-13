@@ -187,9 +187,10 @@ async def test_one_document_read_serves_the_page_and_synced_from(
 async def test_a_search_that_serves_no_hit_reads_no_document(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a search whose caller serves no hit (`document_fields` off: the
-    passages `context.pack` and `memory.ask` read, and the hits `memory.ask` picks
-    whole documents from) pays the page's document read or the sync state read."""
+    """Fails when a search whose caller serves no hit and no guidance of one
+    (`document_fields` off with `source_states` off: the passages `memory.ask` reads,
+    and the hits it picks whole documents from) pays the page's document read or the
+    sync state read."""
     copy = _document(
         "team",
         COPY,
@@ -205,6 +206,36 @@ async def test_a_search_that_serves_no_hit_reads_no_document(
         document_fields=False,
     )
     assert ch.calls == []
+    assert [(h.title, h.source_link, h.source_modified_at, h.synced_from) for h in out.results] == [
+        ("", None, None, None)
+    ] * 2
+
+
+async def test_a_search_that_asks_for_source_states_reads_only_its_copies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a search whose caller serves its hits' guidance and none of their
+    fields (`document_fields` off, `source_states` on: the passages of `context.pack`)
+    reads the document of a hit that can be no worker's copy, reads no document at all,
+    or fills a field it does not serve."""
+    copy = _document(
+        "team",
+        COPY,
+        "Page one",
+        actor=SYNC_WORKER_ACTOR,
+        source_name="notes",
+        source_document_id="page-1",
+    )
+    ch = _store(monkeypatch, [copy, _document("lab", "docs/rota.md", "Lab rota")])
+    out = await _search(
+        monkeypatch,
+        [_chunk("team", COPY, "imported"), _chunk("lab", "docs/rota.md")],
+        document_fields=False,
+        source_states=True,
+    )
+    (read,) = ch.statements("loom.documents")
+    assert read.params == {"org": ORG, "addresses": [("team", COPY)]}
+    assert len(ch.calls) == 2  # the copy's document, then its source's sync state
     assert [(h.title, h.source_link, h.source_modified_at, h.synced_from) for h in out.results] == [
         ("", None, None, None)
     ] * 2
@@ -269,8 +300,8 @@ def _lines(hit: _SearchHit, **arguments: Any) -> list[str]:
 def test_the_loom_search_line_carries_title_link_and_date() -> None:
     """Fails when the tool's line for a knowledge hit lacks the title, the link or the
     source's day, prints an empty part, lets a stored title start a line of its own, or
-    when the tool's description, on any toolset that lists it, does not say which of the
-    link and the address to cite."""
+    when the answer does not say, above the hits, which of the link and the address to
+    cite, or a listing says it."""
     from tests.unit.loom_op_marks import synthetic_descriptors
 
     hit = _SearchHit(
@@ -304,8 +335,11 @@ def test_the_loom_search_line_carries_title_link_and_date() -> None:
     assert sum(line.startswith("  - [") for line in lines) == 1
     assert "x" * 200 not in lines[-1]
 
-    said = "Cite a knowledge hit by its link when it has one, else by its `source_uri`."
-    # The coding toolset is the one the coding-agent plugins list.
+    # The rule heads the section in the answer, which no schema profile cuts.
+    header = "Knowledge hits: cite a hit by its link when it has one, else by its [source_uri]."
+    assert _lines(hit)[-2] == header
+    assert _lines(hit, bodies="none")[-2] == header
+    assert _lines(hit.model_copy(update={"source_link": None}))[-2] == header
     for toolset in ("core", "coding"):
         (tool,) = [t for t in synthetic_descriptors(toolset) if t["name"] == "loom_search"]
-        assert said in tool["description"], toolset
+        assert "Cite a knowledge hit" not in tool["description"], toolset

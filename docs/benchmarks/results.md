@@ -1343,22 +1343,32 @@ carry somewhat more per row, from parts with few rows. The "Per key" column is t
 | Postgres   | `memory_current`    | 1,594 to 1,623 per head                         |   1,623 |
 | Postgres   | `memory_revisions`  | 2,149 to 2,150 per revision                     |   5,136 |
 
-**Cost per million memories**, at list prices ([ClickHouse Cloud
-pricing](https://clickhouse.com/pricing), AWS us-east-1). Storage: 13.6 GB in ClickHouse
-is $0.34 a month at $25.30 per TB-month; the 6.8 GB in Postgres is on the instance's own
-disk, which ClickHouse Managed Postgres prices per instance rather than per GB. Compute:
-ClickHouse CPU per call sent, refused calls' statements included, measured on 20,000 keys
-in one namespace with ClickHouse capped at 4 GiB and 256 MB of Postgres `shared_buffers`
-(`clickhouse_cpu_ms_per_call`, each statement's `OSCPUVirtualTimeMicroseconds`), priced at
-$0.29846 per unit-hour of 2 vCPU. It is a floor: it prices CPU as if the service ran fully
-used, and leaves out merges and the time a service sits idle:
+**Cost per million memories**, at list prices (AWS us-east-1: [ClickHouse
+Cloud](https://clickhouse.com/pricing)'s Scale tier and its Managed Postgres, and AWS
+on-demand rates for Loom's own nodes and volumes). `bench/cost_per_million.py` prints the
+two tables below, and the sentences that state their inputs, from this artifact and the
+prices file [`bench/results/cost_prices.json`](../../bench/results/cost_prices.json), and
+`tests/unit/test_cost_per_million.py` fails when a table or sentence here is not what it
+prints for the committed files:
 
-| Op                            | CPU per call (ms) | Per million calls |
-| ----------------------------- | ----------------: | ----------------: |
-| `memory.get`                  |           5 to 16 |    $0.22 to $0.68 |
-| `memory.set`                  |               215 |              $8.9 |
-| `memory.search`               |        108 to 182 |      $4.5 to $7.6 |
-| `memory.bulk_set`, 20 entries |             1,761 |               $73 |
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/cost_per_million.py
+```
+
+Each op's ClickHouse CPU per call sent, refused calls' statements included, measured on
+20,000 keys in one namespace with ClickHouse capped at 4 GiB and 256 MB of Postgres
+`shared_buffers` (the `cost_20k_*` runs' `clickhouse_cpu_ms_per_call`, each statement's
+`OSCPUVirtualTimeMicroseconds`). The busy price is a floor: it prices CPU as if the service
+ran fully used, and leaves out merges and the time a service sits idle. A ClickHouse
+unit-hour of 2 vCPU costs $0.29846. Fixed for peak provisions the CPU for a peak of 3 times
+the average rate at 50% busy, 6 times the busy price.
+
+| Op                            | ClickHouse CPU a call (ms) | A million calls, busy | A million calls, fixed for peak |
+| ----------------------------- | -------------------------: | --------------------: | ------------------------------: |
+| `memory.get`                  |                    5 to 16 |        $0.22 to $0.68 |                    $1.3 to $4.1 |
+| `memory.set`                  |                        215 |                  $8.9 |                             $53 |
+| `memory.search`               |                 108 to 182 |          $4.5 to $7.6 |                      $27 to $45 |
+| `memory.bulk_set`, 20 entries |                      1,761 |                   $73 |                            $440 |
 
 The read ranges span the two authorities' runs. The write rows are the ClickHouse
 authority's: under Postgres a write's ClickHouse inserts are sent by the publication
@@ -1370,6 +1380,54 @@ Postgres run ClickHouse stalled, inserts past their deadline and reads timing ou
 6 passed the harness's 120 s client timeout; 32 of 200 `search` calls were 503
 `PROJECTION_BEHIND`; and all 20 `bulk_set` calls were refused (13 `PUBLICATION_PENDING`, 7
 `PROJECTION_BEHIND`).
+
+The bill, in dollars a million memories a month, holds every line of a Postgres-mode cell,
+each provisioned for the peak. The cell holds 250 million memories at 1.2 sets, 2.4
+searches and 2.4 gets a memory a month, 49 million requests a day. Its ClickHouse runs at
+50% busy at 3 times the average rate, resized to each cell's own peak. The low end prices
+cells at 100% fill, the high end at 80%.
+
+- **Fill**: the lines a cell pays whatever its traffic (Postgres, Loom's nodes and
+  volumes, the publication passes and the scan headroom) cost more a memory in a cell
+  closed below full; the other lines grow with the memories or the traffic.
+- **The ends**: the low end takes the cheaper search, the fewer web processes,
+  general-purpose worker nodes and the lighter compaction; the high end the dearer of each.
+- **Scan headroom**: the scan threads may run above the cell's peak up to a higher busy
+  share than the peak's own, so the room the peak's provisioning leaves under that share
+  counts against them, down to no headroom at all.
+- **Measured here**: gets and a set's reads take the Postgres run's CPU above; storage
+  takes the bytes a key of the table above.
+- **Stated in the prices file**: the cell and every input no run here measures. The runs'
+  searches read 20,000 rows of the fake embedder's vectors, so the bill prices a search at
+  a read set of 25,000 fact and chunk rows of real 3072-dimension vectors at full
+  precision. The other inputs are the publication and entity re-emit CPU a set, Loom's
+  processes, nodes and volumes, the erasure compaction pass and its backups, and the
+  headroom for the threads a cell's scan slots can run.
+- **Models**: tokens at the server's price table, for the models
+  [`bench/results/models.json`](../../bench/results/models.json) names.
+- **Not a line**: Postgres storage, on the instances' own disk and priced with them; the
+  conflict resolver, off in the priced cell (`LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=false`);
+  event tables and egress, not priced.
+
+| Line                                           | Basis                                                                              |        Low |       High |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------- | ---------: | ---------: |
+| ClickHouse, searches                           | 2.4 a memory a month at 394 to 536 ms                                              |     235.19 |     319.95 |
+| ClickHouse, gets                               | 2.4 a memory a month at 5.37 ms                                                    |       3.21 |       3.21 |
+| ClickHouse, a set's reads                      | 1.2 a memory a month at 131.17 ms                                                  |      39.15 |      39.15 |
+| ClickHouse, publication                        | 3.19 ms a set                                                                      |       0.95 |       0.95 |
+| ClickHouse, entity re-emit                     | 2.08 ms a set                                                                      |       0.62 |       0.62 |
+| ClickHouse, publication passes                 | 16 passes a second a cell beyond those in the per-set figure, 0.074 vCPU each      |       1.03 |       1.29 |
+| ClickHouse, erasure compaction                 | 1.7 to 1.9 vCPU a cell                                                             |       1.48 |       1.66 |
+| ClickHouse, headroom for scan slots            | 120 threads above the cell's peak at 54% busy                                      |      76.16 |      94.09 |
+| ClickHouse storage and backups                 | 13.6 GB a million memories, 2 backups                                              |       1.03 |       1.03 |
+| ClickHouse storage, backups of compacted parts | 30 TB a cell                                                                       |       3.04 |       3.04 |
+| Postgres                                       | 3 i8g instances of 128 GiB of memory a cell                                        |      20.44 |      25.55 |
+| Embeddings                                     | 88.3 tokens a set; 18.2 a query, 2 query embeds a search; `text-embedding-3-large` |      25.13 |      25.13 |
+| Entity extraction                              | 99.2 input and 10.6 output tokens a set; `gpt-6-luna`                              |      18.26 |      18.26 |
+| Loom web                                       | 354 to 421 one-vCPU processes a cell                                               |      42.17 |      50.16 |
+| Loom workers                                   | 32 vCPU of nodes a cell, general-purpose to memory-optimized                       |       3.81 |       6.25 |
+| Loom volumes                                   | 2,198 GiB a cell                                                                   |       0.76 |       0.94 |
+| **Total**                                      |                                                                                    | **472.43** | **591.28** |
 
 **Ops**, p50 / p99 in ms at concurrency 5, 400 calls each (40 for `memory.bulk_set`, 20
 entries a call), with the calls refused:
@@ -1907,6 +1965,34 @@ The control's processes and `run` take `LOOM_STORAGE_AUTHORITY=clickhouse` and n
 run: `run` stops on one made while its clients run, and the report refuses one made before.
 Commit write-ups after the run's report.
 
+#### The usage events' retention
+
+`bench/usage_window_gate.py` replays one namespace's usage under a retention of N days on
+`loom.memory_usage_events` and under none, and compares the fact leg's top 10 on 500
+seeded pools of 50 memories; its docstring gives the procedure and the non-vacuity rules.
+It needs no provider, embedder or server:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/usage_window_gate.py export --out /tmp/usage-dump
+PYTHONPATH=$PWD .venv/bin/python bench/usage_window_gate.py run /tmp/usage-dump
+```
+
+On a local deployment's namespace with the most credits (1.49 million events over 159
+days, 15,859 folded memories, 3 rejections at a quarantine threshold of 3):
+
+| N        | Credits outside the window | Pools the window moves | Same top 10 | Quarantine changes | Verdict |
+| -------- | -------------------------- | ---------------------- | ----------- | ------------------ | ------- |
+| 31       | 280,304                    | 0 of 500               | 500         | 0                  | none    |
+| 90       | 1,447                      | 0 of 500               | 500         | 0                  | none    |
+| 180, 365 | 0                          | 0 of 500               | 500         | 0                  | none    |
+
+No candidate gets a verdict. The fold reads only the `used_cited` credit, the retractions
+and the credit clock from the window; every other counter comes from
+`loom.memory_usage_totals`, which keeps the whole history. This namespace holds no
+`used_cited` credit, and the window changes no pooled memory's fold; at 180 and 365 days
+the history is also shorter than the window. The retention stays off by default until a
+namespace that relies on `used_cited` credits passes.
+
 ### Documents at scale
 
 `bench/documents_scale.py` loads a synthetic document corpus straight into ClickHouse
@@ -2214,6 +2300,27 @@ whose rows lie spread over the sort key of `loom.memory`
 (`test_a_hop_from_a_hub_tests_no_more_rows_as_the_hub_gains_pairs`). The run takes the
 commands below with one `--run` a server and turn, each naming its server with
 `--base-url`.
+
+**Relations read under the support rule.** `facts.list`, `facts.related` and a labeled
+`facts.traverse` keep a triple only while a live row states it
+([entity graph](../features/entity-graph.md#factslist)). They make the two reads a hop
+over pairs makes, for triples: the links of the triples under test, by triple, and the
+rows those links name. `facts.list` by subject tests the triples the entity has,
+`facts.related` the triples of the entity's strongest `4 × top_k` neighbours and
+every triple of the entity when those are short, a labeled hop tests each parent's first
+`4 × top_k_per_hop` triples, and an unfiltered `facts.list` tests the strongest
+`4 × (limit + 1)` triples of the namespace, then the strongest `50 × (limit + 1)` when
+those hold fewer than a page. The tables
+above are of runs in which these four reads did not apply the rule, so they do not hold
+them to the bar. Two tests hold what the rule reads. The largest statement of a list by
+subject reads 8,238 rows both in a namespace of 40,000 links and in one of 400,000
+(`test_a_list_by_subject_reads_no_more_link_rows_as_the_namespace_grows`), and an
+unfiltered list stops at its last tested candidate and reports `truncated`
+(`test_a_list_of_the_whole_namespace_tests_a_bounded_run_of_candidates`). A third holds
+when `facts.related` is read a second time
+(`test_the_neighbours_of_an_entity_are_tested_from_its_strongest`). The commands below
+hold the four reads to the bar on a machine: `--run` on a server built without the rule,
+then on the server under test with `--baseline`.
 
 Reproduce, on a ClickHouse started for the run, with a server from source with background
 workers off and the fake providers. The support-rule table needs a sweep of the
@@ -2697,46 +2804,49 @@ through `memory.set` (labels as `relations`), revises it with `memory.update_by_
 value that states all but one relation, deletes it with `memory.delete` and erases its
 namespace with `erasure.request`, reading `facts.list` and `facts.traverse` from the
 dropped relation's head after each step, 5 s after the revision and the delete (fake LLM
-provider, no extraction). The run file names the server it read under `instrument` and
-holds one verdict per note and step under the key in the second column:
+provider, no extraction). The server ran its background workers, and the `graph_relink`
+worker had finished a sweep before the first note: a namespace is read by the rows behind
+its facts once that sweep has gone past it
+([entity graph](../features/entity-graph.md#what-a-graph-read-serves)). The run file names
+the server it read under `instrument` and holds one verdict per note and step under the
+key in the second column:
 
 | Step                                                        | Key              | Notes passing |
 | ----------------------------------------------------------- | ---------------- | ------------: |
 | Set: every written relation in the graph                    | `set`            |         30/30 |
-| Revise, read at once: dropped relation closed, rest open    | `revise_at_once` |         29/30 |
+| Revise, read at once: dropped relation gone, rest listed    | `revise_at_once` |         30/30 |
 | Revise, read after 5 s                                      | `revise`         |         30/30 |
-| Revise, traversal after 5 s: dropped endpoint not reached   | `revise_walk`    |          0/30 |
-| Delete: `facts.list` returns no relation from the note      | `delete`         |      **0/30** |
-| Delete: traversal from the seed returns no entity           | `delete_walk`    |      **0/30** |
+| Revise, traversal after 5 s: dropped endpoint not reached   | `revise_walk`    |         30/30 |
+| Delete: `facts.list` returns no relation from the note      | `delete`         |         30/30 |
+| Delete: traversal from the seed returns no entity           | `delete_walk`    |         30/30 |
 | Erase: nothing returned by `facts.list` or `facts.traverse` | `erase`          |         30/30 |
 
-A revision closes the relations it drops through a ClickHouse mutation, so a read right
-after it can still return them: one note's read at once does, and every one is closed at
-the 5 s read.
+A read serves a relation or a pair only while a live row states it in its current value,
+so no verdict waits on a write to the graph. The read right after the revision lists the
+kept relations and not the dropped one in every note, as the read 5 s later does.
 
-`facts.traverse` without `labeled` walks co-occurrence edges, not relations, two hops deep
-by default, and the run file stores each walk node with its hop. `memory.set` writes an
-edge for every pair of the entities its writer declares, so after the write the dropped
-relation's endpoint is one hop from the seed in every note. A revision ends the edge
-between the two entities of each relation it drops, with the relation: in this run the
-read at once still finds the endpoint at hop 1 in 10 notes, the read after 5 s in none. It
-ends no other pair of the value it replaces, so the walk still reaches the endpoint in 30
-of 30 notes, at hop 2 and as the only node at that hop (`revise_walk_hop`), through another
-entity that value named. `memory.update_by_id` takes no `entities`, so the revised value's
-entities are mined from its text and a walk after the revision also holds words of that
-sentence, such as `depend`.
+`facts.traverse` without `labeled` walks co-occurrence pairs, not relations, two hops deep
+by default, and the run file stores each walk node with its hop. `memory.set` writes a
+pair for every two of the entities its writer declares, so after the write the dropped
+relation's endpoint is one hop from the seed in every note. After the revision the row's
+pairs are those of the new value, which does not name that endpoint: the walk reaches it
+at no hop in 30 of 30 notes, at once and after 5 s, and `revise_walk_hop` is null in every
+note. `memory.update_by_id` takes `entities`, and the check sends none: the new version
+then keeps the declared entities its text still names and is mined beside them. Every node
+of a walk after the revision is at hop 1: the ends of the kept relations, and 60 names
+mined from the revised sentences of the 30 notes, `depends` in 30 of them, `owned` in 10
+and the two single words of a person's name in 10.
 
-A delete closes none: after `memory.delete`, `facts.list` still returns the 50 relations
-the 30 notes kept after their revision, and the traversal still returns entities from the
-seed in every note. The two reads are judged apart, so a change that closes a deleted
-row's relations and one that ends its edges each show in a row of their own. An erasure
-removes both.
+After `memory.delete`, `facts.list` returns no relation and the traversal no entity in
+every note: none of the 50 relations the 30 notes kept after their revision is listed. A
+delete writes nothing to the graph: both reads answer from the row's tombstone, and the
+check still judges them apart. The erasure removes the stored rows, and both reads return
+nothing after it.
 
 The run file holds the dropped endpoint's hop as a field for the settled read after the
-revision only (`revise_walk_hop`). Its hop after the write and at the read at once, that it
-is the only node at hop 2, and the 50 relations still listed after the delete are counted
-from the reads each note stores under `reads` (`traverse` and `triples`): no field and no
-printed line holds them.
+revision only (`revise_walk_hop`). Its hop after the write, the hops of the walks after the
+revision and the mined names are counted from the reads each note stores under `reads`
+(`traverse` and `triples`): no field and no printed line holds them.
 
 **Limits.**
 
@@ -2819,9 +2929,11 @@ PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms loom-
     --span-model fastino/gliner2-large-v1 --threshold 0.6 --loom-url http://localhost:7777
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms loom-extract \
     --dataset bench/out/sample60.jsonl --loom-url http://localhost:7777
-# retirement check, against a server on the fake LLM provider. A note's last step erases its
-# namespace, and every namespace the check registered is erased when it ends, fails or is
-# interrupted, which needs an org-admin token
+# retirement check, against a server on the fake LLM provider whose graph_relink worker has
+# finished a sweep (a server outside a deployment runs its workers with
+# LOOM_BACKGROUND_WORKERS=on). A note's last step erases its namespace, and every namespace
+# the check registered is erased when it ends, fails or is interrupted, which needs an
+# org-admin token
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --check-retire \
     --loom-url http://localhost:7777 --out bench/results/local_relation_extraction_retire.json
 ```

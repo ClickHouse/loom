@@ -37,7 +37,7 @@ def rule_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 async def test_past_its_cap_the_least_recent_namespaces_rules_read_again(
     rule_reads: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(hp._cache, "maxsize", 2)
+    monkeypatch.setattr(hp._cache, "_maxsize", 2)
     for ns in ("a", "b", "a", "c", "a", "c"):
         await hp.rules_for("o", ns)
     assert rule_reads == ["a", "b", "c"]
@@ -106,7 +106,7 @@ async def test_past_its_cap_the_least_recent_namespaces_cardinality_reads_again(
 ) -> None:
     ch = _Ontology()
     monkeypatch.setattr(onto, "get_client", lambda: ch)
-    monkeypatch.setattr(onto._ontology_cache, "maxsize", 2)
+    monkeypatch.setattr(onto._ontology_cache, "_maxsize", 2)
     for ns in ("a", "b", "a", "c", "a", "c"):
         await onto.load_relation_cardinality("o", ns)
     assert ch.reads == ["a", "b", "c"]

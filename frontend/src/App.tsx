@@ -68,7 +68,6 @@ import { Sidebar } from "./layout/Sidebar";
 import { Header } from "./layout/Header";
 import { MobileNav } from "./layout/MobileNav";
 import { ToastViewport, toast, toastError } from "./components/Toast";
-import { ConfirmViewport } from "./components/ConfirmDialog";
 import { PendingRequestBanner } from "./components/PendingRequestBanner";
 import {
   assistantAddress,
@@ -156,6 +155,14 @@ const sessionCard = import("./components/SessionExpiredBar").catch(() => ({
 const SessionExpiredBar = optionalLazy(
   () => sessionCard,
   (m) => m.default,
+);
+// The confirm dialog and Click UI's Modal load apart from the shell, asked for at the first
+// render. Every caller of confirmAction is in a chunk that imports this one, so the viewport's
+// code has arrived before a caller's has. Should the chunk not load, confirmAction asks with
+// the browser's own confirm.
+const ConfirmViewport = optionalLazy(
+  () => import("./components/ConfirmDialog"),
+  (m) => m.ConfirmViewport,
 );
 // The health problems banner shows on a degraded deployment only, from its own chunk.
 const ProblemsBanner = optionalLazy(
@@ -657,7 +664,9 @@ export default function App() {
           <TokenGate onLogin={() => location.reload()} reason={gateReason} ssoAsked={ssoAsked} />
         </Suspense>
         <ToastViewport />
-        <ConfirmViewport />
+        <Suspense fallback={null}>
+          <ConfirmViewport />
+        </Suspense>
       </>
     );
   }
@@ -768,7 +777,9 @@ export default function App() {
           ) : null
         }
       />
-      <ConfirmViewport />
+      <Suspense fallback={null}>
+        <ConfirmViewport />
+      </Suspense>
     </div>
   );
 }

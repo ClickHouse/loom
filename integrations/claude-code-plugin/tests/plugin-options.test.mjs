@@ -10,12 +10,14 @@ import os from "node:os";
 import path from "node:path";
 import {
   applyPluginOptions,
+  captureReviewEnv,
   helperEnvHidden,
   endpointModeNotice,
   useHooksServer,
   hooksServerUrl,
   installContext,
   installMode,
+  installNative,
   installPointers,
   installRecall,
   installServerUrl,
@@ -449,6 +451,7 @@ test("saved install options keep the endpoint mode and prompt pointers independe
   try {
     assert.equal(installPointers(state), undefined);
     assert.equal(installRecall(state), "", "no session saved an install");
+    assert.equal(installNative(state), "");
     saveInstall(env, state);
     assert.equal(installPointers(state), "auto");
     assert.equal(installMode({}, state), "code");
@@ -459,13 +462,23 @@ test("saved install options keep the endpoint mode and prompt pointers independe
     assert.equal(installPointers(state), "on");
     assert.equal(installMode({}, state), "code");
     // The option, not the variable: the status script's shell has the variable itself.
-    saveInstall({ ...enabled, LOOM_PROMPT_PACK: "off", CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always" }, state);
+    saveInstall(
+      {
+        ...enabled,
+        LOOM_PROMPT_PACK: "off",
+        CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always",
+        CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY: "both",
+      },
+      state,
+    );
     assert.equal(installPointers(state), "off");
     assert.equal(installRecall(state), "always");
+    assert.equal(installNative(state), "both");
     assert.equal(installMode({}, state), "code");
 
-    saveInstall({ ...enabled, LOOM_PROMPT_RECALL: "on" }, state);
+    saveInstall({ ...enabled, LOOM_PROMPT_RECALL: "on", LOOM_NATIVE_MEMORY: "both" }, state);
     assert.equal(installRecall(state), "");
+    assert.equal(installNative(state), "", "the option, not the variable");
     assert.throws(() => saveInstall({ ...enabled, CLAUDE_PLUGIN_OPTION_SERVER_URL: "not an endpoint" }, state), {
       name: "EndpointError",
     });
@@ -560,6 +573,35 @@ test("the manifest declares one complete endpoint for roster and mode", () => {
   const mcp = JSON.parse(fs.readFileSync(new URL("../.mcp.json", import.meta.url), "utf8"));
   assert.equal(mcp.mcpServers.loom.url, "${user_config.server_url}");
   assert.match(mcp.mcpServers.loom.headersHelper, /loom-mcp-headers\.mjs/);
+});
+
+test("the manifest declares capture review's option, off, with the switches that override it", () => {
+  const m = JSON.parse(fs.readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
+  const option = m.userConfig.capture_review;
+  assert.deepEqual([option.type, option.title, option.default], ["boolean", "Hold session memories for review", false]);
+  assert.equal(
+    option.description,
+    "Off by default. On: in a namespace that is yours alone (with a token that acts as you), memories Loom learns " +
+      "from your sessions are not used until you keep them (what your agent saves on purpose is not held); ones " +
+      'offered to you and left for 14 days are dropped. Saying "hold Loom memories" or "stop holding Loom memories" ' +
+      "in a session overrides this, and LOOM_CAPTURE_REVIEW overrides both.",
+  );
+});
+
+test("captureReviewEnv: the shell's option, else the one the last session saved", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-review-env-"));
+  try {
+    const env = { CLAUDE_PLUGIN_ROOT: "/plugin", LOOM_BASE_URL: "http://127.0.0.1:9" };
+    assert.equal(captureReviewEnv({}, { tmp }).CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW, "");
+    saveInstall({ ...env, CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW: "true" }, { tmp });
+    assert.equal(captureReviewEnv({}, { tmp }).CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW, "true");
+    assert.equal(
+      captureReviewEnv({ CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW: "false" }, { tmp }).CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW,
+      "false",
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("the primer says when LOOM_MODE does not change a Claude Code install's planes", () => {

@@ -167,8 +167,13 @@ EXEMPT_WRITERS = {
         ("create", "INSERT INTO", "loom_router.org_directory"): 1,
         ("update", "UPDATE", "loom_router.org_directory"): 4,
         ("claimed", "UPDATE", "loom_router.org_directory"): 1,
+        ("delete", "UPDATE", "loom_router.org_directory"): 1,
+        ("deleted", "UPDATE", "loom_router.org_directory"): 1,
+        ("deleted", "UPDATE", "loom_router.cells"): 1,
         ("reconciled", "UPDATE", "loom_router.cells"): 1,
         ("carry", "INSERT INTO", "loom_router.org_directory"): 1,
+        ("carry", "UPDATE", "loom_router.org_directory"): 1,
+        ("carry", "UPDATE", "loom_router.cells"): 1,
     },
 }
 
@@ -206,7 +211,10 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/schema/vector_index_ddl.py": {
         ("redeclare_statements", "ALTER TABLE", "loom.{table}"): 2
     },
-    "server/core/vectors/index/state.py": {("sql", "INSERT INTO", "{t}"): 6},
+    "server/core/vectors/index/state.py": {
+        ("sql", "INSERT INTO", "{t}"): 5,
+        ("write_layered_sql", "INSERT INTO", "{t}"): 1,
+    },
     # Each namespace's Postgres write stamp, only ever raised.
     "server/core/write_stamps.py": {("", "INSERT INTO", "{TABLE}"): 1},
     # Each index table, emptied when a re-embedding publishes.
@@ -224,6 +232,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("run_lightweight_delete", "DELETE FROM", "{table}"): 1,
         ("run_keeper_delete", "ALTER TABLE", "{table}"): 1,
     },
+    # One bounded batch of a deleted org's rows in one Postgres table (PG_ORG_BATCHES).
+    "server/erasure/store/org_scope.py": {("_batch_sql", "DELETE FROM", "{batch.table}"): 2},
     "server/erasure/store/reclaim.py": {("apply_deleted_mask", "ALTER TABLE", "{table}"): 1},
     "server/erasure/store/retention_recalc.py": {
         ("check_or_submit_recalculation", "ALTER TABLE", "{table}"): 1
@@ -278,7 +288,7 @@ GENERIC_SQL_EXCLUSIONS = {
         ("create_snapshot", "CREATE TABLE", "loom.{names.snapshot}"): 1,
         ("complete_snapshot", "ALTER TABLE", "loom.{names.snapshot}"): 1,
         ("discard_snapshot", "DROP TABLE", "loom.{names.snapshot}"): 1,
-        ("snapshot_query_running", "CREATE TABLE", "loom.{names.snapshot}"): 1,
+        ("create_snapshot", "INSERT INTO", "loom.{names.snapshot}"): 1,
     },
     "server/insights/store/provider_target.py": {
         ("ensure_target", "CREATE TABLE", "loom.{names.target}"): 1,
@@ -321,10 +331,12 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/knowledge/store/restore.py": {("unretire", "DELETE FROM", "{SUPERSESSIONS_TABLE}"): 1},
     # The stopped owner and namespace lease scope deletion to knowledge sources; an
-    # erased owner's worker rows go the same way.
+    # erased owner's worker rows go the same way, and so do, in a restore, the worker
+    # rows bound to accounts that are gone.
     "server/knowledge/store/sources.py": {
         ("erase_connected_owner", "DELETE FROM", "{TABLE}"): 1,
         ("erase_worker_owner", "DELETE FROM", "{TABLE}"): 1,
+        ("erase_worker_accounts", "DELETE FROM", "{TABLE}"): 1,
     },
     "server/memory/app/reembed.py": {
         ("in_database_sql", "INSERT INTO", "loom.{table}"): 1,
@@ -340,7 +352,7 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/graph_projections.py": {("KeeperLayout", "INSERT INTO", "{TABLE}"): 1},
     "server/memory/store/lifecycle.py": {("_tombstone_where", "ALTER TABLE", "{table}"): 1},
     "server/memory/store/redaction.py": {("delete_by_key", "ALTER TABLE", "{table}"): 1},
-    "server/memory/store/term_freq.py": {("rebuild", "ALTER TABLE", "{table}"): 1},
+    "server/memory/store/term_freq.py": {("_delete", "ALTER TABLE", "{table}"): 1},
     "server/memory/store/webhooks.py": {("mark_dead", "INSERT INTO", "{ATTEMPTS}"): 1},
     "server/storage/retention_overrides.py": {
         ("compute_alters", "ALTER TABLE", "{target.table}"): 1,
@@ -392,6 +404,9 @@ MIGRATION_WRITERS = {
     # When an org was suspended.
     "schemas/router_migrations/008_org_suspension.sql": {
         ("ALTER TABLE", "loom_router.org_directory"): 1,
+    },
+    "schemas/router_migrations/009_org_deletion.sql": {
+        ("ALTER TABLE", "loom_router.org_directory"): 2,
     },
 }
 

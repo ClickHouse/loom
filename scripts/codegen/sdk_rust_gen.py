@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import sys
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, get_args
@@ -87,6 +88,10 @@ FIELD_NAMES = {
     ("ProfileReplaceInput", "new"): "new_value",
     ("WorkingMemoryReplaceInput", "new"): "new_value",
 }
+
+# A setter takes `self` and one value and returns Self, the shape of these std operator
+# methods; clippy's should_implement_trait refuses a setter of a field named after one.
+OPERATOR_METHODS = frozenset("add bitand bitor bitxor div mul rem shl shr sub".split())
 
 KEYWORDS = set(
     "as async await break const continue crate dyn else enum extern false fn for if impl in "
@@ -395,7 +400,7 @@ class Emitter:
         if schema.get("type") != "string" or not all(isinstance(v, str) for v in values):
             raise ValueError(f"{hint}: only string enums are supported")
         if self.claim(hint, schema):
-            names = [pascal(v) if v else "Empty" for v in values]
+            names = [variant(v) for v in values]
             names = [("V" + n if n[0].isdigit() or n in KEYWORDS else n) for n in names]
             if len(set(names)) != len(names):
                 raise ValueError(f"{hint}: enum variant collision")
@@ -491,8 +496,9 @@ class Emitter:
         assignment = f"Some({convert})"
         if field.nullable:
             assignment = f"Some({assignment})"
+        allow = "#[allow(clippy::should_implement_trait)] " if name in OPERATOR_METHODS else ""
         methods.append(
-            f"pub fn {name}(mut self, {name}: {arg_type}) -> Self {{ "
+            f"{allow}pub fn {name}(mut self, {name}: {arg_type}) -> Self {{ "
             f"self.{name} = {assignment}; self }}"
         )
         if field.nullable:
@@ -630,6 +636,16 @@ class Emitter:
                 f"{field}.into_iter().map(Into::into).collect()",
             )
         return ty, field
+
+
+def variant(value: str) -> str:
+    """The Rust variant of a string enum value: its words in PascalCase, or, for a value of
+    symbols alone, its characters' Unicode names (`/` is `Solidus`)."""
+    if not value:
+        return "Empty"
+    if not any(c.isalnum() for c in value):
+        value = " ".join(unicodedata.name(c, "") for c in value).lower()
+    return pascal(value)
 
 
 def rustfmt(text: str) -> str:

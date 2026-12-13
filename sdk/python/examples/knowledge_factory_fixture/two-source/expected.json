@@ -252,7 +252,7 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "agent_runner"
+        "needs": "--case correction"
       },
       "mcp_path": {
         "kind": "criterion",
@@ -266,6 +266,24 @@
         "gates_qualified": false
       },
       "review_policy": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "--case correction"
+      },
+      "revoked_access": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "--case two-source --stage revoked-access"
+      },
+      "revision_outcomes": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "--case correction"
+      },
+      "recurrence": {
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": false,

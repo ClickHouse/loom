@@ -38,6 +38,7 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import ingest, ingest_run
 from server.knowledge.store import ingestions, pg_jobs
 from server.knowledge.store.documents import DocumentRow
+from tests.unit.source_claims_fake import heads_from_reads
 
 SQL = b"-- raw events\nCREATE TABLE events (id UInt64) ENGINE = MergeTree ORDER BY id;\nSELECT 1;\n"
 
@@ -205,6 +206,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         d = max(rows, key=lambda r: r["version"])
         return DocumentRow(**{k: d[k] for k in DocumentRow.model_fields if k in d})
 
+    async def get_many_by_uris(org: str, ns: str, uris: list[str], **_: Any) -> list[DocumentRow]:
+        return [d for uri in uris if (d := await get_one(org, ns, uri)) is not None]
+
     async def mark_doc_superseded(
         org: str,
         ns: str,
@@ -251,15 +255,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return None
 
     @asynccontextmanager
-    async def holding(name: str, **k: Any) -> Any:
+    async def holding_all(names: list[str], **k: Any) -> Any:
         if w.in_claim is not None:
             w.in_claim()
         if w.lose_lease_in_claim:
             w.lease_held = False
         try:
             yield not w.claim_busy
-        except TimeoutError as e:  # as leases.holding turns its deadline
-            raise leases.ClaimExpired(f"{name} cut off", operation=name) from e
+        except TimeoutError as e:  # as leases.holding_all turns its deadline
+            raise leases.ClaimExpired(f"{names[0]} cut off", operation=names[0]) from e
 
     async def insert_cancel(org: str, ns: str, ingestion_id: str, author: Any, **_: Any) -> None:
         w.cancels.append(ingestion_id)
@@ -396,6 +400,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(chunks_repo, "mark_docs_superseded", mark_docs_superseded)
     monkeypatch.setattr(documents_repo, "insert_one", insert_one)
     monkeypatch.setattr(documents_repo, "get_one", get_one)
+    monkeypatch.setattr(documents_repo, "get_many_by_uris", get_many_by_uris)
+    monkeypatch.setattr(documents_repo, "document_heads", heads_from_reads)
 
     async def at_version(
         org: str, ns: str, uri: str, doc_version: int, *, dataset_id: str = "", **_: Any
@@ -459,7 +465,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(codes_state, "refuse_width", refuse_width)
     monkeypatch.setattr(leases, "take", take)
     monkeypatch.setattr(leases, "release_shielded", release_shielded)
-    monkeypatch.setattr(leases, "holding", holding)
+    monkeypatch.setattr(leases, "holding_all", holding_all)
     monkeypatch.setattr("server.embedding.get_embedder", lambda: _Embedder(w))
     # The reference extractor, served in process: the job sends it the bytes.
     import httpx
@@ -1310,6 +1316,27 @@ def test_a_failure_after_the_document_row_ends_the_job_published(
     assert world.superseded[-1] == ("repo://retention.sql", world.documents[-1]["version"])
 
 
+def test_a_publish_whose_retirement_failed_records_its_anchors(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row is in and the job ends published, so its sections and anchors are
+    recorded then: no later write may come to record them for an ingested file."""
+    from server.knowledge.app import document_effects
+    from server.knowledge.app.anchoring import AnchorOutcome
+
+    recorded: list[tuple[str, int]] = []
+
+    async def after_publish_many(ctxs: Any) -> list[AnchorOutcome]:
+        recorded.extend((c.route, c.row.version) for c in ctxs)
+        return [AnchorOutcome() for _ in ctxs]
+
+    monkeypatch.setattr(document_effects, "after_publish_many", after_publish_many)
+    _run(world, _ingest(world, _upload(world)))
+    world.fail_retire_older = RuntimeError("a defect")
+    assert _run(world, _ingest(world, _upload(world))) == "ready"
+    assert recorded == [("knowledge.ingest", d["version"]) for d in world.documents]
+
+
 def test_a_failed_retirement_is_reported_with_its_own_cause_chain(
     world: World, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1621,12 +1648,12 @@ def test_a_rerun_comes_only_after_an_uncertain_insert_has_settled(world: World) 
     runs within a claimed statement's limit, and commits within
     `_RELEASE_MARGIN_S` more."""
     from server.core import leases, rmt_carry
+    from server.knowledge.app import source_claims
 
-    earliest_takeover = ingest_run.JOB_LEASE_S / 2 - ingest_run._SOURCE_CLAIM_S * leases._WORK_SHARE
+    claim_s = source_claims.SOURCE_CLAIM_S
+    earliest_takeover = ingest_run.JOB_LEASE_S / 2 - claim_s * leases._WORK_SHARE
     insert_bound = (
-        rmt_carry._TRANSIT_S
-        + ingest_run._SOURCE_CLAIM_S * leases._STATEMENT_SHARE
-        + rmt_carry._RELEASE_MARGIN_S
+        rmt_carry._TRANSIT_S + claim_s * leases._STATEMENT_SHARE + rmt_carry._RELEASE_MARGIN_S
     )
     assert earliest_takeover > insert_bound
 
@@ -1690,6 +1717,27 @@ def test_a_write_between_the_revision_and_the_claim_fails_the_publish(world: Wor
     job = world.job(job_id)
     assert job is not None and job["error_code"] == "revision_conflict"
     assert world.retired == [job["doc_version"]]
+
+
+def test_the_publish_reads_the_source_under_its_claim_as_an_own_write(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the publish's read of the source under the claim may land on a replica
+    that a write which released the claim just before has not reached: the publish would
+    miss it and number the revision that write took. The store reads an own write where
+    every write is (`own_write` of `documents.get_many_by_uris`)."""
+    claimed: list[str] = []
+    reads: list[bool] = []
+    world.in_claim = lambda: claimed.append("source")
+
+    async def heads(*a: Any, **kw: Any) -> Any:
+        if claimed:
+            reads.append(kw.get("own_write") is True)
+        return await heads_from_reads(*a, **kw)
+
+    monkeypatch.setattr(ingest_run.documents_repo, "document_heads", heads)
+    assert _run(world, _ingest(world, _upload(world))) == "ready"
+    assert reads == [True]
 
 
 # ---- datasets ------------------------------------------------------------------
@@ -1930,32 +1978,36 @@ def test_a_metadata_edit_of_an_ingested_source_waits_for_its_claim(world: World)
     edit = KnowledgeUpdateMetadataInput(
         org="o", namespace="ns", source_uri="repo://sales.csv", title="Sales 2026"
     )
-    with pytest.raises(BackendUnavailableError):
+    with pytest.raises(OverloadedError) as busy:
         asyncio.run(handle_knowledge_update_metadata(edit))
+    assert busy.value.extra["reason"] == "source_busy"
     assert len(world.documents) == rows
 
 
-def test_a_metadata_edit_overtaken_while_it_waited_for_the_claim_is_refused(
+def test_a_metadata_edit_overtaken_while_it_waited_for_the_claim_edits_the_newer_row(
     world: World,
 ) -> None:
+    """The edit reads the document again under the claim and is made over the row it
+    finds there, so it never lands under a write that went first."""
     from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
     from server.knowledge.app.writes import handle_knowledge_update_metadata
 
     assert _run(world, _csv_job(world)) == "ready"
     live = world.documents[-1]
-    catalog = list(world.catalog)
+    other = {**live, "version": live["version"] + 1, "description": "Other"}
 
     def published_meanwhile() -> None:  # another write landed before the claim was taken
         world.in_claim = None
-        world.documents.append({**live, "version": live["version"] + 1, "title": "Other"})
+        world.documents.append(other)
 
     world.in_claim = published_meanwhile
     edit = KnowledgeUpdateMetadataInput(
         org="o", namespace="ns", source_uri="repo://sales.csv", title="Sales 2026"
     )
-    with pytest.raises(PreconditionFailedError):
-        asyncio.run(handle_knowledge_update_metadata(edit))
-    assert world.documents[-1]["title"] == "Other" and world.catalog == catalog
+    assert asyncio.run(handle_knowledge_update_metadata(edit)).updated
+    edited = world.documents[-1]
+    assert (edited["title"], edited["description"]) == ("Sales 2026", "Other")
+    assert edited["version"] > other["version"]
 
 
 # ---- faults: each one leaves the earlier revision serving ----------------------

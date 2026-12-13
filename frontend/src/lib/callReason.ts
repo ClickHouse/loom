@@ -121,16 +121,19 @@ export const PAGE_OP_MIN_ROLE = {
   "blacklist.sweep": "writer",
   // Settings → Memory's Webhooks section.
   "webhook.list": "admin",
-  // A Conversations thread row's Rename and Delete.
+  // A Conversations thread row's Rename.
   "conversation.update": "writer",
-  "conversation.delete": "admin",
   // A run's grade, and a session brief's Delete.
   "run.grade": "writer",
   "session.brief_delete": "writer",
-  // Health's Namespace tab reads on open for a role that reaches it; its Repairs tab shows
-  // every role the repairs, unavailable to one below admin.
+  // Health's Namespace tab and the Memories page's Out of date chip read on open for a role
+  // that reaches it; Health's Repairs tab shows every role the repairs, unavailable to one
+  // below admin.
   "memory.health": "viewer",
   "memory.sweep_expired": "admin",
+  // Health's User corrections list reads the caller's own on open; a writer dismisses one.
+  "memory.user_corrections.list": "viewer",
+  "memory.user_corrections.dismiss": "writer",
   // Settings → Structure.
   "memory_schema.list": "viewer",
   "memory_schema.register": "admin",
@@ -154,6 +157,8 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.vector_search_set": "admin",
   "memory.set": "writer",
   "memory.update_by_id": "writer",
+  // The memory drawer's Apply everywhere, and its Undo.
+  "memory.apply_everywhere": "writer",
   // The memory drawer's History: Correct a past period.
   "memory.amend": "writer",
   "memory.delete": "writer",

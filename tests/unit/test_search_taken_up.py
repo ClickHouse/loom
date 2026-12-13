@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import time
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -16,7 +15,7 @@ import pytest
 
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search import taken_up
-from server.memory.domain import served_label
+from server.memory.domain import fact_scope, served_label
 from server.memory.domain.search_types import SearchHit
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
@@ -1233,8 +1232,8 @@ def _ceiling_world(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "search_scope_ceiling_rows", 1000)
     for ns in ("t1", "t2", "t3", "t4"):
         world.namespace(ns, (f"{ns}-key", 0.9))
-    scan_ceiling._counts[("o", "t2")] = (time.monotonic(), 1001)
-    scan_ceiling._counts[("o", "t3")] = (time.monotonic(), 1000)
+    scan_ceiling._keep(("o", "t2"), 1001)
+    scan_ceiling._keep(("o", "t3"), 1000)
 
 
 async def test_a_taken_up_namespace_past_the_scope_ceiling_is_named_and_not_read(
@@ -1380,6 +1379,17 @@ async def test_a_taken_up_hit_carries_the_speaker_and_stage_of_its_row(world: _W
     ]
 
 
+async def test_a_taken_up_person_row_is_labelled_with_its_writer(world: _World) -> None:
+    """Fails when a taken-up hit kept for one person carries no scope label, or a label
+    that does not name the writer its current row records."""
+    world.namespace("t1", ("theirs", 0.9))
+    world.heads[_id("t1", "theirs")]["tags"] = ["scope:person", fact_scope.person_tag("o", ADA)]
+    wire = (await _search()).model_dump()["taken_up_results"]
+    assert [(h["fact_scope"], h["fact_scope_label"]) for h in wire] == [
+        ("person", "(applies to ada@example.com)")
+    ]
+
+
 async def _taken_up_pack(world: _World, monkeypatch: pytest.MonkeyPatch, mode: str) -> Any:
     """context.pack's memories over the real search, whose home namespace has no hit."""
     from server.memory.api.models_context import ContextPackInput
@@ -1401,6 +1411,23 @@ async def _taken_up_pack(world: _World, monkeypatch: pytest.MonkeyPatch, mode: s
             only_sections=["memories"],
         )
     )
+
+
+async def test_a_taken_up_hit_off_the_pack_line_gives_its_place(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pack's taken-up memory kept for another session takes one of the three
+    places, or when memory.search, an explicit read, leaves it out."""
+    world.namespace("t1", ("other_session", 0.9), ("b", 0.8), ("c", 0.7), ("d", 0.6))
+    world.heads[_id("t1", "other_session")]["tags"] = ["scope:session"]
+    assert [key for _, key in _keys(await _search())] == ["other_session", "b", "c"]
+    section = (await _taken_up_pack(world, monkeypatch, "task")).sections["taken_up_memories"]
+    assert [f"memory:t1/{key} " in section for key in ("other_session", "b", "c", "d")] == [
+        False,
+        True,
+        True,
+        True,
+    ]
 
 
 async def test_an_undecided_taken_up_memory_is_labelled_in_a_task_pack_and_left_out_at_startup(

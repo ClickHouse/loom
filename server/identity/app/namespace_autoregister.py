@@ -39,7 +39,7 @@ from typing import Any, Final
 
 from server.core.logging_config import log_value
 from server.core.naming import reserved_for_sso
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.identity.api.models import NamespaceRegisterInput
 from server.identity.app.directory import IdentityDirectory
 from server.identity.store.namespace_census import REQUEST_TRACES
@@ -49,7 +49,7 @@ from server.settings import settings
 log = logging.getLogger("loom.namespace_autoregister")
 
 _known: Final[TtlCache[tuple[str, str], bool]] = TtlCache(
-    math.inf, name="identity.autoregistered", maxsize=200_000, fresh_s=RECENT_USE_S
+    math.inf, name="identity.autoregistered", maxsize=200_000
 )
 
 AUTO_REGISTER_TAG = "auto-registered"

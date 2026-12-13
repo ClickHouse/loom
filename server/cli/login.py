@@ -1,5 +1,6 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history | corrections | worklist | memory`:
+copy-rule | proposals | history | corrections | worklist | memory | namespace | instructions |
+repo-group | docs | agent-use`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -35,10 +36,19 @@ SDK_COMMANDS = {
     "worklist": "Print what waits for a person's decision in a namespace, by kind, and one "
     "kind's rows (`loom worklist --help`).",
     "memory": "Preview one change over a set of memories and apply a plan file; preview the "
-    "merges of an agent's near-duplicates and merge the clusters named by hash "
-    "(`loom memory --help`).",
+    "merges of an agent's near-duplicates and merge the clusters named by hash; make a "
+    "memory kept for one session, branch or person apply everywhere; list, dismiss and "
+    "undecline user corrections (`loom memory --help`).",
     "namespace": "List the namespaces you reach and whether each is in your sessions "
     "(`loom namespace --help`).",
+    "instructions": "Render one instruction file into the files other coding agents read, "
+    "and check the copies for drift (`loom instructions --help`).",
+    "repo-group": "List, set and delete the repository groups of an org: named sets of code "
+    "namespaces a maintainer of every member edits (`loom repo-group --help`).",
+    "docs": "Loom's documents from a terminal with the stored session (`loom docs --help`; "
+    "`loom knowledge` runs on the server host).",
+    "agent-use": "Print how coding agents used the code index, one row per repository "
+    "(`loom agent-use --help`).",
 }
 
 

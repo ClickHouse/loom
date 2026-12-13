@@ -13,19 +13,44 @@ import asyncio
 import itertools
 import logging
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from server.core import pg
 from server.core.ch_writes import async_insert_settings, encodable_row
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import UNIX_EPOCH, naive_utc_now, to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import to_its_end
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.memory.domain.key_range import key_range_where
 from server.memory.store import pg_memory
-from server.memory.store.key_slices import key_range_where
+from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+# Every statement that sums credits from loom.memory_usage_events counts only those of
+# the last N - 1 days of retention_memory_usage_events_days, by credited_at, which a
+# label's compensations share with it, so they enter and leave the window together. The
+# day short of the TTL covers clocks up to 12 hours apart: a compensation's ts can trail
+# its credit time, and a merging server's now can lead the reader's.
+USAGE_WINDOW = "credited_at >= {usage_from:DateTime}"
+# A credit time's rows count only while they hold its label, the one positive row written
+# at or before it (`usage_credit.compensating_rows` stamps a put-back after it). A change
+# of the window, or a delete, can leave compensations without their label.
+LABEL_KEPT = "countIf(event_count > 0 AND ts <= credited_at) > 0"
+
+
+def usage_window_params(now: datetime | None = None) -> dict[str, datetime]:
+    """`USAGE_WINDOW`'s bound: the epoch with no retention, else `now` (this process's
+    clock by default) less N - 1 days, rounded up to a whole second."""
+    days = settings.retention_memory_usage_events_days
+    if days <= 0:
+        return {"usage_from": to_naive_utc(UNIX_EPOCH)}
+    start = (now or naive_utc_now()) - timedelta(days=days - 1)
+    if start.microsecond:
+        start = start.replace(microsecond=0) + timedelta(seconds=1)
+    return {"usage_from": start}
+
 
 # Usage event kinds. `used` is an AGENT's label — memory.outcome
 # outcome="used" or run.complete memories_used; `used_cited` is memory.ask's
@@ -320,6 +345,18 @@ async def record_usage_event(
         await _flush_once(ch, background=False)
 
 
+async def rejection_count(org: str, namespace: str, memory_id: str, *, ch: _CHClient) -> int:
+    """The memory's `rejection` events inside the usage window, which the quarantine
+    counts; nothing compensates one."""
+    row = await ch.query_one(
+        "SELECT sum(event_count) AS n FROM loom.memory_usage_events "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        f"AND memory_id = {{mid:String}} AND event_type = 'rejection' AND {USAGE_WINDOW}",
+        params={"org": org, "ns": namespace, "mid": memory_id, **usage_window_params()},
+    )
+    return int((row or {}).get("n") or 0)
+
+
 async def record_usage_for_keys(
     org: str,
     ns_keys: dict[str, list[str]],
@@ -400,17 +437,19 @@ async def newest_key_ids(
     return [r for r in rows if (str(r["namespace"]), str(r["memory_key"])) in pairs]
 
 
-async def used_harm_totals(
+async def usage_totals(
     org: str, namespace: str, memory_ids: list[str], *, ch: _CHClient | None = None
-) -> dict[str, tuple[int, int]]:
-    """(used, harm) per memory id: each row's own all-time totals, for the ids that have
-    any. No id, no statement. A failed read raises: the caller decides what an answer
-    without the counts is worth."""
+) -> dict[str, tuple[int, int, int]]:
+    """(used, harm, evidence) per memory id: each row's own all-time totals, for the ids
+    that have any. `evidence` counts the times its text was said again after it was
+    written (a restatement or an exact repeat folded into it). No id, no statement. A
+    failed read raises: the caller decides what an answer without the counts is worth."""
     if not memory_ids:
         return {}
     rows = await (ch or _default_client()).query_all(
         """
-        SELECT toString(memory_id) AS mid, sum(used_count) AS used, sum(harm_count) AS harm
+        SELECT toString(memory_id) AS mid, sum(used_count) AS used, sum(harm_count) AS harm,
+               sum(evidence_count) AS evidence
         FROM loom.memory_usage_totals
         WHERE org = {org:String} AND namespace = {ns:String}
           AND memory_id IN {ids:Array(UUID)}
@@ -418,7 +457,14 @@ async def used_harm_totals(
         """,
         params={"org": org, "ns": namespace, "ids": memory_ids},
     )
-    return {str(r["mid"]): (int(r.get("used") or 0), int(r.get("harm") or 0)) for r in rows}
+    return {
+        str(r["mid"]): (
+            int(r.get("used") or 0),
+            int(r.get("harm") or 0),
+            int(r.get("evidence") or 0),
+        )
+        for r in rows
+    }
 
 
 # The usage reconcile walk's key: loom.memory_usage_totals' sort key after its org. A

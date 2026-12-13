@@ -187,7 +187,7 @@ async def budget_violations(
 
 
 def budget_violations_sql(extra_where: str = "") -> str:
-    """The `memory.budget_violations` read: budget violations are
+    """The `/v1/admin/budget.violations` read: budget violations are
     `budget_violation` events on the loom.events stream, the reading in the
     JSON payload, identity typed. Sorting key
     `(org, namespace, kind, ts)`: an org-scoped read is a key-range scan."""

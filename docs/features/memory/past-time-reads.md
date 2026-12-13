@@ -29,9 +29,13 @@ page.
 `known_as_of` counts the versions written at or before the instant and returns the newest.
 `as_of` reads what is held now and returns the version whose content held on the date:
 its stated `valid_at` when it has one, else the event date it carries, else the time of
-the key's first write. Send both to ask what Loom believed at `known_as_of` about the
-date `as_of`. `version` cannot be combined with either. `stated_dates_only: true` makes
-an `as_of` read count only versions with a stated `valid_at`.
+the key's first write, each stand-in only when it is before the version's `valid_to`. A
+version with no stated start whose event date and first write fall on or after its
+`valid_to` held from an unknown time until that end, with a null `valid_from`: it reads
+as a version stated to hold from the earliest time, so it answers at any date before
+its end. Send both to ask what Loom believed at `known_as_of` about the date `as_of`.
+`version` cannot be combined with either. `stated_dates_only: true` makes an `as_of` read
+count only versions with a stated `valid_at`.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/memory.get" \
@@ -55,6 +59,10 @@ Every answer for another time carries `verdict`. Only `value` and `redacted` set
 | `redacted`              | The version is redacted. The answer is its marker (`redacted_at`, `redaction_reason`).     |
 | `pending`               | The answer can still change: a write at or below the record time may not have landed yet.  |
 
+A read by key with `known_as_of` and no `as_of` judges no version by its status: a key
+whose newest version at the record time is a rejected one answers `value`, with that
+version's text and `status: rejected`.
+
 A `value` answer also carries:
 
 | Field           | Meaning                                                                                                                     |
@@ -62,8 +70,8 @@ A `value` answer also carries:
 | `recorded_at`   | When the version was written.                                                                                               |
 | `superseded_at` | When the next version of the key was written; null when it is the newest.                                                   |
 | `since`         | `current` when the key still holds this content, `changed` when it does not, `deleted` when the key has been deleted since. |
-| `valid_from`    | The date the version holds from.                                                                                            |
-| `valid_basis`   | Where `valid_from` comes from: `stated`, `anchor` (the event date) or `first_write`.                                        |
+| `valid_from`    | The date the version holds from; null when it held from an unknown time until its `valid_to`.                               |
+| `valid_basis`   | Where `valid_from` comes from: `stated`, `anchor` (the event date) or `first_write`; with no `valid_from`, where it would.  |
 | `withheld`      | `refused` when the text matches a deletion: the answer names the version and omits its text.                                |
 
 With `fields` on `memory.get` or `memory.bulk_get`, an answer for another time keeps
@@ -89,13 +97,15 @@ January the span 5 to 15 January is amended to B:
 | 3 January       | 21 January                     | A                       |
 | 17 January      | 21 January                     | A                       |
 
-When the span ends after the current text's start, that start moves to the end of the
-span: here the current text states `valid_at` 15 January after the amend, and the
-version recorded on 10 January still answers for the dates before the span. A span that
-ends at or before the current text's start leaves it alone. A second correction inside
-the first answers for its own span, and the first answers around it. A redacted
-correction answers `redacted`, and an erasure that reaches the key removes its
-corrections with it.
+When the span ends after the current text's start, or the current text held from an
+unknown time until its end, that start moves to the end of the span: here the current
+text states `valid_at` 15 January after the amend, and the version recorded on 10
+January still answers for the dates before the span. A span that ends at or before the
+current text's start leaves it alone. Current text above a correction that holds from
+before the span's end, as an older build may have written it, answers from the span's
+end. A second correction inside the first answers for its own
+span, and the first answers around it. A redacted correction answers `redacted`, and an
+erasure that reaches the key removes its corrections with it.
 
 ## Coverage
 
@@ -116,14 +126,18 @@ call and a `verdict` for each key; `missing` lists the keys with `found: false`.
 | `valid_basis`    | On an `as_of` read, how many answers rest on each basis.                               |
 | `summary`        | One sentence that states the above. The MCP result's text starts with it.              |
 
-| Gap reason                | When it is listed                                                                                                    |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `before_retained_history` | The record time is older than the oldest version the namespace holds.                                                |
-| `retention_window`        | A key answered `not_retained`, or the namespace is older than its retention window, so keys may have left.           |
-| `pending`                 | The record time is inside the settle window, or a key's history is behind its row.                                   |
-| `cut`                     | No version one read counted decides, and the key has more versions at or below the record time than one read counts. |
-| `date_not_stated`         | On an `as_of` read, `count` answers rest on a date the writer did not state.                                         |
-| `below_precision`         | On a list, `count` keys hold two stored rows of one version that differ, so the page rests on either.                |
+| Gap reason                | When it is listed                                                                                                                |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `before_retained_history` | The record time is older than the oldest version the namespace holds.                                                            |
+| `retention_window`        | A key answered `not_retained`, or the namespace is older than its retention window, so keys may have left.                       |
+| `pending`                 | The record time is inside the settle window, or a key's history is behind its row.                                               |
+| `cut`                     | No version one read counted decides, and the key holds at least as many versions at or below the record time as one read counts. |
+| `date_not_stated`         | On an `as_of` read, `count` answers rest on a date the writer did not state.                                                     |
+| `below_precision`         | On a list, `count` keys hold two stored rows of one version that differ, so the page rests on either.                            |
+
+One read counts a key's newest 256 versions at or below the record time. `cut` is listed
+for a key that holds at least that many, on a read by key and on a list alike, and only
+when none of the 256 decides it.
 
 A gap of a list carries `count`, the number of the page's keys it applies to. A list
 counts a key under `below_precision` when the two rows differ in status, delete stamp
@@ -770,9 +784,10 @@ from today's state and says so in the block it returns when the field is sent.
 None of the five has `known_as_of`: sending it is refused with `PAST_TIME_UNSUPPORTED`.
 
 Every operation whose request has a time field returns the coverage block when the field
-is sent, with two exceptions. `namespace.rollback` is a write whose `as_of` is the time
-it restores to, and `memory.search_trace` refuses every time field. Every other operation
-refuses the three field names.
+is sent, with three exceptions. `namespace.rollback` is a write whose `as_of` is the time
+it restores to, `memory.search_trace` refuses every time field, and the `as_of` of
+`code.changed_paths` is a commit, not a time. Every other operation refuses the three
+field names.
 
 ## What can be answered
 

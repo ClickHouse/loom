@@ -18,6 +18,9 @@ const MAX_CONTEXT_TURNS = 20;
 const MAX_MESSAGE_CHARS = 6000; // per turn
 const MAX_TOTAL_CHARS = 120000; // the whole payload's message text
 const MIN_TURNS = 2; // one prompt and one reply, or nothing to remember
+// The longest msg_id the server takes on a message (`_Message.msg_id`): a longer one would
+// refuse the whole capture, so it is left off and the turn's evidence links its session only.
+const MSG_ID_MAX = 200;
 // A session with less user and assistant text than this is not sent: the
 // extraction call's fixed prompt outweighs what it can yield. UTF-8 bytes, not
 // string units, so Japanese or Chinese text is not counted at a third of its size.
@@ -57,17 +60,20 @@ import { execFile } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+import { hookClient } from "./hook-client.mjs";
 import {
   DIFF_ARGS,
   contentText,
   git,
   gitToplevel,
-  hookClient,
+  hookLine,
   pathUnder,
   redactHead,
+  redactSecrets,
   resolveToken,
   toolImageTurn,
 } from "./loom-client.mjs";
+import { lineTags } from "./line-of-work.mjs";
 import { sessionRunId } from "./run-hook.mjs";
 
 const MAX_CHANGED_FILES = 50; // a session that changed more reports none
@@ -260,21 +266,24 @@ export function transcriptTurns(objs) {
     const msg = o.message;
     if (!msg) continue;
     const ts = typeof o.timestamp === "string" ? o.timestamp : "";
+    // The row's uuid is the turn's msg_id in Conversations (loom-conversation.mjs), so the
+    // evidence row of a captured turn opens that turn.
+    const id = typeof o.uuid === "string" && o.uuid ? { msg_id: o.uuid } : {};
     if (o.type === "user") {
       if (Array.isArray(msg.content) && msg.content.some((b) => b && b.type === "tool_result")) {
         const img = toolImageTurn(msg.content);
-        if (img) out.push({ ...img, timestamp: ts });
+        if (img) out.push({ ...img, timestamp: ts, ...id });
         continue;
       }
       const content = contentText(msg.content).trim();
       if (!content || content.startsWith("<")) continue;
       if (o.isMeta && HOOK_FEEDBACK_RE.test(content)) continue;
-      out.push({ role: "user", content, timestamp: ts });
+      out.push({ role: "user", content, timestamp: ts, ...id });
       continue;
     }
     if (o.type === "assistant" && Array.isArray(msg.content)) {
       const text = contentText(msg.content).trim();
-      if (text) out.push({ role: "assistant", content: text, timestamp: ts });
+      if (text) out.push({ role: "assistant", content: text, timestamp: ts, ...id });
     }
   }
   return out;
@@ -402,7 +411,14 @@ export function stopHandsOff(turns, { everyTurns, idleMinutes, since, now = Date
  *  whole payload bounded. The last MAX_CONTEXT_TURNS turns before the window
  *  (`opts.before`) ride as `last_messages`: read, not extracted again, so a
  *  reference to an earlier turn resolves. `defer: true` so the hook returns as
- *  soon as the request is queued; the extraction worker does the model work. */
+ *  soon as the request is queued; the extraction worker does the model work.
+ *  The tags carry the session's line of work (`opts.line`, else the hook's:
+ *  lib/line-of-work.mjs), so a fact the user tied to this branch or session is
+ *  stored with the branch and lineage it applies to. `opts.review` holds
+ *  capture review's fields (`captureFields` in lib/capture-review.mjs), sent
+ *  as they are. `opts.declaration` (`captureDeclaration`) asks the server to
+ *  count the user's corrections, and only with it go `opts.servedKeys`, the
+ *  keys the session was served. */
 export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   const maxTurns = opts.maxTurns || MAX_TURNS;
   const maxTotal = opts.maxTotalChars || MAX_TOTAL_CHARS;
@@ -430,6 +446,7 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   const message = (t) => {
     const m = { role: t.role, content: t.content };
     if (t.timestamp) m.timestamp = t.timestamp;
+    if (t.msg_id && t.msg_id.length <= MSG_ID_MAX) m.msg_id = t.msg_id;
     return m;
   };
   const messages = tail.map(message);
@@ -443,10 +460,28 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
     run_id: sessionRunId(sessionId),
     messages,
     ...(context.length ? { last_messages: context } : {}),
-    extra_tags: [`source:${hookClient()}`, ...(scope.tags || [])],
+    extra_tags: [
+      `source:${hookClient()}`,
+      ...(scope.tags || []),
+      ...lineTags(opts.line ?? hookLine(payload), (v) => redactSecrets(v, token)),
+    ],
     observation_date: String(endedAt).slice(0, 10),
     defer: true,
     // The text this session's Loom calls carried: restating it is an echo.
     ...(opts.echoes && opts.echoes.values && opts.echoes.values.length ? { session_values: opts.echoes.values } : {}),
+    ...opts.review,
+    // `count_user_corrections` (lib/user-corrections.mjs), and with it the keys
+    // the session was served, first served first: what a correction may name.
+    ...declared(opts),
   };
+}
+
+const MAX_SERVED_KEYS = 200;
+const MAX_KEY_CHARS = 200;
+
+/** The capture's declaration with the served keys it reads; {} for none. */
+function declared({ declaration, servedKeys } = {}) {
+  if (!declaration || declaration.count_user_corrections !== true) return {};
+  const keys = (servedKeys || []).map(String).filter((k) => k && k.length <= MAX_KEY_CHARS);
+  return { ...declaration, ...(keys.length ? { served_keys: keys.slice(0, MAX_SERVED_KEYS) } : {}) };
 }

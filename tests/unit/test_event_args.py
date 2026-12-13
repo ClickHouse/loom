@@ -101,6 +101,14 @@ def test_dates_render_iso_and_messages_digest_as_json():
     assert "secret" not in json.dumps(out)
 
 
+def test_a_capture_held_for_review_is_projected():
+    """Fails when the ledger cannot tell a capture held for its writer's review from one
+    served at once: the share of held captures is read from `args['proposed']`."""
+    held = project_args({"session_id": "s1", "proposed": True, "messages": [{"content": "x"}]})
+    served = project_args({"session_id": "s1", "proposed": False})
+    assert (held["proposed"], served["proposed"]) == ("true", "false")
+
+
 def test_garbage_input_never_raises():
     assert project_args(None) == {}
     assert project_args("not a dict") == {}
@@ -346,6 +354,26 @@ def test_a_citation_check_records_its_verdict_and_reason_counts() -> None:
     assert "out_reason_counts" not in project_result(all_found)
 
 
+def test_instructions_plan_offer_args_kept() -> None:
+    """A plan's ledger row says whether it only counted rules and when the plugin last
+    printed the offer, so offer → plan conversion is one query; the files, the remote
+    URL and the target stay off the row."""
+    out = project_args(
+        {
+            "org": "o",
+            "count_only": True,
+            "offer_shown_at": 1765500000,
+            "files": [{"path": "AGENTS.md", "text": "PGPASSWORD=x"}],
+            "repo": "https://u:t@github.com/o/r.git",
+            "target_path": "AGENTS.md",
+            "limit": 10,
+        }
+    )
+    assert out["count_only"] == "true"
+    assert out["offer_shown_at"] == "1765500000"
+    assert not {"files", "repo", "target_path", "org"} & set(out), out
+
+
 def test_a_citation_checks_quotes_are_digested_never_stored() -> None:
     raw = _citation_check_args()
     row = project_args(raw)
@@ -467,3 +495,34 @@ def test_a_result_with_no_sections_still_records_the_event() -> None:
         out = project_result(result, op_name="context.pack")
         assert "out_pack_tokens" not in out, size
         assert out["out_pack_sections"] == "memories=310"
+
+
+def test_write_guard_is_projected() -> None:
+    """Fails when a knowledge write's ledger row loses its guard or what it did: the share
+    of guarded writes and of their conflicts is read from these keys."""
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertOutput
+    from server.knowledge.domain.write_outcome import DocumentCurrent
+    from server.observability.event_args import project_result
+
+    args = project_args({"source_uri": "docs/a.md", "expected_revision": 6, "content": "x"})
+    assert (args["source_uri"], args["expected_revision"]) == ("docs/a.md", "6")
+    current = DocumentCurrent(revision=7, content_sha256="s", actor="human:dana", written_at=None)
+    answer = KnowledgeUpsertOutput(
+        doc_id="d",
+        chunks_created=0,
+        chunks_superseded=0,
+        embedding_model="m",
+        embedding_dim=4,
+        outcome="conflict",
+        revision=7,
+        written=False,
+        conflict=True,
+        current=current,
+        note="Not written.",
+    )
+    out = project_result(answer)
+    assert (out["out_outcome"], out["out_written"], out["out_conflict"]) == (
+        "conflict",
+        "false",
+        "true",
+    )

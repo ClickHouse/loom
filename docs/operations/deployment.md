@@ -69,8 +69,9 @@ switches an install back to the bundled container.
   `docker compose --project-directory ~/.loom run --rm loom loom …`, not by pointing a
   checkout's `LOOM_ENV_FILE` at it, which reads the escapes differently.
 - **Setup.** With a server of your own the installer runs `loom ch-setup` before it
-  starts Loom. It creates the `loom` database and the read-only `loom_reader` user
-  (below), and checks the version and the grants. Run it again at any time with
+  starts Loom. By default it creates the `loom` database and the read-only `loom_reader`
+  user (below), and checks the version and the grants. For [replicated MergeTree
+  tables](#replicated-mergetree-tables), create both databases first. Run setup again with
   `docker compose --project-directory ~/.loom run --rm loom loom ch-setup`; what is
   already in place is left alone. A `loom_reader` whose profile or grants differ from what
   `ch-setup` gives it is rebuilt to exactly that (SELECT on `loom.*` only, the current
@@ -113,7 +114,8 @@ is checked, on every boot, for `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`,
 `SYSTEM REFRESH VIEW` on `loom.*`, with boot migrations on or off: besides the migrations,
 it sets retention TTLs, compacts, rebuilds provider tables, refreshes the code views after
 a purge and waits on the spend rollup's refresh in a user erasure
-([cost budgets](../architecture/cost-budgets.md#erasure)).
+([cost budgets](../architecture/cost-budgets.md#erasure)), and refreshes the spelling
+roll-up in every erasure.
 `GRANT CURRENT GRANTS ON loom.*` from an admin covers all of them. The process that
 migrates also needs `CREATE DATABASE`, `CREATE TABLE`, `CREATE VIEW`, `INSERT` and
 `SELECT` on `loom_telemetry.*` (`GRANT CURRENT GRANTS ON loom_telemetry.*`), the database
@@ -122,7 +124,7 @@ of the request SLI rollup. Only the replica-version and system-table reads and t
 when boot migrations are off. A server that does not migrate warns without `SELECT` on
 `loom_telemetry.*`: `/v1/admin/schema.status` then reports the rollup missing, the view
 refresh gauges leave its refresh out, and `loom.sli.rollup_lag_s` and
-`loom.sli.rollup_missed_rows` are never reported, so alerts on them cannot fire.
+`loom.sli.rollup_missed_rows` are never reported, so `LoomSliRollupMissedRows` cannot fire.
 `loom doctor` reports the checks as `clickhouse_preflight`.
 
 ### Local stack from a clone
@@ -390,9 +392,8 @@ out of `.env`.
 
 ## ClickHouse requirements
 
-Loom needs no server config of its own: the table settings it relies on are set on its
-tables (`032_table_settings.sql`), and `loom ch-setup` makes the database and the reader
-user with SQL.
+Loom sets the table settings it relies on in `032_table_settings.sql`. By default,
+`loom ch-setup` creates the database and the reader user with SQL.
 
 | Requirement               | Why                                                                                                                                                                                                                                                                        | ClickHouse Cloud                                                                            | Self-managed                                                                                                                                                                                            |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -434,10 +435,49 @@ user with SQL.
   experimental NLP flag is read-only there; the runner drops it, and `stem()` runs
   without it.
 - **Self-managed.** A single node is durable only to its own disk and has no
-  point-in-time recovery; high availability is a Keeper ensemble and
-  `ReplicatedMergeTree`, an operator project.
+  point-in-time recovery. For high availability, configure a Keeper ensemble and
+  [replicated MergeTree tables](#replicated-mergetree-tables).
 
 How Loom uses ClickHouse is in [ClickHouse](../architecture/clickhouse.md).
+
+### Replicated MergeTree tables
+
+On a fresh self-managed installation, set `LOOM_CH_REPLICATED_MERGETREE=true` to
+create MergeTree-family tables with replicated engines.
+
+1. Configure ClickHouse so it can create `ReplicatedMergeTree` tables without explicit
+   Keeper paths or replica names. The default settings use the `shard` and `replica`
+   macros. Replicas of the same shard share a shard name and have distinct replica names.
+2. Before `loom ch-setup` or the first migration, create the database named by
+   `LOOM_CH_DATABASE` (default `loom`) with `ENGINE = Replicated` on every replica.
+   Some refreshable materialized views replace the entire contents of a table. The database
+   coordinates each refresh so only one replica runs it.
+3. Before setup, also create the database named by
+   `LOOM_CH_TELEMETRY_DATABASE` (default `loom_telemetry`) with `ENGINE = Replicated`
+   on every replica. The telemetry table `sli_minute` uses the same replication settings.
+4. Configure remote authentication for the cluster ClickHouse creates automatically
+   with the name of `LOOM_CH_DATABASE`. During a [view cutover](../development/migrations.md#runner-directives),
+   Loom uses this cluster to check for running refreshes on every replica, even when
+   `LOOM_CH_CLUSTER` names a different cluster. The user on each remote replica needs
+   `SELECT` on `system.view_refreshes` and permission to see the views in the Loom
+   database, such as `SHOW TABLES` on `loom.*`.
+
+Once the refreshable views exist, run this query as the migration user. Replace both
+occurrences of `loom` with your `LOOM_CH_DATABASE` value. Expect a row for each view
+on every replica. Missing permissions can hide rows without a query error.
+
+```sql
+SELECT hostName() AS host, view, status
+FROM clusterAllReplicas('loom', system.view_refreshes)
+WHERE database = 'loom'
+ORDER BY view, host;
+```
+
+In replicated mode, Loom refuses to apply migrations if either database is missing
+or uses another engine.
+Later migrations follow the engine of `_migrations` even if you omit the setting.
+Loom rejects an explicit value that conflicts with that engine. Changing the setting
+does not convert existing tables.
 
 ### Recommended ClickHouse settings
 
@@ -632,12 +672,14 @@ Start Loom again after cleanup; each process reads the codec settings when it st
 ### Measure codes-first recall
 
 `scripts/ops/vector_codes_recall.py` reads each codes-first read twice on the cell's largest
-namespaces, exact and codes-first, with the model, width, tables and fetch multipliers the
-cell serves. A read passes when each of at least 20 probes keeps at least 0.95 of the exact
-top hits and their mean is at least 0.99; a namespace under 25,000 rows does not count. Like
-the rebuild tool, it runs from a clone at the deployed version with the deployment's
-`LOOM_*` environment, and it sends only reads. Name the query cache's label of the served
-embedder; without `--cache-model` the tool lists the labels:
+namespaces, exact and codes-first, with the model, width, tables and shortlists the cell
+serves: each read's `LIMIT` × its fetch multiplier, at least
+`LOOM_VECTOR_SEARCH_QUANTIZED_MIN_SHORTLIST` rows. A read passes when each of at least 20
+probes keeps at least 0.95 of the exact top hits and their mean is at least 0.99; a
+namespace under 25,000 rows does not count. Like the rebuild tool, it runs from a clone at
+the deployed version with the deployment's `LOOM_*` environment, and it sends only reads.
+Name the query cache's label of the served embedder; without `--cache-model` the tool lists
+the labels:
 
 ```bash
 uv run python -P -m scripts.ops.vector_codes_recall --cache-model <label>
@@ -684,6 +726,58 @@ index and the index build drops every index's storage.
 its administrator may set `hnsw`. The index needs the `knowledge_vector_index` worker,
 and `hnsw` is refused while a replica runs a ClickHouse release older than 26.4, the
 oldest release Loom runs on.
+
+### Check the vector indexes at cell scale
+
+`scripts/gates/p1h_check.py` reads a cell's vector index numbers from ClickHouse and judges
+each against its pass line. Run its document half (`--documents`) on a cell before it takes
+its first org, once a test load has built document indexes of the size the cell will hold
+(`hnsw` set on namespaces of at least `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` chunks, each
+build `ready`) and run document searches over them that reach every replica: (c) judges the
+misses of those searches on each replica that holds graph parts, so on a cell with no ready
+document index, or with such a replica that has no read since its start or in the window,
+the run exits 2, which says only that the cell cannot be measured yet. Run the whole check
+on a cell whose memory index is on, after a day of traffic, before setting
+`LOOM_MEMORY_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` above 0 on other cells. Like the recall
+tool above, it runs from a clone at the deployed version with the deployment's `LOOM_*`
+environment and sends only reads. It reads each system table on every replica of
+`LOOM_CH_CLUSTER`, and every replica must answer; a server that does not know the cluster is
+read alone, and the run says so.
+
+```bash
+uv run python -P -m scripts.gates.p1h_check --documents
+uv run python -P -m scripts.gates.p1h_check --prometheus <url> --prometheus-job <job>
+```
+
+| Check                                      | What it reads                                                                                                                                                                                                                                                 | Pass line                                                                                                                           |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| (a) ready indexes a build pass covers      | the age of each `ready` build row in `loom.memory_vector_state`, leaving out the orgs the build refuses (suspended or deleting), and each `memory_vector_index` pass in `loom.worker_status`, beside the count of indexed namespaces                          | every ready stamp within 600 s, and no pass cut at the worker's 420 s deadline                                                      |
+| (b) merge cost                             | the CPU of each merge of `loom.memory_vectors` in `system.part_log`, beside each replica's `max_build_vector_similarity_index_thread_pool_size`; recorded with it, the new parts each writer's inserts made and the index inserts that failed                 | each merge into 51,100 rows or more within 25% of 19.64 CPU-s × (rows / 51,100) ^ 1.22-1.33, the cost measured on 3,072-dim vectors |
+| (c) cache fit                              | each replica's `vector_similarity_index_cache_size`, `VectorSimilarityIndexCacheBytes` and start (`uptime()`), the `VectorSimilarityIndexCacheMisses` of document searches and of the memory build's statements, and the builds failed with `cache_too_small` | no replica misses more than once per graph part since its start, and no `cache_too_small` build                                     |
+| (d) the window after an erasure or a purge | the time from each indexed namespace's newest erasure reset or purge request in the window to the ready row of the build that answered it, `loom.vector_index.builds` by reason from Prometheus, and the build's and the merges' CPU                          | none: recorded                                                                                                                      |
+
+`--documents` runs (c) over `loom.chunk_vectors` alone. A replica that keeps its graphs
+misses once on each part whose graph it loads, so (c) bounds its misses by the graph parts
+it holds plus the parts with a graph that the window's part events name; one whose cache
+drops graphs misses again on every read. A start empties a replica's cache, so (c) counts
+each replica's reads from its start, and says so for one that started within the window; a
+replica that holds graph parts and has no read since its start or in the window leaves (c)
+not measured. The bytes each cache holds are printed, not judged: a loaded graph weighs more
+than its bytes on disk, and an outdated part's graph stays held until ClickHouse removes the
+part. The build's `cache_too_small` check counts the bytes on disk, so it can call ready a
+graph the cache cannot hold: (c) then fails on its misses, and the cell needs a larger
+`vector_similarity_index_cache_size`. Under the Postgres authority, each failed index insert
+in (b) left a delivery owed to the delivery worker. In (d), the build that answers an
+erasure begins within 900 s of it (two passes to the worker's deadline and an interval), and
+the one that answers a purge within an audit period more; when the newest build began later
+than that, the window's end is reported as unknown.
+
+The logs are read over the last 24 hours (`--hours`). The tool exits 0 when every check
+passed or was recorded, 1 when one failed, and 2 when one could not be measured: nothing to
+judge in the window (no ready index, no merge into 51,100 rows, no read on a replica that
+holds graphs), no `--prometheus` for (d) or a Prometheus that did not answer, or a read that
+failed. A failed (b) means the cell's merges cost other than the measured law: size the
+cell's ClickHouse from the figures it printed before turning the memory index on.
 
 ### Log retention
 
@@ -1513,8 +1607,10 @@ of a stop. `LOOM_PUBLIC_HEALTH_URL`, when set, is probed last.
 Rollback needs no schema step because every migration is additive
 ([upgrades](./upgrades.md#rollback)). The stopped colour is the rollback: never run
 `docker container prune` on the host
-([backup and recovery](./backup-and-recovery.md#the-rollback-colour)). The new colour's
-workers take the supervisor lease within seconds of the old one stopping.
+([backup and recovery](./backup-and-recovery.md#the-rollback-colour)). Across
+[the full stop from 1.4](./upgrades.md#the-full-stop-from-14) the pair does not swap, and
+the stopped 1.4 colour starts again only on the restored backup the stop took. The new
+colour's workers take the supervisor lease within seconds of the old one stopping.
 
 To adopt the pair from a single container: `redeploy.sh` refuses to start while
 `loom-server` holds `:7777`. Bring up `loom-blue`, stop `loom-server`, then start the
@@ -1533,7 +1629,7 @@ proxy (`docker compose -p loom-proxy -f dev/docker-compose.proxy.yml up -d`).
 | Deploys         | A pinned image or commit. With the pair, keep the stopped colour. Read the [upgrade procedure](./upgrades.md#upgrade-procedure) once before the first cut.                                                                                                                                                                                                                    |
 | Host            | For the pair, an AppArmor host with `deploy/apparmor/loom-repo-sandbox` loaded and its throwaway-container check passed ([repository-job sandbox](./code-index-operations.md#repository-job-sandbox)).                                                                                                                                                                        |
 | Backups         | Cloud's native backups, or `BACKUP DATABASE` / a backup tool on OSS ([choosing a backup](./backup-and-recovery.md#choosing-a-backup)). Rehearse with `./scripts/ops/backup_drill.sh`, and with `--postgres` on a restored copy or point-in-time clone of a cell's Postgres (`LOOM_PG_DRILL_DSN`) to time its restore; after a restore run `python dev/verify_audit_chain.py`. |
-| Monitoring      | Route on `/v1/health/ready`, alert on `/v1/health`; run `loom doctor` after each configuration change; wire [the alerts](./monitoring.md#what-to-alert-on); set `LOOM_OTEL_EXPORTER` and `LOOM_LOG_FORMAT=json`.                                                                                                                                                              |
+| Monitoring      | Route on `/v1/health/ready`, alert on `/v1/health` ([watch](./monitoring.md#watch)); run `loom doctor` after each configuration change; wire [the alerts](./monitoring.md#what-to-alert-on); set `LOOM_OTEL_EXPORTER` and `LOOM_LOG_FORMAT=json`.                                                                                                                             |
 | Size            | Scale web replicas and `LOOM_WEB_WORKERS` by signal. The live `loom.instances` rows count the replicas the rate limits divide by; `LOOM_REPLICA_COUNT` is only their floor ([failure and recovery](../architecture/failure-and-recovery.md), [performance tuning](../guides/performance-tuning.md)).                                                                          |
 
 ## Related

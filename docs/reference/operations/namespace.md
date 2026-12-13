@@ -135,12 +135,13 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `tags` | `list[str] \| None` | The namespace's labels, including markers such as `auto-registered`. |
 | `active` | `bool \| None` | False once the namespace is soft-deleted (its data stays in place). |
 | `conversation_logging_enabled` | `bool \| None` | True when conversation transcripts are captured; false when off or never set. |
-| `conversation_logging_set_at` | `int` | When a build that records it last changed `conversation_logging_enabled`, in epoch milliseconds; 0 when no such build changed it. |
+| `conversation_logging_set_at` | `int` | When a build that records it last changed `conversation_logging_enabled`, or sent it false where no change time was stored, in epoch milliseconds; 0 when no such build did. |
 | `logging_never_set` | `bool` | True only when the namespace is `own`, its recording is off and nobody ever set the switch: the one case a coding-agent plugin may turn recording on by itself. |
 | `own` | `bool` | True when this namespace is the caller's own: a personal or sign-up namespace this credential's person owns, an agent sign-up's namespace to its agent, or any namespace of a server without sign-in. |
 | `own_with_personal_token` | `bool` | True when `own` is false but the person who made this token (or whom a default `loom mint-token` token names) owns the namespace: a "My coding agent" token would be own here. |
 | `capture_generation_io` | `bool \| None` | Whether prompt/completion text goes to Langfuse; None inherits the server default. |
 | `coverage_sweep` | `bool \| None` | Forces the extraction coverage sweep on or off; None lets the density gates decide. |
+| `user_corrections` | `bool \| None` | False when an administrator turned user-correction counting off here; None when never set (counted while the server setting is on). |
 | `consolidation_enabled` | `bool \| None` | True when background `memory.consolidate` runs on this namespace. |
 | `daily_cost_cap_usd` | `float \| None` | Upstream spend cap over the current hour and the 24 before it, in USD; 0 inherits the global cap. |
 | `daily_user_cost_cap_usd` | `float \| None` | Separate daily cap for each named user_id, USD; 0 inherits the server default. |
@@ -425,6 +426,7 @@ Create a shared memory workspace within an org; caller (a delegated token: its c
 | `conversation_logging_enabled` | `bool \| None` | `None` | None = preserve the current value (a privacy toggle must not be silently re-enabled by a settings-form re-register that omits it), and False for a namespace that doesn't exist yet — transcript capture is opt-in. |
 | `capture_generation_io` | `bool \| None` | `None` | Consent for sending this namespace's prompt/completion text to Langfuse. |
 | `coverage_sweep` | `bool \| None` | `None` | The extraction coverage sweep per namespace. |
+| `user_corrections` | `bool \| None` | `None` | False records no user correction from this namespace's session captures; None keeps the stored value (a fresh row counts them). |
 | `consolidation_enabled` | `bool \| None` | `None` | background memory.consolidate |
 | `daily_cost_cap_usd` | `float \| None` | `None` | 0.0 inherits the global cap. |
 | `daily_user_cost_cap_usd` | `float \| None` | `None` | Separate daily cap for each named user_id, USD; 0 inherits the server default. |
@@ -732,7 +734,7 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 | `warnings` | `int` | Rows flagged by warning-severity checks, summed across findings. |
 | `infos` | `int` | Rows flagged by info-severity checks, summed across findings. |
 | `findings` | `list[_NamespaceValidateFinding]` | One entry per check that ran, including checks whose count is 0. |
-| `skipped` | `list[str]` | Rules that could not run (checks, the evidence read), as "name: reason". |
+| `skipped` | `list[str]` | Rules that could not run (checks, the evidence read), then rules that do not apply here (`event_stale` where no reference can mark), as "name: reason". |
 | `keys_scoped` | `int` | How many keys the report was scoped to (0 = whole namespace), so a caller can tell a per-task report from a full one. |
 | `coverage` | `ReportCoverage` | Which rules ran and which were skipped: the checks and the evidence read. |
 | `checked_at` | `datetime` | When the report started (UTC, to the second): a cited revision updated at or after it may have changed mid-report. |

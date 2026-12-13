@@ -13,9 +13,9 @@ the text of a version, and what this module scrubs:
     row stays `rejected`), `entities` and `concepts` (terms extracted from it).
     `value_preview` is MATERIALIZED from `value` and is recomputed by the mutation.
   loom.memory_embeddings, one row per identity, key, scope and model
-    (`content_excerpt`, its lc/stem/lemma forms and its cased/plain word
-    columns, `embedding`, `entities`, `concepts`), and loom.memory_chunks,
-    the verbatim chunks of a long value (`content`, `caption`, `embedding`):
+    (`content_excerpt` and its lc/stem/lemma forms, `embedding`, `entities`,
+    `concepts`), and loom.memory_chunks, the verbatim chunks of a long value
+    (`content`, `caption`, `embedding`):
     these are keyed per key, not per version, and hold the text of whichever
     version wrote them. Every row of the key that does not hold the live head's
     text is deleted: an embedding row judged by its real content hash (64
@@ -61,6 +61,10 @@ Out of scope, with the reason:
   loom.memory_evidence: the source transcript a fact was extracted from, not
     the memory; erasure owns it.
   memory_belief_sources, memory_chunk_sources: links by id and hash, no text.
+  loom.memory_event_refs: a branch ref holds one token of the text it was made from
+    (a name with a `/`, `-` or `_`). A ref of text the key no longer holds is a
+    tombstone, which the ref sweep purges after `code_links.TOMBSTONE_DAYS` (seven
+    days); erasure covers the table.
   The entity graph tables: another plane, with its own erasure steps.
   The answer cache and the ask precedents quoting the key are deleted by the
   memory.redact handler.

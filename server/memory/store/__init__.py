@@ -138,6 +138,7 @@ from server.memory.store.reads import (
     clickhouse_head_versions,
     count_by_namespace,
     derived_sources,
+    fact_ids_by_keys,
     find_related_by_entities,
     get_by_id,
     get_by_key,
@@ -233,6 +234,7 @@ from server.memory.store.sql import (
     read_your_writes_enabled,
 )
 from server.memory.store.sweeps import (
+    ReindexPosition,
     SliceOrphans,
     find_embedding_stubs,
     find_expired_candidates,
@@ -307,6 +309,7 @@ __all__ = [
     "find_memories_to_reindex",
     "find_memories_without_embedding_rows",
     "find_orphans_in_slice",
+    "ReindexPosition",
     "SliceOrphans",
     "find_orphan_duplicates",
     "find_related_by_entities",
@@ -340,6 +343,7 @@ __all__ = [
     "current_heads",
     "served_rows",
     "recovered_rows",
+    "fact_ids_by_keys",
     "key_holds_established_fact",
     "keys_holding_facts",
     "pending_heads_by_keys",

@@ -36,6 +36,7 @@ def _live(mid: str, key: str, session: str, *, pinned: bool = False) -> dict:
         "user_id": "-",
         "session_id": session,
         "pinned": pinned,
+        "tags": [],
     }
 
 
@@ -126,6 +127,7 @@ async def test_undecided_revision_batch_retires_nothing(monkeypatch: pytest.Monk
         namespace="n",
         agent="a",
         user_id="u",
+        session_id="s2",
         memory_type="preference",
         pinned=False,
     )
@@ -189,6 +191,7 @@ def test_same_key_victims_carries_value() -> None:
             "session_id": "s1",
             "pinned": False,
             "value": "old",
+            "tags": [],
         }
     ]
     victims = same_key_victims(new, live)

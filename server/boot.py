@@ -453,6 +453,19 @@ async def run_fenced_boot_migrations(
     return rc
 
 
+def require_migrated(rc: int, failed: str) -> None:
+    """Refuse to start after a failed boot migration, naming `failed`, the file the runner
+    stopped on (`migrate.FAILED_MIGRATION`): its own line about that file can scroll out
+    of a log tail."""
+    if rc == 0:
+        return
+    at = f" at {failed}" if failed else ""
+    raise RuntimeError(
+        f"schema migrations failed on boot{at} (exit code {rc}); "
+        "refusing to start workers against an inconsistent schema"
+    )
+
+
 async def _fenced_boot_migrations(
     ch: Any,
     migrate: Callable[[list[str]], int],
@@ -974,13 +987,15 @@ async def drain_writes() -> None:
 
     if left := await shielded.drain(timeout_s=5.0):
         logging.getLogger(__name__).warning("shutdown: writes left running: %s", ", ".join(left))
-    # Restricted-access audit rows and policy decision rows (an enforced
-    # denial among them) still being written land first.
+    # Restricted-access audit rows, op audit rows chDB writes in tasks and policy
+    # decision rows (an enforced denial among them) still being written land first.
     from server.identity.app import policy_gate as _policy_gate
     from server.identity.app import restricted_access as _restricted_access
     from server.memory.app import drops
+    from server.observability import audit as _audit
 
     await _restricted_access.drain(timeout_s=5.0)
+    await _audit.drain(timeout_s=5.0)
     await _policy_gate.drain(timeout_s=5.0)
     # A write's projected side effects and the memory reads' telemetry
     # (exposure ledger, recall credit, trace log, verify mirror, ask credit).

@@ -23,6 +23,7 @@ import contextvars
 import json
 import logging
 import os
+import re
 import time
 import weakref
 from asyncio import sleep
@@ -31,7 +32,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager, context
 from typing import Any, Literal
 from uuid import UUID
 
-from server.core import provider_process, request_work, retirement, write_stamps
+from server.core import provider_process, request_work, retirement, write_deadline, write_stamps
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, OverloadedError
 from server.settings import settings
@@ -278,7 +279,14 @@ def pool_reading() -> dict[str, Any]:
 
 
 def enabled() -> bool:
+    """Whether Postgres holds live memory: every mode decision reads this, so a test
+    that patches it reaches them all (tests/unit/test_mode_reads.py)."""
     return settings.storage_authority == "postgres"
+
+
+def authority() -> Literal["clickhouse", "postgres"]:
+    """The mode's name, for code that shows or compares it; decided by `enabled()`."""
+    return "postgres" if enabled() else "clickhouse"
 
 
 def unstorable(val: Any) -> bool:
@@ -1122,7 +1130,9 @@ async def transaction() -> AsyncIterator[Any]:
     503 POSTGRES_UNAVAILABLE: raised in the block, nothing was committed; raised by
     the commit (`outcome_unknown`), the commit may have landed. A cancel from the
     COMMIT on, the connection's release included, is marked `commit_in_flight`: the
-    caller has not heard the commit's answer."""
+    caller has not heard the commit's answer. Past the request's write deadline the
+    block is rolled back instead of committed (`write_deadline`): its statements are not
+    read, so a block that only deletes is refused too."""
     committing = False
     try:
         async with connection() as conn:
@@ -1138,6 +1148,7 @@ async def transaction() -> AsyncIterator[Any]:
                     yield conn
                     # The last statement before the commit (`server.core.write_stamps`).
                     await write_stamps.raise_noted(conn, noted)
+                    write_deadline.check("a Postgres commit")
                 except BaseException as e:
                     lost = _lost(conn)
                     await _rollback(conn, tx)
@@ -1224,7 +1235,20 @@ async def _rollback(conn: Any, tx: Any) -> None:
         log.warning("Postgres rollback failed (%s); the release rolls it back", error_summary(e))
 
 
+# A statement that adds rows (an upsert included), which starts only before the request's
+# write deadline (`write_deadline`), as a ClickHouse insert does. A delete or an update adds
+# no row an erasure would miss, so it runs. Loom's SQL keywords are capitals.
+_ADDS_ROWS = re.compile(r"\b(?:INSERT|MERGE)\b")
+
+
+def _check_write(sql: str) -> None:
+    # The clock first: the text is searched only once the deadline has passed.
+    if write_deadline.passed() and _ADDS_ROWS.search(sql):
+        raise write_deadline.refusal("a Postgres insert")
+
+
 async def fetch(sql: str, *args: Any) -> list[Any]:
+    _check_write(sql)
     async with connection() as conn:
         try:
             return list(await conn.fetch(sql, *args))
@@ -1306,6 +1330,7 @@ async def fetchrow_reset(sql: str) -> Any:
 
 
 async def execute(sql: str, *args: Any) -> str:
+    _check_write(sql)
     async with connection() as conn:
         try:
             return str(await conn.execute(sql, *args))

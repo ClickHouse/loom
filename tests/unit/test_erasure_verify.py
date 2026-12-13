@@ -138,9 +138,9 @@ def test_census_covers_every_substrate_and_uses_final_on_soft_deleted_tables() -
     ch = _StubCH([0] * 66)
     out = asyncio.run(erasure_census.residue_census("o", "namespace", "ns", ch=ch))
     assert set(out) == set(erasure_census.census_tables("namespace"))
-    # every namespace-scoped substrate, entity, cache, chunk-link and code table, and the
-    # org's instance transfers
-    assert len(out) == 91 and sum(out.values()) == 0
+    # every namespace-scoped substrate, entity, cache, chunk-link and code table, the
+    # spelling counts, and the org's instance transfers
+    assert len(out) == 97 and sum(out.values()) == 0
     by_table = {sql.split("FROM ")[1].split()[0]: sql for sql, _ in ch.query_one_calls}
     assert (
         " FINAL" in by_table["loom.memory"] and "tombstoned_at IS NULL" in by_table["loom.memory"]
@@ -223,9 +223,20 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
         "loom.instance_transfer_orgs",
         # the reminder tasks whose brief names the user
         "loom.tasks",
+        # the code calls made with the user's token, which name no user id
+        "loom.code_search_trace",
+        "loom.code_search_outcome",
+        "loom.code_hook_events",
+        # the user's correction events and examined turns
+        "loom.memory_user_corrections",
+        # the parse records and anchors of documents the user wrote, by whole key
+        "loom.document_parses",
+        "loom.document_anchors",
     } <= set(out)
     assert "loom.memory_answers" not in out
-    assert len(out) == 69
+    # the spelling counts of the namespaces that still hold a live search row of the user
+    assert "loom.memory_spelling_freq" in out
+    assert len(out) == 76
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
     assert {"loom.learnings_queue", "loom.learnings_supporters"} <= set(out)
@@ -243,7 +254,9 @@ def test_census_propagates_a_read_error() -> None:
 
 def test_the_report_counts_read_every_acknowledged_report(monkeypatch) -> None:
     # A replica behind an acknowledged report counts zero: the step would send no
-    # mutation and the census would record no residue.
+    # mutation and the census would record no residue. The user census's count of the
+    # review queue reads the reports too, for the drafts that answer one: behind an
+    # acknowledged report it would count that report's draft as residue.
     from server.core import lease_writes
     from server.core.ch import sequential_reads_active
     from server.erasure.store import steps_ledgers
@@ -262,8 +275,9 @@ def test_the_report_counts_read_every_acknowledged_report(monkeypatch) -> None:
             return await super().query_one(sql, params)
 
         async def query_all(self, sql, params=None):
-            # The read of the corrections that rest on the user decides what is deleted.
-            if "FROM loom.corrections" in sql:
+            # The read of the corrections that rest on the user decides what is deleted,
+            # and so does the read of the drafts whose report is gone.
+            if "FROM loom.corrections" in sql or "loom.knowledge_reports" in sql:
                 sequential.append(sequential_reads_active())
             return await super().query_all(sql, params)
 
@@ -272,9 +286,10 @@ def test_the_report_counts_read_every_acknowledged_report(monkeypatch) -> None:
     asyncio.run(steps_ledgers.delete_knowledge_reports_by_user("o", ["alice"], ch=ch))
     asyncio.run(steps_ledgers.delete_corrections_by_namespace("o", "ns", ch=ch))
     asyncio.run(steps_ledgers.delete_corrections_by_user("o", ["alice"], ch=ch))
+    asyncio.run(steps_ledgers.delete_learnings_queue_by_user("o", "alice", ch=ch))
     asyncio.run(erasure_census.residue_census("o", "namespace", "ns", ch=ch))
     asyncio.run(erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"]))
-    assert sequential == [True] * 10
+    assert sequential == [True] * 12
 
 
 def test_the_schema_check_counts_read_every_acknowledged_row(monkeypatch) -> None:

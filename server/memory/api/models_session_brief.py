@@ -60,14 +60,16 @@ class SessionBriefSaveInput(_Identity):
     trigger: Trigger = "manual"
     # What happened since the last save (at most 4000 events), condensed into the revision.
     events: list[BriefEvent] = Field(default_factory=list, max_length=MAX_EVENTS)
-    # A brief the calling agent wrote from its own context: the filled
-    # sections replace the stored ones (decisions / dead ends append).
+    # A brief the calling agent wrote from its own context: filled sections
+    # replace the stored ones, constraints and pointers merge into them, and
+    # decisions, dead ends and done items append.
     sections: BriefSections | None = None
     # Opaque client position the events end at (a transcript line index). A
     # save repeating the previous save's session and cursor is a retry and
     # writes nothing.
     event_cursor: str = Field(default="", max_length=200, json_schema_extra=MCP_HIDDEN)
-    # Compare-and-set: refuse (409) unless the stored revision is this one.
+    # Refuse (409) unless the stored revision is this one; no lock is held up to
+    # the insert, so two saves that read the same revision can both pass.
     if_revision: int | None = Field(default=None, ge=0, json_schema_extra=MCP_HIDDEN)
     # Force the deterministic builder (False) or the model (True); None =
     # the deployment setting. Under an operator's extraction policy the builder

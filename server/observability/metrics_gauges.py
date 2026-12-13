@@ -255,6 +255,29 @@ def _register_agent_trust_gauges(meter: Any, probe: Callable[[], CodeSeries] | N
         )
 
 
+def _register_index_cache_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """The document index reads of the last ten minutes and their vector index cache
+    misses, per ClickHouse replica. No probe, no gauges. Cached one minute."""
+    if probe is None:
+        return
+    cache = _TTLCache(60.0, probe)
+    meter.create_observable_gauge(
+        name="loom.vector_index.document_reads",
+        callbacks=[_cached_series(cache, "document_index_reads")],
+        description="Statements of the last 10 minutes that read the document vector index "
+        "(loom.chunk_vectors) for an op, not for its build, by ClickHouse replica",
+        unit="{read}",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector_index.document_cache_misses",
+        callbacks=[_cached_series(cache, "document_index_cache_misses")],
+        description="VectorSimilarityIndexCacheMisses of those statements, by ClickHouse "
+        "replica: one graph a part, so a read misses once for each part whose graph the "
+        "replica did not hold",
+        unit="{miss}",
+    )
+
+
 def _cached_series(cache: _TTLCache | None, key: str) -> Callable[[Any], Any]:
     """A gauge callback reading one attributed series out of a TTL cache."""
 
@@ -324,9 +347,9 @@ def _register_backlog_gauges(meter: Any, _reading: Callable[[str], Callable[[Any
 
 
 def _register_process_gauges(meter: Any) -> None:
-    """File descriptors, the ClickHouse slot gate, the usage meter's unlanded age and,
-    under the Postgres authority, the Postgres connections of this process; no store is
-    touched."""
+    """File descriptors, the ClickHouse slot gate, the usage meter's unlanded age, the
+    event loop's lag and, under the Postgres authority, the Postgres connections of this
+    process; no store is touched."""
 
     # Process descriptors: fd exhaustion otherwise first shows as every
     # embedding pass failing. Each process
@@ -462,21 +485,20 @@ def _register_process_gauges(meter: Any) -> None:
         unit="{second}",
     )
 
-    def _org_usage_age_cb(_options: Any) -> Any:
+    def _loop_lag_cb(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
 
-        from server.core import org_quota
+        from server.observability import loop_lag
 
-        return [Observation(round(org_quota.measure_age_s(), 1))]
+        worst = loop_lag.take_worst_ms()
+        return [] if worst is None else [Observation(round(worst, 1))]
 
     meter.create_observable_gauge(
-        name="loom.org_usage.measure_age_s",
-        callbacks=[_org_usage_age_cb],
-        description="Age, seconds, of the last count of every org's live memories and "
-        "sources this process read; 0 where no org limit is counted",
-        # an annotation unit: an OTLP-to-Prometheus export names it
-        # loom_org_usage_measure_age_s
-        unit="{second}",
+        name="loom.event_loop.lag_ms",
+        callbacks=[_loop_lag_cb],
+        description="The longest a timer on this server process's event loop ran late "
+        "since the last export: the wait a request sees before its time starts",
+        unit="ms",
     )
     # Under the ClickHouse authority too: an erasure reaches a pre-copy's Postgres.
     if _settings.pg_dsn:
@@ -605,20 +627,42 @@ def _register_store_gauges(meter: Any, _reading: Callable[[str], Callable[[Any],
         unit="1",
     )
 
+    def _failed_builds_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core.vectors.index.build import failed_builds
+
+        return [
+            Observation(n, attributes={"index": index, "reason": reason})
+            for (index, reason), n in failed_builds().items()
+        ]
+
+    meter.create_observable_gauge(
+        name="loom.vector_index.failed_builds_total",
+        callbacks=[_failed_builds_cb],
+        description="Vector index builds this process wrote as failed, by index table and "
+        "reason (cumulative): cache_too_small when the ready graphs would fill more than "
+        "their share of ClickHouse's vector index cache, recall_check_failed below the "
+        "recall floor",
+        unit="{build}",
+    )
+
 
 def _register_integrity_gauges(meter: Any, _reading: Callable[[str], Callable[[Any], Any]]) -> None:
     """Invariants of the stored data, from the state probe."""
     # --- invariants ------------------------------------------------------
     #
     # These answer "is the data self-consistent", not "how much work is
-    # queued". Both should read 0 forever; a non-zero value is a bug that has
-    # already happened, not a backlog that will drain.
+    # queued". Each description says whether ordinary data reads 0; where it
+    # does, a non-zero value is a bug that has already happened.
     meter.create_observable_gauge(
         name="loom.integrity.divergent_entities",
         callbacks=[_reading("divergent_entities")],
         description="Memories whose entities differ between loom.memory and "
         "loom.memory_embeddings — one copy is wrong and which reader you are "
-        "decides what you see. Should be 0.",
+        "decides what you see. Reads above 0 on ordinary data until the entity "
+        "extractor's heal copies the entities onto the search documents a write "
+        "could not see yet.",
         unit="1",
     )
     meter.create_observable_gauge(
@@ -628,13 +672,14 @@ def _register_integrity_gauges(meter: Any, _reading: Callable[[str], Callable[[A
         "return a hit that resolves to nothing. Should be 0.",
         unit="1",
     )
-    # Erasure residue: what a saga that stopped before its census leaves readable.
+    # Erasure residue, and the edges deletes keep: only erasure removes entity edges.
     meter.create_observable_gauge(
         name="loom.integrity.orphan_graph_namespaces",
         callbacks=[_reading("orphan_graph_namespaces")],
         description="Namespaces holding entity edges with no live memory and "
-        "no live knowledge chunk — an erasure that stopped before its graph "
-        "step. Should be 0.",
+        "no live knowledge chunk. Reads above 0 on ordinary data once a "
+        "namespace's memories and documents are all deleted: only erasure "
+        "removes edges, so an erasure that stopped before its graph step counts too.",
         unit="1",
     )
     # Registry census: live memory with no owner row.
@@ -668,14 +713,16 @@ def _register_integrity_gauges(meter: Any, _reading: Callable[[str], Callable[[A
         name="loom.integrity.tombstone_status_drift",
         callbacks=[_reading("tombstone_status_drift")],
         description="Memory rows with tombstoned_at set and status != tombstoned "
-        "— dead to readers, alive to anything grouping by status. Should be 0.",
+        "— dead to readers, alive to anything grouping by status. "
+        "Reads above 0 on ordinary data: the expiry sweep's and memory.clear's "
+        "tombstones keep the row's status.",
         unit="1",
     )
     meter.create_observable_gauge(
         name="loom.integrity.active_past_valid_to",
         callbacks=[_reading("active_past_valid_to")],
-        description="Active memory rows whose own valid_to has passed and nothing "
-        "retired them. Should be 0.",
+        description="Active memory rows whose own valid_to has passed. "
+        "Reads above 0 on ordinary data: nothing retires a row when its valid_to passes.",
         unit="1",
     )
     meter.create_observable_gauge(
@@ -1132,6 +1179,7 @@ def register_state_gauges(
     code_probe: Callable[[], CodeSeries] | None = None,
     storage_probe: Callable[[], CodeSeries] | None = None,
     agent_trusts_probe: Callable[[], CodeSeries] | None = None,
+    index_cache_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -1144,6 +1192,9 @@ def register_state_gauges(
 
     `code_probe` feeds the fleet code-tier lag counts and the stale-files count:
     one read of the small code_index_state table, on its own one-minute cache.
+
+    `index_cache_probe` feeds the document index reads and their cache misses, per
+    ClickHouse replica, from one `system.query_log` read on the lease holder.
     """
     try:
         cache = _TTLCache(30.0, ch_probe)
@@ -1154,6 +1205,7 @@ def register_state_gauges(
 
         _register_storage_gauges(meter, storage_probe)
         _register_agent_trust_gauges(meter, agent_trusts_probe)
+        _register_index_cache_gauges(meter, index_cache_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
         _register_store_gauges(meter, reading)

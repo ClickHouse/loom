@@ -170,16 +170,54 @@ async def test_native_committed_history_delivers_after_point_deletion_but_not_er
                 {"messages": [{"role": "user", "content": "retired copper lark"}]}
             ),
         }
-        for table in ("loom.memory_evidence", "loom.memory_chunks", "queue"):
+        # A user correction holds the refused text in its claim alone.
+        event = {**rows[0], "claim": "retired copper lark"}
+        tables = ("loom.memory_evidence", "loom.memory_chunks", "loom.memory_user_corrections")
+        for table in (*tables, "queue"):
             ch = CH(None)
             with pytest.raises(ValidationError, match="refused"):
                 if table == "queue":
                     await extraction_queue._insert_rows(ch, [raw], skip_refused=False, create=True)
+                elif table == "loom.memory_user_corrections":
+                    await refusals.insert_content_rows(ch, table, [event])
                 else:
                     await refusals.insert_content_rows(ch, table, [raw])
             assert ch.inserts == []
     else:
         await refusals.check_postgres(conn, rows)
+
+
+async def test_correction_insert_waits_for_erasure(monkeypatch):
+    """A capture's user-correction rows wait for the erasure holding their scope's lease;
+    the erasure's refusals are in place when it lets go, so the fence refuses the rows."""
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from server.core import lease_writes
+    from server.memory.store import user_corrections
+
+    released = asyncio.Event()
+    waited = []
+
+    @asynccontextmanager
+    async def fenced_many(names, *, ch=None, wait_s=0.0):
+        waited.append(names)
+        await released.wait()
+        yield lambda uncertain: None
+
+    monkeypatch.setattr(lease_writes, "fenced_many", fenced_many)
+    ch = CH(None)
+    event = user_corrections.event_row(
+        org="o", namespace="n", user_id="u", kind="correction", claim="retired copper lark"
+    )
+    insert = asyncio.create_task(user_corrections.insert([event], ch=ch))
+    await asyncio.sleep(0)
+    assert waited and not insert.done()
+    ch.scope = "private"  # the erasure recorded the text's refusal before it let go
+    released.set()
+    with pytest.raises(ValidationError, match="refused"):
+        await insert
+    assert ch.inserts == []
 
 
 @pytest.mark.parametrize("scope", ["private", "shared"])

@@ -35,10 +35,12 @@ import logging
 import time
 from collections.abc import Callable
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
 
 from server.core.background import create_deferred_task
 from server.core.diagnostics import public_diagnostics
+from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.insights.app.mentor_rules import (
     CALL_RULES,
     GETS,
@@ -68,28 +70,36 @@ PACK_CHARS = 480
 FAILURE_TTL_SECONDS = 300
 # The `skipped` label of the repository fact: a profile missing it is kept briefly.
 REPOS_FACT = "repos"
-CACHE_MAX_ENTRIES = 4096
-# Per-session state for the per-call channel: which codes were shown, how
-# many hints went out, and how often each key was set.
-SESSION_TTL_SECONDS = 6 * 3600
-SESSION_MAX_ENTRIES = 8192
 
 # ---------------------------------------------------------------------------
 # Caches
 # ---------------------------------------------------------------------------
 
-_cache: dict[tuple[str, str, str, int], tuple[float, MentorProfile | None]] = {}
-_sessions: dict[str, dict[str, Any]] = {}
+
+@dataclass
+class _Kept:
+    """A cached profile (None: the read failed) and the profile hint codes already shown
+    to its agent while it is cached. A profile hint says something about the agent's
+    week, so it is said once per agent per profile TTL, not once per session: a bot that
+    opens forty short sessions an hour would otherwise read the same sentence forty
+    times. Per-call rules stay per session; the pack section stays per session."""
+
+    profile: MentorProfile | None
+    shown: set[str]
+
+
+# (org, namespace, agent, window seconds) -> the profile read for it.
+_cache: TtlCache[tuple[str, str, str, int], _Kept] = TtlCache(
+    lambda: settings.mentor_ttl_seconds, name="insights.mentor_profiles", maxsize=4096
+)
+# Session key -> the per-call channel's state: the codes shown, the hints sent and how
+# often each key was set.
+_sessions: TtlCache[str, dict[str, Any]] = TtlCache(
+    6 * 3600.0, name="insights.mentor_sessions", maxsize=8192, fresh_s=RECENT_USE_S
+)
 _inflight: dict[tuple[str, str, str], asyncio.Task[Any]] = {}
 # Warm-ups `warm_profile` did not start because `warm_up_limit()` were in flight.
 _not_started = 0
-# Profile hint codes already shown to an agent within the profile's TTL: a
-# profile hint says something about the agent's week, so it is said once per
-# agent per hour, not once per session — a bot that opens forty short
-# sessions an hour would otherwise read the same sentence forty times.
-# Per-call rules stay per session; the pack section stays per session.
-# Evicted with the default-window profile.
-_profile_shown: dict[tuple[str, str, str], set[str]] = {}
 
 # Callers the mentor never speaks to: the dashboard and the assistant toolset, which
 # inspect a namespace for a person rather than use it (and whose connection carries none
@@ -123,45 +133,33 @@ def reset_cache() -> None:
     _cache.clear()
     _sessions.clear()
     _inflight.clear()
-    _profile_shown.clear()
     _not_started = 0
 
 
 def _cache_put(
     identity: tuple[str, str, str],
-    expires_at: float,
+    ttl_s: float,
     value: MentorProfile | None,
     *,
     window_seconds: int = WINDOW_SECONDS_DEFAULT,
+    started: float | None = None,
 ) -> None:
-    key = (*identity, window_seconds)
-    if key not in _cache and len(_cache) >= CACHE_MAX_ENTRIES:
-        oldest = min(_cache, key=lambda k: _cache[k][0])
-        _cache.pop(oldest, None)
-        if oldest[3] == WINDOW_SECONDS_DEFAULT:
-            _profile_shown.pop(oldest[:3], None)
-    _cache[key] = (expires_at, value)
-    if window_seconds != WINDOW_SECONDS_DEFAULT:
-        return
-    # A fresh profile starts a fresh "already said" set — seeded with the
-    # codes the ledger saw this agent shown within the TTL:
-    # each uvicorn worker keeps its own set, so a session spread over four
-    # workers would read one profile hint four times.
+    # A fresh profile starts a fresh "already said" set, seeded with the codes the ledger
+    # saw this agent shown within the TTL: each uvicorn worker keeps its own set, so a
+    # session spread over four workers would read one profile hint four times.
     shown = (value.facts.get("shown_codes") if value is not None else None) or ()
-    if shown:
-        _profile_shown[identity] = {str(c) for c in shown}
-    else:
-        _profile_shown.pop(identity, None)
+    kept = _Kept(value, {str(c) for c in shown})
+    _cache.put((*identity, window_seconds), kept, ttl_s=ttl_s, started=started)
 
 
-def cached_profile(
-    org: str, namespace: str, agent: str, *, clock: Callable[[], float] = time.monotonic
-) -> MentorProfile | None:
+def _kept(org: str, namespace: str, agent: str) -> _Kept | None:
+    return _cache.get((str(org), str(namespace), str(agent), WINDOW_SECONDS_DEFAULT))
+
+
+def cached_profile(org: str, namespace: str, agent: str) -> MentorProfile | None:
     """The live default-window profile if cached; no read otherwise."""
-    hit = _cache.get((str(org), str(namespace), str(agent), WINDOW_SECONDS_DEFAULT))
-    if hit is not None and hit[0] > clock():
-        return hit[1]
-    return None
+    kept = _kept(org, namespace, agent)
+    return kept.profile if kept is not None else None
 
 
 def _ttl() -> int:
@@ -174,17 +172,11 @@ def profile_read_applies(org: str, namespace: str) -> bool:
     return _ttl() > 0 and bool(org) and bool(namespace)
 
 
-def _session(session_key: str, *, clock: Callable[[], float]) -> dict[str, Any]:
-    now = clock()
+def _session(session_key: str) -> dict[str, Any]:
     st = _sessions.get(session_key)
-    if st is None or st["expires"] <= now:
-        if len(_sessions) >= SESSION_MAX_ENTRIES:
-            for k in sorted(_sessions, key=lambda k: _sessions[k]["expires"])[
-                : SESSION_MAX_ENTRIES // 8
-            ]:
-                _sessions.pop(k, None)
-        st = {"shown": set(), "count": 0, "set_keys": {}, "expires": now + SESSION_TTL_SECONDS}
-        _sessions[session_key] = st
+    if st is None:
+        st = {"shown": set(), "count": 0, "set_keys": {}}
+        _sessions.put(session_key, st)
     return st
 
 
@@ -379,7 +371,6 @@ async def mentor_profile(
     agent: str,
     *,
     window_seconds: int = WINDOW_SECONDS_DEFAULT,
-    clock: Callable[[], float] = time.monotonic,
 ) -> MentorProfile | None:
     """The cached profile for this agent and window; None when no profile is read
     (`profile_read_applies`), when the read failed, or while a failure is still
@@ -389,10 +380,10 @@ async def mentor_profile(
     ttl = _ttl()
     agent = str(agent or "-")
     identity = (str(org), str(namespace), agent)
-    now = clock()
+    now = time.monotonic()
     hit = _cache.get((*identity, window_seconds))
-    if hit is not None and hit[0] > now:
-        return hit[1]
+    if hit is not None:
+        return hit.profile
     try:
         profile: MentorProfile | None = await _compute(org, namespace, agent, window_seconds)
     except Exception as exc:  # noqa: BLE001 — advisory; the caller must not fail on it
@@ -402,9 +393,10 @@ async def mentor_profile(
     whole = profile is not None and not any(s.startswith(f"{REPOS_FACT}:") for s in profile.skipped)
     _cache_put(
         identity,
-        now + (ttl if whole else min(ttl, FAILURE_TTL_SECONDS)),
+        ttl if whole else min(ttl, FAILURE_TTL_SECONDS),
         profile,
         window_seconds=window_seconds,
+        started=now,
     )
     return profile
 
@@ -533,7 +525,6 @@ def call_hint(
     org: str,
     namespace: str,
     agent: str,
-    clock: Callable[[], float] = time.monotonic,
 ) -> tuple[str, str] | None:
     """(code, text) for this successful call, or None. One hint per call,
     each code at most once per session, at most `mentor_max_hints_per_session`
@@ -547,13 +538,15 @@ def call_hint(
             return None
         if agent in _SILENT_CALLERS or str(arguments.get("consumer") or "") in _SILENT_CALLERS:
             return None
-        st = _session(session_key or f"{org}/{namespace}/{agent}", clock=clock)
+        st = _session(session_key or f"{org}/{namespace}/{agent}")
         res = (
             result.model_dump()
             if hasattr(result, "model_dump")
             else (result if isinstance(result, dict) else {})
         )
-        profile = cached_profile(org, namespace, agent, clock=clock)
+        kept = _kept(org, namespace, agent)
+        profile = kept.profile if kept is not None else None
+        said = kept.shown if kept is not None else set()
         if profile is None:
             warm_profile(org, namespace, agent)
         facts = profile.facts if profile is not None else {}
@@ -562,9 +555,7 @@ def call_hint(
             candidate = rule(op_name, arguments, res, facts, st)
             if candidate is not None:
                 break
-        profile_key = (str(org), str(namespace), str(agent or "-"))
         if candidate is None and profile is not None and op_name.startswith(_CARRIES_PROFILE_HINTS):
-            said = _profile_shown.setdefault(profile_key, set())
             for h in profile.hints:
                 if h.code in st["shown"] or h.code in said:
                     continue
@@ -580,7 +571,7 @@ def call_hint(
         st["shown"].add(code)
         st["count"] += 1
         if profile is not None and profile.hint(code) is not None:
-            _profile_shown.setdefault(profile_key, set()).add(code)
+            said.add(code)
         return code, clip_keeping_note(text)
     except Exception as exc:  # noqa: BLE001 — advice never fails a call
         log.debug("mentor call_hint failed for %s: %s", op_name, exc)

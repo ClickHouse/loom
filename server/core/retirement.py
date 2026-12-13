@@ -122,6 +122,9 @@ class RetirementProof:
     host_proof: str
     after: int
     version: int | None = None
+    # A death proved from the host's PID namespace: its census record
+    # (`provider_process.CENSUS`), kept beside the unchanged certificate.
+    evidence: str = ""
 
 
 def guarded_proof(participant: UUID, *, version: int) -> RetirementProof:
@@ -134,6 +137,7 @@ def guarded_proof(participant: UUID, *, version: int) -> RetirementProof:
 
 def death_proof(participant: UUID, proof: str, *, after: int) -> RetirementProof | None:
     """Called only after the complete cross-replica running-query census is zero."""
-    if not provider_process.proves_stopped(proof):
+    evidence = provider_process.stopped_evidence(proof)
+    if evidence is None:
         return None
-    return RetirementProof(participant, provider_process.certified(proof), after)
+    return RetirementProof(participant, provider_process.certified(proof), after, evidence=evidence)

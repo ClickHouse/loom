@@ -197,6 +197,30 @@ def test_off_is_taken_everywhere() -> None:
     assert _refusal(SHARED, owner_email="n", curator_mode="off") is None
 
 
+def test_assist_says_it_sends_missing_report_text() -> None:
+    """Fails when a copy of the sentence of what `assist` sends leaves out the text of
+    open missing-knowledge reports or its cut: an admin who sets the mode would consent
+    to less than the pass sends. The field's description is built from the constant;
+    the command's help and the dashboard's control are written out."""
+    clause = "the text of open missing-knowledge reports, cut to 600 characters"
+    assert curator.REPORT_QUESTION_CHARS == 600
+    assert clause in curator.ASSIST_SENDS
+    # The clause is a list item between the questions and the passages that answer both.
+    asked = curator.ASSIST_SENDS.index("the questions people keep asking")
+    answered = curator.ASSIST_SENDS.index("the passages of its shared documents")
+    assert asked < curator.ASSIST_SENDS.index(clause) < answered
+    described = NamespaceRegisterInput.model_fields["curator_mode"].description or ""
+    assert f"{curator.MODEL_SCOPE}: {curator.ASSIST_SENDS}." in described
+    assert "or to an open missing-knowledge report, from a shared document" in described
+    root = Path(__file__).resolve().parents[2]
+    for copy in (
+        "sdk/python/loom/cli_curator.py",
+        "frontend/src/flows/NamespaceCuratorControl.tsx",
+        "docs/architecture/curator.md",
+    ):
+        assert clause in (root / copy).read_text(encoding="utf-8"), copy
+
+
 def test_the_fleet_constant_names_the_migration_file() -> None:
     migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
     adds = re.compile(r"ADD COLUMN IF NOT EXISTS `curator_mode`")

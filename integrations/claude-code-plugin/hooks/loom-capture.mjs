@@ -24,20 +24,24 @@
 // to this script.
 
 import fs from "node:fs";
+import path from "node:path";
 
 import {
   CODE_TRACED_TOOL_RE,
   MEMORY_SERVED_TOOL_RE,
   codeStashPath,
   followsCodeAnswer,
+  isErrorEvent,
+  readCodeStash,
   shouldObserve,
+  writeCodeStash,
 } from "../lib/after-tool.mjs";
+import { hookClient } from "../lib/hook-client.mjs";
 import {
-  commandText,
   envNumber,
   extractFiles,
+  gitToplevel,
   inferActionType,
-  normalizeToolName,
   planeEnabled,
   postFireAndForget,
   readStdinJson,
@@ -50,8 +54,11 @@ import {
   scheduleExit,
   truncate,
 } from "../lib/loom-client.mjs";
-import { appendRecalledStash, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
-import { readJsonFile, readPrivateFile, removeFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+import { readCache } from "../lib/repo-due.mjs";
+import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
+import { appendRecalledStash, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
+import { offView } from "../lib/session-switches.mjs";
+import { readJsonFile, removeFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 const OBSERVE_OP = "observe.record";
 const CRYSTALLIZE_OP = "observe.crystallize";
@@ -93,14 +100,6 @@ export function decideDedupe(state, key, now, windowS = DEDUPE_WINDOW_S) {
   const keys = Object.keys(s);
   if (keys.length > 200) for (const k of keys.sort((a, b) => s[a] - s[b]).slice(0, keys.length - 200)) delete s[k];
   return { suppress: false, state: s };
-}
-
-function isErrorEvent(event, payload) {
-  if (event === "PostToolUseFailure") return true;
-  // Claude Code may report failures on PostToolUse via a status flag.
-  const r = payload.tool_response || {};
-  if (r && typeof r === "object" && (r.is_error || r.isError || r.error)) return true;
-  return false;
 }
 
 /** `value` as text with secrets redacted, then truncated. Each string is
@@ -253,13 +252,14 @@ export function buildObservation(event, payload, scope) {
 
 // ---------------------------------------------------------------------------
 // Code-plane outcome signals. When a loom_code_* MCP tool returns,
-// stash its trace_run_id + returned paths in a per-session temp file; a later
-// Read of a returned path (10-min window) reports `opened_file`, a later
-// grep after a code search reports `fell_back_grep`. Free per-query relevance
-// labels in loom.code_search_outcome. All fire-and-forget.
+// stash its trace_run_id + returned paths, and the repository it answered
+// for, in a per-session temp file; a later Read of a returned path (10-min
+// window) reports `opened_file`, a later grep after a code search reports
+// `fell_back_grep`, each to that repository's namespace. Free per-query
+// relevance labels in loom.code_search_outcome. All fire-and-forget. The code
+// hook reads the same stash (lib/code-policy.mjs).
 // ---------------------------------------------------------------------------
 
-const CODE_STASH_TTL_MS = 10 * 60 * 1000;
 const CODE_OUTCOME_OP = "code.outcome";
 
 /** Repo paths a code op's response points at, whatever its shape. Exported
@@ -304,19 +304,18 @@ export function fallbackReason(row) {
   return "preference";
 }
 
-function readCodeStash(sessionId) {
-  try {
-    const raw = readPrivateFile(codeStashPath(sessionId));
-    const rows = JSON.parse(raw);
-    const cutoff = Date.now() - CODE_STASH_TTL_MS;
-    return Array.isArray(rows) ? rows.filter((r) => r.ts > cutoff) : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeCodeStash(sessionId, rows) {
-  writeJsonFile(codeStashPath(sessionId), rows.slice(-20)); // best-effort
+/** The repository a code answer was for: the namespace the call named, else
+ *  the checkout's cached entry's (what the MCP connection's code-scope header
+ *  bound), else ''; the org the call named, else the entry's for the entry's
+ *  namespace, else '' (the token's). Exported for tests. */
+export function answerScope(toolInput, cwd) {
+  const named = (k) => (typeof toolInput?.[k] === "string" ? toolInput[k] : "");
+  const root = gitToplevel(cwd);
+  const cached = root ? readCache(root) : null;
+  const entry = cached?.indexed && cached.namespace ? cached : null;
+  const namespace = named("namespace") || String(entry?.namespace || "");
+  const org = named("org") || (entry && namespace === entry.namespace ? String(entry.org || "") : "");
+  return { org, namespace };
 }
 
 /** The span a Read covered, as CodeOutcomeInput.spans wants it: "start-end"
@@ -362,13 +361,15 @@ function handleCodeSignals(payload, scope, opts) {
     const paths = codeResponsePaths(body);
     if (traceId) {
       const rows = readCodeStash(sessionId);
-      rows.push({ ts: Date.now(), traceId, paths, abstained });
+      rows.push({ ts: Date.now(), traceId, paths, abstained, ...answerScope(toolInput, payload.cwd) });
       writeCodeStash(sessionId, rows);
     }
     return;
   }
 
-  const stash = readCodeStash(sessionId);
+  // An answer with no repository is not reported: its outcome would land on
+  // the token's default namespace. An empty org is the token's.
+  const stash = readCodeStash(sessionId).filter((r) => r.namespace);
   if (!stash.length) return;
 
   // 2) Read of a returned path -> opened_file on the latest matching trace.
@@ -380,6 +381,8 @@ function handleCodeSignals(payload, scope, opts) {
         postFireAndForget(
           CODE_OUTCOME_OP,
           {
+            org: row.org,
+            namespace: row.namespace,
             trace_run_id: row.traceId,
             action: "opened_file",
             targets: [opened],
@@ -400,6 +403,8 @@ function handleCodeSignals(payload, scope, opts) {
     postFireAndForget(
       CODE_OUTCOME_OP,
       {
+        org: latest.org,
+        namespace: latest.namespace,
         trace_run_id: latest.traceId,
         action: "fell_back_grep",
         targets: [],
@@ -416,6 +421,31 @@ async function main() {
   const payload = await readStdinJson();
   const resolvedEvent = event || payload.hook_event_name || "PostToolUse";
   if (resolvedEvent === "SessionEnd") removeFile(codeStashPath(payload.session_id));
+  // Off the record: no observation, no crystallize, no stash, no count, and
+  // no post of the code hook's events, which wait for the idle sweep.
+  if (offView(payload).off) {
+    scheduleExit(0);
+    return;
+  }
+  if ((resolvedEvent === "Stop" || resolvedEvent === "SessionEnd") && planeEnabled("code")) {
+    try {
+      // The code hook's events of the session go now, not at the next sweep.
+      (await import("../lib/code-events.mjs")).flushSession(payload.session_id);
+    } catch {
+      /* the spool stays for the idle sweep */
+    }
+  }
+  // Which store a call saved to, for the run's close. Codex starts this script
+  // itself after a tool call; under Claude Code loom-record counts the call.
+  if (
+    resolvedEvent === "PostToolUse" &&
+    hookClient() === "codex" &&
+    path.basename(process.argv[1] || "") === "loom-capture.mjs" &&
+    planeEnabled("ledger") &&
+    runLedgerEnabled()
+  ) {
+    (await import("../lib/store-writes.mjs")).noteStoreWrite(payload);
+  }
 
   const token = resolveToken();
   const serverUrl = resolveServerUrl();

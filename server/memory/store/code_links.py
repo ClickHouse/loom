@@ -8,10 +8,12 @@ import time
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any, TypedDict, cast, get_origin, get_type_hints
+from typing import Any, cast, get_origin, get_type_hints
 
+from server.code.domain.anchor_rows import FollowRow
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import naive_utc_now
+from server.core.final_reads import keyed_by_index
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY, QueuePosition
 from server.memory.domain.temporal_sql import served_status_sql
@@ -25,25 +27,10 @@ TABLE = "loom.memory_code_links"
 REFS_TABLE = "loom.memory_event_refs"
 
 
-class Former(TypedDict):
-    """An identity a link had before a move, with its baseline there and where that
-    baseline's text was."""
+class LinkRow(FollowRow):
+    """A row of loom.memory_code_links, read or to write; `memory_id` as text. The follow
+    columns are `FollowRow`'s."""
 
-    path: str
-    name: str
-    hash: str
-    baseline_commit: str
-    baseline_path: str
-    baseline_name: str
-
-
-class LinkRow(TypedDict):
-    """A row of loom.memory_code_links, read or to write; `memory_id` as text."""
-
-    org: str
-    code_namespace: str
-    path: str
-    qualified_name: str
     namespace: str
     memory_id: str
     memory_key: str
@@ -52,31 +39,11 @@ class LinkRow(TypedDict):
     session_id: str
     inputs_hash: str
     complete: int
-    body_hash: str
-    checked_hash: str
-    start_line: int
-    end_line: int
-    state: str
-    checked_commit: str
-    checked_path: str
-    anchored_commit: str
-    anchored_path: str
-    anchored_hash: str
-    anchored_name: str
-    baseline_commit: str
-    baseline_path: str
-    baseline_name: str
-    changed_since: str
-    former: list[Former]
     policy_due: int
     suggestion: str
     judged_hash: str
-    carried: int
-    fingerprint_version: str
     checked_at: datetime
     tombstoned_at: datetime | None
-    version: int
-    covered: int  # a pass under the repository lease checked it, or it was inserted under one
 
 
 # the columns whose default is not their type's empty value
@@ -142,10 +109,12 @@ async def drop_rows_of_erased(ch: _CHClient, table: str, rows: Sequence[Mapping[
 
 async def erasing_orgs(ch: _CHClient, orgs: list[str]) -> set[str]:
     """The orgs among `orgs` with an erasure not finished, or finished in the last day; a
-    failed one that is never retried stops counting a day after it ended."""
+    failed one that is never retried stops counting a day after it ended. A session saga
+    does not count: it removes no memory a link or an instruction ref points at."""
     rows = await ch.query_all(
         "SELECT DISTINCT org FROM loom.erasure_requests FINAL WHERE org IN {orgs:Array(String)} "
-        "AND (completed_at IS NULL OR completed_at > now() - INTERVAL 1 DAY)",
+        "AND (completed_at IS NULL OR completed_at > now() - INTERVAL 1 DAY) "
+        "AND scope_type != 'session'",
         params={"orgs": orgs},
     )
     return {str(r["org"]) for r in rows}
@@ -307,13 +276,8 @@ def tombstones(rows: Sequence[LinkRow]) -> list[LinkRow]:
 
 def _by_index(filters: str) -> str:
     """The filter clause of a read of the live links by columns the sort key's prefix
-    does not reach: `filters`, and the keys that match them.
-
-    Under FINAL, ClickHouse widens a skip index's granules to every granule of
-    every part whose sort-key range overlaps them, most of the table here. The
-    keys of every version that matches come from the index alone, then FINAL
-    reads only those keys and judges each by its newest version."""
-    return f" AND {filters} AND ({_KEY}) IN (SELECT {_KEY} FROM {TABLE} WHERE {filters})"
+    does not reach (`final_reads.keyed_by_index`)."""
+    return keyed_by_index(TABLE, _KEY, filters)
 
 
 async def for_memories(

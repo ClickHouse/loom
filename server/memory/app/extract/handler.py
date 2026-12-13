@@ -33,6 +33,7 @@ from server.memory.api.models_bulk import (
     _RefusedFact,
     refused_facts,
 )
+from server.memory.app import user_corrections
 from server.memory.app.agent_rules import request_rule_agent
 from server.memory.app.bulk_set import (
     detect_updates_override,
@@ -55,8 +56,8 @@ log = logging.getLogger(__name__)
 
 def _message_dict(m: Any) -> dict[str, Any]:
     """The wire message as the extractor and evidence writer see it. A per-message
-    `timestamp` rides along as an ISO string with minute precision; absent timestamps leave
-    the dict at {role, content}."""
+    `timestamp` rides along as an ISO string with minute precision, and a `msg_id` for the
+    evidence row only; absent ones leave the dict at {role, content}."""
     d: dict[str, Any] = {"role": m.role, "content": m.content}
     ts = getattr(m, "timestamp", None)
     if ts is not None:
@@ -64,6 +65,8 @@ def _message_dict(m: Any) -> dict[str, Any]:
     name = str(getattr(m, "name", "") or "").strip()
     if name:
         d["name"] = name
+    if getattr(m, "msg_id", ""):
+        d["msg_id"] = m.msg_id
     return d
 
 
@@ -461,21 +464,18 @@ async def _project_extraction(
     evidence_ids: list[str],
 ) -> int:
     """The projections of a pipeline write — evidence links, verbatim chunks,
-    the session summary — run together; returns the belief-source links
-    made."""
-    evidence_ids_by_memory_key = _evidence_ids_by_memory_key(
-        msgs,
-        state.extracted_facts,
-        evidence_ids,
-    )
+    the session summary, user corrections — run together; returns the belief-source
+    links made. A memory the capture adopted is linked to the turns that decided it."""
+    # An adopted memory keeps its key: its fact's refs are filed under it.
+    adopted_facts = [dict(f, key=k) for k, _, f in state.adopted_links]
+    linked_facts = [*state.extracted_facts, *adopted_facts]
+    evidence_ids_by_memory_key = _evidence_ids_by_memory_key(msgs, linked_facts, evidence_ids)
     # Cited indices first, then the lexical fallback, then the whole window. The extractor
     # omits `source_message_indices` for most facts (0 of 27 on one session), and a
     # whole-window link under a (0,0) span makes a fact's evidence ~100x its own length. The
     # scope split is counted in the drop ledger so the fallback rate stays visible.
     evidence_refs_by_memory_key, evidence_scope_by_memory_key = _scoped_evidence_refs(
-        msgs,
-        state.extracted_facts,
-        evidence_ids,
+        msgs, linked_facts, evidence_ids
     )
     written_keys = {str(w["memory_key"]) for w in state.written}
     scope_counts: dict[str, int] = {}
@@ -488,6 +488,15 @@ async def _project_extraction(
         for scope, n in scope_counts.items():
             record_drop(input.org, input.namespace, "evidence.link", f"{scope}_fallback", n=n)
     written_memory_keys = [str(w["memory_key"]) for w in state.written]
+    # A raw-turn chunk names only a served memory as its parent: a chunk hit folds onto
+    # its parent's key, which must not reach a reader for a memory still waiting for
+    # review. The chunk itself is written: raw turns are searchable whatever was kept.
+    # Under `proposed` every row written waits, and a result that wrote no row (an exact
+    # repeat folded into a waiting capture) may name a waiting one, so none is a parent.
+    waiting = set(state.proposed)
+    served_memory_keys = (
+        [] if state.propose else [k for k in written_memory_keys if k not in waiting]
+    )
 
     async def _project_evidence_links() -> int:
         try:
@@ -500,6 +509,7 @@ async def _project_extraction(
                         evidence_ids_by_memory_key=evidence_ids_by_memory_key,
                         evidence_refs_by_memory_key=evidence_refs_by_memory_key,
                         evidence_scope_by_memory_key=evidence_scope_by_memory_key,
+                        known_links=[(k, mid) for k, mid, _ in state.adopted_links],
                     )
                     or 0
                 )
@@ -524,7 +534,7 @@ async def _project_extraction(
                 await write_memory_chunks(
                     input,
                     msgs,
-                    parent_memory_keys=written_memory_keys,
+                    parent_memory_keys=served_memory_keys,
                     evidence_ids=evidence_ids,
                 )
         except Exception as e:  # noqa: BLE001 — a projection; the write stands
@@ -552,13 +562,14 @@ async def _project_extraction(
                 payload={"message_count": len(msgs)},
             )
 
-    # The three projections read the pipeline result and write three different tables; none
-    # reads another's output, so they run together (each handles its own failure, so one
-    # cannot cancel the rest; run back to back they took ~2.1 s of an ~8.4 s p50 ingest).
-    links, _, _ = await asyncio.gather(
+    # The projections read the pipeline result and write different tables; none reads
+    # another's output, so they run together (each handles its own failure, so one cannot
+    # cancel the rest; run back to back they took ~2.1 s of an ~8.4 s p50 ingest).
+    links, _, _, _ = await asyncio.gather(
         _project_evidence_links(),
         _project_chunks(),
         _project_session_summary(),
+        user_corrections.record(state, msgs, evidence_ids),
     )
     return int(links)
 
@@ -567,30 +578,57 @@ async def handle_memory_set_from_messages(
     input: MemorySetFromMessagesInput,
     *,
     rule_agent: str | None = None,
+    replayed: bool = False,
 ) -> MemorySetFromMessagesOutput:
-    """The op: settle the request's learnings switch and rule agent, then extract.
+    """The op: settle the request's learnings switch, capture review and rule agent,
+    then extract.
 
     Only the deployment setting turns assistant-turn learnings on; a request can
     only turn them off, so its `agent_learnings=true` while the setting is off is
     dropped and named in `ignored_args`. The setting is read once here, so the
     extraction and `ignored_args` agree even when it changes mid-call; a deferred
-    replay reads it again. `rule_agent` is the agent a filed rule is for: None
-    resolves it from the request's token, a deferred replay passes the one stored
-    when it was queued ('' files nothing)."""
+    replay reads it again. Capture review is settled on the request path alone
+    (`_without_capture_review`); a deferred replay (`replayed`) has no token and
+    carries what was settled when it was queued. `rule_agent` is the agent a filed
+    rule is for: None resolves it from the request's token, a deferred replay passes
+    the one stored when it was queued ('' files nothing)."""
     from server.settings import settings as _settings
 
+    ignored: list[str] = []
     setting_on = _settings.memory_extract_agent_learnings
     learnings_on = setting_on and input.agent_learnings is not False
-    ignored = bool(input.agent_learnings) and not setting_on
-    if ignored:
+    if input.agent_learnings and not setting_on:
         # Dropped, so a deferred replay does not carry the ask either.
         input = input.model_copy(update={"agent_learnings": None})
+        ignored.append("agent_learnings")
+    if not replayed:
+        input, dropped = await _without_capture_review(input)
+        ignored.extend(dropped)
     if rule_agent is None:
         rule_agent = request_rule_agent(input.agent)
     out = await _set_from_messages(input, rule_agent, learnings_on)
-    if ignored:
-        out.ignored_args = ["agent_learnings"]
+    out.ignored_args = [*out.ignored_args, *ignored]
     return out
+
+
+async def _without_capture_review(
+    input: MemorySetFromMessagesInput,
+) -> tuple[MemorySetFromMessagesInput, list[str]]:
+    """The request as capture review applies to it, and the fields it dropped. Capture
+    review holds a session's facts for their writer's review, and expires the writer's
+    waiting ones, only in a namespace that is the caller's own (`capture_review.own`,
+    read for the bound token): elsewhere `proposed` and `expire_offered_before` are
+    dropped, so the capture is served as before and a deferred replay does not carry
+    them either."""
+    from server.memory.app import capture_review
+
+    reviewed = input.proposed or input.expire_offered_before is not None
+    if not reviewed or await capture_review.own(input.org, input.namespace):
+        return input, []
+    dropped = ["proposed"] if input.proposed else []
+    if input.expire_offered_before is not None:
+        dropped.append("expire_offered_before")
+    return input.model_copy(update={"proposed": False, "expire_offered_before": None}), dropped
 
 
 async def _set_from_messages(
@@ -691,6 +729,8 @@ async def _set_from_messages(
         valid_at=input.valid_at,
         rule_agent=rule_agent,
         agent_learnings=learnings_on,
+        propose=input.proposed,
+        expire_before=input.expire_offered_before,
         **_extract_request_pins(input),
     )
     try:
@@ -736,6 +776,7 @@ async def _set_from_messages(
         about_other=int(getattr(state, "about_other", 0) or 0),
         premise_facts=int(getattr(state, "premise_facts", 0) or 0),
         learning_candidates=state.learning_candidates,
+        adopted=state.adopted,
         segmenter=str(getattr(state, "segmenter", "") or "whole"),
         cached_tokens_in=int(getattr(state, "cached_tokens_in", 0) or 0),
         ontology_warnings=ontology_warnings,
@@ -801,8 +842,11 @@ __all__ = [
 
 
 def _extract_request_pins(input: Any) -> dict[str, Any]:
-    """The per-call A/B pins the pipeline state carries: the coverage sweep and the
-    extractor's response cache; None = the namespace's or the deployment's setting."""
+    """The per-call request fields the pipeline state carries: the A/B pins of the coverage
+    sweep and the extractor's response cache (None = the namespace's or the deployment's
+    setting), what the session's Loom calls carried, its changed files, and whether it
+    counts user corrections with the keys it was served."""
+    declared = bool(getattr(input, "count_user_corrections", False))
     return {
         "coverage_sweep": getattr(input, "coverage_sweep", None),
         "llm_cache": getattr(input, "llm_cache", None),
@@ -811,6 +855,9 @@ def _extract_request_pins(input: Any) -> dict[str, Any]:
             str(v)[:8000] for v in (getattr(input, "session_values", None) or []) if v
         ][:100],
         "changed_files": _changed_files(input),
+        # The served keys only for a capture that counts user corrections.
+        "count_user_corrections": declared,
+        "served_keys": list(getattr(input, "served_keys", [])) if declared else [],
     }
 
 

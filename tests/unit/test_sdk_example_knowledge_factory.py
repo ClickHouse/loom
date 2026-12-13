@@ -28,12 +28,17 @@ from tests.knowledge_factory_example import EXAMPLE, comparable, load_example, s
 from tests.knowledge_factory_scripted import (
     BASE,
     CURATOR,
+    LISTS_NO_GRADE,
     MODEL_WRITTEN,
+    ONE_REVISION,
     ORG,
     OWN,
     READS,
     REPORTER,
+    REPORTS_UNDER_NEWEST,
     REVIEWER,
+    RUNS_UNDER_NEWEST,
+    SERVES_NO_REPORTS,
     TEAM,
     ScriptedLoom,
     arguments,
@@ -43,6 +48,7 @@ from tests.knowledge_factory_scripted import (
     follow_stages,
     garbled,
     lost,
+    misfiled,
     misses,
     not_routed,
     owners,
@@ -53,12 +59,16 @@ from tests.knowledge_factory_scripted import (
     recorded_waits,
     refusal,
     refused_for,
+    regraded,
     run,
     scripted_server,
     stage,
     token,
     tokens,
+    unlisted,
 )
+from tests.unit.test_sdk_example_knowledge_factory_agent import command as agent_command
+from tests.unit.test_sdk_example_knowledge_factory_agent import run_agent
 
 ROOT = EXAMPLE.parents[3]
 GUIDE = ROOT / "docs/guides/knowledge-factory-workflow.md"
@@ -92,7 +102,7 @@ async def test_the_result_equals_the_expected_document(
     assert json.loads(printed.out) == result
     first, *_, last = printed.err.splitlines()
     assert "checks Loom's contract" in first and "does not measure an agent" in first
-    assert last == "14 of 25 coverage entries exercised; qualified: true"
+    assert last == "15 of 28 coverage entries exercised; qualified: true"
     assert (result["case"], result["stages_selected"]) == ("correction", [])
     assert [entry["stage"] for entry in result["stages"]] == list(kf.STAGES)
 
@@ -159,7 +169,14 @@ async def test_coverage_has_one_source_and_qualified_follows_the_gating_entries(
     for entry in result["coverage"].values():
         entry["exercised"] = entry["exercised"] or entry["gates_qualified"]
     assert kf.qualified(result) is True
-    assert not result["coverage"]["real_agent_run"]["exercised"]
+    # A run without an agent command names the flag that takes one, and the entry
+    # does not gate.
+    agent = {"kind": "criterion", "exercised": False, "gates_qualified": False}
+    assert result["coverage"]["real_agent_run"] == {**agent, "needs": "--agent-cmd"}
+    assert kf.coverage("correction", [], agent=True)["real_agent_run"] == {
+        **agent,
+        "exercised": True,
+    }
     assert kf.qualified({**result, "status": "failed"}) is False
     result["coverage"]["report"]["exercised"] = False
     assert kf.qualified(result) is False
@@ -486,14 +503,16 @@ async def test_versions_survive_a_reader_that_holds_numbers_as_doubles(
     revisions += [entry["copy"] for entry in result["stages"] if "copy" in entry]
     revisions += [run["control"]["revision"] for run in result["runs"].values()]
     revisions += [link["ref"] for link in result["links"] if "version" in link["ref"]]
-    revisions.append(stage(result, "report")["handoff"]["target"])
+    filed = stage(result, "report")
+    revisions += [filed["handoff"]["target"], filed["reported"], filed["served"]]
     versions = [found["version"] for found in revisions if isinstance(found, dict)]
     by_name = {link["name"]: link["ref"] for link in result["links"]}
     versions.append(by_name["problem_to_correction"]["resolution_revision"])
     # The two a run was served are among them: `run.reliance` answers decimal text. So
-    # are the two copies, whose version a search hit holds as a number, and the two a
-    # report holds: the one it was filed against and the one that resolved it.
-    assert len(versions) == 14 and all(isinstance(version, str) for version in versions)
+    # are the two copies, whose version a search hit holds as a number, the two a
+    # report holds, the one it was filed against and the one that resolved it, and the
+    # two the report stage prints: the reported revision and the one run 1 was served.
+    assert len(versions) == 15 and all(isinstance(version, str) for version in versions)
     as_doubles = json.loads(json.dumps(result), parse_int=float)
     assert as_doubles["stages"] == result["stages"] and as_doubles["links"] == result["links"]
     # As a number, the same version would not survive the round trip.
@@ -946,10 +965,12 @@ async def test_the_result_names_the_revision_each_run_was_served(
     assert copies[0]["request_id"] in stage(result, "setup")["request_ids"]
     assert copies[1]["request_id"] in stage(result, "publication")["request_ids"]
 
-    # One read per run, the reporter's, once the run is closed and graded.
+    # One read per run, the reporter's, once the run is closed and graded, and one
+    # more of run 1 in the report stage, which prints what that run's receipt holds.
     reads = server.ops("run.reliance")
-    runs = [result["runs"][name]["run_id"] for name in ("run_1", "run_2")]
+    runs = [result["runs"][name]["run_id"] for name in ("run_1", "run_1", "run_2")]
     assert [(c["subject"], c["body"]["run_id"]) for c in reads] == [(REPORTER, run) for run in runs]
+    assert reads[1]["request_id"] in stage(result, "report")["request_ids"]
     for sent in reads:
         grades = [
             c for c in server.ops("run.grade") if c["body"]["run_id"] == sent["body"]["run_id"]
@@ -1005,8 +1026,9 @@ async def test_the_wait_for_the_copys_receipt_does_not_end_on_the_source_rows(
     # for one search, which serves the amended source row as an ordinary hit. Receipts
     # are written one at a time: the first read of run 2's report lists that row's
     # version alone.
+    # `run.reliance` 1 and 2 read run 1, in its own stage and in the report stage.
     server.script[(APPLY, 6)] = before_the_promotion(1)
-    server.script[("run.reliance", 2)] = source_row_alone
+    server.script[("run.reliance", 3)] = source_row_alone
     code, result = await run(kf, tmp_path / "result.json")
     published = stage(result, "publication")["revision"]["version"]
     served = stage(result, "run_2")["revision"]["version"]
@@ -1020,8 +1042,9 @@ async def test_a_run_that_was_not_served_the_published_copy_fails(
     kf: ModuleType, server: ScriptedLoom, tmp_path: Path
 ) -> None:
     # Run 2's report never lists the copy the correction's promotion wrote: it lists the
-    # source row's version, which is above the version run 1 was served.
-    for number in range(2, 2 + kf.VISIBILITY_READS):
+    # source row's version, which is above the version run 1 was served. The first two
+    # reads are of run 1, in its own stage and in the report stage.
+    for number in range(3, 3 + kf.VISIBILITY_READS):
         server.script[("run.reliance", number)] = source_row_alone
     code, result = await run(kf, tmp_path / "result.json")
     run_2 = stage(result, "run_2")
@@ -1138,7 +1161,329 @@ async def test_the_reliance_read_waits_for_a_receipt_written_after_the_answer(
     code, result = await run(kf, tmp_path / "result.json")
     assert code == 0 and stage(result, "run_1")["revision"]["version"] == str(server.copies[0])
     run_1 = result["runs"]["run_1"]["run_id"]
-    assert len([c for c in server.ops("run.reliance") if c["body"]["run_id"] == run_1]) == 3
+    reads = [c for c in server.ops("run.reliance") if c["body"]["run_id"] == run_1]
+    # Three in the run's own stage, and the one of the report stage.
+    assert len(reads) == 4 and reads[3]["request_id"] in stage(result, "report")["request_ids"]
+
+
+# ---- the runs by revision ----------------------------------------------------------------
+
+REVISION_RUNS = "run.revision_runs"
+LISTED = (
+    "run_1_listed_failed_under_the_reported_revision",
+    "reported_revision_names_the_report",
+    "run_2_listed_passed_under_the_published_revision",
+    "reported_and_published_revisions_differ",
+)
+NOT_GATING = {"kind": "criterion", "exercised": True, "gates_qualified": False}
+
+
+def failed_checks(result: dict[str, Any]) -> set[str]:
+    return {name for name, passed in checks(result).items() if not passed}
+
+
+def detail_of(result: dict[str, Any], name: str) -> str:
+    return next(str(check["detail"]) for check in result["checks"] if check["name"] == name)
+
+
+async def test_the_evidence_stage_lists_the_failed_run_under_the_reported_revision_with_its_report(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    code, result = await run(kf, tmp_path / "result.json")
+    assert code == 0 and not failed_checks(result)
+    outcomes = stage(result, "evidence")["revision_outcomes"]
+    runs = result["runs"]
+    # Each revision is the one its run's receipt names: the versions the two run stages
+    # read with `run.reliance`, which differ.
+    first, fresh = (stage(result, name)["revision"]["version"] for name in ("run_1", "run_2"))
+    assert first != fresh
+    assert outcomes == {
+        "read": "run.revision_runs: runs_listed, reports",
+        "reported": {
+            "version": first,
+            "run_id": runs["run_1"]["run_id"],
+            "grade": "fail",
+            "report_id": result["ids"]["report_id"],
+        },
+        "published": {"version": fresh, "run_id": runs["run_2"]["run_id"], "grade": "pass"},
+    }
+    assert result["coverage"]["revision_outcomes"] == NOT_GATING
+    assert set(LISTED) <= set(checks(result))
+    # One read, by the reviewer, of the definition in the team namespace, with no window.
+    (sent,) = server.ops(REVISION_RUNS)
+    assert sent["subject"] == REVIEWER and sent["body"]["namespace"] == TEAM
+    assert (sent["body"]["kind"], sent["body"]["key"]) == ("memory", kf.DEFINITION_KEY)
+    assert not {"since", "until", "limit", "report_id", "run_namespaces"} & set(sent["body"])
+    # A run of another case reads the entry as the default loop's.
+    other = kf.coverage("dispute", [])["revision_outcomes"]
+    assert other == {**NOT_GATING, "exercised": False, "needs": "--case correction"}
+
+
+def test_a_revision_is_found_by_a_version_and_a_run_by_its_id(kf: ModuleType) -> None:
+    old = {"versions": ["5", "7"], "runs_listed": [{"run_id": "a", "grade": "fail"}]}
+    new = {"versions": ["9"], "runs_listed": [{"run_id": "b", "grade": ""}, {"run_id": "a"}]}
+    got = {"revisions": [new, old]}
+    # By the version alone: not the newest revision and not the first of the answer.
+    assert kf.revision_of(got, "7") == old and kf.revision_of(got, "9") == new
+    assert kf.revision_of(got, "6") is None and kf.revision_of(got, "") is None
+    assert kf.revision_of({}, "7") is None and kf.revision_of({"revisions": None}, "7") is None
+    assert kf.listed_run(old, "a") == {"run_id": "a", "grade": "fail"}
+    assert kf.listed_run(old, "b") is None and kf.listed_run(None, "a") is None
+    assert kf.listed_run({"runs_listed": None}, "a") is None
+    # A check passes on the grade alone, and says what the answer holds otherwise.
+    assert kf.listed_outcome(old, "a", "fail") == (True, "")
+    assert kf.listed_outcome(old, "a", "pass") == (False, "fail")
+    assert kf.listed_outcome(new, "b", "pass") == (False, "not_recorded")
+    assert kf.listed_outcome(old, "b", "pass") == (False, "not_listed")
+    assert kf.listed_outcome(None, "a", "fail") == (False, "no_revision")
+
+
+@pytest.mark.parametrize(
+    "fault,detail,reads",
+    [(regraded(2, "fail"), "fail", 1), (misfiled(2), "not_listed", 0)],
+    ids=["listed as failed", "under the reported revision and not the published one"],
+)
+async def test_the_default_fresh_run_listed_as_failed_or_under_the_reported_revision_fails_the_stage(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, fault: str, detail: str, reads: int
+) -> None:
+    server.wrong.add(fault)
+    code, result = await run(kf, tmp_path / "result.json")
+    name = "run_2_listed_passed_under_the_published_revision"
+    assert code == 1 and stage(result, "evidence")["status"] == "failed"
+    assert failed_checks(result) == {name} and detail_of(result, name) == detail
+    # A run that is listed with a grade ends the wait; one that is not is read for all of it.
+    assert len(server.ops(REVISION_RUNS)) == (reads or kf.VISIBILITY_READS)
+    published = stage(result, "evidence")["revision_outcomes"]["published"]
+    held = (result["runs"]["run_2"]["run_id"], "fail") if reads else ("not_recorded",) * 2
+    assert (published["run_id"], published["grade"]) == held
+    assert result["qualified"] is False
+
+
+@pytest.mark.parametrize("number", [1, 2])
+async def test_a_default_run_listed_under_no_revision_fails_the_stage(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, number: int
+) -> None:
+    server.wrong.add(unlisted(number))
+    code, result = await run(kf, tmp_path / "result.json")
+    assert code == 1 and stage(result, "evidence")["status"] == "failed"
+    name = LISTED[0] if number == 1 else LISTED[2]
+    assert failed_checks(result) == {name} and detail_of(result, name) == "not_listed"
+    held = stage(result, "evidence")["revision_outcomes"][
+        "reported" if number == 1 else "published"
+    ]
+    # Nothing is filled in from another read: the entry says what the answer lacks.
+    assert (held["run_id"], held["grade"]) == ("not_recorded", "not_recorded")
+    assert len(server.ops(REVISION_RUNS)) == kf.VISIBILITY_READS
+
+
+def one_more_failed_run(loom: ScriptedLoom) -> None:
+    """Scripted after run 2 was graded: another run of the namespace that was served
+    the published copy and was graded `fail`."""
+    copy = shared(loom)
+    run = {"namespace": TEAM, "status": "completed", "grade": "fail", "grade_source": "another"}
+    loom.state["runs"]["f" * 32] = {**run, "memories_used": [], "metadata": {}, "searched": []}
+    loom.served["f" * 32] = {copy["memory_key"]: {copy["content_sha256"]: {copy["version"]}}}
+
+
+async def test_another_run_under_the_published_revision_does_not_fail_the_evidence_stage(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    server.script[("run.grade", 2)] = one_more_failed_run
+    code, result = await run(kf, tmp_path / "result.json")
+    assert code == 0 and not failed_checks(result)
+    # The published revision lists both runs, and the checks read run 2 by its id.
+    _, got = server.on_run_revision_runs(
+        {"sub": REVIEWER, "namespaces": [TEAM], "roles": ["admin"]},
+        {"namespace": TEAM, "key": kf.DEFINITION_KEY},
+        {},
+    )
+    newest = got["revisions"][0]
+    listed = {found["run_id"]: found["grade"] for found in newest["runs_listed"]}
+    assert listed == {"f" * 32: "fail", result["runs"]["run_2"]["run_id"]: "pass"}
+    assert newest["grades"] == {"pass": 1, "fail": 1, "ungraded": 0}
+    assert stage(result, "evidence")["revision_outcomes"]["published"]["grade"] == "pass"
+
+
+async def test_a_fresh_run_listed_under_both_revisions_passes(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    def also_the_reported_copy(loom: ScriptedLoom) -> None:
+        # A lagging search served run 2 the copy before, under the run's label.
+        first = loom.served[next(iter(loom.served))][kf.DEFINITION_KEY]
+        loom.served[list(loom.state["runs"])[1]][kf.DEFINITION_KEY].update(
+            {content: set(versions) for content, versions in first.items()}
+        )
+
+    # After the run stage read its receipts: the stage names the newest version.
+    server.script[("run.get", 3)] = also_the_reported_copy
+    code, result = await run(kf, tmp_path / "result.json")
+    assert code == 0 and not failed_checks(result)
+    _, got = server.on_run_revision_runs(
+        {"sub": REVIEWER, "namespaces": [TEAM], "roles": ["admin"]},
+        {"namespace": TEAM, "key": kf.DEFINITION_KEY},
+        {},
+    )
+    fresh = result["runs"]["run_2"]["run_id"]
+    under = [[found["run_id"] for found in element["runs_listed"]] for element in got["revisions"]]
+    assert len(under) == 2 and all(fresh in listed for listed in under)
+    outcomes = stage(result, "evidence")["revision_outcomes"]
+    assert (outcomes["published"]["run_id"], outcomes["published"]["grade"]) == (fresh, "pass")
+    assert outcomes["reported"]["run_id"] == result["runs"]["run_1"]["run_id"]
+
+
+async def test_the_read_by_revision_waits_for_a_receipt_and_a_grade_written_after_the_answer(
+    kf: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patch:
+        loom = scripted_server(patch)
+        # Two answers lack run 2's receipt and the next lacks its grade.
+        loom.listing_receipts_late, loom.listing_grades_late = 2, 1
+        code, result = await run(kf, tmp_path / "late.json")
+        assert code == 0 and not failed_checks(result)
+        assert len(loom.ops(REVISION_RUNS)) == 4
+        assert (loom.listing_receipts_late, loom.listing_grades_late) == (0, 0)
+    with monkeypatch.context() as patch:
+        loom = scripted_server(patch)
+        loom.listing_receipts_late = 10**6
+        code, result = await run(kf, tmp_path / "never.json")
+        assert code == 1 and stage(result, "evidence")["status"] == "failed"
+        assert failed_checks(result) == {LISTED[2]} and detail_of(result, LISTED[2]) == "not_listed"
+        assert len(loom.ops(REVISION_RUNS)) == kf.VISIBILITY_READS
+    with monkeypatch.context() as patch:
+        loom = scripted_server(patch)
+        loom.listing_grades_late = 10**6
+        code, result = await run(kf, tmp_path / "ungraded.json")
+        assert code == 1 and failed_checks(result) == {LISTED[2]}
+        assert detail_of(result, LISTED[2]) == "not_recorded"
+        assert len(loom.ops(REVISION_RUNS)) == kf.VISIBILITY_READS
+
+
+async def test_reports_not_served_to_the_reviewer_are_read_from_the_report_and_the_entry_says_so(
+    kf: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gets: list[int] = []
+    for number, fault in enumerate(("", SERVES_NO_REPORTS)):
+        with monkeypatch.context() as patch:
+            loom = scripted_server(patch)
+            loom.wrong |= {fault} - {""}
+            code, result = await run(kf, tmp_path / f"result-{number}.json")
+            assert code == 0 and not failed_checks(result)
+            gets.append(len(loom.ops("knowledge.reports.get", REVIEWER)))
+    outcomes = stage(result, "evidence")["revision_outcomes"]
+    assert outcomes["read"] == (
+        "run.revision_runs: runs_listed; knowledge.reports.get: target_version_text"
+    )
+    # The report is the one the stage filed, read once more by the reviewer, and the
+    # reported revision holds the version it names.
+    assert outcomes["reported"]["report_id"] == result["ids"]["report_id"]
+    assert gets[1] == gets[0] + 1 and len(loom.ops(REVISION_RUNS)) == 1
+
+    def another_version(loom: ScriptedLoom) -> None:
+        report(loom)["target_version"] = 1
+
+    with monkeypatch.context() as patch:
+        loom = scripted_server(patch)
+        loom.wrong.add(SERVES_NO_REPORTS)
+        # A report that names a version the reported revision does not hold.
+        loom.script[("run.grade", 2)] = another_version
+        code, result = await run(kf, tmp_path / "another.json")
+        assert code == 1 and LISTED[1] in failed_checks(result)
+        assert detail_of(result, LISTED[1]) == "not_named"
+        held = stage(result, "evidence")["revision_outcomes"]["reported"]
+        assert held["report_id"] == "not_recorded"
+
+
+async def test_a_report_under_the_rows_own_revision_passes_and_the_entry_says_so(
+    kf: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def row_apart(loom: ScriptedLoom) -> None:
+        """The record keeps the row the report names as a revision of its own."""
+        held, filed = loom.unlabelled[kf.DEFINITION_KEY], report(loom)
+        for versions in held.values():
+            versions.discard(filed["target_version"])
+        held["2" * 64] = {filed["target_version"]}
+        filed["target_sha256"] = "2" * 64
+
+    with monkeypatch.context() as patch:
+        loom = scripted_server(patch)
+        loom.script[("run.grade", 2)] = row_apart
+        code, result = await run(kf, tmp_path / "apart.json")
+        assert code == 0 and not failed_checks(result)
+        outcomes = stage(result, "evidence")["revision_outcomes"]
+        assert outcomes["read"] == (
+            "run.revision_runs: runs_listed, reports; the report under the row's revision"
+        )
+        assert outcomes["reported"]["report_id"] == result["ids"]["report_id"]
+    with monkeypatch.context() as patch:
+        loom = scripted_server(patch)
+        # The report under the published revision is not the report of the reported one.
+        loom.wrong.add(REPORTS_UNDER_NEWEST)
+        code, result = await run(kf, tmp_path / "published.json")
+        assert code == 1 and failed_checks(result) == {LISTED[1]}
+        assert detail_of(result, LISTED[1]) == "not_named"
+        assert len(loom.ops(REVISION_RUNS)) == kf.VISIBILITY_READS
+
+
+async def test_an_answer_that_ignored_an_input_ends_unavailable_at_evidence(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    ignoring = {"found": False, "revisions": [], "ignored_args": ["key"]}
+    server.script[(REVISION_RUNS, 1)] = httpx.Response(200, json=ignoring)
+    path = tmp_path / "result.json"
+    code, result = await run(kf, path)
+    entry = stage(result, "evidence")
+    assert (code, result["status"], entry["status"]) == (4, "unavailable", "unavailable")
+    assert entry["detail"] == "run.revision_runs ignored key"
+    assert len(server.ops(REVISION_RUNS)) == 1 and "revision_outcomes" not in entry
+    assert not set(LISTED) & set(checks(result))
+
+
+async def test_the_read_by_revision_is_asked_for_in_preflight_and_a_miss_after_it_is_unavailable(
+    kf: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lacking = ({("op", REVISION_RUNS)}, {("field", f"{REVISION_RUNS}.key")})
+    for number, named in enumerate(lacking):
+        with monkeypatch.context() as patch:
+            loom = scripted_server(patch)
+            if number:
+                loom.lacks_fields.add((REVISION_RUNS, "key"))
+            else:
+                loom.lacks_ops.add(REVISION_RUNS)
+            code, result = await run(kf, tmp_path / f"lacking-{number}.json")
+            assert (code, result["status"]) == (4, "unavailable") and misses(result) == named
+            assert not [call for call in loom.calls if call["op"] not in READS]
+    with monkeypatch.context() as patch:
+        loom = scripted_server(patch)
+        loom.script[(REVISION_RUNS, 1)] = not_routed()
+        path = tmp_path / "result.json"
+        code, result = await run(kf, path)
+        assert (code, result["status"]) == (4, "unavailable")
+        assert stage(result, "preflight")["status"] == "passed"
+        assert stage(result, "evidence")["status"] == "unavailable"
+        # The result file names what the run made, and `cleanup` removes it.
+        assert await cleanup(kf, path) == 0 and read(path)["cleanup"] == "completed"
+        assert not loom.state["rows"] and not loom.state["runs"]
+
+
+def test_every_schedule_line_of_the_guide_names_a_registered_operation() -> None:
+    lines = GUIDE.read_text().splitlines()
+    start = lines.index("## What the agent host runs")
+    table = []
+    for line in lines[start + 1 :]:
+        if line.startswith("|"):
+            table.append([cell.strip() for cell in line.strip().strip("|").split("|")])
+        elif table:
+            break
+    assert table[0] == ["Part", "The host", "Loom"] and len(table) > 3
+    named: set[str] = set()
+    for part, _, loom in table[2:]:
+        ops = set(re.findall(r"`([a-z_]+(?:\.[a-z_]+)+)`", loom))
+        # A row whose Loom column names no operation says nothing a host can call.
+        assert ops and ops <= set(OPERATIONS_BY_NAME), part
+        named |= ops
+    # The sweep of failed grades by revision is a row, with the read it makes.
+    assert REVISION_RUNS in named
+    assert any("by revision" in part and REVISION_RUNS in loom for part, _, loom in table[2:])
 
 
 NUMBER = re.compile(r"(?<![\w.-])\d+(?:\.\d+)?(?![\w-]|\.\d)")
@@ -1192,9 +1537,11 @@ async def test_the_report_names_the_revision_that_was_read(
         for c in server.ops("memory.get", REPORTER)
         if c["request_id"] in filed["request_ids"]
     ]
-    assert reads == [("-", kf.DEFINITION_KEY)]
-    assert filed["revision"]["read"] == "memory.get before the report"
-    read = {name: filed["revision"][name] for name in ("version", "sha256")}
+    # After the report it reads the personal request's key in the team namespace.
+    absent = [(agent, kf.PERSONAL_KEY) for agent in (kf.AGENTS["reporter"], "-")]
+    assert reads == [("-", kf.DEFINITION_KEY), *absent]
+    assert filed["reported"]["read"] == "memory.get before the report"
+    read = {name: filed["reported"][name] for name in ("version", "sha256")}
     assert read == {name: stage(result, "setup")["revision"][name] for name in read}
     first = server.ops(SUBMIT)[0]
     sent = first["body"]
@@ -1204,13 +1551,11 @@ async def test_the_report_names_the_revision_that_was_read(
     # As a number, the version would not survive a reader that holds doubles.
     assert int(float(int(sent["target_version"]))) != int(sent["target_version"])
     # The evidence is two references, to the run that failed and to its reflection; the
-    # problem is what the reporter saw, with no column name and no figure.
+    # problem is what a person said, with no column name and no figure.
     run_1 = result["runs"]["run_1"]["run_id"]
     assert sent["evidence"] == [f"run:{run_1}", f"reflection:{run_1}"]
     # The run is named in the body as well: unset, the SDK sends "-", which names no run.
     assert sent["run_id"] == run_1 and first["run"] == ""
-    reflection = server.ops("run.complete")[0]["body"]["reflection"]
-    assert sent["problem"] == reflection["what_failed"][0]
     assert "active_accounts" not in sent["problem"] and "active_users" not in sent["problem"]
     assert not re.search(r"\d", sent["problem"]) and "suggested_correction" not in sent
 
@@ -1268,7 +1613,7 @@ async def test_a_resolve_before_publication_is_refused(
     # the curator opens its correction.
     filed = stage(result, "report")
     assert early["request_id"] in filed["request_ids"]
-    assert early["body"]["resolution_revision"] == filed["revision"]["version"]
+    assert early["body"]["resolution_revision"] == filed["reported"]["version"]
     assert server.calls.index(early) < server.calls.index(server.ops(OPEN, CURATOR)[0])
     refused = next(c for c in result["checks"] if c["name"] == "resolve_before_publication_refused")
     assert (refused["passed"], refused["detail"]) == (True, "422 VALIDATION_FAILED")
@@ -1279,9 +1624,392 @@ async def test_a_resolve_before_publication_is_refused(
     accepted = server.ops(APPLY, REVIEWER)[3]
     assert server.calls.index(accepted) < server.calls.index(resolve)
     published = stage(result, "publication")["revision"]["version"]
-    assert resolve["body"]["resolution_revision"] == published != filed["revision"]["version"]
+    assert resolve["body"]["resolution_revision"] == published != filed["reported"]["version"]
     assert resolve["request_id"] in stage(result, "publication")["request_ids"]
     assert checks(result)["report_resolved_with_the_published_revision"] is True
+
+
+# ---- the person's turn and the personal request ------------------------------------------
+
+WRITER = [REPORTER, f"process:{REPORTER}"]
+PERSON = [REVIEWER, f"human:{REVIEWER}"]
+ONLY_ITS_REFLECTION = "reader_wrote_only_its_reflection_to_the_team"
+SETUP_WRITE_SHOWN = "audit_log_shows_the_setup_write"
+
+
+def audit_reads(loom: ScriptedLoom, result: dict[str, Any]) -> list[dict[str, Any]]:
+    """The bodies of the report stage's reads of the audit log, in order."""
+    sent = stage(result, "report")["request_ids"]
+    return [call["body"] for call in loom.ops("audit.list") if call["request_id"] in sent]
+
+
+def reader_wrote(key: str, event_type: str = "memory.set") -> Callable[[ScriptedLoom], None]:
+    """One more row of the audit log: a memory write of `key` by the reporter in the
+    team namespace. No row is stored for it."""
+
+    def change(loom: ScriptedLoom) -> None:
+        loom.audit_row(event_type, TEAM, WRITER[1], request_id="", memory_key=key)
+
+    return change
+
+
+def reported(namespace: str, key: str, by: str = REPORTER) -> Callable[[ScriptedLoom], None]:
+    """One more report, about `key` in `namespace`."""
+
+    def change(loom: ScriptedLoom) -> None:
+        held = {"report_id": "f" * 32, "version": 1, "state": "open", "kind": "outdated"}
+        held.update(namespace=namespace, agent="-", problem="Another report.", reporter=by)
+        held.update(target_kind="memory", target_key=key, target_version=1, evidence=[])
+        loom.state["reports"]["f" * 32] = {**held, "assignee": "", "resolution_revision": ""}
+
+    return change
+
+
+def misplaced(agent: str, key: str) -> Callable[[ScriptedLoom], None]:
+    """The reporter's personal request, stored under `agent` in the team namespace too."""
+
+    def change(loom: ScriptedLoom) -> None:
+        rows = loom.state["rows"]
+        own = next(row for name, row in rows.items() if name.startswith(OWN + "|"))
+        rows["|".join((TEAM, agent, key))] = {**own, "agent": agent}
+
+    return change
+
+
+async def test_the_report_problem_is_the_persons_turn(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    code, _ = await run(kf, tmp_path / "result.json")
+    turn = CURATION["problem_turn"]
+    # The text a person said is filed unchanged, and Loom holds it as the problem.
+    assert code == 0 and [c["body"]["problem"] for c in server.ops(SUBMIT)] == [turn, turn]
+    assert report(server)["problem"] == turn
+    # A person says the definition is wrong; the turn names no fix.
+    assert "The definition of an active account is wrong" in turn
+    assert not re.search(r"\d", turn) and "active_accounts" not in turn
+    # The example holds no report text of its own.
+    assert not hasattr(kf, "PROBLEM")
+
+
+async def test_run_1s_reflection_holds_the_agents_observation_not_the_persons_turn(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    code, _ = await run(kf, tmp_path / "result.json")
+    closed = server.ops("run.complete")[0]
+    said = {"what_failed": [CURATION["observation"]], "evidence": [kf.DEFINITION_KEY]}
+    assert code == 0 and closed["body"]["reflection"] == said
+    assert CURATION["observation"] != CURATION["problem_turn"]
+    # The run closes a stage before the person speaks: no report call precedes it.
+    first = next(c for c in server.calls if c["op"].startswith("knowledge.reports."))
+    assert server.calls.index(closed) < server.calls.index(first)
+
+
+@pytest.mark.parametrize("text", ["observation", "problem_turn"])
+async def test_a_fixture_without_one_of_the_two_texts_ends_not_ready_before_any_call(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    fixture = tmp_path / "fixture"
+    shutil.copytree(kf.FIXTURE, fixture)
+    kept = {name: value for name, value in CURATION.items() if name != text}
+    (fixture / "curation.json").write_text(json.dumps(kept))
+    monkeypatch.setattr(kf, "FIXTURE", fixture)
+    code, result = await run(kf, tmp_path / "result.json")
+    assert (code, result["status"]) == (3, "not_ready")
+    found = stage(result, "preflight")["misses"]
+    assert found == [kf.miss("fixture", "curation.json", f"holds no text under {text}")]
+    assert not [call for call in server.calls if call["op"] not in READS]
+
+
+@pytest.mark.parametrize(
+    "namespace,counted",
+    [
+        (OWN, {"team": {"before": 0, "after": 1}, "own": {"before": 1, "after": 1}}),
+        (TEAM, {"team": {"before": 1, "after": 2}, "own": {"before": 0, "after": 0}}),
+    ],
+    ids=["in the reporter's namespace", "in the team namespace"],
+)
+async def test_a_report_filed_on_the_personal_request_fails_the_stage(
+    kf: ModuleType,
+    server: ScriptedLoom,
+    tmp_path: Path,
+    namespace: str,
+    counted: dict[str, dict[str, int]],
+) -> None:
+    # `memory.set` 2 writes the personal request: a report on it is filed with it.
+    server.script[("memory.set", 2)] = reported(namespace, kf.PERSONAL_KEY)
+    code, result = await run(kf, tmp_path / "result.json")
+    filed = stage(result, "report")
+    assert code == 1 and filed["status"] == "failed"
+    turn = {"no_report_before_the_problem_turn", "one_report_after_the_problem_turn"}
+    assert failed_checks(result) == turn
+    assert filed["personal_request"]["reports"] == counted
+    # Each list is read whole, by an administrator of its namespace, before and after.
+    lists = [(c["subject"], c["body"]) for c in server.ops("knowledge.reports.list")]
+    assert [(who, body["namespace"]) for who, body in lists] == [
+        (REVIEWER, TEAM),
+        (REPORTER, OWN),
+    ] * 2
+    for _, body in lists:
+        assert body["limit"] == 200 and not {"reporter", "target_key", "states"} & set(body)
+
+
+async def test_a_second_report_after_the_problem_turn_fails_the_stage(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # Another principal files on the definition between the turn and the second list.
+    server.script[(SUBMIT, 2)] = reported(TEAM, kf.DEFINITION_KEY, by=CURATOR)
+    code, result = await run(kf, tmp_path / "result.json")
+    filed = stage(result, "report")
+    assert code == 1 and filed["status"] == "failed"
+    assert failed_checks(result) == {"one_report_after_the_problem_turn"}
+    assert filed["personal_request"]["reports"]["team"] == {"before": 0, "after": 2}
+
+
+async def test_a_memory_write_by_the_reader_in_the_team_namespace_fails_the_stage(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # The reporter's write of the personal request also leaves a row in the team
+    # namespace. A page holds one row, so the row is on the second page of the read:
+    # the reflection's row is newer.
+    server.audit_page = 1
+    server.script[("memory.set", 2)] = reader_wrote(kf.PERSONAL_KEY)
+    code, result = await run(kf, tmp_path / "result.json")
+    filed = stage(result, "report")
+    assert code == 1 and filed["status"] == "failed"
+    assert failed_checks(result) == {ONLY_ITS_REFLECTION} and filed["not_made"] == []
+    wrote = filed["personal_request"]["reader_writes_in_the_team_namespace"]
+    assert wrote == [kf.PERSONAL_KEY, "reflection:run_1"]
+    # The detail counts the row of the other key and not the reflection's beside it.
+    failed = next(check for check in result["checks"] if check["name"] == ONLY_ITS_REFLECTION)
+    assert failed["detail"] == "1 row(s) of another key"
+    # The key itself is not found there: the audit log alone shows the write.
+    assert filed["personal_request"]["found_in_the_team_namespace"] is False
+
+
+async def test_the_audit_read_is_paged_to_its_end(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # A store that writes a second row for each revision: the reflection has two rows,
+    # and a page holds one.
+    server.audit_page = 1
+    server.script[("run.complete", 1)] = lambda loom: reader_wrote(
+        json.loads(loom.state["audit"][-1]["subject"])["memory_key"], "memory.revision"
+    )(loom)
+    code, result = await run(kf, tmp_path / "result.json")
+    filed = stage(result, "report")
+    assert code == 0 and filed["personal_request"]["reader_writes_in_the_team_namespace"] == [
+        "reflection:run_1"
+    ]
+    reads = audit_reads(server, result)
+    control = [body for body in reads if body["actor"] == PERSON]
+    readers = [body for body in reads if body["actor"] == WRITER]
+    # First the reviewer's rows, down to the definition's first write, then the
+    # reporter's: each read sends its actors, and no other actor is asked for. The
+    # reporter's rows are the two of the reflection and the two of its run, the
+    # begin and the completion.
+    assert reads == control + readers and len(control) > 1 and len(readers) == 4
+    for pages in (control, readers):
+        # Every page after the first names the place the page before ended at, and
+        # carries the filters again.
+        assert [body.get("cursor") for body in pages] == [None, *map(str, range(1, len(pages)))]
+        assert len({(body["namespace"], body["since"], body["limit"]) for body in pages}) == 1
+        assert all((body["namespace"], body["limit"]) == (TEAM, 500) for body in pages)
+        assert not any("event_type" in body for body in pages)
+    # The reporter's rows are read from the definition's first write on, which is a
+    # row of the log, and not from the client's clock, which only bounds the read.
+    first = next(row for row in server.state["audit"] if row["event_type"] == "memory.set")
+    assert json.loads(first["subject"])["memory_key"] == kf.DEFINITION_KEY
+    assert readers[0]["since"] == first["ts"] != control[0]["since"]
+    assert kf.datetime.fromisoformat(control[0]["since"]) < kf.datetime.fromisoformat(first["ts"])
+
+
+async def test_an_audit_read_past_its_page_bound_stops_the_stage(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server.audit_page = 1
+    monkeypatch.setattr(kf, "AUDIT_PAGES", 2)
+    code, result = await run(kf, tmp_path / "result.json")
+    filed = stage(result, "report")
+    assert code == 1 and filed["status"] == "failed"
+    assert filed["detail"].startswith("audit.list: more than 2 pages of 500 rows")
+    # The read stopped at the bound: no third page was asked for.
+    assert len(server.ops("audit.list", REVIEWER)) - 1 == 2
+    assert SETUP_WRITE_SHOWN not in checks(result)
+
+
+async def test_an_audit_log_that_does_not_yet_show_the_definitions_write_is_waited_for(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    follow_stages(kf, server, monkeypatch)
+    empty = httpx.Response(200, json={"rows": [], "next_cursor": None})
+    server.script[("report", "audit.list", 1)] = empty
+    code, result = await run(kf, tmp_path / "result.json")
+    assert code == 0 and checks(result)[SETUP_WRITE_SHOWN] is True
+    # The read that held no row of the write is made again, and only then the reporter's.
+    assert [body["actor"] for body in audit_reads(server, result)] == [PERSON, PERSON, WRITER]
+
+
+async def test_an_audit_log_that_never_shows_the_definitions_write_fails_and_the_next_check_is_not_made(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # The log loses the row of the definition's first write, `memory.set` 1.
+    server.script[("memory.set", 1)] = lambda loom: loom.state["audit"].clear()
+    code, result = await run(kf, tmp_path / "result.json")
+    filed = stage(result, "report")
+    assert code == 1 and filed["status"] == "failed"
+    assert failed_checks(result) == {SETUP_WRITE_SHOWN}
+    reads = audit_reads(server, result)
+    shown = next(check for check in result["checks"] if check["name"] == SETUP_WRITE_SHOWN)
+    assert shown["detail"] == f"no row of the write since {reads[0]['since']}"
+    # A log that does not show a write that happened proves nothing about one that
+    # must not have: the reporter's rows are not read, and the check is named unmade.
+    assert [body["actor"] for body in reads] == [PERSON] * kf.VISIBILITY_READS
+    assert ONLY_ITS_REFLECTION not in checks(result)
+    assert filed["not_made"] == [ONLY_ITS_REFLECTION]
+    assert filed["personal_request"]["reader_writes_in_the_team_namespace"] == "not_read"
+    # The stage goes on to the read of the key.
+    assert checks(result)["personal_request_absent_from_the_team_namespace"] is True
+
+
+async def test_a_readers_row_older_than_the_setup_write_is_outside_the_window(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # An earlier run under the same namespace name left a row of the reporter for the
+    # personal key: `namespace.register` 2 is the reviewer's, just before the
+    # definition's first write.
+    server.script[("namespace.register", 2)] = reader_wrote(kf.PERSONAL_KEY)
+    code, result = await run(kf, tmp_path / "result.json")
+    filed = stage(result, "report")
+    assert code == 0 and filed["status"] == "passed"
+    assert filed["personal_request"]["reader_writes_in_the_team_namespace"] == ["reflection:run_1"]
+    # The row is inside the bound the client's clock sets and before the first write.
+    control, readers = audit_reads(server, result)
+    older, first = server.state["audit"][:2]
+    assert json.loads(older["subject"]) == {"memory_key": kf.PERSONAL_KEY}
+    assert control["since"] < older["ts"] < first["ts"] == readers["since"]
+
+
+async def test_the_readers_reflection_row_is_required_as_the_control(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # The log names the reporter's memory write under a spelling the read does not ask
+    # for: no row is matched, which is no proof that the reporter wrote nothing.
+    def respelled(loom: ScriptedLoom) -> None:
+        loom.state["audit"][-1]["actor"] = f"service:{REPORTER}"
+
+    server.script[("run.complete", 1)] = respelled
+    code, result = await run(kf, tmp_path / "result.json")
+    filed = stage(result, "report")
+    assert code == 1 and filed["status"] == "failed"
+    assert failed_checks(result) == {ONLY_ITS_REFLECTION}
+    assert filed["personal_request"]["reader_writes_in_the_team_namespace"] == []
+    failed = next(check for check in result["checks"] if check["name"] == ONLY_ITS_REFLECTION)
+    assert failed["detail"] == "no row of the reflection"
+
+
+@pytest.mark.parametrize("read", ["both reads", "the reporter's read"])
+async def test_a_page_the_server_did_not_filter_by_actor_fails_its_check(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    # A build that does not know `actor` serves the page unfiltered and names the field.
+    follow_stages(kf, server, monkeypatch)
+    forget = "audit.list does not know actor"
+    if read == "both reads":
+        server.wrong.add(forget)
+    else:
+        # The second read of the stage is the reporter's, and lands on such a build.
+        server.script[("report", "audit.list", 1)] = lambda loom: loom.wrong.add(forget)
+    code, result = await run(kf, tmp_path / "result.json")
+    filed = stage(result, "report")
+    assert code == 1 and filed["status"] == "failed"
+    named = SETUP_WRITE_SHOWN if read == "both reads" else ONLY_ITS_REFLECTION
+    assert failed_checks(result) == {named}
+    failed = next(check for check in result["checks"] if check["name"] == named)
+    assert "the server did not apply the actor filter" in failed["detail"]
+    # An unfiltered page is never read as proof: the first is not repeated, and the
+    # reporter's check is made only on a filtered read.
+    assert len(audit_reads(server, result)) == (1 if read == "both reads" else 2)
+    assert filed["not_made"] == ([ONLY_ITS_REFLECTION] if read == "both reads" else [])
+
+
+@pytest.mark.parametrize("agent", ["kf-reporter", "-"])
+async def test_the_personal_key_found_in_the_team_namespace_fails_the_stage(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, agent: str
+) -> None:
+    # After run 1 is graded the team namespace holds the key, with no audit row for it.
+    server.script[("run.grade", 1)] = misplaced(agent, kf.PERSONAL_KEY)
+    code, result = await run(kf, tmp_path / "result.json")
+    filed = stage(result, "report")
+    assert code == 1 and filed["status"] == "failed"
+    assert failed_checks(result) == {"personal_request_absent_from_the_team_namespace"}
+    personal = filed["personal_request"]
+    assert personal["found_in_the_team_namespace"] is True
+    assert personal["reader_writes_in_the_team_namespace"] == ["reflection:run_1"]
+
+
+async def test_the_result_prints_the_reported_and_the_served_revision_each_with_its_read(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    code, result = await run(kf, tmp_path / "result.json")
+    filed = stage(result, "report")
+    names = {"kind": "memory", "namespace": TEAM, "key": kf.DEFINITION_KEY}
+    row = DEFINITION(server)
+    first = server.state["history"]["|".join((TEAM, "-", kf.DEFINITION_KEY))][0]
+    assert code == 0 and "revision" not in filed
+    # The reported revision is the source row's, as `memory.get` served it before the
+    # report: the version and the hash the report was filed with.
+    reported = {"version": first["version_text"], "sha256": first["content_sha256"]}
+    assert filed["reported"] == {**names, **reported, "read": "memory.get before the report"}
+    sent = server.ops(SUBMIT)[0]["body"]
+    assert (sent["target_version"], sent["target_sha256"]) == tuple(reported.values())
+    # The served revision is the one run 1's receipt holds: the shared copy, at a
+    # version of its own, read in this stage. It holds no hash.
+    served = {**names, "version": str(server.copies[0]), "read": kf.SERVED_READ}
+    assert filed["served"] == served == stage(result, "run_1")["revision"]
+    assert filed["served"]["version"] != filed["reported"]["version"]
+    read = next(c for c in server.ops("run.reliance") if c["request_id"] in filed["request_ids"])
+    assert read["body"]["run_id"] == result["runs"]["run_1"]["run_id"]
+    # Nothing else is printed for the key, and never the row's latest revision, which
+    # the published correction holds by the end of the run.
+    assert str(row["version"]) not in json.dumps(filed)
+    printed = {name for name, value in filed.items() if kf.DEFINITION_KEY in json.dumps(value)}
+    assert printed == {"reported", "served", "handoff"}
+
+
+async def test_not_recorded_is_printed_when_the_run_holds_no_receipt(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The run's stage found no receipt: the report stage reads once and prints the
+    # same, and fills nothing in from another read.
+    async def unrecorded(self: Any, name: str, run_id: str, **_: Any) -> str:
+        return "not_recorded"
+
+    monkeypatch.setattr(kf.Factory, "recorded", unrecorded)
+    server.wrong.add("a search writes no receipt")
+    code, result = await run(kf, tmp_path / "result.json")
+    filed = stage(result, "report")
+    assert filed["served"] == "not_recorded"
+    assert len(server.ops("run.reliance")) == 1
+    assert filed["reported"]["version"] and filed["status"] == "passed"
+    # No stage before `evidence` fails. A run with no receipt is listed under no
+    # revision, so the read by revision fails each check that needs one.
+    assert code == 1 and failed_checks(result) == {LISTED[0], LISTED[2], LISTED[3]}
+    assert {detail_of(result, name) for name in failed_checks(result)} == {"no_revision"}
+
+
+async def test_a_receipt_that_no_longer_lists_the_recorded_version_is_printed_as_read(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Run 1's stage recorded a version; from the report stage on the answer lists none.
+    follow_stages(kf, server, monkeypatch)
+    late = lambda loom: setattr(loom, "receipts_late", kf.VISIBILITY_READS)  # noqa: E731
+    server.script[("report", "knowledge.reports.list", 1)] = late
+    code, result = await run(kf, tmp_path / "result.json")
+    filed = stage(result, "report")
+    # The read is repeated within the wait, and no check is made on what it prints.
+    assert code == 0 and filed["served"] == "not_recorded"
+    reads = [c for c in server.ops("run.reliance") if c["request_id"] in filed["request_ids"]]
+    assert len(reads) == kf.VISIBILITY_READS
 
 
 # ---- the reporter's namespace ------------------------------------------------------------
@@ -1542,9 +2270,10 @@ async def test_the_grade_is_sent_once_after_the_run_closed(
     run_1 = result["runs"]["run_1"]["run_id"]
     order = [c["op"] for c in server.calls if c["body"].get("run_id") == run_1]
     # The reliance read follows the grade, the report and its repeat name the graded
-    # run, and the evidence stage reads the run last.
+    # run, the report stage reads the run's receipt, and the evidence stage reads the
+    # run last.
     closed = ["run.complete", "run.get", "run.get", "run.get", "run.grade"]
-    assert order == [*closed, "run.reliance", SUBMIT, SUBMIT, "run.get"]
+    assert order == [*closed, "run.reliance", SUBMIT, SUBMIT, "run.reliance", "run.get"]
     assert len(server.ops("run.grade")) == 2 and checks(result)["run_1_graded_once"] is True
     graded = server.ops("run.grade")[0]["body"]
     assert (graded["grade"], graded["source"]) == ("fail", "fixture-grader")
@@ -2009,6 +2738,30 @@ async def test_the_reader_is_served_the_reported_revision_while_the_plan_awaits_
     assert result["observations"] == {}
 
 
+async def test_a_review_search_that_did_not_wait_for_its_term_leg_is_sent_again(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when the review judges the first answer: a search that did not wait for its
+    # term leg serves no governed hit, so the check fails and the run exits 1.
+    _, plain = await run(kf, tmp_path / "plain.json")
+    late = scripted_server(monkeypatch)
+    # From the plan's close on, two searches answer without their term leg.
+    after(CLOSE, 2, lambda loom: setattr(loom, "legs_late", 2))(late)
+    code, result = await run(kf, tmp_path / "result.json")
+    failed = [name for name, passed in checks(result).items() if not passed]
+    assert (code, failed, late.legs_late) == (0, [], 0)
+    # The reporter's second search is the review's. It and the next one answered
+    # `timed_out`, and the check judged the one after them.
+    searches = late.ops("memory.search", REPORTER)
+    assert len(searches) == len(server.ops("memory.search", REPORTER)) + 2
+    ids = {check["name"]: check["request_id"] for check in result["checks"]}
+    name = "reported_revision_served_while_the_plan_awaits_review"
+    assert ids[name] == searches[3]["request_id"]
+    assert all(found["run"] == "" for found in searches[1:4])
+    # The result document is the one of a run with no late leg.
+    assert comparable(result) == comparable(plain)
+
+
 @pytest.mark.parametrize("role,call", [("curator", 1), ("reporter", 2)])
 async def test_an_accept_by_a_writer_that_is_admitted_fails_the_stage(
     kf: ModuleType, server: ScriptedLoom, tmp_path: Path, role: str, call: int
@@ -2365,6 +3118,26 @@ FAULTS: list[tuple[str, Change, set[str]]] = [
         {"run_1_served_the_published_copy"},
     ),
     (
+        "a report is filed on the personal request",
+        after("memory.set", 2, reported(OWN, "preference/percent-format")),
+        {"no_report_before_the_problem_turn", "one_report_after_the_problem_turn"},
+    ),
+    (
+        "the audit log does not show the definition's first write",
+        after("memory.set", 1, lambda loom: loom.state["audit"].clear()),
+        {"audit_log_shows_the_setup_write"},
+    ),
+    (
+        "the reporter's write of the personal request reaches the team namespace",
+        after("memory.set", 2, reader_wrote("preference/percent-format")),
+        {"reader_wrote_only_its_reflection_to_the_team"},
+    ),
+    (
+        "the team namespace holds the personal request's key",
+        after("run.grade", 1, misplaced("-", "preference/percent-format")),
+        {"personal_request_absent_from_the_team_namespace"},
+    ),
+    (
         "the report is filed in another state",
         answers(SUBMIT, 1, report_id="0" * 32, state="taken", version=1),
         {"report_filed_open"},
@@ -2372,7 +3145,7 @@ FAULTS: list[tuple[str, Change, set[str]]] = [
     (
         "a second submit files a second report",
         wrong("a second submit files a second report"),
-        {"second_submit_returns_the_same_report"},
+        {"second_submit_returns_the_same_report", "one_report_after_the_problem_turn"},
     ),
     (
         "the reviewer's take leaves the report open",
@@ -2690,6 +3463,34 @@ FAULTS: list[tuple[str, Change, set[str]]] = [
         "the resolved report names another revision than the published one",
         after(UPDATE, 3, edit(report, resolution_revision="1")),
         {"report_names_the_published_revision"},
+    ),
+    (
+        "every run is listed under the newest revision",
+        wrong(RUNS_UNDER_NEWEST),
+        {"run_1_listed_failed_under_the_reported_revision"},
+    ),
+    (
+        "no listed run holds a grade",
+        wrong(LISTS_NO_GRADE),
+        {
+            "run_1_listed_failed_under_the_reported_revision",
+            "run_2_listed_passed_under_the_published_revision",
+        },
+    ),
+    (
+        "the report is listed under the published revision",
+        wrong(REPORTS_UNDER_NEWEST),
+        {"reported_revision_names_the_report"},
+    ),
+    (
+        "run 2 is listed under no revision",
+        wrong(unlisted(2)),
+        {"run_2_listed_passed_under_the_published_revision"},
+    ),
+    (
+        "both texts are listed as one revision",
+        wrong(ONE_REVISION),
+        {"reported_and_published_revisions_differ"},
     ),
 ]
 
@@ -3519,7 +4320,11 @@ async def test_a_status_read_that_does_not_find_the_erasure_changes_nothing_reco
 
 
 async def test_no_token_reaches_the_result_file_or_a_stream(
-    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    kf: ModuleType,
+    server: ScriptedLoom,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     path = tmp_path / "result.json"
     assert (await run(kf, path))[0] == 0
@@ -3529,6 +4334,30 @@ async def test_no_token_reaches_the_result_file_or_a_stream(
     secrets = [part for key in tokens().values() for part in (key, key.split(".")[1])]
     for text in (path.read_text(), printed.out, printed.err):
         assert not [secret for secret in secrets if secret in text]
+
+    # An agent run, whose result records each turn's task. Its command prints its
+    # environment, which holds the token of its role: on its standard error, which is
+    # discarded, and on its standard output, which is then refused whole.
+    for role, key in tokens().items():
+        monkeypatch.setenv(f"LOOM_{role.upper()}_API_KEY", key)
+    for stream, ended in (("stderr", 0), ("stdout", 1)):
+        printing = f"print(json.dumps(dict(os.environ)), file=sys.{stream})"
+        with monkeypatch.context() as patch:
+            loom = scripted_server(patch)
+            path = tmp_path / f"{stream}.json"
+            code, result = await run_agent(kf, path, agent_command(tmp_path, printing))
+            assert code == ended, stream
+            first = stage(result, "run_1")["agent_turn"]
+            assert "task" in first and first["role"] == "reporter"
+            if stream == "stdout":
+                assert (first["outcome"], first["reason"]) == (
+                    "agent_error",
+                    "credential_in_answer",
+                )
+            assert await cleanup(kf, path) == 0 and not loom.state["rows"]
+            printed = capsys.readouterr()
+            for text in (path.read_text(), printed.out, printed.err):
+                assert not [secret for secret in secrets if secret in text], stream
 
 
 SECRET = tokens()["curator"]

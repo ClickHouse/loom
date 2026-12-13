@@ -54,7 +54,7 @@
       "alert": {
         "name": "code index content drift",
         "condition": "max(stale_share) > 0.05 for 3h",
-        "why": "Watermarks count commits walked, not rows refreshed: every lag can read 0 while function rows carry stale line numbers. The ingest worker reconciles hourly and heals up to LOOM_CODE_RECONCILE_HEAL_PER_PASS paths per pass, so an entry above that count for 3 h is drifting faster than repair (or the heal is failing), and positional answers (code.symbol lines, code.enclosing, grep shim) are wrong for those files. Fires at the chart's codeTierMinEntries entries and codeTierBehindRatio of the indexed entries."
+        "why": "Watermarks count commits walked, not rows refreshed: every lag can read 0 while function rows carry stale line numbers. The ingest worker reconciles hourly and heals up to LOOM_CODE_RECONCILE_HEAL_PER_PASS paths per pass, so an entry above that count for 3 h is drifting faster than repair (or the heal is failing), and positional answers (code.symbol lines, code.enclosing, grep shim) are wrong for those files. LoomCodeContentDrift fires at the chart's codeTierMinEntries entries and codeTierBehindRatio of the indexed entries."
       }
     },
     {
@@ -141,7 +141,7 @@
       "alert": {
         "name": "code worker failing",
         "condition": "max(Value) >= 3 for 10m",
-        "why": "The supervisor only logs a DEGRADED line at three failures; this is the same signal as a page. Covers ingest, pr_history, scip apply/delta, summary, embed recovery."
+        "why": "The supervisor only logs a DEGRADED line at three failures; LoomWorkerFailing reads the same streak, with no 10 minute hold. Covers ingest, pr_history, scip apply/delta, summary, embed recovery."
       }
     },
     {
@@ -150,6 +150,27 @@
       "chart": "bar",
       "source": "sql",
       "sql": "SELECT toDate(ts) AS d, countIf(action = 'shunt_hit') AS hits, countIf(action = 'shunt_pass') AS passes, sum(tokens_saved) AS tokens_saved FROM loom.code_search_outcome WHERE action IN ('shunt_hit', 'shunt_pass') AND ts > now() - INTERVAL 30 DAY GROUP BY d ORDER BY d"
+    },
+    {
+      "id": "hook_decisions",
+      "title": "Code hook decisions per day, by client",
+      "chart": "bar",
+      "source": "sql",
+      "sql": "SELECT toStartOfDay(ts) AS t, client, toString(decision) AS decision_name, count() AS events FROM loom.code_hook_events FINAL WHERE ts > now() - INTERVAL 14 DAY GROUP BY t, client, decision_name ORDER BY t SETTINGS do_not_merge_across_partitions_select_final = 1, use_skip_indexes_if_final_exact_mode = 0, optimize_move_to_prewhere_if_final = 1"
+    },
+    {
+      "id": "hook_answered_share",
+      "title": "Answered share of eligible calls per week, by client",
+      "chart": "line",
+      "source": "sql",
+      "sql": "SELECT toMonday(ts, 'UTC') AS t, client, countIf(decision = 'answered') AS answered, countIf(decision IN ('answered', 'no_full_answer')) AS eligible, round(answered / greatest(eligible, 1), 3) AS answered_share FROM loom.code_hook_events FINAL WHERE ts > now() - INTERVAL 56 DAY GROUP BY t, client ORDER BY t SETTINGS do_not_merge_across_partitions_select_final = 1, use_skip_indexes_if_final_exact_mode = 0, optimize_move_to_prewhere_if_final = 1"
+    },
+    {
+      "id": "trace_session_share",
+      "title": "Direct code calls with a session, by client",
+      "chart": "line",
+      "source": "sql",
+      "sql": "SELECT toStartOfDay(ts) AS t, client, round(countIf(session_id != '-') / count(), 3) AS attributed_share, count() AS calls FROM loom.code_search_trace WHERE ts > now() - INTERVAL 14 DAY AND origin NOT IN ('hook', 'worker') AND client NOT IN ('', 'dashboard') AND positionCaseInsensitive(consumer, 'bench') = 0 GROUP BY t, client ORDER BY t"
     },
     {
       "id": "outcome_loop",

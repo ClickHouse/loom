@@ -271,6 +271,7 @@ ROUTES: tuple[Route, ...] = (
             "memory.import_curated",
             "memory.pin",
             "memory.set",
+            "memory.user_corrections.accept",
             "procedure.add",
             "procedure.evolve",
             "procedure.fork",
@@ -299,6 +300,7 @@ ROUTES: tuple[Route, ...] = (
         (
             "memory.amend",
             "memory.append_batch",
+            "memory.apply_everywhere",
             "memory.consolidate_apply",
             "memory.copy_to",
             "memory.cross_promote",
@@ -376,9 +378,17 @@ ROUTES: tuple[Route, ...] = (
         "tombstones the head version it names and serves no earlier version in its place: allowed",
     ),
     Route(
+        ADDS_NOTHING,
+        ("memory.instructions_sync",),
+        "records which memories a repository's instruction files carry, so a session in that "
+        "repository is served them through its file instead of recall: allowed",
+    ),
+    Route(
         PERSON_ONLY,
         ("knowledge.corrections.apply", "memory.proposal_decide"),
-        "accepts a proposal or a correction plan: taken only from a signed-in person",
+        "accepts a proposal or a correction plan: taken only from a signed-in person, but for "
+        "a session memory its writer keeps where the namespace is its own, which the rule "
+        "does not cover",
     ),
 )
 
@@ -420,6 +430,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.query_history.list",
             "knowledge.reports.list",
             "knowledge.source.push_status",
+            "knowledge.source.worker_assign_preview",
             "knowledge.source.worker_preview",
             "knowledge.source.worker_profiles",
             "knowledge.source.worker_resources",
@@ -469,6 +480,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "code.calibrate",
             "code.coverage.unwatch",
             "code.coverage.watch",
+            "code.hook_events",
             "code.outcome",
             "code.refresh",
             "code.reindex",
@@ -478,6 +490,8 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "code.repo.set_access",
             "code.repo.set_documents",
             "code.repo.set_source",
+            "code.repo_group.delete",
+            "code.repo_group.set",
             "code.scip_ingest",
             "collection.budget_set",
             "collection.create",
@@ -493,6 +507,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "conversation.import",
             "conversation.save_message",
             "conversation.set_logging",
+            "conversation.undo_import",
             "conversation.unsave_message",
             "conversation.update",
             "cost.record_turns",
@@ -568,6 +583,9 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "memory.copy_rule.set",
             "memory.import_evidence",
             "memory.record.write",
+            "memory.user_corrections.decline",
+            "memory.user_corrections.dismiss",
+            "memory.user_corrections.undecline",
             "namespace.cancel_request",
             "namespace.delete",
             "namespace.join",
@@ -580,6 +598,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "ops.projection_failures.resolve",
             "ops.projection_failures.retry",
             "org.create",
+            "org.delete",
             "org.set_model_calls",
             "org.set_retention",
             "org.update",

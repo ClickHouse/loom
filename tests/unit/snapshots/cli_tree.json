@@ -236,6 +236,8 @@
             "limit",
             "commit",
             "paths_file",
+            "languages",
+            "contract_facets",
             "concurrency",
             "workers",
             "edges_second_pass",
@@ -416,6 +418,36 @@
            "type": null,
            "required": false,
            "help": "repair mode: re-ingest ONLY these repo-relative paths (one per line) at the branch tip; leaves the git_head watermark and cursor untouched",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--languages"
+           ],
+           "dest": "languages",
+           "action": "_StoreAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "server.cli.code_backfill:lane_languages",
+           "required": false,
+           "help": "repair mode over the files of these languages at the branch tip (csharp, php, kotlin, swift): re-reads rows indexed as text before this build parsed them, then runs the edge second pass over them; leaves the git_head watermark and cursor untouched. Pass --embed: every re-read chunk is new and needs a vector. Not with --paths-file, --limit or --contract-facets; exit 2 for any other value or a lane this build has no parser for",
+           "metavar": "LANG[,LANG]"
+          },
+          {
+           "option_strings": [
+            "--contract-facets"
+           ],
+           "dest": "contract_facets",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "repair mode over the files that carry contract facts (HTTP clients, IDL, package manifests and imports), then retires the contract facts of files the index no longer holds; leaves the git_head watermark and cursor untouched. Not with --paths-file, --limit or --languages",
            "metavar": null
           },
           {
@@ -3358,7 +3390,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "exit 1 when any reference is stale (for CI)",
+           "help": "exit 1 when any reference is stale or a generated instruction block drifted (for CI)",
            "metavar": null
           }
          ]
@@ -3526,7 +3558,7 @@
         },
         {
          "dest": "lint-instructions",
-         "help": "Agent-instruction files (CLAUDE.md, AGENTS.md, copilot-instructions, .claude/**.md, skills) whose path or symbol references no longer resolve at the clone's head.",
+         "help": "Agent-instruction files (CLAUDE.md, AGENTS.md, copilot-instructions, .claude/**.md, skills) whose path or symbol references no longer resolve at the clone's head, and copies `loom instructions sync` generated that drifted from their source.",
          "metavar": "lint-instructions"
         }
        ]
@@ -4849,7 +4881,8 @@
                 "item",
                 "changed_since",
                 "max_documents",
-                "paused"
+                "paused",
+                "dry_run"
                ]
               }
              ],
@@ -5097,6 +5130,21 @@
                "type": null,
                "required": false,
                "help": "Keep the assignment and stop its sync",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--dry-run"
+               ],
+               "dest": "dry_run",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Preview the assignment and write nothing",
                "metavar": null
               }
              ]
@@ -12268,6 +12316,137 @@
       }
      ]
     },
+    "org": {
+     "prog": "loom org",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "org_command"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "org_command",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "erase": {
+         "prog": "loom org erase",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.org:_cmd_erase"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "org"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "The deleted org",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "erase": "loom org erase"
+       },
+       "choices_help": [
+        {
+         "dest": "erase",
+         "help": "Run a deleted org's deletion again at the next org_delete pass: it erases and counts the org's rows again, then posts the deletion again.",
+         "metavar": "erase"
+        }
+       ]
+      }
+     ]
+    },
     "reembed": {
      "prog": "loom reembed",
      "usage": null,
@@ -12897,7 +13076,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Include invalidated/expired edges (default: live only)",
+       "help": "Also export the facts whose interval has ended and the facts no live memory states, and say so in the export (default: only what a live memory states)",
        "metavar": null
       }
      ]
@@ -14594,6 +14773,272 @@
        "type": null,
        "required": false,
        "help": "Parse + plan + print the section/doc summary, no writes.",
+       "metavar": null
+      }
+     ]
+    },
+    "import-native-memory": {
+     "prog": "loom import-native-memory",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {
+      "dry_run": true,
+      "apply_gated": true,
+      "func": "server.cli.import_native_memory:cmd_import_native_memory"
+     },
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help",
+        "client",
+        "project",
+        "include_personal",
+        "include_off_record",
+        "include_deleted",
+        "undo",
+        "org",
+        "namespace",
+        "agent",
+        "server_url",
+        "token",
+        "dry_run",
+        "dry_run"
+       ]
+      }
+     ],
+     "mutually_exclusive": [
+      {
+       "required": false,
+       "dests": [
+        "dry_run",
+        "dry_run"
+       ]
+      }
+     ],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--client"
+       ],
+       "dest": "client",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": [
+        "claude-code",
+        "codex"
+       ],
+       "nargs": null,
+       "type": null,
+       "required": true,
+       "help": "whose native memory",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--project"
+       ],
+       "dest": "project",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "the project whose notes to import (default: the git checkout of this directory)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--include-personal"
+       ],
+       "dest": "include_personal",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "also import notes about you where others can read them",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--include-off-record"
+       ],
+       "dest": "include_off_record",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "also import notes an off-the-record session may have written",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--include-deleted"
+       ],
+       "dest": "include_deleted",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "also write notes whose key was deleted in Loom, once their text no longer holds the deleted text; the dry run lists them",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--undo"
+       ],
+       "dest": "undo",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "remove what the import with this batch id (imp_…) wrote",
+       "metavar": "BATCH"
+      },
+      {
+       "option_strings": [
+        "--org"
+       ],
+       "dest": "org",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "default: the token's org",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--namespace"
+       ],
+       "dest": "namespace",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "default: where the plugin hooks write: under LOOM_PROJECT_SCOPE=namespace the project's own (LOOM_PROJECT_NAME, else the checkout's name), else LOOM_NAMESPACE, ~/.loom/config.json, the token's first namespace, coding",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--agent"
+       ],
+       "dest": "agent",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "default: LOOM_AGENT, ~/.loom/config.json agent, else the client id",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--server-url"
+       ],
+       "dest": "server_url",
+       "action": "_StoreAction",
+       "default": "http://localhost:7777",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Loom server URL (default LOOM_BASE_URL, else http://localhost:7777).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--token"
+       ],
+       "dest": "token",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "JWT to authenticate with. Defaults to LOOM_API_KEY, then ~/.loom/token.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--apply"
+       ],
+       "dest": "dry_run",
+       "action": "_StoreFalseAction",
+       "default": true,
+       "const": false,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "write the entries, or with --undo remove the import's rows (default: dry run)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--dry-run"
+       ],
+       "dest": "dry_run",
+       "action": "_StoreTrueAction",
+       "default": true,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "report what --apply would write, write nothing (the default)",
        "metavar": null
       }
      ]
@@ -16961,7 +17406,7 @@
        "nargs": null,
        "type": "server.cli.hygiene:_utc_instant",
        "required": false,
-       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Three things are counted: their orphan row links (entity_triple_rows, entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no live row and no row written since the census), the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in) and the shared_versions rows of the scope stamped before that second, which a build without the table left; --resume deletes them",
+       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Four things are counted: their orphan row links (entity_triple_rows, entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no live row and no row written since the census), the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in), the shared_versions rows of the scope stamped before that second, and the document_parses and document_anchors rows of the scope written before the census, which a build without those tables left; --resume deletes them",
        "metavar": "ISO_TIMESTAMP"
       },
       {
@@ -16976,7 +17421,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "List namespaces holding entity edges with no live memory and no live knowledge chunk",
+       "help": "List namespaces holding entity edges with no live memory and no live knowledge chunk: an erasure that stopped before its graph step, or a namespace whose memories and documents were all deleted, cleared or expired (deletes keep edges)",
        "metavar": null
       },
       {
@@ -16991,7 +17436,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "With --orphan-graph: purge them in loom-only namespace_list sagas",
+       "help": "With --orphan-graph: purge every listed namespace in loom-only namespace_list sagas, its restorable memories and graph history included",
        "metavar": null
       },
       {
@@ -21797,7 +22242,223 @@
         "org",
         "namespace",
         "knowledge",
-        "memory"
+        "memory",
+        "sessions",
+        "backfill"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--org"
+       ],
+       "dest": "org",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Org that owns the namespace",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--namespace"
+       ],
+       "dest": "namespace",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Namespace whose lexical stats are recomputed",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--no-knowledge"
+       ],
+       "dest": "knowledge",
+       "action": "_StoreFalseAction",
+       "default": true,
+       "const": false,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Skip knowledge chunks",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--no-memory"
+       ],
+       "dest": "memory",
+       "action": "_StoreFalseAction",
+       "default": true,
+       "const": false,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Skip memory excerpts (their BM25 statistics and spelling counts)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--no-sessions"
+       ],
+       "dest": "sessions",
+       "action": "_StoreFalseAction",
+       "default": true,
+       "const": false,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Skip recorded conversation turns and kept evidence",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--backfill"
+       ],
+       "dest": "backfill",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Fill the session statistics of every namespace written before them, one namespace and month at a time; resumes where a killed run stopped",
+       "metavar": null
+      }
+     ]
+    },
+    "lexical-postings-status": {
+     "prog": "loom lexical-postings-status",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {
+      "func": "server.cli.ops:_cmd_lexical_postings_status"
+     },
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help",
+        "org",
+        "namespace"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--org"
+       ],
+       "dest": "org",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": true,
+       "help": "Org whose namespaces are listed",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--namespace"
+       ],
+       "dest": "namespace",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Only this namespace",
+       "metavar": null
+      }
+     ]
+    },
+    "lexical-postings-reset": {
+     "prog": "loom lexical-postings-reset",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {
+      "func": "server.cli.ops:_cmd_lexical_postings_reset"
+     },
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help",
+        "org",
+        "namespace"
        ]
       }
      ],
@@ -21846,37 +22507,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "Namespace whose lexical stats are recomputed",
-       "metavar": null
-      },
-      {
-       "option_strings": [
-        "--no-knowledge"
-       ],
-       "dest": "knowledge",
-       "action": "_StoreFalseAction",
-       "default": true,
-       "const": false,
-       "choices": null,
-       "nargs": 0,
-       "type": null,
-       "required": false,
-       "help": "Skip knowledge chunks",
-       "metavar": null
-      },
-      {
-       "option_strings": [
-        "--no-memory"
-       ],
-       "dest": "memory",
-       "action": "_StoreFalseAction",
-       "default": true,
-       "const": false,
-       "choices": null,
-       "nargs": 0,
-       "type": null,
-       "required": false,
-       "help": "Skip memory excerpts",
+       "help": "Namespace whose postings are written again",
        "metavar": null
       }
      ]
@@ -22500,6 +23131,8 @@
      "add_help": true,
      "allow_abbrev": true,
      "defaults": {
+      "dry_run": null,
+      "apply_gated": false,
       "func": "server.cli.shell:_cmd_ingest_transcript"
      },
      "groups": [
@@ -22522,6 +23155,8 @@
         "file",
         "discover",
         "project",
+        "client",
+        "undo",
         "newest",
         "retention_days",
         "list",
@@ -22529,11 +23164,20 @@
         "since",
         "until",
         "select",
+        "dry_run",
         "dry_run"
        ]
       }
      ],
-     "mutually_exclusive": [],
+     "mutually_exclusive": [
+      {
+       "required": false,
+       "dests": [
+        "dry_run",
+        "dry_run"
+       ]
+      }
+     ],
      "arguments": [
       {
        "option_strings": [
@@ -22608,7 +23252,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Namespace to ingest the thread into (required unless --discover).",
+       "help": "Namespace to import into (required with --file, --apply and --undo).",
        "metavar": null
       },
       {
@@ -22653,7 +23297,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Path to the transcript file: Claude Code or Codex .jsonl, markdown (`# user` / `# assistant`), JSON array of {role, content} objects, or a Claude/ChatGPT export .zip.",
+       "help": "Path to one transcript file: a Claude Code or Codex .jsonl session, markdown (`# user` / `# assistant`), a JSON array of {role, content} objects, or a Claude/ChatGPT export .zip. The other clients' sessions are found by --project, --client and --discover.",
        "metavar": null
       },
       {
@@ -22668,7 +23312,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "List local Claude Code and Codex sessions by project without writing anything.",
+       "help": "List local sessions of every client (Claude Code, Codex, Gemini CLI, opencode, VS Code chat, Copilot CLI, Cursor) by project; with --apply, import them all.",
        "metavar": null
       },
       {
@@ -22683,7 +23327,45 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Project name or path from --discover to batch-import (repeatable).",
+       "help": "Project name or path whose Claude Code, Codex, Gemini CLI, opencode, VS Code chat, Copilot CLI and Cursor sessions to import (repeatable; default: the checkout of the current folder).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--client"
+       ],
+       "dest": "client",
+       "action": "_AppendAction",
+       "default": [],
+       "const": null,
+       "choices": [
+        "claude-code",
+        "codex",
+        "gemini",
+        "opencode",
+        "vscode",
+        "copilot-cli",
+        "cursor"
+       ],
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Only sessions of this client (repeatable): claude-code, codex, gemini, opencode, vscode, copilot-cli, cursor.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--undo"
+       ],
+       "dest": "undo",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Remove the turns of one earlier import (its imp_… batch id); a dry run unless --apply.",
        "metavar": null
       },
       {
@@ -22713,7 +23395,7 @@
        "nargs": null,
        "type": "server.cli.shell:_retention_days_arg",
        "required": false,
-       "help": "Skip sessions older than N days (0 = use namespace setting or no limit).",
+       "help": "Skip sessions whose last turn is older than N days (0 = the namespace setting).",
        "metavar": null
       },
       {
@@ -22758,7 +23440,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "For .zip exports: filter conversations on or after this date (YYYY-MM-DD).",
+       "help": "Sessions (and .zip conversations) on or after this date (YYYY-MM-DD).",
        "metavar": null
       },
       {
@@ -22773,7 +23455,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "For .zip exports: filter conversations on or before this date (YYYY-MM-DD).",
+       "help": "Sessions (and .zip conversations) on or before this date (YYYY-MM-DD).",
        "metavar": null
       },
       {
@@ -22793,17 +23475,32 @@
       },
       {
        "option_strings": [
+        "--apply"
+       ],
+       "dest": "dry_run",
+       "action": "_StoreFalseAction",
+       "default": null,
+       "const": false,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Import the listed sessions or remove the --undo batch (default: a dry run, except with --file, which writes without it).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
         "--dry-run"
        ],
        "dest": "dry_run",
        "action": "_StoreTrueAction",
-       "default": false,
+       "default": null,
        "const": true,
        "choices": null,
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Parse and print the turn count and each turn's size in bytes (never its text) without writing anything.",
+       "help": "Report what would be written and write nothing (the default, except with --file); with --file, print the turn count and each turn's size in bytes, never its text.",
        "metavar": null
       }
      ]
@@ -23540,6 +24237,102 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "instructions": {
+     "prog": "loom instructions",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
+    "repo-group": {
+     "prog": "loom repo-group",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
+    "docs": {
+     "prog": "loom docs",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
+    "agent-use": {
+     "prog": "loom agent-use",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -23562,6 +24355,7 @@
     "sql-access": "loom sql-access",
     "instance": "loom instance",
     "workers": "loom workers",
+    "org": "loom org",
     "reembed": "loom reembed",
     "reextract": "loom reextract",
     "deploy-delta": "loom deploy-delta",
@@ -23578,6 +24372,7 @@
     "import-clickgap": "loom import-clickgap",
     "import-recall": "loom import-recall",
     "import-brain": "loom import-brain",
+    "import-native-memory": "loom import-native-memory",
     "claim-release": "loom claim-release",
     "mint-token": "loom mint-token",
     "revoke-token": "loom revoke-token",
@@ -23605,6 +24400,8 @@
     "rechunk": "loom rechunk",
     "export-actions": "loom export-actions",
     "lexical-stats-rebuild": "loom lexical-stats-rebuild",
+    "lexical-postings-status": "loom lexical-postings-status",
+    "lexical-postings-reset": "loom lexical-postings-reset",
     "version": "loom version",
     "install": "loom install",
     "demo": "loom demo",
@@ -23627,7 +24424,11 @@
     "corrections": "loom corrections",
     "worklist": "loom worklist",
     "memory": "loom memory",
-    "namespace": "loom namespace"
+    "namespace": "loom namespace",
+    "instructions": "loom instructions",
+    "repo-group": "loom repo-group",
+    "docs": "loom docs",
+    "agent-use": "loom agent-use"
    },
    "choices_help": [
     {
@@ -23642,7 +24443,7 @@
     },
     {
      "dest": "knowledge",
-     "help": "Knowledge documents, their sources and their schema checks.",
+     "help": "Knowledge documents, their sources and their schema checks (`loom docs` reaches a server from any terminal with your stored session).",
      "metavar": "knowledge"
     },
     {
@@ -23726,6 +24527,11 @@
      "metavar": "workers"
     },
     {
+     "dest": "org",
+     "help": "An org's deletion on this cell or deployment.",
+     "metavar": "org"
+    },
+    {
      "dest": "reembed",
      "help": "Re-embed vectors whose embedding_model != the configured embedder (run after changing LOOM_EMBEDDING_MODEL — Loom does not auto-re-embed). Covers memory, entity, and conversation vectors. Coded vector tables keep their width: change a model of another width in Settings → Models & keys, which rebuilds them.",
      "metavar": "reembed"
@@ -23806,6 +24612,11 @@
      "metavar": "import-brain"
     },
     {
+     "dest": "import-native-memory",
+     "help": "Import Claude Code auto memory notes or Codex memories into Loom: listed unless --apply; a re-import writes what changed; --undo removes one import.",
+     "metavar": "import-native-memory"
+    },
+    {
      "dest": "claim-release",
      "help": "Release a self-signup claim: revoke its grants, clear the owner, deactivate it. The name stays reserved.",
      "metavar": "claim-release"
@@ -23852,7 +24663,7 @@
     },
     {
      "dest": "erasure-re-verify",
-     "help": "Re-verify failed erasure sagas: print each one's last step-named reason and a fresh residue census (default, read-only); --resume re-runs them from their checkpoint past the recovery worker's attempts budget; --orphan-graph lists namespaces whose entity graph outlived their memories and, with --erase, purges them.",
+     "help": "Re-verify failed erasure sagas: print each one's last step-named reason and a fresh residue census (default, read-only); --resume re-runs them from their checkpoint past the recovery worker's attempts budget; --orphan-graph lists namespaces whose entity graph outlived their memories and documents, which ordinary deletes leave too, and --erase purges them, restorable memories included.",
      "metavar": "erasure-re-verify"
     },
     {
@@ -23937,8 +24748,18 @@
     },
     {
      "dest": "lexical-stats-rebuild",
-     "help": "Recompute BM25 document frequency for a namespace from its live rows (the term-frequency views only see inserts; supersession and tombstones leave stale vocabulary behind).",
+     "help": "Recompute BM25 document frequency and the spelling counts for a namespace from its live rows (the views that fold them only see inserts; supersession and tombstones leave stale vocabulary behind), or fill the session statistics of every namespace with --backfill.",
      "metavar": "lexical-stats-rebuild"
+    },
+    {
+     "dest": "lexical-postings-status",
+     "help": "Print the state of the postings (each chunk's stored term counts) of every namespace of an org, the largest first: none, filling or complete, the chunks with postings, the last check and a reset still to be answered. Read-only.",
+     "metavar": "lexical-postings-status"
+    },
+    {
+     "dest": "lexical-postings-reset",
+     "help": "Ask the postings worker to delete one namespace's postings and write them again from its chunks, after a suspected fault. The command deletes nothing itself and touches no chunk. Search answers throughout with the same results: searches of the namespace rank from chunk text, at a higher cost, until the worker has refilled it. It does not rebuild document frequencies: that is lexical-stats-rebuild.",
+     "metavar": "lexical-postings-reset"
     },
     {
      "dest": "version",
@@ -23962,7 +24783,7 @@
     },
     {
      "dest": "ingest-transcript",
-     "help": "Ingest a chat-history file (markdown / JSON into one thread, or Claude / ChatGPT account export .zip archives into per-conversation threads). Generic ingest for tools without an MCP integration (Aider, Continue.dev, JetBrains AI, anything else): export the chat → run this command → the thread shows in the dashboard's Conversations.",
+     "help": "Import into Loom's conversation record the sessions coding tools keep on this machine, a transcript file, or a Claude or ChatGPT export .zip. Sessions of Claude Code, Codex, Gemini CLI, opencode, GitHub Copilot (VS Code chat and Copilot CLI) and Cursor are listed unless --apply; --undo removes what one earlier run wrote.",
      "metavar": "ingest-transcript"
     },
     {
@@ -24047,13 +24868,33 @@
     },
     {
      "dest": "memory",
-     "help": "Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash (`loom memory --help`).",
+     "help": "Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash; make a memory kept for one session, branch or person apply everywhere; list, dismiss and undecline user corrections (`loom memory --help`).",
      "metavar": "memory"
     },
     {
      "dest": "namespace",
      "help": "List the namespaces you reach and whether each is in your sessions (`loom namespace --help`).",
      "metavar": "namespace"
+    },
+    {
+     "dest": "instructions",
+     "help": "Render one instruction file into the files other coding agents read, and check the copies for drift (`loom instructions --help`).",
+     "metavar": "instructions"
+    },
+    {
+     "dest": "repo-group",
+     "help": "List, set and delete the repository groups of an org: named sets of code namespaces a maintainer of every member edits (`loom repo-group --help`).",
+     "metavar": "repo-group"
+    },
+    {
+     "dest": "docs",
+     "help": "Loom's documents from a terminal with the stored session (`loom docs --help`; `loom knowledge` runs on the server host).",
+     "metavar": "docs"
+    },
+    {
+     "dest": "agent-use",
+     "help": "Print how coding agents used the code index, one row per repository (`loom agent-use --help`).",
+     "metavar": "agent-use"
     }
    ]
   }

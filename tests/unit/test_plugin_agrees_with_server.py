@@ -1,14 +1,15 @@
-"""The coding-agent plugin's own defaults and its skills' receipt, conflict and
-problem-report text, against the server they talk to.
+"""The coding-agent plugin's own defaults and its skills' receipt, conflict,
+document-guard and problem-report text, against the server they talk to.
 
-The plugin holds two of the server's constants on its side, to save a request
+The plugin holds three of the server's constants on its side, to save a request
 the server would refuse or store empty; its `loom-memory` skill tells an agent
-how to read a `memory.set` receipt and how to report a fact that is not its to
-change; its `loom-memory` and `loom-mentor` skills say who settles a
-conflict and through which call; its prompt-recall hook keeps the server's
-label legend by the label words it knows; and its README repeats the docs'
-paragraph on undecided memories. The server is the reference for each: a test
-reads the plugin's file and the server's model, setting, MCP routing or page.
+how to read a `memory.set` receipt, how to write a document over the revision it
+read, and how to report a fact that is not its to change; its `loom-memory` and
+`loom-mentor` skills say who settles a conflict and through which call; its
+prompt-recall hook keeps the server's label legend by the label words it knows;
+and its README repeats the docs' paragraph on undecided memories. The server is
+the reference for each: a test reads the plugin's file and the server's model,
+setting, MCP routing or page.
 """
 
 from __future__ import annotations
@@ -18,7 +19,14 @@ import re
 from pathlib import Path
 from typing import get_args
 
-from server.knowledge.api.models_knowledge import KnowledgeGetOutput
+from server.knowledge.api.models_knowledge import (
+    KnowledgeGetOutput,
+    KnowledgeUpsertInput,
+    KnowledgeUpsertOutput,
+)
+from server.knowledge.api.models_reports import KnowledgeReportSearch
+from server.knowledge.domain.write_outcome import Outcome
+from server.memory.api.models_bulk import _Message
 from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_crud import MemoryGetOutput, MemorySetOutput
 from server.operations.base import Role
@@ -42,6 +50,12 @@ _FIELD = re.compile(r"([a-z_]+)(?:: (\w+))?")
 # when and how: the same in every copy of the skill and on the agent instructions page.
 REPORT_OP = "knowledge.reports.submit"
 REPORT_TITLE = "Reporting a problem with knowledge that is not yours to change"
+# The heading of the reference passage on writing a document over the revision read,
+# and the pointer to it that ends the `SKILL.md` bullet on that write.
+GUARD_TITLE = "Changing a document someone else may change"
+GUARD_POINTER = f'"{GUARD_TITLE}" in `reference.md`'
+# What that write sends from its read: an upsert replaces the title, tags and metadata.
+GUARD_FIELDS = {"expected_revision", "title", "tags", "metadata"}
 INSTRUCTIONS_PAGE = ROOT / "docs" / "features" / "integrations" / "agent-instructions.md"
 # The copies of the memory skill's reference: the Codex plugin's, the one a client
 # installs without a plugin, and the one the MCP transport serves.
@@ -57,6 +71,8 @@ _READ_FIELDS = {
     "doc_id": KnowledgeGetOutput,
     "revision": KnowledgeGetOutput,
 }
+# The fields of a search's result that a report of missing knowledge sends in `search`.
+_SEARCH_VERDICT = ("request_id", "op", "abstain_code", "term_leg", "retrieval_risk")
 # In backticks: a word, a dotted op name, and a `field: "value"` pair.
 _WORD = re.compile(r"[a-z_]+")
 _OP_NAME = re.compile(r"[a-z_]+(?:\.[a-z_]+)+")
@@ -95,6 +111,17 @@ def test_the_plugin_budget_bounds_are_the_ops() -> None:
     assert bounds == {"min": ge, "max": le}
     # An unset variable is sent as the fallback, which nothing clamps.
     assert ge <= fallback <= le
+
+
+def test_the_plugin_msg_id_bound_is_the_servers() -> None:
+    """Fails when the capture body keeps a longer `msg_id` than `memory.set_from_messages`
+    takes on a message: the server refuses the whole capture, and every later window of the
+    session carries the same id."""
+    source = (PLUGIN / "lib" / "session-memory.mjs").read_text(encoding="utf-8")
+    constant = re.search(r"const MSG_ID_MAX = (\d+);", source)
+    assert constant, "lib/session-memory.mjs no longer defines MSG_ID_MAX"
+    limits = _Message.model_fields["msg_id"].metadata
+    assert int(constant.group(1)) == next(m.max_length for m in limits if hasattr(m, "max_length"))
 
 
 def _receipt_passages() -> dict[str, str]:
@@ -261,6 +288,8 @@ def test_the_report_section_names_fields_the_ops_have() -> None:
         | {role.name.lower() for role in Role}
         | set(mcp_op.TOOLS_BY_NAME)
         | {mcp_op.LOOM_OP_TOOL_NAME}
+        # The fields of the search a report with no target names.
+        | set(KnowledgeReportSearch.model_fields)
     )
     for path in (SKILL / "reference.md", INSTRUCTIONS_PAGE):
         where, text = path.name, _section(path, REPORT_TITLE)
@@ -289,8 +318,13 @@ def test_the_report_section_names_fields_the_ops_have() -> None:
             "suggested_correction",
             *_READ_FIELDS,
             "report_id",
+            # What a report of missing knowledge takes from the search's result.
+            "search",
+            *_SEARCH_VERDICT,
         }
         assert not needed - set(tokens), f"{where} does not name {sorted(needed - set(tokens))}"
+        assert set(_SEARCH_VERDICT) <= set(KnowledgeReportSearch.model_fields)
+        assert "search.query" in get_args(KnowledgeReportSearch.model_fields["op"].annotation)
         for name, model in _READ_FIELDS.items():
             assert name in model.model_fields, f"{where}: {model.__name__} has no `{name}`"
         assert "report_id" in answered, f"{where}: {REPORT_OP} answers no `report_id`"
@@ -325,6 +359,49 @@ def test_the_report_section_has_one_title_in_every_copy() -> None:
     assert not missing, f"no heading {heading!r} in: {missing}"
     skill = " ".join((SKILL / "SKILL.md").read_text(encoding="utf-8").split())
     assert f'"{REPORT_TITLE}" in `reference.md`' in skill
+
+
+def _guard_passages() -> dict[str, str]:
+    """Each copy's passages on writing a document over the revision read: the
+    `SKILL.md` bullet, on one line and without its pointer to the reference section,
+    and that section. Fails when a bullet does not point to the section."""
+    copies = {"the plugin": SKILL, **{w: p.parent for w, p in REFERENCE_COPIES.items()}}
+    found: dict[str, str] = {}
+    for where, folder in copies.items():
+        skill = (folder / "SKILL.md").read_text(encoding="utf-8")
+        bullet = re.search(r"^- To change a document,.*?(?=^- )", skill, re.DOTALL | re.MULTILINE)
+        assert bullet, f"{where}: SKILL.md has no bullet on changing a document"
+        text = " ".join(bullet.group(0).split())
+        assert GUARD_POINTER in text, f"{where}: SKILL.md does not point to {GUARD_TITLE!r}"
+        found[f"{where}, SKILL.md"] = text.replace(GUARD_POINTER, "")
+        found[f"{where}, reference.md"] = _section(folder / "reference.md", GUARD_TITLE)
+    return found
+
+
+def test_memory_skill_names_the_document_guard() -> None:
+    """Fails when a copy of the memory skill does not tell an agent to send
+    `expected_revision` with the title, tags and metadata it read, or names a field
+    the document write and read ops do not have, an op the registry lacks, or an
+    `outcome` value no write answers: an agent that follows it sends a guard the
+    server ignores or waits for an answer that never comes, and overwrites what
+    someone wrote since its read, or clears the title, tags and metadata."""
+    fields = (
+        set(KnowledgeUpsertInput.model_fields)
+        | set(KnowledgeUpsertOutput.model_fields)
+        | set(KnowledgeGetOutput.model_fields)
+    )
+    outcomes = set(get_args(Outcome))
+    for where, text in _guard_passages().items():
+        tokens = re.findall(r"`([^`]+)`", text)
+        missing = GUARD_FIELDS.difference(tokens)
+        assert not missing, f"{where} does not name {sorted(missing)}"
+        for token in tokens:
+            if value := re.fullmatch(r"outcome: (\w+)", token):
+                assert value.group(1) in outcomes, f"{where}: `{token}`"
+            elif _OP_NAME.fullmatch(token):
+                assert token in OPERATIONS_BY_NAME, f"{where}: `{token}`"
+            elif _WORD.fullmatch(token):
+                assert token in fields | outcomes, f"{where}: `{token}`"
 
 
 def test_the_team_rule_sentence_agrees_with_the_member_rule() -> None:
@@ -363,6 +440,27 @@ def test_why_undecided_paragraph_is_one_text() -> None:
     assert _why_undecided(PLUGIN / "README.md") == page
 
 
+def test_session_answer_only_where_a_capture_runs() -> None:
+    """Fails when a skill copy for a client with no capture (installed without a plugin,
+    or served over MCP) tells the agent a user's answer in the session decides an idea,
+    or a plugin copy leaves the answer out: only a capture adopts it."""
+    captured = ("claude-code-plugin", "codex-plugin")
+    for skill in ("loom-memory", "loom-status"):
+        for plugin in captured:
+            text = " ".join((ROOT / "integrations" / plugin / "skills" / skill / "SKILL.md")
+                            .read_text(encoding="utf-8").split())  # fmt: skip
+            assert "The user decides it by saying so" in text, f"{plugin} {skill}"
+            assert "capture adopts, or by pinning it." in text, f"{plugin} {skill}"
+    for path in (
+        ROOT / "skills" / "loom-memory" / "SKILL.md",
+        ROOT / "skills" / "loom-status" / "SKILL.md",
+        SERVED_SKILLS / "loom-memory" / "SKILL.md",
+    ):
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert "The user decides it by pinning it." in text, path
+        assert "capture adopts" not in text, path
+
+
 def test_every_legend_part_names_a_label_prompt_recall_keeps_it_for() -> None:
     """Fails when a sentence of the label legend the server prints names no label word
     that the prompt-recall hook knows (`EXPLAINED_WORDS`): the hook keeps a part with no
@@ -373,6 +471,6 @@ def test_every_legend_part_names_a_label_prompt_recall_keeps_it_for() -> None:
     source = (PLUGIN / "lib" / "prompt-recall.mjs").read_text(encoding="utf-8")
     words = re.search(r"const EXPLAINED_WORDS = /(.+)/g;", source)
     assert words, "lib/prompt-recall.mjs no longer defines EXPLAINED_WORDS"
-    sentences = [part[1] for part in served_label.LEGEND_PARTS]  # (marker, sentence)
+    sentences = [part.sentence for part in served_label.LEGEND_PARTS]
 
     assert [s for s in sentences if not re.search(words.group(1), s)] == []

@@ -26,8 +26,8 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import math
-from collections.abc import Awaitable, Callable, Coroutine, Iterator
-from typing import Any
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
+from typing import Any, Literal, overload
 
 _registered_tasks: set[asyncio.Task[Any]] = set()
 _buffer_drainers: dict[str, Callable[[], Awaitable[None]]] = {}
@@ -91,6 +91,32 @@ async def gather_or_cancel[T](*aws: Awaitable[T]) -> list[T]:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@overload
+async def bounded_gather[T](
+    limit: int, aws: Iterable[Awaitable[T]], *, return_exceptions: Literal[False] = False
+) -> list[T]: ...
+@overload
+async def bounded_gather[T](
+    limit: int, aws: Iterable[Awaitable[T]], *, return_exceptions: Literal[True]
+) -> list[T | BaseException]: ...
+async def bounded_gather[T](
+    limit: int, aws: Iterable[Awaitable[T]], *, return_exceptions: bool = False
+) -> list[T] | list[T | BaseException]:
+    """The results of `aws` in order, with at most `limit` of them awaited at once. With
+    `return_exceptions`, each failure is its awaitable's result; without, the first
+    failure cancels the others and escapes once they have stopped (`gather_or_cancel`)."""
+    gate = asyncio.Semaphore(limit)
+
+    async def one(aw: Awaitable[T]) -> T:
+        async with gate:
+            return await aw
+
+    runs = [one(aw) for aw in aws]
+    if return_exceptions:
+        return await asyncio.gather(*runs, return_exceptions=True)
+    return await gather_or_cancel(*runs)
 
 
 class TaskSet:

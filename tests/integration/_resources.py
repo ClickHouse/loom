@@ -8,12 +8,14 @@ nothing is left. Only ids of the minted shape are ever purged, so a shared
 dev stack keeps every other tenant's rows. `memory_rows` reads a tenant's
 memory rows for a check that an op wrote nothing. `minted_identity` gives a test a
 fresh org and a writer token for it. `remove_worker_sources` deletes the source
-registry rows a test wrote for a source worker, which the restore drills cannot run
-beside, and `worker_history_orgs` names the orgs that hold one. `past_rate_limit`
+registry rows a test wrote for a source worker, which the restore drills would verify,
+remove or refuse, and `worker_history_orgs` names the orgs that hold one. `past_rate_limit`
 sends a call again after a rate limit refuses it, the namespace's, the org's or the
 credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
 refuses it as contended. `as_person` runs an in-process handler call as a person's token.
+`letters_id` draws a random id of letters alone, for a value the server is to grade no
+sensitivity.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ import os
 import re
 import secrets
 import time
+import uuid
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -32,6 +35,8 @@ import pytest
 
 _ORG_SHAPE = re.compile(r"^it-[a-z0-9][a-z0-9-]{0,40}-[0-9a-f]{8}$")
 _minted: set[str] = set()
+# The ten digits of a hexadecimal id as the ten letters after `f`.
+_DIGITS_AS_LETTERS = str.maketrans("0123456789", "ghijklmnop")
 
 # Server-side buffers flush every half second or so (namespace write marks
 # every 5 s); a row flushed after the purge is retried once past this window.
@@ -111,10 +116,16 @@ def minted_orgs() -> frozenset[str]:
     return frozenset(_minted)
 
 
+def letters_id() -> str:
+    """A random id of 32 letters: a hexadecimal id with its digits written as the ten
+    letters after `f`, so no run of digits in it reads as a card number."""
+    return uuid.uuid4().hex.translate(_DIGITS_AS_LETTERS)
+
+
 def worker_history_orgs(client: Any, orgs: Iterable[str] | None = None) -> dict[str, int]:
     """Raw source registry rows that carry the worker marker, counted by org and read
-    without FINAL, as `loom reconcile` reads them before it refuses; `orgs` narrows the
-    count to those orgs."""
+    without FINAL, as `loom reconcile` reads them after a ClickHouse restore; `orgs`
+    narrows the count to those orgs."""
     from server.knowledge.domain.source_bindings import WORKER_HISTORY
 
     where, parameters = WORKER_HISTORY, {}
@@ -130,9 +141,10 @@ def worker_history_orgs(client: Any, orgs: Iterable[str] | None = None) -> dict[
 
 def remove_worker_sources(client: Any, orgs: Iterable[str]) -> None:
     """Delete every raw worker-marked source registry row of `orgs`, then fail unless
-    none is left. `loom reconcile` refuses a deployment that holds one; the session
-    purge comes after the restore drills of the same run and never reaches an org
-    `unique_org` did not mint."""
+    none is left. After a ClickHouse restore `loom reconcile` verifies each against the
+    worker accounts in Postgres: it removes a registration whose account is gone and
+    refuses a row no account can vouch for. The session purge comes after the restore
+    drills of the same run and never reaches an org `unique_org` did not mint."""
     from server.knowledge.domain.source_bindings import WORKER_HISTORY
 
     named = sorted(set(orgs))
@@ -357,6 +369,20 @@ def as_person(subject: str, org: str, namespace: str) -> Iterator[None]:
         yield
     finally:
         set_current_auth(before)
+
+
+def decided_nothing_for_a_writer(r: httpx.Response, code: str = "not_writer") -> bool:
+    """Whether `memory.proposal_decide` decided nothing for a caller with no reach of the
+    keys it sent: refused whole with 403 where sign-in is on, and each key answered
+    `code` where it is off, since every namespace is then the caller's own and a writer
+    there decides the session memories it wrote. Read from this process's settings, as
+    `decides_as_single_user` is."""
+    from server.settings import settings
+
+    if settings.auth_actually_required():
+        return r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    results = (r.json().get("results") or []) if r.status_code == 200 else []
+    return bool(results) and all(not x["decided"] and x["code"] == code for x in results)
 
 
 def decides_as_single_user(base_url: str) -> bool:

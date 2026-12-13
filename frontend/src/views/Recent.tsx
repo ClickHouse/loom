@@ -53,17 +53,26 @@ import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib
 import { canCall } from "../lib/canCall";
 import { parseSearchQuery, type SearchQuery, namesWriter, rowIdOf, toggleQueryToken } from "../lib/memoriesSearch";
 import { inFile } from "../lib/instructionRefs";
+import { factScopeOf } from "../lib/factScope";
 import { narrowedToken } from "./assistant/tokenScope";
 import { oneOf } from "../lib/oneOf";
 import { isPublicationPending } from "../lib/errors";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useRowNav } from "../lib/useRowNav";
 import { useRowSelection } from "../lib/useRowSelection";
-import { sameFilter, useMemoryListRead, useMemorySearch, useSameFilter, type TagAgentFilter } from "./memoryListReads";
+import {
+  APPLIES,
+  sameFilter,
+  useMemoryListRead,
+  useMemorySearch,
+  useSameFilter,
+  type TagAgentFilter,
+} from "./memoryListReads";
 import { PastTimeControl, timeChosen, usePastTime, type PastTime } from "../components/PastTimeControl";
 import { CHANGED_SINCE, MemoriesChanged } from "../components/ChangeList";
 import { useUrlParam } from "../lib/useUrlParam";
 import { MemoriesAtTime } from "./MemoriesAtTime";
+import { OutOfDateChip, OutOfDateList, useOutOfDate } from "./OutOfDateMemories";
 
 /** No time chosen: the live list. */
 const NO_TIME: PastTime = { knownAsOf: null, asOf: null };
@@ -84,19 +93,38 @@ const ApplyReview = lazy(() => import("../flows/ApplyReview").then((m) => ({ def
 // DOM, same scroll, same find-in-page once it settles.
 const FIRST_SCREEN_CARDS = 12; // A screen shows eight or nine
 
-/** What the Status select shows. Pinned, Conflicted and the two instruction-file statuses
- *  are server filters; Verified reads the newest 1,000 and keeps the matching rows.
+/** What the Status select shows. Pinned, Conflicted, Undecided, the two instruction-file
+ *  statuses and the four "Applies to" statuses are server filters; Verified reads the
+ *  newest 1,000 and keeps the matching rows.
  *  "Verified by another person" is the search's filter: the list is read as Live, and the
  *  rows shown are a search's hits. */
-type Status = "live" | "pinned" | "conflicted" | "verified" | "reviewed" | "in_file" | "declined_in_review" | "deleted";
+type Status =
+  | "live"
+  | "pinned"
+  | "conflicted"
+  | "undecided"
+  | "verified"
+  | "reviewed"
+  | "in_file"
+  | "declined_in_review"
+  | "session_only"
+  | "branch_only"
+  | "person_only"
+  | "scope_ended"
+  | "deleted";
 const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
   { value: "live", label: "Live" },
   { value: "pinned", label: "Pinned" },
   { value: "conflicted", label: "Conflicted" },
+  { value: "undecided", label: "Undecided" },
   { value: "verified", label: "Verified" },
   { value: "reviewed", label: "Verified by another person" },
   { value: "in_file", label: "In an instruction file" },
   { value: "declined_in_review", label: "Declined in review" },
+  { value: "session_only", label: "Applies to: session-only" },
+  { value: "branch_only", label: "Applies to: branch-only" },
+  { value: "person_only", label: "Applies to: one person" },
+  { value: "scope_ended", label: "Applies to: ended" },
   { value: "deleted", label: "Recently deleted" },
 ];
 /** How the note on a list cut short names a status's rows, where its label does not read
@@ -104,6 +132,10 @@ const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
 const STATUS_ROWS: Partial<Record<Status, string>> = {
   in_file: "memories in an instruction file",
   declined_in_review: "memories declined in review",
+  session_only: "memories kept for one session",
+  branch_only: "memories kept for one branch",
+  person_only: "memories kept for one person",
+  scope_ended: "memories whose session or branch ended",
 };
 const EVERY_AGENT = "*";
 /** Why a search's passage hit (`chunk:` key) opens no drawer: it is a piece of a conversation,
@@ -197,6 +229,17 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   // Re-fetch the current page after a local mutation (bump drives the fetch
   // effect below), instead of reloading a fixed slice that ignores pagination.
   const bumpMemoriesVersion = useStore((s) => s.bumpMemoriesVersion);
+  // The "Out of date" chip, read for every role that reads the list and again after each
+  // memory write. On, the list shows the out-of-date memories in place of the browse.
+  const outOfDate = useOutOfDate(identity, why("memory.health") === null, memoriesVersion);
+  const [outOfDateOn, setOutOfDateOn] = useState(false);
+  const outOfDateHealth = outOfDateOn && outOfDate && !outOfDate.view.disabled ? outOfDate.health : null;
+  const outOfDateShown = outOfDateHealth !== null;
+  // A chip that can no longer be pressed (its read failed, or nothing is checked) is off.
+  const outOfDateDisabled = outOfDate?.view.disabled ?? true;
+  useEffect(() => {
+    if (outOfDateDisabled) setOutOfDateOn(false);
+  }, [outOfDateDisabled]);
   const phone = useMedia(PHONE_QUERY);
   // A phone's status and agent filters wait behind the toolbar's Filters button, so the
   // first memory is inside the chrome budget.
@@ -243,6 +286,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     setSeenAgents([]);
     setExpireOpen(false);
     setReview(null);
+    setOutOfDateOn(false);
   }
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -264,10 +308,10 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   // A filter covers the whole namespace, not the page on screen. A tag or agent filter is
   // asked of the server, which returns the rows carrying every tag, in any case (a server a
   // release behind matches any one tag exactly, and the list then requires every tag
-  // itself). Pinned and Conflicted are asked of the server too; Verified reads the newest
-  // 1,000 and keeps the matching ones (a server a release behind lists Pinned and Conflicted
-  // the same way). What is typed is debounced, so `tag:…` sends
-  // one read, not one per key; a chip applies at once.
+  // itself). Pinned, Conflicted, Undecided and the instruction-file statuses are asked of the
+  // server too; Verified reads the newest 1,000 and keeps the matching ones (a server a
+  // release behind lists those statuses the same way). What is typed is debounced, so `tag:…`
+  // sends one read, not one per key; a chip applies at once.
   const typedNow = useSameFilter(filterOf(parsed));
   const [typed, setTyped] = useState(typedNow);
   // A tag chosen on a card or elsewhere in the app, or Clear filters, applies at once.
@@ -283,6 +327,9 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     (tag: string) => applyQuery(toggleQueryToken(queryRef.current, `tag:${tag}`)),
     [applyQuery],
   );
+  // A card's "undecided" chip applies the Undecided status, or takes it off again. One
+  // callback for every card, so the memoised cards keep their props.
+  const toggleUndecided = useCallback(() => setStatus((s) => (s === "undecided" ? "live" : "undecided")), []);
   // A tag picked elsewhere in the app (searchByTag) joins the same way.
   useEffect(() => {
     if (!memoryTagFilter) return;
@@ -473,11 +520,19 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     // A row's own status: another agent's or user's row under a conflicted key is not
     // conflicted.
     else if (status === "conflicted") all = all.filter((e) => e.status === "conflicted");
+    // The server's stage, never a tag: a pinned row is decided whatever its tags.
+    else if (status === "undecided") all = all.filter((e) => e.stage === "undecided");
     else if (status === "verified") all = all.filter((e) => e.verification === "human" || e.verification === "process");
     // Kept here too, by each row's refs: a server a release behind lists every row.
     else if (status === "in_file") all = all.filter((e) => (e.instruction_refs ?? []).some(inFile));
     else if (status === "declined_in_review")
       all = all.filter((e) => (e.instruction_refs ?? []).some((ref) => ref.state === "declined"));
+    // Ended rows as the server marked them: every row it lists under the filter, and a
+    // search's rows from outside the page as it judged each; a server a release behind
+    // marks none.
+    else if (status === "scope_ended") all = all.filter((e) => e.fact_scope_ended);
+    // By each row's scope, or its tags from a server a release behind, which lists every row.
+    else if (APPLIES[status] !== undefined) all = all.filter((e) => factScopeOf(e) === APPLIES[status]);
     // The agent chip and the `agent:` / `tag:` query syntax. What was typed keeps its case,
     // so a typed tag or agent and the rows' compare lowercased (humans and agents both
     // write tags).
@@ -694,13 +749,16 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   // Keyboard nav, active when no inspector is open and not typing: the list is one tab
   // stop, the arrows move the focus from card to card, Enter opens the focused
   // card (its button), Space selects it, and the inspector returns focus to it on close.
-  const listNav = useRowNav({ enabled: !inspectedKey && flatList.length > 0 });
+  const listNav = useRowNav({ enabled: !inspectedKey && flatList.length > 0 && !outOfDateShown });
 
   // The namespace is empty only when the read worked and no filter narrowed it; a filter
   // that matches nothing keeps the toolbar and says so below.
   const failed = entries !== null && entries.length === 0 && !!loadError;
   const emptyNamespace =
     entries !== null && entries.length === 0 && !loadError && !listFiltered && !filterPending && !showDeleted;
+  // A server a release behind ignored or refused "Applies to: ended": it cannot tell which
+  // memories ended.
+  const endedUnknown = status === "scope_ended" && filterRead && !filterPending && !statusServed;
   useEffect(() => {
     if (readEmpty && checklist) setChecklistOpenFor(namespaceKey);
   }, [readEmpty, checklist, namespaceKey]);
@@ -710,7 +768,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   // A tag or an agent narrows any status; a status but Live is a filter too.
   // Built from the debounced filter the cards follow, so a half-typed `tag:` changes none of it.
   const narrowed = typed.tags.length > 0 || !!typed.agent || agentFilter != null;
-  const filtering = narrowed || status !== "live";
+  const filtering = narrowed || status !== "live" || outOfDateShown;
   // The filters in force, as they read in the toolbar ("tag:api, agent:bot, Pinned").
   const filterNames = [
     ...typed.tags.map((t) => `tag:${t}`),
@@ -735,6 +793,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     applyQuery(rawQuery);
     setStatus("live");
     setAgentFilter(null);
+    setOutOfDateOn(false);
   };
   const mountedList = firstScreenOnly ? pageList.slice(0, FIRST_SCREEN_CARDS) : pageList;
   const byDay = new Map<string, MemoryListEntry[]>();
@@ -763,8 +822,9 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         ? // What a search covers: the newest rows holding the word, when there are more.
           `${matches(flatList.length)}${keywordTotal > keywordKeys.size ? ` · the newest ${keywordKeys.size.toLocaleString()} of ${keywordTotal.toLocaleString()} holding "${keywordFor}"` : ""}${ranking ? " · finding related…" : ""}`
         : showDeleted || listFiltered
-          ? // A tag or agent filter, Pinned and Conflicted are matched on the server, whose
-            // total is exact; Verified counts the rows kept here.
+          ? // A tag or agent filter, Pinned, Conflicted, Undecided and the instruction-file
+            // statuses are matched on the server, whose total is exact; Verified counts the
+            // rows kept here.
             matches(
               // Of the filter it read: not of a typed tag still on its way.
               !showDeleted &&
@@ -817,6 +877,22 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
       ))}
     </Select>
   );
+  // The wrapper takes the display classes: the chip's own `inline-flex` would win over a
+  // `hidden` passed to it, and the phone's toolbar would lose the search's room to it.
+  const outOfDateToggle = (className: string) =>
+    outOfDate && (
+      <span className={className}>
+        <OutOfDateChip
+          view={outOfDate.view}
+          on={outOfDateShown}
+          onToggle={() => {
+            setOutOfDateOn(!outOfDateShown);
+            // The ticked rows leave the screen with the browse.
+            selection.clear();
+          }}
+        />
+      </span>
+    );
   const agentSelect = (className: string) =>
     (seenAgents.length > 1 || agentFilter != null) && (
       <Select
@@ -926,7 +1002,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
           selected, the bar holds their actions instead. */}
       <ListToolbar
         label="Search and filters"
-        count={countShown && <span aria-busy={busyList || undefined}>{countShown}</span>}
+        count={!outOfDateShown && countShown && <span aria-busy={busyList || undefined}>{countShown}</span>}
         selection={
           selecting
             ? {
@@ -960,27 +1036,25 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
             ref={searchInputRef}
             value={query}
             onChange={(value) => setQuery(value)}
-            // A phone's field holds the short form only.
-            placeholder={
-              phone
-                ? "Search, or tag:work"
-                : "Search memories by keyword, tag:work, agent:name, or a rule's loom: marker"
-            }
+            // A phone's field holds the short form only; the desktop one fits a 1400 px window
+            // beside the filters.
+            placeholder={phone ? "Search, or tag:work" : "Keyword, tag:work, agent:name, or a loom: marker"}
             aria-label="Search memories"
           />
         </ListToolbarSearch>
         <span className="sm:hidden">
           <IconButton
             icon="filter"
-            // Filled (Click UI's secondary) while a status or an agent is picked.
-            type={status !== "live" || agentFilter != null ? "secondary" : "ghost"}
-            label={status !== "live" || agentFilter != null ? "Filters, some in force" : "Filters"}
+            // Filled (Click UI's secondary) while a status, an agent or Out of date is picked.
+            type={status !== "live" || agentFilter != null || outOfDateShown ? "secondary" : "ghost"}
+            label={status !== "live" || agentFilter != null || outOfDateShown ? "Filters, some in force" : "Filters"}
             tooltip="Status and agent"
             aria-expanded={phoneFilters}
             onClick={() => setPhoneFilters((v) => !v)}
           />
         </span>
         {statusSelect("hidden w-44 shrink-0 sm:block")}
+        {outOfDateToggle("hidden shrink-0 sm:inline-flex")}
         {agentSelect("hidden w-44 shrink-0 sm:block")}
         {filtering && (
           <Button type="empty" htmlType="button" className="hidden shrink-0 sm:inline-flex" onClick={clearFilters}>
@@ -995,6 +1069,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         <div className="-mt-1 mb-3 flex flex-col items-start gap-2 sm:hidden">
           <div className="flex w-full items-center gap-2">
             {statusSelect("min-w-0 flex-1")}
+            {outOfDateToggle("inline-flex shrink-0")}
             {agentSelect("min-w-0 flex-1")}
             {filtering && (
               <Button type="empty" htmlType="button" onClick={clearFilters} aria-label="Clear filters">
@@ -1081,278 +1156,302 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         />
       )}
 
-      {entries === null && (
-        <LoadingSkeleton label="Loading memories">
-          <div className="space-y-2">
-            <RowSkeleton kind="memory" />
-            <RowSkeleton kind="memory" />
-            <RowSkeleton kind="memory" />
-          </div>
-        </LoadingSkeleton>
-      )}
+      {/* The chip on: the out-of-date memories in place of the browse, its states and pages. */}
+      {outOfDateHealth ? (
+        <OutOfDateList
+          staleness={outOfDateHealth.staleness}
+          activeKey={inspectedKey}
+          onOpen={(key) => inspect(key, { agent: "*", namespace: identity.namespace })}
+        />
+      ) : (
+        <>
+          {entries === null && (
+            <LoadingSkeleton label="Loading memories">
+              <div className="space-y-2">
+                <RowSkeleton kind="memory" />
+                <RowSkeleton kind="memory" />
+                <RowSkeleton kind="memory" />
+              </div>
+            </LoadingSkeleton>
+          )}
 
-      {failed && (
-        <ListState
-          kind="error"
-          things="memories"
-          error={loadError.text}
-          requestId={loadError.requestId || undefined}
-          onRetry={retry}
-        />
-      )}
+          {failed && (
+            <ListState
+              kind="error"
+              things="memories"
+              error={loadError.text}
+              requestId={loadError.requestId || undefined}
+              onRetry={retry}
+            />
+          )}
 
-      {emptyNamespace && !checklist && (
-        <ListState
-          kind="empty"
-          icon="clock"
-          title="No memories yet"
-          // Auth off reads as a writer's: the connect dialog itself shows that server's setup.
-          {...(readOnly
-            ? {
-                description: "Memories appear here when someone with writer access saves one.",
-                actions: (
-                  <>
-                    {emptyAdd}
-                    <Button type="secondary" htmlType="button" onClick={() => setMembersOpen(true)}>
-                      See who the admins are
-                    </Button>
-                  </>
-                ),
-                children: (
-                  <p className="mt-2 max-w-md text-sm text-text-muted">
-                    You're a viewer in {identity.namespace}. Ask an admin for writer to add memories.
-                  </p>
-                ),
-              }
-            : {
-                description: "Memories appear here when your agent saves one. Connect an agent, or add one yourself.",
-                actions: <>{emptyAdd}</>,
-                connect: "secondary" as const,
-              })}
-        />
-      )}
-      {/* A viewer reads the members list to find an admin; its chunk loads on the first open. */}
-      {membersOpen && (
-        <Suspense fallback={null}>
-          <MembersDialog open onOpenChange={setMembersOpen} org={identity.org} namespace={identity.namespace} />
-        </Suspense>
-      )}
+          {emptyNamespace && !checklist && (
+            <ListState
+              kind="empty"
+              icon="clock"
+              title="No memories yet"
+              // Auth off reads as a writer's: the connect dialog itself shows that server's setup.
+              {...(readOnly
+                ? {
+                    description: "Memories appear here when someone with writer access saves one.",
+                    actions: (
+                      <>
+                        {emptyAdd}
+                        <Button type="secondary" htmlType="button" onClick={() => setMembersOpen(true)}>
+                          See who the admins are
+                        </Button>
+                      </>
+                    ),
+                    children: (
+                      <p className="mt-2 max-w-md text-sm text-text-muted">
+                        You're a viewer in {identity.namespace}. Ask an admin for writer to add memories.
+                      </p>
+                    ),
+                  }
+                : {
+                    description:
+                      "Memories appear here when your agent saves one. Connect an agent, or add one yourself.",
+                    actions: <>{emptyAdd}</>,
+                    connect: "secondary" as const,
+                  })}
+            />
+          )}
+          {/* A viewer reads the members list to find an admin; its chunk loads on the first open. */}
+          {membersOpen && (
+            <Suspense fallback={null}>
+              <MembersDialog open onOpenChange={setMembersOpen} org={identity.org} namespace={identity.namespace} />
+            </Suspense>
+          )}
 
-      {/* Rows exist, or a filter was asked of the server, and none pass: one line and a way
-          out, once the read for the filter in force has landed. */}
-      {/* "Verified by another person" with no search: the filter is the search's. */}
-      {entries !== null && !failed && !emptyNamespace && reviewedUnsearched && (
-        <ListState
-          kind="empty"
-          icon="search"
-          title="Search to see the memories another person verified"
-          description="This filter is applied by the search."
-        />
-      )}
-      {/* A filtered search that found nothing; an answer that was not filtered says so above. */}
-      {entries !== null &&
-        !failed &&
-        !emptyNamespace &&
-        reviewedOnly &&
-        !reviewedUnsearched &&
-        searchActive &&
-        flatList.length === 0 &&
-        !searching &&
-        !ranking &&
-        !rankedError &&
-        reviewFilter == null &&
-        !filterPending && (
-          <ListState
-            kind="empty"
-            icon="search"
-            title="No memory here was verified by another person"
-            action={{
-              label: "Clear search",
-              onClick: () => {
-                searchInputRef.current?.focus();
-                applyQuery("");
-              },
-            }}
-          />
-        )}
-      {/* A pasted marker that no memory here carries: it may be another namespace's. */}
-      {entries !== null && !failed && !emptyNamespace && markerMissing && !searching && (
-        <ListState
-          kind="empty"
-          icon="search"
-          title={`No memory in ${identity.namespace} carries this marker.`}
-          description="It may be in another namespace you can read; switch namespace and paste the marker again."
-        />
-      )}
-      {entries !== null &&
-        !failed &&
-        !emptyNamespace &&
-        !reviewedOnly &&
-        !markerMissing &&
-        flatList.length === 0 &&
-        !searching &&
-        !ranking &&
-        !rankedError &&
-        filterRead &&
-        !filterPending &&
-        (showDeleted && !narrowed ? null : (
-          <ListState
-            kind="filtered"
-            things="memories"
-            filter={typedWords || undefined}
-            onClear={() => {
-              // After clearFilters, which keeps the typed words: this row clears them too.
-              clearFilters();
-              setQuery("");
-            }}
-          />
-        ))}
-      {entries !== null && !failed && showDeleted && flatList.length === 0 && !narrowed && filterRead && (
-        <ListState
-          kind="empty"
-          icon="trash"
-          title="No recently deleted memories"
-          description="Deleted memories stay here for 14 days so you can restore them — nothing has been deleted recently."
-          action={{ label: "Show live memories", onClick: () => setStatus("live") }}
-        />
-      )}
+          {/* Rows exist, or a filter was asked of the server, and none pass: one line and a way
+              out, once the read for the filter in force has landed. */}
+          {/* "Verified by another person" with no search: the filter is the search's. */}
+          {entries !== null && !failed && !emptyNamespace && reviewedUnsearched && (
+            <ListState
+              kind="empty"
+              icon="search"
+              title="Search to see the memories another person verified"
+              description="This filter is applied by the search."
+            />
+          )}
+          {/* A filtered search that found nothing; an answer that was not filtered says so above. */}
+          {entries !== null &&
+            !failed &&
+            !emptyNamespace &&
+            reviewedOnly &&
+            !reviewedUnsearched &&
+            searchActive &&
+            flatList.length === 0 &&
+            !searching &&
+            !ranking &&
+            !rankedError &&
+            reviewFilter == null &&
+            !filterPending && (
+              <ListState
+                kind="empty"
+                icon="search"
+                title="No memory here was verified by another person"
+                action={{
+                  label: "Clear search",
+                  onClick: () => {
+                    searchInputRef.current?.focus();
+                    applyQuery("");
+                  },
+                }}
+              />
+            )}
+          {/* A pasted marker that no memory here carries: it may be another namespace's. */}
+          {entries !== null && !failed && !emptyNamespace && markerMissing && !searching && (
+            <ListState
+              kind="empty"
+              icon="search"
+              title={`No memory in ${identity.namespace} carries this marker.`}
+              description="It may be in another namespace you can read; switch namespace and paste the marker again."
+            />
+          )}
+          {entries !== null && !failed && !emptyNamespace && endedUnknown && (
+            <ListState
+              kind="empty"
+              icon="search"
+              title="Ended memories need a newer server"
+              description="This server cannot tell which session or branch memories ended. Try again after the upgrade."
+            />
+          )}
+          {entries !== null &&
+            !failed &&
+            !emptyNamespace &&
+            !reviewedOnly &&
+            !markerMissing &&
+            !endedUnknown &&
+            flatList.length === 0 &&
+            !searching &&
+            !ranking &&
+            !rankedError &&
+            filterRead &&
+            !filterPending &&
+            (showDeleted && !narrowed ? null : (
+              <ListState
+                kind="filtered"
+                things="memories"
+                filter={typedWords || undefined}
+                onClear={() => {
+                  // After clearFilters, which keeps the typed words: this row clears them too.
+                  clearFilters();
+                  setQuery("");
+                }}
+              />
+            ))}
+          {entries !== null && !failed && showDeleted && flatList.length === 0 && !narrowed && filterRead && (
+            <ListState
+              kind="empty"
+              icon="trash"
+              title="No recently deleted memories"
+              description="Deleted memories stay here for 14 days so you can restore them — nothing has been deleted recently."
+              action={{ label: "Show live memories", onClick: () => setStatus("live") }}
+            />
+          )}
 
-      {truncated && (
-        <p className="mb-3 text-xs text-text-muted">
-          {listFilter.tags.length > 0 || listFilter.agent || statusServed
-            ? "Showing the newest matches. Add a tag or a search word to narrow them."
-            : `Showing the ${STATUS_ROWS[status] ?? `${filterNames.toLowerCase()} memories`} among the newest ones read.`}
-        </p>
-      )}
-      {/* Where a page change takes the reader: a heading a screen reader announces. */}
-      <h2 id="memories-list-top" tabIndex={-1} className="sr-only focus:not-sr-only focus:mb-2 focus:text-sm">
-        Memories, page {page + 1}
-      </h2>
-      <div ref={listNav} className="space-y-6" aria-busy={refreshing || undefined}>
-        {Array.from(byDay.entries()).map(([day, items]) => (
-          <section key={day || "results"} aria-label={day ? undefined : "Search results"}>
-            {day && <SectionHeading level={2} label={day} count={items.length} />}
-            <div className={`space-y-2 ${day ? "mt-2" : ""}`}>
-              {items.map((e) => {
-                const isNew = newKeys.has(e.memory_key);
-                const rowId = rowIdOf(identity.namespace, e);
-                const isSelected = selected.has(rowId);
-                const isTombstoned = !!e.tombstoned_at;
-                // The open row is the one opened, not another row of its key.
-                const isActive =
-                  inspectedKey === e.memory_key &&
-                  (e.namespace || identity.namespace) === (inspectedScope?.namespace || identity.namespace) &&
-                  (!inspectedAgent || inspectedAgent === "*" || inspectedAgent === e.agent) &&
-                  (!inspectedOwner ||
-                    (inspectedOwner.user_id === (e.user_id || "-") &&
-                      inspectedOwner.session_id === (e.session_id || "-")));
-                return (
-                  <ListRow
-                    key={rowId}
-                    data-card=""
-                    // Back to this page focuses the card that had the focus.
-                    data-focus-key={`memory:${rowId}`}
-                    checked={isSelected}
-                    active={isActive}
-                    deleted={isTombstoned}
-                    className={isNew ? "animate-fade-in" : ""}
-                    leading={
-                      selectable &&
-                      !e.memory_key.startsWith("chunk:") && (
-                        <Checkbox
-                          checked={isSelected}
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            toggleSelect(rowId, ev.shiftKey);
-                          }}
-                          aria-label={`Select ${e.memory_key}`}
-                          className="list-row-control"
+          {truncated && (
+            <p className="mb-3 text-xs text-text-muted">
+              {listFilter.tags.length > 0 || listFilter.agent || statusServed
+                ? "Showing the newest matches. Add a tag or a search word to narrow them."
+                : `Showing the ${STATUS_ROWS[status] ?? `${filterNames.toLowerCase()} memories`} among the newest ones read.`}
+            </p>
+          )}
+          {/* Where a page change takes the reader: a heading a screen reader announces. */}
+          <h2 id="memories-list-top" tabIndex={-1} className="sr-only focus:not-sr-only focus:mb-2 focus:text-sm">
+            Memories, page {page + 1}
+          </h2>
+          <div ref={listNav} className="space-y-6" aria-busy={refreshing || undefined}>
+            {Array.from(byDay.entries()).map(([day, items]) => (
+              <section key={day || "results"} aria-label={day ? undefined : "Search results"}>
+                {day && <SectionHeading level={2} label={day} count={items.length} />}
+                <div className={`space-y-2 ${day ? "mt-2" : ""}`}>
+                  {items.map((e) => {
+                    const isNew = newKeys.has(e.memory_key);
+                    const rowId = rowIdOf(identity.namespace, e);
+                    const isSelected = selected.has(rowId);
+                    const isTombstoned = !!e.tombstoned_at;
+                    // The open row is the one opened, not another row of its key.
+                    const isActive =
+                      inspectedKey === e.memory_key &&
+                      (e.namespace || identity.namespace) === (inspectedScope?.namespace || identity.namespace) &&
+                      (!inspectedAgent || inspectedAgent === "*" || inspectedAgent === e.agent) &&
+                      (!inspectedOwner ||
+                        (inspectedOwner.user_id === (e.user_id || "-") &&
+                          inspectedOwner.session_id === (e.session_id || "-")));
+                    return (
+                      <ListRow
+                        key={rowId}
+                        data-card=""
+                        // Back to this page focuses the card that had the focus.
+                        data-focus-key={`memory:${rowId}`}
+                        checked={isSelected}
+                        active={isActive}
+                        deleted={isTombstoned}
+                        className={isNew ? "animate-fade-in" : ""}
+                        leading={
+                          selectable &&
+                          !e.memory_key.startsWith("chunk:") && (
+                            <Checkbox
+                              checked={isSelected}
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                toggleSelect(rowId, ev.shiftKey);
+                              }}
+                              aria-label={`Select ${e.memory_key}`}
+                              className="list-row-control"
+                            />
+                          )
+                        }
+                      >
+                        <MemoryCard
+                          embedded
+                          // A ranked preview is judged by its own status, as the Conflicted filter
+                          // judges it: the key set also holds another writer's conflict on the key.
+                          hasConflict={searchActive ? e.status === "conflicted" : conflictKeys.has(e.memory_key)}
+                          identity={identity}
+                          entry={e}
+                          value={e.value !== undefined ? e.value : bulkValues.get(rowId)}
+                          active={isActive}
+                          onSelect={openCard}
+                          readOnly={e.memory_key.startsWith("chunk:") ? PASSAGE_PREVIEW : undefined}
+                          onTagClick={toggleTag}
+                          activeTags={activeTags}
+                          onStageClick={toggleUndecided}
+                          stageActive={status === "undecided"}
+                          meta={searchScores.get(rowId)}
+                          aside={searchAsides.get(rowId)}
                         />
-                      )
-                    }
-                  >
-                    <MemoryCard
-                      embedded
-                      // A ranked preview is judged by its own status, as the Conflicted filter
-                      // judges it: the key set also holds another writer's conflict on the key.
-                      hasConflict={searchActive ? e.status === "conflicted" : conflictKeys.has(e.memory_key)}
-                      identity={identity}
-                      entry={e}
-                      value={e.value !== undefined ? e.value : bulkValues.get(rowId)}
-                      active={isActive}
-                      onSelect={openCard}
-                      readOnly={e.memory_key.startsWith("chunk:") ? PASSAGE_PREVIEW : undefined}
-                      onTagClick={toggleTag}
-                      activeTags={activeTags}
-                      meta={searchScores.get(rowId)}
-                      aside={searchAsides.get(rowId)}
-                    />
-                    {isTombstoned && (
-                      <div className="flex items-center justify-between mt-1 py-1 text-xs text-text-muted">
-                        <span>
-                          Deleted <ListTime time={e.tombstoned_at} quiet /> · {restoreText(e.tombstoned_at)}
-                        </span>
-                        <Unavailable reason={restoreReason}>
-                          <Button
-                            type="empty"
-                            htmlType="button"
-                            className="list-row-control"
-                            onClick={async (ev) => {
-                              ev.stopPropagation();
-                              // Identity carries only (org, namespace, agent);
-                              // pass user_id/session_id alongside the key.
-                              const r = await restoreMemory({ ...identity, agent: e.agent || "-" }, e.memory_key, {
-                                user_id: e.user_id || "-",
-                                session_id: e.session_id || "-",
-                              });
-                              if (r.restored) {
-                                toast(`Restored ${e.memory_key}`, "ok");
-                                bumpMemoriesVersion();
-                              } else if (r.expired) {
-                                toast("Outside the 14-day grace window — can't restore", "error");
-                              } else {
-                                toast("Nothing to restore", "info");
-                              }
-                            }}
-                          >
-                            Restore
-                          </Button>
-                        </Unavailable>
-                      </div>
-                    )}
-                  </ListRow>
-                );
-              })}
-            </div>
-          </section>
-        ))}
-      </div>
+                        {isTombstoned && (
+                          <div className="flex items-center justify-between mt-1 py-1 text-xs text-text-muted">
+                            <span>
+                              Deleted <ListTime time={e.tombstoned_at} quiet /> · {restoreText(e.tombstoned_at)}
+                            </span>
+                            <Unavailable reason={restoreReason}>
+                              <Button
+                                type="empty"
+                                htmlType="button"
+                                className="list-row-control"
+                                onClick={async (ev) => {
+                                  ev.stopPropagation();
+                                  // Identity carries only (org, namespace, agent);
+                                  // pass user_id/session_id alongside the key.
+                                  const r = await restoreMemory({ ...identity, agent: e.agent || "-" }, e.memory_key, {
+                                    user_id: e.user_id || "-",
+                                    session_id: e.session_id || "-",
+                                  });
+                                  if (r.restored) {
+                                    toast(`Restored ${e.memory_key}`, "ok");
+                                    bumpMemoriesVersion();
+                                  } else if (r.expired) {
+                                    toast("Outside the 14-day grace window — can't restore", "error");
+                                  } else {
+                                    toast("Nothing to restore", "info");
+                                  }
+                                }}
+                              >
+                                Restore
+                              </Button>
+                            </Unavailable>
+                          </div>
+                        )}
+                      </ListRow>
+                    );
+                  })}
+                </div>
+              </section>
+            ))}
+          </div>
 
-      {/* A filtered list is paged here, so its page is the page asked for; a browsed one is
-          read a page at a time, so the pager pages from the rows' page. */}
-      {!searchActive && !showDeleted && !reviewedOnly && !failed && entries !== null && (
-        <ListPager
-          label="Memories pages"
-          page={!listFiltered && browsedCurrent ? entriesAt.page : page}
-          busy={refreshing}
-          resetKey={String(pagedFor.scope)}
-          pageSize={pageSize}
-          shown={(listFiltered && filterRead) || (!listFiltered && browsedCurrent) ? pageList.length : 0}
-          total={listFiltered ? (filterRead ? listTotal : undefined) : browsedTotal}
-          // A tag, agent, Pinned or Conflicted read the server cut short holds its newest
-          // matches, not every one. Verified is kept among the rows read, which the note under
-          // the toolbar says.
-          capped={
-            truncated &&
-            ((listFilter.status === "live" && (listFilter.tags.length > 0 || listFilter.agent !== "")) || statusServed)
-          }
-          onPage={setPage}
-          onPageSize={(n) => {
-            setPageSize(n);
-            setPage(0);
-          }}
-          topId="memories-list-top"
-        />
+          {/* A filtered list is paged here, so its page is the page asked for; a browsed one is
+              read a page at a time, so the pager pages from the rows' page. */}
+          {!searchActive && !showDeleted && !reviewedOnly && !failed && entries !== null && (
+            <ListPager
+              label="Memories pages"
+              page={!listFiltered && browsedCurrent ? entriesAt.page : page}
+              busy={refreshing}
+              resetKey={String(pagedFor.scope)}
+              pageSize={pageSize}
+              shown={(listFiltered && filterRead) || (!listFiltered && browsedCurrent) ? pageList.length : 0}
+              total={listFiltered ? (filterRead ? listTotal : undefined) : browsedTotal}
+              // A tag, agent or server-filtered status read the server cut short holds its newest
+              // matches, not every one. Verified is kept among the rows read, which the note under
+              // the toolbar says.
+              capped={
+                truncated &&
+                ((listFilter.status === "live" && (listFilter.tags.length > 0 || listFilter.agent !== "")) ||
+                  statusServed)
+              }
+              onPage={setPage}
+              onPageSize={(n) => {
+                setPageSize(n);
+                setPage(0);
+              }}
+              topId="memories-list-top"
+            />
+          )}
+        </>
       )}
     </PageContainer>
   );

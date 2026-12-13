@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -24,7 +24,6 @@ from server.core.hashing import sha256_value as _content_sha256
 from server.core.naming import named
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
-from server.embedding.documents import document_vector, document_vectors
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import (
@@ -35,7 +34,7 @@ from server.memory.api.models_crud import (
     MemoryUpdateInput,
     MemoryUpdateOutput,
 )
-from server.memory.app import after_write, graph_write_marks, webhooks
+from server.memory.app import after_write, graph_write_marks, restates, webhooks
 from server.memory.app import provenance as app_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.conflicts import same_key_mark
@@ -53,18 +52,20 @@ from server.memory.app.set_entities import (
     stored_entities,
 )
 from server.memory.app.triple_projections import project_stated_relations
+from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain import lock as _lock
-from server.memory.domain import memory_stage
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
+from server.memory.domain.resolved_head import stale_hash_refusal
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.trust import attests, row_content_sha256
 from server.memory.store import key_write_lock, pg_memory
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
-from server.memory.store.pg_memory import AdmissionContendedError
+from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
 from server.memory.store.rows import identity_key, version_over
 from server.observability.budget_shape import note_budget_shape
 
@@ -72,17 +73,18 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
     from datetime import datetime
 
+    from server.memory.domain.conflicts import WriteConfig
     from server.memory.store import MemoryRow
 
 
 async def _embed_value_and_key(
-    embedder: Any, embed_text: str, key_text: str
-) -> tuple[list[float], list[float]]:
-    """Document vectors for the value and optional key in one provider request."""
-    if not key_text:
-        return await document_vector(embedder, embed_text), []
-    vectors = await document_vectors(embedder, [embed_text, key_text])
-    return vectors[0], vectors[1]
+    embedder: Any, embed_text: str, key_text: str, retired_text: str = ""
+) -> tuple[list[float], list[float], list[float]]:
+    """Document vectors for the value, the optional key and the optional replaced text in
+    one provider request; [] for one not given."""
+    texts = [embed_text, key_text] if key_text else [embed_text]
+    vectors, retired = await restates.embed_with_retired(embedder, texts, retired_text)
+    return vectors[0], vectors[1] if key_text else [], retired
 
 
 def _pinned_conflict(op: str, existing: Any, conflict_result: Any) -> HTTPException:
@@ -142,6 +144,7 @@ async def _revision_supersession(
             "memory_key": existing.memory_key,
             "value": serialized_value,
             "user_id": existing.user_id,
+            "session_id": existing.session_id,
             "memory_type": existing.memory_type,
             "tags": list(tags),
             "pinned": existing.pinned,
@@ -157,6 +160,41 @@ async def _revision_supersession(
         policy=policy,
         agent=str(existing.agent),
     )
+
+
+async def _supersede_and_probe(
+    existing: MemoryRow,
+    memory_row: dict[str, Any],
+    ch: Any,
+    cfg: WriteConfig,
+    follows: list[Follow],
+    *,
+    person_attested: bool,
+    pipeline: bool,
+    retired_vec: list[float],
+    landed: Any,
+    op: str,
+) -> None:
+    """Same-key supersession, exactly as memory.set runs it after its insert: a writer's own
+    revision retires the older rows of its key, one nobody asked for retires none. Beside
+    it, the restate probe of the value the revision replaced (`restates`), which reads rows
+    of other keys only and flags them after the response."""
+    probe = restates.revision_probe(existing, memory_row, retired_vec, op=op, cfg=cfg)
+    jobs: list[Awaitable[Any]] = [restates.after_revision(probe, landed)]
+    if not pipeline:
+        jobs.append(
+            _revision_supersession(
+                existing.org,
+                existing,
+                str(memory_row["value"]),
+                memory_row["tags"],
+                ch,
+                cfg.policy,
+                follows,
+                person_attested=person_attested,
+            )
+        )
+    await after_write.await_followups(jobs)
 
 
 async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpdateByIdOutput:
@@ -193,6 +231,18 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
         return await _update_live_row(input, existing, ch, op="memory.update_by_id")
 
 
+async def revise_fetched_row(
+    input: MemoryUpdateByIdInput, existing: MemoryRow, *, op: str
+) -> MemoryUpdateByIdOutput:
+    """memory.update_by_id's write of `input` over `existing`, a head its caller read,
+    authorized and decided the revision on: the whole revision path (lock, expiry,
+    `if_match_sha256`, conflict check, blacklist, review commit check, audit), refused
+    (409 PRECONDITION_FAILED) when the head read under the key's lock is another version.
+    `input` carries no value."""
+    with _value_carried(False):
+        return await _update_live_row(input, existing, get_client(), op=op, same_head=True)
+
+
 @contextmanager
 def _value_carried(carried: bool) -> Iterator[None]:
     """A required suite's refusal of a revision whose request carried the new value
@@ -214,18 +264,23 @@ async def revise_as_pipeline(
     if_match_sha256: str,
     if_match_files: Sequence[str],
     files: Sequence[str] | None = None,
+    tags: Sequence[str] | None = None,
+    owed_ok: bool = False,
 ) -> MemoryUpdateByIdOutput:
     """memory.update_by_id's write for a pipeline of Loom's own that read the row and its
     namespace itself, so no caller is authorized: `value` over the head that hashes
     `if_match_sha256` and holds the files `if_match_files` (409 PRECONDITION_FAILED once
     either moved: what the pipeline derived from them is of another head), the row's
-    cap kept, and `files` in place of the row's when given (a caller's revision keeps
-    them). Nobody asked for the revision, so it is refused (409) over a head someone
-    stands behind or that is not `active` (`_refuse_stood_behind`), and it changes this
-    row alone: it is refused (409) where a caller's would mark the row a duplicate, flag
-    or retire a peer, or queue the pair for the conflict resolver (`_refuse_unsettled`),
-    and it retires no same-key row. The version stays its writer's row and is never
-    promoted (`_authorship`); the audit row names the enclosing `pipeline_actor`."""
+    cap kept, and `files` and `tags` in place of the row's when given (a caller's
+    revision keeps the files). Nobody asked for the revision, so it is refused (409) over
+    a head someone stands behind or that is not `active` (`_refuse_stood_behind`), and it
+    changes this row alone: it is refused (409) where a caller's would mark the row a
+    duplicate, flag or retire a peer, or, unless `owed_ok`, queue the pair for the
+    conflict resolver (`_refuse_unsettled`), and it retires no same-key row. With
+    `owed_ok` (an extraction adopting an undecided memory a user decided) a `clear`
+    revision that owes the resolver a judgement is written with its owed mark, so the
+    resolver judges it as any decided write. The version stays its writer's row and is
+    never promoted (`_authorship`); the audit row names the enclosing `pipeline_actor`."""
     import server.memory.store as memory_repo
 
     existing = await memory_repo.get_by_id(
@@ -239,6 +294,7 @@ async def revise_as_pipeline(
         value=value,
         if_match_sha256=if_match_sha256,
         char_limit=existing.char_limit,  # None would drop the row's cap
+        tags=list(tags) if tags is not None else None,
     )
     return await _update_live_row(
         input,
@@ -248,6 +304,7 @@ async def revise_as_pipeline(
         pipeline=True,
         if_match_files=if_match_files,
         files=files,
+        owed_ok=owed_ok,
     )
 
 
@@ -282,7 +339,13 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
         return MemoryUpdateOutput(updated=False, memory_key=input.memory_key, reason="not_found")
     assert_own_row(existing, op="memory.update")
     with _value_carried(input.value is not None):
-        out = await _update_live_row(input, existing, ch, op="memory.update")
+        try:
+            out = await _update_live_row(input, existing, ch, op="memory.update")
+        except ContendedBeforeCommitError as e:
+            # No version is in and nothing above this point writes (the handler has only
+            # read the key's rows), so the same call can be sent again.
+            e.extra["retryable"] = True
+            raise
     return MemoryUpdateOutput(
         updated=out.updated,
         memory_id=memory_id,
@@ -296,10 +359,14 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
 
 
 def ambiguous_key(
-    memory_key: str, namespace: str, candidates: Sequence[dict[str, Any]], *, by_id: bool = True
+    memory_key: str,
+    namespace: str,
+    candidates: Sequence[dict[str, Any]],
+    *,
+    other: str = ", or memory.update_by_id with one of the ids",
 ) -> HTTPException:
     """409 AMBIGUOUS_KEY for a key live under several identity tuples, listing them.
-    `by_id`: the op has a twin addressed by id to name as the other way out."""
+    `other`: the message's way out by id, "" for an op that has none."""
     rows = [
         MemoryUpdateCandidate(
             memory_id=str(r["memory_id"]),
@@ -311,7 +378,6 @@ def ambiguous_key(
         )
         for r in candidates
     ]
-    other = ", or memory.update_by_id with one of the ids" if by_id else ""
     return HTTPException(
         status_code=409,
         detail={
@@ -492,16 +558,7 @@ def check_update_precondition(input: Any, existing: MemoryRow) -> None:
         return
     current_sha = served_content_sha256(existing.value)
     if current_sha != input.if_match_sha256:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "PRECONDITION_FAILED",
-                "message": (
-                    f"if_match_sha256 does not match current row (current_sha256={current_sha!r})"
-                ),
-                "current_sha256": current_sha,
-            },
-        )
+        raise stale_hash_refusal(existing, current_sha)
 
 
 def _revision_entities(
@@ -576,6 +633,16 @@ async def update_sensitivity(
     return level, [*tags, *sensitivity_tags(level, tags)]
 
 
+def revised_tags(tags: Iterable[Any]) -> list[str]:
+    """`tags` as a revision stores them: trimmed, lowercased, the empty ones dropped."""
+    return [str(t).strip().lower() for t in tags if str(t).strip()]
+
+
+def _revised_tags(input: Any, existing: MemoryRow) -> list[str]:
+    """The revision's tags; the row's own when the input leaves them None."""
+    return list(existing.tags or []) if input.tags is None else revised_tags(input.tags)
+
+
 def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, list[str], list[str]]:
     """The revision's value (serialized and hashed), tags and concepts; a field
     the input leaves None keeps the row's own."""
@@ -584,11 +651,7 @@ def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, lis
     new_value = existing.value if input.value is None else input.value
     serialized_value = json.dumps(new_value)
     new_sha = _content_sha256(new_value)
-    new_tags = (
-        list(existing.tags or [])
-        if input.tags is None
-        else [str(t).strip().lower() for t in input.tags if str(t).strip()]
-    )
+    new_tags = _revised_tags(input, existing)
     new_concepts = (
         list(getattr(existing, "concepts", None) or [])
         if input.concepts is None
@@ -623,8 +686,9 @@ async def _update_conflict_check(
     cfg_task: Any,
     op: str,
 ) -> Any:
-    """The semantic conflict check memory.set runs, on the revised value; a
-    pinned contradiction raises before the version is written."""
+    """The semantic conflict check memory.set runs, on the revised value and against
+    peers of the revised row's scope key (an apply-everywhere is judged against
+    everywhere rows); a pinned contradiction raises before the version is written."""
     from server.memory.app.conflicts import check_on_commit
     from server.observability.otel import traced
 
@@ -638,6 +702,7 @@ async def _update_conflict_check(
             new_value=serialized_value,
             new_embedding=embedding,
             new_user_id=existing.user_id,
+            write_scope=fact_scope.scope_key(_revised_tags(input, existing), existing.session_id),
             **(await cfg_task).check_kwargs(),
         )
     if conflict_result.verdict == "rejected":
@@ -728,13 +793,16 @@ def _refuse_refiled(head: MemoryRow, read: Sequence[str]) -> None:
         raise PreconditionFailedError("the memory's files changed")
 
 
-def _refuse_unsettled(conflict_result: Any, mark: datetime | None) -> None:
+def _refuse_unsettled(
+    conflict_result: Any, mark: datetime | None, *, owed_ok: bool = False
+) -> None:
     """A pipeline's revision changes its own row alone. Refused before anything is
     written where a caller's would do more: a verdict other than `clear` marks the row
     a duplicate or flags or retires a peer, and `mark` queues the pair for the conflict
-    resolver, which may retire the older of the two. No check ran: nothing to settle."""
+    resolver, which may retire the older of the two. With `owed_ok` the mark is no
+    refusal: the version is written carrying it. No check ran: nothing to settle."""
     clear = conflict_result is None or conflict_result.verdict == "clear"
-    if not clear or mark is not None:
+    if not clear or (mark is not None and not owed_ok):
         raise PreconditionFailedError("the revised text is close to another memory's")
 
 
@@ -805,11 +873,15 @@ async def _update_live_row(
     pipeline: bool = False,
     if_match_files: Sequence[str] = (),
     files: Sequence[str] | None = None,
+    owed_ok: bool = False,
+    same_head: bool = False,
 ) -> MemoryUpdateByIdOutput:
     """A conditional update re-reads the head under the key's write lock, and a
     pipeline's (always conditional) is refused there over a head it may not revise, or
-    whose `files` are not `if_match_files`."""
-    if not input.if_match_sha256:
+    whose `files` are not `if_match_files`. With `same_head` the update is conditional on
+    `existing`'s version: a revision since, of the tags alone included (which keeps the
+    content hash), refuses it. `owed_ok`: as `revise_as_pipeline`'s."""
+    if not (input.if_match_sha256 or same_head):
         return await _write_revision(input, existing, ch, op=op, pipeline=pipeline)
     import server.memory.store as memory_repo
 
@@ -831,10 +903,20 @@ async def _update_live_row(
         )
         if head is None:
             return MemoryUpdateByIdOutput(updated=False)
+        if same_head and head.version != existing.version:
+            raise PreconditionFailedError(
+                "the memory changed since it was read",
+                # A refusal leaves no audit row, so it carries no hash of a `high` row.
+                current_sha256=""
+                if head.sensitivity == "high"
+                else served_content_sha256(head.value),
+            )
         if pipeline:
             _refuse_stood_behind(head)
             _refuse_refiled(head, if_match_files)
-        return await _write_revision(input, head, ch, op=op, pipeline=pipeline, files=files)
+        return await _write_revision(
+            input, head, ch, op=op, pipeline=pipeline, files=files, owed_ok=owed_ok
+        )
 
 
 # Its own function: _write_revision is at the function-length gate's 50 statements.
@@ -888,9 +970,9 @@ async def _land_revision(
     """Write the revision over `existing`, the head it was built from, record it
     (`record`: its audit row and announcement) and fence a 'high' one. A head another
     write moved since the read refuses it with nothing written (503
-    `ADMISSION_CONTENDED`). Under Postgres a committed revision whose publication failed
-    returns its PublicationPending, so the caller's follow-ups still run; any other
-    failure raises."""
+    `ADMISSION_CONTENDED`, raised as `ContendedBeforeCommitError`). Under Postgres a
+    committed revision whose publication failed returns its PublicationPending, so the
+    caller's follow-ups still run; any other failure raises."""
     if pg.enabled():
         return await _land_committed(
             existing, memory_row, emb_rows, policy, ch, high=high, record=record, op=op
@@ -999,16 +1081,21 @@ async def _insert_revision(
     searchable (`retire_vectors`), its vectors retired at its version: each one's
     outcome. The version row goes in only over `existing`, the head it was built from:
     every column it does not set is that head's, so over another head it would bury a
-    write or sit below one. A refused memory insert publishes no search document."""
+    write or sit below one. A moved head raises `ContendedBeforeCommitError`, and a
+    refused memory insert publishes no search document."""
     import server.memory.store as memory_repo
 
-    await insert_memory_versions(
-        [memory_row],
-        ch=ch,
-        expected_heads={identity_key(memory_row): existing},
-        on_send=on_send,
-        on_inserted=on_inserted,
-    )
+    try:
+        await insert_memory_versions(
+            [memory_row],
+            ch=ch,
+            expected_heads={identity_key(memory_row): existing},
+            on_send=on_send,
+            on_inserted=on_inserted,
+        )
+    except AdmissionContendedError as e:
+        # The head check runs inside the key's fence, before the insert is sent.
+        raise ContendedBeforeCommitError(e.message) from None
     writes: list[Awaitable[Any]] = []
     if emb_rows:
         writes.append(memory_repo.insert_embedding_rows(emb_rows, ch=ch))
@@ -1027,7 +1114,8 @@ async def _commit_revision(
     """Under Postgres: the version row committed over the very head the write read
     (`heads_unchanged`, as `_insert_revision` checks it on ClickHouse) and the policy its
     guard ran at, owing its document (the commit decides the old vectors' retirement from
-    the head it replaces). Nothing reaches ClickHouse unless it commits."""
+    the head it replaces). Nothing reaches ClickHouse unless it commits: a head or a
+    policy that moved rolls the commit back and raises `ContendedBeforeCommitError`."""
     from server.memory.app import pg_admission
     from server.memory.store import pg_publish
 
@@ -1042,7 +1130,7 @@ async def _commit_revision(
             ),
         )
     except (pg_memory.AdmissionMoved, pg_memory.HeadMoved):
-        raise AdmissionContendedError(
+        raise ContendedBeforeCommitError(
             "the memory or its policy changed during this write"
         ) from None
     for r in emb_rows:
@@ -1083,21 +1171,34 @@ async def _embed_and_check(
     cfg_task: Any,
     *,
     op: str,
-) -> tuple[list[float], list[float], str, Any]:
+    probe: bool,
+    tags: list[str],
+    attested: bool,
+) -> tuple[list[float], list[float], str, Any, list[float]]:
     """(the revised value's vector, its key's vector, the key text embedded, the conflict
-    verdict) for a searchable row; empty ones and None for a row with no `embedder`."""
+    verdict, the replaced value's vector) for a searchable row; empty ones and None for a
+    row with no `embedder`. An undecided revision (by its new `tags`, and `attested`: a
+    person's attestation binds its new text) disputes nothing: its conflict lands clear,
+    owing no judgement, and it probes no restatement. `probe`: the replaced value of a
+    decided revision, when live and searchable, is embedded in the same request, for the
+    restate probe (`restates`)."""
     if embedder is None:
-        return [], [], "", None
+        return [], [], "", None, []
     # Same embed text as memory.set (topic-keying aside). Recompute the
     # key embedding too (its vector lives only on the embeddings table)
     # and mirror the prior ranking signals forward, else FINAL surfaces
     # zeroed columns. Humanized key form must match memory.set's input or
     # the same key embeds two different ways.
     key_text = key_axis_text(existing.memory_key or "")
-    embedding, key_embedding = await _embed_value_and_key(
+    stage = memory_stage.stage_of(
+        existing.memory_type, tags, person_attested=attested, pinned=existing.pinned
+    )
+    embed_retired = probe and stage != "undecided" and existing.status in SERVED_STATUSES
+    embedding, key_embedding, retired_vec = await _embed_value_and_key(
         embedder,
         _build_embed_text(serialized_value, memory_key=existing.memory_key),
         key_text,
+        restates.retired_text(existing, serialized_value) if embed_retired else "",
     )
     conflict_result = await _update_conflict_check(
         input,
@@ -1107,7 +1208,14 @@ async def _embed_and_check(
         cfg_task=cfg_task,
         op=op,
     )
-    return embedding, key_embedding, key_text, conflict_result
+    conflict_result = memory_stage.undisputed(
+        conflict_result,
+        existing.memory_type,
+        tags,
+        pinned=existing.pinned,
+        person_attested=attested,
+    )
+    return embedding, key_embedding, key_text, conflict_result, retired_vec
 
 
 async def _write_revision(
@@ -1118,13 +1226,15 @@ async def _write_revision(
     op: str,
     pipeline: bool = False,
     files: Sequence[str] | None = None,
+    owed_ok: bool = False,
 ) -> MemoryUpdateByIdOutput:
-    """The write half shared by memory.update_by_id and memory.update:
-    lock, expiry/revive, hash precondition, char cap, blacklist, one new
-    version row, its audit row, embedding refresh. `input` carries value / tags / concepts /
-    entities / if_match_sha256 / char_limit / revive (and, for memory.update, confidence).
-    `pipeline`: the revision is one nobody asked for (`revise_as_pipeline`), which may give the
-    row's `files`; a caller's keeps them."""
+    """The write half shared by memory.update_by_id and memory.update: lock, expiry/revive, hash
+    precondition, char cap, blacklist, one new version row, its audit row, embedding refresh,
+    then same-key supersession and the restate probe of the value it replaced.
+    `input` carries value / tags / concepts / entities / if_match_sha256 / char_limit / revive
+    (and, for memory.update, confidence). `pipeline`: the revision is one nobody asked for
+    (`revise_as_pipeline`), which may give the row's `files`; a caller's keeps them. With
+    `owed_ok`, its `clear` revision that owes the resolver a judgement keeps the owed mark."""
     import server.memory.store as memory_repo
 
     _lock.assert_unlocked(existing, "value", op=op)
@@ -1162,18 +1272,18 @@ async def _write_revision(
     # The namespace's write config in one round trip beside the embedding call, as memory.set
     # does — not six reads in a row.
     cfg_task = _cf_start_write_config(input.org, existing, embedder is not None)
-    embedding, key_embedding, key_text, conflict_result = await _embed_and_check(
-        input, existing, embedder, serialized_value, cfg_task, op=op
-    )
-    # An undecided revision disputes nothing: its conflict lands clear, owing no judgement.
     # The version carries the row's attestation, which still binds a value it keeps.
     attested = memory_stage.person_attested(existing.verified_by, existing.verified_sha256, new_sha)
-    conflict_result = memory_stage.undisputed(
-        conflict_result,
-        existing.memory_type,
-        new_tags,
-        pinned=existing.pinned,
-        person_attested=attested,
+    embedding, key_embedding, key_text, conflict_result, retired_vec = await _embed_and_check(
+        input,
+        existing,
+        embedder,
+        serialized_value,
+        cfg_task,
+        op=op,
+        probe=not pipeline,
+        tags=new_tags,
+        attested=attested,
     )
     duplicate_of_id, status_cols = _status_columns(conflict_result)
     revision_run_id = _revision_run_id(input, existing)
@@ -1221,7 +1331,7 @@ async def _write_revision(
         policy=(await cfg_task).policy,
     )
     if pipeline:
-        _refuse_unsettled(conflict_result, mark)
+        _refuse_unsettled(conflict_result, mark, owed_ok=owed_ok)
     # If searchable, prepare the embedding row too. The authority commits the
     # memory row before publishing its embedding, as memory.set does.
     emb_rows = (
@@ -1273,20 +1383,18 @@ async def _write_revision(
         # Its version was drawn when the write began: a slow write indexes its own BM25 stats.
         after_write.index_late_rows(emb_rows, ch=ch)
         conflict_result = await _update_post_write(input, existing, conflict_result, ch, follows)
-
-        # Same-key supersession, exactly as memory.set runs it after its insert: a writer's
-        # own revision retires the older rows of its key, one nobody asked for retires none.
-        if not pipeline:
-            await _revision_supersession(
-                input.org,
-                existing,
-                serialized_value,
-                new_tags,
-                ch,
-                (await cfg_task).policy,
-                follows,
-                person_attested=attested,
-            )
+        await _supersede_and_probe(
+            existing,
+            memory_row,
+            ch,
+            await cfg_task,
+            follows,
+            person_attested=attested,
+            pipeline=pipeline,
+            retired_vec=retired_vec,
+            landed=conflict_result,
+            op=op,
+        )
         await _revised_edges(
             existing, memory_row, new_value, new_sha, sensitivity, entities, declared, op=op, ch=ch
         )

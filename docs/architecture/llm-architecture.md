@@ -120,8 +120,9 @@ The `Embedder` protocol is `model_name`, `dim`, `async embed(text)` and
   moment, run one. Its entries are keyed by the model's alias and pinned revision. With
   `LOOM_EMBEDDING_CACHE_SHARED` on, a first-seen query costs it one read of
   `loom.embedding_cache` before the inference and one insert after it.
-- **Batches.** OpenAI and Gemini take up to 100 inputs per request; `memory.set` embeds
-  value and key in one request.
+- **Batches.** An OpenAI request carries up to 2,000 inputs and 300,000 tokens, counted
+  with tiktoken or, without it, as UTF-8 bytes, which no token count exceeds; a Gemini
+  request carries up to 100 inputs. `memory.set` embeds value and key in one request.
 - **Second vector legs.** `prefix:<dim>:<model>` (a Matryoshka prefix,
   `server/embedding/prefix.py`) and `ctx[<variant>]:<model>` (the served model over
   rewritten text, `server/embedding/alias.py`) are built only when listed in
@@ -173,22 +174,37 @@ A cosine of 0.4 means different things to different embedders. The search gates
 (conflict, duplicate) are cosine thresholds, so a model swap would move all of them.
 
 With `LOOM_ADAPTIVE_THRESHOLDS` on (the default), `calibrate_embedder` in
-`server/memory/app/embedder_calibration.py` derives them at boot. It embeds three built-in
-corpora (paraphrase pairs, question-to-fact pairs, distractor pairs) and reads their
-cosine distributions (`derive_thresholds`). Memory paraphrases use document/document
-vectors; question/fact and distractor pairs use query/document vectors. `code.calibrate`
-explicitly uses query/document vectors for its authored query/code positives in both
-positive distributions, including the persisted conflict and duplicate gates:
+`server/memory/app/embedder_calibration.py` derives them at boot. It embeds five built-in
+corpora (paraphrase pairs, question-to-fact pairs, distractor pairs, and rule paraphrase and
+rule distractor pairs) and reads their cosine distributions (`derive_thresholds`). Memory
+paraphrases and both rule corpora use document/document vectors; question/fact and
+distractor pairs use query/document vectors. `code.calibrate` explicitly uses
+query/document vectors for its authored query/code positives in both positive
+distributions, including the persisted conflict and duplicate gates, and keeps the built-in
+question-to-fact and rule corpora:
 
-| Threshold     | Derived as                                 |
-| ------------- | ------------------------------------------ |
-| noise floor   | distractor p90 + 0.02                      |
-| abstain       | noise floor + 0.05                         |
-| query rewrite | max(question-fact p10, noise floor + 0.01) |
-| HyDE fallback | max(question-fact p25, query rewrite)      |
-| rerank skip   | max(question-fact p75, HyDE fallback)      |
-| conflict      | paraphrase p50                             |
-| duplicate     | paraphrase p75                             |
+| Threshold         | Derived as                                           |
+| ----------------- | ---------------------------------------------------- |
+| noise floor       | distractor p90 + 0.02                                |
+| abstain           | noise floor + 0.05                                   |
+| query rewrite     | max(question-fact p10, noise floor + 0.01)           |
+| HyDE fallback     | max(question-fact p25, query rewrite)                |
+| rerank skip       | max(question-fact p75, HyDE fallback)                |
+| conflict          | paraphrase p50                                       |
+| duplicate         | paraphrase p75                                       |
+| instruction close | max(rule paraphrase p10, rule distractor p90 + 0.02) |
+
+The instruction close cut is the one `memory.instructions_plan` lists a rule as close to a
+line of the repository's instruction file at
+([repository instructions](../features/memory/repo-instructions.md)). A rule pair is a
+short instruction-file rule and a reworded memory of it; a rule distractor pair is two
+different rules of such a file. Rule lines are reworded harder than memory-shaped
+paraphrases, so the conflict gate, the median of those, would let most reworded rules
+through; the p10 lists most of them, and the distractor floor keeps an embedder that scores
+any two rules high from listing every rule. A calibration published by a build before the
+cut holds 0, and the plan compares with the conflict gate until a calibration writes one:
+`loom recalibrate` or the weekly `recalibration` pass for the cluster's, `code.calibrate`
+for a namespace's.
 
 Each search resolves thresholds in three tiers:
 
@@ -547,15 +563,15 @@ templates; `customer.require()` renders them from the call's attribution, and th
 them beside the customer header on every chat, embedding, rerank and classify request to the
 gateway.
 
-| Placeholder   | A request                                                                       | A job (`customer.for_org`)                                    |
-| ------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `{org}`       | the org it addresses                                                            | the row's org                                                 |
-| `{namespace}` | the namespace the transport recorded                                            | the row's namespace                                           |
-| `{subject}`   | the token's subject                                                             | the row's writer, else the agent whose own namespace it is in |
-| `{agent}`     | `<agent>` of an agent's subject, `sa:<trust>:<agent>`                           | the same, of that subject                                     |
-| `{tenant}`    | its trust's one required value of the claim `LOOM_INFERENCE_TENANT_CLAIM` names | the same                                                      |
-| `{email}`     | a person's address: the subject, or its verified directory spelling             | the same                                                      |
-| `{user_id}`   | the request's `user_id`, else the subject                                       | the row's `user_id`, else the subject                         |
+| Placeholder   | A request                                                                                                        | A job (`customer.for_org`)                                    |
+| ------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `{org}`       | the org it addresses                                                                                             | the row's org                                                 |
+| `{namespace}` | the namespace the transport recorded                                                                             | the row's namespace                                           |
+| `{subject}`   | the token's subject                                                                                              | the row's writer, else the agent whose own namespace it is in |
+| `{agent}`     | `<agent>` of an agent's subject, `sa:<trust>:<agent>`                                                            | the same, of that subject                                     |
+| `{tenant}`    | its trust's one required value of the claim `LOOM_INFERENCE_TENANT_CLAIM` names                                  | the same                                                      |
+| `{email}`     | a person's address: the subject, or its verified directory spelling                                              | the same                                                      |
+| `{user_id}`   | the user the request's op ledger row names (its `user_id`, or the user its token is pinned to), else the subject | the row's `user_id`, else the subject                         |
 
 - **Empty is left out.** A header whose template renders empty is not sent, so a bare
   placeholder is left out when its value is unknown; text around a placeholder is sent as
@@ -587,7 +603,10 @@ gateway.
   first token exchange). Only the deployment's own calls (`customer.system()`) name no one.
 - **One identity per call.** A job that batches rows (the embedding worker, `loom reembed`, a
   model rebuild) groups them by the identity they render (`customer.groups`), so one call never
-  carries two agents' texts, and one agent's rows in several namespaces share a call.
+  carries two agents' texts, and one agent's rows in several namespaces share a call. The
+  entity extractor also groups by namespace, user and session: its cost cap and cost events
+  count by namespace, and each answer is served to readers scoped to its row's user or
+  session.
 - **Reads.** A trust's claims (`loom.machine_identities`), a namespace's owner and an account's email are read at
   most once a minute per process. A failed read serves the copy in hand; with none the call is
   held (`identity.IdentityUnread`, one of `customer.HOLDS`): it waits rather than go out as

@@ -17,8 +17,8 @@ def _fresh_walk_memo(monkeypatch: pytest.MonkeyPatch) -> None:
 
     _facts.reset_traverse_cache()
 
-    async def _never_written(org: str, ns: str, *, wait_s: float) -> tuple[None, datetime]:
-        return None, datetime.now(UTC)
+    async def _never_written(org: str, ns: str, *, wait_s: float) -> graph_write_marks.LastWrite:
+        return graph_write_marks.LastWrite(keeper_written=None, started=datetime.now(UTC))
 
     monkeypatch.setattr(graph_write_marks, "last_write", _never_written)
 
@@ -47,7 +47,8 @@ async def test_facts_list_defaults_to_current_validity(
     )
 
     sql, params = ch.query_all_calls[0]
-    assert "(valid_to IS NULL OR valid_to >= now())" in sql
+    # Half-open: a relation whose end is this second is not current.
+    assert "(valid_to IS NULL OR valid_to > now())" in sql
     assert "as_of" not in params
 
 
@@ -73,7 +74,7 @@ async def test_facts_related_as_of_uses_interval_containment(
 
     sql, params = ch.query_all_calls[0]
     assert "valid_from IS NULL OR valid_from <= {as_of:DateTime}" in sql
-    assert "valid_to IS NULL OR valid_to >= {as_of:DateTime}" in sql
+    assert "valid_to IS NULL OR valid_to > {as_of:DateTime}" in sql
     assert params["as_of"] == as_of
 
 
@@ -732,6 +733,77 @@ async def test_facts_list_source_status_flags_a_triple_with_no_active_row(
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.relink_cursor
+async def test_a_relation_a_row_stands_behind_is_never_stale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a relation the support test served at a past time is marked stale
+    # because the row that stated it was superseded since, or when a relation served on
+    # its interval alone, one stored only as facet edges, is not marked.
+    from server.memory.api.models_facts import FactsListInput
+    from server.memory.app import facts as facts_handlers
+    from server.memory.domain.graph_relink import Cursor
+    from server.workers import status_store
+
+    async def cursor_rows(worker: str, **_: Any) -> list[str]:
+        return [Cursor(0, "o", "p").text()]  # the first sweep is past namespace n
+
+    monkeypatch.setattr(status_store, "read_resume_cursors", cursor_rows)
+
+    def listed(thing: str, *, facet_only: bool, source_keys: list[str]) -> dict[str, Any]:
+        return {
+            "subject": "alice",
+            "relation": "own",
+            "object": thing,
+            "co_occur": 1,
+            "last_seen": datetime(2026, 9, 14),
+            "provenance_tier": "facet" if facet_only else "extracted",
+            "facet_only": facet_only,
+            "source_keys": source_keys,
+            "ok": True,
+            "short": False,
+        }
+
+    class _CH(StubCH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+            self.query_all_calls.append((sql, params or {}))
+            if "FROM loom.entity_triple_memories FINAL" in sql:
+                return [
+                    {
+                        "subject": "alice",
+                        "relation": "own",
+                        "object": "tag",
+                        "source_keys": ["k/gone"],
+                    }
+                ]
+            if "FROM loom.memory_embeddings FINAL" in sql:
+                return [
+                    {"memory_key": "k/old", "statuses": ["superseded"]},
+                    {"memory_key": "k/gone", "statuses": ["deleted"]},
+                ]
+            return [
+                listed("car", facet_only=False, source_keys=["k/old"]),
+                listed("tag", facet_only=True, source_keys=[]),
+            ]
+
+    monkeypatch.setattr(facts_handlers, "get_client", lambda: _CH())
+    out = await facts_handlers.handle_facts_list(
+        FactsListInput(
+            org="o",
+            namespace="n",
+            subject="alice",
+            as_of=datetime(2026, 9, 1),
+            include_source_status=True,
+        )
+    )
+    by_obj = {r.object: r for r in out.rows}
+    assert [(s.memory_key, s.status) for s in by_obj["car"].sources] == [("k/old", "superseded")]
+    assert by_obj["car"].stale is False
+    assert [(s.memory_key, s.status) for s in by_obj["tag"].sources] == [("k/gone", "deleted")]
+    assert by_obj["tag"].stale is True
+
+
 class _HubHopCH(_HopCH):
     """_HopCH plus a scripted degree table: `degrees[entity]` answers the
     hub lookup (entities at or above the threshold)."""
@@ -891,7 +963,7 @@ async def test_traverse_hub_lookup_fails_open(monkeypatch: pytest.MonkeyPatch) -
     assert "weather" in {n.entity for n in out.nodes} and out.hubs == []
     # The walk says the policy was off, and the memo does not keep it for the next caller.
     assert degradations.current() == ["facts.traverse: hub_policy_off (RuntimeError)"]
-    assert facts_handlers._memo.cache == {}
+    assert len(facts_handlers._walks) == 0
 
 
 def test_is_hub_rules_compose_and_ignore_unknown_degrees() -> None:
@@ -1157,11 +1229,17 @@ class _TriplesCH(StubCH):
     async def query_all(self, sql: str, params: dict[str, Any] | None = None):
         self.query_all_calls.append((sql, params or {}))
         p = params or {}
-        if "neighbor" in sql:  # facts.related: the other end of each row that names one
+        if "neighbor" in sql:  # facts.related: one row a neighbour, its sides summed
             ent = p["ent"]
-            out = [(o, "object") for s, _, o in self.triples if s in ent]
-            out += [(s, "subject") for s, _, o in self.triples if o in ent]
-            return [{"neighbor": n, "role": role, "co_occur": 1} for n, role in out]
+            ends = [(o, "object") for s, _, o in self.triples if s in ent]
+            ends += [(s, "subject") for s, _, o in self.triples if o in ent]
+            sides: dict[str, list[str]] = {}
+            for n, side in ends:
+                sides.setdefault(n, []).append(side)
+            return [
+                {"neighbor": n, "role": of[0] if len(set(of)) == 1 else "both", "co_occur": len(of)}
+                for n, of in sides.items()
+            ]
         rows = []
         for s, r, o in self.triples:
             if "subj" in p and s not in p["subj"] or "obj" in p and o not in p["obj"]:
@@ -1242,13 +1320,13 @@ def _graph_reads(ch: StubCH) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_a_typed_walk_and_a_typed_path_never_read_the_relink_switch(
+async def test_a_typed_path_never_reads_the_relink_switch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Fails when a walk with `labeled` or `relations`, or a typed path, reads the relink
-    # worker's cursor before it knows it reads triples: a cursor that cannot be read
-    # would fail a read the support test never applies to.
-    from server.memory.api.models_facts import FactsPathInput, FactsTraverseInput
+    # Fails when a path with `labeled` or `relations` reads the relink worker's cursor
+    # before it knows it reads triples: a cursor that cannot be read would fail a read
+    # the support test does not apply to.
+    from server.memory.api.models_facts import FactsPathInput
     from server.memory.app import facts as facts_handlers
     from server.memory.app import graph_support
 
@@ -1261,16 +1339,57 @@ async def test_a_typed_walk_and_a_typed_path_never_read_the_relink_switch(
     for how in typed:
         ch = StubCH()
         monkeypatch.setattr(facts_handlers, "get_client", lambda ch=ch: ch)
-        await facts_handlers.handle_facts_traverse(
-            FactsTraverseInput(**scope, seed_entity="alice", **how)
-        )
-        walked = len(_graph_reads(ch))
         await facts_handlers.handle_facts_path(
             FactsPathInput(**scope, entity_a="alice", entity_b="bob", **how)
         )
         reads = _graph_reads(ch)
-        assert 0 < walked < len(reads)
-        assert all("loom.entity_triples" in sql and "entity_edge_rows" not in sql for sql in reads)
+        assert reads
+        assert all("loom.entity_triples" in sql for sql in reads)
+        assert not any("entity_triple_rows" in sql or "entity_edge_rows" in sql for sql in reads)
+
+
+@pytest.mark.asyncio
+@pytest.mark.relink_cursor
+async def test_the_relation_reads_test_support_once_the_sweep_has_passed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when `facts.list`, `facts.related` or a walk with `labeled` or `relations`
+    # sends no support test in a namespace a sweep that keys links has gone past, sends
+    # one in a namespace the sweep has not reached, or tests relations by pair links.
+    from server.memory.api.models_facts import (
+        FactsListInput,
+        FactsRelatedInput,
+        FactsTraverseInput,
+    )
+    from server.memory.app import facts as facts_handlers
+    from server.memory.domain.graph_relink import Cursor
+    from server.workers import status_store
+
+    async def cursor_rows(worker: str, **_: Any) -> list[str]:
+        return [Cursor(0, "o", "p").text()]  # the first sweep is in namespace p
+
+    monkeypatch.setattr(status_store, "read_resume_cursors", cursor_rows)
+
+    async def relation_reads(namespace: str) -> list[str]:
+        ch = StubCH()
+        monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+        scope = {"org": "o", "namespace": namespace}
+        await facts_handlers.handle_facts_list(FactsListInput(**scope))
+        await facts_handlers.handle_facts_list(FactsListInput(**scope, subject="alice"))
+        await facts_handlers.handle_facts_related(FactsRelatedInput(**scope, entity="alice"))
+        for how in ({"labeled": True}, {"relations": ["works_at"]}):
+            facts_handlers.reset_traverse_cache()
+            await facts_handlers.handle_facts_traverse(
+                FactsTraverseInput(**scope, seed_entity="alice", **how)
+            )
+        reads = [sql for sql, _ in ch.query_all_calls if "loom.entity_triples" in sql]
+        assert len(reads) >= 5
+        return reads
+
+    swept = await relation_reads("n")
+    assert all("FROM loom.entity_triple_rows" in sql for sql in swept)
+    assert all("loom.entity_edge_rows" not in sql for sql in swept)
+    assert not any("entity_triple_rows" in sql for sql in await relation_reads("q"))
 
 
 @pytest.mark.asyncio
@@ -1344,3 +1463,70 @@ async def test_a_short_read_is_made_again_with_every_pair_tested_and_counted(
     rows = await facts_handlers._supported_rows(ch, "facts.path", "windowed", "whole", {"k": 1})
     assert (rows, counted) == ([{"src": "a", "dst": "c"}], ["facts.path"])
     assert ch.query_all_calls == [("windowed", {"k": 1}), ("whole", {"k": 1})]
+
+
+@pytest.mark.asyncio
+async def test_the_neighbours_are_read_from_a_window_and_again_when_it_is_short(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when `facts.related` under the support test sends the read that tests every
+    # relation of the entity first, serves a short window as its answer, does not count
+    # the second read, sends either read where the test does not apply, asks a
+    # statement for more rows than the neighbours wanted, or merges or ranks again the
+    # rows a statement answered.
+    from server.memory.api.models_facts import FactsRelatedInput
+    from server.memory.app import facts as facts_handlers
+    from server.memory.store import fact_relations
+    from server.observability import metrics
+
+    counted: list[str] = []
+    monkeypatch.setattr(metrics, "record_graph_support_reread", lambda *, op: counted.append(op))
+    windowed, whole = fact_relations.related_statements(past=False)
+    plain = fact_relations.related_sql()
+
+    class Reads(StubCH):
+        def __init__(self, answers: dict[str, list[dict[str, Any]]]) -> None:
+            super().__init__()
+            self.answers = answers
+
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+            await super().query_all(sql, params)
+            return self.answers.get(sql, [])
+
+    async def related(
+        supported: bool, answers: dict[str, list[dict[str, Any]]]
+    ) -> tuple[list[tuple[str, int, str]], list[str]]:
+        async def needs(org: str, namespace: str) -> bool:
+            return supported
+
+        ch = Reads(answers)
+        monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+        monkeypatch.setattr(facts_handlers, "_needs_support", needs)
+        out = await facts_handlers.handle_facts_related(
+            FactsRelatedInput(org="o", namespace="n", entity="alice", top_k=3)
+        )
+        sent = [sql for sql, _ in ch.query_all_calls]
+        # Each statement sums a neighbour's two sides before its cut, so the cut is the
+        # neighbours asked for.
+        assert [params["lim"] for _, params in ch.query_all_calls] == [3] * len(sent)
+        return [(r.entity, r.co_occur, r.role) for r in out.related], sent
+
+    def row(neighbor: str, co_occur: int, role: str = "object", **more: int) -> dict[str, Any]:
+        return {"neighbor": neighbor, "role": role, "co_occur": co_occur, **more}
+
+    kept = {windowed: [row("bob", 3, short=0)], whole: [row("cara", 2)]}
+    assert await related(True, kept) == ([("bob", 3, "object")], [windowed])
+    assert counted == []
+    # A short window returns its first neighbour, supported or not, to carry the mark:
+    # with no relation that passes it has no `role`, and is never the answer.
+    short = {windowed: [row("bob", 0, "", short=1)], whole: [row("cara", 2, "subject")]}
+    assert await related(True, short) == ([("cara", 2, "subject")], [windowed, whole])
+    assert counted == ["facts.related"]
+    assert await related(False, {plain: [row("dan", 1)]}) == ([("dan", 1, "object")], [plain])
+    # `alice own bob` 3, `alice like ann` 2, `ann know alice` 1: the statement answers
+    # ann once, on both sides, before bob. The rows are served as they arrive: reversed,
+    # they stay reversed.
+    tied = [row("ann", 3, "both", short=0), row("bob", 3, short=0)]
+    served = [("ann", 3, "both"), ("bob", 3, "object")]
+    assert await related(True, {windowed: tied}) == (served, [windowed])
+    assert await related(True, {windowed: tied[::-1]}) == (served[::-1], [windowed])

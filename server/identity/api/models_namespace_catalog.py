@@ -318,7 +318,9 @@ class NamespaceValidateOutput(BaseModel):
     infos: int
     # One entry per check that ran, including checks whose count is 0.
     findings: list[_NamespaceValidateFinding]
-    # Rules that could not run (checks, the evidence read), as "name: reason".
+    # Rules that could not run (checks, the evidence read), then rules that do not apply
+    # here (`event_stale` where no reference can mark), as "name: reason". Only those that
+    # could not run are in `coverage.rules_skipped` and make the report incomplete.
     skipped: list[str] = Field(default_factory=list)
     # How many keys the report was scoped to (0 = whole
     # namespace), so a caller can tell a per-task report from a full one.

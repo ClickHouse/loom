@@ -35,6 +35,7 @@ Two design rules, both load-bearing:
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from itertools import product
 from typing import Any
 
@@ -52,6 +53,8 @@ _search_judge_verdict: Any = None
 _search_abstain: Any = None
 _search_plane_hits: Any = None
 _search_assist: Any = None
+_search_session_truncated: Any = None
+_search_session_hits: Any = None
 _memory_writes: Any = None
 _paid_errors: Any = None
 _meter_lost: Any = None
@@ -64,6 +67,10 @@ _memory_build_tokens: Any = None
 _memory_extraction_yield: Any = None
 _extract_cost_per_row: Any = None
 _memory_drops: Any = None
+_instruction_plans: Any = None
+_anchoring: Any = None
+_anchoring_ms: Any = None
+_anchoring_rows: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
@@ -81,6 +88,8 @@ _worker_pass_duration: Any = None
 _auth_refusals: Any = None
 _agents_provisioned: Any = None
 _orgs_signed_up: Any = None
+_budget_backoff_served: Any = None
+_budget_unverified: Any = None
 
 _initialized = False
 
@@ -130,6 +139,7 @@ def init_domain_metrics(meter: Any) -> None:
     try:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
+        _init_anchor_instruments(meter)
         _init_procedure_instruments(meter)
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
@@ -137,6 +147,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_auth_instruments(meter)
         _init_usage_meter_instruments(meter)
         _init_org_usage_instruments(meter)
+        _init_org_delete_instruments(meter)
         from server.observability import pg_pipeline
 
         pg_pipeline.register(meter)
@@ -150,7 +161,7 @@ def _init_search_instruments(meter: Any) -> None:
     """The retrieval-quality instruments."""
     global _search_results, _search_top_similarity, _search_confidence
     global _search_judged_relevance, _search_judge_verdict, _search_abstain
-    global _search_plane_hits, _search_assist
+    global _search_plane_hits, _search_assist, _search_session_truncated, _search_session_hits
     # --- Retrieval quality -------------------------------------------
     # The core question: did the search find anything, and did it know
     # how sure it was?
@@ -213,12 +224,26 @@ def _init_search_instruments(meter: Any) -> None:
         description="Optional retrieval assists engaged, by kind",
         unit="1",
     )
+    # A session search whose words matched more turns than it scores: only the newest
+    # months were ranked. A rising count says the cap is too low for the corpus.
+    _search_session_truncated = meter.create_counter(
+        name="loom.search.session_truncated",
+        description="Session searches that scored only the newest months, by source",
+        unit="1",
+    )
+    # Which source and which ranking serve session search's hits: how often the words
+    # leg finds a turn the meaning leg does not.
+    _search_session_hits = meter.create_counter(
+        name="loom.search.session_hits",
+        description="Session search hits served, by source and match",
+        unit="1",
+    )
 
 
 def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
-    global _enumeration_shaped, _attribute_tagged, _graph_support_rereads
+    global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -280,14 +305,50 @@ def _init_memory_instruments(meter: Any) -> None:
         unit="1",
     )
 
-    # A walk or a path tests live support for the pairs a parent can keep; a parent
-    # whose strongest pairs lost their rows makes the read test every pair instead.
+    # A walk, a path, a list of relations, a read of neighbours and the entity test of a
+    # summary or an outline test live support for the facts the read can keep; where the
+    # strongest of them lost their rows the read is made again over more candidates.
     _graph_support_rereads = meter.create_counter(
         name="loom.memory.graph.support_rereads",
         description=(
-            "Hops of facts.traverse and frontiers of facts.path read a second time "
-            "with every pair tested for a live row, by operation"
+            "Hops of facts.traverse, frontiers of facts.path, pages of facts.list, "
+            "neighbour reads of facts.related and entity tests of namespace.summary and "
+            "memory.outline read a second time under the support test, by operation"
         ),
+        unit="1",
+    )
+
+    # How often a plan for a repository's instruction file adds a rule, only edits the
+    # file, counts for the offer, or answers empty and why.
+    _instruction_plans = meter.create_counter(
+        name="loom.memory.instruction_plans",
+        description=(
+            "memory.instructions_plan answers by outcome: added, changed, counted, or "
+            "the reason nothing was added"
+        ),
+        unit="1",
+    )
+
+
+def _init_anchor_instruments(meter: Any) -> None:
+    """The instruments of documents' anchors."""
+    global _anchoring, _anchoring_ms, _anchoring_rows
+    # A document write whose anchors could not be recorded is stored anyway (`deferred`);
+    # the outcomes tell a parse's cost from a delete's tombstones and a write the record
+    # already described, and the time is what anchoring adds inside the write's claim.
+    _anchoring = meter.create_counter(
+        name="loom.knowledge.anchoring",
+        description="Document writes by anchoring outcome: parsed, restamped, deleted, deferred",
+        unit="1",
+    )
+    _anchoring_ms = meter.create_histogram(
+        name="loom.knowledge.anchoring_ms",
+        description="Wall time of a document write's anchoring wave, by outcome",
+        unit="ms",
+    )
+    _anchoring_rows = meter.create_counter(
+        name="loom.knowledge.anchoring_rows",
+        description="Parse records and anchor rows document writes inserted, by outcome",
         unit="1",
     )
 
@@ -330,7 +391,7 @@ def _init_build_cost_instruments(meter: Any) -> None:
 def _init_cost_instruments(meter: Any) -> None:
     """The spend, token, tracker and LLM instruments."""
     global _op_cost, _op_tokens, _tracker_sections, _tracker_section_ms, _llm_fallback
-    global _llm_response_cache
+    global _llm_response_cache, _budget_backoff_served, _budget_unverified
     # --- Cost / tokens ------------------------------------------------
     # Authoritative spend stays in loom.agent_events; these put it in the
     # same store as latency and retrieval quality so a spend spike and a
@@ -360,6 +421,21 @@ def _init_cost_instruments(meter: Any) -> None:
         description="LLM calls checked against the exact-prompt response cache, by outcome",
         unit="1",
     )
+    # The cost caps' per-process entries (server/observability/budget.py).
+    _budget_backoff_served = meter.create_counter(
+        name="loom.budget.backoff_served_total",
+        description="Fail-open cost checks answered from a namespace's older spend read, "
+        "since its last read failed",
+        unit="1",
+    )
+    _budget_unverified = meter.create_counter(
+        name="loom.budget.unverified_total",
+        description="Fail-open cost checks that went ahead with no spend read",
+        unit="1",
+    )
+    # A zero each, so the first increase after a start moves increase().
+    _budget_backoff_served.add(0)
+    _budget_unverified.add(0)
 
 
 def _init_worker_instruments(meter: Any) -> None:
@@ -959,6 +1035,36 @@ def record_memory_drop(*, stage: str, reason: str, n: int = 1) -> None:
 
 
 @public_only
+def record_instruction_plan(*, outcome: str) -> None:
+    """Count one memory.instructions_plan answer: "added" (a rule added), "changed" (lines
+    only rewritten, removed or marked), "counted" (count_only), or the reason nothing was
+    added ("no_namespace", …, "all_stated"). A bounded enum of ten values."""
+    if _instruction_plans is None:
+        return
+    try:
+        _instruction_plans.add(1, attributes={"outcome": str(outcome)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_document_anchoring(*, outcome: str, ms: float, rows_written: int) -> None:
+    """One published document's anchoring: "parsed" (its text parsed and recorded),
+    "restamped" (its record already described the text: nothing inserted), "deleted"
+    (its rows tombstoned) or "deferred" (it failed and the document was stored anyway);
+    `ms` the wall time of the wave it was anchored in, `rows_written` its rows."""
+    if _anchoring is None:
+        return
+    attrs = {"outcome": str(outcome)[:16]}
+    try:
+        _anchoring.add(1, attributes=attrs)
+        _anchoring_ms.record(float(ms), attributes=attrs)
+        _anchoring_rows.add(int(rows_written), attributes=attrs)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_attribute_tagged(*, attribute: str) -> None:
     """Count one attribute:<class> label written."""
     if _attribute_tagged is None:
@@ -971,12 +1077,39 @@ def record_attribute_tagged(*, attribute: str) -> None:
 
 @public_only
 def record_graph_support_reread(*, op: str) -> None:
-    """Count one hop or path frontier of `op` read a second time with every pair tested
-    for a live row (`server.memory.app.facts._supported_rows`)."""
+    """Count one hop of `facts.traverse`, frontier of `facts.path`, page of `facts.list`,
+    neighbour read of `facts.related` or entity test of `namespace.summary` and
+    `memory.outline` (`op`) read a second time under the support test
+    (`server.memory.app.facts._supported_rows`, `server.memory.app.graph_entities`)."""
     if _graph_support_rereads is None:
         return
     try:
         _graph_support_rereads.add(1, attributes={"loom.operation": str(op)[:64]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_session_truncated(*, source: str) -> None:
+    """Count one session search whose words leg scored only the newest months."""
+    if _search_session_truncated is None:
+        return
+    try:
+        _search_session_truncated.add(1, attributes={"source": _short_label(source)})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_session_hits(counts: Mapping[tuple[str, str], int]) -> None:
+    """Count the hits one session search served, per (source, match)."""
+    if _search_session_hits is None:
+        return
+    try:
+        for (source, match), n in counts.items():
+            _search_session_hits.add(
+                n, attributes={"source": _short_label(source), "match": _short_label(match)}
+            )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -1140,6 +1273,27 @@ def _init_org_usage_instruments(meter: Any) -> None:
     )
 
 
+_org_delete_waiting: Any = None
+_org_delete_stuck: Any = None
+
+
+def _init_org_delete_instruments(meter: Any) -> None:
+    global _org_delete_waiting, _org_delete_stuck
+    # No org attribute: one series each, however many orgs are deleted.
+    _org_delete_waiting = meter.create_gauge(
+        name="loom.org_delete.waiting_orgs",
+        description="Orgs due for the org_delete job's ClickHouse delete past the 1,000 a pass "
+        "names, left for the next pass",
+        unit="1",
+    )
+    _org_delete_stuck = meter.create_gauge(
+        name="loom.org_delete.stuck",
+        description="Org deletions whose count still found rows after three rounds; each is "
+        "named in a log line, and `loom org erase` runs it again",
+        unit="1",
+    )
+
+
 def record_org_usage_recount_drift(unit: str, heads: int) -> None:
     if _org_usage_drift is not None:
         _org_usage_drift.add(int(heads), attributes={"unit": unit})
@@ -1148,6 +1302,22 @@ def record_org_usage_recount_drift(unit: str, heads: int) -> None:
 def record_org_usage_recount_timeout(unit: str) -> None:
     if _org_usage_timeouts is not None:
         _org_usage_timeouts.add(1, attributes={"unit": unit})
+
+
+def record_org_delete(*, waiting: int, stuck: int) -> None:
+    if _org_delete_waiting is not None and _org_delete_stuck is not None:
+        _org_delete_waiting.set(waiting)
+        _org_delete_stuck.set(stuck)
+
+
+def record_budget_backoff_served() -> None:
+    if _budget_backoff_served is not None:
+        _budget_backoff_served.add(1)
+
+
+def record_budget_unverified() -> None:
+    if _budget_unverified is not None:
+        _budget_unverified.add(1)
 
 
 def record_meter_lost(reason: str, increments: int) -> None:

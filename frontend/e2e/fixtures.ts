@@ -464,6 +464,297 @@ export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
   ];
 }
 
+/** `code.agent_use` for `codeReposFixture`'s repository: Claude Code and Cursor over the last
+ *  three weeks, Codex calling the index over MCP with no code hook reporting, data starting
+ *  inside the window, Cursor experimental with its savings and follows not measured, and one
+ *  path to improve. */
+export function agentUseFixture(now = Date.now()): Record<string, unknown> {
+  const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  // The ISO week's Monday, UTC, `back` weeks before this one.
+  const week = (back: number) => {
+    const d = new Date(now - back * 7 * 86_400_000);
+    return day(d.getTime() - ((d.getUTCDay() + 6) % 7) * 86_400_000);
+  };
+  const ratio = (num: number, den: number) => ({ num, den });
+  const firstEvent = day(now - 18 * 86_400_000);
+  const row = (client: string, wk: string, n: number, tokens: number | null) => ({
+    repo: CODE_REPO,
+    namespaces: ["code-clickhouse", "code-clickhouse-25-8"],
+    client,
+    week: wk,
+    checked: 40 * n,
+    eligible: 4 * n,
+    answered: 3 * n,
+    ran_locally: 36 * n,
+    no_full_answer: n,
+    observed: 0,
+    ran_locally_reasons: [
+      { reason: "modified", count: 20 * n, tokens: 9000 * n },
+      { reason: "targeted_span", count: 15 * n, tokens: 4000 * n },
+      { reason: "index_base_unknown", count: n, tokens: 300 * n },
+    ],
+    no_full_answer_reasons: [{ reason: "index_timeout", count: n, tokens: 500 * n }],
+    outcomes: { followed: 2 * n, re_ran: 0, worked_around: n, none: 0 },
+    answered_of_eligible: ratio(3 * n, 4 * n),
+    answered_of_checked: ratio(3 * n, 40 * n),
+    re_ran_or_worked_around: ratio(n, 3 * n),
+    tokens_saved_net: tokens,
+    sessions: n,
+    mcp: { calls: 5 * n, sessions: n, abstained: n, followed: n, fell_back: 0, unattributed_calls: 0 },
+    new_ops: { "code.rename_plan": n, "code.diagram": 0, "code.read:prefix": n },
+  });
+  // Codex: three MCP calls in one session and no hook event, what `mcp_without_hook` reports.
+  const codex = (wk: string) => ({
+    ...row("codex", wk, 0, 0),
+    ran_locally_reasons: [],
+    no_full_answer_reasons: [],
+    sessions: 1,
+    mcp: { calls: 3, sessions: 1, abstained: 0, followed: 0, fell_back: 0, unattributed_calls: 0 },
+  });
+  const rows = [
+    row("claude-code", week(0), 3, 12000),
+    codex(week(0)),
+    row("cursor", week(0), 1, null),
+    row("claude-code", week(1), 2, 8000),
+    row("claude-code", week(2), 1, -400),
+  ];
+  return {
+    summary: `${CODE_REPO} (2 branches), 28 days: 280 reads and searches checked.`,
+    scope: "repository",
+    since: day(now - 28 * 86_400_000),
+    first_event: firstEvent,
+    rows,
+    totals: [
+      row("claude-code", day(now - 28 * 86_400_000), 6, 19600),
+      codex(day(now - 28 * 86_400_000)),
+      row("cursor", day(now - 28 * 86_400_000), 1, null),
+    ],
+    top_paths: [
+      { namespace: "code-clickhouse", path: "src/Core/Settings.cpp", answers: 4, re_ran: 0, worked_around: 2 },
+    ],
+    sessions_visible: "all",
+    empty_reason: "",
+    notes: [
+      {
+        code: "mcp_without_hook",
+        client: "codex",
+        text: "Codex calls the index over MCP, but no code hook reported: install or enable the Loom plugin; LOOM_SHUNT_REPORT=off also stops hook events.",
+        detail: { calls: "3" },
+      },
+      {
+        code: "data_starts",
+        client: "",
+        text: `Data starts at ${firstEvent}; nothing in this scope was recorded before it.`,
+        detail: { first_event: firstEvent },
+      },
+      {
+        code: "client_experimental",
+        client: "cursor",
+        text: "Cursor (Grok Build) support is experimental; checked with version 3.32.10.",
+        detail: { checked_versions: "3.32.10" },
+      },
+      {
+        code: "savings_not_measured",
+        client: "cursor",
+        text: "Est. tokens saved is not measured for Cursor (Grok Build): Loom has not verified that its refusals reach the model.",
+        detail: {},
+      },
+      {
+        code: "follow_by_tool_unmeasured",
+        client: "cursor",
+        text: "Calls of the tool an answer named are not seen for Cursor (Grok Build); 'followed' is a lower bound.",
+        detail: {},
+      },
+    ],
+    method: "Est. tokens saved (net): for each answer, the local result it replaced, minus the answer's size.",
+  };
+}
+
+/** `code.agent_sessions` for `codeReposFixture`'s repository: the caller's own Claude Code
+ *  session, which answered and was followed, and another person's Cursor session on two
+ *  branches. */
+export function agentSessionsFixture(now = Date.now()): Record<string, unknown> {
+  const at = (hoursAgo: number) => new Date(now - hoursAgo * 3_600_000).toISOString().slice(0, 19).replace("T", " ");
+  return {
+    sessions: [
+      {
+        session_id: "sess-e2e",
+        client: "claude-code",
+        actor: "dev-user",
+        own: true,
+        first_ts: at(3),
+        last_ts: at(2),
+        namespaces: ["code-clickhouse"],
+        checked: 6,
+        answered: 3,
+        re_ran: 0,
+        worked_around: 1,
+        mcp_calls: 2,
+      },
+      {
+        session_id: "sess-e2e-other",
+        client: "cursor",
+        actor: "teammate",
+        own: false,
+        first_ts: at(30),
+        last_ts: at(26),
+        namespaces: ["code-clickhouse", "code-clickhouse-25-8"],
+        checked: 2,
+        answered: 1,
+        re_ran: 1,
+        worked_around: 0,
+        mcp_calls: 0,
+      },
+    ],
+    next_cursor: "",
+    visible: "all",
+    empty_reason: "",
+  };
+}
+
+/** `code.session_timeline` for `agentSessionsFixture`'s own session: two code calls, a local
+ *  search the index answered and the agent followed, a read that ran locally, a shell search,
+ *  a call whose query only its author reads, and one call of the same person that named no
+ *  session. */
+export function sessionTimelineFixture(now = Date.now()): Record<string, unknown> {
+  const start = now - 3 * 3_600_000;
+  const at = (minutes: number, ms = false) => {
+    const iso = new Date(start + minutes * 60_000).toISOString().replace("T", " ");
+    return ms ? iso.slice(0, 23) : iso.slice(0, 19);
+  };
+  const step = (fields: Record<string, unknown>) => ({
+    kind: "code_call",
+    ts: at(0),
+    namespace: "code-clickhouse",
+    repo: CODE_REPO,
+    op: "",
+    query: "",
+    query_hidden: false,
+    route: "",
+    returned_paths: [],
+    returned_ids: [],
+    result_count: 0,
+    abstain: false,
+    origin: "",
+    trace_run_id: "",
+    tool: "",
+    path: "",
+    start_line: 0,
+    end_line: 0,
+    decision: "",
+    reason: "",
+    follow: "",
+    event_id: "",
+    follows: "",
+    outcome: "",
+    only_here: false,
+    redacted: false,
+    ...fields,
+  });
+  return {
+    session_id: "sess-e2e",
+    client: "claude-code",
+    actor: "dev-user",
+    own: true,
+    first_ts: at(0),
+    last_ts: at(58),
+    steps: [
+      step({
+        op: "code.search",
+        query: "MergeTreeSettings max_parts_in_total",
+        route: "lexical",
+        returned_paths: ["src/Storages/MergeTree/MergeTreeSettings.cpp"],
+        returned_ids: ["MergeTreeSettings::loadFromQuery"],
+        result_count: 4,
+        trace_run_id: "trace-e2e-1",
+      }),
+      step({
+        kind: "local",
+        ts: at(2, true),
+        op: "code.search",
+        tool: "Grep",
+        path: "src/Storages/MergeTree/MergeTreeSettings.cpp",
+        decision: "answered",
+        outcome: "followed",
+        event_id: "evt-e2e-1",
+      }),
+      step({
+        kind: "local",
+        ts: at(4, true),
+        tool: "Read",
+        path: "src/Core/Settings.cpp",
+        start_line: 120,
+        end_line: 180,
+        decision: "ran_locally",
+        reason: "targeted_span",
+        follow: "followed",
+        follows: "evt-e2e-1",
+        event_id: "evt-e2e-2",
+      }),
+      step({
+        kind: "local",
+        ts: at(9, true),
+        tool: "Bash:rg",
+        path: "src/Core/Settings.h",
+        decision: "ran_locally",
+        reason: "modified",
+        event_id: "evt-e2e-3",
+      }),
+      step({
+        ts: at(31),
+        op: "code.read",
+        query_hidden: true,
+        route: "symbol",
+        result_count: 1,
+        trace_run_id: "trace-e2e-2",
+      }),
+      step({
+        ts: at(58),
+        op: "code.callers",
+        query: "MergeTreeData::checkPartitionCanBeDropped",
+        route: "graph",
+        result_count: 0,
+        abstain: true,
+        trace_run_id: "trace-e2e-3",
+      }),
+    ],
+    next_cursor: "",
+    total_steps: 6,
+    truncated: false,
+    unattributed: [
+      step({
+        ts: at(40),
+        op: "code.outline",
+        query: "src/Interpreters/Context.h",
+        result_count: 1,
+        trace_run_id: "trace-e2e-4",
+      }),
+    ],
+    compare: null,
+    empty_reason: "",
+  };
+}
+
+/** `code.repo_group.list` for `codeReposFixture`'s branches: one group the caller reads only
+ *  part of, with the restricted 25.7 branch request-only and one member the caller cannot
+ *  see, counted. */
+export function repoGroupsFixture(): Record<string, unknown>[] {
+  return [
+    {
+      repo_group: "clickhouse-releases",
+      members: ["code-clickhouse", "code-clickhouse-25-8", "code-clickhouse-25-7"],
+      description: "The trunk and the supported release branches",
+      readable: false,
+      maintainer: false,
+      unreadable: ["code-clickhouse-25-7"],
+      hidden_members: 1,
+      not_indexed: 0,
+      version: 1,
+      updated_at: "2026-09-16T00:00:00+00:00",
+    },
+  ];
+}
+
 /** One document source on the trunk's namespace, as `knowledge.source.list` writes it:
  *  its last turn synced and left one file unconverted. */
 export function knowledgeSourcesFixture(): Record<string, unknown>[] {
@@ -890,6 +1181,8 @@ export interface InstallOptions {
   savedNamespace?: string | null;
   /** Answer `code.repos` with these rows (joins flip their standing). Default: none. */
   codeRepos?: CodeRepoFixture[];
+  /** Answer `code.repo_group.list` with these groups. Default: none. */
+  repoGroups?: Record<string, unknown>[];
   /** Answer `memory.list` with this many rows, each carrying a ~600-character preview — a
    *  render-budget fixture. Default: the empty list. */
   memoryRows?: number;
@@ -1193,6 +1486,14 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json(taskHistoryFixture(String(body.task_id ?? "")));
       case "/v1/code.repos":
         return json({ repos: projectRows(codeRepos, body, "namespace") });
+      case "/v1/code.repo_group.list":
+        return json({ groups: options.repoGroups ?? [] });
+      case "/v1/code.agent_use":
+        return json(agentUseFixture());
+      case "/v1/code.agent_sessions":
+        return json(agentSessionsFixture());
+      case "/v1/code.session_timeline":
+        return json(sessionTimelineFixture());
       case "/v1/skill.list":
         // The built-in skills hold no draft: the Review queue's count of the drafts that
         // wait is zero here.
@@ -1908,14 +2209,16 @@ function threadRowsFixture(n: number): Record<string, unknown>[] {
 }
 
 /** `conversation.search` over `threadRowsFixture(n)`: three turns of each thread, cut to
- *  `topK`. */
+ *  `topK`, each with its speaker and ref, in the caller's own sessions. */
 function conversationHitsFixture(n: number, topK: number): Record<string, unknown>[] {
   return threadRowsFixture(n)
     .flatMap((t, i) =>
       [0, 1, 2].map((k) => ({
         thread_id: t.thread_id,
         msg_id: `msg-${i}-${k}`,
-        role: k % 2 ? "assistant" : "user",
+        said: k % 2 ? "assistant" : "user",
+        ref: `session:${t.thread_id}#${k + 1}`,
+        by: "",
         content_excerpt: `The lane ${i % 5} exporter backlog grew again; replay ${k} drained it.`,
         ts: t.last_seen,
       })),
@@ -2261,6 +2564,7 @@ export const ROUTES = [
   "/settings",
   "/settings/connected-accounts",
   "/repositories",
+  "/repositories?session=sess-e2e",
   "/flow",
   "/library",
   "/skills",

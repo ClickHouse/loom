@@ -11,7 +11,6 @@ way.
 from __future__ import annotations
 
 import logging
-import time
 from collections.abc import Callable, Container, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -348,6 +347,7 @@ def _record_request(event: AgentEvent, error: BaseException | str | None) -> Non
         slo_class=event.slo_class,
         status_class=event.status_class,
         duration_ms=event.latency_ms,
+        budget_ms=event.budget_ms,
         error_code="" if event.success else wire_code(error, event.error_code),
     )
 
@@ -401,7 +401,7 @@ def _capture_interrupted_call(metadata: dict[str, Any], began: float) -> bool:
             return False
         emit_agent_event(
             **metadata,
-            latency_ms=int((time.perf_counter() - began) * 1000),
+            latency_ms=request_work.ms_since(began),
             success=False,
             error_code="REQUEST_INTERRUPTED",
         )
@@ -428,6 +428,7 @@ def required_call_exit(
     REQUEST_INTERRUPTED is a constant ledger failure, never a new wire error.
     Keep only resolved attribution, not private arguments, results or exceptions.
     """
+    from server.core import request_work
     from server.core.request_tail import RequiredTailError
 
     metadata: dict[str, Any] = {
@@ -440,7 +441,8 @@ def required_call_exit(
         "budget_ms": budget_ms,
         "impersonated_by": impersonated_by,
     }
-    began = time.perf_counter()
+    # Timed as the success row is, from the request's start.
+    began = request_work.request_began()
     try:
         yield
     except BaseException:  # preserve primary control while retaining mandatory failure

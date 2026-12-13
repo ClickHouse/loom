@@ -85,6 +85,20 @@ def test_private_calls_do_not_publish_cost_metrics(monkeypatch: pytest.MonkeyPat
     assert len(calls) == 4
 
 
+def test_private_search_shape_counters_record_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[Any] = []
+    counter = SimpleNamespace(add=lambda *args, **kwargs: calls.append((args, kwargs)))
+    for name in ("_enumeration_shaped", "_search_session_truncated", "_search_session_hits"):
+        monkeypatch.setattr(metrics, name, counter)
+    with diagnostics.private_work():
+        metrics.record_enumeration_shaped()
+        metrics.record_session_truncated(source="conversation")
+        metrics.record_session_hits({("conversation", "words"): 2})
+    assert calls == []
+    metrics.record_enumeration_shaped()
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize("namespace", ["team", MIRROR])
 def test_private_events_never_enter_shared_queue_or_its_drop_statistics(namespace: str) -> None:
     emitter = EventEmitter(queue=asyncio.Queue(maxsize=1))

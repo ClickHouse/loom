@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+import math
 import uuid
 from datetime import UTC, datetime
 from urllib.parse import quote
@@ -28,12 +29,17 @@ from server.code.store.index import CodeRepo
 from server.core import errors, leases
 from server.core.background import TaskSet
 from server.core.errors import LoomServerError, NotFoundError, ValidationError, stored_caller_text
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
 
-_REFRESH_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+# (org, ns) -> the lock a refresh here holds. One dropped while held lets one more trigger
+# past it to the lease.
+_REFRESH_LOCKS: TtlCache[tuple[str, str], asyncio.Lock] = TtlCache(
+    math.inf, name="code.refresh_locks", maxsize=10_000
+)
 _REFRESH_TASKS = TaskSet()
 # A refresh holds the namespace's lease while it runs, so CI calls that land on
 # different replicas run one pass, not one each; a dead holder's lease expires.
@@ -143,7 +149,10 @@ async def handle_code_refresh(input: CodeRefreshInput) -> CodeRefreshOutput:
         ),
     )
 
-    lock = _REFRESH_LOCKS.setdefault((org, ns), asyncio.Lock())
+    lock = _REFRESH_LOCKS.get((org, ns))
+    if lock is None:
+        lock = asyncio.Lock()
+        _REFRESH_LOCKS.put((org, ns), lock)
     try:
         # A fast answer for a pass already running here, not exclusion: two triggers
         # can both get past it; the lease, or without one the lock, orders them.

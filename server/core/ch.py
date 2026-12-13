@@ -30,7 +30,7 @@ from clickhouse_connect.driver.asyncclient import AsyncClient
 from clickhouse_connect.driver.binding import quote_identifier
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import diagnostics, request_work
+from server.core import diagnostics, request_work, write_deadline
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     MEMORY_LIMIT_EXCEEDED_CODE,
@@ -51,12 +51,13 @@ from server.core.ch_errors import (
     strip_quantized_setting,
 )
 from server.core.ch_names import NamedClient, qualify, split_table
+from server.core.ch_params import encodes
 from server.core.ch_request_cost import note_result_summary, request_query_id
 from server.core.ch_schema_guard import guard_pending_schema
 from server.core.ch_statement_text import capture_statement, statement_digest, statement_shape
 from server.core.ch_target import connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
-from server.core.errors import BackendUnavailableError, OverloadedError
+from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
 from server.core.traffic_context import traffic_class_var
@@ -388,12 +389,43 @@ def _raise_if_caller_cap(e: BaseException) -> None:
 # issued while the scope is active carries the setting. Tasks spawned inside the scope
 # inherit it (contextvars copy on task creation); nothing leaks out.
 sequential_reads_var: ContextVar[bool] = ContextVar("ch_sequential_reads", default=False)
+# With LOOM_CH_LOG_COMMENT_SEQ_SITE, the function that entered the active scope.
+_sequential_site_var: ContextVar[str] = ContextVar("ch_sequential_site", default="")
+
+
+def _scope_site() -> str:
+    """`<module>.<function>` of the code that entered a sequential scope: the first frame
+    outside this module and `contextlib`."""
+    frame = sys._getframe(1)
+    while frame.f_back is not None and (
+        frame.f_globals.get("__name__") == __name__
+        or str(frame.f_globals.get("__name__", "")).startswith("contextlib")
+    ):
+        frame = frame.f_back
+    module = str(frame.f_globals.get("__name__", "?")).removeprefix("server.")
+    return f"{module}.{frame.f_code.co_name}"
 
 
 @contextmanager
 def sequential_reads() -> Iterator[None]:
-    """Every CH query in this block reads with sequential consistency."""
+    """Every CH query in this block reads with sequential consistency. With
+    LOOM_CH_LOG_COMMENT_SEQ_SITE the code that entered the innermost scope names the
+    block's reads, so a helper's own scope names the helper."""
+    site = _sequential_site_var.set(_scope_site()) if settings.ch_log_comment_seq_site else None
     token = sequential_reads_var.set(True)
+    try:
+        yield
+    finally:
+        sequential_reads_var.reset(token)
+        if site is not None:
+            _sequential_site_var.reset(site)
+
+
+@contextmanager
+def plain_reads() -> Iterator[None]:
+    """The CH queries in this block read without sequential consistency, inside a
+    caller's `sequential_reads()` too: for a read another store answers freshness for."""
+    token = sequential_reads_var.set(False)
     try:
         yield
     finally:
@@ -414,14 +446,8 @@ def own_write_reads() -> Iterator[None]:
     the old value without it). On these small point reads the Keeper round-trip costs
     ~10 ms, so the scope is unconditional rather than a per-process window
     that a request on another worker would never see."""
-    if sequential_reads_var.get():
+    with sequential_reads():
         yield
-        return
-    token = sequential_reads_var.set(True)
-    try:
-        yield
-    finally:
-        sequential_reads_var.reset(token)
 
 
 # Every statement belongs to a class with its own deadline.
@@ -856,6 +882,8 @@ def statement_settings(
         shape_only = _uncaptured_var.get() or analyst is not None
         digest = statement_shape(sql) if shape_only else statement_digest(sql)
         out["log_comment"] = f"{tag} {digest}".strip()
+    if settings.ch_log_comment_seq_site and not diagnostics.codes_only():
+        _note_sequential_site(out, sql)
     if analyst is not None:
         # The analyst's profile pins its own caps, its time cap included: a
         # class deadline, a traffic class's or the caller's settings could only
@@ -884,6 +912,16 @@ def statement_settings(
             use_query_condition_cache=0,
         )
     return _with_request_query_id(out)
+
+
+def _note_sequential_site(out: dict[str, Any], sql: str) -> None:
+    """Append `seq@<site>` to a sequentially consistent statement's `log_comment`: the
+    code that entered its scope, or, for a statement that asks for the setting itself,
+    the nearest caller outside the ClickHouse plumbing."""
+    if not out.get("select_sequential_consistency") and "select_sequential_consistency" not in sql:
+        return
+    site = _sequential_site_var.get() or _untagged_caller().removeprefix("untagged:")
+    out["log_comment"] = f"{out.get('log_comment') or ''} seq@{site or '?'}".strip()
 
 
 def _untagged_caller() -> str:
@@ -1129,12 +1167,23 @@ class _ParamText:
 
 
 def driver_params(params: dict[str, Any] | None) -> dict[str, Any]:
-    """`params` as the driver gets them: each QueryVector as its text."""
+    """`params` as the driver gets them: each QueryVector as its text, every other value
+    as the same object. Raises ValidationError (422) for a value holding a string UTF-8
+    cannot encode (`ch_params.encodes`), so no statement is sent with one."""
     if not params:
         return {}
-    return {
-        k: _ParamText(v.param_text) if isinstance(v, QueryVector) else v for k, v in params.items()
-    }
+    sent: dict[str, Any] = {}
+    for name, value in params.items():
+        if isinstance(value, QueryVector):
+            sent[name] = _ParamText(value.param_text)
+        elif encodes(value):
+            sent[name] = value
+        else:
+            raise ValidationError(
+                "A name, key or filter of this call holds a lone surrogate (half of a "
+                "UTF-16 pair), which UTF-8 cannot encode and no stored row holds"
+            )
+    return sent
 
 
 def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
@@ -1152,10 +1201,11 @@ def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
     return OverloadedError(message, retry_after_s=_POOL_RETRY_AFTER_S)
 
 
-async def acquire_slot(slots: asyncio.Semaphore, what: str) -> None:
+async def acquire_slot(slots: asyncio.Semaphore, what: str, **extra: Any) -> None:
     """One of `slots`, or 503 OVERLOADED after `ch_pool_wait_ms`. Each caller
-    (ClickHouse streams, the document bucket's streams and transfers) passes
-    slots of its own and names them in `what` for the error."""
+    (ClickHouse streams, the document bucket's streams and transfers, knowledge.grep)
+    passes slots of its own and names them in `what` for the error, which carries
+    `extra` (a `reason`)."""
     wait_ms = int(settings.ch_pool_wait_ms)
     if wait_ms <= 0:
         await slots.acquire()
@@ -1168,6 +1218,7 @@ async def acquire_slot(slots: asyncio.Semaphore, what: str) -> None:
         raise OverloadedError(
             f"every {what} of this process is busy; retry shortly",
             retry_after_s=_POOL_RETRY_AFTER_S,
+            **extra,
         ) from None
 
 
@@ -1758,11 +1809,12 @@ class CHClient:
         setting off for this process and run the query once
         more without the fragment. The codec path is a speed-up; a read that
         fails for want of it is the wrong trade."""
+        bound = driver_params(params)  # refused before the schema guard and the pool slot
 
         async def _q(text: str) -> Any:
             res = await self._statement_client().query(
                 text,
-                parameters=driver_params(params),
+                parameters=bound,
                 settings=statement_settings(text, settings, cls="read"),
                 **_reader_auth(),
             )
@@ -1820,11 +1872,12 @@ class CHClient:
         """A statement's whole output as bytes: a SELECT's (`FORMAT RawBLOB` for one String
         value), or a `SYSTEM … ON CLUSTER` statement's status rows; read under one pool slot
         like any query. `settings` are this statement's own ClickHouse settings."""
+        bound = driver_params(params)  # refused before the schema guard and the pool slot
 
         async def _q() -> bytes:
             return await self._statement_client().raw_query(
                 sql,
-                parameters=driver_params(params),
+                parameters=bound,
                 settings=statement_settings(sql, settings, cls="read"),
                 **_reader_auth(),
             )
@@ -1848,6 +1901,7 @@ class CHClient:
         if session := _coordination_session.get():
             session.closed = True
             raise CoordinationSessionLost()
+        bound = driver_params(params)  # refused before the schema guard and the stream slot
         held: list[int] = []  # the generation whose client opened the stream
 
         async def _open() -> Any:
@@ -1856,7 +1910,7 @@ class CHClient:
             gen, client = int(self._generation), self.client
             stream = await client.raw_stream(
                 sql,
-                parameters=driver_params(params),
+                parameters=bound,
                 settings=statement_settings(sql, settings, cls="read"),
                 **_reader_auth(),
             )
@@ -1892,22 +1946,29 @@ class CHClient:
         gets a deduplication token from its text and parameters, so the
         driver's retry after a peer close cannot land it twice. `settings` are
         this statement's own ClickHouse settings. Large typed batches can use
-        `external_data` instead of oversized HTTP parameter fields."""
+        `external_data` instead of oversized HTTP parameter fields. Each attempt of an
+        INSERT starts only before the request's write deadline (`write_deadline`)."""
+        bound = driver_params(params)  # refused before the schema guard and the pool slot
         cls = statement_class(sql)
+        inserts = _leading_keyword(sql) == "INSERT"
         extra: dict[str, Any] | None = dict(settings) if settings else None
-        if cls == "write" and _leading_keyword(sql) == "INSERT":
+        if inserts:
+            # Refused before the schema guard and the pool slot; each attempt checks again.
+            write_deadline.check("a ClickHouse insert")
             token = insert_dedup_token(
                 "sql", [sql], [{sql: sorted((params or {}).items())}], uuid.uuid4().hex
             )
             extra = dedup_settings(token, extra)
 
         async def _q() -> None:
+            if inserts:
+                write_deadline.check("a ClickHouse insert")
             payload: dict[str, Any] = (
                 {"external_data": external_data} if external_data is not None else {}
             )
             res = await self._statement_client().command(
                 sql,
-                parameters=driver_params(params),
+                parameters=bound,
                 settings=statement_settings(sql, extra, cls=cls),
                 **payload,
             )
@@ -1936,9 +1997,13 @@ class CHClient:
         loses a column's values, not its rows.
 
         `required_columns` must occur in every row and every INSERT attempt;
-        they are never projected away when cached or live schema is behind."""
+        they are never projected away when cached or live schema is behind. Each attempt
+        starts only before the request's write deadline (`write_deadline`)."""
         if not rows:
             return
+        # Refused before the reads and the bookkeeping it makes for the rows; each attempt
+        # checks again.
+        write_deadline.check("a ClickHouse insert")
         required = frozenset(required_columns)
         _validate_required_insert_columns(table, rows, required)
         # Before the DESCRIBE — that read is the first statement
@@ -2096,6 +2161,8 @@ class CHClient:
         async def _q() -> None:
             from server.core import retention_stamps
 
+            # Every attempt, a retry's included: a plain insert has no start fence.
+            write_deadline.check("a ClickHouse insert")
             # No attempt starts with stamps older than a writer may keep them.
             retention_stamps.refuse_late_send(table)
             # A carried batch is guarded by the lists it was built against: one

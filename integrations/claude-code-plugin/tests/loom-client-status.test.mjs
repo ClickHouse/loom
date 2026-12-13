@@ -12,6 +12,9 @@ import http from "node:http";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { TEST_QUERY, pointersStatus } from "../lib/pointers-status.mjs";
 import { cachePathFor, writeCache } from "../lib/repo-scope.mjs";
+import { syncGapLine } from "../lib/instructions.mjs";
+import { askedStatePath, repoIdentity } from "../lib/loom-client.mjs";
+import { writeJsonFile } from "../lib/tmp-state.mjs";
 
 process.env.LOOM_HOOK_NO_MAIN = "1";
 const { clientStatus } = await import("../bin/loom-client-status.mjs");
@@ -217,6 +220,7 @@ async function statusProcess(plugin, config, env, hookEnv = {}, checkout = {}) {
   saveInstall({ LOOM_BASE_URL: "http://127.0.0.1:9", ...hookEnv }, { tmp: home });
   const asked = { serverUrl: "http://127.0.0.1:9", token: config.token };
   if (checkout.entry) writeCache(checkout.root, checkout.entry, home, asked);
+  if (checkout.sync) writeJsonFile(askedStatePath("instructions-sync", checkout.root, home, asked), checkout.sync);
   try {
     return await new Promise((resolve) => {
       const child = spawn(process.execPath, [script], {
@@ -326,6 +330,19 @@ test("the Codex copy checks the hooks' server and makes no source comparison", a
   assert.ok(source.detail.endsWith("config.json"), source.detail);
   assert.equal(result.checks.find((c) => c.name === "token").grade, "PASS");
   assert.equal(out.includes(live), false);
+});
+
+test("codex hooks row: the Codex copy warns while no Loom hook has run, Claude Code's has no such row", async () => {
+  const live = token(Math.floor(Date.now() / 1000) + 3600);
+  const codex = JSON.parse(await statusProcess("codex-plugin", { url: "http://127.0.0.1:9", token: live }, {}));
+  const row = codex.checks.find((c) => c.name === "hooks");
+  assert.equal(row.grade, "WARN");
+  assert.equal(row.detail, "no Loom hook has run under Codex on this machine; trust them in /hooks");
+  const claude = JSON.parse(await statusProcess("claude-code-plugin", { url: "http://127.0.0.1:9", token: live }, {}));
+  assert.equal(
+    claude.checks.some((c) => c.name === "hooks"),
+    false,
+  );
 });
 
 test("status warns, without failing, about a server older than the plugin's minimum", async () => {
@@ -784,3 +801,225 @@ for (const [kind, configUrl, secret] of [
     assert.equal(result.ok, true);
   });
 }
+
+const SYNC_WHYS = [
+  "git",
+  "too_many",
+  "no_namespace",
+  "not_writable",
+  "too_many_namespaces",
+  "old_server",
+  "unreachable",
+  "http_502",
+];
+const rulesCheck = (result) => result.checks.filter((check) => check.name === "repository rules");
+
+test("repository rules line for each failed outcome", async () => {
+  for (const why of SYNC_WHYS) {
+    const outcome = { ok: false, why, ns: "work", unwritable: [], ref: "refs/remotes/origin/main" };
+    const result = await clientStatus({
+      serverUrl,
+      token: token(),
+      scope,
+      now,
+      ...responses(),
+      instructionsSync: outcome,
+    });
+    assert.equal(result.ok, true, why);
+    assert.deepEqual(
+      rulesCheck(result),
+      [{ name: "repository rules", grade: "WARN", detail: syncGapLine(outcome) }],
+      why,
+    );
+    assert.match(syncGapLine(outcome), /^unavailable: repository rules sync — /, why);
+  }
+});
+
+test("repository rules partial line for unwritable namespaces", async () => {
+  for (const [names, pronoun] of [
+    [["team-x"], "it"],
+    [["team-x", "team-y"], "them"],
+  ]) {
+    const instructionsSync = { ok: true, why: "", unwritable: names };
+    const result = await clientStatus({ serverUrl, token: token(), scope, now, ...responses(), instructionsSync });
+    assert.equal(result.ok, true);
+    const [check] = rulesCheck(result);
+    assert.equal(check.grade, "WARN");
+    assert.equal(
+      check.detail,
+      `partial: repository rules sync — this token cannot write ${names.join(", ")}; merged rules from ${pronoun} ` +
+        "stay in your sessions until the CI sync job or a writer token syncs",
+    );
+  }
+});
+
+test("no repository rules check for an ok outcome without unwritable namespaces, or a missing outcome", async () => {
+  for (const instructionsSync of [{ ok: true, why: "", unwritable: [] }, null, undefined]) {
+    const result = await clientStatus({ serverUrl, token: token(), scope, now, ...responses(), instructionsSync });
+    assert.deepEqual(rulesCheck(result), []);
+  }
+});
+
+test("the check reads the outcome the hooks' server wrote", async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-rules-")));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/app.git"], { cwd: root });
+    const id = repoIdentity("https://github.com/acme/app.git").id;
+    const config = { token: token(Math.floor(Date.now() / 1000) + 3600) };
+    const sync = { [id]: { ok: false, why: "old_server", ns: "work", unwritable: [], commit: "a".repeat(40), at: 1 } };
+    const out = await statusProcess(
+      "claude-code-plugin",
+      config,
+      {},
+      { CLAUDE_PLUGIN_ROOT: "/plugin" },
+      { root, sync },
+    );
+    const [check] = JSON.parse(out).checks.filter((c) => c.name === "repository rules");
+    assert.equal(check.detail, syncGapLine(sync[id]));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("native memory row is PASS with the doctor's words", async () => {
+  const native = "Claude Code auto memory is on for this project, with no notes yet (decided by default)";
+  const result = await clientStatus({ serverUrl, token: token(), scope, now, ...responses(), native });
+  assert.deepEqual(result.checks.at(-1), { name: "native memory", grade: "PASS", detail: native });
+  assert.equal(result.ok, true);
+  const quiet = await clientStatus({ serverUrl, token: token(), scope, now, ...responses() });
+  assert.equal(
+    quiet.checks.some((c) => c.name === "native memory"),
+    false,
+  );
+});
+
+test("as a process the native memory row reads the folder of the checkout it runs in, and the saved option", async () => {
+  // The long spelling of a Windows temp path, as git and realPath give it.
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-native-")));
+  const config = path.join(root, "cfg");
+  try {
+    const project = path.join(root, "app");
+    fs.mkdirSync(project);
+    execFileSync("git", ["init", "-q"], { cwd: project });
+    const memory = path.join(config, "projects", project.replace(/[^A-Za-z0-9]/g, "-"), "memory");
+    fs.mkdirSync(memory, { recursive: true });
+    fs.writeFileSync(path.join(memory, "a.md"), "x");
+    const row = async (option) => {
+      const out = await statusProcess(
+        "claude-code-plugin",
+        { token: token(Math.floor(Date.now() / 1000) + 3600) },
+        { CLAUDE_CONFIG_DIR: config },
+        { CLAUDE_PLUGIN_ROOT: "/plugin", ...option },
+        { root: project },
+      );
+      return JSON.parse(out).checks.find((c) => c.name === "native memory");
+    };
+    const line = `Claude Code auto memory is on for this project: 1 note in ${memory} (decided by default); Loom works beside it`;
+    assert.deepEqual(await row({}), { name: "native memory", grade: "PASS", detail: line });
+    // The option reaches hooks alone: the status script reads what session start saved.
+    assert.deepEqual(await row({ CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY: "both" }), {
+      name: "native memory",
+      grade: "PASS",
+      detail: `${line}; native_memory=both keeps session start quiet about it`,
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("after a cd below the start directory the native memory row reads the settings the doctor reads", async () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-native-")));
+  const config = path.join(root, "cfg");
+  try {
+    const project = path.join(root, "app");
+    const sub = path.join(project, "src");
+    fs.mkdirSync(path.join(project, ".claude"), { recursive: true });
+    fs.mkdirSync(sub);
+    execFileSync("git", ["init", "-q"], { cwd: project });
+    const local = path.join(project, ".claude", "settings.local.json");
+    fs.writeFileSync(local, JSON.stringify({ autoMemoryEnabled: false }));
+    // The session's transcript folder is named for the directory it started in.
+    const folder = path.join(config, "projects", project.replace(/[^A-Za-z0-9]/g, "-"));
+    fs.mkdirSync(path.join(folder, "memory"), { recursive: true });
+    fs.writeFileSync(path.join(folder, "memory", "a.md"), "x");
+    fs.writeFileSync(path.join(folder, "s-1.jsonl"), "");
+    const out = await statusProcess(
+      "claude-code-plugin",
+      { token: token(Math.floor(Date.now() / 1000) + 3600) },
+      { CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_SESSION_ID: "s-1" },
+      { CLAUDE_PLUGIN_ROOT: "/plugin" },
+      { root: sub },
+    );
+    assert.deepEqual(
+      JSON.parse(out).checks.find((c) => c.name === "native memory"),
+      {
+        name: "native memory",
+        grade: "PASS",
+        detail: `Claude Code auto memory is off for this project (decided by ${local})`,
+      },
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("with the memory plane, status names capture review's switch and what waits", async () => {
+  const { reviewFile } = await import("../lib/capture-review.mjs");
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, body: JSON.parse(options.body || "{}") });
+    const op = url.split("/v1/")[1];
+    const body =
+      op === "namespace.list_mine"
+        ? { rows: [{ namespace: "work", role: "writer", status: "active" }] }
+        : op === "namespace.get"
+          ? { found: true, own: true, own_with_personal_token: true }
+          : op === "memory.proposals"
+            ? { total: 3, expiring_3d: 1, corrected_7d: 0, capture_ttl_days: 14 }
+            : { build_commit: "abc123" };
+    return { status: 200, json: async () => body };
+  };
+  const key = `${serverUrl}|test-org|work`;
+  const check = async (env, config = {}) =>
+    (
+      await clientStatus({ serverUrl, token: token(), scope, now, fetchImpl, captureReview: { key, env, config } })
+    ).checks.find((c) => c.name === "capture review");
+  assert.deepEqual(await check({}), {
+    name: "capture review",
+    grade: "PASS",
+    detail:
+      "capture review: off (LOOM_CAPTURE_REVIEW, capture_review in ~/.loom/config.json, or the plugin option turns it on)",
+  });
+  assert.deepEqual(await check({ LOOM_CAPTURE_REVIEW: "on" }), {
+    name: "capture review",
+    grade: "PASS",
+    detail: "capture review: on (LOOM_CAPTURE_REVIEW) in work: 3 waiting (1 dropped in 3 days)",
+  });
+  const count = calls.find((c) => c.url.endsWith("/v1/memory.proposals")).body;
+  assert.deepEqual(count, {
+    org: "test-org",
+    namespace: "work",
+    count_only: true,
+    mine: true,
+    consumer: "loom-client-status",
+  });
+  // The hooks' server keys the entry, so its answers are the ones asked and cached.
+  fs.rmSync(reviewFile(), { force: true });
+  calls.length = 0;
+  const hooks = "https://hooks.test";
+  await clientStatus({
+    serverUrl,
+    exchangeUrl: hooks,
+    token: token(),
+    scope,
+    now,
+    fetchImpl,
+    captureReview: { key: `${hooks}|test-org|work`, env: { LOOM_CAPTURE_REVIEW: "on" }, config: {} },
+  });
+  assert.deepEqual(
+    calls.map((c) => c.url).filter((url) => /namespace\.get|memory\.proposals/.test(url)),
+    [`${hooks}/v1/namespace.get`, `${hooks}/v1/memory.proposals`],
+  );
+  fs.rmSync(reviewFile(), { force: true });
+});

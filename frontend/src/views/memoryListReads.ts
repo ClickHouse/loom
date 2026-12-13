@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   bulkGetMemories,
   listMemories,
   searchMemory,
@@ -9,7 +10,7 @@ import {
   type SearchHit,
 } from "../api";
 import { CARD_VALUE_CHARS } from "../components/MemoryCard";
-import { errorRequestId } from "../lib/format";
+import { errorRequestId } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
 import {
@@ -24,7 +25,8 @@ import {
 
 // The fields the page and its cards read. Field names are a quarter of a row, so a field
 // the page does not read costs on every row. `sensitivity`, which marks a high row sent
-// without its value, comes with every entry, so it is not named.
+// without its value, and `stage`, which marks an undecided one, come with every entry, so
+// they are not named (a replica a release behind refuses a field it does not know).
 // `status` is how the Conflicted status keeps a row by its own status, not by a key another
 // agent's or user's row shares.
 const MEMORIES_LIST_FIELDS = [
@@ -59,6 +61,14 @@ export function isMarker(text: string): boolean {
 const INSTRUCTION_STATES: Partial<Record<string, "present" | "declined">> = {
   in_file: "present",
   declined_in_review: "declined",
+};
+
+/** The scope statuses, as memory.list's `applies` asks for them. */
+export const APPLIES: Partial<Record<string, "session" | "branch" | "person" | "ended">> = {
+  session_only: "session",
+  branch_only: "branch",
+  person_only: "person",
+  scope_ended: "ended",
 };
 
 /** A tag and agent filter: what a search's keyword half reads with; its ranked half reads the agent. */
@@ -557,8 +567,8 @@ export function useMemoryListRead({
   // the rows read: the read was cut short (a viewer token reads fewer rows than asked) and
   // the server matched the tags as the page does. Otherwise the rows on screen are the count.
   const [serverMatches, setServerMatches] = useState<number | null>(null);
-  // The status filter was answered by the server over the whole namespace (Pinned or
-  // Conflicted), not kept among the newest rows read.
+  // The status filter was answered by the server over the whole namespace (Pinned,
+  // Conflicted or Undecided), not kept among the newest rows read.
   const [statusServed, setStatusServed] = useState(false);
   const [newKeys, setNewKeys] = useState<Set<string>>(new Set());
   const knownKeysRef = useRef<Set<string>>(new Set());
@@ -641,7 +651,9 @@ export function useMemoryListRead({
             agent: filter.agent || undefined,
             pinnedOnly: filter.status === "pinned" && !showDeleted,
             conflictedOnly: filter.status === "conflicted" && !showDeleted,
+            undecidedOnly: filter.status === "undecided" && !showDeleted,
             instructionState: showDeleted ? undefined : INSTRUCTION_STATES[filter.status],
+            applies: showDeleted ? undefined : APPLIES[filter.status],
             signal,
             known_version: isFirst ? undefined : knownVersion || undefined,
             fields: MEMORIES_LIST_FIELDS,
@@ -658,7 +670,9 @@ export function useMemoryListRead({
             const served =
               (filter.status === "pinned" && !ignored.includes("pinned_only")) ||
               (filter.status === "conflicted" && !ignored.includes("conflicted_only")) ||
-              (INSTRUCTION_STATES[filter.status] !== undefined && !ignored.includes("instruction_state"));
+              (filter.status === "undecided" && !ignored.includes("undecided_only")) ||
+              (INSTRUCTION_STATES[filter.status] !== undefined && !ignored.includes("instruction_state")) ||
+              (APPLIES[filter.status] !== undefined && !ignored.includes("applies"));
             setStatusServed(served);
             const statusExact = filter.status === "live" || served;
             setServerMatches(r.truncated && statusExact && !ignored.includes("tags_every") ? r.total : null);
@@ -706,6 +720,16 @@ export function useMemoryListRead({
           }
         } catch (e) {
           if (!live()) return;
+          // A server a release behind that knows `applies` but not "ended" refuses it (422):
+          // like one that ignores `applies`, it cannot tell which memories ended.
+          if (isFirst && filter.status === "scope_ended" && e instanceof ApiError && e.status === 422) {
+            setRefreshing(false);
+            setStatusServed(false);
+            setEntries([]);
+            setReadFor(filter);
+            setLoadError(null);
+            return;
+          }
           if (isFirst) {
             setRefreshing(false);
             // Say so inline — an empty list that is really a failed read looked like "no

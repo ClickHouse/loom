@@ -19,6 +19,12 @@ Then it writes from each build and reads from the other, and checks:
   build; the same reads served by a base build without passage receipts list the
   run's memory and no document (what a run lists is skipped where N-1 has no receipt
   table: N writes no receipt while such a replica serves);
+- a `run.complete` that names the version of each memory it relied on
+  (`used_versions`) is served by a base build that does not know the field, which
+  stores the keys and names the field in `ignored_args`, from the op and from the
+  Python run scope; a run N closes with the version it was served reads
+  `reported_and_served`, and after a grade by such a base build reads `reported` with
+  no version (what the run reads is skipped where N-1 has no receipt table);
 - a document N deleted and the base build restored reads on N, at a time between the
   two, as deleted then, or, when the base build's record of the restore keeps no
   delete time, as restored since with the gap `not_recorded`;
@@ -26,6 +32,10 @@ Then it writes from each build and reads from the other, and checks:
   and a base build that has no such op answers 404; `memory.history` with `since`
   and `until` lists the period's revisions on N, and a base build that does not
   read the two fields names them in `ignored_args`;
+- a session capture sent with `proposed` to a base build that does not know the field
+  is served there: it names the field in `ignored_args`, and N lists the facts it wrote
+  (skipped where N-1 knows the field); so is one sent with `expire_offered_before` alone
+  (skipped where N-1 knows that field);
 - while N-1 serves, N refuses `knowledge.schema_checks.set`,
   `knowledge.schema_checks.run`, and `knowledge.query_history.add` with `query_log`
   false, with a 503 and a 30-second retry, and N-1 answers
@@ -58,6 +68,11 @@ Then it writes from each build and reads from the other, and checks:
   knows `cursor`, holds the older of two documents and not the newer from a
   build that knows the field, and is named in `ignored_args` by one that does
   not;
+- a `knowledge.upsert` and a `knowledge.bulk_add` entry that name a revision that is
+  not live are stored by neither on N, which answers `outcome: conflict` with
+  `current` and the entry `conflict` in `outcomes`; a base build that does not know
+  `expected_revision` names it in `ignored_args` on the upsert and answers neither
+  `outcome` nor `outcomes` (skipped where it answers `outcome` without the guard);
 - a lexical `knowledge.search` on N over a namespace whose one document N-1
   added answers that document as a hit: the chunk length N ranks with is
   computed by ClickHouse for the insert of a build that does not name it;
@@ -68,6 +83,8 @@ Then it writes from each build and reads from the other, and checks:
   source two days unverified as for a missing document; N-1 answers both
   without an error, which prints whether it served the copy, and stays ready
   after N set an override of the withhold setting;
+- a preview of an assignment sent to an N-1 that does not serve it answers 404
+  and neither build then lists a source of the name;
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -215,7 +232,8 @@ def clickhouse(keep: bool) -> Iterator[int]:
         yield port
     finally:
         if not keep:
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+            # `-v`: the image declares its data directory as an anonymous volume.
+            subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
 
 
 def sql(
@@ -504,9 +522,12 @@ class Scenario:
         self.past_time_skills_across()
         self.past_time_documents_across()
         self.passage_receipts_across()
+        self.reported_versions_across()
         self.base_restore_read_at_a_time()
         self.memory_changes_across()
         self.memory_amend_across()
+        self.held_capture_across()
+        self.capture_offer_across()
         self.schema_checks_wait_for_the_fleet()
         self.check_evidence_across()
         self.review_without_revision_across()
@@ -517,8 +538,10 @@ class Scenario:
         self.live_selection_across()
         self.search_by_date_across()
         self.search_cursor_across()
+        self.guarded_writes_across()
         self.stored_length_across()
         self.withheld_copy_across()
+        self.assignment_preview_unknown_to_base()
         self.links_by_fact_maintained()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -758,6 +781,108 @@ class Scenario:
                     f"{what} N-1 served leaves no passage receipt",
                 )
 
+    def reported_versions_across(self) -> None:
+        """A report that names the version it relied on (`used_versions` on
+        `run.complete`). A base build that does not know the field stores the keys,
+        ignores the versions and names the field in `ignored_args`, from the op and from
+        the Python run scope. A run N closes with the version it was served reads
+        `reported_and_served`; a grade by such a base build writes the row again without
+        the column, and N then reads the report as `reported` with no version. A base
+        build that knows the field keeps the versions in each. What the run reads is
+        skipped where N-1 has no receipt table: N writes no receipt while it serves."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        key = "facts/reported-version"
+        text = f"the gate reports relying on {uuid.uuid4().hex[:8]}"
+        self.call("N", "memory.set", {**self.ident, "memory_key": key, "value": text})
+        tree = self.builds["N-1"].tree
+        models = tree / "server" / "tasks" / "api" / "models_run.py"
+        knows = models.is_file() and "used_versions" in models.read_text()
+        recorded = any((tree / "schemas" / "migrations").glob("*_read_receipts.sql"))
+
+        def row(run_id: str) -> dict[str, Any]:
+            out = self.call("N", "run.get", {**self.ident, "run_id": run_id})
+            return dict(out.get("run") or out)
+
+        def kept(run_id: str, versions: list[str]) -> bool:
+            """Whether N reads the run as closed with the key and `versions`."""
+            run = row(run_id)
+            return (
+                run.get("status") == "completed"
+                and run.get("memories_used") == [key]
+                and list(run.get("used_versions") or []) == versions
+            )
+
+        version = str(self.get("N", key).get("version"))
+        stored = [version] if knows else []
+        run_id = str(
+            self.call("N-1", "run.begin", {**self.ident, "goal": "closed on N-1"})["run_id"]
+        )
+        report = {"run_id": run_id, "memories_used": [key], "used_versions": [version]}
+        closed = self.call("N-1", "run.complete", {**self.ident, "status": "completed", **report})
+        named = "used_versions" in (closed.get("ignored_args") or [])
+        self.check(
+            kept(run_id, stored) and named != knows,
+            "N-1 serves a complete that carries versions and "
+            + ("stores them" if knows else "names them ignored"),
+        )
+        scoped = asyncio.run(self.closed_by_run_scope(key, int(version)))
+        self.check(kept(scoped, stored), "the Python run scope closes a run on N-1 with a version")
+        if not recorded:
+            print("  skip  a reported version read on N: N-1 has no receipt table")
+            return
+        run_id = str(self.call("N", "run.begin", {**self.ident, "goal": "closed on N"})["run_id"])
+        under = {"X-Loom-Run-Id": run_id}
+        read = self.builds["N"].call(
+            self.token, "memory.get", {**self.ident, "memory_key": key}, under
+        )
+        version = str(dict(read.get("memory") or read).get("version"))
+        report = {"run_id": run_id, "memories_used": [key], "used_versions": [version]}
+        self.call("N", "run.complete", {**self.ident, "status": "completed", **report})
+
+        def reads(state: str, reported_version: str) -> bool:
+            """Whether `run.reliance` on N reads the key so, within LINK_WAIT_S: a
+            receipt is written after its answer."""
+            deadline = time.monotonic() + LINK_WAIT_S
+            while True:
+                items = self.call("N", "run.reliance", {**scope, "run_id": run_id}).get("items")
+                item = next((i for i in items or [] if i.get("key") == key), {})
+                held = (item.get("state"), item.get("reported_version")) == (
+                    state,
+                    reported_version,
+                )
+                if held or time.monotonic() > deadline:
+                    return held
+                time.sleep(0.5)
+
+        self.check(
+            reads("reported_and_served", version),
+            "a run completed on N with the version it was served reads reported_and_served",
+        )
+        self.call("N-1", "run.grade", {**self.ident, "run_id": run_id, "grade": "pass"})
+        graded = row(run_id).get("grade") == "pass" and kept(run_id, stored)
+        if knows:
+            self.check(
+                graded and reads("reported_and_served", version),
+                "a grade by N-1 keeps the version the run reported",
+            )
+        else:
+            self.check(
+                graded and reads("reported", ""),
+                "a grade by N-1 leaves the run reading reported, with no version",
+            )
+
+    async def closed_by_run_scope(self, key: str, version: int) -> str:
+        """The run the Python SDK's run scope opened and closed on N-1, naming `key` at
+        `version` as a hit it relied on."""
+        sys.path.insert(0, str(ROOT / "sdk" / "python"))
+        from loom import Agent
+
+        base = self.builds["N-1"].url
+        async with Agent(**self.ident, base_url=base, api_key=self.token) as agent:
+            async with agent.run.scope(goal="closed by the run scope on N-1") as run:
+                run.used({"memory_key": key, "version": version})
+            return str(run.run_id)
+
     def base_restore_read_at_a_time(self) -> None:
         """A document N deleted and N-1 restored, read on N at a time between the two. A
         restore removes the delete's retirement rows, so only the restore's record says
@@ -953,6 +1078,67 @@ class Scenario:
         self.check(
             self.get("N", "facts/amended").get("value") == held,
             "N serves the amended key's current text after N-1 was asked to amend it",
+        )
+
+    def capture_offer_across(self) -> None:
+        """A session capture sent with `expire_offered_before` alone, as after review is
+        turned off, to a base build that does not know the field: N-1 names it in
+        `ignored_args`, expires nothing and serves the capture's facts, which N lists for
+        the session. Skipped where N-1 knows the field."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_bulk.py"
+        if models.is_file() and "expire_offered_before:" in models.read_text():
+            print("  skip  an offer time on N-1: N-1 knows expire_offered_before")
+            return
+        session = f"offered-{uuid.uuid4().hex[:8]}"
+        body = {
+            **self.ident,
+            "session_id": session,
+            "expire_offered_before": datetime.now(UTC).isoformat(),
+            "defer": False,
+            "messages": [{"role": "user", "content": "The gate releases on Fridays."}],
+        }
+        old = self.call("N-1", "memory.set_from_messages", body)
+        written = {str(w.get("memory_key")) for w in old.get("written") or []}
+        self.check(
+            "expire_offered_before" in (old.get("ignored_args") or []),
+            "N-1 names expire_offered_before in ignored_args",
+        )
+        listed = self.call("N", "memory.list", {**self.ident, "session_id": session, "limit": 50})
+        served = {str(e.get("memory_key")) for e in listed.get("entries") or []}
+        self.check(
+            bool(written) and written <= served,
+            "N serves the facts of a capture N-1 was sent an offer time with",
+        )
+
+    def held_capture_across(self) -> None:
+        """A session capture sent with `proposed` to a base build that does not know the
+        field: N-1 names it in `ignored_args`, holds nothing and serves the capture's
+        facts, which N lists for the session. Skipped where N-1 knows the field: it then
+        holds the capture as N does."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_bulk.py"
+        if models.is_file() and "proposed: bool" in models.read_text():
+            print("  skip  a held capture on N-1: N-1 knows proposed")
+            return
+        session = f"held-{uuid.uuid4().hex[:8]}"
+        said = "The gate deploys on Tuesdays and Thursdays."
+        body = {
+            **self.ident,
+            "session_id": session,
+            "proposed": True,
+            "defer": False,
+            "messages": [{"role": "user", "content": said}],
+        }
+        old = self.call("N-1", "memory.set_from_messages", body)
+        written = {str(w.get("memory_key")) for w in old.get("written") or []}
+        self.check(
+            "proposed" in (old.get("ignored_args") or []) and not old.get("proposed"),
+            "N-1 names proposed in ignored_args and holds nothing",
+        )
+        listed = self.call("N", "memory.list", {**self.ident, "session_id": session, "limit": 50})
+        served = {str(e.get("memory_key")) for e in listed.get("entries") or []}
+        self.check(
+            bool(written) and written <= served,
+            "N serves the facts of a capture N-1 did not hold",
         )
 
     def refusal(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, Any]:
@@ -1259,6 +1445,58 @@ class Scenario:
                 f"{label} continues a search after its cursor or names cursor in ignored_args",
             )
 
+    def guarded_writes_across(self) -> None:
+        """On each build, a `knowledge.upsert` and then a `knowledge.bulk_add` entry with
+        `expected_revision: 5` over a document N wrote at revision 1. A build that knows
+        the field stores neither and answers `conflict`, naming revision 1. One that does
+        not stores both: it names the field in `ignored_args` on the upsert and drops it
+        from the entry silently, so a client tells only by the missing `outcome` and
+        `outcomes`. A base build that answers `outcome` without the guard gives a client
+        no such sign for the entry, and is skipped."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        for label in self.builds:
+            uri = f"gate://guarded-{label.lower()}"
+            entry = {"source_uri": uri, "content": f"{label} bulk text", "expected_revision": 5}
+            try:
+                self.call("N", "knowledge.upsert", {**scope, "source_uri": uri, "content": "first"})
+                single = self.call(
+                    label,
+                    "knowledge.upsert",
+                    {
+                        **scope,
+                        "source_uri": uri,
+                        "content": f"{label} text",
+                        "expected_revision": 5,
+                    },
+                )
+                bulk = self.call(label, "knowledge.bulk_add", {**scope, "entries": [entry]})
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, f"{label} answers a guarded knowledge.upsert and bulk_add")
+                continue
+            guarded = single.get("outcome") == "conflict"
+            if guarded or label == "N":
+                entries = bulk.get("outcomes") or [{}]
+                self.check(
+                    guarded
+                    and (single.get("current") or {}).get("revision") == 1
+                    and entries[0].get("outcome") == "conflict",
+                    f"{label} stores no write that names a revision that is not live",
+                )
+                continue
+            self.check(
+                "expected_revision" in (single.get("ignored_args") or []),
+                "N-1 names expected_revision in ignored_args when it does not apply it",
+            )
+            if "outcome" in single:
+                print("  skip  N-1 answers outcome without applying expected_revision")
+                continue
+            self.check(
+                "outcomes" not in bulk,
+                "N-1 answers a guarded upsert without outcome and a guarded bulk_add without "
+                "outcomes",
+            )
+
     def stored_length_across(self) -> None:
         """A lexical `knowledge.search` on N over a namespace whose one document N-1
         added: N answers the document as a hit. N ranks with the mean of the stored chunk
@@ -1392,6 +1630,54 @@ class Scenario:
             # The later checks run with no assigned source in the store.
             retired = dataclasses.replace(source, active=False)
             asyncio.run(sources_store.insert_source(retired, ch=rows))
+
+    def assignment_preview_unknown_to_base(self) -> None:
+        """A preview of an assignment sent to N-1. A base build that does not serve the
+        operation answers 404 and writes nothing, so neither build then lists a source
+        of the name. A base build that serves it is not checked: its answer is its own."""
+        op = "knowledge.source.worker_assign_preview"
+        scope = {"org": self.org, "namespace": "mixed-preview"}
+        token = mint(self.org, scope["namespace"])
+        body = {
+            **scope,
+            "name": "gate-preview",
+            "worker_subject": "sa:mixed-version-worker",
+            "reader": "pages",
+            "ref": "gate-1",
+            "generation": 1,
+            "profile_digest": "0" * 64,
+            "selection": "selected",
+            "items": [{"id": "page-1"}],
+        }
+        try:
+            self.call("N-1", op, body, token)
+        except AssertionError as refusal:
+            if not _no_such_op(refusal, op):
+                # A refusal with another status is the answer of a build that serves it.
+                print(f"  note  N-1 serves {op}: {str(refusal).partition(chr(10))[0][:200]}")
+                return
+        else:
+            print(f"  note  N-1 serves {op}")
+            return
+        try:
+            listed = {
+                label: [
+                    str(source.get("name"))
+                    for source in self.call(label, "knowledge.source.list", scope, token).get(
+                        "sources"
+                    )
+                    or []
+                ]
+                for label in self.builds
+            }
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build lists the sources after a preview N-1 does not serve")
+            return
+        self.check(
+            all("gate-preview" not in names for names in listed.values()),
+            "the preview sent to N-1 answers 404 and neither build lists a source of the name",
+        )
 
     def links_by_fact_maintained(self) -> None:
         """N-1 writes a row naming two entities, then makes it `high` naming one of

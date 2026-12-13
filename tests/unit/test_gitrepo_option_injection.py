@@ -45,6 +45,7 @@ def no_git(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
         lambda: gitrepo.commit_time("/g", EVIL),
         lambda: gitrepo.ls_tree("/g", EVIL),
         lambda: gitrepo.ls_tree_blobs("/g", EVIL),
+        lambda: gitrepo.ls_tree_modes("/g", EVIL),
         lambda: gitrepo.branches_containing("/g", EVIL),
         lambda: gitrepo.release_containing("/g", EVIL),
         lambda: gitrepo.grep_paths("/g", EVIL, "x", ()),

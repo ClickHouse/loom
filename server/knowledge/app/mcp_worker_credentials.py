@@ -6,8 +6,12 @@ which may be out of reach: an answer that is not exactly the expected one is `pe
 never `deleted`.
 
 An erasure asks before it deletes its account rows, which are the only record of where
-a token is: `revoke_for_owner` and `revoke_for_namespaces` delete each row once its
-worker has confirmed and raise a retryable error while one is unconfirmed."""
+a token is: `revoke_for_owner`, `revoke_for_namespaces` and an org's deletion's
+`revoke_for_org` delete each row once its worker has confirmed and raise a retryable
+error while one is unconfirmed.
+
+A person's link that did not complete within its deadline is undone the same way, by a
+pass over the rows of every org (`undo_expired_links`)."""
 
 from __future__ import annotations
 
@@ -21,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from server.core.diagnostics import private_work
 from server.core.errors import OverloadedError
-from server.knowledge.app.mcp_worker_authorize import admitted
+from server.knowledge.app.mcp_worker_authorize import admitted, delete_unlinked
 from server.knowledge.app.mcp_worker_enrollment import (
     AuthorizationBinding,
     EnrollmentRefused,
@@ -31,6 +35,7 @@ from server.knowledge.app.mcp_worker_read import WorkerReadRefused
 from server.knowledge.app.mcp_worker_runtime import current_routes
 from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
 from server.settings import settings
+from server.workers import pass_context
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -108,15 +113,33 @@ class Revoked:
 
 # not a setting: what an owner pass keeps of its caller's window to end with its own error
 _WINDOW_MARGIN_S = 1.0
+# not a setting: the links one pass undoes, oldest first; the next pass takes the rest
+_LINKS_PER_PASS = 32
+# not a setting: how long one link's worker is asked, as the finish's own cleanup asks
+_UNDO_SECONDS = 3.0
 
 
-class CleanupProgressed(OverloadedError):
+class CleanupIncomplete(OverloadedError):
+    """An account is left unconfirmed: the caller runs the cleanup again."""
+
+
+class CleanupProgressed(CleanupIncomplete):
     """A bounded pass deleted rows and left more: the next pass continues."""
 
 
-def _incomplete(*, progressed: bool = False) -> OverloadedError:
-    kind = CleanupProgressed if progressed else OverloadedError
+def _incomplete(*, progressed: bool = False) -> CleanupIncomplete:
+    kind = CleanupProgressed if progressed else CleanupIncomplete
     return kind("worker-credential cleanup is incomplete; retry", retry_after_s=1)
+
+
+def _loaded_routes() -> WorkerRoutes | None:
+    """The routes this process holds; None in a deployment with no routes file, which
+    has no worker to ask. Routes that are configured and not loaded in this process (it
+    is starting or stopping) raise the retryable error."""
+    routes = current_routes()
+    if routes is None and settings.knowledge_source_worker_routes_file:
+        raise _incomplete()
+    return routes
 
 
 async def revoke_accounts(rows: Sequence[tuple[AccountKey, int]], *, until: float) -> Revoked:
@@ -125,10 +148,8 @@ async def revoke_accounts(rows: Sequence[tuple[AccountKey, int]], *, until: floa
     profile the routes file no longer names, is skipped without a call. Routes that are
     configured and not loaded in this process raise the retryable error and ask nobody;
     a deployment with no routes file skips every row."""
-    routes = current_routes()
+    routes = _loaded_routes()
     if routes is None:
-        if settings.knowledge_source_worker_routes_file:
-            raise _incomplete()
         return Revoked((), len(rows), 0)
     confirmed: list[UUID] = []
     unreached: set[UUID] = set()
@@ -195,12 +216,54 @@ async def revoke_for_owner(org: str, subject: str, *, before: int | None, until:
     return await _revoke_pages(org, page, before=before, until=until - margin)
 
 
+# How long the namespace step asks the workers, and the least an org's deletion asks them
+# about one org.
+REVOKE_WAIT_S = 30.0  # not a setting: well inside a request and a worker pass
+
+
 async def revoke_for_namespaces(org: str, namespaces: Sequence[str], *, wait_s: float) -> int:
     """Revoke at their workers, then delete, every account of the named collections,
     asking for at most `wait_s` seconds."""
 
     async def page(after: UUID | None) -> list[tuple[AccountKey, int]]:
         return await enrollment.accounts_in(org, namespaces, after=after)
+
+    until = asyncio.get_running_loop().time() + wait_s
+    return await _revoke_pages(org, page, before=None, until=until)
+
+
+async def undo_expired_links() -> int:
+    """Undo the links, of every org, whose deadline has passed: a finish that wrote the
+    account's row before it sent the worker the code and neither linked the account nor
+    removed the row. Each is undone as that finish undoes it (`delete_unlinked`): the
+    worker is asked to delete the connection's token, and the row is removed once the
+    worker answered `deleted` or a `worker_account.orphaned` audit row names the
+    connection. A row whose audit row was not written stays for the next pass. The
+    number of links read.
+
+    The rows are read first: a pass with none asks for no routes and succeeds. With
+    rows, routes that are configured and not loaded raise the retryable error and
+    nothing is asked or written; a deployment with no routes file has nobody to ask, so
+    each row is recorded and removed. It links no account: a link needs the caller's
+    standing, read from the caller's own token."""
+    with private_work():
+        rows = await enrollment.expired_links(limit=_LINKS_PER_PASS)
+        if not rows:
+            return 0
+        _loaded_routes()  # raises while configured routes are not loaded
+        loop = asyncio.get_running_loop()
+        for account, origin in rows:
+            pass_context.check_stop()
+            await delete_unlinked(account, loop.time() + _UNDO_SECONDS, origin)
+        return len(rows)
+
+
+async def revoke_for_org(org: str, *, wait_s: float) -> int:
+    """Revoke at their workers, then delete, every account of the org, asking for at most
+    `wait_s` seconds: an org's deletion."""
+
+    async def page(after: UUID | None) -> list[tuple[AccountKey, int]]:
+        return await enrollment.accounts_of_org(org, after=after)
 
     until = asyncio.get_running_loop().time() + wait_s
     return await _revoke_pages(org, page, before=None, until=until)

@@ -12,8 +12,10 @@ from __future__ import annotations
 import ast
 import io
 import json
+import math
 import re
 import tokenize
+from collections.abc import Callable, Sequence
 from itertools import islice
 from pathlib import PurePosixPath
 from typing import Any
@@ -53,6 +55,14 @@ def kind_of_path(path: str) -> str:
     return _KIND_BY_EXT.get(ext, "default")
 
 
+def rate_table() -> tuple[list[str], list[float]]:
+    """(extensions, characters per token): every extension with a rate of its own, for
+    a statement that maps a lower-cased extension through `transform` the way
+    `kind_of_path` does; any other extension takes `CHARS_PER_TOKEN["default"]`."""
+    exts = sorted(_KIND_BY_EXT)
+    return exts, [CHARS_PER_TOKEN[_KIND_BY_EXT[ext]] for ext in exts]
+
+
 def estimate_tokens(text: str, path: str = "") -> int:
     """Token estimate for raw text of the kind `path` implies (default 4
     chars/token). Serving cost of a UNIT goes through estimate_unit_tokens,
@@ -71,6 +81,12 @@ def estimate_json_tokens(value: Any) -> int:
     return int(_json_len(value) / 4.0)
 
 
+def utf16_len(text: str) -> int:
+    """JavaScript string length, which Mermaid's maxTextSize compares. A lone surrogate
+    counts one unit, as it does in JavaScript."""
+    return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
+
+
 def estimate_unit_tokens(unit: CodeUnit, *, body: str | None = None) -> int:
     """What serving this unit costs the agent: the JSON-serialized fields
     (keys, quotes, escaped newlines and quotes in the body) at the body's
@@ -82,6 +98,57 @@ def estimate_unit_tokens(unit: CodeUnit, *, body: str | None = None) -> int:
     meta_cost = _json_len(meta) / 4.0
     body_cost = (_json_len(b) - 2) / CHARS_PER_TOKEN.get(kind_of_path(unit.path), 4.0) if b else 0.0
     return int(meta_cost + body_cost)
+
+
+# How a reply says its token counts are estimated; the rates are CHARS_PER_TOKEN's.
+TOKENIZER_NOTE = (
+    "Token counts are estimates: characters divided by 4 (3.4 for SQL, 3.7 for shell and XML, "
+    "2.8 for YAML), measured against o200k_base; current Claude models can count up to about "
+    "35 % more tokens for the same text, and other tokenizers differ too."
+)
+# Claude Code saves an MCP text result over 50,000 characters to a file and hands the
+# model its path; 2,000 characters of margin cover the transport's own notes
+# (namespace_resolved, ignored_args).
+MCP_REPLY_MAX_CHARS = 48_000  # not a setting: it follows that client's 50,000 limit
+# not a setting: the `_meta["anthropic/maxResultSizeChars"]` value tools/list declares for
+# LARGE_REPLY_TOOLS; a margin over MCP_REPLY_MAX_CHARS, never a second budget.
+RESULT_SIZE_HINT_CHARS = 100_000
+# The MCP tools whose replies run to MCP_REPLY_MAX_CHARS: loom_code_read, loom_op (which
+# runs the ops no listing names) and loom_code_rename_plan, listed before its op is
+# registered so a Codex config written now already covers it. tools/list hints the ones it
+# lists, and a Codex install gives each its own output token limit.
+LARGE_REPLY_TOOLS: tuple[str, ...] = ("loom_code_read", "loom_code_rename_plan", "loom_op")
+
+
+def reply_chars(payload: Any) -> int:
+    """The length of the MCP text block the transport writes for `payload`
+    (`json.dumps(..., default=str)`, ASCII-escaped). Measured on the full payload, before
+    the transport leans it, so it bounds the leaned text and the structured content."""
+    return len(json.dumps(payload, default=str))
+
+
+def fill_budget[T](
+    items: Sequence[T], cost: Callable[[T], int], budget: int, *, fill: float = 1.0
+) -> tuple[list[T], list[T]]:
+    """(kept, left out) of `items`, greedy in order and first fit: an item that does not
+    fit what is left of floor(budget * fill) is left out and the walk goes on, so a smaller
+    later item can still be kept. `cost` is called once per item; both lists keep the input
+    order."""
+    if budget < 0 or not 0.0 < fill <= 1.0:
+        raise ValueError("budget must be >= 0 and 0 < fill <= 1")
+    limit, used = math.floor(budget * fill), 0
+    kept: list[T] = []
+    left: list[T] = []
+    for item in items:
+        c = cost(item)
+        if c < 0:
+            raise ValueError("cost must be >= 0")
+        if used + c <= limit:
+            kept.append(item)
+            used += c
+        else:
+            left.append(item)
+    return kept, left
 
 
 # Enrichment fields that are omitted from the wire when they hold their

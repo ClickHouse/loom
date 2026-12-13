@@ -63,7 +63,7 @@ async fn authenticated_run_handle_preserves_persisted_identity_reliance_and_sing
     );
     assert!(before.memories_written.contains(&key));
     let reliance = root
-        .run_reliance(RunRelianceInput::new(task.id()))
+        .run_reliance(RunRelianceInput::new().run_id(task.id()))
         .await
         .unwrap();
     assert!(reliance.found);
@@ -81,7 +81,7 @@ async fn authenticated_run_handle_preserves_persisted_identity_reliance_and_sing
     );
     assert!(
         !unrelated
-            .run_reliance(RunRelianceInput::new(task.id()))
+            .run_reliance(RunRelianceInput::new().run_id(task.id()))
             .await
             .unwrap()
             .found

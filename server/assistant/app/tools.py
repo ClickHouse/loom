@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from server.core import shielded
+from server.core import request_work, shielded
 from server.core.errors import AssistantUpstreamError, AuthInsufficientError
 from server.observability.cost_accumulator import CostWatch, watch_costs
 from server.operations.toolsets import (
@@ -24,6 +24,8 @@ from server.settings import settings
 
 _app: Any = None
 
+# What a call may name, from the model or the host's plan. A name in it that the MCP
+# listing hides (`MCP_HIDDEN`) is accepted and not offered to the model (`Tools.descriptors`).
 _INPUTS = frozenset(
     {
         "query",
@@ -44,6 +46,7 @@ _INPUTS = frozenset(
         "include_body",
         "include_history",
         "include_examples",
+        "lead",
         "kinds",
     }
 )
@@ -89,14 +92,15 @@ class Tools:
                 *ASSISTANT_DROPPED_ARGS,
                 *ASSISTANT_FORCED_ARGS.get(op.name, {}),
             }
-            # Present the task's useful inputs, without provider overrides or
-            # secondary synthesis knobs. Validation still uses the registry model.
+            # Present the task's useful inputs, without provider overrides, secondary
+            # synthesis knobs or an input the MCP listing hides (`MCP_HIDDEN`), which a
+            # call may still name. Validation still uses the registry model.
             schema["properties"] = capped_list_properties(
                 op.name,
                 {
                     k: v
                     for k, v in schema.get("properties", {}).items()
-                    if k not in hidden and k in _INPUTS
+                    if k not in hidden and k in _INPUTS and not v.get("x-mcp-hidden")
                 },
             )
             schema["required"] = [
@@ -162,9 +166,10 @@ class Tools:
         started = time.monotonic()
 
         # ASGI requests bind fresh auth, work and cost context. A child task prevents
-        # their ContextVars replacing those of the answer after the request returns.
+        # their ContextVars replacing those of the answer after the request returns. The
+        # tool's cost and its waits on model providers are the answer's too.
         async def requested() -> tuple[dict[str, Any], CostWatch]:
-            with watch_costs() as watch:
+            with watch_costs() as watch, request_work.watch_provider_waits():
                 result = await self._request(name, args)
             return result, watch
 

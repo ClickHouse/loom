@@ -1031,7 +1031,7 @@ async def test_traffic_class_statements_pass_the_analyzer(ch_client) -> None:
 async def test_budget_violation_reader_and_graph_reader_statements_pass_the_analyzer(
     ch_client,
 ) -> None:
-    """(b) the `memory.budget_violations` read over loom.events
+    """(b) the `/v1/admin/budget.violations` read over loom.events
     is analyzer-checked with its real parameter types, and a row written the
     way the transport writes it is read back through the same SELECT. (c) the
     graph readers that honour `invalid_at IS NULL` pass the analyzer."""
@@ -1136,6 +1136,12 @@ async def test_facts_source_fanout_statements_pass_the_analyzer(ch_client) -> No
     Plain WHERE; the aggregate is aliased to a new name."""
     from server.memory.api.models_facts import FactsListInput
     from server.memory.app import facts as facts_handlers
+    from server.memory.app import graph_support
+
+    async def before_the_sweep(org: str, namespace: str) -> bool:
+        # The stub holds no status row of the relink worker: no sweep has gone past,
+        # so the list reads every open relation and asks the link table for its keys.
+        return False
 
     class _CH(StubCH):
         async def query_all(self, sql, params=None):
@@ -1158,6 +1164,7 @@ async def test_facts_source_fanout_statements_pass_the_analyzer(ch_client) -> No
     mp = pytest.MonkeyPatch()
     ch = _CH()
     mp.setattr(facts_handlers, "get_client", lambda: ch)
+    mp.setattr(graph_support, "applies", before_the_sweep)
     try:
         await facts_handlers.handle_facts_list(
             FactsListInput(org="o", namespace="n", include_sources=True)
@@ -1401,15 +1408,14 @@ def test_storage_housekeeping_statements_pass_the_analyzer(ch_client) -> None:
 
 
 async def test_lexical_stats_refresh_statements_pass_the_analyzer(ch_client) -> None:
-    """The two refreshable views' SELECTs (data branch UNION ALL
+    """The three refreshable views' SELECTs (data branch UNION ALL
     sentinel branch, each with the self-referencing mark subquery), plus the
     two reader statements of _fetch_bm25_corpus_stats they feed. Plain WHERE everywhere; the CI
-    database holds both roll-ups with their ts_hwm column."""
+    database holds the roll-ups with their ts_hwm column."""
     from server.memory.app import search_bm25
 
-    statements: list[tuple[str, dict[str, Any]]] = [
-        (view_select(view), {}) for view in ("memory_term_freq_refresh", "memory_doc_stats_refresh")
-    ]
+    views = ("memory_term_freq_refresh", "memory_doc_stats_refresh", "memory_spelling_freq_refresh")
+    statements: list[tuple[str, dict[str, Any]]] = [(view_select(view), {}) for view in views]
 
     class _Reader:
         def __init__(self) -> None:
@@ -1502,17 +1508,18 @@ async def test_uncounted_table_erasure_statements_pass_the_analyzer(ch_client, m
         ledger_steps.tombstone_conversations_by_user,
         ledger_steps.tombstone_context_blobs_by_user,
         ledger_steps.delete_memory_exposures_by_user,
-        ledger_steps.delete_code_search_trace_by_user,
         ledger_steps.delete_events_by_user,
         ledger_steps.delete_agent_runs_by_user,
         ledger_steps.delete_learnings_queue_by_user,
         ledger_steps.delete_consolidation_runs_by_user,
     ):
         await fn("o", "alice", ch=ch)  # type: ignore[arg-type]
+    # The trace and outcome rows filed under the user id or made with the user's token.
+    await ledger_steps.delete_code_search_trace_by_user("o", "alice", ["alice"], ch=ch)  # type: ignore[arg-type]
     await erasure_census.residue_census("o", "namespace", ns, ch=ch)  # type: ignore[arg-type]
     await erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
     assert ch.leases.keys == {}
-    assert len(mutations) >= 29 and len(ch.calls) >= 29 + 50 + 31
+    assert len(mutations) >= 30 and len(ch.calls) >= 30 + 50 + 32
     for i, (sql, params) in enumerate(ch.calls):
         try:
             ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)

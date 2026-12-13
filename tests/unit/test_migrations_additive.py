@@ -6,7 +6,8 @@ proxy swap and never a schema rollback.
 Mechanised part: no migration drops or renames a table or a column, or
 exchanges tables. `CREATE OR REPLACE TABLE` and `REPLACE TABLE` are exchanges:
 ClickHouse builds a new table, swaps it in and drops the old one with its rows,
-so each one passes only by name in REVIEWED_REPLACES. Widening a column's
+so each one passes only by name in REVIEWED_REPLACES. A dropped column passes only by
+name in REVIEWED_COLUMN_DROPS, when no release ever carried it. Widening a column's
 type, adding or dropping an index or a projection, changing a codec or a
 default, extending an enum, adding a column or a table are all additive and
 pass. Narrowing a type is a review question the rule text in
@@ -105,6 +106,12 @@ REVIEWED_REPLACES = {
     "same columns: its keys live in Keeper, so the new table keeps every key and only its "
     "key limit changes",
 }
+# A column drop no release can read, by migration file, with the reason.
+REVIEWED_COLUMN_DROPS = {
+    "217_memory_spelling_freq.sql": "content_excerpt_cased and content_excerpt_plain, "
+    "MATERIALIZED columns migration 185 added and no release carries: the last release never "
+    "names them, so it serves beside this one",
+}
 
 
 def test_every_migration_is_additive() -> None:
@@ -113,6 +120,7 @@ def test_every_migration_is_additive() -> None:
         for name, sql in _migrations()
         if (hits := non_additive_statements(sql))
         and not (name in REVIEWED_REPLACES and hits == ["CREATE OR REPLACE TABLE"])
+        and not (name in REVIEWED_COLUMN_DROPS and hits == ["DROP COLUMN"])
     }
     assert not bad, (
         "migrations with a non-additive statement (a table or column dropped, renamed or "
@@ -124,8 +132,9 @@ def test_every_migration_is_additive() -> None:
 
 def names_object(obj: str, server_src: str) -> bool:
     """`loom.<obj>` in SQL, or `<obj>` as a quoted literal (a table map's key).
-    A bare word is not enough: a Python module can share the table's name."""
-    return re.search(rf"\bloom\.{obj}\b|[\"']{obj}[\"']", server_src) is not None
+    A bare word is not enough: a Python module can share the table's name.
+    `loom.<obj>.<name>` is a metric, not the table."""
+    return re.search(rf"\bloom\.{obj}\b(?!\.\w)|[\"']{obj}[\"']", server_src) is not None
 
 
 def drop_violations(migrations: list[tuple[str, str]], server_src: str) -> list[str]:
@@ -294,6 +303,12 @@ def test_a_module_sharing_the_tables_name_does_not_name_it() -> None:
     drop = ("002_drop.sql", "DROP TABLE IF EXISTS loom.old;")
     assert drop_violations([_BASE, drop], server_src="from server.memory.app.old import x") == []
     assert len(drop_violations([_BASE, drop], server_src='TABLES = {"old": 1}')) == 1
+
+
+def test_a_metric_under_the_tables_name_does_not_name_it() -> None:
+    drop = ("002_drop.sql", "DROP TABLE IF EXISTS loom.old;")
+    assert drop_violations([_BASE, drop], server_src='name="loom.old.drift"') == []
+    assert len(drop_violations([_BASE, drop], server_src="SELECT loom.old.a FROM loom.old")) == 1
 
 
 def test_the_operator_tools_are_searched_with_the_server() -> None:
