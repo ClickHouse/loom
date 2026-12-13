@@ -1341,11 +1341,11 @@ def _claude_install(endpoint: str) -> str:
 
 def _claude_reinstall(plugin_id: str, endpoint: str = "<endpoint>") -> str:
     """The fix text that replaces `plugin_id`: the command, then the options to
-    give again. Installing `clickhouse-loom@loom`
-    beside a `loom@loom` that still loads runs both, so the old id is removed first, and a
-    marketplace cloned before it listed `clickhouse-loom` is refreshed. The
-    uninstall deletes the plugin's options, its token included, so `server_url`
-    is given again and so is each other option that was set."""
+    give again. Installing `clickhouse-loom@loom` beside a `loom@loom` that
+    still loads runs both, so the old id is removed first, and a marketplace
+    cloned before it listed `clickhouse-loom` is refreshed. The uninstall
+    deletes the plugin's options, its token included, so `server_url` is given
+    again and so is each other option that was set."""
     return (
         "`claude plugin marketplace update loom && claude plugin uninstall "
         f"{plugin_id} && claude plugin install clickhouse-loom@loom "

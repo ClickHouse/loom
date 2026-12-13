@@ -1391,7 +1391,10 @@ def test_an_enabled_loom_at_loom_as_listed_is_kept(install, installer_env: dict[
     assert "loom@loom is installed already" in result.stdout
     assert "keeps clickhouse-loom@loom off, ask whoever sets the managed settings" in result.stdout
     # The command closes before the caution, so a copied command takes no period.
-    assert 'schema_profile=plugin"`. If your organization' in result.stdout
+    assert (
+        'schema_profile=plugin"`, with a `--config` for each other option that was set '
+        "(the uninstall deletes them). If your organization" in result.stdout
+    )
 
 
 @pytest.mark.parametrize(
