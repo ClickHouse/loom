@@ -252,10 +252,7 @@ def test_a_pr_of_a_namespace_with_no_repository_entry_is_not_found(env, monkeypa
 def test_a_pr_neither_merged_nor_open_in_the_mirror_is_not_found(env):
     with pytest.raises(NotFoundError) as e:
         _call(pr_number=9)
-    assert str(e.value) == (
-        "PR #9 is not merged inside the indexed commit and has no open head in the mirror "
-        "(head_not_in_mirror)"
-    )
+    assert str(e.value) == "no open or merged PR #9 in this index (head_not_in_mirror)"
     assert env["touches"] == []
 
 
@@ -505,7 +502,9 @@ def test_an_open_pr_whose_head_moved_before_its_overlay_loaded_is_served_and_not
 def test_an_open_pr_whose_overlay_is_off_by_the_time_it_loads_is_not_found(env):
     env["tips"][8] = pr_overlay.PrTips(HEAD, BASE)
     env["overlays"][8] = _overlay(ok=False, reason="no_merge_base")
-    with pytest.raises(NotFoundError, match=r"PR #8 is not merged .* \(no_merge_base\)"):
+    with pytest.raises(
+        NotFoundError, match=r"no open or merged PR #8 in this index \(no_merge_base\)"
+    ):
         _call(pr_number=8)
 
 
@@ -1342,6 +1341,8 @@ _MODULE += "\n\ndef f():\n    x = 1\n    return x\n"
 _TWO = "def a():\n    return 1\n\n\ndef b():\n    return 2\n"
 _METHODS = "class C:\n    def a(self):\n        return 1\n\n    def b(self):\n        return 2\n"
 _LOOP = "def f():\n    for x in y:\n        g(x)\n"
+_ABOVE = "X = 1\ndef f():\n    return X\n"
+_BELOW = "def a():\n    return 1\nX = 1\n"
 _LOOP_METHOD = "class C:\n    def f(self):\n        for x in y:\n            g(x)\n"
 _LOOP_METHODS = (
     _LOOP_METHOD.replace("f(self)", "a(self)") + "\n    def b(self):\n        return 2\n"
@@ -1367,6 +1368,13 @@ _GUARDED += (
         # line, and a decorator above `f`
         (_MODULE, ("@@ -15,1 +15,4 @@", "     return x", "+", "+", "+def g():"), ["src/a.py:16"]),
         (_MODULE, ("@@ -12,1 +12,2 @@", " ", "+@cache"), ["src/a.py:13"]),
+        # a run that replaces lines from a module-level line into `f`, which it touches, is
+        # listed: only a definition holding its first old line holds it
+        (
+            _ABOVE,
+            ("@@ -1,2 +1,2 @@", "-X = 1", "-def f():", "+X = 2", "+def f(y):"),
+            ["src/a.py:1"],
+        ),
         # held by `f`: a run that replaces lines from its first old line in `f`, a rewritten
         # `def` line included, whatever the run adds; a run that only adds lines after a
         # line of `f` when its first line that is not blank is indented, whatever follows
@@ -1519,6 +1527,20 @@ _GUARDED += (
         (
             _TWO,
             ("@@ -1,3 +1,4 @@", " def a():", "-    return 1", "+    return 3", " ", "+x = 2"),
+            ["src/a.py:4"],
+        ),
+        # an indented line added after a module-level line below a touched function is
+        # listed: the line it follows is in no touched definition
+        (
+            _BELOW,
+            (
+                "@@ -1,3 +1,4 @@",
+                " def a():",
+                "-    return 1",
+                "+    return 2",
+                " X = 1",
+                "+    y = 2",
+            ),
             ["src/a.py:4"],
         ),
     ],

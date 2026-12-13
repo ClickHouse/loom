@@ -328,7 +328,4 @@ def _title(source: ChangeSource, overlay: Any) -> str:
 
 
 def _not_open(pr_number: int, reason: str) -> str:
-    return (
-        f"PR #{pr_number} is not merged inside the indexed commit and has no open head in "
-        f"the mirror ({reason})"
-    )
+    return f"no open or merged PR #{pr_number} in this index ({reason})"

@@ -63,19 +63,22 @@ says what was drawn and what was cut.
   the same change. The other nodes are their callers and callees, one hop away.
 - A thick edge (`==>`) is a call on a line the change rewrote.
 - A dotted edge is a call resolved by name below confidence 0.8, not by the compiler.
-- `unplaced` lists each run of changed lines that no highlighted symbol holds, such as
+- `unplaced` lists each run of changed lines that no touched symbol holds, such as
   module-level code, once, as `path:line`. A run that removes or replaces lines is named
   by its first line on the indexed commit, as the node labels are. A run that only adds
-  lines is named by its first line on the diff's new side: the result of a `diff`, the
-  head of an open pull request, or the merge's parent for a merged one. For a `diff`, a
-  line changed inside a highlighted function, or an indented line added directly after it,
-  counts as part of it, and a new statement at column 0 is listed; a pull request's file
-  whose new side was not read is placed the same way. In a file whose new side was read, a
-  function whose name the file holds a different number of times before and after the
-  change (an overload or a property setter added or removed) holds none of the lines added
-  in it, so a run there is listed even when the function is highlighted. For a merged pull
-  request `unplaced` also lists a file that changed again since the merge in a way its
-  lines cannot be placed on the indexed commit (`drifted_since_merge` in `causes`).
+  lines is named by its first line on the diff's new side: the result of a `diff` or the
+  head of an open pull request. A merged pull request's diff is read from its merge back
+  to its parent, so a run of lines it added or replaced is named on the indexed commit,
+  and a run of lines it only removed is named, and placed, at its line on the parent. For
+  a `diff`, a line changed inside a touched function, or an indented line added directly
+  after it, counts as part of it, and a new statement at column 0 is listed; a pull
+  request's file whose new side was not read is placed the same way. In a file whose new
+  side was read, a function whose name the file holds a different number of times before
+  and after the change (an overload or a property setter added or removed) holds none of
+  the lines added in it, so a run there is listed even when the function is highlighted.
+  For a merged pull request `unplaced` also lists a file that changed again since the
+  merge in a way its lines cannot be placed on the indexed commit (`drifted_since_merge`
+  in `causes`).
 - `epistemic: "lower_bound"` means the diagram may miss nodes or edges; `causes` says
   why ([reading an answer](../features/code-index/overview.md#reading-an-answer)).
 

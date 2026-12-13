@@ -841,16 +841,19 @@ before it answers, and escapes every label.
   `unplaced` lists each run of changed lines that no touched symbol holds, once, as
   `path:line`: a run that replaces lines at its first old line, numbered on the indexed
   commit as the node labels are, and a run that only adds lines at its first new line, on
-  the diff's new side. A pull request's added lines are placed on its new side (an open
-  pull request's head, a merged one's parent), read for up to 50 changed source files.
-  There, a function whose name the file holds a different number of times on each side (an
-  overload or a property setter added or removed) places none of its added lines, so a run
-  in it is listed. A `diff` has no new side to read, nor has a pull request's file past
-  those 50 or not parsed, so there a run is placed on the indexed commit. A run that
-  replaces lines belongs to the touched symbol holding its first line. A run that only
-  adds lines belongs to the touched symbol holding the line above it, or ending just above
-  it past blank lines, unless its first line of code starts at column 0 and does not start
-  with `}`, `)` or `]`: that new top-level statement is listed.
+  the diff's new side. An open pull request's added lines are placed on its head. A merged
+  pull request's diff is read from its merge back to its parent, so a run of lines it
+  added or replaced is named on the indexed commit, and a run of lines it only removed is
+  named, and placed, at its line on the parent. A pull request's new side is read for up
+  to 50 changed source files. There, a function whose name the file holds a different
+  number of times on each side (an overload or a property setter added or removed) places
+  none of its added lines, so a run in it is listed. A `diff` has no new side to read, nor
+  has a pull request's file past those 50 or not parsed, so there a run is placed on the
+  indexed commit. A run that replaces lines belongs to the touched symbol holding its
+  first line. A run that only adds lines belongs to the touched symbol holding the line
+  above it, or ending just above it past blank lines, unless its first line of code starts
+  at column 0 and does not start with `}`, `)` or `]`: that new top-level statement is
+  listed.
 
   At most 50 entries and 6,000 characters are listed, and the summary counts them all. A
   file of a merged pull request that changed since the merge in a way its lines cannot be
