@@ -56,6 +56,7 @@ from server.knowledge.domain.search_cursor import PageEdge, Position
 from server.knowledge.domain.search_match import check_every_token
 from server.knowledge.domain.search_order import (
     UNSCORED_SOURCE,
+    check_glossary,
     check_recent,
     copy_position,
     newest_first,
@@ -106,6 +107,8 @@ class _SearchRenderer:
     vector: vector_index_read.Report = dataclasses.field(default_factory=vector_index_read.Report)
     # The pages the search's lexical legs returned, recorded the same way.
     lexical: lexical_leg.Report = dataclasses.field(default_factory=lexical_leg.Report)
+    # Whether a render that answers nothing records a miss (`_missed`).
+    gaps: bool = True
 
     async def render(
         self,
@@ -164,7 +167,9 @@ class _SearchRenderer:
                 # Publication checks establish access to this revision, independent of
                 # factual review.
                 hit.use_guidance = document_guidance(hit.source_class, hit._source_state)
-        if _missed(self.input, top, skipped=bool(self.skipped), dropped=bool(dropped)):
+        if self.gaps and _missed(
+            self.input, top, skipped=bool(self.skipped), dropped=bool(dropped)
+        ):
             gaps_app.record_miss(
                 op="knowledge.search",
                 org=self.input.org,
@@ -282,6 +287,9 @@ class SearchRequest:
     document_fields: bool = True
     # The position the request's `cursor` names; None for a first page.
     after: Position | None = None
+    # Whether a search that answers nothing records a miss. Off for a pass the search
+    # runs for itself, such as the glossary's.
+    gaps: bool = True
 
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
@@ -298,6 +306,14 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
         from server.knowledge.app import past_time
 
         return await past_time.search_past(input)
+    if input.glossary:
+        from server.knowledge.app import glossary_search
+
+        return await glossary_search.search(input, _ordinary_search)
+    return await _ordinary_search(input)
+
+
+async def _ordinary_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     if input.live_sources:
         output = await _search_with_live_sources(input)
     else:
@@ -454,6 +470,8 @@ async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
             tokens=tokens,
             contains=input.contains,
         )
+    if input.glossary:
+        check_glossary(search_mode=input.search_mode, order=input.order)
     input = input.model_copy(deep=True)
     if is_end_user(current_auth()) and "namespace_scope" not in input.model_fields_set:
         # An end user's search reads what it names (`namespaces`), not every
@@ -543,6 +561,7 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         dropped.ordinary,
         vector,
         lexical,
+        gaps=request.gaps,
     )
     lost = False
     try:

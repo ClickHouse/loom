@@ -3248,8 +3248,9 @@ class MemorySettings(BaseModel):
     # many definitions memory.definitions.disputes compares, the first by key
     # (docs/concepts/identities-and-namespaces.md).
     memory_shared_definitions_max: Annotated[int, LIVE] = Field(default=500, ge=1)
-    # How much longer memory.search waits for its term leg once the other legs are done;
-    # past it the leg adds nothing (docs/concepts/identities-and-namespaces.md).
+    # How much longer memory.search waits for its term leg once the other legs are done,
+    # and knowledge.search for its `glossary` match once its ordinary search is done; past
+    # it nothing is added (docs/concepts/identities-and-namespaces.md).
     memory_term_leg_wait_ms: Annotated[int, LIVE] = Field(default=100, ge=1)
 
     # ---- prompt safety and search priors ----

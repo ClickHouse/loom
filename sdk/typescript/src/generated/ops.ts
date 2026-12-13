@@ -7486,6 +7486,8 @@ export interface KnowledgeSearchInput {
   rerank?: string;
   brute_force?: boolean;
   known_as_of?: string | null;
+  glossary?: boolean;
+  glossary_namespaces?: string[];
   /** Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. Empty runs  */
   live_sources?: LiveSourceRef[];
   include_hidden?: boolean;
@@ -7522,6 +7524,7 @@ export interface SearchHit {
   block_type?: string;
   locator?: Record<string, unknown> | null;
   keys_matched?: string[];
+  glossary_name?: string;
   noise?: boolean;
   synced_from?: SyncedFrom | null;
   code_state?: "" | "fresh" | "moved" | "changed" | "unresolved" | "missing" | "unknown";
@@ -7589,6 +7592,19 @@ export interface LiveSourceOutcome {
   reason?: "" | "kind" | "owner" | "inactive" | "limit" | "hits" | "time";
 }
 
+export interface GlossaryResult {
+  status: "expanded" | "no_match" | "ambiguous" | "capped" | "timed_out" | "failed";
+  definitions?: GlossaryDefinition[];
+}
+
+export interface GlossaryDefinition {
+  namespace: string;
+  memory_key: string;
+  version: number;
+  promotion_event: string;
+  content_sha256: string;
+}
+
 export interface KnowledgeSearchOutput {
   results: SearchHit[];
   reranked_by?: string;
@@ -7603,6 +7619,7 @@ export interface KnowledgeSearchOutput {
   live?: KnowledgeLiveResults | null;
   coverage?: Coverage | null;
   code_note?: string;
+  glossary?: GlossaryResult | null;
 }
 
 export interface KnowledgeSourceCrawlOptions {

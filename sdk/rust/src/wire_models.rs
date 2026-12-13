@@ -4912,6 +4912,8 @@ pub struct KnowledgeSearchHit {
     pub locator: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_knowledge_search_hit_keys_matched")]
     pub keys_matched: Vec<String>,
+    #[serde(default = "default_knowledge_search_hit_glossary_name")]
+    pub glossary_name: String,
     #[serde(default = "default_knowledge_search_hit_noise")]
     pub noise: bool,
     #[serde(default = "default_knowledge_search_hit_synced_from")]
@@ -5053,6 +5055,41 @@ pub struct KnowledgeLiveResults {
     pub reason: KnowledgeLiveResultsReason,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GlossaryResultStatus {
+    #[serde(rename = "expanded")]
+    Expanded,
+    #[serde(rename = "no_match")]
+    NoMatch,
+    #[serde(rename = "ambiguous")]
+    Ambiguous,
+    #[serde(rename = "capped")]
+    Capped,
+    #[serde(rename = "timed_out")]
+    TimedOut,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GlossaryDefinition {
+    pub namespace: String,
+    pub memory_key: String,
+    pub version: Integer,
+    pub promotion_event: String,
+    pub content_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GlossaryResult {
+    pub status: GlossaryResultStatus,
+    #[serde(default = "default_glossary_result_definitions")]
+    pub definitions: Vec<GlossaryDefinition>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSearchOutput {
@@ -5080,6 +5117,8 @@ pub struct KnowledgeSearchOutput {
     pub coverage: Option<Coverage>,
     #[serde(default = "default_knowledge_search_output_code_note")]
     pub code_note: String,
+    #[serde(default = "default_knowledge_search_output_glossary")]
+    pub glossary: Option<GlossaryResult>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -5301,6 +5340,18 @@ pub struct KnowledgeSearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub glossary: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub glossary_namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub live_sources: Option<Vec<KnowledgeSearchInputLiveSourceRef>>,
     #[serde(
         default,
@@ -5339,6 +5390,8 @@ impl KnowledgeSearchInput {
             rerank: None,
             brute_force: None,
             known_as_of: None,
+            glossary: None,
+            glossary_namespaces: None,
             live_sources: None,
             include_hidden: None,
         }
@@ -5472,6 +5525,17 @@ impl KnowledgeSearchInput {
     }
     pub fn known_as_of_null(mut self) -> Self {
         self.known_as_of = Some(None);
+        self
+    }
+    pub fn glossary(mut self, glossary: bool) -> Self {
+        self.glossary = Some(glossary);
+        self
+    }
+    pub fn glossary_namespaces(
+        mut self,
+        glossary_namespaces: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.glossary_namespaces = Some(glossary_namespaces.into_iter().map(Into::into).collect());
         self
     }
     pub fn live_sources(mut self, live_sources: Vec<KnowledgeSearchInputLiveSourceRef>) -> Self {
@@ -89153,6 +89217,9 @@ fn default_knowledge_search_hit_locator() -> Option<std::collections::HashMap<St
 fn default_knowledge_search_hit_keys_matched() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_search_hit_glossary_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_search_hit_noise() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -89287,6 +89354,12 @@ fn default_knowledge_search_output_coverage() -> Option<Coverage> {
 }
 fn default_knowledge_search_output_code_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_glossary_result_definitions() -> Vec<GlossaryDefinition> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_search_output_glossary() -> Option<GlossaryResult> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_delete_output_found() -> bool {
     serde_json::from_str("true").expect("schema default")

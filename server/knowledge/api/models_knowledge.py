@@ -363,6 +363,9 @@ class _SearchHit(BaseModel):
     # The query's identifier-shaped terms this chunk defines or reads (a table, a TOML
     # key path), from the exact-key leg of a hybrid search; empty otherwise.
     keys_matched: list[str] = Field(default_factory=list)
+    # With `glossary`: the name of the query's definition this passage holds, which
+    # brought it in after the ordinary hits; empty for an ordinary hit.
+    glossary_name: str = ""
     # True when the section is unanswered questions alone, or dated notes with no decision.
     noise: bool = False
     # For a chunk of a document a source's worker uploaded or an MCP worker source
@@ -451,7 +454,8 @@ class KnowledgeSearchInput(BaseModel):
     # compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper
     # bound.
     until: AwareDatetime | None = None
-    # At most this many hits are returned (1-100).
+    # At most this many hits are returned (1-100), and with `glossary` up to a quarter
+    # more (at least one) after them.
     top_k: int = Field(default=5, ge=1, le=MAX_SEARCH_TOP_K)
     # "this" → input.namespace only; "all_mine" → also the caller's own
     # namespaces, up to `knowledge_search_max_namespaces`. Ignored when
@@ -536,6 +540,19 @@ class KnowledgeSearchInput(BaseModel):
     # explicit `namespace_scope: "all_mine"`, `order: "recent"`, `cursor` and
     # `live_sources` are refused with it. None = what is held now.
     known_as_of: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # Experimental: when the query names a governed definition by its term or an alias,
+    # also return the passages that hold one of its other names and that the ordinary hits
+    # miss, after them, at most a quarter of `top_k`; the answer's `glossary` says what was
+    # applied. Those passages are searched under the request's filters but `match: "all"`,
+    # as they lack the name the query used. Refused in `search_mode: "semantic"` and with
+    # `order: "recent"`. Default off.
+    glossary: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # With `glossary`: the namespaces whose definitions are compared (at most 8, `@me` the
+    # caller's personal collection), each one the caller may read, else the call is
+    # refused (403). Empty = `namespace` alone.
+    glossary_namespaces: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
+        default_factory=list, max_length=8, json_schema_extra=MCP_HIDDEN
+    )
     live_sources: list[LiveSourceRef] = Field(
         default_factory=list,
         max_length=3,
@@ -558,6 +575,12 @@ class KnowledgeSearchInput(BaseModel):
         if len(set(named)) != len(named):
             raise ValueError("live_sources names a source more than once")
         return v
+
+    @model_validator(mode="after")
+    def _glossary_namespaces_need_glossary(self) -> KnowledgeSearchInput:
+        if self.glossary_namespaces and not self.glossary:
+            raise ValueError("glossary_namespaces needs glossary: true")
+        return self
 
     @field_validator("source_classes")
     @classmethod
@@ -598,12 +621,42 @@ class VectorIndexSkip(BaseModel):
     reason: str
 
 
+class GlossaryDefinition(BaseModel):
+    # The governed definition a search applied: the namespace it is shared in, its key,
+    # the revision of its shared copy, the promotion that wrote that copy and the
+    # SHA-256 of the value read.
+    namespace: str
+    memory_key: str
+    version: int
+    promotion_event: str
+    content_sha256: str
+
+
+GlossaryStatus = Literal["expanded", "no_match", "ambiguous", "capped", "timed_out", "failed"]
+
+
+class GlossaryResult(BaseModel):
+    # What `glossary` did: `expanded` (the compared namespaces name one definition; its
+    # other names were searched), `no_match` (the query names no governed definition),
+    # `ambiguous` (the first definition the query names differs between the compared
+    # namespaces, by its value or its key), `capped` (a
+    # compared namespace holds more than `memory_shared_definitions_max` definitions),
+    # `timed_out` (matching ran out of its work bound or past `memory_term_leg_wait_ms`)
+    # or `failed` (reading a compared namespace's definitions failed). Nothing is added
+    # but under `expanded`.
+    status: GlossaryStatus
+    # `expanded`: the definition applied, one entry per compared namespace that holds it
+    # with the same value. `ambiguous`: each alternative. Empty otherwise.
+    definitions: list[GlossaryDefinition] = Field(default_factory=list)
+
+
 class KnowledgeSearchOutput(BaseModel):
     # Hits best first (empty when nothing matched): when `reranked_by` is set, the
     # reranked head in the reranker's order, then the rest by `score`; else by `score`
     # (then similarity). With `knowledge_noise_filter` on, noise sections then move
     # below the hits close to the query. With `order: "recent"`: one hit per document,
     # newest first by the document's date, then namespace and `source_uri` descending.
+    # With `glossary`, the passages it adds follow, each with its `glossary_name`.
     results: list[_SearchHit]
     # The reranker that ordered `results`; empty when no reranker ran, it failed, it ran
     # past its time limit, or it kept the fused order.
@@ -647,6 +700,8 @@ class KnowledgeSearchOutput(BaseModel):
     # What the served hits' code states compare and, when a repository document's section
     # is marked, that a branch fix clears at the merge; '' when no hit names code.
     code_note: str = ""
+    # What the request's `glossary` did; absent when the request did not send it.
+    glossary: GlossaryResult | None = None
 
     @model_serializer(mode="wrap")
     def _drop_absent_live(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -660,6 +715,8 @@ class KnowledgeSearchOutput(BaseModel):
         # `coverage` only on an answer to a request that sent `known_as_of`.
         if self.coverage is None:
             data.pop("coverage", None)
+        if self.glossary is None:
+            data.pop("glossary", None)
         return data
 
 

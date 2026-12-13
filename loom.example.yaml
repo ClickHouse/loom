@@ -3794,8 +3794,9 @@ settings:
   # (docs/concepts/identities-and-namespaces.md). [live]
   # memory_shared_definitions_max: 500
 
-  # How much longer memory.search waits for its term leg once the other legs are done;
-  # past it the leg adds nothing (docs/concepts/identities-and-namespaces.md). [live]
+  # How much longer memory.search waits for its term leg once the other legs are done,
+  # and knowledge.search for its `glossary` match once its ordinary search is done; past
+  # it nothing is added (docs/concepts/identities-and-namespaces.md). [live]
   # memory_term_leg_wait_ms: 100
 
   # --- prompt safety and search priors ---

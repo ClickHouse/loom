@@ -6406,6 +6406,21 @@ type Gap struct {
 	Count  Optional[int64] `json:"count,omitempty"`
 }
 
+// GlossaryDefinition is a model used by Loom operations.
+type GlossaryDefinition struct {
+	Namespace      string `json:"namespace"`
+	MemoryKey      string `json:"memory_key"`
+	Version        int64  `json:"version"`
+	PromotionEvent string `json:"promotion_event"`
+	ContentSHA256  string `json:"content_sha256"`
+}
+
+// GlossaryResult is a model used by Loom operations.
+type GlossaryResult struct {
+	Status      string                `json:"status"`
+	Definitions *[]GlossaryDefinition `json:"definitions,omitempty"`
+}
+
 // GrantEntry is a model used by Loom operations.
 type GrantEntry struct {
 	Subject      *string          `json:"subject,omitempty"`
@@ -8692,35 +8707,37 @@ type KnowledgeSchemaChecksSetOutput = SchemaCheckSetOutput
 
 // KnowledgeSearchInput is the request to knowledge.search.
 type KnowledgeSearchInput struct {
-	Org              string           `json:"org"`
-	Namespace        string           `json:"namespace"`
-	Query            string           `json:"query"`
-	Tags             *[]string        `json:"tags,omitempty"`
-	TagsEvery        *bool            `json:"tags_every,omitempty"`
-	SinceSeconds     Optional[int64]  `json:"since_seconds,omitempty"`
-	Since            Optional[string] `json:"since,omitempty"`
-	Until            Optional[string] `json:"until,omitempty"`
-	TopK             *int64           `json:"top_k,omitempty"`
-	NamespaceScope   *string          `json:"namespace_scope,omitempty"`
-	Namespaces       *[]string        `json:"namespaces,omitempty"`
-	SearchMode       *string          `json:"search_mode,omitempty"`
-	Order            *string          `json:"order,omitempty"`
-	Cursor           Optional[string] `json:"cursor,omitempty"`
-	Match            *string          `json:"match,omitempty"`
-	Contains         Optional[string] `json:"contains,omitempty"`
-	LexicalWeight    *float64         `json:"lexical_weight,omitempty"`
-	NarrowSpans      *bool            `json:"narrow_spans,omitempty"`
-	CollapseSections *bool            `json:"collapse_sections,omitempty"`
-	URIPrefix        *[]string        `json:"uri_prefix,omitempty"`
-	SessionIds       *[]string        `json:"session_ids,omitempty"`
-	SourceClasses    *[]string        `json:"source_classes,omitempty"`
-	Formats          *[]string        `json:"formats,omitempty"`
-	BlockTypes       *[]string        `json:"block_types,omitempty"`
-	Rerank           *string          `json:"rerank,omitempty"`
-	BruteForce       *bool            `json:"brute_force,omitempty"`
-	KnownAsOf        Optional[string] `json:"known_as_of,omitempty"`
-	LiveSources      *[]LiveSourceRef `json:"live_sources,omitempty"`
-	IncludeHidden    *bool            `json:"include_hidden,omitempty"`
+	Org                string           `json:"org"`
+	Namespace          string           `json:"namespace"`
+	Query              string           `json:"query"`
+	Tags               *[]string        `json:"tags,omitempty"`
+	TagsEvery          *bool            `json:"tags_every,omitempty"`
+	SinceSeconds       Optional[int64]  `json:"since_seconds,omitempty"`
+	Since              Optional[string] `json:"since,omitempty"`
+	Until              Optional[string] `json:"until,omitempty"`
+	TopK               *int64           `json:"top_k,omitempty"`
+	NamespaceScope     *string          `json:"namespace_scope,omitempty"`
+	Namespaces         *[]string        `json:"namespaces,omitempty"`
+	SearchMode         *string          `json:"search_mode,omitempty"`
+	Order              *string          `json:"order,omitempty"`
+	Cursor             Optional[string] `json:"cursor,omitempty"`
+	Match              *string          `json:"match,omitempty"`
+	Contains           Optional[string] `json:"contains,omitempty"`
+	LexicalWeight      *float64         `json:"lexical_weight,omitempty"`
+	NarrowSpans        *bool            `json:"narrow_spans,omitempty"`
+	CollapseSections   *bool            `json:"collapse_sections,omitempty"`
+	URIPrefix          *[]string        `json:"uri_prefix,omitempty"`
+	SessionIds         *[]string        `json:"session_ids,omitempty"`
+	SourceClasses      *[]string        `json:"source_classes,omitempty"`
+	Formats            *[]string        `json:"formats,omitempty"`
+	BlockTypes         *[]string        `json:"block_types,omitempty"`
+	Rerank             *string          `json:"rerank,omitempty"`
+	BruteForce         *bool            `json:"brute_force,omitempty"`
+	KnownAsOf          Optional[string] `json:"known_as_of,omitempty"`
+	Glossary           *bool            `json:"glossary,omitempty"`
+	GlossaryNamespaces *[]string        `json:"glossary_namespaces,omitempty"`
+	LiveSources        *[]LiveSourceRef `json:"live_sources,omitempty"`
+	IncludeHidden      *bool            `json:"include_hidden,omitempty"`
 }
 
 // KnowledgeSearchOutput is the response from knowledge.search.
@@ -8742,6 +8759,7 @@ type KnowledgeSearchOutput struct {
 	Live               Optional[KnowledgeLiveResults] `json:"live,omitempty"`
 	Coverage           Optional[Coverage]             `json:"coverage,omitempty"`
 	CodeNote           *string                        `json:"code_note,omitempty"`
+	Glossary           Optional[GlossaryResult]       `json:"glossary,omitempty"`
 }
 
 // KnowledgeSourceAccessRule is a model used by Loom operations.
@@ -17350,6 +17368,7 @@ type SearchHit struct {
 	BlockType          *string                              `json:"block_type,omitempty"`
 	Locator            Optional[map[string]json.RawMessage] `json:"locator,omitempty"`
 	KeysMatched        *[]string                            `json:"keys_matched,omitempty"`
+	GlossaryName       *string                              `json:"glossary_name,omitempty"`
 	Noise              *bool                                `json:"noise,omitempty"`
 	SyncedFrom         Optional[SyncedFrom]                 `json:"synced_from,omitempty"`
 	CodeState          *string                              `json:"code_state,omitempty"`

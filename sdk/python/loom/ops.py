@@ -17672,6 +17672,8 @@ class KnowledgeSearchInput(TypedDict, total=False):
     rerank: NotRequired[str]
     brute_force: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
+    glossary: NotRequired[bool]
+    glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
     include_hidden: NotRequired[bool]
 
@@ -17711,6 +17713,8 @@ class KnowledgeSearchBody(TypedDict, total=False):
     rerank: NotRequired[str]
     brute_force: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
+    glossary: NotRequired[bool]
+    glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
     include_hidden: NotRequired[bool]
 
@@ -17729,6 +17733,7 @@ class KnowledgeSearchOutput(TypedDict, total=False):
     live: NotRequired[Optional["KnowledgeLiveResults"]]
     coverage: NotRequired[Optional["Coverage"]]
     code_note: NotRequired[str]
+    glossary: NotRequired[Optional["GlossaryResult"]]
 
 
 class SearchHit(TypedDict, total=False):
@@ -17762,6 +17767,7 @@ class SearchHit(TypedDict, total=False):
     block_type: NotRequired[str]
     locator: NotRequired[Optional[dict[str, Any]]]
     keys_matched: NotRequired[list[str]]
+    glossary_name: NotRequired[str]
     noise: NotRequired[bool]
     synced_from: NotRequired[Optional["SyncedFrom"]]
     code_state: NotRequired[
@@ -17839,6 +17845,19 @@ class LiveSourceOutcome(TypedDict, total=False):
     status: Required[Literal["searched", "skipped", "unavailable", "cut_off", "not_found"]]
     hits: NotRequired[int]
     reason: NotRequired[Literal["", "kind", "owner", "inactive", "limit", "hits", "time"]]
+
+
+class GlossaryResult(TypedDict, total=False):
+    status: Required[Literal["expanded", "no_match", "ambiguous", "capped", "timed_out", "failed"]]
+    definitions: NotRequired[list["GlossaryDefinition"]]
+
+
+class GlossaryDefinition(TypedDict, total=False):
+    namespace: Required[str]
+    memory_key: Required[str]
+    version: Required[int]
+    promotion_event: Required[str]
+    content_sha256: Required[str]
 
 
 class KnowledgeSourceAddInput(TypedDict, total=False):

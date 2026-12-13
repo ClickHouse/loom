@@ -6117,7 +6117,7 @@
           "default": 100,
           "minimum": 1,
           "type": "integer",
-          "description": "How much longer memory.search waits for its term leg once the other legs are done; past it the leg adds nothing (docs/concepts/identities-and-namespaces.md)."
+          "description": "How much longer memory.search waits for its term leg once the other legs are done, and knowledge.search for its `glossary` match once its ordinary search is done; past it nothing is added (docs/concepts/identities-and-namespaces.md)."
         },
         "memory_usage_fold_acted_max_rows_per_pass": {
           "default": 5000,

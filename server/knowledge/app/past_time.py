@@ -495,7 +495,8 @@ async def passages_as_served(
 
 def _check_search(input: KnowledgeSearchInput) -> None:
     """Refuse what a search at a past time cannot honour: more than one namespace, an
-    order by date (its page reads today's rows), and live sources."""
+    order by date (its page reads today's rows), live sources and the glossary (it reads
+    today's definitions)."""
     refused = ""
     if input.namespaces:
         refused = "namespaces"
@@ -505,6 +506,8 @@ def _check_search(input: KnowledgeSearchInput) -> None:
         refused = 'order "recent" or a cursor'
     elif input.live_sources:
         refused = "live_sources"
+    elif input.glossary:
+        refused = "glossary"
     if refused:
         raise PastTimeUnsupportedError(
             f"knowledge.search with known_as_of reads one namespace's stored passages in "

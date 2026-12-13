@@ -465,6 +465,16 @@ module ClickHouse
       CODE = "GATEWAY_REQUIRED"
     end
 
+    # `GLOSSARY_NEEDS_LEXICAL`: HTTP 422. 422 — a `knowledge.search` sends `glossary` with `search_mode: "semantic"`: send `"hybrid"` or `"lexical"`, or leave `glossary` out.
+    class GlossaryNeedsLexical < Error
+      CODE = "GLOSSARY_NEEDS_LEXICAL"
+    end
+
+    # `GLOSSARY_ORDER_RECENT`: HTTP 422. 422 — a `knowledge.search` sends `glossary` with `order: "recent"`: send `order: "relevance"`, or leave `glossary` out.
+    class GlossaryOrderRecent < Error
+      CODE = "GLOSSARY_ORDER_RECENT"
+    end
+
     # `GRANT_BUSY`: HTTP 503. 503 — the call lost a race on a row it changes: another change held the grant, account or bot past the wait, changed it after the call read it, or moved the bot to another org; send it again.
     class GrantBusy < Error
       CODE = "GRANT_BUSY"
@@ -1329,6 +1339,8 @@ module ClickHouse
       "EXTRACTION_QUEUE_UNAVAILABLE" => ExtractionQueueUnavailable,
       "FORBIDDEN" => Forbidden,
       "GATEWAY_REQUIRED" => GatewayRequired,
+      "GLOSSARY_NEEDS_LEXICAL" => GlossaryNeedsLexical,
+      "GLOSSARY_ORDER_RECENT" => GlossaryOrderRecent,
       "GRANT_BUSY" => GrantBusy,
       "GRANT_WOULD_DOWNGRADE" => GrantWouldDowngrade,
       "HANDLER_HTTP_ERROR" => HandlerHttpError,
