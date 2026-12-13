@@ -116,30 +116,34 @@ def _comment_run_above(
     src_lines: list[str],
     start: int,
     leaders: tuple[str, ...],
-    blocks: tuple[tuple[str, str], ...] = (),
+    blocks: tuple[tuple[str, str], ...],
+    floor: int,
+    first_open: dict[str, int],
 ) -> int:
     """First line (1-indexed) of the comment run directly above `start` —
     line comments by their leaders, block comments by their (opener,
-    closer) pairs — or `start` when there is none."""
+    closer) pairs — or `start` when there is none. Lines above `floor` are not
+    read: a run that reaches it starts there, as does a block comment whose
+    opener is only above it (`first_open`: the first line holding each opener)."""
     i = start - 1  # 1-indexed line above
-    while i >= 1:
+    while i >= floor:
         s = src_lines[i - 1].strip()
         if not s:
             break
         opener = next((o for o, c in blocks if s.endswith(c)), None)
         if opener is not None:
             j = i
-            while j >= 1 and opener not in src_lines[j - 1]:
+            while j >= floor and opener not in src_lines[j - 1]:
                 j -= 1
-            if j < 1:
-                break
+            if j < floor:
+                return floor if first_open.get(opener, floor) < floor else i + 1
             i = j - 1
             continue
         if s.startswith(leaders):
             i -= 1
             continue
         break
-    return i + 1
+    return max(i + 1, floor)
 
 
 def span_chunks(
@@ -227,11 +231,27 @@ def _unit_chunks(
     chunks: list[Chunk] = []
     by_start = sorted(pf.symbols, key=lambda s: s.start_line)
     starts = [s.start_line for s in by_start]
+    first_open: dict[str, int] = {}
+    for opener, _ in comment_blocks:
+        line = next((k for k, ln in enumerate(src_lines, 1) if opener in ln), 0)
+        if line:
+            first_open[opener] = line
     prev_end = 0
     for top in units:
-        start = _comment_run_above(src_lines, top.start_line, comment_leaders, comment_blocks)
-        # a comment above a unit that starts on the previous one's last line is that unit's
-        start = max(1, min(max(start, prev_end + 1), top.start_line))
+        # a unit's comment run reads no line of the unit before it, so each line is read for
+        # one unit; a comment above a unit that starts on the previous one's last line is
+        # that unit's
+        start = min(
+            _comment_run_above(
+                src_lines,
+                top.start_line,
+                comment_leaders,
+                comment_blocks,
+                prev_end + 1,
+                first_open,
+            ),
+            top.start_line,
+        )
         end = min(top.end_line, n)
         prev_end = top.end_line
         if end < start:
@@ -363,23 +383,53 @@ def _enclosing_by_line(pf: ParsedFile, lines: set[int]) -> dict[int, Symbol]:
     return out
 
 
-def _single_target(
-    cands: list[tuple[str, str, str]], prefer: frozenset[str]
-) -> tuple[str, str, str] | None:
-    """The (symbol_id, qualified_name, kind) a site binds to on one rung: the one name
-    `cands` hold, or of several, the one name of a `prefer` kind when every other is a
-    member under it, after `::` or Java's `.` (a class and the constructors named after
-    it); None otherwise."""
-    names = {c[1] for c in cands}
-    if len(names) == 1:
-        return cands[0]
-    preferred = [c for c in cands if c[2] in prefer]
-    owner = {c[1] for c in preferred}
-    if len(owner) == 1:
-        inside = (f"{preferred[0][1]}::", f"{preferred[0][1]}.")
-        if all(n.startswith(inside) for n in names - owner):
-            return preferred[0]
-    return None
+def _under(name: str, owner: str) -> bool:
+    """Whether `name` is a member under `owner`, after `::` or Java's `.`."""
+    return name.startswith((f"{owner}::", f"{owner}."))
+
+
+class _Rung:
+    """One rung's candidates for a name and site kind, filtered once per file: `holds` and
+    `pick` answer for a site with the definitions of one qualified name left out (the
+    caller's own) in time that does not grow with the candidates."""
+
+    __slots__ = ("cands", "first", "preferred", "under")
+
+    def __init__(self, cands: list[tuple[str, str, str]], prefer: frozenset[str]) -> None:
+        self.cands = cands  # (symbol_id, qualified_name, kind)
+        # each qualified name → the index of its first candidate, and of its first of a
+        # `prefer` kind
+        self.first: dict[str, int] = {}
+        self.preferred: dict[str, int] = {}
+        for i, (_, qn, kind) in enumerate(cands):
+            self.first.setdefault(qn, i)
+            if kind in prefer:
+                self.preferred.setdefault(qn, i)
+        # how many other names are under each preferred one; read only when leaving one
+        # name out leaves one preferred, so when two at most are
+        self.under = (
+            {o: sum(_under(n, o) for n in self.first if n != o) for o in self.preferred}
+            if len(self.preferred) <= 2
+            else {}
+        )
+
+    def holds(self, left_out: str | None) -> bool:
+        """Whether a candidate is not named `left_out`."""
+        return len(self.first) > (left_out in self.first)
+
+    def pick(self, left_out: str | None) -> tuple[str, str, str] | None:
+        """Of the candidates not named `left_out`: the one name they hold, or of several,
+        the one name of a `prefer` kind when every other is a member under it (a class and
+        the constructors named after it); None otherwise."""
+        out = left_out if left_out in self.first else None
+        names = len(self.first) - (out is not None)
+        if names == 1:
+            return next(self.cands[i] for n, i in self.first.items() if n != out)
+        if names == 0 or len(self.preferred) - (out in self.preferred) != 1:
+            return None
+        owner = next(o for o in self.preferred if o != out)
+        inside = self.under[owner] - (out is not None and _under(out, owner))
+        return self.cands[self.preferred[owner]] if inside == names - 1 else None
 
 
 def bind_sites(
@@ -405,6 +455,10 @@ def bind_sites(
     local: dict[str, list[Symbol]] = {}
     for s in own:
         local.setdefault(s.name, []).append(s)
+    # (name, site kind) → its candidates in the file, and in the repository once a site
+    # reads them
+    same_rungs: dict[tuple[str, str], _Rung] = {}
+    repo_rungs: dict[tuple[str, str], _Rung] = {}
     edges: list[Edge] = []
     seen: set[tuple[str, str, str, int]] = set()
     callers = _enclosing_by_line(pf, {site[0] for site in sites if len(site) == 3})
@@ -417,35 +471,41 @@ def bind_sites(
             src = pf.symbols[site[3]] if site[3] >= 0 else top_level
         if rule is None or src is None:
             continue
-        mine = [
-            (s.id, s.qualified_name, s.kind)
-            for s in local.get(name, [])
-            if rule.lands_on(s.kind, s.qualified_name)
-            and (rule.caller_counts or s.qualified_name != src.qualified_name)
-        ]
-        if mine:  # several same-file definitions do not fall through to the repository
-            hit, conf = _single_target(mine, rule.prefer_kinds), 1.0
-        elif rule.allow_repo_wide:
-            # nothing inherits from itself: `class Admin::User < ::User` names another User
-            cands = [
-                c
-                for c in name_table.get(name, [])
-                if rule.lands_on(c[2], c[1])
-                and c[0] not in sql_ids
-                and not (rule.edge_kind == "inherits" and c[1] == src.qualified_name)
+        rung = (name, site_kind)
+        same = same_rungs.get(rung)
+        if same is None:
+            mine = [
+                (s.id, s.qualified_name, s.kind)
+                for s in local.get(name, [])
+                if rule.lands_on(s.kind, s.qualified_name)
             ]
-            hit, conf = _single_target(cands, rule.prefer_kinds), REPO_WIDE_CONFIDENCE
+            same = same_rungs[rung] = _Rung(mine, rule.prefer_kinds)
+        caller = None if rule.caller_counts else src.qualified_name
+        if same.holds(caller):  # several same-file definitions never fall to the repository
+            hit, conf = same.pick(caller), 1.0
+        elif rule.allow_repo_wide:
+            repo = repo_rungs.get(rung)
+            if repo is None:
+                cands = [
+                    c
+                    for c in name_table.get(name, [])
+                    if rule.lands_on(c[2], c[1]) and c[0] not in sql_ids
+                ]
+                repo = repo_rungs[rung] = _Rung(cands, rule.prefer_kinds)
+            # nothing inherits from itself: `class Admin::User < ::User` names another User
+            caller = src.qualified_name if rule.edge_kind == "inherits" else None
+            hit, conf = repo.pick(caller), REPO_WIDE_CONFIDENCE
         else:
             continue
         if hit is None or hit[1] == src.qualified_name:
             continue
-        to_id, to_qn = hit[0], hit[1]
-        key = (rule.edge_kind, src.id, to_id, line)
+        src_id, to_id, to_qn = src.id, hit[0], hit[1]
+        key = (rule.edge_kind, src_id, to_id, line)
         if key in seen:
             continue
         seen.add(key)
         edges.append(
-            Edge(rule.edge_kind, src.id, to_id, src.qualified_name, to_qn, pf.path, line, conf)
+            Edge(rule.edge_kind, src_id, to_id, src.qualified_name, to_qn, pf.path, line, conf)
         )
     return edges
 

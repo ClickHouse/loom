@@ -109,6 +109,30 @@ def test_bind_sites_prefer_kinds_settle_a_class_over_its_constructors_on_either_
     assert bind_sites(caller, greeting, {"Greeting": unrelated}, prefer) == []
 
 
+def test_bind_sites_leaves_the_callers_own_definition_out_before_it_settles() -> None:
+    # a class, its constructor, and a function of the same name elsewhere in the file
+    pf = _pf(
+        "New();\n",
+        _sym("src.Ledger::Ledger", "class", 1, 1),
+        _sym("src.Ledger::Ledger::Ledger", "function", 1, 1),
+        _sym("src.B::Ledger", "function", 1, 1),
+    )
+    kinds, prefer = frozenset({"class", "function"}), frozenset({"class"})
+    left_out = {"new": SiteRule("calls", kinds, prefer_kinds=prefer)}
+    counted = {"new": SiteRule("calls", kinds, caller_counts=True, prefer_kinds=prefer)}
+    # from the class, two functions are left and neither wins; from `B::Ledger`, the class
+    # wins over its constructor
+    sites = [(1, "Ledger", "new", 0), (1, "Ledger", "new", 2)]
+    (edge,) = bind_sites(pf, sites, {}, left_out)
+    assert (edge.from_qualified_name, edge.to_qualified_name, edge.confidence) == (
+        "src.B::Ledger",
+        "src.Ledger::Ledger",
+        1.0,
+    )
+    # a rule the caller's own definition counts for keeps all three: no edge
+    assert bind_sites(pf, sites, {}, counted) == []
+
+
 def test_bind_lane_sites_reads_TOP_LEVEL_UNIT() -> None:
     pf = _pf("Log();\nvoid Log() { }\n", _sym("src.A::Log", "function", 2, 2))
     sites = [(1, "Log", "call", -1)]
@@ -177,6 +201,23 @@ def test_span_chunks_type_holding_methods_is_not_a_leaf() -> None:
     assert units == [
         ("function", "src.A::Invoice::Kind", 10, 10),
         ("function", "src.A::Invoice::Total", 12, 14),
+    ]
+
+
+def test_span_chunks_a_comment_closer_above_a_unit_reads_no_higher_than_the_unit_before() -> None:
+    # a block comment opened on the last line of the unit before rides the next unit from
+    # the line after it, as a `// */` line under any opener does
+    src = "void A() { } /* the doc of B,\n   which runs on */\nvoid B() { }\n// */\nvoid C() { }\n"
+    pf = _pf(
+        src,
+        _sym("src.A::A", "function", 1, 1),
+        _sym("src.A::B", "function", 3, 3),
+        _sym("src.A::C", "function", 5, 5),
+    )
+    assert _units(pf) == [
+        ("function", "src.A::A", 1, 1),
+        ("function", "src.A::B", 2, 3),
+        ("function", "src.A::C", 4, 5),
     ]
 
 

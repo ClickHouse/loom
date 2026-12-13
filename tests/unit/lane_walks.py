@@ -232,6 +232,21 @@ def _php_parse(text: str) -> object:
     return parse_php("a.php", text.encode()).includes
 
 
+def _php_edges(text: str) -> object:
+    """A PHP file's reference sites bound over its own symbols, as the edge stage binds them."""
+    from server.code.domain.extract import lang_php
+
+    return lane_edges(lang_php, lang_php.parse_php("a.php", text.encode()))
+
+
+def _php_chunks(text: str) -> object:
+    from server.code.app.index.ingest_chunks import _chunks_for
+    from server.code.domain.extract.lang_php import parse_php
+
+    source = text.encode()
+    return _chunks_for(parse_php("a.php", source), "a.php", source, 6000)
+
+
 def _php_deep_uses(text: str) -> object:
     """A file 32 directories deep: its group's names, none of them in the namespace."""
     from server.code.domain.extract.lang_php import parse_php, resolve_imports
@@ -512,6 +527,39 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
         _php_parse,
         _php_nested("class " + "C" * 16 + "{public $x=new class{function m(){", "}};}"),
     ),
+    # a type's name enters each member's qualified name, and a function's the source id of
+    # each edge its body makes
+    (
+        "php-long-class-name-members",
+        _php_parse,
+        lambda n: "<?php class " + "C" * (n // 2) + " {" + "function a(){}" * (n // 28) + "}\n",
+    ),
+    (
+        "php-long-function-name-calls",
+        _php_edges,
+        lambda n: (
+            "<?php function " + "f" * (n // 2) + "() {" + "a();" * (n // 8) + "}\nfunction a() {}\n"
+        ),
+    ),
+    # a site binds against its name's definitions read once per file: here many methods of
+    # one name, and many calls of it
+    (
+        "php-same-named-method-calls",
+        _php_edges,
+        lambda n: (
+            "<?php\n"
+            + _numbered("class C{} {{ function m() {{}} }}\n")(n // 2)
+            + "$x->m();\n" * (n // 18)
+        ),
+    ),
+    # a block comment's closer above a function sends the chunker looking for its opener,
+    # no higher than the function before
+    (
+        "php-comment-closers-above-functions",
+        _php_chunks,
+        _run("<?php\n", "// */\nfunction a(){}\n"),
+    ),
+    ("php-functions-ending-in-comments", _php_chunks, _run("<?php\n", "function a(){} /**/\n")),
     ("go-imports", _wanted("go"), _numbered("m/p{}\n")),
     ("proto-imports", _wanted("proto"), _numbered("p{}.proto\n")),
     ("thrift-includes", _wanted("thrift"), _numbered("t{}.thrift\n")),

@@ -105,6 +105,11 @@ _MAX_PARAMS_BYTES = 4 * MAX_SIGNATURE
 # a group repeats its prefix in every name it holds, so a long prefix is copied once per name
 # not a setting: it bounds what a crafted file costs, and changing it changes the stored rows
 _MAX_USE_CHARS = 256
+# a type's name enters the qualified name of every member it declares, and a function's the
+# source id of every edge its body makes, so a type or a function named in this many bytes
+# or more is not read: no symbol, and nothing inside it
+# not a setting: it bounds what a crafted file costs
+_MAX_NAME_BYTES = 256
 # the paths one file's specifiers try in all, and the specifiers it holds: a real file's names
 # each walk their whole ladder well within it, and a crafted group of names stops here
 # not a setting: for the reason `_MAX_USE_CHARS` gives
@@ -150,10 +155,18 @@ def _last_name(node: Any) -> Any:
     return None
 
 
+def _overlong(name: Any) -> bool:
+    """Whether a type's or a function's name is `_MAX_NAME_BYTES` bytes or more."""
+    size: int = name.end_byte - name.start_byte
+    return size >= _MAX_NAME_BYTES
+
+
 class _PhpWalk(LaneWalk):
     """The PHP lane's walk: a type, a function or a method is a symbol; a call, an object
     creation, a base or interface clause entry and a trait `use` are sites; a `use`
-    declaration and a `require` or `include` of a literal path are include specifiers."""
+    declaration and a `require` or `include` of a literal path are include specifiers. A
+    type or a function named in `_MAX_NAME_BYTES` bytes or more is none of these, nor is
+    anything inside it."""
 
     def __init__(self, pf: ParsedFile) -> None:
         super().__init__(pf)
@@ -213,10 +226,12 @@ class _PhpWalk(LaneWalk):
             return SKIP
         return None
 
-    def _type(self, node: Any, frame: Frame, kind: str) -> Frame | None:
+    def _type(self, node: Any, frame: Frame, kind: str) -> Frame | Skip | None:
         name = node.child_by_field_name("name")
         if name is None:
             return None
+        if _overlong(name):
+            return SKIP
         type_name = self.text(name)
         # PHP declares a named type globally wherever it is written, a function's body or
         # an anonymous class's method included: no enclosing name enters its own
@@ -224,10 +239,12 @@ class _PhpWalk(LaneWalk):
         sig = f"{kind} {type_name}"
         return self.declare(node, type_name, kind, top, signature=sig, doc=self.doc_above())
 
-    def _function(self, node: Any, frame: Frame) -> Frame | None:
+    def _function(self, node: Any, frame: Frame) -> Frame | Skip | None:
         name = node.child_by_field_name("name")
         if name is None or node.id in self._unnamed:
             return None
+        if _overlong(name):
+            return SKIP
         if frame.owner >= 0 and self.in_body(frame):
             # a function declared in a function's body is a free function all the same
             frame = Frame((), frame.owner, frame.locals)

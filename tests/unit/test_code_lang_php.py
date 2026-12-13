@@ -453,6 +453,24 @@ class Hooks
     ]
 
 
+def test_a_type_or_function_named_in_256_bytes_is_not_read() -> None:
+    fits, over = "A" * 255, "B" * 256
+    src = (
+        f"<?php\nclass {fits} {{ function m() {{ a(); }} }}\n"
+        f"class {over} {{ function m() {{ b(); require 'x.php'; }} }}\n"
+        f"function {over}() {{ c(); }}\nfunction {fits}() {{ d(); }}\n"
+    )
+    pf = parse_php("a.php", src.encode())
+    # nothing inside a name past the cap is read: no member, no call, no include
+    assert [s.qualified_name for s in pf.symbols] == [
+        f"root.a::{fits}",
+        f"root.a::{fits}::m",
+        f"root.a::{fits}",
+    ]
+    assert _sites(pf) == [("a", "bare"), ("d", "bare")]
+    assert pf.includes == []
+
+
 def test_group_use_expands_each_name() -> None:
     pf = parse_php(
         "app/Http/C.php",
