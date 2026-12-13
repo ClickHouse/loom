@@ -28,7 +28,7 @@ ALERTS_PAGE = ROOT / "docs" / "operations" / "alerts.md"
 
 SEVERITIES = {"critical", "high", "warning", "info"}
 # The labels a rule may select by, group by or let through to its alert: each takes a
-# closed set of values, `instance` one per process.
+# closed set of values, `instance` one per process, `replica` one per ClickHouse server.
 CLOSED = {
     "job",
     "tier",
@@ -50,6 +50,8 @@ CLOSED = {
     "reason",
     "instance",
     "pod",
+    "index",
+    "replica",
 }
 JOB = 'job="__JOB__"'
 # The job `make check-alerts` renders (release loom in namespace loom), and another
@@ -128,7 +130,12 @@ def instruments(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, tuple[str
         otel.init_request_instruments(meter)
         metrics.init_domain_metrics(meter)
         metrics_gauges.register_state_gauges(
-            meter, ch_probe=dict, code_probe=dict, storage_probe=dict, agent_trusts_probe=dict
+            meter,
+            ch_probe=dict,
+            code_probe=dict,
+            storage_probe=dict,
+            agent_trusts_probe=dict,
+            index_cache_probe=dict,
         )
         yield meter.made
     finally:

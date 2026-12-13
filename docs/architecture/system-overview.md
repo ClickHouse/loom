@@ -124,7 +124,7 @@ from the injected success response do not transfer to an error response.
 | -------------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Begin                | `_begin_request`                               | None. Sets `X-Request-Id` (the caller's when it is 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID), `X-Schema-Version` and the query tag `"<op> <request_id>"`.                                                                                |
 | Verify token         | `_extract_auth`                                | 401 `AUTH_INVALID` (missing when auth is on, foreign scheme, failing token); 503 `AUTH_UNAVAILABLE` until the revocation list is loaded.                                                                                                                    |
-| Read body            | `_read_body`                                   | 400 `VALIDATION_FAILED` on invalid JSON; 422 `UNKNOWN_ARGUMENT` when a write op's unknown key is close to one of its fields.                                                                                                                                |
+| Read body            | `_read_body`                                   | 400 `VALIDATION_FAILED` on invalid JSON; 422 `VALIDATION_FAILED` naming an identity field that holds a lone surrogate; 422 `UNKNOWN_ARGUMENT` when a write op's unknown key is close to one of its fields.                                                  |
 | Fill identity        | `gates.with_single_user_identity`              | None. On a single-user server, for a call with no token: the install's org on every op but `code.*` and `tracker.*`, and its namespace and the op's agent on the everyday memory and search ops ([which ops](../reference/http-api.md#request)). HTTP only. |
 | Validate             | `gates.with_resolved_org`, `_validate_payload` | 422 `VALIDATION_FAILED` naming the fields. A blank or `"-"` org is the org the call acts in, and a blank or `"-"` namespace is left out first, so an op that requires one is refused as missing on both transports.                                         |
 | Authorize            | `_authorize` → `gates.authorize`               | 400 `IDENTITY_INCOMPLETE` (no namespace or org), 403 `AUTH_INSUFFICIENT`.                                                                                                                                                                                   |
@@ -169,13 +169,14 @@ gates above count against the budget; `Server-Timing` carries it as `app` and th
 part as `handler`. The budget judges Loom time (`budgets.loom_ms`): latency less the waits
 on model providers, which the provider clients note on the request
 (`request_work.provider_wait`) and `Server-Timing` carries as `provider`. A gate's wait that
-depends on the caller or the namespace rather than on the op ([the
-ledger](../features/observability/telemetry.md#the-ledger) lists them) is added to the
+depends on the caller or the namespace rather than on the op
+([the ledger](../features/observability/telemetry.md#the-ledger) lists them) is added to the
 budget (`budgets.judged_budget_ms`). The budget-violation row (Loom time over
 `budget_p99_ms` × `LOOM_LATENCY_BUDGET_MULTIPLIER`), the audit row (when `op.audit`) and the
-idempotency row go in one round trip (`gather_best_effort`). Each is best effort. Every
-ClickHouse statement of the request carries `log_comment = "<op> <request_id>"` ([query
-attribution](clickhouse.md#query-attribution)).
+idempotency row go in one round trip (`gather_best_effort`), which does not wait for the
+audit row to land ([batched inserts](clickhouse.md#batched-inserts)). Each is best effort.
+Every ClickHouse statement of the request carries `log_comment = "<op> <request_id>"`
+([query attribution](clickhouse.md#query-attribution)).
 
 ### MCP
 

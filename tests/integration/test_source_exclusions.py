@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from tests.integration._eventually import wait_until
 from tests.integration.test_source_worker_turn_ch import (
     HOME,
     HOST,
@@ -138,12 +139,18 @@ def test_an_excluded_document_is_retired_and_not_stored_again(
     assert [s["excluded"] for s in listed.json()["sources"]] == [1]
     inspected = _post(base, viewer, "knowledge.source.inspect", at)
     assert inspected.status_code == 200 and inspected.json()["exclusions"] == [entry]
+
     # The op's audit row holds counts and no address; the retirement's names why.
-    rows = ch_client.query(
-        "SELECT event_type, subject FROM loom.audit_log WHERE org = {org:String} "
-        "AND event_type IN ('knowledge.source.exclude', 'knowledge.delete') ORDER BY ts",
-        parameters={"org": org},
-    ).result_rows
+    def both() -> list[Any] | None:
+        rows = ch_client.query(
+            "SELECT event_type, subject FROM loom.audit_log WHERE org = {org:String} "
+            "AND event_type IN ('knowledge.source.exclude', 'knowledge.delete') ORDER BY ts",
+            parameters={"org": org},
+        ).result_rows
+        return rows if len({row[0] for row in rows}) == 2 else None
+
+    # The transport's row lands after the call answers.
+    rows = wait_until(both, description="the exclusion's and the retirement's audit rows")
     audited = {str(row[0]): json.loads(row[1]) for row in rows}
     assert audited["knowledge.source.exclude"] == {
         "org": org,

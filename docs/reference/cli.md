@@ -271,7 +271,7 @@ python scripts/codegen/docs_reference.py
 | `loom code lint-instructions` | Agent-instruction files (CLAUDE.md, AGENTS.md, copilot-instructions, .claude/.md, skills) whose path or symbol references no longer resolve at the clone's head, and copies `loom instructions sync`… | `--org`, `--namespace`, `--file`, `--glob`, `--symbols`, `--all`, `--json`, `--fail-on-stale` |
 | `loom decisions` | Decision records mined from documents. |  |
 | `loom decisions extract` | Mine one knowledge document into decision records: the model reads the document whole (or in windows of whole sections past LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS; a heading over only an image and… | `--org`, `--namespace`, `--source-uri`, `--repo`, `--into`, `--max-per-section`, `--window-chars`, `--apply`, `--dry-run` |
-| `loom knowledge` | Knowledge documents, their sources and their schema checks. |  |
+| `loom knowledge` | Knowledge documents, their sources and their schema checks (`loom docs` reaches a server from any terminal with your stored session). |  |
 | `loom knowledge sync` | Run one sync pass over a repository namespace's document sources now: list each source's changed files (every file with --full), write the changed ones as documents and retire those a full listing no… | `--org`, `--namespace`, `--source`, `--full` |
 | `loom knowledge source` | A namespace's document sources, over a running server. |  |
 | `loom knowledge source list` | List the namespace's sources, items and sync state. | `--namespace`, `--org`, `--server-url`, `--token` |
@@ -336,6 +336,8 @@ python scripts/codegen/docs_reference.py
 | `loom instance import` | Plan a bundle's import against this deployment and print it; with --apply and the plan's digest, write it. | `--bundle`, `--map`, `--expect-plan`, `--apply`, `--dry-run` |
 | `loom workers` | The background workers of a running server. |  |
 | `loom workers status` | Print each worker's last pass, and what the retirement of source copies counted in its newest pass and over 28 days (GET /v1/admin/workers.status; platform administrator). | `--worker`, `--json`, `--server-url`, `--token` |
+| `loom org` | An org's deletion on this cell or deployment. |  |
+| `loom org erase` | Run a deleted org's deletion again at the next org_delete pass: it erases and counts the org's rows again, then posts the deletion again. | `--org` |
 | `loom reembed` | Re-embed vectors whose embedding_model != the configured embedder (run after changing LOOM_EMBEDDING_MODEL — Loom does not auto-re-embed). | `--org`, `--namespace`, `--batch-size`, `--in-database`, `--dry-run`, `--delete-old`, `--key-only`, `--resume` |
 | `loom reextract` | Replay a namespace's raw evidence (memory.set_from_messages turns) through a running server's write path into ANOTHER namespace — the current extractor over the stored transcripts; the source is… | `--org`, `--namespace`, `--into`, `--base-url`, `--token`, `--dates`, `--concurrency`, `--limit-sessions`, `--dry-run` |
 | `loom deploy-delta` | What a colour swap changed: the deployment's ledger rows (volume, errors, p50/p95, upstream spend per operation) and its ClickHouse statement shapes (runs, bytes, seconds) for a window on each side… | `--swap-at`, `--window-min`, `--ch-os-user`, `--cluster`, `--top`, `--json` |
@@ -408,7 +410,7 @@ python scripts/codegen/docs_reference.py
 | `loom integrity-repair` | Read the row-level integrity gauges (dim-0 rows holding a vector, tombstoned_at/status drift, active rows past valid_to) and, with --apply, re-emit the dim-0 rows with their true dimension so search… | `--org`, `--namespace`, `--limit`, `--show`, `--apply`, `--dry-run` |
 | `loom rechunk` | Re-chunk and re-embed a namespace's knowledge documents from stored content through the current chunker, so every document carries section metadata, chunk context and document frequency. | `--org`, `--namespace`, `--source-uri`, `--apply`, `--dry-run` |
 | `loom export-actions` | Export the action schema derived from the operation registry — an MCP tools/list manifest with loom extras (json) or the Cedar schema (cedar) a policy gateway governs the surface with. | `--format`, `--output` |
-| `loom lexical-stats-rebuild` | Recompute BM25 document frequency for a namespace from its live rows (the term-frequency views only see inserts; supersession and tombstones leave stale vocabulary behind), or fill the session… | `--org`, `--namespace`, `--no-knowledge`, `--no-memory`, `--no-sessions`, `--backfill` |
+| `loom lexical-stats-rebuild` | Recompute BM25 document frequency and the spelling counts for a namespace from its live rows (the views that fold them only see inserts; supersession and tombstones leave stale vocabulary behind), or… | `--org`, `--namespace`, `--no-knowledge`, `--no-memory`, `--no-sessions`, `--backfill` |
 | `loom version` | Print installed Loom version. |  |
 | `loom install` | Wire Loom into a local AI client's config. | `--client`, `--server-url`, `--token`, `--name`, `--toolset`, `--dry-run`, `--force`, `--record-sessions` |
 | `loom demo` | The first five minutes: ingest this repo's AGENTS.md (or --file) into the knowledge plane the way `make ingest` does, ask it a question, and print the answer with its evidence rows. | `--file`, `--question`, `--tags`, `--base-url`, `--token`, `--org`, `--namespace`, `--root`, `--search-only` |
@@ -434,6 +436,8 @@ python scripts/codegen/docs_reference.py
 | `loom namespace` | List the namespaces you reach and whether each is in your sessions (`loom namespace --help`). |  |
 | `loom instructions` | Render one instruction file into the files other coding agents read, and check the copies for drift (`loom instructions --help`). |  |
 | `loom repo-group` | List, set and delete the repository groups of an org: named sets of code namespaces a maintainer of every member edits (`loom repo-group --help`). |  |
+| `loom docs` | Loom's documents from a terminal with the stored session (`loom docs --help`; `loom knowledge` runs on the server host). |  |
+| `loom agent-use` | Print how coding agents used the code index, one row per repository (`loom agent-use --help`). |  |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->

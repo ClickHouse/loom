@@ -381,8 +381,15 @@ async def test_a_user_purge_deletes_the_memory_rows_after_the_steps_that_read_th
     """In a purge, `memory.tombstone` and the summaries' tombstone still stamp
     loom.memory, so the cache steps between can read the keys; `memory.retire`
     deletes the summaries and then the user's rows."""
-    # and what a summary written since fed (test_erasure_step_order pins them)
+    # and what a summary written since fed, the copies' search rows and the spelling
+    # rebuild (test_erasure_step_order pins them)
     monkeypatch.setattr(graph_steps, "_SUMMARY_DERIVED_STEPS", ())
+
+    async def none(org: str, user_id: str, *, ch: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(graph_steps, "tombstone_shared_embeddings_by_user", none)
+    monkeypatch.setattr(graph_steps, "rebuild_spellings_by_user", none)
     pairs = ("namespace, memory_key FROM", [{"namespace": "ns", "memory_key": "k1"}])
     with erasure_mutations.purge_scope(True):
         ch = StubCH()

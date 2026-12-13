@@ -28,7 +28,9 @@ if TYPE_CHECKING:
 
 def register_knowledge_cli(sub: Any) -> None:
     p = sub.add_parser(
-        "knowledge", help="Knowledge documents, their sources and their schema checks."
+        "knowledge",
+        help="Knowledge documents, their sources and their schema checks (`loom docs` "
+        "reaches a server from any terminal with your stored session).",
     )
     ksub = p.add_subparsers(dest="subcommand", required=True)
     p_sync = ksub.add_parser(

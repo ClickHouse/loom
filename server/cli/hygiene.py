@@ -488,9 +488,12 @@ def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     from its checkpoint (the recovery worker stops at `max_attempts`; an
     operator does not) — `--skip-external` for a `namespace_list` saga whose
     external step is what keeps failing. `--orphan-graph` lists namespaces
-    holding entity edges with no live memory and no live knowledge chunk;
-    with `--erase` each batch leaves in one loom-only purge saga. The
-    closing line reads the two integrity gauges the fix must bring to 0.
+    holding entity edges with no live memory and no live knowledge chunk: a
+    saga that stopped before its graph step leaves them, and so do ordinary
+    deletes, which keep edges. With `--erase` each batch leaves in one
+    loom-only purge saga, restorable memories included. The closing line
+    prints the deployment's orphaned entity vectors and orphan graph
+    namespaces.
     """
     # Only a run that submits a saga needs the bucket client: a read-only one still
     # prints the table counts when a store cannot be read (`evidence_census`).
@@ -892,9 +895,12 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
                         file=sys.stderr,
                     )
                     return 1
-        elif orphans and not args.erase:
-            print("dry run — pass --erase to purge them in loom-only namespace_list sagas")
-            rc = 1
+        elif orphans:
+            print(
+                "deleted, cleared and expired memories and deleted documents keep their edges, "
+                "so the list can hold namespaces nobody asked to erase; --erase purges every "
+                "one, its restorable memories and graph history included"
+            )
 
     gauges = await erasure_health.integrity_counts(ch=ch)
     print(
@@ -982,7 +988,8 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         "step-named reason and a fresh residue census (default, read-only); "
         "--resume re-runs them from their checkpoint past the recovery worker's "
         "attempts budget; --orphan-graph lists namespaces whose entity graph "
-        "outlived their memories and, with --erase, purges them.",
+        "outlived their memories and documents, which ordinary deletes leave too, "
+        "and --erase purges them, restorable memories included.",
     )
     p_erv.add_argument("--org", default="", help="Limit to one org (required for --orphan-graph)")
     p_erv.add_argument("--id", action="append", help="Only this erasure id (repeatable)")
@@ -1016,12 +1023,15 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
     p_erv.add_argument(
         "--orphan-graph",
         action="store_true",
-        help="List namespaces holding entity edges with no live memory and no live knowledge chunk",
+        help="List namespaces holding entity edges with no live memory and no live knowledge "
+        "chunk: an erasure that stopped before its graph step, or a namespace whose memories "
+        "and documents were all deleted, cleared or expired (deletes keep edges)",
     )
     p_erv.add_argument(
         "--erase",
         action="store_true",
-        help="With --orphan-graph: purge them in loom-only namespace_list sagas",
+        help="With --orphan-graph: purge every listed namespace in loom-only namespace_list "
+        "sagas, its restorable memories and graph history included",
     )
     p_erv.add_argument("--batch", type=int, default=200, help="Namespaces per saga (default 200)")
     p_erv.add_argument("--show", type=int, default=20, help="Orphan namespaces to print")

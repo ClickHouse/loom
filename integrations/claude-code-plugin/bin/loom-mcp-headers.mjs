@@ -13,10 +13,15 @@
 // connection without an implicit checkout scope, as an unindexed checkout does.
 // Claude Code may continue connecting when a headers helper fails.
 //
-// Where the listing holds memory tools it names the checkout's repository and
-// the client (`X-Loom-Repo`, `X-Loom-Client`), so the agent's own memory
-// searches leave out what the repository's instruction file already says, as
-// the hooks' requests do (`repoHeader`, lib/loom-client.mjs).
+// Every connection names its client (`X-Loom-Client`: codex for the fixed
+// entry, claude-code otherwise), so the server attributes the agent's code
+// calls to it, and the session it serves (`X-Loom-Conversation-Id`) when the
+// session's context resolves, unless LOOM_SHUNT_REPORT is off: that switch
+// ties none of the developer's lookups to the session. Where the listing
+// holds memory tools it also names the checkout's repository (`X-Loom-Repo`),
+// so the agent's own memory searches leave out what the repository's
+// instruction file already says, as the hooks' requests do (`repoHeader`,
+// lib/loom-client.mjs); the client alone hides nothing.
 //
 // For Claude Code's endpoint on the plugin profile (`schema_profile=plugin`) it
 // also asks the server to mark no tool schema to load up front:
@@ -39,6 +44,7 @@
 // and Claude Code shows the connection as failed, which is the honest state.
 // Stdout is exactly one JSON object; nothing else is written.
 import { isAbsolute } from "node:path";
+import { ID_RE } from "../lib/code-contract.mjs";
 import { ensureCredential } from "../lib/first-session.mjs";
 import { hookClient } from "../lib/hook-client.mjs";
 import {
@@ -70,13 +76,24 @@ export const HELPER_LOOKUP_MS = 2500;
 /** The entry's calls are the agent's own tool calls, with or without a token. */
 export const TOOL_CALL_HEADERS = { "X-Loom-Call-Origin": "tool", "X-Loom-Caller-Type": "agent" };
 
-/** The bearer, the code scope header and, for a repository ({id} from
- *  repoIdentity), its repository headers. The client is the entry's: Codex
- *  ships the fixed entry, Claude Code the configurable one. */
+/** The bearer, the code scope header, the client and, for a repository
+ *  ({id} from repoIdentity), its repository header. The client is the
+ *  entry's: Codex ships the fixed entry, Claude Code the configurable one. */
 export function headersFor(token, scope = null, repo = null, { fixed = entryIsFixed() } = {}) {
   const t = String(token || "").trim();
   const out = t ? { Authorization: `Bearer ${t}` } : {};
-  return { ...out, ...scopeHeader(scope), ...repoHeader({ repo }, fixed ? "codex" : "claude-code") };
+  const client = fixed ? "codex" : "claude-code";
+  return { ...out, ...scopeHeader(scope), ...repoHeader({ repo }, client), "X-Loom-Client": client };
+}
+
+/** `X-Loom-Conversation-Id` for the session of `project` (helperProject),
+ *  {} when there is none, its id is not one the server stores, or
+ *  LOOM_SHUNT_REPORT is off. */
+export function conversationHeader(project, env = process.env) {
+  const session = String(project?.session || "");
+  return session && ID_RE.test(session) && envSwitch("LOOM_SHUNT_REPORT", true, env)
+    ? { "X-Loom-Conversation-Id": session }
+    : {};
 }
 
 /** `X-Loom-Tool-Loading: on-demand` for Claude Code's endpoint on the plugin
@@ -181,12 +198,13 @@ export async function connectionScope(project, { token, fixed = entryIsFixed(), 
 }
 
 /** The connection's headers for the session context `project` (null: none):
- *  the bearer, the checkout's code scope and its repository. */
+ *  the bearer, the checkout's code scope, its repository, the client and the
+ *  session. */
 export async function connectionHeaders(token, project, { fixed = entryIsFixed(), env = process.env } = {}) {
   const scope = await connectionScope(project, { token, fixed, env });
   const dir = repoDir(project, { fixed, env });
   const repo = dir ? repoIdentity(resolveRemote(dir)) : null;
-  return headersFor(token, scope, repo, { fixed });
+  return { ...headersFor(token, scope, repo, { fixed }), ...conversationHeader(project, env) };
 }
 
 async function main() {

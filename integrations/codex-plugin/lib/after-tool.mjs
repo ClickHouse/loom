@@ -10,6 +10,7 @@ import path from "node:path";
 
 import { planeEnabled } from "./loom-client.mjs";
 import { commandText, normalizeToolName } from "./shell-command.mjs";
+import { readPrivateFile, writeJsonFile } from "./tmp-state.mjs";
 
 // A call to loom's own tools is not observed — its input IS a
 // memory (observing loom_memory_set copies the value outside the key the
@@ -63,6 +64,28 @@ export function isErrorEvent(event, payload) {
 export function codeStashPath(sessionId, tmp = os.tmpdir()) {
   const safe = String(sessionId || "nosession").replace(/[^\w-]/g, "_");
   return path.join(tmp, `loom-code-trace-${safe}.json`);
+}
+
+// A code answer older than this is no longer what a read or grep follows up.
+export const CODE_STASH_TTL_MS = 10 * 60 * 1000;
+const CODE_STASH_KEPT = 20;
+
+/** The session's stashed code answers of the last CODE_STASH_TTL_MS, oldest
+ *  first: {ts, traceId, paths, abstained, org, namespace}. [] when there is
+ *  none, or the file is not this user's. */
+export function readCodeStash(sessionId, tmp = os.tmpdir()) {
+  try {
+    const rows = JSON.parse(readPrivateFile(codeStashPath(sessionId, tmp)));
+    const cutoff = Date.now() - CODE_STASH_TTL_MS;
+    return Array.isArray(rows) ? rows.filter((r) => r && r.ts > cutoff) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Keep the session's newest CODE_STASH_KEPT code answers, best effort. */
+export function writeCodeStash(sessionId, rows, tmp = os.tmpdir()) {
+  writeJsonFile(codeStashPath(sessionId, tmp), rows.slice(-CODE_STASH_KEPT));
 }
 
 /** What the call `tool` made says about a code answer before it: `read` for

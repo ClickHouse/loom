@@ -51,7 +51,12 @@ from server.identity.api.models import (
     _BrowseEntry,
     _NamespaceEntry,
 )
-from server.identity.app import namespace_kinds, registration, retention_stamp
+from server.identity.app import (
+    namespace_kinds,
+    registration,
+    retention_stamp,
+    user_corrections_switch,
+)
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
 from server.identity.store import grants as grants_repo
@@ -235,6 +240,9 @@ def registry_row(
         # calls `capture_consent.invalidate`, so a toggle skips the 60 s cache.
         "capture_generation_io": _sent_or_stored(input, existing, "capture_generation_io"),
         "coverage_sweep": _sent_or_stored(input, existing, "coverage_sweep"),
+        "user_corrections": _set_or_stored(
+            input.user_corrections, existing, "user_corrections", None
+        ),
         "consolidation_enabled": _set_or_stored(
             input.consolidation_enabled, existing, "consolidation_enabled", False
         ),
@@ -312,11 +320,16 @@ def _logging_set_at(
     """When the Record conversations switch was last changed, in epoch milliseconds: now
     when this write sends the flag and the row is new or held the other value, else the
     stored stamp (0 for a new row). A settings save that leaves the switch alone keeps
-    the stamp, so no member is told about recording again."""
+    the stamp, so no member is told about recording again. An off sent to a row that is
+    off with no stamp is stamped too: `logging_never_set` would otherwise rest on this
+    call's audit row, which lands after the answer."""
     stored = int((existing or {}).get("conversation_logging_set_at") or 0)
     if input.conversation_logging_enabled is None:
         return stored
-    if existing is not None and bool(existing.get("conversation_logging_enabled")) == logging_on:
+    unchanged = (
+        existing is not None and bool(existing.get("conversation_logging_enabled")) == logging_on
+    )
+    if unchanged and (logging_on or stored):
         return stored
     return int(time.time() * 1000)
 
@@ -376,6 +389,11 @@ def _set_or_stored(value: Any, existing: dict[str, Any] | None, column: str, fre
         return value
     stored = (existing or {}).get(column)
     return fresh if stored is None else stored
+
+
+def _switch(value: Any) -> bool | None:
+    """A stored tri-state switch as served: None when never set."""
+    return None if value is None else bool(value)
 
 
 def _sent_or_stored(
@@ -647,6 +665,28 @@ async def _applies_by(ch: Any, org: str, lowers: bool, lengthens: bool) -> datet
         return None
 
 
+def _forget_cached_settings(org: str, namespace: str) -> None:
+    """Drop this replica's cached copies of the namespace's settings, so a change a user
+    just made applies to its next request here instead of waiting out each cache's 60 s
+    TTL. Non-fatal: the caches expire on their own regardless."""
+    try:
+        from server.observability import capture_consent as _consent
+
+        _consent.invalidate(org, namespace)
+    except Exception:  # noqa: BLE001 — the cache expires on its own
+        pass
+    try:
+        from server.memory.app import coverage_sweep_gate as _sweep_gate
+
+        _sweep_gate.invalidate(org, namespace)
+    except Exception:  # noqa: BLE001 — the cache expires on its own
+        pass
+    from server.memory.app.proposals import invalidate_policy
+
+    invalidate_policy(org, namespace)
+    user_corrections_switch.forget(org, namespace)
+
+
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
 ) -> NamespaceRegisterOutput:
@@ -690,6 +730,7 @@ async def handle_namespace_register(
             input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
         )
         refuse_curator_mode(row)
+        await user_corrections_switch.admit_user_corrections_change(input, existing, ch)
         rule_was = str((existing or {}).get("review_policy") or "")
         rule_by = (
             await admit_review_policy_change(row["review_policy"], ch)
@@ -753,24 +794,7 @@ async def handle_namespace_register(
             settings={"async_insert": 0, "wait_for_async_insert": 1},
         )
 
-    # Drop the cached capture-consent for this namespace so a user who just
-    # toggled it in the UI sees it apply on the next request instead of waiting
-    # out the 60s TTL. Non-fatal: the cache expires on its own regardless.
-    try:
-        from server.observability import capture_consent as _consent
-
-        _consent.invalidate(input.org, input.namespace)
-    except Exception:  # noqa: BLE001 — the cache expires on its own
-        pass
-    try:
-        from server.memory.app import coverage_sweep_gate as _sweep_gate
-
-        _sweep_gate.invalidate(input.org, input.namespace)
-    except Exception:  # noqa: BLE001 — the cache expires on its own
-        pass
-    from server.memory.app.proposals import invalidate_policy
-
-    invalidate_policy(input.org, input.namespace)
+    _forget_cached_settings(input.org, input.namespace)
 
     # Per-namespace TTL policy is NOT re-applied here. The namespace row is the source of
     # truth; the supervisor's retention_reconcile worker recomposes the table TTLs on its
@@ -819,6 +843,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                toString(visibility) AS visibility,
                curator_mode,
                review_policy,
+               user_corrections,
                created_at, updated_at
         FROM loom.namespaces FINAL
         WHERE {" AND ".join(where)}
@@ -853,6 +878,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                 visibility=r.get("visibility") or "private",
                 curator_mode=curator.stored_mode(r.get("curator_mode")),
                 review_policy=review_policy.served(r.get("review_policy")),
+                user_corrections=_switch(r.get("user_corrections")),
                 created_at=r["created_at"],
                 # An auto-registered row's version is the epoch; it was last changed when made.
                 updated_at=max(r["updated_at"], r["created_at"]),
@@ -889,6 +915,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
                code_change_policy,
                curator_mode,
                review_policy,
+               user_corrections,
                toString(classification) AS classification,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
@@ -929,14 +956,9 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         description=row["description"],
         tags=list(row["tags"]),
         active=bool(row["active"]),
-        capture_generation_io=(
-            None
-            if row.get("capture_generation_io") is None
-            else bool(row.get("capture_generation_io"))
-        ),
-        coverage_sweep=(
-            None if row.get("coverage_sweep") is None else bool(row.get("coverage_sweep"))
-        ),
+        capture_generation_io=_switch(row.get("capture_generation_io")),
+        coverage_sweep=_switch(row.get("coverage_sweep")),
+        user_corrections=_switch(row.get("user_corrections")),
         conversation_logging_enabled=(
             # Absent column reads as off, matching the gate in
             # conversation_repo.namespace_logging_enabled — the dashboard's

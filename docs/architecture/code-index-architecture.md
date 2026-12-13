@@ -1482,10 +1482,67 @@ The hook is one policy and a thin adapter per client:
   written.
 - The policy (`lib/code-policy.mjs`) applies the rules of `lib/code-shunt.mjs` and returns
   a verdict: allow, deny with the refusal text, or rewrite with a new tool input. Each
-  read or search it judged is one event: `answered`, or `ran_locally` with its reason.
-  A GitHub issue search is judged apart (`lib/tracker-shunt.mjs`) and records no event.
-- The ledger (`lib/shunt-ledger.mjs`) logs each event and, on an answer or once 50 lines
-  are pending, flushes the batch as `code.outcome` rows before the hook replies.
+  read or search it judged is one event of the server's `CodeHookEvent` shape:
+  `answered`, `ran_locally` or `no_full_answer` with its reason, or `observed`. A
+  GitHub issue search is judged apart (`lib/tracker-shunt.mjs`) and records no event.
+- The spool (`lib/code-events.mjs`) keeps the events before the verdict returns, and a
+  detached flusher posts them to `code.hook_events` (below).
+
+### Hook events
+
+An event names the tool, the path and lines, the search pattern (redacted, then cut to
+256 characters), the tokens the call let into the context and the answer's, the answer's
+op, tool and trace, the indexed and base commits, and what it follows. The tokens are the
+file's bytes divided by four, or the share of them a ranged read's span covers, cut to
+what the client shows of one call: each adapter's `READ_CAPS` (Claude Code: a `Read` to
+25,000 tokens, a whole `Read` of a file over 256 KB, which Claude Code refuses, to 100,
+and a `Bash` output to 30,000 characters; Codex documents no cap).
+
+A call after an answer of the same session follows it, in this order:
+
+| Row | Call                                                                                      | Event                                                 |
+| --- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| 1   | the identical call again                                                                  | `ran_locally`, `repeat_allowed`, follow `re_ran`      |
+| 2   | a whole read of the answered file, or a grep for the answered symbol                      | `ran_locally`, `repeat_allowed`, `worked_around`      |
+| 3   | a ranged read inside the answer's lines (20 lines of slack, gaps of up to 20 joined)      | its own decision, follow `followed`                   |
+| 4   | a read of a path a Loom code tool's answer returned (the capture hook's stash)            | its own decision, `followed` with that answer's trace |
+| 5   | a grep after a Loom code tool's answer that abstained or returned no path                 | its own decision, `fell_back` with that trace         |
+| 6   | under Codex, a call of the `loom_code_symbol` or `loom_code_callers` tool an answer named | `observed`, `tool_follow`, `followed`                 |
+
+A call of a file that may differ from the indexed commit follows nothing. Codex's MCP
+calls carry no session, so the server cannot tie them to the hook's answer: row 6 is the
+hook's own record, from a `PreToolUse` group that matches those two tools.
+
+The spool is one owner-only JSON-lines file per server, token (hashed), repository and
+session in `$TMPDIR`, named `loom-code-events-<hash>.events.jsonl`: the second extension
+keeps it, and its claims, out of every plugin's day-old state sweep, an older plugin's
+included, while its lines wait for a server that may not take them yet. A spool is flushed at 20 lines, a minute after its last post, at
+Stop and SessionEnd (the capture hook), and once it has been idle ten minutes (any
+judged call or SessionStart, at most once per ten minutes). A flush renames the spool to
+a claim, so of two flushers one posts a line, and starts `hooks/loom-code-events-flush.mjs`
+detached with the hook's environment and client, so the hook waits on no request and the
+flusher posts to the server the hook resolved. A line leaves the spool only once the
+server stored or refused it:
+
+| Answer of `code.hook_events` | The chunk                                                                                          |
+| ---------------------------- | -------------------------------------------------------------------------------------------------- |
+| 2xx, or another 4xx          | done                                                                                               |
+| 404                          | back to its spool; nothing is posted to that server for an hour (a server of the previous release) |
+| 401, 403                     | back to its spool, posted only under the token that judged it                                      |
+| none, 408, 429, 5xx          | kept unchanged in a retry file, which the next flush posts first: the server may have stored it    |
+
+Lines are posted in chunks of 200 per scope, and a line older than seven days is dropped.
+Posting a chunk again unchanged lets the server drop what it already stored. A flush
+takes each retry file by a rename, as it takes a spool, oldest first, and once a post
+fails (no answer, 408, 429 or 5xx) or answers 404 it posts nothing more: the rest of its
+claims go back to their spools, so an outage costs one post and at most one new retry file
+per flush. A spool keeps its newest 2,000 lines, and a user's retry files at most 2,000
+lines together, dropping the oldest files, so a server that never answers costs bounded
+files.
+
+The hook runs on its own too: `scripts/codegen/agent_plugin_sync.py` writes
+`integrations/code-hook/`, the closure of the entry's and the flusher's imports with a
+`code-hook.json` that carries the plugin's version, and the wheel ships it.
 
 The host decides which calls start the hook. Codex starts it before every read, search and
 shell command. Claude Code starts it before `Read` and `Grep`, and before a shell command
@@ -1561,8 +1618,9 @@ scopes a file-local name under `$anonymous_namespace_<path>` or under the path, 
 a member of a template without its arguments. That outline
 asks for no token budget and for the sixteen declaration kinds of `DEFINITION_KINDS`
 (functions, classes, interfaces, type aliases, enums, constants and the like), so a large
-file's list is not cut before the definition. Any other answer runs as
-`index_unanswered`. An outline at another commit also expires the cached entry, so the
+file's list is not cut before the definition. Any other answer runs as `no_full_answer`:
+`index_partial` when the outline does not list the definition, `index_error` for an
+outline at another commit. An outline at another commit also expires the cached entry, so the
 next judged call looks the repository up again, and a symbol grep it stopped keeps the
 symbol's one answer.
 

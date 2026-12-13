@@ -450,6 +450,32 @@ Fetch a single document by source_uri.
 | `restored_since` | `bool \| None` | With `known_as_of`: true when a restore recorded without the delete's time followed the time asked, so the document may have been deleted then. |
 | `history_coverage` | `Coverage \| None` | With `known_as_of` or `revision`: what the answer covers and what it may leave out. |
 
+## `knowledge.grep`
+
+Every line of the namespace's documents that matches a pattern, in path and line order.
+
+`POST /v1/knowledge.grep` · MCP `loom_knowledge_grep` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `pattern` | `str` | required | The text to find in a line: a literal string, or an RE2 regular expression with `mode: "regex"`; a line never holds its line break. |
+| `mode` | `Literal['literal', 'regex']` | `'literal'` | `literal` (the default) matches `pattern` as written; `regex` reads it as RE2, which has no backreferences or lookaround. |
+| `uri_prefix` | `list[str]` | *(computed)* | Only documents whose source_uri starts with one of these prefixes (up to 8); empty greps every document. |
+| `namespaces` | `list[str]` | *(computed)* | Also grep these readable namespaces (or `@me`), each checked as a read; empty greps `namespace` alone. |
+| `ignore_case` | `bool` | `False` | Match regardless of case, as RE2's (?i) folds it; default false. |
+| `context` | `int` | `0` | Lines to return before and after each matching line, 0 to 3; default 0. |
+| `limit` | `int` | `100` | At most this many matching lines a call (1-1,000, default 100); `next_cursor` continues. |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the call before, sent with the same pattern, mode, ignore_case, uri_prefix and namespaces. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `lines` | `list[GrepLine]` | Matching lines in path order (namespace, then source_uri), then line order. |
+| `truncated` | `bool` | True when the call stopped before the end (its `limit`, or the time and bytes one call may spend): send `next_cursor` as `cursor` to go on; an empty page can be truncated. |
+| `scanned_documents` | `int` | Documents whose text this call examined; a document the caller cannot read is never counted. |
+| `next_cursor` | `str \| None` | The cursor of the next page; null when the scan reached the end. |
+
 ## `knowledge.ingest`
 
 Extract an uploaded file (the extractor service parses it, the server checks what it returns) and publish it as a document revision, asynchronously: the answer names the job, and…
@@ -1025,6 +1051,8 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `stale_dropped` | `int` | Under the Postgres authority: the candidates left out because their document's current version does not serve them (an older version still being retired, a deleted document, a write not committed); 0 otherwise. |
 | `vector_methods` | `list[str]` | The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a namespace's vector index, approximate) or both; empty when no vector leg ran. |
 | `vector_index_skipped` | `list[VectorIndexSkip]` | Each searched namespace whose method is `hnsw` that this search ranked by brute force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`, `page_size`, `requested`, `unverified` or `failed`; empty when there is none. |
+| `lexical_methods` | `list[str]` | What ranked the lexical leg: `postings` (a namespace's stored term counts), `text` (its chunks' text) or both, when the search read namespaces in both states; empty when no lexical leg ranked (`semantic` mode, `order: "recent"`). |
+| `tie_shortlisted_legs` | `list[str]` | The legs (`lexical`) whose chunks of one score at the end of the page outnumbered the rows the ranking read, so the vector read's short list chose which of them the page holds; empty when there is none. |
 | `next_cursor` | `str \| None` | With `order: "recent"`: the `cursor` that reads the next page, or null when no document follows this page. |
 | `live` | `KnowledgeLiveResults \| None` | What the request's `live_sources` returned and one outcome per source; absent when the request named none. |
 | `coverage` | `Coverage \| None` | What an answer for a past record time covers and what it may leave out; only on an answer to a request that sent `known_as_of`. |

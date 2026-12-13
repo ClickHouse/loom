@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { ALLOW_BY_CLIENT } from "../lib/allow-output.mjs";
-import { ALLOW_OUTPUT, CLIENT, mcpTool, parse, reply } from "../lib/adapters/codex.mjs";
+import { ALLOW_OUTPUT, CLIENT, READ_CAPS, mcpTool, parse, reply } from "../lib/adapters/codex.mjs";
 import { MAX_REFUSAL_CHARS, readAnswer, refusalText } from "../lib/code-shunt.mjs";
 import { reply as claudeReply } from "../lib/adapters/claude-code.mjs";
 import { CLIENT_IDS } from "../lib/code-contract.mjs";
@@ -45,6 +45,26 @@ test("Codex has no Read or Grep tool: a payload that names another tool is not j
   for (const tool_name of ["Read", "Grep", "apply_patch", ""]) {
     assert.equal(parse({ tool_name, cwd: CWD, tool_input: { file_path: "a" } }), null, tool_name);
   }
+});
+
+test("a Codex call of the Loom tool an answer names is a tool_call; another Loom tool is not judged", () => {
+  const base = { cwd: CWD, session_id: "019a-cx01", turn_id: "turn-7", tool_input: { name: "f" } };
+  for (const [tool_name, op] of [
+    ["mcp__loom__loom_code_symbol", "code.symbol"],
+    ["mcp__plugin_loom_loom__loom_code_callers", "code.callers"],
+  ]) {
+    const call = parse({ ...base, tool_name });
+    assert.deepEqual(
+      [call.client, call.session_id, call.prompt_id, call.cwd, call.tool, call.kind, call.tool_call],
+      ["codex", "019a-cx01", "turn-7", CWD, mcpTool(op), "tool_call", { op }],
+      tool_name,
+    );
+  }
+  for (const tool_name of ["mcp__loom__loom_code_read", "mcp__loom__loom_memory_get", "loom_code_symbols"]) {
+    assert.equal(parse({ ...base, tool_name }), null, tool_name);
+  }
+  // Codex documents no cap on what one call shows the model.
+  assert.deepEqual(READ_CAPS, {});
 });
 
 test("Codex reads Claude Code's output, with its own allow output", () => {

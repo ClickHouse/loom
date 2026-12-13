@@ -1,4 +1,5 @@
-"""A lowercased word in a short query embeds in the spelling the corpus uses."""
+"""A lowercased word in a short query embeds in the spelling the corpus uses: a
+whole-namespace caller's from the roll-up, a narrowed caller's from its own rows."""
 
 from __future__ import annotations
 
@@ -16,9 +17,16 @@ from server.memory.domain.query_spelling import apply_spellings, pick_spellings,
 from server.settings import settings
 
 
-def _input(query: str = "datalakecatalog") -> MemorySearchInput:
+def _input(query: str = "datalakecatalog", read_scope: str = "own_user") -> MemorySearchInput:
+    """A search's input as the transport pins it; narrowed unless `read_scope` says not."""
     return MemorySearchInput(
-        org="o", namespace="ns", agent="*", query=query, user_id="u1", session_id="s1"
+        org="o",
+        namespace="ns",
+        agent="*",
+        query=query,
+        user_id="u1",
+        session_id="s1",
+        read_scope=read_scope,
     )
 
 
@@ -45,12 +53,13 @@ def _streak() -> tuple[int, float]:
 
 
 def _lookup_returns(monkeypatch, rows):
-    async def spelling_rows(_ch, q, tokens):
+    async def spelling_rows(*_a):
         if isinstance(rows, BaseException):
             raise rows
         return rows
 
     monkeypatch.setattr(app, "spelling_rows", spelling_rows)
+    monkeypatch.setattr(app, "namespace_spelling_rows", spelling_rows)
     monkeypatch.setattr(app, "get_client", lambda: None)
 
 
@@ -329,11 +338,12 @@ class _FakeEmbedder:
 async def test_memory_search_reports_the_spelling_in_retrieval_work(monkeypatch, spellings, work):
     from server.memory.app.search.embed import _embed_search_query
 
-    async def lookup(_q, _tokens, _key):
+    async def lookup(*_a):
         await asyncio.sleep(0)  # a real lookup waits on ClickHouse, so the as-typed embed starts
         return spellings
 
-    monkeypatch.setattr(app, "_lookup", lookup)
+    monkeypatch.setattr(app, "_read_rollup", lookup)
+    monkeypatch.setattr(app, "_scan_own_rows", lookup)
     actual_work: dict[str, Any] = {"embedding_calls": 0}
     clock = SimpleNamespace(mark=lambda _stage: None)
     no_hyde = _input().model_copy(update={"hyde": False})
@@ -357,13 +367,14 @@ async def test_memory_search_trace_reports_the_spelling(monkeypatch, spellings, 
     from server.memory.api.models_search import MemorySearchTraceInput
     from server.memory.app.search import trace
 
-    async def lookup(_q, _tokens, _key):
+    async def lookup(*_a):
         return spellings
 
     async def no_hits(_q):
         return []
 
-    monkeypatch.setattr(app, "_lookup", lookup)
+    monkeypatch.setattr(app, "_read_rollup", lookup)
+    monkeypatch.setattr(app, "_scan_own_rows", lookup)
     monkeypatch.setattr(trace, "get_embedder", lambda: _FakeEmbedder())
     monkeypatch.setattr(retrieval, "vector_search_trace", no_hits)
     out = await trace.handle_memory_search_trace(
@@ -682,3 +693,82 @@ async def test_a_stall_that_outlasts_several_deadlines_backs_off_under_load(monk
     # Overlapping failures count once per deadline, so the streak still reaches the back-off.
     failures, retry_at = _streak()
     assert failures == app._BACKOFF_AFTER and retry_at > time.monotonic()
+
+
+class _RecordingCH:
+    """Records every statement the lookup sends; answers the roll-up's rows."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.statements: list[str] = []
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        self.statements.append(sql)
+        return self.rows
+
+
+def test_a_whole_namespace_lookup_is_one_statement_on_the_rollup(monkeypatch):
+    ch = _RecordingCH([{"spelling": "DataLakeCatalog", "n": 40}, {"spelling": "datalake", "n": 3}])
+    monkeypatch.setattr(app, "get_client", lambda: ch)
+    got = asyncio.run(_spellings(_input("datalakecatalog datalake", read_scope="namespace")))
+    assert got == {"datalakecatalog": "DataLakeCatalog"}
+    (sql,) = ch.statements
+    assert "loom.memory_spelling_freq" in sql and "memory_embeddings" not in sql
+
+
+def test_a_narrowed_lookup_never_reads_the_rollup(monkeypatch):
+    seen = {}
+
+    async def scan(_ch, q, _tokens):
+        seen.update(user_id=q.user_id, session_id=q.session_id)
+        return {}
+
+    async def rollup(*_a):
+        raise AssertionError("the roll-up counts other users' rows")
+
+    monkeypatch.setattr(app, "spelling_rows", scan)
+    monkeypatch.setattr(app, "namespace_spelling_rows", rollup)
+    monkeypatch.setattr(app, "get_client", lambda: None)
+    for scope in ("own_user", "own_session"):
+        app._cache.clear()
+        assert asyncio.run(_spellings(_input(read_scope=scope))) == {}
+        assert seen == {"user_id": "u1", "session_id": "s1"}
+    # A token bound below the namespace scans, whatever the input says.
+    app._cache.clear()
+    seen.clear()
+    monkeypatch.setattr(app, "request_narrowed", lambda: True)
+    assert asyncio.run(_spellings(_input(read_scope="namespace"))) == {}
+    assert seen == {"user_id": "u1", "session_id": "s1"}
+
+
+def test_a_whole_namespace_answer_serves_every_body_filter(monkeypatch):
+    calls = []
+
+    async def rollup(_ch, org, namespace, tokens):
+        calls.append((org, namespace, tokens))
+        return {"DataLakeCatalog": 7}
+
+    monkeypatch.setattr(app, "namespace_spelling_rows", rollup)
+    monkeypatch.setattr(app, "get_client", lambda: None)
+    first = _input(read_scope="namespace")
+    other_user = first.model_copy(update={"user_id": "u2", "agent": "a"})
+    for inp in (first, other_user, first):
+        assert asyncio.run(_spellings(inp)) == {"datalakecatalog": "DataLakeCatalog"}
+    assert calls == [("o", "ns", ["datalakecatalog"])]
+
+
+def test_a_failing_whole_namespace_lookup_never_backs_off(monkeypatch):
+    calls = []
+
+    async def rollup(*_a):
+        calls.append(1)
+        raise TimeoutError()
+
+    monkeypatch.setattr(app, "namespace_spelling_rows", rollup)
+    monkeypatch.setattr(app, "get_client", lambda: None)
+    # A narrowed caller's slow scans have the namespace backing off.
+    app._failed.put(("o", "ns"), (app._BACKOFF_AFTER, time.monotonic() + 3600))
+    for _ in range(app._BACKOFF_AFTER + 2):
+        assert asyncio.run(_spellings(_input(read_scope="namespace"))) is None
+    assert len(calls) == app._BACKOFF_AFTER + 2  # each one read
+    assert app._failed.get(("o", "ns"), (0, 0.0))[0] == app._BACKOFF_AFTER  # and none counted

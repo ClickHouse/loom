@@ -31,7 +31,7 @@ from server.memory.app import reminders as reminder_pass
 from server.memory.domain import reminders as reminder_rules
 from server.settings.catalog import OP_BUDGETS_P99_MS
 from server.tasks.domain.reminders import REMINDER_KIND
-from tests.integration._resources import unique_org
+from tests.integration._resources import letters_id, unique_org
 from tests.integration.test_namespace_reminder import passes_of, server_ch  # noqa: F401 — fixture
 
 AGENT = "docs"
@@ -48,13 +48,11 @@ RUNS = [{"database": "ops", "table": "runs", "column": "id", "type": "UUID"}]
 # What knowledge.schema_checks.get answers for a target with no attached check.
 _NOT_FOUND = {"found": False, "item": None, "results": [], "next_before": None}
 
-_DIGITS_AS_LETTERS = str.maketrans("0123456789", "ghijklmnop")
-
 
 def _note() -> str:
     """A random note of letters alone: a run of digits in a hex note now and then reads as
     a card number, and a memory graded high serves no hash, so its check reads missing."""
-    return uuid.uuid4().hex.translate(_DIGITS_AS_LETTERS)
+    return letters_id()
 
 
 def _post(base: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:

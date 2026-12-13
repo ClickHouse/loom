@@ -14,6 +14,7 @@ import {
   compose,
   conflictsAttention,
   countLabel,
+  dueNotice,
   durableStateDir,
   endedScopeAttention,
   gapLine,
@@ -350,6 +351,33 @@ test("gap weekly: one unavailable line naming the operator's setting, none for a
   assert.equal(partialLine("f", "c", "x"), "partial: f — c; x");
 });
 
+test("one operator gap per section: the first slot-6 line prints, a second is counted and not marked", (t) => {
+  const where = dirs(t);
+  const run = composer(where);
+  const [extraction] = serverGaps({ extraction_queue_enabled: false });
+  const outOfDate = {
+    slot: 6,
+    key: "out-of-date-gap:repo:pr-history-off",
+    line: gapLine(
+      "out-of-date checks",
+      "PR history is off",
+      "the Loom operator sets LOOM_CODE_PR_HISTORY_ENABLED=true",
+    ),
+    noun: ["operator gap", "operator gaps"],
+    weekly: true,
+  };
+  const both = [extraction, outOfDate];
+  const first = run({ items: both });
+  assert.deepEqual(sectionLines(first.section), [extraction.line, "Also waiting: 1 operator gap."]);
+  assert.deepEqual(first.printed, ["gap-extraction"]);
+  const shownAt = (key) => weeklyShownAt(key, { scopeKey: SCOPE, durable: where.durable });
+  assert.deepEqual([shownAt(extraction.key), shownAt(outOfDate.key)], [NOW, 0]);
+  // At the next start the first gap is weekly, so the second takes the line.
+  const next = run({ items: both, now: NOW + HOUR });
+  assert.deepEqual(sectionLines(next.section), [outOfDate.line]);
+  assert.deepEqual(next.printed, [outOfDate.key]);
+});
+
 test("one notice per start: the lowest priority number; the other waits for a later start", (t) => {
   const run = composer(dirs(t));
   const notices = [
@@ -480,6 +508,45 @@ test("Codex shows the notice as the section's first line, within its 3 lines and
   assert.equal(lines.at(-1), "Also waiting: 1 thing.");
 });
 
+test("codex conflicts notice yields to slot 1: a notice that would crowd out its first item waits unmarked", (t) => {
+  const trailer = wordsOf(63);
+  const slotOne = item(1, "a", { line: wordsOf(36), trailer });
+  const conflictsIn = (namespace) => conflictsAttention({ count: 8, serverUrl: "https://loom.example", namespace });
+  const noticeMarkers = (where) =>
+    fs.readdirSync(where.tmp).filter((name) => name.startsWith("loom-attention-notice-"));
+  // With the header, the slot-1 item and its trailer, the notice of a 24-character
+  // namespace comes to 152 tokens, and that of "team" to 147.
+  const long = conflictsIn("a-namespace-of-24-chars-");
+  const short = conflictsIn("team");
+  const together = ({ notices }) =>
+    tokensOf([HEADER, `Tell the user once: ${notices[0].text}`, slotOne.line, trailer].join("\n"));
+  assert.deepEqual([together(long), together(short)], [152, 147]);
+
+  const where = dirs(t);
+  const run = composer(where);
+  const yielded = run({ items: [slotOne, ...long.items], notices: long.notices });
+  assert.deepEqual(sectionLines(yielded.section), [slotOne.line, trailer, "Also waiting: 8 conflicting memories."]);
+  assert.deepEqual([yielded.printed, yielded.noticeKey, yielded.notice], [["a"], "", ""]);
+  assert.deepEqual(noticeMarkers(where), [], "no throttle marker");
+  // Unmarked, it is due at the next start that has room for it.
+  assert.equal(run({ notices: long.notices, now: NOW + HOUR }).noticeKey, "conflicts");
+
+  const room = dirs(t);
+  const shown = composer(room)({ items: [slotOne, ...short.items], notices: short.notices });
+  assert.deepEqual(sectionLines(shown.section), [
+    `Tell the user once: ${short.notices[0].text}`,
+    slotOne.line,
+    trailer,
+  ]);
+  assert.deepEqual([shown.printed, shown.noticeKey], [["a"], "conflicts"]);
+  assert.equal(noticeMarkers(room).length, 1);
+  assert.ok(tokensOf(shown.section) <= MAX_TOKENS);
+
+  // Under Claude Code the notice takes no line of the section, so it never yields.
+  const claude = composer(dirs(t))({ items: [slotOne, ...long.items], notices: long.notices, systemMessage: true });
+  assert.deepEqual([claude.noticeKey, claude.printed], ["conflicts", ["a"]]);
+});
+
 const NAMESPACE_GET = {
   found: true,
   conversation_logging_enabled: false,
@@ -605,6 +672,27 @@ test("record_sessions scope notice: once in a shared namespace, never in an own 
   assert.equal(run({ notices: both, systemMessage: true }).noticeKey, "x8-delete");
   assert.equal(run({ notices: both, systemMessage: true }).noticeKey, "record-sessions-scope");
   assert.equal(run({ notices: both, systemMessage: true }).noticeKey, "");
+});
+
+test("dueNotice picks as compose does, and writes no marker", (t) => {
+  const where = dirs(t);
+  const run = composer(where);
+  const due = (notices, now = NOW) => dueNotice(notices, { scopeKey: SCOPE, now, ...where })?.key ?? "";
+  const markers = () =>
+    [where.tmp, where.durable].flatMap((dir) => (fs.existsSync(dir) ? fs.readdirSync(dir) : [])).length;
+  const recording = namespaceNotices(namespaceStateFrom(SHARED_RECORDING), { namespace: "team", recordSessions: true });
+  const conflicts = conflictsAttention({ count: 3, serverUrl: "https://loom.example", namespace: "team" }).notices;
+  const notices = [...conflicts, ...recording];
+  // The x8 notice, then the scope notice, then the conflicts notice, then none.
+  for (const [i, key] of ["x8-delete", "record-sessions-scope", "conflicts", ""].entries()) {
+    const now = NOW + i;
+    const before = markers();
+    assert.equal(due(notices, now), key);
+    assert.equal(due(notices, now), key, "asking twice gives the same answer");
+    assert.equal(markers(), before, "dueNotice writes no marker");
+    assert.equal(run({ notices, systemMessage: true, now }).noticeKey, key);
+  }
+  assert.equal(dueNotice([], { scopeKey: SCOPE, ...where }), null);
 });
 
 test("no notice without own: an older server answers neither ownership field", () => {

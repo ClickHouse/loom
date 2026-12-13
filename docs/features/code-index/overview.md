@@ -304,6 +304,10 @@ Clients:
 
   ![A repository's Explore tab: payments.fx.convert with its definition and callers](../../assets/screenshots/code-callers.webp)
 
+  The repository's **Agent use** tab shows how coding agents used the index: what the code
+  hook answered, what ran locally and why, and what the agent did after an answer
+  ([the Agent use tab](agent-use.md#the-agent-use-tab)).
+
 If you expose `code.grep` to your own model, pass `as_of`, `abstain_code`, `note` and
 `coverage_floor` with the hits. A model that sees only matches cannot tell an empty
 index from an empty repository.

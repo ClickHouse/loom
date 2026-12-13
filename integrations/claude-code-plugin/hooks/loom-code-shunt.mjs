@@ -32,6 +32,12 @@
 // (lib/tracker-shunt.mjs). Neither runs off the record or for a tool call of
 // a `loom: no-recall` prompt (lib/session-switches.mjs): the native tool runs.
 //
+// Every read or search it judges in an indexed repository is recorded in the
+// session's event spool (lib/code-events.mjs), which a detached flusher posts
+// to code.hook_events; LOOM_SHUNT_REPORT=off records nothing. Under Codex it
+// also sees a call of a Loom tool an answer named, which it records and never
+// refuses.
+//
 // Output: the client's allow output (nothing, for Claude Code and Codex), one
 // `deny` whose reason carries the index's answer, or the tool input replaced.
 // Whatever fails or hangs (the adapter's import, the payload, the policy), the
@@ -97,13 +103,15 @@ async function main() {
   const adapter = await import(ADAPTERS[client]);
   const call = adapter.parse(payload);
   if (!call) return finish(adapter.ALLOW_OUTPUT);
-  const ctx = { deadline: START + DEADLINE_MS, segments: [], mcpTool: adapter.mcpTool };
+  const ctx = { deadline: START + DEADLINE_MS, segments: [], mcpTool: adapter.mcpTool, readCaps: adapter.READ_CAPS };
   const search = call.kind === "shell" && ghIssueSearchInCommand(call.shell.command);
   if (call.kind === "shell") ctx.segments = parseBashBulkSegments(call.shell.command);
   const judged = call.kind !== "shell" || Boolean(search) || ctx.segments.length > 0;
-  // Nothing to judge. Codex goes on: it starts this before every shell
-  // command, and the judge renews the checkout's lapsed repository entry.
-  if (!judged && client !== "codex") return finish(adapter.ALLOW_OUTPUT);
+  // Nothing to judge. Codex goes on while the checkout's repository entry has
+  // lapsed: it starts this before every shell command, and the judge renews
+  // the entry. While the entry is fresh, the policy is not loaded.
+  if (!judged && (client !== "codex" || !(await import("../lib/repo-due.mjs")).lookupDue(call.cwd)))
+    return finish(adapter.ALLOW_OUTPUT);
   const { noRecallNow, offView } = await import("../lib/session-switches.mjs");
   const view = offView(payload);
   if (view.off || noRecallNow(payload, view, "PreToolUse")) return finish(adapter.ALLOW_OUTPUT);

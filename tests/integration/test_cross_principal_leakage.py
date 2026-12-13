@@ -204,6 +204,7 @@ _CODE_PLANE_UNPROBED = {
     "code.scip_status",
     # Seeded and probed by the agent-use tests below.
     "code.agent_use",
+    "code.agent_sessions",
     "code.ask",
     "code.callers",
     "code.callees",
@@ -2192,16 +2193,19 @@ def test_guarded_write_names_nothing_across_namespaces(control_plane_url, seed, 
     assert not seed.leaked(r.text) and before["content_sha256"] not in r.text
 
 
-def test_the_folder_listing_names_and_counts_nothing_of_another_namespace(
+def test_grep_and_the_folder_listing_name_and_count_nothing_of_another_namespace(
     control_plane_url, seed, tokens
 ) -> None:
     """Tenant B lists the folder that holds A's canary document, in its own namespace,
     where B wrote one document under a subfolder of it: B is served its own subfolder
-    with a count of one and no row or nonce of A. Naming namespace A, by `namespace` or
-    in `namespaces`, is a 403, and so is a line range of A's document. A, listing and
-    reading the same, finds its canary, so the check is not vacuous."""
+    with a count of one and no row or nonce of A. B's grep of the folder for A's canary
+    text finds no line and counts B's one document. Naming namespace A, by `namespace` or
+    in `namespaces`, is a 403 for both reads, and so is a line range of A's document. A,
+    listing, grepping and reading the same, finds its canary, so the check is not
+    vacuous."""
     folder = seed.document_uri.split("//")[0] + "//"
     listing = {"uri_prefix": [folder], "delimiter": "/", "limit": 50}
+    grep = {"uri_prefix": [folder], "pattern": seed.nonces[2]}
     own_uri = f"{folder}b-{uuid.uuid4().hex[:6]}/note"
     r = _post(
         control_plane_url,
@@ -2214,6 +2218,10 @@ def test_the_folder_listing_names_and_counts_nothing_of_another_namespace(
     def listed(who: str, namespace: str, **extra: Any) -> httpx.Response:
         body = {"org": seed.org, "namespace": namespace, **listing, **extra}
         return _past_own_pace(control_plane_url, tokens[who], "knowledge.list", body)
+
+    def grepped(who: str, namespace: str, **extra: Any) -> httpx.Response:
+        body = {"org": seed.org, "namespace": namespace, **grep, **extra}
+        return _past_own_pace(control_plane_url, tokens[who], "knowledge.grep", body)
 
     def lines(who: str, namespace: str) -> httpx.Response:
         body = {
@@ -2229,6 +2237,8 @@ def test_the_folder_listing_names_and_counts_nothing_of_another_namespace(
     assert seed.leaked(a_list.text), "tenant A does not list its own canary document"
     a_lines = lines("a_writer", seed.ns_a)
     assert a_lines.status_code == 200 and seed.leaked(a_lines.text), a_lines.text[:200]
+    a_grep = grepped("a_writer", seed.ns_a)
+    assert a_grep.status_code == 200 and seed.leaked(a_grep.text), a_grep.text[:200]
 
     for who in ("b_writer", "b_viewer"):
         r = listed(who, seed.ns_b)
@@ -2239,10 +2249,16 @@ def test_the_folder_listing_names_and_counts_nothing_of_another_namespace(
             (seed.ns_b, own_uri.rsplit("/", 1)[0] + "/", 1)
         ], out
         assert not seed.leaked(r.text), (who, seed.leaked(r.text))
+        r = grepped(who, seed.ns_b)
+        assert r.status_code == 200, r.text[:200]
+        assert (r.json()["lines"], r.json()["scanned_documents"]) == ([], 1), r.text[:200]
+        assert not seed.leaked(r.text), (who, seed.leaked(r.text))
     for who in ("b_writer", "b_viewer", "other_org"):
         for r in (
             listed(who, seed.ns_b, namespaces=[seed.ns_a]),
             listed(who, seed.ns_a),
+            grepped(who, seed.ns_b, namespaces=[seed.ns_a]),
+            grepped(who, seed.ns_a),
             lines(who, seed.ns_a),
         ):
             assert r.status_code in (403, 404), (who, r.status_code, r.text[:200])
@@ -9834,7 +9850,8 @@ def test_an_import_undo_by_another_writer_removes_nothing(
     assert live() == 0
 
 
-# ---- code.agent_use: aggregates to every reader, no session or person ----
+# ---- code.agent_use and code.agent_sessions: aggregates to every reader, sessions to ----
+# ---- their owner and the repository's maintainers ----
 
 
 def _hook_batch(
@@ -9864,8 +9881,8 @@ def test_agent_use_shows_aggregates_and_only_own_sessions(
 ) -> None:
     """A maintainer's and a viewer's hook events reach the viewer's report as counts,
     never as the maintainer's session, pattern or the path of a local read; the
-    maintainer sees every session of the scope, the viewer its own, and a token of
-    another org reads no repository of this one."""
+    maintainer's session list holds every session of the scope, the viewer's only its
+    own, and a token of another org reads no repository of this one."""
     org = os.environ.get("LOOM_CODE_ORG") or pytest.skip("LOOM_CODE_ORG unset: no code repo")
     ns = os.environ.get("LOOM_CODE_NAMESPACE") or pytest.skip("LOOM_CODE_NAMESPACE unset")
     admin = mint_test_token(org=org, namespaces=["*"], roles=["admin"], subject="leak-code-admin")
@@ -9876,7 +9893,10 @@ def test_agent_use_shows_aggregates_and_only_own_sessions(
     alice = mint_test_token(
         org=org, namespaces=[ns], roles=["admin", "writer"], subject=f"alice-{canary}"
     )
-    bob = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="leak-code-bob")
+    # Bob is new to each run, so his list holds only this run's session.
+    bob = mint_test_token(
+        org=org, namespaces=[ns], roles=["viewer"], subject=f"leak-code-bob-{uuid.uuid4().hex[:8]}"
+    )
     # Before the current minute: a report's window ends at the minute it is asked in.
     now = int(time.time() * 1000) - 120_000
     alice_events = [
@@ -9890,8 +9910,9 @@ def test_agent_use_shows_aggregates_and_only_own_sessions(
             reason="modified",
         ),
     ]
-    _hook_batch(control_plane_url, alice, org, ns, f"sess-{canary}", alice_events)
-    _hook_batch(control_plane_url, bob, org, ns, f"bob-{uuid.uuid4().hex[:8]}", [_hook_event(now)])
+    alice_session, bob_session = f"sess-{canary}", f"bob-{uuid.uuid4().hex[:8]}"
+    _hook_batch(control_plane_url, alice, org, ns, alice_session, alice_events)
+    _hook_batch(control_plane_url, bob, org, ns, bob_session, [_hook_event(now)])
 
     def report(token: str, **kw: Any) -> httpx.Response:
         return _post(control_plane_url, token, "code.agent_use", {"since_days": 1, **kw})
@@ -9904,12 +9925,32 @@ def test_agent_use_shows_aggregates_and_only_own_sessions(
     claude = next(t for t in out["totals"] if t["client"] == "claude-code")
     assert claude["checked"] >= 3 and claude["answered"] >= 2, out["totals"]
     assert report(alice, org=org, namespace=ns).json()["sessions_visible"] == "all"
+
+    def sessions(token: str, **kw: Any) -> httpx.Response:
+        body = {"since_days": 1, "limit": 200, **kw}
+        return _post(control_plane_url, token, "code.agent_sessions", body)
+
+    r = sessions(bob, org=org, namespace=ns)
+    assert r.status_code == 200, r.text
+    assert canary not in r.text, f"the viewer's session list shows the maintainer's: {r.text}"
+    bobs = r.json()
+    assert bobs["visible"] == "own"
+    assert [(s["session_id"], s["own"]) for s in bobs["sessions"]] == [(bob_session, True)]
+    alices = sessions(alice, org=org, namespace=ns).json()
+    assert alices["visible"] == "all"
+    seen = {s["session_id"]: s for s in alices["sessions"]}
+    assert {alice_session, bob_session} <= set(seen), alices
+    assert seen[alice_session]["own"] and not seen[bob_session]["own"]
+    assert seen[alice_session]["checked"] == 2 and seen[alice_session]["answered"] == 1
     carol = mint_test_token(
         org=unique_org("leak-agent-use"), namespaces=["*"], roles=["admin"], subject="carol"
     )
-    for body in ({"org": org, "namespace": ns}, {}):
-        r = report(carol, **body)
-        assert r.status_code in (200, 403), r.text
-        assert canary not in r.text
-        if r.status_code == 200:
-            assert (r.json()["rows"], r.json()["empty_reason"]) == ([], "no_readable_repositories")
+    for read in (report, sessions):
+        for body in ({"org": org, "namespace": ns}, {}):
+            r = read(carol, **body)
+            assert r.status_code in (200, 403), r.text
+            assert canary not in r.text and bob_session not in r.text
+            if r.status_code == 200:
+                out = r.json()
+                assert out["empty_reason"] == "no_readable_repositories", out
+                assert out.get("rows", []) == [] and out.get("sessions", []) == []

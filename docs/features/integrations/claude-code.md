@@ -77,9 +77,10 @@ end of this section are the exceptions. The plugin sends:
   redirected grep pattern (`code.symbol`); and the search query of a `gh` issue search the
   tracker shunt answers (`tracker.duplicate_check`), with the owner and name of a repository
   the command names (`code.repos`);
-- for each bulk file read or grep in an indexed repository that the code shunt redirects or
-  lets through, the tool name, file path and line range, and an estimate of the tokens it
-  kept out of the context or let in (`code.outcome`; `LOOM_SHUNT_REPORT=off` stops it);
+- for each file read or search in an indexed repository that the code shunt checks, the
+  tool name, file path, line range and search pattern (secrets redacted), what the hook
+  did and why, an estimate of the tokens the call let into the context or its answer did,
+  and the session it belongs to (`code.hook_events`; `LOOM_SHUNT_REPORT=off` stops it);
 - chat turns (`conversation.append`), which the server stores only when the namespace has
   conversation logging on;
 - the session's turns, in windows of up to 200 as the session goes, to
@@ -177,13 +178,13 @@ event as the client sent it, tool input and output included and not yet redacted
 until the process that records it has finished. A queued write or event whose
 process stopped before sending it stays until you replay or delete it;
 `loom-status` counts these and names the directory. A write the
-server refuses, or that cannot reach the server, is discarded. A batch of the per-file
-read and grep records above that fails to send is discarded too. Chat turns that fail
+server refuses, or that cannot reach the server, is discarded. Chat turns that fail
 are sent again at the end of the next reply, and a brief's events at the next brief
 save. At session start the plugin tries to remove other state files untouched for a
-day. They can remain longer, especially when no new session starts. The log of which
-tool calls the plugin redirected or let through (no prompt or file content) stays until
-you remove it (`LOOM_SHUNT_LOG=off` stops it).
+day. They can remain longer, especially when no new session starts. The code hook's
+record of the reads and searches it checked (paths, line ranges and search patterns, no
+prompt or file content) stays until the server has stored it, at most seven days
+(`LOOM_SHUNT_REPORT=off` keeps none).
 
 Under `~/.loom/state/` the plugin keeps one small file for each notice shown once and each
 attention line shown weekly, per server, org and namespace: when it was shown, with a
@@ -1199,15 +1200,19 @@ than its working directory. It sends:
 - `X-Loom-Tool-Loading: on-demand` for a `schema_profile=plugin` endpoint outside memory
   mode. The server then marks no tool schema to load up front. This header does not
   depend on checkout context or the presence of a Loom instruction block.
-- `X-Loom-Repo: repo:<id>` and `X-Loom-Client: claude-code` outside code mode, also with
-  `LOOM_MCP_CODE_SCOPE=off`: the repository of the project's checkout (the same
-  `repo:<id>` tag the hooks put on captures) and the client. The server leaves out of
-  the agent's memory searches and context packs the memories that the repository's
-  instruction file already carries for that client, as it does for the primer's pack,
-  the prompt recall and the file lookup, whose requests carry the same two headers.
-  Code mode lists no memory tool and sends neither. Codex's fixed entry names the
-  repository of its working directory, with `X-Loom-Client: codex`. A server that does
-  not read the two headers ignores them.
+- `X-Loom-Client: claude-code` on every connection (`codex` for Codex's fixed entry): the
+  server records the client on each code call.
+- `X-Loom-Conversation-Id: <session id>`, the session SessionStart published for the
+  project, unless `LOOM_SHUNT_REPORT=off`: the server ties the session's code calls to
+  the code hook's events of the same session.
+- `X-Loom-Repo: repo:<id>` outside code mode, also with `LOOM_MCP_CODE_SCOPE=off`: the
+  repository of the project's checkout (the same `repo:<id>` tag the hooks put on
+  captures). The server leaves out of the agent's memory searches and context packs the
+  memories that the repository's instruction file already carries for the client, as it
+  does for the primer's pack, the prompt recall and the file lookup, whose requests carry
+  the same `X-Loom-Repo` and `X-Loom-Client` headers. Code mode lists no memory tool and
+  sends no `X-Loom-Repo`. Codex's fixed entry names the repository of its working
+  directory. A server that does not read these headers ignores them.
 
 The MCP header helper uses the latest SessionStart checkout directory, held with the
 session identifier, client PID, parent PID, process name and OS process creation marker
@@ -1346,7 +1351,8 @@ that arrives later replaces that close
   and the first Stop that finds its verdict tells it. A Stop asks in place only when
   that process died before its answer.
 - Their writes are fire-and-forget; slow ones (conversation, session memory, session
-  brief) go to a detached flusher (`hooks/loom-flush.mjs`).
+  brief) go to a detached flusher (`hooks/loom-flush.mjs`), and the code hook's events to
+  their own (`hooks/loom-code-events-flush.mjs`).
 - Every request aborts after 5 × the `/v1/health` round trip, clamped to 3–8 s and cached
   six hours per server. `LOOM_HOOK_TIMEOUT_MS` and `LOOM_HOOK_EXIT_MS` override it.
 - Errors are swallowed. Only the primer waits for a body; if it fails, the session starts
@@ -1369,7 +1375,9 @@ Where the memory plane runs, the SessionStart primer ends with at most one
 `## Loom: needs attention` section, and a session start shows you at most one notice.
 The section holds at most three lines of at most 40 tokens each (a trailing link apart)
 and 150 tokens in all; what does not fit is counted in one `Also waiting:` line, as
-far as that line fits. It counts inside `LOOM_CONTEXT_TOKEN_BUDGET`: a primer that
+far as that line fits. Of the operator gap, auto memory, ended note and capture review
+gap lines, only the first due prints; the others are counted in `Also waiting:` and print
+at a later start. It counts inside `LOOM_CONTEXT_TOKEN_BUDGET`: a primer that
 would go over loses whole lines from the end of the memory primer, and nothing else is
 cut. A primer already over the budget without the section, as when `context.pack`
 serves the other namespaces' section on top of it, loses only the section's size.
@@ -1673,8 +1681,8 @@ rewrites the tag name inside the text, including common lookalike spellings, to
 answers an explicit `procedure.match`). Loom cannot control what an agent then does:
 keeping tool authority independent of retrieved text is the client's job.
 
-The hooks' temp files (turn journal, cursors, stashes, flush jobs, and the code shunt's
-decision log, call claims, pending batches and denial counts) are created `0600`, never written through
+The hooks' temp files (turn journal, cursors, stashes, flush jobs, and the code hook's
+event spool, call claims and denial counts) are created `0600`, never written through
 a symlink or into another user's file, and never read from a planted symlink, a hard link
 or another user's file. At SessionEnd the session-memory hook removes its recalled-content
 stash; the turn journal is kept for cleanup at a later session start. Retention and what
@@ -2950,8 +2958,8 @@ carries `namespace="<ns>"` with each value quoted as in JSON, and the text stays
 
 `LOOM_CODE_SHUNT=off` stands the shunt down everywhere, `git config loom.codeShunt off` (or
 `local_first`) in one repository. Either way every read and search runs and the index is
-not asked; the calls are counted as `shunt_off`, on the server too (`code.outcome`) unless
-`LOOM_SHUNT_REPORT=off`. To search your working tree for
+not asked; the calls are recorded as `shunt_off` unless `LOOM_SHUNT_REPORT=off`. To
+search your working tree for
 everything, set `local_first` / `LOOM_CODE_LOCAL_FIRST=on`: the shunt stands down the same
 way and the primer skips the code map.
 
@@ -2962,10 +2970,16 @@ lookup's `code.repos` 2 s, or `LOOM_SHUNT_RESOLVE_TIMEOUT_MS` when that is lower
 lookup can hold the call about 3 s; the shunt ends within 4 s, and the host stops it at
 5 s and runs the call. A lookup that does not answer in time is retried after a minute
 rather than cached as "not indexed", and at once by a hook that would wait longer, such
-as the prompt hook. Each read or search the shunt judges is logged to
-`$TMPDIR/loom-shunt-log-<hash of the uid>.log` (`LOOM_SHUNT_LOG=off` disables) and reported
-to the server as `code.outcome` rows (`LOOM_SHUNT_REPORT=off` disables); an issue search
-is neither. `LOOM_SHUNT_GREP=off` and `LOOM_SHUNT_BASH=off` exempt
+as the prompt hook. Each read or search the shunt judges is one event of the session (what it
+did and why, the tool, path, line range and search pattern, the tokens the call let in,
+and the answer it follows), kept in the session's spool in `$TMPDIR` before the hook
+replies. A detached `loom-code-events-flush` posts the spool to `code.hook_events` at 20
+lines, a minute after its last post, at Stop and SessionEnd, and once it has been idle
+ten minutes. A line leaves the spool only once the server stored or refused it: a server
+without the op (404) gets nothing for an hour, a chunk that got no answer, a 408, 429 or
+5xx is posted again unchanged, and a line older than seven days is dropped.
+`LOOM_SHUNT_REPORT=off` records nothing and names no session on the MCP connection; an
+issue search records no event. `LOOM_SHUNT_GREP=off` and `LOOM_SHUNT_BASH=off` exempt
 the Grep tool and the Bash tool respectively.
 
 `claude --bare` skips hooks, so none of this runs there; the

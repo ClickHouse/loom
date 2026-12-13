@@ -76,27 +76,30 @@ async def _search_documents(claims: list[Claimed], *, stub: bool = False) -> lis
     ]
 
 
-async def publish_audit_outbox(limit: int) -> int:
+async def publish_audit_outbox(limit: int, *, org: str | None = None) -> int:
     """Up to `limit` audit rows of the outbox (rows an erasure moved there, or those a
     claim deferred because the holder it replaced may still insert them) into ClickHouse,
     a namespace's claim at a time (`pg_memory.claim_outbox`), skipping a row already
     there. A refused batch is tried row by row: a row ClickHouse keeps refusing is
     counted alone, and parked at the attempts limit. ClickHouse unavailable
     (`ch_errors.refused_nothing`) or a claim that ran out refused nothing: the pass stops and the
-    rows wait for their claim to end. Returns how many were published."""
+    rows wait for their claim to end. Returns how many were published. With `org`, only
+    that org's rows, whatever its state (the org_delete job's)."""
     published = claimed = 0
-    refused = await org_registry.work_refused()
+    refused = [] if org else await org_registry.work_refused()
     if refused is None:
         return 0
     while claimed < limit:
-        rows, parked, start_by = await pg_memory.claim_outbox(limit - claimed, refused=refused)
+        rows, parked, start_by = await pg_memory.claim_outbox(
+            limit - claimed, refused=refused, org=org
+        )
         if not rows and not parked:
             break
         claimed += len(rows) + parked
         if not rows:
             continue  # the claim only parked rows: others may be due
         # One namespace's rows: an org suspended since the claim waits for its due time.
-        if not org_registry.takes_work(str(rows[0]["org"]), refused):
+        if not org and not org_registry.takes_work(str(rows[0]["org"]), refused):
             continue
         error = await _publish_audits(rows, start_by)
         if error is None:

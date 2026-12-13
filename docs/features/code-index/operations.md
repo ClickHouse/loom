@@ -81,13 +81,15 @@ async with Agent("acme", "support", "review-bot") as agent:
 code op is callable by name or through `loom_op`:
 `loom_op {"op": "code.index_status", "arguments": {"namespace": "code-myrepo"}}`. These
 are served over HTTP and the SDKs only: `code.outcome`, `code.changed_paths`,
-`code.hook_events`, `code.agent_use`, `code.refresh`, `code.reindex`, `code.calibrate`,
-`code.context_packs`, `code.coverage.watch`, `code.coverage.unwatch`, `code.scip_ingest`,
-`code.scip_status`; `LOOM_MCP_CODE_UPLOAD_TOOLS=true` serves the last two over MCP as
-well. An op's MCP tool name is `loom_` plus its name with dots as underscores. Toolsets:
+`code.hook_events`, `code.agent_use`, `code.agent_sessions`, `code.refresh`,
+`code.reindex`, `code.calibrate`, `code.context_packs`, `code.coverage.watch`,
+`code.coverage.unwatch`, `code.scip_ingest`, `code.scip_status`;
+`LOOM_MCP_CODE_UPLOAD_TOOLS=true` serves the last two over MCP as well. An op's MCP tool name is `loom_` plus its name with dots as underscores. Toolsets:
 [MCP reference](../../reference/mcp.md#toolsets).
 
-**CLI.** There is no client CLI for the read ops. `loom code …` (`init`, `backfill`,
+**CLI.** There is no client CLI for the search and read ops; `loom agent-use` prints the
+adoption report ([agent-use.md](agent-use.md#compare-repositories-from-the-terminal)).
+`loom code …` (`init`, `backfill`,
 `reconcile`, `compact`, `reembed`, `backfill-prs`, `scip-full`, `scip-delta`, `warm`,
 `describe`, `stats`, …) is the server's admin CLI
 ([CLI reference](../../reference/cli.md),
@@ -1131,6 +1133,7 @@ no GitHub call; a title alone never reads as a duplicate.
 | `code.changed_paths`    | viewer | the paths that differ between a commit your checkout holds and the indexed commit, from this host's mirror; `known: false` with a `reason` when the list is not complete                                                                                        |
 | `code.hook_events`      | viewer | records what a code hook decided about the local reads and searches of one session ([agent-use.md](agent-use.md#what-a-code-hook-records), [`code.hook_events`](../../reference/operations/code.md#codehook_events))                                            |
 | `code.agent_use`        | viewer | how coding agents used the index, per repository, client and week: counts only, for a repository, a group or every repository you read ([agent-use.md](agent-use.md#the-adoption-report), [`code.agent_use`](../../reference/operations/code.md#codeagent_use)) |
+| `code.agent_sessions`   | viewer | the coding-agent sessions you may see, latest first and paged: everyone's on repositories you maintain, your own elsewhere ([agent-use.md](agent-use.md#sessions), [`code.agent_sessions`](../../reference/operations/code.md#codeagent_sessions))              |
 | `code.coverage.watch`   | viewer | a `code.coverage.ready` task event on your inbox once a commit is covered; needs writer on the inbox's owner namespace                                                                                                                                          |
 | `code.coverage.unwatch` | viewer | drops a pending watch                                                                                                                                                                                                                                           |
 | `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                                                                                                    |
