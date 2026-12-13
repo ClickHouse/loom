@@ -935,6 +935,9 @@ class KnowledgeGetOutput(BaseModel):
     source_uri: str
     # Document title.
     title: str | None = None
+    # The document's description; '' when it has none. An upsert replaces it whole: send
+    # it back with the title, tags and metadata to keep it.
+    description: str | None = None
     # The document's full extracted text; with `lines`, only those lines, joined by "\n".
     content: str | None = None
     # With `lines`: how many lines the document's text holds; null otherwise.
@@ -973,8 +976,8 @@ class KnowledgeGetOutput(BaseModel):
     # `identified` answer, which returns no text.
     properties: dict[str, str] | None = None
     # With `known_as_of` or `revision`: `exact` when the answer is the document's current
-    # row, unchanged since the time asked; `identified` when it is the passages an
-    # earlier ingestion wrote, with today's title, tags and metadata. '' otherwise.
+    # row, unchanged since the time asked; `identified` when it is an earlier ingestion's
+    # passages, with today's title, description, tags and metadata; else ''.
     as_recorded: Literal["", "exact", "identified"] = ""
     # On an `identified` answer: the passages in document order. `content`, `format`,
     # `parser`, `coverage` and `content_sha256` are then null: the full text of an

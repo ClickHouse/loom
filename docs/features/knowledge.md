@@ -3894,9 +3894,8 @@ write, rather than send it again. A write that sent no `expected_revision` raise
 
 A read-modify-write loop redoes its edit on whatever landed first, and stops when that was
 a delete. An upsert replaces the title, description, tags and metadata whole, so the loop
-sends the title, tags and metadata it read. `knowledge.get` does not answer the
-description, so the loop clears it. A document at revision 0 has no number yet, so the
-loop writes it once without `expected_revision`:
+sends the title, description, tags and metadata `knowledge.get` answered. A document at
+revision 0 has no number yet, so the loop writes it once without `expected_revision`:
 
 ```python
 from loom import Agent
@@ -3912,6 +3911,7 @@ async def append_line(bot: Agent, source_uri: str, line: str) -> int:
             f"{doc['content']}{line}\n",
             source_uri=source_uri,
             title=doc["title"],
+            description=doc.get("description"),
             tags=doc["tags"],
             metadata=doc["metadata"],
             expected_revision=doc["revision"] or None,
@@ -3937,6 +3937,7 @@ async function appendLine(
       source_uri,
       content: `${doc.content}${line}\n`,
       title: doc.title ?? "",
+      description: doc.description ?? "",
       tags: doc.tags ?? [],
       metadata: doc.metadata ?? {},
       expected_revision: doc.revision || undefined,
@@ -4103,11 +4104,12 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN"
   answer is today's read. It is `identified` when it has: the full text of an earlier
   ingestion is not stored, so `content` is null and `passages` holds the chunks of the
   ingestion that was live then, in order, each with its `section_path`, `doc_version`
-  and `revision`; `title`, `tags` and `metadata` are today's. `doc_version` and
-  `recorded_at` name that ingestion, `since` is `current`, `changed` or `deleted`, and
-  `superseded_at` is when it was retired. A document deleted since is returned by its
-  address with `since: "deleted"` and without title, tags or metadata. A document not
-  yet written, or deleted at the time asked, answers `found: false`.
+  and `revision`; `title`, `description`, `tags` and `metadata` are today's.
+  `doc_version` and `recorded_at` name that ingestion, `since` is `current`, `changed`
+  or `deleted`, and `superseded_at` is when it was retired. A document deleted since is
+  returned by its address with `since: "deleted"` and without title, description, tags
+  or metadata. A document not yet written, or deleted at the time asked, answers
+  `found: false`.
 - **`knowledge.get` with `revision`** answers the passages of the ingestion that
   recorded that revision, with the same fields. It is not combined with `known_as_of`.
   The block names that ingestion's record time and lists `pending` while it is inside
@@ -4126,9 +4128,10 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN"
 - **The block.** `knowledge.get` answers it as `history_coverage` (`coverage` on that op
   says how much of a file's text was extracted) and `knowledge.search` as `coverage`.
   It names `documents` at `identified` with `retained_from`, the oldest stored
-  ingestion of the namespace, and what in the answer is today's: the access check, and
-  for passages the title and tags, and for a search the ranking and the vectors. The
-  gaps and what each means: [past-time reads](memory/past-time-reads.md#documents).
+  ingestion of the namespace, and what in the answer is today's: the access check, for
+  the passages of a `knowledge.get` the title, description and tags, and for a search
+  the title, tags, ranking and vectors. The gaps and what each means:
+  [past-time reads](memory/past-time-reads.md#documents).
 - **What is never returned.** A chunk an erasure stamped, a document an unfinished
   erasure may cover, a mirrored copy (it keeps no history and answers at level `none`),
   and the original file. Access is the caller's access now.
