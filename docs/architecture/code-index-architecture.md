@@ -1031,10 +1031,15 @@ plans and fits it without I/O; `server/code/store/index/bundle.py` holds its sta
   formula per child directory in SQL, its extension table and constants passed as
   parameters. A count's `fits` and the bundle's all-whole check reserve the same room for
   the summary, the longest the summary of every file whole runs for the prefix (at least
-  450 characters), so they agree on the estimate. The exact pass measures the escaped
-  text, in which a tab, newline, quote or backslash takes 2 characters and a non-ASCII
-  character 6, so a file that escapes past 1.08 can still come back as an outline when
-  `fits` is true.
+  450 characters), so they agree on the estimate. The room a bundle keeps for its own
+  fields is costed from what a count reads too: the longest summary a scope of that many
+  files and tokens can carry with its longest JSON-escaped path, each number at the
+  transport's largest budget. So `fits` is false exactly when a bundle at that budget is
+  refused. The count measures the longest path in SQL from three RE2 classes over its
+  code points (`bundle.ESCAPES_TO_TWO_RE`, `ESCAPES_SHORT_RE`, `ASTRAL_RE`). The exact
+  pass measures the escaped text, in which a tab, newline, quote or backslash takes 2
+  characters and a non-ASCII character 6, so a file that escapes past 1.08 can still come
+  back as an outline when `fits` is true.
 - **Plan.** When every readable file fits whole, every file is `full`. Otherwise files
   are ranked by the fan-in of their units: outlines are kept in that order, then unit
   bodies by fan-in, then a file whose whole text costs no more than its outline and
@@ -1048,14 +1053,16 @@ plans and fits it without I/O; `server/code/store/index/bundle.py` holds its sta
   reply fits its effective tokens and, over MCP, its 48,000 characters, the weakest body
   goes, else the lowest-ranked whole file becomes an outline, else the last outline is
   left out. Then the bodies that still fit are added at their exact cost. The rest of the
-  reply is costed with the longest summary the bundle can write, the `degraded` notes the
-  build recorded, what the request adds (its as_of block and the notes recorded before the
-  build, rounded up to 250 characters), and 50 tokens for the fields the transport adds
-  (`namespace_resolved`, a default-namespace note). A note recorded after the plan, from a
-  failed source read, comes out of the room kept for left-out rows. A budget too small for
-  those fields is refused with the least budget that fits, a scope of more than 2,000
-  files included. The serialized reply, its `degraded` notes included, is checked again
-  before it is sent; a miss is logged and answers 500, never an oversized reply.
+  reply is costed with the numbers of the transport's largest budget: the longest summary
+  the scope can carry, the `degraded` notes the build recorded, what the request adds
+  (its as_of block and the notes recorded before the build, rounded up to 250
+  characters), and 50 tokens for the fields the transport adds (`namespace_resolved`, a
+  default-namespace note). A note recorded after the plan, from a failed source read,
+  comes out of the room kept for left-out rows. A budget too small for those fields is
+  refused with the least budget that fits, a scope of more than 2,000 files included;
+  the fields cost the same at every budget of the transport, so the budget named is
+  enough. The serialized reply, its `degraded` notes included, is checked again before it
+  is sent; a miss is logged and answers 500, never an oversized reply.
 - **Cache.** Bundles and counts are `CommitCache` kinds `read_bundle` and `read_count`,
   keyed by the prefix, budget, fill, the request's reserve and graph stamp, and built at
   a stable head. A request that ran or waited on a build is held to the `prefix_bundle`

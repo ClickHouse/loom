@@ -214,14 +214,19 @@ class _Reads:
         self.cfg = repo_for_namespace(org, ns)
         self.indexed: tuple[str, ...] = self.cfg.path_prefixes if self.cfg is not None else ()
 
-    def skeleton(self, **block: Any) -> tuple[int, int]:
+    def skeleton(self, **block: BundleBlock | CountBlock | None) -> tuple[int, int]:
         """(tokens, characters) of the reply without its files, left-out rows or
-        children: `block` is the bundle (`bundle=`) or counts (`counts=`) block with its
-        numbers at their widest, with the notes this build has recorded, the request's
-        reserve and the transport's allowance."""
+        children: `block` is the bundle (`bundle=`) or counts (`counts=`) block, costed
+        with the numbers of the transport's largest budget so it costs the same at every
+        budget (`bundle.largest_budget`), with the notes this build has recorded, the
+        request's reserve and the transport's allowance."""
+        largest = bundle.largest_budget(self.budget)
+        at_largest: dict[str, Any] = {
+            name: _at_budget(b, largest) for name, b in block.items() if b is not None
+        }
         dumped = degradations.on_response(
             CodeReadOutput(
-                results=[], as_of={}, trace_run_id=new_trace_run_id(), **block
+                results=[], as_of={}, trace_run_id=new_trace_run_id(), **at_largest
             ).model_dump(mode="json")
         )
         reserve = self.reserve
@@ -229,7 +234,7 @@ class _Reads:
         return tokens, reply_chars(dumped) + reserve
 
     def _bundle_block(self, summary: str, left_out_count: int = 0) -> BundleBlock:
-        """A bundle block without files, its total at its widest."""
+        """A bundle block without files, its total the effective budget."""
         b = self.budget
         return BundleBlock(
             summary=summary,
@@ -239,6 +244,15 @@ class _Reads:
             budget=b.budget,
             fill=b.fill,
         )
+
+    def _bound(self, files: int, tokens: int, widest: int) -> BundleBlock:
+        """A bundle block without files at its widest for a scope known by its counts
+        (`bundle.summary_bound`): a bundle without room for it is refused, and a count
+        whose scope leaves none does not fit."""
+        said = bundle.summary_bound(
+            self.prefix, self.budget, files=files, tokens=tokens, widest=widest
+        )
+        return self._bundle_block(said, files)
 
     def _whole_reserve(self) -> int:
         """The reply's tokens besides its files with the summary of every file whole at
@@ -270,15 +284,12 @@ class _Reads:
             )
         if not children:
             raise _empty_scope(self.prefix)
-        files = totals["scope_files"]
         block = CountBlock(
             total_tokens=totals["scope_tokens"],
-            files=files,
+            files=totals["scope_files"],
             children_more=totals["children_total"],
             budget=b.budget,
-            # A scope past BUNDLE_MAX_FILES is answered with counts, never whole.
-            fits=files <= bundle.BUNDLE_MAX_FILES
-            and totals["scope_tokens"] + self._whole_reserve() <= b.effective,
+            fits=self._fits(totals),
         )
         tokens, chars = self.skeleton(counts=block, bundle=bundle_block)
         if bundle_block is not None and (
@@ -297,6 +308,17 @@ class _Reads:
                 "children_more": totals["children_total"] - shown,
             }
         )
+
+    def _fits(self, totals: dict[str, int]) -> bool:
+        """Whether a bundle at this budget is every file whole by the estimate: the scope
+        within BUNDLE_MAX_FILES files (a larger one is answered with counts), every file
+        whole within the budget beside the summary of every file whole, and the room a
+        bundle needs for its own fields at their widest, without which it is refused."""
+        b, files, tokens = self.budget, totals["scope_files"], totals["scope_tokens"]
+        if files > bundle.BUNDLE_MAX_FILES or tokens + self._whole_reserve() > b.effective:
+            return False
+        bound = self._bound(files, tokens, totals["widest_path"])
+        return not bundle.minimum_budget(b, *self.skeleton(bundle=bound))
 
     async def bundle(self) -> dict[str, Any]:
         b = self.budget
@@ -348,7 +370,8 @@ class _Reads:
             fan_in_units=counted,
             outline_capped=capped,
         )
-        bound = self._bundle_block(bundle.summary_bound(scope, b, files), len(files))
+        widest = max(bundle.escaped_len(f.path) for f in files)
+        bound = self._bound(scope.files, scope.tokens, widest)
         skeleton = self.skeleton(bundle=bound)
         if need := bundle.minimum_budget(b, *skeleton):
             raise self._too_small(need)
@@ -470,6 +493,13 @@ class _Reads:
                 f.text = raw.decode("utf-8")
             except UnicodeDecodeError:
                 continue
+
+
+def _at_budget(block: BundleBlock | CountBlock, b: Budget) -> BundleBlock | CountBlock:
+    """`block` with the numbers it carries at budget `b`: its budget, and a bundle's total."""
+    if isinstance(block, BundleBlock):
+        return block.model_copy(update={"budget": b.budget, "total_tokens": b.effective})
+    return block.model_copy(update={"budget": b.budget})
 
 
 def _outline_files(files: list[FilePlan], raw: dict[str, list[dict[str, Any]]]) -> None:

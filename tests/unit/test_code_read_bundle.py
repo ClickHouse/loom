@@ -8,6 +8,7 @@ import json
 import math
 import random
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -49,6 +50,7 @@ class World:
     fan_in_error: Exception | None = None  # what every caller read raises
     updated_at: str = "1"
     file_reads: int = 0
+    indexed: list[tuple[str, ...]] = field(default_factory=list)  # each read's `indexed`
     outline_rows: int = 0  # declaration rows read
     blob_reads: list[list[str]] = field(default_factory=list)
 
@@ -129,6 +131,7 @@ class FakeRepo:
 
     async def files_under_prefix(self, org, ns, *, prefix, indexed, limit):
         self.w.file_reads += 1
+        self.w.indexed.append(indexed)
         rows = self._live(prefix)
         totals = {
             "scope_files": sum(f["lang"] != REFERENCE_LANG for f in rows),
@@ -163,10 +166,10 @@ class FakeRepo:
         return out
 
     async def prefix_token_counts(self, org, ns, *, prefix, base, indexed, limit=200):
+        self.w.indexed.append(indexed)
         sums: dict[str, list[int]] = {}
-        for f in self._live(prefix):
-            if f["lang"] == REFERENCE_LANG:
-                continue
+        sources = [f for f in self._live(prefix) if f["lang"] != REFERENCE_LANG]
+        for f in sources:
             row = sums.setdefault(bundle.child_of(base, f["path"]), [0, 0])
             row[0] += 1
             row[1] += bundle.file_cost_estimate(f["path"], f["size_bytes"])
@@ -177,6 +180,7 @@ class FakeRepo:
         totals = {
             "scope_files": sum(c["files"] for c in children),
             "scope_tokens": sum(c["tokens"] for c in children),
+            "widest_path": max((bundle.escaped_len(f["path"]) for f in sources), default=0),
             "children_total": len(children),
         }
         return children[:limit], totals
@@ -298,10 +302,29 @@ def test_a_scope_under_budget_is_every_file_whole(env: Env) -> None:
     assert out.bundle.left_out == [] and out.bundle.left_out_count == 0
     assert out.bundle.budget == 16_000 and out.bundle.fill == 1.0
     assert "35 %" in out.bundle.tokenizer and "locally" in out.bundle.local_note
+    assert out.as_of == {"commit": HEAD, "branch": "main", "status": "fresh"}
     assert_within(out, bundle.budget_for(None, mcp=False))
     (trace,) = env.traces
     assert trace["route"] == "prefix_bundle" and trace["path_prefix"] == "src/pkg/"
     assert trace["returned_paths"] == sorted(texts)
+
+
+def test_a_file_outside_the_entrys_prefixes_is_left_out_of_the_bundle(
+    monkeypatch: pytest.MonkeyPatch, env: Env
+) -> None:
+    # The statement is asked to keep to the entry's prefixes; a row it returns past them
+    # (this fake returns every row) is dropped before the bundle counts or plans it.
+    entry = SimpleNamespace(path_prefixes=("src/",))
+    monkeypatch.setattr(read_bundle, "repo_for_namespace", lambda *_: entry)
+    env.world.add("src/a.py", "x = 1\n")
+    env.world.add("src/b.py", "y = 2\n")
+    env.world.add("vendor/c.py", "z = 3\n")
+    out = env.call(prefix="")
+    assert out.bundle is not None and env.world.indexed == [("src/",)]
+    assert [f.path for f in out.bundle.files] == ["src/a.py", "src/b.py"]
+    assert out.bundle.left_out == [] and out.bundle.left_out_count == 0
+    assert out.bundle.summary.startswith("(root): 2 files, est. ")
+    assert env.traces[-1]["returned_paths"] == ["src/a.py", "src/b.py"]
 
 
 def test_a_bundle_carries_no_lessons(env: Env) -> None:
@@ -403,11 +426,12 @@ def test_numbers_carry_thousands_separators_and_the_whole_summary_fits_its_reser
     prefix = "p" * 199 + "/"
     scope = Scope(prefix, 1_234, 61_200, 99_999, False, (4_000, 5_000), prefix + "x")
     budget = bundle.budget_for(30_000, mcp=True)
-    files = [FilePlan(prefix + "y" * 50, "b" * 40, 10, 1, True)]
-    bound = bundle.summary_bound(scope, budget, files)
+    bound = bundle.summary_bound(prefix, budget, files=1_234, tokens=61_200, widest=250)
     assert "1,234 files, est. 61,200 tokens over 12,000" in bound
     assert "budget clamped to 12,000 over MCP" in bound
-    assert "fan-in read for 4,000 of 5,000 units" in bound
+    assert "1,234 outline with 8,726 bodies by fan-in" in bound
+    assert "fan-in read for 4,000 of 8,726 units" in bound
+    assert "9,999,999 expected-output files not included" in bound
     # Every file whole, with a 200-character prefix: within what a count reserves for it.
     whole = bundle.summary(
         scope, budget, full=2_000, outline=0, bodies=0, left=0, unread=0, first="", child=""
@@ -429,6 +453,39 @@ def test_numbers_carry_thousands_separators_and_the_whole_summary_fits_its_reser
         child="",
     )
     assert bundle.whole_summary_reserve(long, budget) >= len(json.dumps(longest)) - 2
+
+
+@pytest.mark.parametrize(("token_budget", "mcp"), [(500, False), (64_000, False), (500, True)])
+def test_the_bound_from_counts_is_no_shorter_than_a_summary_the_bundle_writes(
+    token_budget: int, mcp: bool
+) -> None:
+    # Every clause a bundle can write, each number as large as it reaches at this budget,
+    # each path as long as the scope's longest when escaped.
+    budget = bundle.budget_for(token_budget, mcp=mcp)
+    path = 'src/\u00e9"\t' * 30 + "\U0001f600.py"
+    files, tokens, units = 2_000, 61_200, bundle.outline_rows_max(budget)
+    bound = bundle.summary_bound(
+        "src/", budget, files=files, tokens=tokens, widest=bundle.escaped_len(path)
+    )
+    for scope in (
+        Scope("src/", files, tokens, 9_999_999, True, (4_000, units), path),
+        Scope("src/", files, tokens, 0, False),
+    ):
+        said = bundle.summary(
+            scope,
+            budget,
+            full=files,
+            outline=files,
+            bodies=units,
+            left=files,
+            unread=files,
+            first=path,
+            child=path,
+        )
+        for ascii_ in (False, True):
+            assert len(json.dumps(said, ensure_ascii=ascii_)) <= len(
+                json.dumps(bound, ensure_ascii=ascii_)
+            )
 
 
 def test_promotion_makes_a_file_whole_when_that_is_cheaper() -> None:

@@ -8,7 +8,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.code.domain.bundle import ESCAPE, EXT_RE, HEADER_CHARS
+from server.code.domain.bundle import (
+    ASTRAL_RE,
+    ESCAPE,
+    ESCAPES_SHORT_RE,
+    ESCAPES_TO_TWO_RE,
+    EXT_RE,
+    HEADER_CHARS,
+)
 from server.code.domain.extract.lang_reference import REFERENCE_LANG
 from server.code.domain.units import CHARS_PER_TOKEN, rate_table
 from server.code.store.index.base import CodeRepoBase
@@ -107,15 +114,17 @@ class BundleReadsMixin(CodeRepoBase):
     ) -> tuple[list[dict[str, Any]], dict[str, int]]:
         """(children, totals): the estimated tokens of every live source file under
         `prefix` whole, summed per child directory of `base` (`base` itself for the files
-        directly in it), most tokens first, and `scope_files`, `scope_tokens` and
-        `children_total` over all of them. A file costs `bundle.file_cost_estimate`, its
-        rates and constants passed in, so the statement and the planner agree."""
+        directly in it), most tokens first, and `scope_files`, `scope_tokens`,
+        `widest_path` (the longest path's `bundle.escaped_len`) and `children_total` over
+        all of them. A file costs `bundle.file_cost_estimate`, its rates and constants
+        passed in, so the statement and the planner agree."""
         exts, rates = rate_table()
         rows = await self._ch.query_all(
             f"""
             SELECT child, files, tokens,
                    sum(files) OVER () AS scope_files,
                    sum(tokens) OVER () AS scope_tokens,
+                   max(widest) OVER () AS widest_path,
                    count() OVER () AS children_total
             FROM (
                 SELECT
@@ -127,7 +136,10 @@ class BundleReadsMixin(CodeRepoBase):
                             / transform(lower(extract(path, {{ext_re:String}})),
                                         {{exts:Array(String)}}, {{rates:Array(Float64)}},
                                         {{default_rate:Float64}})))
-                        + intDiv(lengthUTF8(path) + {{header_chars:UInt32}}, 4) + 1) AS tokens
+                        + intDiv(lengthUTF8(path) + {{header_chars:UInt32}}, 4) + 1) AS tokens,
+                    max(lengthUTF8(path) + countMatches(path, {{to_two:String}})
+                        + 5 * (lengthUTF8(path) - countMatches(path, {{short:String}}))
+                        + 6 * countMatches(path, {{astral:String}})) AS widest
                 FROM (
                     SELECT path, size_bytes, substring(path, length({{base:String}}) + 1) AS rel
                     FROM loom.code_files FINAL
@@ -154,12 +166,15 @@ class BundleReadsMixin(CodeRepoBase):
                 "rates": rates,
                 "default_rate": CHARS_PER_TOKEN["default"],
                 "header_chars": HEADER_CHARS,
+                "to_two": ESCAPES_TO_TWO_RE,
+                "short": ESCAPES_SHORT_RE,
+                "astral": ASTRAL_RE,
                 "limit": limit,
             },
         )
         totals = {
             key: int(rows[0][key]) if rows else 0
-            for key in ("scope_files", "scope_tokens", "children_total")
+            for key in ("scope_files", "scope_tokens", "widest_path", "children_total")
         }
         children = [
             {"dir": str(r["child"]), "files": int(r["files"]), "tokens": int(r["tokens"])}

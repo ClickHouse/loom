@@ -64,6 +64,13 @@ RESERVE_STEP = 250
 # over the whole path: the last segment's text after its last dot, when that dot is
 # neither the segment's first nor its last character.
 EXT_RE = r"(?s)^(?:.*/)?[^/]+\.([^./]+)$"
+# `escaped_len` of a path in SQL, from RE2 classes over its code points: its length, plus 1
+# for each character that escapes to 2 (a quote, a backslash, \b \f \n \r \t), plus 5 for
+# each other one outside printable ASCII (`\uXXXX`), plus 6 more for each past U+FFFF (a
+# surrogate pair, 12 in all).
+ESCAPES_TO_TWO_RE = r'["\\\x08\x0c\n\r\t]'
+ESCAPES_SHORT_RE = r"[ -~\x08\x0c\n\r\t]"
+ASTRAL_RE = r"[\x{10000}-\x{10FFFF}]"
 
 Mode = Literal["full", "outline", "left_out"]
 Reason = Literal["budget", "unreadable"]
@@ -103,6 +110,14 @@ def budget_for(token_budget: int | None, *, mcp: bool) -> Budget:
     effective = min(math.floor(budget * MCP_FILL), MCP_EFFECTIVE_MAX)
     clamped = effective < math.floor(requested * MCP_FILL)
     return Budget(requested, budget, MCP_FILL, effective, clamped, MCP_REPLY_MAX_CHARS)
+
+
+def largest_budget(budget: Budget) -> Budget:
+    """The largest budget of `budget`'s transport. The reply's own fields costed with its
+    numbers cost the same at every budget of the transport, so the least budget
+    `minimum_budget` names for them still holds once it is sent."""
+    mcp = budget.max_chars is not None
+    return budget_for(MCP_MAX if mcp else HTTP_MAX, mcp=mcp)
 
 
 def outline_rows_max(budget: Budget) -> int:
@@ -403,22 +418,30 @@ def summary(
     return text + "."
 
 
-def summary_bound(scope: Scope, budget: Budget, files: Sequence[FilePlan]) -> str:
-    """The longest summary `fit` can write for these files: every clause, each count at
-    its largest, each path as long as the longest escaped path of the scope. Its cost
-    bounds the real summary's in compact and in ASCII-escaped JSON alike."""
-    n = len(files)
-    widest = "x" * max(escaped_len(f.path) for f in files)
+def summary_bound(prefix: str, budget: Budget, *, files: int, tokens: int, widest: int) -> str:
+    """The longest summary `fit` can write for `files` files under `prefix` of `tokens`
+    estimated tokens whose longest escaped path is `widest` characters, at any budget of
+    `budget`'s transport. It reads only what a count knows of a scope, so a count's `fits`
+    and a bundle's room for its own fields agree. Every clause, each number at its
+    largest (the transport's largest budget, a unit for every declaration row that budget
+    reads, fan-in counted for FAN_IN_UNITS_MAX of them, EXPECTED_OUTPUT_WIDEST
+    expected-output files), each path `widest` characters long. Its cost bounds the real
+    summary's in compact and in ASCII-escaped JSON alike."""
+    largest = largest_budget(budget)
+    units, path = outline_rows_max(largest), "x" * widest
+    scope = Scope(
+        prefix, files, tokens, EXPECTED_OUTPUT_WIDEST, True, (FAN_IN_UNITS_MAX, units), path
+    )
     return summary(
         scope,
-        budget,
-        full=n,
-        outline=n,
-        bodies=sum(len(f.units) for f in files),
-        left=n,
-        unread=n,
-        first=widest,
-        child=widest,
+        largest,
+        full=files,
+        outline=files,
+        bodies=units,
+        left=files,
+        unread=files,
+        first=path,
+        child=path,
     )
 
 

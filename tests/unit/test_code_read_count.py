@@ -7,13 +7,15 @@ import itertools
 import math
 import re
 from pathlib import PurePosixPath
+from typing import Any
 
 import pytest
 
 from server.code.domain import bundle, units
 from server.code.domain.extract.lang_reference import REFERENCE_LANG
 from server.code.domain.units import CHARS_PER_TOKEN, rate_table
-from tests.unit.test_code_read_bundle import World, install
+from server.core.errors import ValidationError
+from tests.unit.test_code_read_bundle import HEAD, Env, World, install
 
 NAMES = [
     "a.py",
@@ -80,11 +82,14 @@ def test_a_files_estimate_is_the_statements_formula(name: str, size: int) -> Non
     assert bundle.file_cost_estimate(path, size) == _sql_cost(path, size)
 
 
-def _scope(world: World, children: int, files_each: int, size: int, root: str = "s/") -> None:
+def _scope(
+    world: World, children: int, files_each: int, size: int, root: str = "s/", *, top: bool = True
+) -> None:
     for c in range(children):
         for i in range(files_each):
             world.add(f"{root}c{c:03}/f{i}.py", "x" * (size - 1) + "\n")
-    world.add(f"{root}top.py", "x = 1\n")
+    if top:
+        world.add(f"{root}top.py", "x = 1\n")
     world.add(f"{root}expected.txt", "out\n", lang=REFERENCE_LANG)
 
 
@@ -106,6 +111,7 @@ def test_counts_sum_the_scope_by_child(monkeypatch: pytest.MonkeyPatch) -> None:
         ("s/", 1),
     ]
     assert counts.children_more == 0 and counts.budget == 16_000 and counts.fits
+    assert out.as_of == {"commit": HEAD, "branch": "main", "status": "fresh"}
     assert env.traces[-1]["route"] == "prefix_count"
 
 
@@ -149,32 +155,59 @@ def test_a_count_is_cached_apart_from_the_bundle(monkeypatch: pytest.MonkeyPatch
     assert out.bundle is not None and out.counts is None
 
 
+def _outcome(env: Env, **args: Any) -> str:
+    """What a bundle answers: every file whole, not, or a refusal of its budget."""
+    try:
+        out = env.call(**args)
+    except ValidationError:
+        return "refused"
+    assert out.bundle is not None
+    whole = all(f.mode == "full" for f in out.bundle.files) and not out.bundle.left_out_count
+    return "whole" if whole else "partial"
+
+
+BOTH = {"whole", "partial"}
+
+
 @pytest.mark.parametrize("mcp", [False, True])
 @pytest.mark.parametrize(
-    ("root", "sizes"),
+    ("root", "token_budget", "layout", "sizes", "outcomes"),
     [
-        ("s/", range(1_200, 2_400, 23)),
+        ("s/", 4_000, (2, 3, True), range(1_200, 2_400, 23), (BOTH, BOTH)),
         # A summary of every file whole longer than SUMMARY_PLAN_CHARS: the reserve both
         # sides take grows with it. A step of 3 bytes is under a token a file.
-        ("p" * 497 + "/", range(400, 1_900, 3)),
+        ("p" * 497 + "/", 4_000, (2, 3, True), range(400, 1_900, 3), (BOTH, BOTH)),
+        # The least budget and one file, the bundle's own fields costed at their widest:
+        # beside a 251-character path they leave no room, so the bundle is refused and the
+        # count does not fit; beside a 51-character one the file fits over HTTP until it
+        # outgrows the budget.
+        ("q" * 240 + "/", 500, (1, 1, False), range(1, 700, 7), ({"refused"}, {"refused"})),
+        ("q" * 40 + "/", 500, (1, 1, False), range(1, 700, 7), (BOTH, {"refused"})),
     ],
 )
 def test_fits_agrees_with_the_bundle_at_the_edge(
-    monkeypatch: pytest.MonkeyPatch, mcp: bool, root: str, sizes: range
+    monkeypatch: pytest.MonkeyPatch,
+    mcp: bool,
+    root: str,
+    token_budget: int,
+    layout: tuple[int, int, bool],
+    sizes: range,
+    outcomes: tuple[set[str], set[str]],
 ) -> None:
     # The files are lines of ASCII "x", which escape within the estimate's 1.08.
-    answers = set()
+    seen = set()
     for size in sizes:
         world = World()
-        _scope(world, 2, 3, size, root)
+        children, files_each, top = layout
+        _scope(world, children, files_each, size, root, top=top)
         env = install(monkeypatch, world)
-        counts = env.call(mcp=mcp, prefix=root, count_only=True, token_budget=4_000).counts
-        out = env.call(mcp=mcp, prefix=root, token_budget=4_000)
-        assert counts is not None and out.bundle is not None
-        whole = all(f.mode == "full" for f in out.bundle.files) and not out.bundle.left_out_count
-        assert whole is counts.fits, size
-        answers.add(whole)
-    assert answers == {True, False}
+        args = {"mcp": mcp, "prefix": root, "token_budget": token_budget}
+        counts = env.call(**args, count_only=True).counts
+        assert counts is not None
+        outcome = _outcome(env, **args)
+        assert (outcome == "whole") is counts.fits, size
+        seen.add(outcome)
+    assert seen == outcomes[mcp]
 
 
 def test_a_scope_past_2000_files_never_fits(monkeypatch: pytest.MonkeyPatch) -> None:
