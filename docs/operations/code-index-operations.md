@@ -1684,17 +1684,18 @@ reads the tier current. A delta refused from a retried module's base holds that
 module's run only: the window's modules still run and the watermark moves on. Each
 refused run is held at its target; a pass with several holds runs the rest. A held
 module is still owed, and the unreachable modules of its pass stay owed with it, running
-again on every pass until it builds. The watermark moves past the changes of a module the pass did not build (failed,
-unreachable or held), so each changed Go file of that module that holds compiler rows
-(in a full run, or when the window changed the module's own `go.mod` or `go.sum`, each
-file of the module that does) is marked stale, as a skipped document is, and answers name
-it in `scip_stale_files`. The mark ends when a delta of the module applies the file, or
-when a later run from the same base builds the module (a retry, including one whose window
-reverted the change). A window that changes a module's own `go.mod` or `go.sum` builds the
-module and applies every file of it, even with no Go file changed, since a dependency's
-version can move any of its edges. An unreachable module that no failed or held module
-keeps owed is not retried, so once its dependency can be fetched, the files
-it left marked stay so until each changes again or a full run of the tier applies it.
+again on every pass until it builds. The watermark moves past the changes of a module
+the pass did not build (failed, unreachable or held), so each changed Go file of that
+module that holds compiler rows (in a full run, or when the window changed the module's
+own `go.mod` or `go.sum`, each file of the module that does) is marked stale, as a
+skipped document is, and answers name it in `scip_stale_files`. The mark ends when a
+delta of the module applies the file, or when a later run from the same base builds the
+module (a retry, including one whose window reverted the change). A window that changes
+a module's own `go.mod` or `go.sum` builds the module and applies every file of it, even
+with no Go file changed, since a dependency's version can move any of its edges. An
+unreachable module that no failed or held module keeps owed is not retried, so once its
+dependency can be fetched, the files it left marked stay so until each changes again or
+a full run of the tier applies it.
 The next pass runs in full once the watermark is gone:
 `DELETE FROM loom.code_index_state WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'scip_commit_go'`.
 Deleting the marks instead would let the module's old edges read as current. The delete
