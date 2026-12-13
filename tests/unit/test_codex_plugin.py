@@ -278,7 +278,7 @@ def test_codex_page_override_carries_the_shipped_helper_and_tool_limits() -> Non
     override = tomllib.loads(block.group(1))["mcp_servers"]["loom"]
     entry = json.loads((CODEX / ".mcp.json").read_text())["mcpServers"]["loom"]
     assert override["http_headers_helper"] == entry["http_headers_helper"]
-    assert override["tools"] == codex_tool_limits()
+    assert override["tools"] == entry["tools"]
 
 
 def test_the_mcp_clients_page_appends_the_tables_the_install_appends() -> None:

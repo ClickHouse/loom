@@ -87,8 +87,8 @@ def test_the_coding_listing_hints_every_long_reply_tool():
     assert set(LARGE_REPLY_TOOLS) <= names
 
 
-# Listed code tools whose replies fit the client's default output limit; one that pages to
-# MCP_REPLY_MAX_CHARS joins LARGE_REPLY_TOOLS instead (see the assert message).
+# Listed code tools left at the client's default output limit: their replies are not paged
+# to MCP_REPLY_MAX_CHARS.
 DEFAULT_LIMIT_CODE_TOOLS = {
     "loom_code_ask",
     "loom_code_bisect_candidates",
