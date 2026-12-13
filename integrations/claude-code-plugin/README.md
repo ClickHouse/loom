@@ -556,7 +556,7 @@ claude plugin update clickhouse-loom@loom
 ```
 
 An install listed as `loom@loom` gets no updates; replace it with
-`claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=<endpoint>"`, adding `--config token=…` if one was set: options are stored per plugin id. If your organization's managed settings keep `clickhouse-loom@loom` off, ask whoever sets them to turn it on first: the move would leave no plugin.
+`claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=<endpoint>"`, with a `--config` for each other option that was set, `token=…` included: the uninstall deletes the plugin's options. If your organization's managed settings keep `clickhouse-loom@loom` off, ask whoever sets them to turn it on first: the move would leave no plugin.
 
 That's it — the hooks wire themselves (Claude Code injects `${CLAUDE_PLUGIN_ROOT}`;
 no `settings.json` editing). All you supply is a **writer token**: export

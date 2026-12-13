@@ -497,7 +497,7 @@ def test_a_loom_at_loom_install_is_told_to_reinstall(tmp_path: Path, ids: list[s
         "Fix: `claude plugin marketplace update loom && claude plugin uninstall loom@loom "
         "&& claude plugin install clickhouse-loom@loom "
         '--config "server_url=https://loom.test/mcp?toolset=coding&schema_profile=plugin"`, '
-        "adding `--config token=…` if one was set."
+        "with a `--config` for each other option that was set, `token=…` included."
     )
     # A disabled loom@loom does not load. With nothing else installed the
     # doctor says so; clickhouse-loom@loom beside it still counts.
@@ -835,8 +835,8 @@ def test_codex_wiring_is_read_from_config_toml_and_the_plugin_cache(tmp_path: Pa
     checks = dc.codex_checks(tmp_path, "https://loom.test")
     g = _grades(checks)
     assert g["client:codex:mcp"] == "PASS"
-    assert g["client:codex:plugin"] == "WARN" and "codex plugin add loom@loom" in _detail(
-        checks, "client:codex:plugin"
+    assert g["client:codex:plugin"] == "WARN" and _detail(checks, "client:codex:plugin").endswith(
+        "Fix: `codex plugin marketplace add ClickHouse/loom && codex plugin add loom@loom`."
     )
     (tmp_path / ".codex" / "config.toml").write_text(
         '[plugins."loom@loom"]\nenabled = true\n'
@@ -893,6 +893,10 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
     disabled = _grades(dc.codex_checks(tmp_path, "https://loom.test"))
     assert disabled["client:codex:mcp"] == "WARN"
     assert disabled["client:codex:plugin"] == "WARN"
+    # Installed but disabled: its marketplace is there, and the add alone turns it on.
+    assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:plugin").endswith(
+        "Fix: `codex plugin add loom@loom`."
+    )
 
     # Codex replaces the bundled entry whole when the user configures loom.
     config.write_text(

@@ -834,17 +834,18 @@ def codex_checks(
                 "[mcp_servers.loom] for a different server.",
             )
         )
-    plugin = codex_plugin_enabled(text) and any(
-        p.is_dir() for p in _codex_plugin_cache(home).glob("*")
-    )
+    cached = any(p.is_dir() for p in _codex_plugin_cache(home).glob("*"))
+    # A cached copy came from its marketplace, which is added already; the
+    # add alone turns a disabled plugin on.
+    add = "" if cached else "codex plugin marketplace add ClickHouse/loom && "
     out.append(
         ("client:codex:plugin", PASS, "the loom plugin (hooks + skills) is present")
-        if plugin
+        if codex_plugin_enabled(text) and cached
         else (
             "client:codex:plugin",
             WARN,
             "the loom plugin is not installed or enabled: no hooks, no primer, no capture. "
-            "Fix: `codex plugin marketplace add ClickHouse/loom && codex plugin add loom@loom`.",
+            f"Fix: `{add}codex plugin add loom@loom`.",
         )
     )
     return out
@@ -1246,8 +1247,6 @@ def _claude_move(
     whoever sets them comes first."""
     reinstall = _claude_reinstall(plugin_id, endpoint)
     off_in = _claude_managed_off(home, project, env, "clickhouse-loom@loom")
-    # Options are stored per plugin id: a token given as one is given again.
-    reinstall += ", adding `--config token=…` if one was set"
     if off_in is None:
         return f"Fix: {reinstall}."
     return (
@@ -1338,12 +1337,14 @@ def _claude_install(endpoint: str) -> str:
 def _claude_reinstall(plugin_id: str, endpoint: str = "<endpoint>") -> str:
     """The command that replaces `plugin_id`. Installing `clickhouse-loom@loom`
     beside a `loom@loom` that still loads runs both, so the old id is removed first, and a
-    marketplace cloned before it listed `clickhouse-loom` is refreshed. Options
-    are stored per plugin id, so `server_url` is given again."""
+    marketplace cloned before it listed `clickhouse-loom` is refreshed. The
+    uninstall deletes the plugin's options, its token included, so `server_url`
+    is given again and so is each other option that was set."""
     return (
         "`claude plugin marketplace update loom && claude plugin uninstall "
         f"{plugin_id} && claude plugin install clickhouse-loom@loom "
-        f'--config "server_url={endpoint}"`'
+        f'--config "server_url={endpoint}"`, with a `--config` for each other option '
+        "that was set, `token=…` included"
     )
 
 
