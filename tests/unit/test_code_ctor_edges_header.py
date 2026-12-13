@@ -497,7 +497,6 @@ class _Repo:
 @pytest.fixture(autouse=True)
 def _fresh_cache() -> None:
     ingest_headers._header_cache.clear()
-    ingest_headers._sibling_includes.clear()
 
 
 async def test_header_context_reads_the_sibling_first_and_stops_when_nothing_is_left() -> None:

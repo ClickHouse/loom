@@ -11,7 +11,7 @@ import { toast, toastError } from "../../components/Toast";
 import { ListTime, SectionHeading } from "../../components/ui";
 import { RowMenu } from "../../components/ui/RowMenu";
 import { useIdentity } from "../../lib/state";
-import { kindLabel } from "./SuiteCase";
+import { kindLabel } from "../../lib/suiteCaseWords";
 import { originLists } from "./SuiteCaseForm";
 
 const HEADERS = [

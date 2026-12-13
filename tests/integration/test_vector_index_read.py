@@ -21,7 +21,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration import _vector_index
+from tests.integration import _in_process, _vector_index
 from tests.integration._resources import past_rate_limit, unique_org
 
 pytestmark = pytest.mark.oldest_clickhouse
@@ -74,10 +74,13 @@ class _Namespace:
 
     async def indexed(self) -> None:
         """Sixty documents under an index that is ready."""
-        await _vector_index.set_method(self.org, NS)
+        async with _in_process.stores():
+            await _vector_index.set_method(self.org, NS)
         added = await self.op("knowledge.bulk_add", entries=_documents())
         assert len(added["written"]) == len(ANIMALS) * len(PLACES), added
-        state = await _vector_index.build_until_ready(self.org, NS, model=added["embedding_model"])
+        model = added["embedding_model"]
+        async with _in_process.stores():
+            state = await _vector_index.build_until_ready(self.org, NS, model=model)
         assert state.detail["rows"] == len(ANIMALS) * len(PLACES), state.detail
 
 

@@ -40,13 +40,13 @@
 // Stdout is exactly one JSON object; nothing else is written.
 import { isAbsolute } from "node:path";
 import { ensureCredential } from "../lib/first-session.mjs";
+import { hookClient } from "../lib/hook-client.mjs";
 import {
   agentMode,
   claudeEntryInUse,
   envNumber,
   envSwitch,
   gitToplevel,
-  hookClient,
   loomConfigPath,
   planeEnabled,
   readConfigFile,
@@ -59,12 +59,12 @@ import {
 import { claudeEndpoint, claudeEndpointOrNull } from "../lib/mcp-endpoint.mjs";
 import { entryIsFixed, projectContextOn, repoContextOn } from "../lib/plugin-options.mjs";
 import { CONTEXT_WAIT_MS, projectReceiptKey, sessionProject } from "../lib/mcp-project.mjs";
-import { noteHeaderScope, readCache, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
+import { noteHeaderScope, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
 
 /** Bound for the helper's own lookup when the cache is empty: Claude Code
- *  waits on this process for the headers, so it is shorter than the shunt's.
- *  A miss costs only the header — the primer's scope line and the
- *  next shunt decision still carry the namespace. */
+ *  waits on this process for the headers, so it is shorter than
+ *  LOOM_SHUNT_RESOLVE_TIMEOUT_MS. A miss costs only the header: the primer's
+ *  scope line still carries the namespace. */
 export const HELPER_LOOKUP_MS = 2500;
 
 /** The entry's calls are the agent's own tool calls, with or without a token. */
@@ -89,8 +89,10 @@ export function loadingHeader(env = process.env) {
 }
 
 /** The session's indexed repository for the project directory `dir`: the
- *  shared cache, else one bounded lookup (which also fills the cache, and
- *  which the session's first hook shares when it asks in the same instant).
+ *  shared cache (`resolveIndexedRepo`: an unanswered lookup only when it had
+ *  HELPER_LOOKUP_MS or longer), else one bounded lookup (which also fills the
+ *  cache, and which the session's first hook shares when it asks in the same
+ *  instant).
  *  Outside a checkout the repository named by LOOM_CODE_REPO / `code_repo`
  *  stands in; null when there is neither, without a token, in memory mode,
  *  or when disabled. */
@@ -103,7 +105,7 @@ export async function checkoutScope(dir = process.cwd(), { env = process.env, to
   const opts = { env, token, timeoutMs: HELPER_LOOKUP_MS, consumer: "claude-code-mcp-headers" };
   if (post) opts.post = post;
   // The cached answer is the one this server gave this token.
-  return token ? readCache(key, undefined, undefined, { token }) || (await resolveIndexedRepo(root, opts)) : null;
+  return token ? resolveIndexedRepo(root, opts) : null;
 }
 
 /** The token of a first-session sign-up, "" when none happened. */

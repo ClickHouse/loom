@@ -468,6 +468,7 @@ async def vector_search_trace(
             e.content_excerpt  AS content_excerpt,
             e.status           AS status,
             e.version          AS version,
+            e.content_sha256   AS content_sha256,
             e.agent            AS agent,
             e.user_id          AS user_id,
             e.session_id       AS session_id,
@@ -491,6 +492,7 @@ async def vector_search_trace(
             entity_boost=float(r["entity_boost"]),
             rank_score=float(r["rank_score"]),
             version=int(r["version"]),
+            content_sha256=hash_text(r.get("content_sha256")),
             identity=row_identity(r),
         )
         for r in rows

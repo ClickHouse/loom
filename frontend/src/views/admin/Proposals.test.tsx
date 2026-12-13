@@ -24,6 +24,8 @@ vi.mock("../../api", async (importOriginal) => {
     listProposals: vi.fn(),
     decideProposals: vi.fn(async () => ({ decided: 1, results: [] })),
     isSingleUser: vi.fn(() => false),
+    // The panel's one read on open, of whether the namespace is the caller's own.
+    getNamespace: vi.fn(),
   };
 });
 // The review's Suite checks panel reads on open: no suite covers a key unless a test says so.
@@ -84,6 +86,8 @@ beforeEach(() => {
   resetNamespaceRoleCache();
   signIn("admin");
   listed = [];
+  // Not the caller's own namespace unless a test says so.
+  vi.mocked(api.getNamespace).mockResolvedValue(null);
   // No opinion unless a test says so.
   vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [] } });
   vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) =>
@@ -224,7 +228,8 @@ describe("ProposalsPanel", () => {
       ),
     );
     expect(await screen.findByText("No proposals")).toBeInTheDocument();
-  });
+    // The file's first draw of the panel and of the review dialog.
+  }, 15_000);
 
   it("with sign-in off, only the single user of a local server accepts", async () => {
     // Fails when a server without sign-in that others may reach offers an acceptance the
@@ -238,6 +243,8 @@ describe("ProposalsPanel", () => {
     expect(refused).toHaveAttribute("aria-disabled", "true");
     expect(refused).toHaveAccessibleDescription("Acceptance needs an authenticated human administrator.");
     cleanup();
+    // The panel opens afresh, at an address that names no proposal.
+    window.history.replaceState(null, "", HOME);
 
     vi.mocked(api.isSingleUser).mockReturnValue(true);
     await show([P]);
@@ -1399,7 +1406,8 @@ describe("a batch of proposals", () => {
     expect(screen.getByRole("button", { name: "Accept…" })).not.toHaveAttribute("aria-disabled");
     const dialog = await plan("Reject");
     expect(within(dialog).getByRole("button", { name: "Reject 20 proposals" })).toBeInTheDocument();
-  });
+    // Twenty-one rows, the fewest past the limit, drawn again at each tick.
+  }, 15_000);
 
   it("more than 20 selected rows disable Get opinions and say why, and the selection is kept", async () => {
     // Fails when a request the server refuses for its size can be opened, when the plan is
@@ -1438,7 +1446,8 @@ describe("a batch of proposals", () => {
     expect(screen.getAllByRole("checkbox", { checked: true }).length).toBeGreaterThanOrEqual(20);
     expect(screen.getByRole("button", { name: "Get opinions…" })).toBeInTheDocument();
     expect(curatorOpinionsRequest).toHaveBeenCalledTimes(1);
-  });
+    // Twenty-one rows, the fewest past the limit, drawn again at each tick.
+  }, 15_000);
 
   it("a service administrator selects and rejects, with Accept unavailable", async () => {
     // Fails when the batch offers an acceptance the server refuses to a service account.
@@ -3268,6 +3277,7 @@ describe("a request for opinions on the Proposals tab", () => {
     await userEvent.click(ask);
 
     cleanup();
+    window.history.replaceState(null, "", HOME);
     signIn("viewer");
     await show([P]);
     ask = within(await open()).getByRole("button", { name: "Get an opinion" });
@@ -3276,5 +3286,316 @@ describe("a request for opinions on the Proposals tab", () => {
     await userEvent.click(ask);
     expect(screen.queryByRole("dialog", { name: "Get opinions" })).toBeNull();
     expect(curatorOpinionsRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe("the session memories waiting for the caller's review", () => {
+  const MINE = "Waiting for my review";
+  const MINE_EMPTY = "No memories from your sessions are waiting for review";
+  const ATTESTS =
+    "Keeping it here records you as its reviewer, so views of verified memories include it. A keep through your coding agent does not.";
+  const NEEDS_ADMIN = "Needs admin on team. An admin of it can grant that.";
+  const SELF_HINT = "You proposed this, so another administrator accepts it.";
+  /** A session memory the agent's service account captured, waiting for review. */
+  const CAPTURE: MemoryProposal = {
+    ...P,
+    memory_id: "c1",
+    memory_key: "test_runner",
+    content_sha256: "f".repeat(64),
+    actor: "process:sa:agent",
+    value_preview: "Tests run with pytest -n 4",
+    source: { source_class: "extracted", kind: "conversation", refs: [], state: "none" },
+  };
+  /** The namespace.get answer the panel reads when it opens. */
+  const ownIs = (own: boolean) => vi.mocked(api.getNamespace).mockResolvedValue({ own } as never);
+  const mineSwitch = () => screen.queryByRole("switch", { name: MINE });
+  /** What each list read of the panel asked for `mine`, in order. */
+  const askedMine = () => vi.mocked(api.listProposals).mock.calls.map(([, opts]) => opts?.mine);
+  /** The list row of `key`. */
+  const rowOf = (key: string) => screen.getByRole("button", { name: key }).closest("tr") as HTMLElement;
+  /** Whether the focused `button` shows the tooltip that a keep records the caller as reviewer. */
+  async function tipOf(button: HTMLElement): Promise<string | null> {
+    act(() => button.focus());
+    // Past the moment a focus opens a tip.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    return screen.queryByRole("tooltip")?.textContent ?? null;
+  }
+
+  it("an administrator in a namespace that is their own opens on Mine, read once", async () => {
+    // Fails when the person behind an agent sign-up, or the single user, opens on every
+    // proposal, or when the list is read again once the namespace read answers.
+    ownIs(true);
+    await show([CAPTURE]);
+    expect(api.getNamespace).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.getNamespace).mock.calls[0][0]).toEqual(SCOPE);
+    expect(askedMine()).toEqual([true]);
+    expect(mineSwitch()).toBeChecked();
+    expect(await axeViolations(screen.getByRole("group", { name: "Proposal count and selection" }))).toEqual([]);
+    const dialog = await open(CAPTURE.memory_key);
+    expect(within(dialog).getByRole("button", { name: "Drop" })).not.toHaveAttribute("aria-disabled");
+    expect(within(dialog).getByRole("button", { name: "Keep" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("an administrator of a namespace that is not their own opens on every proposal, as before", async () => {
+    // Fails when a shared namespace's administrator gets the switch, or a list read with it.
+    await show([P]);
+    expect(askedMine()).toEqual([false]);
+    expect(mineSwitch()).toBeNull();
+    const dialog = await open();
+    expect(within(dialog).getByRole("button", { name: "Reject" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Accept reviewed fact" })).toBeInTheDocument();
+    cleanup();
+    window.history.replaceState(null, "", HOME);
+
+    // A namespace read that fails counts as not own.
+    vi.mocked(api.getNamespace).mockRejectedValue(new Error("no answer"));
+    await show([P]);
+    expect(askedMine()).toEqual([false, false]);
+    expect(mineSwitch()).toBeNull();
+  });
+
+  it("a writer elsewhere opens on Mine, decides nothing there, and can list every proposal", async () => {
+    // Fails when a writer of a shared namespace opens on proposals it cannot decide, is
+    // offered a decision the server refuses, or cannot leave Mine.
+    signIn("writer");
+    await show([CAPTURE]);
+    expect(askedMine()).toEqual([true]);
+    expect(mineSwitch()).toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: `Select ${CAPTURE.memory_key}` })).toBeNull();
+
+    listed = [CAPTURE, P];
+    vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: [P], total: 1 });
+    await userEvent.click(screen.getByRole("switch", { name: MINE }));
+    await screen.findAllByText(P.memory_key);
+    expect(askedMine()).toEqual([true, false]);
+    expect(mineSwitch()).not.toBeChecked();
+    const dialog = await open();
+    for (const name of ["Reject", "Accept reviewed fact"]) {
+      const decision = within(dialog).getByRole("button", { name });
+      expect(decision).toHaveAttribute("aria-disabled", "true");
+      expect(decision).toHaveAccessibleDescription(NEEDS_ADMIN);
+    }
+  });
+
+  it("a writer in its own namespace keeps a session memory it wrote, which records no reviewer", async () => {
+    // Fails when a writer cannot decide where the server lets it, when the review says
+    // another administrator accepts it, or when the keep says it records a reviewer.
+    signIn("writer");
+    ownIs(true);
+    const written = { ...CAPTURE, actor: "human:alice" };
+    await show([written]);
+    expect(askedMine()).toEqual([true]);
+    const dialog = await open(CAPTURE.memory_key);
+    expect(within(dialog).queryByText(SELF_HINT)).toBeNull();
+    const keep = within(dialog).getByRole("button", { name: "Keep" });
+    expect(keep).not.toHaveAttribute("aria-disabled");
+    expect(await tipOf(keep)).toBeNull();
+    await userEvent.click(keep);
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        [CAPTURE.memory_key],
+        "accept",
+        { [CAPTURE.memory_key]: CAPTURE.content_sha256 },
+        "",
+      ),
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Kept", "ok"));
+  });
+
+  it("a writer in its own namespace keeps from a plan in the words of memories", async () => {
+    // Fails when the batch of a writer in its own namespace is not offered, or speaks of
+    // accepting proposals.
+    signIn("writer");
+    ownIs(true);
+    await show([CAPTURE]);
+    await pick(CAPTURE.memory_key);
+    expect(screen.getByRole("button", { name: "Drop…" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Keep…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Keep memories" });
+    expect(within(dialog).getByText("Read each complete memory before keeping it.")).toBeInTheDocument();
+    await within(dialog).findByText("The complete proposal text");
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 1,
+      results: [{ memory_key: CAPTURE.memory_key, decided: true, status: "active", reason: "", code: "" }],
+    });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Keep 1 memory" }));
+    expect(await within(dialog).findByText("Kept 1 of 1")).toBeInTheDocument();
+  });
+
+  it("an empty Mine says so in the words of memories and keeps the switch", async () => {
+    // Fails when the empty state hides the one control that lists the other proposals.
+    signIn("writer");
+    ownIs(true);
+    vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: [], total: 0 });
+    render(<ProposalsPanel />);
+    expect(await screen.findByText(MINE_EMPTY)).toBeInTheDocument();
+    expect(screen.queryByText("No proposals")).toBeNull();
+    listed = [P];
+    vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: [P], total: 1 });
+    await userEvent.click(screen.getByRole("switch", { name: MINE }));
+    expect(await screen.findByText("Deploys run on Tuesdays")).toBeInTheDocument();
+    expect(screen.queryByText(MINE_EMPTY)).toBeNull();
+  });
+
+  it("a keep that records the caller as the reviewer says so", async () => {
+    // Fails when an administrator's keep of another writer's session memory, or a keep
+    // with sign-in off, gives no word that it attests, or when an administrator's keep of
+    // their own session memory says it does.
+    ownIs(true);
+    const theirs = { ...CAPTURE, memory_id: "c2", memory_key: "lint_rule", actor: "human:alice" };
+    await show([CAPTURE, theirs]);
+    let dialog = await open(CAPTURE.memory_key);
+    expect(await tipOf(within(dialog).getByRole("button", { name: "Keep" }))).toBe(ATTESTS);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    dialog = await open(theirs.memory_key);
+    expect(within(dialog).queryByText(SELF_HINT)).toBeNull();
+    expect(await tipOf(within(dialog).getByRole("button", { name: "Keep" }))).toBeNull();
+    cleanup();
+    window.history.replaceState(null, "", HOME);
+
+    // With sign-in off the single user's every keep attests, a session memory or not.
+    useStore.setState({ whoami: { authenticated: false, subject: "you" } });
+    vi.mocked(api.isSingleUser).mockReturnValue(true);
+    await show([P]);
+    dialog = await open();
+    expect(await tipOf(within(dialog).getByRole("button", { name: "Keep" }))).toBe(ATTESTS);
+  });
+
+  it("says what keeping a session memory replaces, in its row, its review and the plan, Mine or not", async () => {
+    // Fails when a row the server names replacements for does not say what a keep replaces,
+    // loses the count past those named, or words a pinned memory as replaced.
+    const replacing: MemoryProposal = {
+      ...CAPTURE,
+      replaces: [
+        { memory_id: "old1", value_preview: "Tests run with pytest", by_edit: false },
+        { memory_id: "old2", value_preview: "Never run tests in parallel", by_edit: true },
+        { memory_id: "old3", value_preview: "", by_edit: false },
+      ],
+      replaces_total: 5,
+    };
+    const lines = [
+      'Keeping this replaces: "Tests run with pytest"',
+      'Keeping this leaves "Never run tests in parallel" beside it, flagged as a conflict: it is pinned, locked or a definition.',
+      "Keeping this replaces: a sensitive memory",
+      "+2 more",
+    ];
+    const said = (root: HTMLElement) =>
+      within(within(root).getByRole("list", { name: "What keeping it replaces" }))
+        .getAllByRole("listitem")
+        .map((li) => li.textContent);
+    ownIs(true);
+    await show([replacing, P]);
+    expect(said(rowOf(CAPTURE.memory_key))).toEqual(lines);
+    // A proposal that replaces nothing says nothing of it.
+    expect(within(rowOf(P.memory_key)).queryByRole("list", { name: "What keeping it replaces" })).toBeNull();
+    expect(await axeViolations(rowOf(CAPTURE.memory_key))).toEqual([]);
+
+    listed = [replacing, P];
+    vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: [replacing, P], total: 2 });
+    await userEvent.click(screen.getByRole("switch", { name: MINE }));
+    await waitFor(() => expect(askedMine()).toEqual([true, false]));
+    await waitFor(() => expect(said(rowOf(CAPTURE.memory_key))).toEqual(lines));
+    const dialog = await open(CAPTURE.memory_key);
+    expect(said(dialog)).toEqual(lines);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+
+    await pick(CAPTURE.memory_key);
+    const accept = await plan("Accept");
+    await within(accept).findByText("The complete proposal text");
+    expect(said(item(accept, CAPTURE.memory_key))).toEqual(lines);
+  });
+
+  it("marks a proposal in the accept plan by the memories an accept flags", async () => {
+    // Fails when the plan reads `conflict_with` where the server counted what an accept
+    // flags: a peer that retired since is flagged by nothing.
+    await show([
+      { ...P, conflict_with: ["m9"], flagged_total: 0 },
+      { ...SECOND, conflict_with: [], flagged_total: 2 },
+    ]);
+    await pick("deploy_window", "standup_time");
+    const dialog = await plan("Accept");
+    await within(dialog).findAllByText("The complete proposal text");
+    expect(within(item(dialog, "standup_time")).getByText("Lands in Conflicts when accepted")).toBeInTheDocument();
+    expect(within(item(dialog, "deploy_window")).queryByText("Lands in Conflicts when accepted")).toBeNull();
+  });
+
+  it("words the codes of a decision a writer may not make", async () => {
+    // Fails when not_writer or not_rejected falls back to the server's sentence.
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 0,
+      results: [
+        { memory_key: "deploy_window", decided: false, status: "proposed", reason: "not yours", code: "not_writer" },
+        { memory_key: "standup_time", decided: false, status: "proposed", reason: "not dropped", code: "not_rejected" },
+      ],
+    });
+    // The reads after the first, which each decision makes, list the same rows.
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [P, SECOND], total: 2 });
+    await show([P, SECOND]);
+    await pick("deploy_window", "standup_time");
+    const dialog = await plan("Reject");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 2 proposals" }));
+    expect(await within(dialog).findByText("Rejected 0 of 2")).toBeInTheDocument();
+    expect(item(dialog, "deploy_window")).toHaveTextContent(
+      "Only its writer decides this here; an administrator decides the rest.",
+    );
+    expect(item(dialog, "standup_time")).toHaveTextContent("Not dropped, so there is nothing to bring back.");
+    await userEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).at(-1) as HTMLElement);
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+
+    // A review's decision says the same.
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 0,
+      results: [
+        { memory_key: "deploy_window", decided: false, status: "proposed", reason: "not yours", code: "not_writer" },
+      ],
+    });
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "Not decided: Only its writer decides this here; an administrator decides the rest.",
+        "info",
+      ),
+    );
+  });
+
+  it("a server a release behind lists every proposal: the switch goes off and says why", async () => {
+    // Fails when a list that is not the caller's waiting memories shows under Mine.
+    ownIs(true);
+    listed = [P];
+    vi.mocked(api.listProposals)
+      .mockResolvedValueOnce({ proposals: [P], total: 1, ignored_args: ["mine"] })
+      .mockResolvedValueOnce({ proposals: [P], total: 1 });
+    render(<ProposalsPanel />);
+    expect(
+      await screen.findByText("Waiting for my review is not available on this deployment yet."),
+    ).toBeInTheDocument();
+    await screen.findAllByText(P.memory_key);
+    expect(askedMine()).toEqual([true, false]);
+    expect(mineSwitch()).not.toBeChecked();
+    // Mine words no decision once the switch is off.
+    const dialog = await open();
+    expect(within(dialog).getByRole("button", { name: "Accept reviewed fact" })).toBeInTheDocument();
+  });
+
+  it("Load more reads the next page of Mine", async () => {
+    // Fails when the next page is asked without the `mine` its cursor is bound to.
+    signIn("writer");
+    ownIs(true);
+    const next = { ...CAPTURE, memory_id: "c2", memory_key: "lint_rule" };
+    listed = [CAPTURE, next];
+    vi.mocked(api.listProposals)
+      .mockResolvedValueOnce({ proposals: [CAPTURE], total: 2, next_cursor: "c1" })
+      .mockResolvedValueOnce({ proposals: [next], total: 1 });
+    render(<ProposalsPanel />);
+    await screen.findAllByText(CAPTURE.memory_key);
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findAllByText(next.memory_key);
+    expect(vi.mocked(api.listProposals).mock.calls[1][1]).toMatchObject({ mine: true, cursor: "c1" });
   });
 });

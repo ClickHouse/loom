@@ -131,6 +131,61 @@ def test_comment_block_blocked() -> None:
     assert [i for i, _ in rule_lines(doc)] == [5, 6]
 
 
+# A copy of AGENTS.md that `loom instructions sync` wrote, with AGENTS.md's own learned section.
+_COPY = (
+    "<!-- loom-sync: generated from AGENTS.md (sha256:0123456789ab); edit AGENTS.md, then run "
+    f"loom instructions sync -->\n\n# Rules\n\n{LEARNED}\n{HEADING}\n\n- copied <!-- {M2} -->\n\n"
+    "<!-- loom-sync: end -->\n"
+)
+
+
+def test_generated_block_is_read_and_ends_the_learned_section() -> None:
+    """The client reads a generated block, so its markers and rule lines count, but the
+    learned section ends at its header: a rule added there lands above it, never inside."""
+    doc = parse(f"# App\n\n{LEARNED}\n{HEADING}\n\n- a <!-- {M1} -->\n\n{_COPY}")
+    assert (doc.section, doc.generated, doc.blocked) == ((2, 7), set(range(7, 17)), set())
+    assert [i for i, _, _ in file_markers(doc)] == [5, 14]
+    assert [i for i, _ in rule_lines(doc)] == [5, 14]
+    new, edits = apply(doc, Edits(add=[_ADD]))
+    assert edits == [LineEdit("insert", 7, (_ADD,))]
+    assert new.endswith(f"- a <!-- {M1} -->\n{_ADD}\n\n{_COPY}")
+
+
+def test_section_before_trailing_generated_block() -> None:
+    """A learned section inside the copy is AGENTS.md's: a new one goes above the block."""
+    doc = parse(f"# App\n\n{_COPY}")
+    assert (doc.section, doc.generated_start) == (None, 2)
+    new, _ = apply(doc, Edits(add=[_ADD]))
+    assert new == f"# App\n\n{LEARNED}\n{HEADING}\n\n{_ADD}\n\n{_COPY}"
+
+
+def test_section_before_a_generated_block_with_text_below() -> None:
+    """Text of the file's own below the copy keeps a new section above the copy, where
+    `loom instructions sync` wants every lesson line."""
+    doc = parse(f"# App\n\n{_COPY}\n## Local notes\n")
+    new, _ = apply(doc, Edits(add=[_ADD]))
+    assert new == f"# App\n\n{LEARNED}\n{HEADING}\n\n{_ADD}\n\n{_COPY}\n## Local notes\n"
+
+
+def test_a_generated_block_keeps_its_fences_and_comments_blocked() -> None:
+    """A fenced example in the copy is code, as in its source: no rule, no cited line and no
+    import. A fence the copy leaves open ends at its end marker."""
+    header, end = _COPY.splitlines()[0], "<!-- loom-sync: end -->"
+    copy = (
+        f"{header}\n\n# Rules\n\n```md\n@AGENTS.md\n- fenced <!-- {M1} -->\n```\n"
+        f"<!--\n- commented\n-->\n- copied\n\n```text\nopen\n\n{end}\n"
+    )
+    text = f"# App\n\n{copy}\n- after\n"
+    doc = parse(text)
+    assert doc.generated == set(range(2, 19))
+    assert sorted(doc.blocked) == [6, 7, 8, 9, 10, 11, 12, 15, 16, 17]
+    assert [i for i, _ in rule_lines(doc)] == [13, 20]
+    assert file_markers(doc) == []
+    texts = {"CLAUDE.md": text, "AGENTS.md": "x"}
+    assert default_target(texts, "claude-code") == "CLAUDE.md"
+    assert startup_paths(texts, "claude-code", "CLAUDE.md") == {"CLAUDE.md"}
+
+
 def test_learned_section_bounds() -> None:
     doc = parse(f"# App\n\n{LEARNED}\n{HEADING}\n\n- a <!-- {M1} -->\n\n## Next\nprose\n")
     assert doc.section == (2, 7)

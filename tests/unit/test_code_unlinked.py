@@ -69,7 +69,7 @@ class _World:
         async def readable(org: str, namespaces: set[str]) -> set[str]:
             return namespaces - {"code-secret"}
 
-        async def cursor(name: str) -> str:
+        async def cursor(name: str, *, namespace: str) -> str:
             self.asked["cursors"] = True
             return self.cursors.get(name, "")
 
@@ -82,7 +82,7 @@ class _World:
         monkeypatch.setattr(code_unlinked, "readable_namespaces", readable)
         monkeypatch.setattr(code_unlinked.store, "linkable_of_namespace", served)
         monkeypatch.setattr(code_unlinked.store, "link_states", link_states)
-        monkeypatch.setattr(code_unlinked.link_pass.code, "link_cursor", cursor)
+        monkeypatch.setattr(code_unlinked.code, "link_cursor", cursor)
 
     async def causes(self, keys: Any = None) -> dict[str, list[str]]:
         out = await code_unlinked.unlinked("o", "ns", keys)

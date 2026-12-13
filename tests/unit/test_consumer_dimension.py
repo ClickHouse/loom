@@ -383,6 +383,7 @@ async def test_budget_violation_row_carries_the_consumer(monkeypatch: pytest.Mon
         namespace="n",
         agent="a",
         elapsed_ms=900,
+        loom_ms=900,
         budget_ms=600,
     )
     await _common.emit_budget_violation(
@@ -392,6 +393,7 @@ async def test_budget_violation_row_carries_the_consumer(monkeypatch: pytest.Mon
         namespace="n",
         agent="a",
         elapsed_ms=900,
+        loom_ms=900,
         budget_ms=600,
         consumer="plugin",
     )

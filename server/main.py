@@ -31,8 +31,8 @@ from server.auth.public_url import (
 )
 from server.auth.single_user import bind_http_socket
 from server.code.app.index.repo_modes import repo_umask
-from server.core import org_quota, retirement
 from server.core import readiness as _readiness
+from server.core import retirement
 from server.core.ch import get_client, probe_reader_user
 from server.core.errors import classified
 from server.core.logging_config import configure_logging
@@ -232,11 +232,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         enabled=bool(settings.boot_migrate),
         pending=_migrate_mod.pending_names,
     )
-    if rc != 0:
-        raise RuntimeError(
-            f"schema migrations failed on boot (exit code {rc}); "
-            f"refusing to start workers against an inconsistent schema"
-        )
+    boot.require_migrated(rc, _migrate_mod.FAILED_MIGRATION)
     await boot.require_keeper(ch)
     await boot.require_storage_authority(ch)
     await boot.require_session_protection(ch)
@@ -310,7 +306,6 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         track(task)
     probe_listener = boot.start_probe_listener()
     track(boot.start_runtime_overrides())
-    track(org_quota.start_refresh_loop())
     track(boot.start_transfer_scratch_sweep())
     await probe_reader_user(ch)
     from server.insights.app import analysis as _analysis

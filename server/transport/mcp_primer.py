@@ -304,6 +304,9 @@ _PLUGIN_SKILLS_CLAUSE = (
     ' `loom_op` with `op="skill.get"` loads a listed skill that fits the task and '
     '`op="skill.list"` names them.'
 )
+# The plugin's connection names no branch or lineage (it runs once per connection), so its
+# routine search serves no session or branch note: the agent asks for them.
+_PLUGIN_SCOPED_CLAUSE = " (`include_scoped: true` for notes kept for this task or branch)"
 
 
 def _fenced(text: str) -> str:
@@ -458,19 +461,13 @@ def _loom_rules(
             else ""
         )
         + "\n"
-        "   b. If it returns nothing relevant, fall through to "
-        "native memory / past-conversation context — don't surface "
-        "'not in Loom' as a final answer.\n\n" + _write_rules(tool) + "**5. Defaults.** "
+        "   b. If it returns nothing relevant, say so and answer from this "
+        "conversation.\n\n" + _write_rules(tool) + "**5. Defaults.** "
     )
     tail = (
-        "\n\n**6. Native memory.** Use as fallback when Loom returns "
-        "nothing, or as primary store for Claude-only ephemeral "
-        "scratchpad."
-        + (
-            " For anything cross-tool or shared with teammates, write to Loom."
-            if tool["memory.set"]
-            else ""
-        )
+        "\n\n**6. Durable facts.** Loom holds the durable facts that teammates "
+        "and the user's other tools share"
+        + ("; save them here." if tool["memory.set"] else ".")
         + f"\n\n**7. Using Loom.** {tool['mentor.guide']} returns how to use Loom: "
         "where each kind of state goes and how to read what comes back "
         '(`part: "reference"` lists every plane).'
@@ -645,6 +642,19 @@ _PLUGIN_CODE_SENTENCE = (
 )
 
 
+# The plugin's prompt hook answers every off-record, on-record and no-recall switch that
+# reaches the agent with text that starts `Loom:` or `Loom could not`, under Codex after a
+# lead that asks the agent to relay it. No such text means the hook did not run: Codex
+# runs a plugin hook only once it is trusted, and a plugin older than the switches answers
+# none. The words follow the loom-switch skill body.
+_PLUGIN_SWITCH_SENTENCE = (
+    " If the user types a `loom:` switch (off-record, on-record, no-recall) and Loom has "
+    'not answered it in this context with text starting "Loom:" or "Loom could not", it '
+    "did not take effect: say so; the hooks may be untrusted (`/hooks`) or the plugin is "
+    "too old."
+)
+
+
 def _plugin_instructions(
     toolset: str | None, defaults: dict[str, Any] | None, schema_profile: str | None = None
 ) -> str:
@@ -660,7 +670,8 @@ def _plugin_instructions(
     value) gets that plane's sentence alone. A connection that asks for its schemas
     on demand and is given none upfront (`loads_on_demand`) gets no sentence about
     the code tools, so in code mode it gets no text: the plugin's skill listing and
-    the tool names already say what the index is for."""
+    the tool names already say what the index is for. A memory plane's text also says
+    what a `loom:` switch no hook answered means (`_PLUGIN_SWITCH_SENTENCE`)."""
     tool = _tool_refs(toolset)
     plane = plugin_plane(schema_profile)
     quiet = loads_on_demand(schema_profile) and not upfront_ops(toolset, schema_profile)
@@ -670,10 +681,13 @@ def _plugin_instructions(
     save = tool["memory.set"]
     text = (
         (code + " " if code and plane != "memory" else "")
-        + "`loom_search` recalls saved memory, "
+        + "`loom_search` recalls saved memory"
+        + _PLUGIN_SCOPED_CLAUSE
+        + ", "
         + (f"{save} saves a fact when the user asks, and " if save else "and ")
         + '`loom_op` (`op="help"`) finds other operations.'
         + (_PLUGIN_SKILLS_CLAUSE if tool["skill.get"] else "")
+        + _PLUGIN_SWITCH_SENTENCE
     )
     if defaults and not defaults["namespace"]:
         names = ", ".join(f"`{ns}`" for ns in defaults.get("readable") or [])

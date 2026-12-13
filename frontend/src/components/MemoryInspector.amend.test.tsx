@@ -149,7 +149,7 @@ describe("MemoryInspector correct a past period", () => {
     const form = await screen.findByRole("form", { name: "Correct a past period" });
     // Said before the submit: the current text is kept, and when its start moves.
     expect(form).toHaveTextContent("The current text is kept.");
-    expect(form).toHaveTextContent("its stated start moves to the end of the period");
+    expect(form).toHaveTextContent("or the text has no known start, that start moves to the end of the period");
     expect(await axeViolations(form)).toEqual([]);
     const record = within(form).getByRole("button", { name: "Record correction" });
     expect(record).toBeDisabled();

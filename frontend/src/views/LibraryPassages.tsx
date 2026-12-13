@@ -33,7 +33,8 @@ import { ListRow } from "../components/ui/ListRow";
 import { ListTime } from "../components/ui/ListTime";
 import { ReportProblemButton } from "../flows/ReportProblemButton";
 import { displayLink } from "../lib/displayLink";
-import { andList, parseChTime, relativeTime, truncate } from "../lib/format";
+import { andList, relativeTime, truncate } from "../lib/format";
+import { parseChTime } from "../lib/chTime";
 import {
   type RefusedSearchControl,
   cursorFiltersChanged,

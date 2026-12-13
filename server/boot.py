@@ -453,6 +453,19 @@ async def run_fenced_boot_migrations(
     return rc
 
 
+def require_migrated(rc: int, failed: str) -> None:
+    """Refuse to start after a failed boot migration, naming `failed`, the file the runner
+    stopped on (`migrate.FAILED_MIGRATION`): its own line about that file can scroll out
+    of a log tail."""
+    if rc == 0:
+        return
+    at = f" at {failed}" if failed else ""
+    raise RuntimeError(
+        f"schema migrations failed on boot{at} (exit code {rc}); "
+        "refusing to start workers against an inconsistent schema"
+    )
+
+
 async def _fenced_boot_migrations(
     ch: Any,
     migrate: Callable[[list[str]], int],

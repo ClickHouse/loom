@@ -15,6 +15,7 @@ import {
   conflictsAttention,
   countLabel,
   durableStateDir,
+  endedScopeAttention,
   gapLine,
   markQuestionAsked,
   partialLine,
@@ -22,8 +23,10 @@ import {
   resetShown,
   serverGaps,
   tokensOf,
+  weeklyShownAt,
 } from "../lib/attention.mjs";
 import { namespaceNotices, namespaceStateFrom } from "../lib/recording.mjs";
+import { START_LOST_NOTICE, SWITCHES_NOTICE } from "../lib/session-switches.mjs";
 
 const SCOPE = "https://loom.example|acme|team";
 const NOW = 1_000_000_000_000;
@@ -273,6 +276,57 @@ test("a weekly item folded into Also waiting is not marked as printed", (t) => {
   assert.deepEqual(run({ items: gap, now: NOW + HOUR }).printed, ["gap-embedder"]);
 });
 
+test("ended scoped memories: one weekly line, singular or plural, dated by its since", () => {
+  const since = Date.UTC(2026, 11, 5, 23, 30);
+  const one = endedScopeAttention({ scopedEnded: { count: 1, keys: ["test_policy"] }, since });
+  assert.deepEqual(one, [
+    {
+      slot: 6,
+      key: "scoped-ended",
+      line: '1 session or branch note ended since 5 Dec ("test_policy"); offer to apply one everywhere with loom_op memory.apply_everywhere.',
+      noun: ["ended session or branch note", "ended session or branch notes"],
+      count: 1,
+      weekly: true,
+    },
+  ]);
+  const many = endedScopeAttention({ scopedEnded: { count: 3, keys: [] }, since });
+  assert.equal(
+    many[0].line,
+    "3 session or branch notes ended since 5 Dec; offer to apply one everywhere with loom_op memory.apply_everywhere.",
+  );
+  // None ended, an older server's answer without the field, or a count that is no count.
+  for (const scopedEnded of [{ count: 0, keys: [] }, null, undefined, { count: "many" }, { count: 1.5 }]) {
+    assert.deepEqual(endedScopeAttention({ scopedEnded, since }), [], JSON.stringify(scopedEnded));
+  }
+});
+
+test("the ended line names the keys that fit its cap, quoted, and keeps the offer", () => {
+  const since = Date.UTC(2026, 11, 5);
+  const keys = ["deploy_url_this_branch", "skip_e2e_tests", "a_third_key_that_does_not_fit"];
+  const [item] = endedScopeAttention({ scopedEnded: { count: 3, keys }, since });
+  assert.equal(
+    item.line,
+    '3 session or branch notes ended since 5 Dec ("deploy_url_this_branch", "skip_e2e_tests"); offer to apply one everywhere with loom_op memory.apply_everywhere.',
+  );
+  assert.ok(tokensOf(item.line) <= MAX_LINE_TOKENS);
+  // A key too long for the line names none; one with a quote or a comma reads whole.
+  const long = endedScopeAttention({ scopedEnded: { count: 1, keys: ["k".repeat(80)] }, since });
+  assert.ok(long[0].line.startsWith("1 session or branch note ended since 5 Dec; offer"));
+  const odd = endedScopeAttention({ scopedEnded: { count: 1, keys: ['a, "b"'] }, since });
+  assert.ok(odd[0].line.includes('("a, \\"b\\""); offer'), odd[0].line);
+});
+
+test("the ended item's weekly marker says when it was last shown", (t) => {
+  const where = dirs(t);
+  const run = composer(where);
+  assert.equal(weeklyShownAt("scoped-ended", { scopeKey: SCOPE, durable: where.durable }), 0);
+  const items = endedScopeAttention({ scopedEnded: { count: 2 }, since: NOW - WEEK_MS });
+  assert.deepEqual(run({ items }).printed, ["scoped-ended"]);
+  assert.equal(weeklyShownAt("scoped-ended", { scopeKey: SCOPE, durable: where.durable }), NOW);
+  assert.equal(weeklyShownAt("scoped-ended", { scopeKey: "other", durable: where.durable }), 0);
+  assert.equal(run({ items, now: NOW + HOUR }).section, "", "weekly");
+});
+
 test("gap weekly: one unavailable line naming the operator's setting, none for a fake LLM", (t) => {
   const extraction = serverGaps({ extraction_queue_enabled: false, fake_embedding: true });
   assert.equal(extraction.length, 1);
@@ -369,6 +423,47 @@ test("a versioned once notice shows again only for a greater version", (t) => {
   assert.equal(at(7, NOW + 3), "v7");
 });
 
+test("switches notice shows once per version", (t) => {
+  const where = dirs(t);
+  const run = composer(where);
+  const shown = (notice, scopeKey = SCOPE) => run({ notices: [notice], systemMessage: true, scopeKey }).notice;
+  assert.equal(SWITCHES_NOTICE.priority, 4);
+  assert.equal(
+    shown(SWITCHES_NOTICE),
+    "Keep the rest of a session out of Loom: `loom: off-record`. Skip recall once: `loom: no-recall`.",
+  );
+  assert.equal(shown(SWITCHES_NOTICE), "");
+  // One notice for the machine: another server, org or namespace does not show it again.
+  assert.equal(shown(SWITCHES_NOTICE, "https://other.example|o|n"), "");
+  assert.equal(shown({ ...SWITCHES_NOTICE, version: 2 }), SWITCHES_NOTICE.text);
+  assert.equal(shown({ ...SWITCHES_NOTICE, version: 2 }), "");
+  // Any notice due before it goes first; it waits for a start with none.
+  const first = run({
+    notices: [
+      { priority: 2, key: "token", text: "Token.", once: true },
+      { ...SWITCHES_NOTICE, version: 3 },
+    ],
+  });
+  assert.equal(first.noticeKey, "token");
+  assert.equal(
+    run({ notices: [{ ...SWITCHES_NOTICE, version: 3 }], systemMessage: true }).notice,
+    SWITCHES_NOTICE.text,
+  );
+});
+
+test("always notice shows at every start", (t) => {
+  const where = dirs(t);
+  const run = composer(where);
+  for (let i = 0; i < 3; i++) {
+    assert.equal(
+      run({ notices: [START_LOST_NOTICE], systemMessage: true, now: NOW + i }).notice,
+      START_LOST_NOTICE.text,
+    );
+  }
+  assert.deepEqual(fs.existsSync(where.durable) ? fs.readdirSync(where.durable) : [], [], "no marker");
+  assert.deepEqual(fs.readdirSync(where.tmp), []);
+});
+
 test("Codex shows the notice as the section's first line, within its 3 lines and 150 tokens", (t) => {
   const run = composer(dirs(t));
   const text = wordsOf(68);
@@ -448,12 +543,13 @@ const SHARED_RECORDING = {
 };
 const X8 =
   "Loom: team now records everyone's coding sessions (prompts and text replies, secrets removed), " +
-  "and its members can search them.";
+  "and its members can search them. Delete one of yours: Conversations → the session → " +
+  "Delete my session. Older sessions may need an admin of team to delete them.";
 
 test("x8 notice: a shared namespace recording everyone tells each member once per turn-on", (t) => {
   const notices = (body) => namespaceNotices(namespaceStateFrom(body), { namespace: "team" });
   const [x8] = notices(SHARED_RECORDING);
-  assert.deepEqual(x8, { priority: 1, key: "x8", once: true, version: 1_800_000_000_000, text: X8 });
+  assert.deepEqual(x8, { priority: 1, key: "x8-delete", once: true, version: 1_800_000_000_000, text: X8 });
   assert.ok(tokensOf(X8) <= 70, `${tokensOf(X8)} tokens`);
   // Recording since before the change time was stored: the same text without "now".
   const [old] = notices({ ...SHARED_RECORDING, conversation_logging_set_at: 0 });
@@ -478,7 +574,7 @@ test("no x8 notice in an own namespace, with recording off, for a personal-token
   ]) {
     const state = namespaceStateFrom({ ...SHARED_RECORDING, ...change });
     assert.deepEqual(
-      namespaceNotices(state, { namespace: "team" }).filter((n) => n.key === "x8"),
+      namespaceNotices(state, { namespace: "team" }).filter((n) => n.key === "x8-delete"),
       [],
       JSON.stringify(change),
     );
@@ -503,10 +599,10 @@ test("record_sessions scope notice: once in a shared namespace, never in an own 
   const both = notices({ ...SHARED_RECORDING });
   assert.deepEqual(
     both.map((n) => n.key),
-    ["x8", "record-sessions-scope"],
+    ["x8-delete", "record-sessions-scope"],
   );
   const run = composer(dirs(t));
-  assert.equal(run({ notices: both, systemMessage: true }).noticeKey, "x8");
+  assert.equal(run({ notices: both, systemMessage: true }).noticeKey, "x8-delete");
   assert.equal(run({ notices: both, systemMessage: true }).noticeKey, "record-sessions-scope");
   assert.equal(run({ notices: both, systemMessage: true }).noticeKey, "");
 });

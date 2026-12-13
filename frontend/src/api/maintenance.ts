@@ -1,5 +1,5 @@
 // The Health page's namespace report and an operator's repairs.
-import { post } from "../api";
+import { LONG_CALL_MS, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
 type Scope = Pick<Identity, "org" | "namespace">;
@@ -16,7 +16,62 @@ export interface MemoryHealth {
   silent_older: number;
   silent_share: number;
   silent_after_days: number;
-  staleness: { expiring_7d: number };
+  staleness: {
+    expiring_7d: number;
+    /** The out-of-date memories: each names a PR or issue as unfinished that merged or
+     *  closed after it was written. Only repositories the caller may read count. */
+    event_flagged?: number;
+    /** `event_flagged` is a lower bound. */
+    event_flagged_lower_bound?: boolean;
+    /** The out-of-date memories, newest event first, at most 50. */
+    event_flagged_rows?: EventStaleSample[];
+    /** Whether out-of-date checks run for each repository the memories name. */
+    event_coverage?: EventCoverage[];
+  };
+  /** Where the coding agents saved, over the sessions closed in the window; null with
+   *  no counted session, and absent from a server that does not count them. */
+  store_writes?: MemoryHealthStoreWrites | null;
+  /** What the answer left out, such as `memory.health: events_unread (…)` when the
+   *  out-of-date memories could not be read. */
+  degraded?: string[];
+}
+
+/** Mirrors `server/memory/api/models_admin.py::MemoryHealthStoreWrites`: a count is
+ *  null when no session measured it. */
+export interface MemoryHealthStoreWrites {
+  sessions: number;
+  loom: number | null;
+  native: number | null;
+  harness: number | null;
+  /** native / (loom + native) over the sessions that measured both, 0..1. */
+  native_share: number | null;
+}
+
+/** Mirrors `server/memory/api/models_admin.py::EventStaleSample`. */
+export interface EventStaleSample {
+  memory_key: string;
+  memory_id: string;
+  /** "PR #4127 merged 2026-12-09". */
+  phrase: string;
+  /** The memory's writer, as its actor names it. */
+  by: string;
+}
+
+/** Mirrors `server/code/domain/event_coverage.py::EventCoverage`. */
+export interface EventCoverage {
+  /** "github.com/o/r"; "" when only its tag is known. */
+  repo: string;
+  /** The `repo:<10 hex>` tag; "" for an org that indexes no repository. */
+  repo_tag: string;
+  /** `on`: merged and closed PRs and issues are checked; `partial`: merged PRs only. */
+  state: "on" | "partial" | "off";
+  cause: string;
+  /** Why coverage is not on, such as "PR history is off". */
+  reason: string;
+  /** The server setting that cures it, when one does. */
+  setting: string;
+  /** The fix when no setting cures it, or "nothing to do". */
+  action: string;
 }
 
 /** POST /v1/memory.health. The window is sent on every call, so the page never shows a
@@ -30,6 +85,12 @@ export async function getMemoryHealth(
     { org: id.org, namespace: id.namespace, silent_after_days: opts.silentAfterDays },
     opts.signal,
   );
+}
+
+/** POST /v1/memory.health with `events_only`: the out-of-date memories and the coverage of
+ *  the repositories they name, without the scan of every live row. */
+export async function getOutOfDateMemories(id: Scope, opts: RequestOpts = {}): Promise<MemoryHealth> {
+  return post("/v1/memory.health", { org: id.org, namespace: id.namespace, events_only: true }, opts.signal);
 }
 
 /** Mirrors `server/memory/api/models_calibration.py::CalibrationGetOutput` (the gates). */
@@ -108,7 +169,12 @@ export async function reembedMemories(
   id: Scope,
   cursor?: string,
 ): Promise<{ processed: number; left_out: number; target_model: string; next_cursor: string | null }> {
-  return post("/v1/memory.reindex", { org: id.org, namespace: id.namespace, limit: REEMBED_LIMIT, cursor });
+  // A page with texts the provider refuses is split until each is alone, which can outlast the 60 s default.
+  return post(
+    "/v1/memory.reindex",
+    { org: id.org, namespace: id.namespace, limit: REEMBED_LIMIT, cursor },
+    AbortSignal.timeout(LONG_CALL_MS),
+  );
 }
 
 /** POST /v1/facts.expire_by_adapter: tombstone the graph facts one extractor emitted. */

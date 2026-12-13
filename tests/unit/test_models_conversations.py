@@ -1,4 +1,5 @@
-"""The request validators of conversation.search (server.knowledge.api.models_conversations)."""
+"""The request validators of conversation.search and conversation.get
+(server.knowledge.api.models_conversations)."""
 
 from __future__ import annotations
 
@@ -8,7 +9,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from server.knowledge.api.models_conversations import ConversationSearchInput
+from server.knowledge.api.models_conversations import ConversationGetInput, ConversationSearchInput
 
 
 def _search(**kw: Any) -> ConversationSearchInput:
@@ -45,3 +46,27 @@ def test_a_bare_until_date_covers_the_whole_day_and_naive_times_are_utc() -> Non
 def test_a_blank_phrase_is_none() -> None:
     assert _search(query="x", phrase="  ").phrase is None
     assert _search(phrase=" reset ").phrase == "reset"
+
+
+@pytest.mark.parametrize(
+    ("kw", "message"),
+    [
+        ({}, "pass ref or thread_id"),
+        ({"ref": "session:s#1", "thread_id": "s"}, "pass ref .* or thread_id, not both"),
+        ({"ref": "thread:s#1"}, "ref must look like session:<id>#<turn>"),
+        ({"ref": "session:abc#0"}, "ref must look like session:<id>#<turn>"),
+        ({"ref": "session:abcdef"}, "ref must look like session:<id>#<turn>"),
+        ({"ref": "session:-#3   "}, '"-" means no session'),
+        ({"ref": "session:s#1", "window": 21}, "less than or equal to 20"),
+        ({"ref": "session:s#1", "max_chars": 39}, "greater than or equal to 40"),
+    ],
+)
+def test_a_get_names_a_ref_or_a_thread(kw: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        ConversationGetInput(org="o", namespace="ns", agent="*", **kw)
+
+
+def test_a_get_by_ref_reads_three_turns_each_side_by_default() -> None:
+    got = ConversationGetInput(org="o", namespace="ns", agent="*", ref=" session:s#4 ")
+    assert (got.ref, got.thread_id, got.window, got.max_chars) == ("session:s#4", None, 3, 2000)
+    assert ConversationGetInput(org="o", namespace="ns", agent="*", thread_id="t").ref is None

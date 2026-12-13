@@ -292,21 +292,29 @@ Each request row also carries its service-level columns:
   read-only, else `read`.
 - `status_class`: `ok`; `client` for a 4xx refusal or a retried idempotency key still
   running; `server` otherwise.
-- `budget_ms`: the latency budget the request was held to, its gates' own waits added (see
-  below). A budget of 0 (an override that forces violations) makes every successful request
-  slow.
+- `budget_ms`: the `latency_ms` the request was allowed: its latency budget plus its gates'
+  own waits and its provider waits (see below), so `latency_ms > budget_ms` exactly when its
+  Loom time is over budget. A budget of 0 (an override that forces violations) makes every
+  successful request slow.
 
-A request's `latency_ms`, which its budget and its `budget.violated` row are judged on, runs
-from the outermost ASGI layer, where the server first holds the request, to the handler's
-return: middleware, the body read, the gates and the handler all count. A gate's wait that
-depends on the caller or the namespace rather than on the op is added to its `budget_ms` as
-well, so it does not count against the op: the MCP rate tier's retry sleep, the
-restricted-access audit row, the first-write namespace registration, the history policy's
-reads and, for a call that sends an idempotency key, the claim and the replay read. In an
-MCP batch the first `tools/call` or `prompts/get` entry carries the time before the batch,
-and each later one is timed from the end of the one before it. A refusal before the handler
-is recorded at 0 ms. The wait before the outermost layer, while the event loop is busy, is
-`loom.event_loop.lag_ms`.
+A request's `latency_ms` is its end-to-end time: it runs from the outermost ASGI layer,
+where the server first holds the request, to the handler's return, and middleware, the body
+read, the gates and the handler all count. Its budget judges its Loom time: `latency_ms`
+less its waits on model providers (embedders, LLMs, rerankers and a namespace's classifier):
+the time at least one of its model calls was in flight, so calls that overlap count once.
+The local embedder runs in Loom's own process, so its inference is Loom time. An assistant
+answer's provider waits include those of its tool calls, each a request of its own. The
+ledger row carries the wait as `out_provider_wait_ms`, absent when the request waited on no
+provider. A gate's wait that depends on the caller or the namespace rather than on the op is
+added to its budget, so it does not count against the op: the MCP rate tier's retry sleep,
+the restricted-access audit row, the first-write namespace registration, the history
+policy's reads and, for a call that sends an idempotency key, the claim and the replay read.
+A `budget.violated` row carries the request's end-to-end `elapsed_ms`, its Loom time
+`loom_ms`, the `budget_ms` its Loom time was judged by (its gates' waits added) and
+`overage_ratio`, `loom_ms / budget_ms`. In an MCP batch the first `tools/call` or
+`prompts/get` entry carries the time before the batch, and each later one is timed from the
+end of the one before it. A refusal before the handler is recorded at 0 ms. The wait before
+the outermost layer, while the event loop is busy, is `loom.event_loop.lag_ms`.
 
 A call that names no org or namespace is recorded under the ones the gate admitted it
 against (a code op's default is the deployment's code namespace), so the row is that
@@ -349,24 +357,23 @@ Refusals before a call is admitted:
 
 A refreshable materialized view folds the ledger into `loom_telemetry.sli_minute` once a
 minute (requests, server and client errors, rate-limited requests, which are among the
-client errors, over-budget successes, latency quantiles, kept 400 days; latency is the
-request's `latency_ms`, the time the budgets are set against, the gates included), for SLO
-dashboards and alert rules to read without scanning the ledger. It resumes from when
-ClickHouse took each row (`ingested_at`), not from the row's `ts`, so a row whose flush
-was delayed is still counted once, in the minute of its `ts`; a row is folded at least 70
-seconds (up to about 130) after ClickHouse took it, which leaves its insert that long to
-commit. A refresh writes one part, so a failed refresh leaves nothing for its retry to
-fold twice or skip. A ledger part that commits more than 70 seconds after ClickHouse
-stamped its rows is never folded; `loom.sli.rollup_missed_rows` counts such rows over the
-last day, and refolding the rollup ([ClickHouse](../../architecture/clickhouse.md))
-recovers them. Rows with no SLO class (the `/v1/me/*` routes, and MCP calls that name no
-registered op, such as `initialize`) are left out. A minute can arrive as several rows
-until they merge, so a reader groups by its keys with `sum()` for the counts and
-`quantilesTDigestMerge(0.5, 0.95, 0.99)(latency)` for the latencies. Each refresh also
-writes a row with every key empty and every count 0, where the next refresh resumes: a
-reader filters `slo_class != ''`. To leave out test traffic, filter `traffic_class NOT IN
-('bench', 'background')`: a refusal recorded before the call is classified has an empty
-class.
+client errors, successes whose Loom time was over budget, latency quantiles of the
+end-to-end `latency_ms`, kept 400 days), for SLO dashboards and alert rules to read without
+scanning the ledger. It resumes from when ClickHouse took each row (`ingested_at`), not from
+the row's `ts`, so a row whose flush was delayed is still counted once, in the minute of its
+`ts`; a row is folded at least 70 seconds (up to about 130) after ClickHouse took it, which
+leaves its insert that long to commit. A refresh writes one part, so a failed refresh leaves
+nothing for its retry to fold twice or skip. A ledger part that commits more than 70 seconds
+after ClickHouse stamped its rows is never folded; `loom.sli.rollup_missed_rows` counts such
+rows over the last day, and refolding the rollup
+([ClickHouse](../../architecture/clickhouse.md)) recovers them. Rows with no SLO class (the
+`/v1/me/*` routes, and MCP calls that name no registered op, such as `initialize`) are left
+out. A minute can arrive as several rows until they merge, so a reader groups by its keys
+with `sum()` for the counts and `quantilesTDigestMerge(0.5, 0.95, 0.99)(latency)` for the
+latencies. Each refresh also writes a row with every key empty and every count 0, where the
+next refresh resumes: a reader filters `slo_class != ''`. To leave out test traffic, filter
+`traffic_class NOT IN ('bench', 'background')`: a refusal recorded before the call is
+classified has an empty class.
 
 The emitter is batched and never fails a request; a crash can lose the unflushed queue.
 
@@ -456,8 +463,8 @@ one, and the embed backlog the last walk's
 
 | Metric                          | Type      | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `loom.requests`                 | counter   | requests, one per ledger row `loom_telemetry.sli_minute` counts (a marked request, a row with no SLO class and a row of a mirror's or a code store's namespace are not), by `loom.operation`, `loom.transport` (`http`, `mcp`), `loom.slo_class` and `loom.status_class` (`ok`, `client`, `server`)                                                                                                                                                                                                                                                                                                                |
-| `loom.request.duration`         | histogram | request wall time, ms, with the attributes of `loom.requests`; a refusal before dispatch is recorded at 0 ms, so read latency at `loom.status_class="ok"`                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `loom.requests`                 | counter   | requests, one per ledger row `loom_telemetry.sli_minute` counts (a marked request, a row with no SLO class and a row of a mirror's or a code store's namespace are not), by `loom.operation`, `loom.transport` (`http`, `mcp`), `loom.slo_class` and `loom.status_class` (`ok`, `client`, `server`), and `loom.over_budget`: `true` for an `ok` request whose `latency_ms` passed its `budget_ms` (the requests `sli_minute` counts `slow`), else `false`                                                                                                                                                          |
+| `loom.request.duration`         | histogram | request wall time, ms, by `loom.operation`, `loom.transport`, `loom.slo_class` and `loom.status_class`; a refusal before dispatch is recorded at 0 ms, so read latency at `loom.status_class="ok"`                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `loom.request.errors`           | counter   | requests whose status class is not `ok`, by `loom.error_code` (the code MCP answers the failure under; empty for a success answered as if refused because a read failed), `loom.transport` and `loom.status_class`; a code per operation is in `sli_minute`                                                                                                                                                                                                                                                                                                                                                        |
 | `loom.cost.usd`                 | counter   | upstream provider spend attributed to an operation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `loom.tokens`                   | counter   | tokens by `kind` (`embed`, `llm_input`, `llm_output`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -557,22 +564,22 @@ wait for a pooled connection.
 
 These catch a search that is fast and wrong, which HTTP metrics cannot see.
 
-| Metric                                  | Type      | Meaning                                                                                                                           |
-| --------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.search.results`                   | histogram | results per search; a drift toward 0 is silent breakage                                                                           |
-| `loom.search.top_similarity`            | histogram | cosine of the best hit; the most diagnostic retrieval signal (re-baseline after an embedder change)                               |
-| `loom.search.confidence`                | histogram | the response's `retrieval_confidence`                                                                                             |
-| `loom.search.abstain`                   | counter   | searches that abstained, by `reason`                                                                                              |
-| `loom.search.plane_hits`                | counter   | hits per retrieval plane                                                                                                          |
-| `loom.search.assist`                    | counter   | optional assists engaged (HyDE, rerank, iterative judge), by `kind`                                                               |
-| `loom.search.judged_relevance`          | histogram | an independent LLM judge's rating of sampled searches (`LOOM_RETRIEVAL_JUDGE_SAMPLE_RATE`, default 0)                             |
-| `loom.search.judge_verdict`             | counter   | the judge's verdicts by category                                                                                                  |
-| `loom.search.bm25_stats_failures`       | counter   | BM25 corpus-statistics reads that failed open (the lexical leg ran unweighted), by plane and error                                |
-| `loom.search.session_truncated`         | counter   | session searches whose words matched more turns than `LOOM_CONVERSATION_SEARCH_MAX_CANDIDATES`, by `source`                       |
-| `loom.search.session_hits`              | counter   | session search hits served, by `source` and `match` (`lexical`, `semantic`, `both`)                                               |
-| `loom.knowledge.lexical_tie_group`      | counter   | ranked lexical pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered                              |
-| `loom.memory.search.enumeration_shaped` | counter   | searches phrased to enumerate stored records as a class; a signal, not a refusal                                                  |
-| `loom.memory.graph.support_rereads`     | counter   | hops, path frontiers, `facts.list` pages and `facts.related` reads read a second time under the support test, by `loom.operation` |
+| Metric                                  | Type      | Meaning                                                                                                                                                                                         |
+| --------------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.search.results`                   | histogram | results per search; a drift toward 0 is silent breakage                                                                                                                                         |
+| `loom.search.top_similarity`            | histogram | cosine of the best hit; the most diagnostic retrieval signal (re-baseline after an embedder change)                                                                                             |
+| `loom.search.confidence`                | histogram | the response's `retrieval_confidence`                                                                                                                                                           |
+| `loom.search.abstain`                   | counter   | searches that abstained, by `reason`                                                                                                                                                            |
+| `loom.search.plane_hits`                | counter   | hits per retrieval plane                                                                                                                                                                        |
+| `loom.search.assist`                    | counter   | optional assists engaged (HyDE, rerank, iterative judge), by `kind`                                                                                                                             |
+| `loom.search.judged_relevance`          | histogram | an independent LLM judge's rating of sampled searches (`LOOM_RETRIEVAL_JUDGE_SAMPLE_RATE`, default 0)                                                                                           |
+| `loom.search.judge_verdict`             | counter   | the judge's verdicts by category                                                                                                                                                                |
+| `loom.search.bm25_stats_failures`       | counter   | BM25 corpus-statistics reads that failed open (the lexical leg ran unweighted), by plane and error                                                                                              |
+| `loom.search.session_truncated`         | counter   | session searches whose words matched more turns than `LOOM_CONVERSATION_SEARCH_MAX_CANDIDATES`, by `source`                                                                                     |
+| `loom.search.session_hits`              | counter   | session search hits served, by `source` and `match` (`lexical`, `semantic`, `both`)                                                                                                             |
+| `loom.knowledge.lexical_tie_group`      | counter   | ranked lexical pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered                                                                                            |
+| `loom.memory.search.enumeration_shaped` | counter   | searches phrased to enumerate stored records as a class; a signal, not a refusal                                                                                                                |
+| `loom.memory.graph.support_rereads`     | counter   | hops, path frontiers, `facts.list` pages, `facts.related` reads and the entity tests of `namespace.summary` and `memory.outline` read a second time under the support test, by `loom.operation` |
 
 - `resolution` of `loom.knowledge.lexical_tie_group`: `none` (the page's cut split no
   group of chunks of one score), `rows` (the group's rows were read and ordered by exact
@@ -606,6 +613,8 @@ A level is expected to be non-zero and to drain.
 | `loom.vectors.stored_rows`                                                                  | gauge     | rows in the active parts of `loom.memory_embeddings`, unmerged versions and tombstoned rows included: what a brute-force scan reads, from the parts' metadata                                                                                                                                                                                                                                                                                                                                                                                     |
 | `loom.vector_index.searches_total`, `adds_total`, `reads_indexed_ratio`                     | gauge     | vector-index use on the probed replica: searches served against build cost paid, and the share of recent vector reads that opened the index                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `loom.vector_index.builds`                                                                  | counter   | vector index builds begun again from an empty partition, by `index` (the index table) and `reason`: a reset's `set`, `erasure` or `reembed`; `worn` (a key held twice, or dead rows past the bound); `purge` (a purge request newer than the build's start); `stale` (another model or width, or a process below the index's migration since the build began)                                                                                                                                                                                     |
+| `loom.knowledge.chunk_terms.filled`, `missing`, `orphans_removed`                           | counter   | the [postings fill](../../architecture/clickhouse.md#postings): chunks whose postings it wrote; those among them that a check of a complete namespace found without postings, which stays 0 unless a write skipped the view; and document versions whose postings it removed once their chunks were gone                                                                                                                                                                                                                                          |
+| `loom.knowledge.chunk_terms.namespaces`                                                     | gauge     | namespaces that hold document chunks, by the `state` of their postings: `complete`, `filling`, or `none` for one the fill has not reached; `filling` drains                                                                                                                                                                                                                                                                                                                                                                                       |
 | `loom.process.open_fds`, `loom.process.fd_limit`                                            | gauge     | open descriptors and the soft limit per process (the `service.instance.id` resource attribute); a rising line is a leak                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `loom.admission.in_use`, `loom.admission.refused_total`                                     | gauge     | what each process admission pool holds (`pool`), and the requests each refused with 429 `SERVER_BUSY` or, for a body larger than its pool, 413 (`reason`, cumulative); per process, see [process admission](../../architecture/failure-and-recovery.md#process-admission)                                                                                                                                                                                                                                                                         |
 | `loom.event_loop.lag_ms`                                                                    | gauge     | the longest a timer on the server process's event loop ran late since the last export, from a task that sleeps 100 ms at a time: the wait a request sees before its time starts, and the delay every awaited step pays on resume; per process, exported where metrics are on                                                                                                                                                                                                                                                                      |
@@ -699,6 +708,7 @@ since only its passes count lags on a schedule. A failing tier run from cron or 
 | `loom.memory.code_link_repos_behind`, `loom.memory.code_link_repos`    | gauge              | repositories whose memory links have trailed their indexed head for longer than a link pass may take, and the repositories the link pass follows                                  |
 | `loom.code.repos_config_errors`                                        | gauge              | unusable entries in `LOOM_CODE_REPOS_JSON` (0 = parsed clean)                                                                                                                     |
 | `loom.code.outcome`, `loom.code.shunt`, `loom.code.shunt_tokens_saved` | counter            | client-reported outcomes; coding-agent shunt decisions and tokens kept out of context                                                                                             |
+| `loom.code.hook_events`                                                | counter            | events a code hook posted to `code.hook_events`, by `client`, `decision` and `reason`: a stored event under its decision, a dropped one under `dropped` with the drop reason      |
 | `loom.code.ask_cache`, `ask_cache_saved_ms`, `ask_cache_saved_usd`     | counter            | `code.ask` answer-cache outcomes and what hits saved                                                                                                                              |
 | `loom.tracker.sections`, `loom.tracker.section_ms`                     | counter, histogram | `tracker.answer` sections by template and status; read time                                                                                                                       |
 

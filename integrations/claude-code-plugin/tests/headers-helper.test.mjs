@@ -24,7 +24,7 @@ import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { projectReceiptKey, publishProject, sessionProject } from "../lib/mcp-project.mjs";
 import { projectContextOn, repoContextOn, sessionContextOn } from "../lib/plugin-options.mjs";
 import { repoIdentity, resolveServerUrl } from "../lib/loom-client.mjs";
-import { cachePathFor, headerCarries, scopeHeader } from "../lib/repo-scope.mjs";
+import { cachePathFor, headerCarries, scopeHeader, writeCache } from "../lib/repo-scope.mjs";
 import { execSync } from "node:child_process";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 
@@ -212,8 +212,7 @@ function pluginEntry(mode = "", extra = {}) {
 /** The headers the helper builds under `env` for a session whose SessionStart
  *  published a checkout of gitRepo()'s repository, which the cached lookup
  *  finds indexed. In process, with the client's identity given (as above). */
-async function sessionHeaders(env) {
-  const repo = gitRepo();
+async function sessionHeaders(env, repo = gitRepo()) {
   const { tmp } = sandbox();
   const client = { pid: 10, parent: 1, born: "client", name: "claude" };
   publishProject({ cwd: repo, session_id: "repo" }, { pid: client.pid, identity: () => client, tmp });
@@ -231,6 +230,18 @@ const CODE_SCOPE = { "X-Loom-Code-Scope": "clickhouse/code-example-private" };
 
 test("memory mode carries X-Loom-Repo and the client, and no code scope", async () => {
   assert.deepEqual(await sessionHeaders(pluginEntry("memory")), {
+    ...BEARER,
+    ...REPO_HEADER,
+    "X-Loom-Client": "claude-code",
+  });
+});
+
+test("the helper names no branch and no lineage: it runs once per connection", async () => {
+  // A checkout or a /clear later in the session would leave either stale, and a stale
+  // one would serve notes outside their line.
+  const repo = gitRepo();
+  execSync("git checkout -q -b feat/x", { cwd: repo });
+  assert.deepEqual(await sessionHeaders(pluginEntry("memory"), repo), {
     ...BEARER,
     ...REPO_HEADER,
     "X-Loom-Client": "claude-code",
@@ -370,7 +381,7 @@ test("memory mode publishes the project: SessionStart and the helper's wait foll
   assert.equal(projectContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/invalid" }), false);
   // The two callers name the one predicate, so they cannot drift apart.
   const hook = fs.readFileSync(fileURLToPath(new URL("../hooks/loom-session-start.mjs", import.meta.url)), "utf8");
-  assert.match(hook, /const project = projectContextOn\(\) \? publishProject\(payload\) : null;/);
+  assert.match(hook, /const project = projectContextOn\(\) \? published : null;/);
   assert.match(fs.readFileSync(HELPER, "utf8"), /return projectContextOn\(env\) \? await find\(\{ waitMs \}\) : null;/);
 });
 
@@ -478,6 +489,31 @@ test("checkoutScope: cache miss → one bounded lookup that also fills the cache
     ),
     null,
   );
+});
+
+test("checkoutScope: an unanswered lookup stands only when it had the helper's bound or longer", async () => {
+  const { tmp } = sandbox();
+  const repo = gitRepo();
+  const calls = [];
+  const post = async (op) => {
+    calls.push(op);
+    if (op === "code.repos")
+      return { repos: [{ repo: "ClickHouse/example-private", org: "clickhouse", namespace: "code-example-private" }] };
+    return { path_prefixes: [], git_head: "abc", fast_tier_lag: 0 };
+  };
+  const unanswered = (boundMs) => ({ indexed: false, unresolved: true, by: "claude-code-shunt", boundMs });
+  const place = (entry) => writeCache(repo, { ts: Date.now(), ...entry }, tmp, { token: "t" });
+  // The code hook's 2 s lookup went unanswered: the helper, which waits 2.5 s, asks.
+  place(unanswered(2000));
+  const listed = await withTmpdir(tmp, () => checkoutScope(repo, { token: "t", post }));
+  assert.deepEqual(calls, ["code.repos", "code.index_status"]);
+  assert.equal(listed.namespace, "code-example-private");
+  // One that had 8 s stands: the helper takes it and asks nothing.
+  calls.length = 0;
+  place(unanswered(8000));
+  const { ts, ...kept } = await withTmpdir(tmp, () => checkoutScope(repo, { token: "t", post }));
+  assert.deepEqual(kept, unanswered(8000));
+  assert.deepEqual(calls, []);
 });
 
 test("checkoutScope outside a checkout: LOOM_CODE_REPO names the repository and the scope header rides", async () => {

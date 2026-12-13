@@ -52,11 +52,14 @@ before ClickHouse applies it; watch `system.mutations`.
   their stored values: those with no vector of the configured model (another model's, or
   a stub still waiting or marked `embed_failed_at` after its attempts ran out), or every
   one with `force:=true`. Each call reads up to `limit` memories, newest first; pass its
-  `next_cursor` back as `cursor` until it comes back null. A memory whose text is too
-  long for the model (by Loom's own count, or the provider's 400, 413 or 422) is left as
-  it was and counted in `left_out`, and the walk goes on past it. Any other failure, or a
-  provider that refuses a one-word text too, fails the call: run it again with the same
-  `cursor` once the cause is fixed.
+  `next_cursor` back as `cursor` until it comes back null. A memory whose text the model
+  does not take (too long by Loom's own count, or refused by the provider with a 400,
+  403, 413 or 422) is left as it was and counted in `left_out`, and the walk goes on past
+  it. Any other failure, or a provider that refuses a short probe word too, fails the
+  call: run it again with the same `cursor` once the cause is fixed. A page that would
+  outlast the call's [write deadline](../architecture/failure-and-recovery.md#the-write-deadline)
+  ends early, at the last memory it embedded or left out, and its `next_cursor` goes on from
+  there; one that embedded nothing by then fails with 504: run it with a smaller `limit`.
 - **A model of another width.** On ClickHouse 26.8 or later a fresh install codes its
   vector columns (`Quantized`) where `enable_quantized_codec` can be on
   ([ClickHouse](../architecture/clickhouse.md#gated-clickhouse-settings)), and a coded
@@ -121,8 +124,9 @@ prints the counts by `stage` and `reason` for the window, with the last time eac
 was seen; `SELECT * FROM loom.memory_drops WHERE namespace = '…' ORDER BY ts DESC`
 shows the items (`item` holds a key or field name, never used as a metric label).
 Stages include `extract.parse`, `extract.judge`, `extract.truncate`, `extract.verify`,
-`write`, `entity.extract`, `consolidate.merge`, `records.field`, `chunk.split` and
-`conflict.deferred`.
+`extract.scope`, `write`, `entity.extract`, `consolidate.merge`, `records.field`,
+`chunk.split`, `restates.mark` (restatements of a replaced value left unflagged after the
+write answered) and `conflict.deferred`.
 
 An extraction that fails outright is not a drop: `set_from_messages` answers 502
 `EXTRACTION_FAILED`, and partial failures come back in the response's
@@ -138,10 +142,10 @@ A namespace whose graph outlived its memories is listed by
 
 ## Erasure
 
-| Call                                                                            | Effect                                                                                                                                     | Use for                                                              |
-| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
-| `memory.clear` (`ADMIN`)                                                        | tombstones the memories of one `user_id` or `agent` in a namespace; `confirm_subject` must repeat the scope value                          | explicit removal; refused content cannot be restored                 |
-| `erasure.request` with `scope_type`: `user_id`, `namespace` or `namespace_list` | a resumable saga across every Loom table that can hold the subject's content, then the configured external backends (Langfuse, ClickStack) | erasing a user's data (the audit trail is kept); retiring namespaces |
+| Call                                                                                       | Effect                                                                                                                                     | Use for                                                              |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
+| `memory.clear` (`ADMIN`)                                                                   | tombstones the memories of one `user_id` or `agent` in a namespace; `confirm_subject` must repeat the scope value                          | explicit removal; refused content cannot be restored                 |
+| `erasure.request` with `scope_type`: `user_id`, `namespace`, `namespace_list` or `session` | a resumable saga across every Loom table that can hold the subject's content, then the configured external backends (Langfuse, ClickStack) | erasing a user's data (the audit trail is kept); retiring namespaces |
 
 The saga checkpoints each step in `loom.erasure_requests` (`ReplacingMergeTree`, rows read
 for 89 days, dropped at 90). After its steps it runs a residue census over every table the

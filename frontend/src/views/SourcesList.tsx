@@ -231,6 +231,12 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
                   refresh requested <ListTime time={turn.requested_at} quiet />
                 </span>
               )}
+              {/* A turn read a resource before its interval because its server said it had changed. */}
+              {turn.hinted_at && (
+                <span className="text-xs text-text-muted">
+                  refreshed early after a change notice <ListTime time={turn.hinted_at} quiet />
+                </span>
+              )}
             </>
           ) : privateSync ? (
             <span className="text-xs text-text-muted">
@@ -666,7 +672,14 @@ function ScopedSourcesList({
       )}
       {accountsOpen && (
         <Suspense fallback={null}>
-          <WorkerAccountsDialog org={org} namespace={namespace} onClose={() => setAccountsOpen(false)} />
+          <WorkerAccountsDialog
+            org={org}
+            namespace={namespace}
+            // Where this section offers Add a source, a connected account offers it too.
+            canAdd={state.kind === "ready" && canAdd && state.accepts && state.selfService}
+            onAdded={reload}
+            onClose={() => setAccountsOpen(false)}
+          />
         </Suspense>
       )}
       {supports && (

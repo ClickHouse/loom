@@ -1031,7 +1031,7 @@ async def test_traffic_class_statements_pass_the_analyzer(ch_client) -> None:
 async def test_budget_violation_reader_and_graph_reader_statements_pass_the_analyzer(
     ch_client,
 ) -> None:
-    """(b) the `memory.budget_violations` read over loom.events
+    """(b) the `/v1/admin/budget.violations` read over loom.events
     is analyzer-checked with its real parameter types, and a row written the
     way the transport writes it is read back through the same SELECT. (c) the
     graph readers that honour `invalid_at IS NULL` pass the analyzer."""
@@ -1509,17 +1509,18 @@ async def test_uncounted_table_erasure_statements_pass_the_analyzer(ch_client, m
         ledger_steps.tombstone_conversations_by_user,
         ledger_steps.tombstone_context_blobs_by_user,
         ledger_steps.delete_memory_exposures_by_user,
-        ledger_steps.delete_code_search_trace_by_user,
         ledger_steps.delete_events_by_user,
         ledger_steps.delete_agent_runs_by_user,
         ledger_steps.delete_learnings_queue_by_user,
         ledger_steps.delete_consolidation_runs_by_user,
     ):
         await fn("o", "alice", ch=ch)  # type: ignore[arg-type]
+    # The trace and outcome rows filed under the user id or made with the user's token.
+    await ledger_steps.delete_code_search_trace_by_user("o", "alice", ["alice"], ch=ch)  # type: ignore[arg-type]
     await erasure_census.residue_census("o", "namespace", ns, ch=ch)  # type: ignore[arg-type]
     await erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])  # type: ignore[arg-type]
     assert ch.leases.keys == {}
-    assert len(mutations) >= 29 and len(ch.calls) >= 29 + 50 + 31
+    assert len(mutations) >= 30 and len(ch.calls) >= 30 + 50 + 32
     for i, (sql, params) in enumerate(ch.calls):
         try:
             ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)

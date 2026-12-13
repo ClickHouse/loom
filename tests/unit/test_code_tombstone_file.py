@@ -1,8 +1,9 @@
 """A file deleted at HEAD leaves no live row behind: tombstone_file retires
 its chunks, parser symbols, parser edges, caller guards, declined call sites,
-test facets and file row, each as a newer version of the same key, and forgets
-the file's cached header text. The two disclosure tables are best effort: their
-failure never keeps the file's own rows alive."""
+test facets, contract facts and file row, each as a newer version of the same key, and
+forgets the file's cached header text. The two disclosure tables are best effort: their
+failure never keeps the file's own rows alive. The contract facts are not: their failure
+fails the delete before the file row goes."""
 
 from __future__ import annotations
 
@@ -21,9 +22,11 @@ def _live(**key: Any) -> dict[str, Any]:
 
 
 class _Repo:
-    def __init__(self, *, fail: str = "") -> None:
+    def __init__(self, *, fail: str = "", contracts: list[dict[str, Any]] | None = None) -> None:
         self.fail = fail
+        self.contracts = contracts or []
         self.inserted: dict[str, list[dict[str, Any]]] = {}
+        self.order: list[str] = []
         self.tiers: list[tuple[str, str]] = []
 
     async def live_chunks_for_path(
@@ -62,10 +65,16 @@ class _Repo:
             _live(facet_kind="tag", name="slow", ordinal=0, line=1, confidence=0.8),
         ]
 
+    async def live_contracts_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
+        if self.fail == "contracts":
+            raise RuntimeError("code_contract_facets unavailable")
+        return list(self.contracts)
+
     async def live_files_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         return [_live(lang="cpp")]
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
+        self.order.append(table)
         self.inserted.setdefault(table, []).extend(rows)
 
 
@@ -105,6 +114,37 @@ def test_every_live_row_of_the_file_gets_a_tombstone_in_its_own_table() -> None:
     assert (stats.guards_tombstoned, stats.misses_tombstoned) == (1, 1)
     assert stats.facets_tombstoned == 2
     assert stats.symbol_names_removed == ["f"] and stats.symbols_tombstoned_ids == ["s1"]
+    # a file with no contract row writes nothing to that table
+    assert stats.contracts_tombstoned == 0
+
+
+def test_a_deleted_file_takes_its_contract_rows_before_its_file_row() -> None:
+    contracts = [
+        _live(facet_kind="http_call", name="GET /v1/orders/{}", ordinal=0, line=12),
+        _live(facet_kind="http_call", name="^GET /orders/{}", ordinal=0, line=12),
+        _live(facet_kind="pkg_import", name="npm:@acme/orders#Client", ordinal=0, line=1),
+    ]
+    repo = _Repo(contracts=contracts)
+    stats = _tombstone(repo)
+
+    rows = repo.inserted["code_contract_facets"]
+    assert [(r["facet_kind"], r["name"], r["line"]) for r in rows] == [
+        (c["facet_kind"], c["name"], c["line"]) for c in contracts
+    ]
+    assert all(r["tombstoned_at"] is not None and r["version"] > 1 for r in rows)
+    assert all(r["path"] == PATH and r["namespace"] == "n" for r in rows)
+    assert stats.contracts_tombstoned == 3
+    # the file row goes last, so a delete cut short is deleted again by the next pass
+    assert repo.order.index("code_contract_facets") < repo.order.index("code_files")
+    assert repo.order[-1] == "code_files"
+
+
+def test_a_failing_contract_read_fails_the_delete_and_keeps_the_file_row() -> None:
+    repo = _Repo(fail="contracts")
+    with pytest.raises(RuntimeError, match="code_contract_facets unavailable"):
+        _tombstone(repo)
+    assert "code_contract_facets" not in repo.inserted
+    assert "code_files" not in repo.inserted
 
 
 @pytest.mark.parametrize("fail", ["guards", "misses"])

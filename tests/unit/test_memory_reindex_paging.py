@@ -3,12 +3,16 @@ larger than a page, and a memory whose only vector row is a stub counts as missi
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from datetime import timedelta
 from typing import Any
 
 import pytest
 
-from server.core.errors import ValidationError
+from server.core import write_deadline
+from server.core.errors import RequestDeadlineError, ValidationError
+from server.erasure.app.saga import HANDOFF_BEFORE_DEADLINE_S
 from tests.unit.test_memory_reindex_mirror import _CH, _at, _memory_mirror_row, _run
 
 
@@ -137,15 +141,25 @@ def _refuse(rows: list[dict[str, Any]], *at: int) -> list[dict[str, Any]]:
     ]
 
 
-@pytest.mark.parametrize("kind", ["too long here", "too long at the provider"])
-def test_a_refused_text_leaves_only_its_row_out(monkeypatch: Any, kind: str) -> None:
+@pytest.mark.parametrize("kind", ["too long here", "400", "403", "413", "422"])
+def test_a_refused_text_leaves_only_its_row_out(
+    monkeypatch: Any, caplog: pytest.LogCaptureFixture, kind: str
+) -> None:
+    """A 403 too: a proxy in front of the provider can answer one text's content 403."""
     from tests.unit.test_code_embed_credentials import _status
     from tests.unit.test_memory_reindex_mirror import _run_with
 
-    error = None if kind == "too long here" else _status(400)
+    error = None if kind == "too long here" else _status(int(kind))
+    embedder = _RefusesOneText(error)
     ch = _PagingCH(_refuse(_memories(3), 1))
-    out = _run_with(monkeypatch, ch, _RefusesOneText(error), force=True, limit=3)
+    with caplog.at_level(logging.WARNING, logger="server.memory.app.ops"):
+        out = _run_with(monkeypatch, ch, embedder, force=True, limit=3)
     assert out.processed == 2 and out.left_out == 1 and sorted(_keys(ch)) == ["k0", "k2"]
+    # the warning names the refusal by its status, or by its class when it has none
+    why = "EmbedderInputTooLarge" if kind == "too long here" else kind
+    assert f"memory.reindex: 1 of 3 rows left out ({why})" in caplog.messages
+    # The page, [k2], [k1, k0], [k1], [k0]; a provider's refusal adds one probe a call.
+    assert embedder.calls == (5 if kind == "too long here" else 6)
 
 
 def test_a_refused_text_is_found_by_halves_not_by_a_call_per_row(monkeypatch: Any) -> None:
@@ -173,25 +187,157 @@ def test_a_page_of_refused_texts_leaves_them_all_out_and_goes_on(
     assert out.processed == 0 and out.left_out == 2 and out.next_cursor and _keys(ch) == []
 
 
-class _RefusesEverything(_RefusesOneText):
+class _SlowOnOneText(_RefusesOneText):
+    """`_RefusesOneText` that, while `slow`, takes longer than any test waits to embed a
+    batch holding a text that starts with "slow"."""
+
+    slow = True
+
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        got = await super().embed_many(texts)
+        if self.slow and any(t.startswith("slow") for t in texts):
+            await asyncio.sleep(30)
+        return got
+
+
+def _slow(rows: list[dict[str, Any]], *at: int) -> list[dict[str, Any]]:
+    return [
+        {**r, "content_excerpt": "slow " + r["content_excerpt"]} if i in at else r
+        for i, r in enumerate(rows)
+    ]
+
+
+def test_the_write_deadline_ends_a_page_at_the_last_row_decided(monkeypatch: Any) -> None:
+    """A page of refused texts on a slow provider can outlast the request's write deadline.
+    The embedding stops in time for the writes: the rows decided are written and the cursor
+    names the last of them, so the next call goes on from there instead of failing the same
+    page again."""
+    from tests.unit.test_memory_reindex_mirror import _run_with
+
+    monkeypatch.setattr(write_deadline, "left_s", lambda: HANDOFF_BEFORE_DEADLINE_S + 0.5)
+    ch = _PagingCH(_slow(_refuse(_memories(4), 0), 1))
+    embedder = _SlowOnOneText()
+    out = _run_with(monkeypatch, ch, embedder, force=True, limit=4)
+    # The page [k3, k2, k1, k0] is refused, [k3, k2] embedded, [k1, k0] refused, and [k1]
+    # outlasts the deadline.
+    assert out.processed == 2 and out.left_out == 0 and _keys(ch) == ["k3", "k2"]
+    embedder.slow = False
+    out = _run_with(monkeypatch, ch, embedder, force=True, limit=4, cursor=out.next_cursor)
+    assert out.processed == 1 and out.left_out == 1 and out.next_cursor is None
+    assert _keys(ch) == ["k3", "k2", "k1"]
+
+
+def test_a_page_the_deadline_ends_before_any_row_is_decided_is_refused(monkeypatch: Any) -> None:
+    from tests.unit.test_memory_reindex_mirror import _run_with
+
+    monkeypatch.setattr(write_deadline, "left_s", lambda: HANDOFF_BEFORE_DEADLINE_S - 1)
+    ch = _PagingCH(_slow(_memories(2), 0, 1))
+    with pytest.raises(RequestDeadlineError, match="smaller limit"):
+        _run_with(monkeypatch, ch, _SlowOnOneText(), force=True)
+    assert _keys(ch) == []
+
+
+class _RefusesEverything(_RefusesOneText):
+    """A provider that refuses every request, except over-long texts, which the embedder
+    refuses itself before any request."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(error)
+        self.sent: list[list[str]] = []
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        from server.embedding._provider import EmbedderInputTooLarge
+
         self.calls += 1
+        self.sent.append(texts)
+        if any(t.startswith("long") for t in texts):
+            raise EmbedderInputTooLarge("input is 9000 tokens")
         raise self.error
 
 
+@pytest.mark.parametrize("status", [400, 403])
 def test_a_provider_that_refuses_every_request_fails_the_call_after_one_probe(
-    monkeypatch: Any,
+    monkeypatch: Any, status: int
 ) -> None:
     import httpx
 
     from tests.unit.test_code_embed_credentials import _status
     from tests.unit.test_memory_reindex_mirror import _run_with
 
-    embedder = _RefusesEverything(_status(400))
+    embedder = _RefusesEverything(_status(status))
     ch = _PagingCH(_memories(8))
     with pytest.raises(httpx.HTTPStatusError):
         _run_with(monkeypatch, ch, embedder, force=True)
     assert embedder.calls == 2 and _keys(ch) == []
+
+
+def test_the_probe_runs_at_the_first_provider_refusal_after_a_refusal_of_its_own(
+    monkeypatch: Any,
+) -> None:
+    """The page first fails on the embedder's own count; the half without the long text
+    then meets the provider's refusal of every request, and the probe fails the call
+    instead of splitting that half down to single rows."""
+    import httpx
+
+    from tests.unit.test_code_embed_credentials import _status
+    from tests.unit.test_memory_reindex_mirror import _run_with
+
+    rows = [
+        {**r, "content_excerpt": "long " + r["content_excerpt"]} if i == 0 else r
+        for i, r in enumerate(_memories(8))  # the oldest: last on the page
+    ]
+    embedder = _RefusesEverything(_status(400))
+    with pytest.raises(httpx.HTTPStatusError):
+        _run_with(monkeypatch, _PagingCH(rows), embedder, force=True)
+    assert embedder.calls == 3  # the page, the half the provider refused, the probe
+
+
+def test_each_probe_is_a_new_text_no_cache_can_answer(monkeypatch: Any) -> None:
+    import httpx
+
+    from tests.unit.test_code_embed_credentials import _status
+    from tests.unit.test_memory_reindex_mirror import _run_with
+
+    probes = []
+    for _ in range(2):
+        embedder = _RefusesEverything(_status(400))
+        with pytest.raises(httpx.HTTPStatusError):  # the probe is refused too
+            _run_with(monkeypatch, _PagingCH(_memories(2)), embedder, force=True)
+        [probe] = embedder.sent[-1]
+        probes.append(probe)
+    assert probes[0] != probes[1]
+
+
+def test_a_probe_that_meets_an_outage_fails_the_call(monkeypatch: Any) -> None:
+    import httpx
+
+    from tests.unit.test_code_embed_credentials import _status
+    from tests.unit.test_memory_reindex_mirror import _run_with
+
+    class _RefusedThenDown(_RefusesOneText):
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            self.calls += 1
+            raise _status(400) if self.calls == 1 else _status(503)
+
+    embedder = _RefusedThenDown()
+    ch = _PagingCH(_memories(4))
+    with pytest.raises(httpx.HTTPStatusError) as raised:
+        _run_with(monkeypatch, ch, embedder, force=True)
+    assert raised.value.response.status_code == 503 and embedder.calls == 2 and _keys(ch) == []
+
+
+def test_a_cursor_carries_no_identity_in_clear(monkeypatch: Any) -> None:
+    import base64
+
+    # Values long enough that the sealed token's random characters cannot spell one.
+    rows = [
+        {**r, "agent": "agent-name", "user_id": "user-name", "memory_key": f"memory-key-{i}"}
+        for i, r in enumerate(_memories(3))
+    ]
+    cursor = _run(monkeypatch, _PagingCH(rows), force=True, limit=2).next_cursor
+    assert cursor
+    text = base64.urlsafe_b64decode(cursor).decode()
+    assert not any(v in text for v in ("agent-name", "user-name", "memory-key-1"))
 
 
 @pytest.mark.parametrize(
@@ -199,7 +345,6 @@ def test_a_provider_that_refuses_every_request_fails_the_call_after_one_probe(
     [
         "refused key",
         "gemini refused key",
-        "403",
         "outage",
         "timeout",
         "asyncio timeout",
@@ -210,7 +355,8 @@ def test_a_provider_that_refuses_every_request_fails_the_call_after_one_probe(
 )
 def test_a_failure_not_about_a_text_fails_the_call(monkeypatch: Any, kind: str) -> None:
     """Only a refused text is split out; anything else fails the call, so the caller runs
-    the same cursor again instead of walking past rows nothing embedded."""
+    the same cursor again instead of walking past rows nothing embedded. Under a write
+    deadline, as a call runs: a provider's own timeout is not the deadline's."""
     import httpx
 
     from server.embedding._provider import MalformedEmbedding
@@ -221,7 +367,6 @@ def test_a_failure_not_about_a_text_fails_the_call(monkeypatch: Any, kind: str) 
     error = {
         "refused key": _status(401),
         "gemini refused key": _gemini_bad_key(),  # a 400, but about the key: no split, no probe
-        "403": _status(403),
         "outage": _status(503),
         "timeout": httpx.ReadTimeout("slow"),
         "asyncio timeout": TimeoutError(),
@@ -231,6 +376,7 @@ def test_a_failure_not_about_a_text_fails_the_call(monkeypatch: Any, kind: str) 
     }[kind]
     embedder = _RefusesOneText(error)
     ch = _PagingCH(_refuse(_memories(4), 1))
+    monkeypatch.setattr(write_deadline, "left_s", lambda: write_deadline.DEADLINE_S)
     with pytest.raises(type(error)):
         _run_with(monkeypatch, ch, embedder, force=True)
     assert _keys(ch) == [] and embedder.calls == 1

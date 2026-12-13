@@ -269,8 +269,8 @@ def _lines(hit: _SearchHit, **arguments: Any) -> list[str]:
 def test_the_loom_search_line_carries_title_link_and_date() -> None:
     """Fails when the tool's line for a knowledge hit lacks the title, the link or the
     source's day, prints an empty part, lets a stored title start a line of its own, or
-    when the tool's description, on any toolset that lists it, does not say which of the
-    link and the address to cite."""
+    when the answer does not say, above the hits, which of the link and the address to
+    cite, or a listing says it."""
     from tests.unit.loom_op_marks import synthetic_descriptors
 
     hit = _SearchHit(
@@ -304,8 +304,11 @@ def test_the_loom_search_line_carries_title_link_and_date() -> None:
     assert sum(line.startswith("  - [") for line in lines) == 1
     assert "x" * 200 not in lines[-1]
 
-    said = "Cite a knowledge hit by its link when it has one, else by its `source_uri`."
-    # The coding toolset is the one the coding-agent plugins list.
+    # The rule heads the section in the answer, which no schema profile cuts.
+    header = "Knowledge hits: cite a hit by its link when it has one, else by its [source_uri]."
+    assert _lines(hit)[-2] == header
+    assert _lines(hit, bodies="none")[-2] == header
+    assert _lines(hit.model_copy(update={"source_link": None}))[-2] == header
     for toolset in ("core", "coding"):
         (tool,) = [t for t in synthetic_descriptors(toolset) if t["name"] == "loom_search"]
-        assert said in tool["description"], toolset
+        assert "Cite a knowledge hit" not in tool["description"], toolset

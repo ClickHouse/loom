@@ -29,6 +29,7 @@ def test_focus_tables_are_census_tables_or_the_two_core_ones() -> None:
         "memory_exposures",
         "conversations",
         "code_search_trace",
+        "code_hook_events",
         "events",
     ):
         assert t in b.FOCUS_TABLES, t
@@ -72,6 +73,7 @@ def test_read_shaped_ops_are_the_viewer_ops_minus_the_skip_list() -> None:
         "conversation.append",
         "context.offload",
         "code.outcome",
+        "code.hook_events",
         "namespace.register",
     ):
         assert w not in names, w

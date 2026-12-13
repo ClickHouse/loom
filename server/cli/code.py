@@ -15,7 +15,7 @@ import sys
 from typing import Any
 
 from server.cli._apply import add_apply_flags
-from server.cli.code_backfill import _backfill
+from server.cli.code_backfill import _backfill, lane_languages
 from server.cli.code_maintenance import (
     _answers_purge,
     _compact,
@@ -233,6 +233,26 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         "the branch tip; leaves the git_head watermark and cursor untouched",
     )
     p_bf.add_argument(
+        "--languages",
+        type=lane_languages,
+        default=(),
+        metavar="LANG[,LANG]",
+        help="repair mode over the files of these languages at the branch tip (csharp, "
+        "php, kotlin, swift): re-reads rows indexed as text before this build parsed "
+        "them, then runs the edge second pass over them; leaves the git_head watermark "
+        "and cursor untouched. Pass --embed: every re-read chunk is new and needs a "
+        "vector. Not with --paths-file, --limit or --contract-facets; exit 2 for any "
+        "other value or a lane this build has no parser for",
+    )
+    p_bf.add_argument(
+        "--contract-facets",
+        action="store_true",
+        help="repair mode over the files that carry contract facts (HTTP clients, IDL, "
+        "package manifests and imports), then retires the contract facts of files the "
+        "index no longer holds; leaves the git_head watermark and cursor untouched. Not "
+        "with --paths-file, --limit or --languages",
+    )
+    p_bf.add_argument(
         "--concurrency",
         type=int,
         default=4,
@@ -448,12 +468,14 @@ def _add_export_matrix_parser(csub: argparse._SubParsersAction[argparse.Argument
 def _add_lint_instructions_parser(
     csub: argparse._SubParsersAction[argparse.ArgumentParser],
 ) -> None:
-    """`loom code lint-instructions`: stale references in agent-instruction files."""
+    """`loom code lint-instructions`: stale references in agent-instruction files, and
+    copies `loom instructions sync` generated that drifted from their source."""
     p_lint = csub.add_parser(
         "lint-instructions",
         help="Agent-instruction files (CLAUDE.md, AGENTS.md, copilot-instructions, "
         ".claude/**.md, skills) whose path or symbol references no longer "
-        "resolve at the clone's head.",
+        "resolve at the clone's head, and copies `loom instructions sync` generated "
+        "that drifted from their source.",
     )
     _add_common(p_lint)
     p_lint.add_argument(
@@ -480,7 +502,9 @@ def _add_lint_instructions_parser(
         "--json", action="store_true", help="print the report as JSON instead of text"
     )
     p_lint.add_argument(
-        "--fail-on-stale", action="store_true", help="exit 1 when any reference is stale (for CI)"
+        "--fail-on-stale",
+        action="store_true",
+        help="exit 1 when any reference is stale or a generated instruction block drifted (for CI)",
     )
     p_lint.set_defaults(func=_cmd_lint_instructions)
 

@@ -74,6 +74,24 @@ class CuratorProposals(BaseModel):
     opinion_withheld: int = 0
     # Why the section could not be computed, or "".
     unavailable: str = ""
+    # Proposals accepted, and rejected, in the last 7 days: one for each decision the
+    # audit log holds, whoever made it. `decided_7d` is their sum.
+    accepted_7d: int = 0
+    rejected_7d: int = 0
+    # The same over the last 30 days.
+    accepted_30d: int = 0
+    rejected_30d: int = 0
+    # Decisions a person made against the model's stored opinion, in the last 30 days
+    # or since `overridden_since` when that is later: an acceptance of a proposal the
+    # model said does not fit the guide, or a rejection of one it said fits.
+    overridden_30d: int = 0
+    # How far back the stored opinions behind `overridden_30d` reach, UTC to the
+    # millisecond: a decision before it is not counted. Null when no stored opinion
+    # was read.
+    overridden_since: str | None = None
+    # `too_large` when `overridden_30d` was not computed: it is then 0, and
+    # `overridden_since` null.
+    overridden_unavailable: str = ""
 
 
 class CuratorPrimer(BaseModel):
@@ -380,13 +398,15 @@ class CuratorSetup(BaseModel):
 
     # `deployment_on`, `fleet_ready`, `mode` or `restricted_serve`, which a scheduled
     # pass needs; `provider`, `model_on`, `under_cap` or `guide`, which the model's
-    # opinions need as well; `gaps_on`, `capture_on` or `shared_documents`, without
-    # which a pass counts no repeated question as `draftable`; `under_draft_cap`,
+    # opinions need as well; `gaps_on` or `capture_on`, without which a pass counts no
+    # repeated question as `draftable`; `shared_documents`, without which it counts no
+    # question as `draftable`, a missing-knowledge report included; `under_draft_cap`,
     # without which a pass drafts no answer to one.
     code: str
     # What holds when it is met, the same words on every surface.
     title: str
-    # `pass`, `opinions` or `drafts`.
+    # `pass`, `opinions`, `drafts`, or `repeated_questions` for one that a draft from a
+    # repeated question needs and a draft from a missing-knowledge report does not.
     needed_for: str
     # Whether it holds now.
     met: bool
@@ -482,11 +502,17 @@ class CuratorDraft(BaseModel):
     # The server's hash of the draft's text, the one `learnings.list` serves: a
     # reviewer approves the text they read by echoing it as `approved_sha256`.
     content_sha256: str
-    # The question the draft answers; null when `question_state` is `expired`.
+    # The question the draft answers; null when `question_state` is `expired`, and
+    # for a draft that answers a report.
     question: str | None = None
     # `current` while `knowledge.gaps.list` shows the question; `expired` once it does
-    # not: the question left the namespace's gaps, or the gaps are not shown.
+    # not: the question left the namespace's gaps, or the gaps are not shown. Always
+    # `current` for a draft that answers a report.
     question_state: str
+    # The missing-knowledge report the draft answers, as `knowledge.reports.get` reads
+    # it; "" for a draft that answers a repeated question. The report's words are not
+    # served here.
+    report_id: str = ""
     # The address and the revision of the shared document the draft cites.
     source_uri: str = ""
     revision: int = 0
@@ -516,27 +542,57 @@ class CuratorDrafts(BaseModel):
     # 0, not computed, and the answer says so in `degraded`. "" when the section was
     # computed.
     unavailable: str = ""
+    # The namespace's drafts decided in the last 30 days: accepted as written,
+    # rejected, and rewritten by the reviewer, which stores the draft as rejected with
+    # the fact that replaced it. Each decided draft is in one of the three.
+    accepted_30d: int = 0
+    rejected_30d: int = 0
+    rewritten_30d: int = 0
 
 
 class CuratorQuestionCount(BaseModel):
-    """How many of the questions people keep asking a pass decided one way."""
+    """How many of its questions a pass decided one way: the questions people keep
+    asking, and the namespace's open missing-knowledge reports."""
 
     # `draftable` for a question a shared document could answer and the pass did not
-    # take up, else why not: `gaps_off` or `capture_off`, which hold for every question
-    # of the pass; `gap_ineligible`; `older_misses`, in a namespace with a mirrored
-    # source, for a question enough people asked but too few through a search that is
-    # counted there; `erasure`, `definition_draft_exists`, `already_drafted`,
-    # `drafted_other_wording`, `no_evidence` or `sensitive_passage`. For a question the
-    # pass took up to draft an
+    # take up, else why not: `gaps_off` or `capture_off`, which hold for every repeated
+    # question of the pass and for no report; `gap_ineligible`; `older_misses`, in a
+    # namespace with a mirrored source, for a question enough people asked but too few
+    # through a search that is counted there; `erasure`, `definition_draft_exists`,
+    # `already_drafted`, `drafted_other_wording`, `no_evidence`, `sensitive_passage`,
+    # or `sensitive_report` for a report whose text reads as sensitive. For a question
+    # the pass took up to draft an
     # answer to: `drafted`; `unchanged`, `answer_none`, `invalid_output`,
     # `sensitive_value`, `unquoted_link`, `quote_not_found`, `duplicate_of_fact`,
     # `blacklisted`, `key_holds_fact`, `pinned_conflict` or `write_refused`, which hold
     # until the passages change; `model_error`, `timeout`, `over_cap`, `time_bound`,
-    # `store_busy` or `draft_cap`, after which the next pass takes it up again.
+    # `store_busy` or `draft_cap`, after which the next pass takes it up again;
+    # `report_closed` for a report that was no longer open when its draft was to be
+    # stored.
     code: str
     # The code in words, the same on every surface.
     title: str
     # The questions the pass decided so.
+    count: int
+
+
+class CuratorCorrectionCount(BaseModel):
+    """How many of the namespace's reported facts the correction step of a pass ended
+    one way."""
+
+    # `prepared` for a fact with a new correction plan that awaits review, else why
+    # none was prepared: `awaiting_review`, `in_progress` or `unchanged` for a fact with
+    # an earlier correction; `no_correction_needed` or `evidence_unavailable` for what
+    # the shared documents say of it; `sensitive`, `private_scope`,
+    # `type_not_supported` or `too_long` for a fact the step does not take up;
+    # `report_closed`, `attempts_exhausted`, `waiting` or `unreadable`; or the reason a
+    # correction was cancelled with or a plan was refused with, such as `timeout`,
+    # `invalid_output`, `quote_not_found` or `target_changed`.
+    code: str
+    # The code in words, the same on every surface; the code itself for one with no
+    # title of its own.
+    title: str
+    # The reported facts the step ended so.
     count: int
 
 
@@ -576,6 +632,10 @@ class CuratorLastPass(BaseModel):
     # one made while the org's model calls were off or the curator's share of the daily
     # cost cap was spent.
     questions: list[CuratorQuestionCount] = Field(default_factory=list)
+    # What the correction step of a pass in `assist` mode did with the namespace's
+    # reported facts: a count for each code that holds a fact. No fact, report or
+    # correction is named. Empty for a pass that took up no reported fact.
+    corrections: list[CuratorCorrectionCount] = Field(default_factory=list)
 
 
 class CuratorStatusOutput(BaseModel):

@@ -4,7 +4,8 @@ A knowledge document is text an agent looks things up in: a runbook, a specifica
 in `loom.documents`, split into sections and windows in `loom.chunks`, and each chunk is embedded for search. A memory
 is one claim under a key that Loom judges against its peers; a document is searched, outlined and cited by passage.
 Put the document in knowledge and a short claim pointing at it in memory. A memory value over a couple of kilobytes
-belongs here ([writing memories](./memory/writing.md)).
+belongs here ([writing memories](./memory/writing.md)). A plan or a handoff for work in progress belongs in a session
+brief or a task instead ([plans and handoffs](./plans-and-handoffs.md)).
 
 ## How do agents search documents beside their code?
 
@@ -705,6 +706,80 @@ one. A caller in a declared session sends the same fields to
 `knowledge.source.worker_resources`; who may call it and what it keeps are in
 [listing and search](../architecture/mcp-source-worker-boundary.md#listing-and-search).
 
+In the dashboard, **Pick from a list** sits under the resource ids wherever a worker
+source's selection is entered: when a source is registered
+([registering a worker source](#registering-a-worker-source)) and in **Edit selection**
+([changing a source worker's selection](#changing-a-source-workers-selection)). Nothing
+is read until it is pressed. It then lists the account's resources, one checkbox each,
+with the title and the id under it; a resource without a title is named by its id. A
+search is sent on Enter, and emptying the box lists again. A tick adds the id to the
+selection and an untick removes it: the ticks and the typed lines are one list, and an
+id that no row shows stays in it. **Show more** reads the next page. "This list may not
+be everything." under the rows means what it means on the command line: the server
+offers no further page and may have left resources out, so an id the list does not show
+can still be typed. At 240 ids, the most a source reads, an unticked row cannot be
+ticked. A server that does not list its resources reads "This server does not list its
+resources. Search for them, or type the ids.", and one that cannot be searched "This
+server cannot be searched. Clear the box to see its list, or type the ids." Any other
+answer than `ok` shows one sentence and no row, with **Try again** after `overloaded` or
+`timeout`; a busy worker on a later page keeps the rows already read. A server that does
+not serve the operation shows no **Pick from a list**. The ids and titles stay in the
+dialog: the dashboard writes them to neither browser store nor the address.
+
+### Registering a worker source
+
+A writer of the collection registers a worker source on their own connected account,
+from the dashboard or the command line. Both preview first: the preview checks through
+the account that it reads every selected resource, writes nothing, and says who will
+read the source and whether Loom keeps a copy. A registration sends that preview's
+proof, so nothing is registered that was not previewed.
+
+On the dashboard, the row of a connected account in the **Worker accounts** dialog
+offers **Add a source** wherever the Sources section offers it. The account is the
+row's, so the dialog asks for:
+
+- a name: 2 to 32 lower-case letters, digits, `-` or `_`, starting with a letter;
+- a mode, among those the collection approves on the profile, with **Live** first:
+  **Live** reads a resource when someone asks and keeps no copy, **Snapshot** keeps a
+  copy of each resource, read once, and **Scheduled refresh** keeps a copy of each
+  resource and reads it again on a schedule. A profile with one approved mode shows that
+  mode and no choice;
+- for a scheduled refresh, **Refresh every**, 5 to 1,440 minutes;
+- for a live source on a profile that approves team reads, **Other members can read it
+  through their own accounts**;
+- the resource ids, one a line or picked from the account's list
+  ([listing a worker account's resources](#listing-a-worker-accounts-resources)), 1 to
+  240 of them.
+
+**Preview** shows who reads through the source ("Only you, through your own account." or
+"Members of the collection, each through their own linked account."), whether Loom
+stores a copy of each resource, the server's sentence on what the mode reads and keeps,
+how many resources are selected and the time the preview holds until. **Add source**
+registers the previewed source, and the Sources list is read again. It stays off for a
+preview that does not say who reads the source or whether a copy is kept, or that says
+either in a word the dashboard has no sentence for. A change to any field discards the
+preview, and so does its expiry or a `stale` answer: "The preview no longer holds:
+preview again." `name_taken` reads "A source already has this name: choose another."
+`overloaded` is repeated by the person, never by the dialog: it reads "The source worker
+is busy: try again." at the preview and "Loom was busy and changed nothing: try again."
+at the registration, which keeps the preview. When the registration's answer is lost,
+the dialog says the source may have been added and the Sources list is read again, which
+shows whether it was. A deployment that keeps no worker copies answers `unavailable` for
+the two copying modes. A server that does not serve the preview closes the dialog and
+offers **Add a source** no more.
+
+From a terminal, the preview and the registration are two commands that take the same
+fields ([command line](../architecture/mcp-source-worker-boundary.md#command-line)):
+
+```bash
+loom knowledge source worker-preview --namespace handbook --name wiki \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --mode live --resource doc:4f2a --resource doc:91c0 --save preview.json
+loom knowledge source worker-register --namespace handbook --name wiki \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --mode live --resource doc:4f2a --resource doc:91c0 --preview-file preview.json
+```
+
 ### Seeing what a worker account's server supports
 
 Anyone who reads the collection can ask what the server behind their own account
@@ -805,7 +880,10 @@ and their checks are in
 On the dashboard, the owner opens **Edit selection** in the source's row menu
 ([document sources](#document-sources)). The dialog reads the source, says how it reads
 and whether Loom keeps a copy, and lists the selected resource ids one a line, in their
-stored order. Only the list is edited: the worker, profile, account, mode, interval and
+stored order. **Pick from a list** under them shows the account's resources with a
+checkbox each, and a tick or an untick changes the same list
+([listing a worker account's resources](#listing-a-worker-accounts-resources)). Only the
+list is edited: the worker, profile, account, mode, interval and
 team access go back as the server answered them. **Preview** cannot be used while the
 list is empty, repeats an id, holds more than 240 ids or equals the stored selection.
 The preview can take a few minutes for a large selection, and **Cancel** stops it. Its
@@ -1708,6 +1786,16 @@ the bounds below describe, waits for the hold's end instead. A notification is a
 it asks for the source's turn, writes no content, and chooses nothing the turn reads.
 The pass every sync interval stays behind every source and serves a notification that
 was missed ([design](../architecture/source-push.md)).
+
+A source read through a source worker in `selected_refresh` mode refreshes a resource
+early when its server says the resource changed: each sync pass asks the source worker
+which selected resources the server named, and reads those in that pass instead of at
+their interval. It needs no setup and none of the settings below, and the notice is a
+hint: it retires no copy and confirms no access
+([change notices](../architecture/mcp-source-worker-boundary.md#change-notices)). With
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` at 3,600 or more nothing is asked, since
+the source worker watches for an hour at most after each call, and every resource is
+read at its interval.
 
 An operator turns notifications on with two switches and a public address:
 
@@ -2870,7 +2958,9 @@ is counted as an ingested file. From a checkout,
 **What a verdict does.** The op stores nothing and changes nothing, and a record that
 acts on a verdict says so where it is described: the curator's
 [draft step](../architecture/curator.md#the-draft-step) writes a drafted answer only
-when each quote it rests on reads `found`.
+when each quote it rests on reads `found`, and its
+[correction step](../architecture/curator.md#prepared-corrections) submits a plan only
+when each quote of the plan does.
 
 **`found` is not support.** It says the words are in the document. A runbook that reads
 "Never run the sweep while a backup is in progress" answers `found` for the quote "run
@@ -3254,6 +3344,45 @@ the min age well above the floor there (the 3600 default leaves about 45 minutes
 every Loom process to one replica. `loom doctor` warns about this topology
 (`replica_consistency`).
 
+### Concurrent edits
+
+Every write of a document holds its source's claim, a key per `(org, namespace,
+source_uri)` that one Loom process holds at a time: `knowledge.add`, `knowledge.upsert`,
+`knowledge.bulk_add` (for the entries it writes), `knowledge.update_metadata`,
+`knowledge.delete`, `knowledge.bulk_delete`, `knowledge.dedup_resolve`, an ingest's
+publish, `knowledge.restore`, `knowledge.move`, a dataset approval and a source's own
+rewrites of its copies. A write reads the document again under the claim and stores its
+rows over what it read there, so no other write of the address lands between that read
+and its insert. A text write chunks, embeds and stores a new original before it takes
+the claim, and holds it only for its few statements. Two writes of one address get
+consecutive revision numbers under either storage authority, and the later one is live.
+
+A write that waits more than 10 seconds for the claim stores nothing and answers 503
+`OVERLOADED` with `reason: "source_busy"` and `retry_after_s: 2`; every document write
+op is idempotent, so sending it again is safe. A write whose claim cannot be read
+answers 503 `BACKEND_UNAVAILABLE` and stores nothing.
+
+Every answer says what the call did:
+
+| Op                                  | `outcome`                                                                                               | `revision`                                                                                    | `written`            |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | -------------------- |
+| `knowledge.add`, `knowledge.upsert` | `published`                                                                                             | the revision the call wrote                                                                   | `true`               |
+| `knowledge.delete`                  | `deleted`, or `unchanged` when there was nothing to delete                                              | `0`, or the live revision when a write of the previous build wrote the source again meanwhile | `true` for `deleted` |
+| `knowledge.update_metadata`         | `updated` when the title, description or tags changed or `reindex` rewrote the chunks, else `unchanged` | the live revision after the call: only `reindex` moves it                                     | `true` for `updated` |
+
+`knowledge.bulk_add` answers `outcomes`, one per entry in input order, each with the
+entry's `source_uri`, `outcome`, `revision` and `written`: `published`, `unchanged` for an
+entry `replace` skipped, or `refused` for an entry a required regression suite holds, whose
+`refused.code` is `CHECKS_REQUIRED`. Its `written`, `unchanged` and
+`skipped_checks_required` lists keep their meaning.
+
+A server a release behind, during a rolling upgrade, answers without `outcome`,
+`revision`, `written` or `outcomes`, which every SDK reads as null, and its text writes
+take no claim
+([rolling upgrades](../architecture/rolling-upgrades.md)); the checks above for a write a
+delete overtook cover such a write. How the claim is held:
+[living documents](../architecture/living-documents.md#concurrent-writes).
+
 ### How long a replaced version is kept
 
 A replaced version's chunks stay in `loom.chunks`, listed as retired in
@@ -3330,12 +3459,8 @@ as every other write does, and then writes no entry of the batch.
 A repeat of a call whose answer was lost is safe: the entries that landed are unchanged
 and the rest are written. A 503 that says the document is written means the new version
 is stored and a retirement of chunks at its address did not finish; the repeat finishes
-it. Under the ClickHouse authority, loads of one address that run at the same time
-leave the newest one's version live, and a load that finds, once its rows are stored, a
-newer delete's row at an address retires its own chunks there: the address stays
-deleted and the load's text is not searched. Under the Postgres authority the second of
-two such writes is refused (409 `PRECONDITION_FAILED`) and its script sends the batch
-again.
+it. Loads of one address that run at the same time store one after another under its
+claim ([concurrent edits](#concurrent-edits)), and the later one's version is live.
 
 Without `replace` the op adds each entry as `knowledge.add` does and `unchanged` is
 empty. While a rollout serves two builds, a server that does not know the field adds
@@ -3367,9 +3492,9 @@ listed as retired at the row's own `superseded_at`) and reads the erasure ledger
 erasure reached. The ledger keeps a request 90 days, so a restore reaches deletes of the
 last 89. `if_revision` restores only when the deleted document is at that revision
 (`knowledge.get` with `include_superseded=true` reads it). Restore takes the source's
-claim, as an ingest's publish, a metadata edit and a delete of an already deleted source
-do, and refuses with `PRECONDITION_FAILED` when the document changed between its read
-and its write; calling it again is safe. Under the Postgres authority it also answers
+claim, as every write of the source does ([concurrent edits](#concurrent-edits)), and
+refuses with `PRECONDITION_FAILED` when the document changed between its read and its
+write; calling it again is safe. Under the Postgres authority it also answers
 503 `BACKEND_UNAVAILABLE`, and calling it again is safe too, while a publication of the
 source may still land (the delete's retirement of the chunks, or any earlier write's:
 until its delivery lands, a parked one until an operator retries it, and for the insert
@@ -3554,14 +3679,15 @@ chunk's `chunk_metadata` carries its `locator` (line span, char span, TOML key p
 page or deck slide span, sheet and row span) and block ids, and its `keys` the exact
 names it defines or reads. Text writes (`knowledge.add`, `upsert`) number revisions too.
 Ingests of one source run one at a time, in the order they were asked, so
-`expected_revision` guards an ingest against another; a text write takes no such claim.
-Under the ClickHouse authority a text write that races a write of the same source can
-reuse its revision number, and the later version wins. Under the Postgres authority
-each write commits over the version it read, so the later of two racing writes is
-refused with 409 `PRECONDITION_FAILED` and each revision number is taken once
-([storage authority](../architecture/storage-authority.md#knowledge-documents)). Either
-way an ingest a later write of the source overtook (a text write, a metadata edit or a
-delete) fails `revision_conflict`.
+`expected_revision` guards an ingest against another, and every write of a source
+numbers its revision under the source's claim ([concurrent edits](#concurrent-edits)), so
+each revision number is taken once under either storage authority. Under the Postgres
+authority a write also commits over the version it read, and one that a write of a
+server a release behind overtook during a rolling upgrade is refused with 409
+`PRECONDITION_FAILED`
+([storage authority](../architecture/storage-authority.md#knowledge-documents)). An
+ingest a later write of the source overtook (a text write, a metadata edit or a delete)
+fails `revision_conflict`.
 
 `knowledge.ingest_status` follows a job: `pending`, `processing` (with its `stage`:
 `parse`, `embed`, `publish`), then `ready`, `partial`, `failed` or `cancelled`, with the
@@ -3757,10 +3883,10 @@ answers `retyped: true`. An approval answers every clarification but `past_capac
 next revision of the source keeps the approval when its columns are the same names in the
 same order, and is inferred again otherwise. A text write over the source, or
 `knowledge.delete`, stops serving its datasets; `knowledge.update_metadata` keeps them
-([datasets](../architecture/document-extraction.md#datasets)). An edit of an ingested
-document takes the source's claim, so it answers `503` while an ingest's publish or an
-approval of the source holds it, and `409 PRECONDITION_FAILED` when the source changed
-since it was read: retry either.
+([datasets](../architecture/document-extraction.md#datasets)). A metadata edit takes
+the source's claim, so it waits while an ingest's publish or an approval of the source
+holds it, answers 503 `OVERLOADED` (`reason: "source_busy"`) after 10 seconds of that,
+and edits the document as it reads it under the claim.
 
 `knowledge.query` (viewer) calculates over datasets with a typed plan, no model involved:
 up to four datasets of the namespace (`source_uri`, `dataset_id`, an `alias`), filters
@@ -4141,5 +4267,7 @@ reports, facts or documents records the investigation as a
 - [The dashboard](./dashboard.md) — the Library page lists the documents of one place or
   of every place the person reads (`knowledge.list` with `namespaces`), uploads and
   downloads them, and finds a passage inside them, cited by revision and place.
+- [Plans and handoffs with Loom](./plans-and-handoffs.md) — where work in progress
+  goes instead of a document.
 - [Memory architecture](../architecture/memory-architecture.md) — the chunk and
   document tables from the inside.

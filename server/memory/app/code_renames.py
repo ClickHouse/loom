@@ -29,7 +29,10 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.code.app import memory_links as code
+from server.code.app.anchor_follow import baseline_source
+from server.code.app.anchor_reads import RepoReads
 from server.code.domain.anchor import Definition, bare_name, code_spans, mentions
+from server.code.domain.anchor_rows import Former
 from server.code.domain.declaration import fingerprint_version
 from server.code.domain.index.repos import configured_repos, derived_once, repo_for_namespace
 from server.core.errors import LoomServerError
@@ -44,7 +47,7 @@ from server.memory.domain import code_change, code_rename, review_policy
 from server.memory.domain.provenance import pipeline_actor
 from server.memory.domain.trust import attests, subject_of
 from server.memory.store import code_links as store
-from server.memory.store.code_links import Former, LinkRow
+from server.memory.store.code_links import LinkRow
 from server.memory.store.key_write_lock import KeyBusy
 from server.workers import pass_context
 
@@ -104,7 +107,7 @@ async def revise(
     org: str,
     head: dict[str, Any],
     links: Sequence[LinkRow],
-    files: link_pass.RepoReads,
+    files: RepoReads,
     result: link_pass.PassResult,
 ) -> bool:
     """Bring the text of memory `head` up to the renames its `links` followed, with
@@ -212,7 +215,7 @@ async def _committed(org: str, revised: dict[str, Any], cns: str) -> bool:
 
 
 async def _relinked(
-    org: str, revised: dict[str, Any], links: Sequence[LinkRow], files: link_pass.RepoReads
+    org: str, revised: dict[str, Any], links: Sequence[LinkRow], files: RepoReads
 ) -> list[LinkRow]:
     """The link rows of `revised` (the memory as the planned revision leaves it), made
     from its text as the linker makes them after any write, so the queue finds it
@@ -249,8 +252,6 @@ def _under_revised_text(link: LinkRow, inputs: str) -> LinkRow:
     what the text was written against (`code_change.written_as`), with the baseline it
     has there: the text says that place now. A judgement of the old text is dropped,
     and its link is due for the revised claim, as after a re-hash."""
-    from server.memory.app.code_link_rehash import baseline_source
-
     judged = bool(link["judged_hash"] or link["suggestion"])
     named: dict[str, Any] = {
         "suggestion": "",

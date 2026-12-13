@@ -22,11 +22,18 @@ from dataclasses import dataclass, field
 from typing import Any
 from xml.etree import ElementTree as ET
 
+from server.memory.app import graph_support
+from server.memory.store import graph_reads
+
 _NOTE = (
     "A path in this graph is a declared co-occurrence or an "
     "extracted/inferred relationship loom recorded, not proof of a verified "
     "fact or of a runtime blast radius. Read edge provenance and weight before "
     "relying on any edge."
+)
+_STORED_NOTE = (
+    " This export holds every stored fact that was not retired, including facts "
+    "that only deleted or revised memories stated."
 )
 _NS = "https://loom.clickhouse.com/ns#"
 
@@ -58,6 +65,8 @@ class EntityGraph:
     namespace: str
     co_edges: list[CoEdge] = field(default_factory=list)
     triples: list[Triple] = field(default_factory=list)
+    # The export holds every stored row, not only what a live memory states.
+    stored: bool = False
 
     def nodes(self) -> list[str]:
         """Every distinct entity, in first-seen order (stable output)."""
@@ -75,42 +84,29 @@ def _s(v: Any) -> str:
     return "" if v is None else str(v)
 
 
+def _note(graph: EntityGraph) -> str:
+    """The note both formats carry: what a path is, and whether the export is of the
+    stored rows."""
+    return _NOTE + (_STORED_NOTE if graph.stored else "")
+
+
 async def fetch_graph(ch: Any, *, org: str, namespace: str, live_only: bool = True) -> EntityGraph:
-    """Read the (live) entity graph for one namespace. `live_only` keeps rows
-    with `invalid_at IS NULL` and an unexpired `valid_to`."""
-    params = {"org": org, "namespace": namespace}
-    # Each statement aliases an aggregate under its column's name (`valid_to`, `last_seen`),
-    # and a bare name beside it reads the alias: a column read is named by its table.
-    live = " AND ({t}.valid_to IS NULL OR {t}.valid_to > now())" if live_only else ""
+    """Read the entity graph of one namespace. `live_only` keeps the facts whose
+    interval has not ended and, once the relink pass has gone past the namespace, only
+    those a live row's current value names (`store.graph_reads`). Without it every
+    stored row that was not retired is read, and the export says so."""
+    params = {"org": org, "ns": namespace}
+    supported = live_only and await graph_support.applies(org, namespace)
     edge_rows = await ch.query_all(
-        f"""
-        SELECT entity_a, entity_b, sum(co_occur) AS co_occur, max(last_seen) AS last_seen,
-               min(valid_from) AS valid_from, max(valid_to) AS valid_to
-        FROM loom.entity_edges
-        WHERE org = {{org:String}} AND namespace = {{namespace:String}}
-          AND invalid_at IS NULL{live.format(t="entity_edges")}
-        GROUP BY entity_a, entity_b
-        ORDER BY co_occur DESC, entity_a, entity_b
-        """,
-        params,
+        graph_reads.export_pairs_sql(live_only=live_only, supported=supported), params
     )
     triple_rows = await ch.query_all(
-        f"""
-        SELECT subject, relation, object, sum(co_occur) AS co_occur,
-               max(confidence) AS confidence,
-               argMax(provenance, entity_triples.last_seen) AS provenance,
-               max(last_seen) AS last_seen
-        FROM loom.entity_triples
-        WHERE org = {{org:String}} AND namespace = {{namespace:String}}
-          AND invalid_at IS NULL{live.format(t="entity_triples")}
-        GROUP BY subject, relation, object
-        ORDER BY co_occur DESC, subject, relation, object
-        """,
-        params,
+        graph_reads.export_relations_sql(live_only=live_only, supported=supported), params
     )
     return EntityGraph(
         org=org,
         namespace=namespace,
+        stored=not live_only,
         co_edges=[
             CoEdge(
                 a=_s(r.get("entity_a")),
@@ -142,7 +138,7 @@ def to_graphml(graph: EntityGraph) -> str:
     directed graph: co-occurrence edges are marked `directed="false"`, triples
     directed. Edge data carries kind/relation/weight/provenance/confidence."""
     root = ET.Element("graphml", {"xmlns": "http://graphml.graphdrawing.org/xmlns"})
-    root.append(ET.Comment(f" {_NOTE} "))
+    root.append(ET.Comment(f" {_note(graph)} "))
     keys = [
         ("d_label", "node", "label", "string"),
         ("d_kind", "edge", "kind", "string"),
@@ -234,7 +230,7 @@ def to_jsonld(graph: EntityGraph) -> str:
             "object": {"@id": "loom:object", "@type": "@id"},
         },
         "loom:namespace": graph.namespace,
-        "loom:note": _NOTE,
+        "loom:note": _note(graph),
         "@graph": items,
     }
     return json.dumps(doc, indent=2, ensure_ascii=False)

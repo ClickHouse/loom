@@ -284,6 +284,12 @@ type CodeCandidateSiteWire = wire.CodeCandidateSiteWire
 // CodeCandidateSitesWire is a model used by Loom operations.
 type CodeCandidateSitesWire = wire.CodeCandidateSitesWire
 
+// CodeChangedPathsInput is the request to code.changed_paths.
+type CodeChangedPathsInput = wire.CodeChangedPathsInput
+
+// CodeChangedPathsOutput is the response from code.changed_paths.
+type CodeChangedPathsOutput = wire.CodeChangedPathsOutput
+
 // CodeCommitCoverage is a model used by Loom operations.
 type CodeCommitCoverage = wire.CodeCommitCoverage
 
@@ -341,6 +347,12 @@ type CodeCoverageWatchInput = wire.CodeCoverageWatchInput
 // CodeCoverageWatchOutput is the response from code.coverage.watch.
 type CodeCoverageWatchOutput = wire.CodeCoverageWatchOutput
 
+// CodeDiagramInput is the request to code.diagram.
+type CodeDiagramInput = wire.CodeDiagramInput
+
+// CodeDiagramOutput is the response from code.diagram.
+type CodeDiagramOutput = wire.CodeDiagramOutput
+
 // CodeEdgeWire is a model used by Loom operations.
 type CodeEdgeWire = wire.CodeEdgeWire
 
@@ -394,6 +406,12 @@ type CodeHistoryInput = wire.CodeHistoryInput
 
 // CodeHistoryOutput is the response from code.history.
 type CodeHistoryOutput = wire.CodeHistoryOutput
+
+// CodeHookEventsInput is the request to code.hook_events.
+type CodeHookEventsInput = wire.CodeHookEventsInput
+
+// CodeHookEventsOutput is the response from code.hook_events.
+type CodeHookEventsOutput = wire.CodeHookEventsOutput
 
 // CodeImpactInput is the request to code.impact.
 type CodeImpactInput = wire.CodeImpactInput
@@ -506,6 +524,24 @@ type CodeRepoAddOutput = wire.CodeRepoAddOutput
 // CodeRepoDocuments is a model used by Loom operations.
 type CodeRepoDocuments = wire.CodeRepoDocuments
 
+// CodeRepoGroupDeleteInput is the request to code.repo_group.delete.
+type CodeRepoGroupDeleteInput = wire.CodeRepoGroupDeleteInput
+
+// CodeRepoGroupDeleteOutput is the response from code.repo_group.delete.
+type CodeRepoGroupDeleteOutput = wire.CodeRepoGroupDeleteOutput
+
+// CodeRepoGroupListInput is the request to code.repo_group.list.
+type CodeRepoGroupListInput = wire.CodeRepoGroupListInput
+
+// CodeRepoGroupListOutput is the response from code.repo_group.list.
+type CodeRepoGroupListOutput = wire.CodeRepoGroupListOutput
+
+// CodeRepoGroupSetInput is the request to code.repo_group.set.
+type CodeRepoGroupSetInput = wire.CodeRepoGroupSetInput
+
+// CodeRepoGroupSetOutput is the response from code.repo_group.set.
+type CodeRepoGroupSetOutput = wire.CodeRepoGroupSetOutput
+
 // CodeRepoRemoteBranchesInput is the request to code.repo.remote_branches.
 type CodeRepoRemoteBranchesInput = wire.CodeRepoRemoteBranchesInput
 
@@ -604,6 +640,9 @@ type CodeTestsForInput = wire.CodeTestsForInput
 
 // CodeTestsForOutput is the response from code.tests_for.
 type CodeTestsForOutput = wire.CodeTestsForOutput
+
+// CodeTextLanguage is a model used by Loom operations.
+type CodeTextLanguage = wire.CodeTextLanguage
 
 // CodeTierCoverage is a model used by Loom operations.
 type CodeTierCoverage = wire.CodeTierCoverage
@@ -881,6 +920,12 @@ type ConversationThreadsInput = wire.ConversationThreadsInput
 // ConversationThreadsOutput is the response from conversation.threads.
 type ConversationThreadsOutput = wire.ConversationThreadsOutput
 
+// ConversationUndoImportInput is the request to conversation.undo_import.
+type ConversationUndoImportInput = wire.ConversationUndoImportInput
+
+// ConversationUndoImportOutput is the response from conversation.undo_import.
+type ConversationUndoImportOutput = wire.ConversationUndoImportOutput
+
 // ConversationUnsaveMessageInput is the request to conversation.unsave_message.
 type ConversationUnsaveMessageInput = wire.ConversationUnsaveMessageInput
 
@@ -1001,6 +1046,12 @@ type CostSummaryRow = wire.CostSummaryRow
 // Coverage is a model used by Loom operations.
 type Coverage = wire.Coverage
 
+// CrossRepoBlock is a model used by Loom operations.
+type CrossRepoBlock = wire.CrossRepoBlock
+
+// CrossRepoRow is a model used by Loom operations.
+type CrossRepoRow = wire.CrossRepoRow
+
 // CuratorAsked is a model used by Loom operations.
 type CuratorAsked = wire.CuratorAsked
 
@@ -1009,6 +1060,9 @@ type CuratorBudget = wire.CuratorBudget
 
 // CuratorCode is a model used by Loom operations.
 type CuratorCode = wire.CuratorCode
+
+// CuratorCorrectionCount is a model used by Loom operations.
+type CuratorCorrectionCount = wire.CuratorCorrectionCount
 
 // CuratorDraft is a model used by Loom operations.
 type CuratorDraft = wire.CuratorDraft
@@ -1163,6 +1217,9 @@ type DefinitionException = wire.DefinitionException
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow = wire.DemonstrationRow
 
+// DiagramNode is a model used by Loom operations.
+type DiagramNode = wire.DiagramNode
+
 // DigestRow is a model used by Loom operations.
 type DigestRow = wire.DigestRow
 
@@ -1225,6 +1282,9 @@ type ErasureStepResult = wire.ErasureStepResult
 
 // EventCoverage is a model used by Loom operations.
 type EventCoverage = wire.EventCoverage
+
+// EventFlag is a model used by Loom operations.
+type EventFlag = wire.EventFlag
 
 // EventRef is a model used by Loom operations.
 type EventRef = wire.EventRef
@@ -1625,6 +1685,9 @@ type KnowledgeBulkDeleteResult = wire.KnowledgeBulkDeleteResult
 // KnowledgeBulkEntry is a model used by Loom operations.
 type KnowledgeBulkEntry = wire.KnowledgeBulkEntry
 
+// KnowledgeBulkEntryOutcome is a model used by Loom operations.
+type KnowledgeBulkEntryOutcome = wire.KnowledgeBulkEntryOutcome
+
 // KnowledgeBulkEntryResult is a model used by Loom operations.
 type KnowledgeBulkEntryResult = wire.KnowledgeBulkEntryResult
 
@@ -1711,6 +1774,9 @@ type KnowledgeDeleteOutput = wire.KnowledgeDeleteOutput
 
 // KnowledgeDocCluster is a model used by Loom operations.
 type KnowledgeDocCluster = wire.KnowledgeDocCluster
+
+// KnowledgeEntryRefusal is a model used by Loom operations.
+type KnowledgeEntryRefusal = wire.KnowledgeEntryRefusal
 
 // KnowledgeFormat is a model used by Loom operations.
 type KnowledgeFormat = wire.KnowledgeFormat
@@ -2309,6 +2375,12 @@ type MemoryAppendBatchInput = wire.MemoryAppendBatchInput
 // MemoryAppendBatchOutput is the response from memory.append_batch.
 type MemoryAppendBatchOutput = wire.MemoryAppendBatchOutput
 
+// MemoryApplyEverywhereInput is the request to memory.apply_everywhere.
+type MemoryApplyEverywhereInput = wire.MemoryApplyEverywhereInput
+
+// MemoryApplyEverywhereOutput is the response from memory.apply_everywhere.
+type MemoryApplyEverywhereOutput = wire.MemoryApplyEverywhereOutput
+
 // MemoryApplyInput is the request to memory.apply.
 type MemoryApplyInput = wire.MemoryApplyInput
 
@@ -2563,6 +2635,9 @@ type MemoryHealthOutput = wire.MemoryHealthOutput
 
 // MemoryHealthStaleness is a model used by Loom operations.
 type MemoryHealthStaleness = wire.MemoryHealthStaleness
+
+// MemoryHealthStoreWrites is a model used by Loom operations.
+type MemoryHealthStoreWrites = wire.MemoryHealthStoreWrites
 
 // MemoryHealthTopRow is a model used by Loom operations.
 type MemoryHealthTopRow = wire.MemoryHealthTopRow
@@ -3245,6 +3320,9 @@ type OpsIncidentsInput = wire.OpsIncidentsInput
 // OpsIncidentsOutput is the response from ops.incidents.
 type OpsIncidentsOutput = wire.OpsIncidentsOutput
 
+// OpsObjective is a model used by Loom operations.
+type OpsObjective = wire.OpsObjective
+
 // OpsProjectionFailuresListInput is the request to ops.projection_failures.list.
 type OpsProjectionFailuresListInput = wire.OpsProjectionFailuresListInput
 
@@ -3644,6 +3722,12 @@ type RelatedEntity = wire.RelatedEntity
 // RelatedGrepEvidence is a model used by Loom operations.
 type RelatedGrepEvidence = wire.RelatedGrepEvidence
 
+// ReplacedMemory is a model used by Loom operations.
+type ReplacedMemory = wire.ReplacedMemory
+
+// RepoGroup is a model used by Loom operations.
+type RepoGroup = wire.RepoGroup
+
 // ReportCoverage is a model used by Loom operations.
 type ReportCoverage = wire.ReportCoverage
 
@@ -3827,6 +3911,9 @@ type SchemaFieldInput = wire.SchemaFieldInput
 // SchemaFieldOutput is a model used by Loom operations.
 type SchemaFieldOutput = wire.SchemaFieldOutput
 
+// ScopedEnded is a model used by Loom operations.
+type ScopedEnded = wire.ScopedEnded
+
 // WireSearchHit is a model used by Loom operations.
 type WireSearchHit = wire.SearchHit
 
@@ -3892,6 +3979,9 @@ type SessionBriefStats = wire.SessionBriefStats
 
 // SessionBriefSummary is a model used by Loom operations.
 type SessionBriefSummary = wire.SessionBriefSummary
+
+// SessionTurn is a model used by Loom operations.
+type SessionTurn = wire.SessionTurn
 
 // SkillBinding is a model used by Loom operations.
 type SkillBinding = wire.SkillBinding
@@ -5094,6 +5184,23 @@ func (s CodeService) Callers(ctx context.Context, opts ...Option[CodeCallersInpu
 	return callOperation[CodeCallersOutput](s.client, ctx, "code.callers", in)
 }
 
+// ChangedPaths calls code.changed_paths.
+// Use WithInput to supply additional request fields.
+func (s CodeService) ChangedPaths(ctx context.Context, baseCommit string, opts ...Option[CodeChangedPathsInput]) (*CodeChangedPathsOutput, error) {
+	in := applyOptions(opts)
+	in.BaseCommit = baseCommit
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeChangedPathsOutput](s.client, ctx, "code.changed_paths", in)
+}
+
 // ContextPack calls code.context_pack.
 // Use WithInput to supply additional request fields.
 func (s CodeService) ContextPack(ctx context.Context, opts ...Option[CodeContextPackInput]) (*CodeContextPackOutput, error) {
@@ -5202,6 +5309,23 @@ func (s CodeService) CoverageClaim(ctx context.Context, opts ...Option[CodeCover
 	return callOperation[CodeCoverageClaimOutput](s.client, ctx, "code.coverage_claim", in)
 }
 
+// Diagram calls code.diagram.
+// Use WithInput to supply additional request fields.
+func (s CodeService) Diagram(ctx context.Context, kind string, opts ...Option[CodeDiagramInput]) (*CodeDiagramOutput, error) {
+	in := applyOptions(opts)
+	in.Kind = kind
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeDiagramOutput](s.client, ctx, "code.diagram", in)
+}
+
 // EditContext calls code.edit_context.
 // Use WithInput to supply additional request fields.
 func (s CodeService) EditContext(ctx context.Context, opts ...Option[CodeEditContextInput]) (*CodeEditContextOutput, error) {
@@ -5308,6 +5432,20 @@ func (s CodeService) History(ctx context.Context, opts ...Option[CodeHistoryInpu
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeHistoryOutput](s.client, ctx, "code.history", in)
+}
+
+// HookEvents calls code.hook_events.
+func (s CodeService) HookEvents(ctx context.Context, in CodeHookEventsInput) (*CodeHookEventsOutput, error) {
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeHookEventsOutput](s.client, ctx, "code.hook_events", in)
 }
 
 // Impact calls code.impact.
@@ -5586,6 +5724,35 @@ func (s CodeService) RepoSetSource(ctx context.Context, in CodeRepoSetSourceInpu
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CodeRepoSetSourceOutput](s.client, ctx, "code.repo.set_source", in)
+}
+
+// RepoGroupDelete calls code.repo_group.delete.
+// Use WithInput to supply additional request fields.
+func (s CodeService) RepoGroupDelete(ctx context.Context, repoGroup string, opts ...Option[CodeRepoGroupDeleteInput]) (*CodeRepoGroupDeleteOutput, error) {
+	in := applyOptions(opts)
+	in.RepoGroup = repoGroup
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeRepoGroupDeleteOutput](s.client, ctx, "code.repo_group.delete", in)
+}
+
+// RepoGroupList calls code.repo_group.list.
+// Use WithInput to supply additional request fields.
+func (s CodeService) RepoGroupList(ctx context.Context, opts ...Option[CodeRepoGroupListInput]) (*CodeRepoGroupListOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeRepoGroupListOutput](s.client, ctx, "code.repo_group.list", in)
+}
+
+// RepoGroupSet calls code.repo_group.set.
+func (s CodeService) RepoGroupSet(ctx context.Context, in CodeRepoGroupSetInput) (*CodeRepoGroupSetOutput, error) {
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeRepoGroupSetOutput](s.client, ctx, "code.repo_group.set", in)
 }
 
 // Repos calls code.repos.
@@ -6102,7 +6269,10 @@ func (s ConversationService) Create(ctx context.Context, threadID string, opts .
 }
 
 // Delete calls conversation.delete.
-func (s ConversationService) Delete(ctx context.Context, in ConversationDeleteInput) (*ConversationDeleteOutput, error) {
+// Use WithInput to supply additional request fields.
+func (s ConversationService) Delete(ctx context.Context, confirmThreadID string, opts ...Option[ConversationDeleteInput]) (*ConversationDeleteOutput, error) {
+	in := applyOptions(opts)
+	in.ConfirmThreadID = confirmThreadID
 	if in.Agent == "" {
 		in.Agent = s.client.identity.Agent
 	}
@@ -6117,9 +6287,8 @@ func (s ConversationService) Delete(ctx context.Context, in ConversationDeleteIn
 
 // Get calls conversation.get.
 // Use WithInput to supply additional request fields.
-func (s ConversationService) Get(ctx context.Context, threadID string, opts ...Option[ConversationGetInput]) (*ConversationGetOutput, error) {
+func (s ConversationService) Get(ctx context.Context, opts ...Option[ConversationGetInput]) (*ConversationGetOutput, error) {
 	in := applyOptions(opts)
-	in.ThreadID = threadID
 	if in.Agent == "" {
 		in.Agent = s.client.identity.Agent
 	}
@@ -6266,6 +6435,20 @@ func (s ConversationService) Threads(ctx context.Context, opts ...Option[Convers
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[ConversationThreadsOutput](s.client, ctx, "conversation.threads", in)
+}
+
+// UndoImport calls conversation.undo_import.
+// Use WithInput to supply additional request fields.
+func (s ConversationService) UndoImport(ctx context.Context, batchID string, opts ...Option[ConversationUndoImportInput]) (*ConversationUndoImportOutput, error) {
+	in := applyOptions(opts)
+	in.BatchID = batchID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ConversationUndoImportOutput](s.client, ctx, "conversation.undo_import", in)
 }
 
 // UnsaveMessage calls conversation.unsave_message.
@@ -8102,6 +8285,22 @@ func (s MemoryService) Apply(ctx context.Context, in MemoryApplyInput) (*MemoryA
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[MemoryApplyOutput](s.client, ctx, "memory.apply", in)
+}
+
+// ApplyEverywhere calls memory.apply_everywhere.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) ApplyEverywhere(ctx context.Context, opts ...Option[MemoryApplyEverywhereInput]) (*MemoryApplyEverywhereOutput, error) {
+	in := applyOptions(opts)
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryApplyEverywhereOutput](s.client, ctx, "memory.apply_everywhere", in)
 }
 
 // Ask calls memory.ask.
@@ -11378,6 +11577,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.calibrate":                         {idempotent: false, readOnly: false},
 	"code.callees":                           {idempotent: true, readOnly: true},
 	"code.callers":                           {idempotent: true, readOnly: true},
+	"code.changed_paths":                     {idempotent: true, readOnly: true},
 	"code.context_pack":                      {idempotent: true, readOnly: true},
 	"code.context_packs":                     {idempotent: true, readOnly: true},
 	"code.conventions":                       {idempotent: true, readOnly: true},
@@ -11385,6 +11585,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.coverage.unwatch":                  {idempotent: true, readOnly: false},
 	"code.coverage.watch":                    {idempotent: true, readOnly: false},
 	"code.coverage_claim":                    {idempotent: true, readOnly: true},
+	"code.diagram":                           {idempotent: true, readOnly: true},
 	"code.edit_context":                      {idempotent: true, readOnly: true},
 	"code.enclosing":                         {idempotent: true, readOnly: true},
 	"code.examples":                          {idempotent: true, readOnly: true},
@@ -11392,6 +11593,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.first_build":                       {idempotent: true, readOnly: true},
 	"code.grep":                              {idempotent: true, readOnly: true},
 	"code.history":                           {idempotent: true, readOnly: true},
+	"code.hook_events":                       {idempotent: true, readOnly: false},
 	"code.impact":                            {idempotent: true, readOnly: true},
 	"code.index_errors":                      {idempotent: true, readOnly: true},
 	"code.index_status":                      {idempotent: true, readOnly: true},
@@ -11411,6 +11613,9 @@ var operationPolicies = map[string]operationPolicy{
 	"code.repo.set_access":                   {idempotent: true, readOnly: false},
 	"code.repo.set_documents":                {idempotent: true, readOnly: false},
 	"code.repo.set_source":                   {idempotent: true, readOnly: false},
+	"code.repo_group.delete":                 {idempotent: true, readOnly: false},
+	"code.repo_group.list":                   {idempotent: true, readOnly: true},
+	"code.repo_group.set":                    {idempotent: true, readOnly: false},
 	"code.repos":                             {idempotent: true, readOnly: true},
 	"code.review_brief":                      {idempotent: true, readOnly: true},
 	"code.scip_ingest":                       {idempotent: true, readOnly: false},
@@ -11456,6 +11661,7 @@ var operationPolicies = map[string]operationPolicy{
 	"conversation.search_saved_messages":     {idempotent: true, readOnly: true},
 	"conversation.set_logging":               {idempotent: true, readOnly: false},
 	"conversation.threads":                   {idempotent: true, readOnly: true},
+	"conversation.undo_import":               {idempotent: true, readOnly: false},
 	"conversation.unsave_message":            {idempotent: true, readOnly: false},
 	"conversation.update":                    {idempotent: true, readOnly: false},
 	"cost.agent_summary":                     {idempotent: true, readOnly: true},
@@ -11602,6 +11808,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.amend":                           {idempotent: false, readOnly: false},
 	"memory.append_batch":                    {idempotent: true, readOnly: false},
 	"memory.apply":                           {idempotent: true, readOnly: false},
+	"memory.apply_everywhere":                {idempotent: true, readOnly: false},
 	"memory.ask":                             {idempotent: true, readOnly: true},
 	"memory.assign_category":                 {idempotent: true, readOnly: false},
 	"memory.auto_retirements":                {idempotent: true, readOnly: true},

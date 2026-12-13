@@ -217,7 +217,7 @@ def _floor_ms(dt: datetime) -> datetime:
     return dt.replace(microsecond=(dt.microsecond // 1000) * 1000)
 
 
-def _normalize_turn_timestamps(
+def normalize_turn_timestamps(
     turns: list[ExportTurn], conv_ts: datetime | None
 ) -> list[ExportTurn]:
     """Fill missing turn timestamps deterministically at millisecond precision
@@ -309,7 +309,7 @@ def _parse_claude_conversation(conv: dict[str, Any], index: int) -> ExportConver
         conv_id=conv_id,
         title=title,
         created_at=conv_ts,
-        turns=_normalize_turn_timestamps(turns, conv_ts),
+        turns=normalize_turn_timestamps(turns, conv_ts),
     )
 
 
@@ -459,7 +459,7 @@ def _parse_chatgpt_conversation(conv: dict[str, Any], index: int) -> ExportConve
         conv_id=conv_id,
         title=title,
         created_at=conv_ts,
-        turns=_normalize_turn_timestamps(turns, conv_ts),
+        turns=normalize_turn_timestamps(turns, conv_ts),
     )
 
 

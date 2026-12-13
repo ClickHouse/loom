@@ -29,6 +29,7 @@ from server.code.domain.index.repos import registry_unread
 from server.core.datetimes import utc_now
 from server.core.llm_free import reads_llm_free
 from server.core.past_time import KindCoverage, todays_coverage
+from server.core.ttl_cache import MISS, TtlCache
 from server.llm import customer
 from server.observability import degradations
 from server.settings import settings
@@ -265,12 +266,16 @@ async def _links_and_releases(
 
 
 # Recent full answers, so bisect's own check on a report the session already checked costs
-# nothing. Per process (a uvicorn worker), keyed by the draft's words; entries live
-# `tracker_dupcheck_recent_ttl_s`. An answer spans every tracker record its caller could
-# read and links fixes in one code namespace, so it is served back only to the same
-# principal asking about the same code namespace.
-_RECENT: dict[str, tuple[float, frozenset[str], Any]] = {}
-_RECENT_MAX = 256
+# nothing. Per process (a uvicorn worker), each live `tracker_dupcheck_recent_ttl_s`. An
+# answer spans every tracker record its caller could read and links fixes in one code
+# namespace, so it is served back only to the same principal asking about the same code
+# namespace: the key is that scope (org, principal, code namespace), and the value its
+# newest _RECENT_MAX answers as (answered at, the draft's words, the answer), oldest first.
+# The cap counts scopes, so one busy scope never drops another's answers.
+_RECENT_MAX = 16
+_RECENT: TtlCache[tuple[str, str, str], tuple[tuple[float, frozenset[str], Any], ...]] = TtlCache(
+    lambda: settings.tracker_dupcheck_recent_ttl_s, name="tracker.dupcheck_recent", maxsize=256
+)
 _RECENT_JACCARD = 0.7
 
 
@@ -280,10 +285,10 @@ def _words(text: str) -> frozenset[str]:
     return frozenset(w for w in _re.findall(r"[a-z0-9_]{3,}", text.lower()))
 
 
-def _recent_scope(org: str, code_ns: str) -> str:
+def _recent_scope(org: str, code_ns: str) -> tuple[str, str, str]:
     from server.auth.context import current_caller
 
-    return f"{org}|{current_caller()[0]}|{code_ns}|"
+    return org, current_caller()[0], code_ns
 
 
 def remember_answer(org: str, code_ns: str, text: str, out: Any) -> None:
@@ -291,11 +296,11 @@ def remember_answer(org: str, code_ns: str, text: str, out: Any) -> None:
     if len(words) < 3:
         return
     now = time.monotonic()
-    for k in [k for k, v in _RECENT.items() if now - v[0] > settings.tracker_dupcheck_recent_ttl_s]:
-        _RECENT.pop(k, None)
-    if len(_RECENT) >= _RECENT_MAX:
-        _RECENT.pop(min(_RECENT, key=lambda k: _RECENT[k][0]), None)
-    _RECENT[_recent_scope(org, code_ns) + " ".join(sorted(words))] = (now, words, out)
+    scope = _recent_scope(org, code_ns)
+    ttl = settings.tracker_dupcheck_recent_ttl_s
+    kept = [a for a in _RECENT.get(scope, ()) if now - a[0] <= ttl and a[1] != words]
+    kept.append((now, words, out))
+    _RECENT.put(scope, tuple(kept[-_RECENT_MAX:]))
 
 
 def recent_answer(org: str, code_ns: str, title: str, body: str) -> Any:
@@ -305,10 +310,9 @@ def recent_answer(org: str, code_ns: str, title: str, body: str) -> Any:
     if len(words) < 3:
         return None
     now = time.monotonic()
-    scope = _recent_scope(org, code_ns)
     best, best_j = None, 0.0
-    for key, (at, w, out) in list(_RECENT.items()):
-        if not key.startswith(scope) or now - at > settings.tracker_dupcheck_recent_ttl_s:
+    for at, w, out in _RECENT.get(_recent_scope(org, code_ns), ()):
+        if now - at > settings.tracker_dupcheck_recent_ttl_s:
             continue
         j = len(words & w) / max(1, len(words | w))
         if j >= _RECENT_JACCARD and j > best_j:
@@ -650,20 +654,22 @@ def _row_view(r: dict[str, Any], wall: datetime | None) -> dict[str, Any]:
 # the stored fit, read once per namespace per TTL
 # ---------------------------------------------------------------------------
 
-_FIT_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any] | None]] = {}
+_FIT_CACHE: TtlCache[tuple[str, str], dict[str, Any] | None] = TtlCache(
+    lambda: settings.tracker_dupcheck_fit_ttl_s, name="tracker.dupcheck_fits", maxsize=10_000
+)
 
 
 async def cached_fit(org: str, ns: str) -> dict[str, Any] | None:
     from server.tracker.app import dupcheck_fit as df
 
     now = time.monotonic()
-    hit = _FIT_CACHE.get((org, ns))
-    if hit is not None and hit[0] > now:
-        return hit[1]
+    hit = _FIT_CACHE.get((org, ns), MISS)
+    if hit is not MISS:
+        return hit
     fit = await df.stored_fit(df.state_repo(), org, ns)
     if fit is None:
         fit = await _borrowed_fit(df, org, ns)
-    _FIT_CACHE[(org, ns)] = (now + settings.tracker_dupcheck_fit_ttl_s, fit)
+    _FIT_CACHE.put((org, ns), fit, started=now)
     return fit
 
 

@@ -46,6 +46,8 @@ from server.memory.app.search.context import SearchContext
 from server.memory.app.search.guidance import _memory_evidence, attach_stage
 from server.memory.app.search.review_filter import head_passes
 from server.memory.app.search.scope import _retain_task_result
+from server.memory.app.serve_line import current_serve_line, mark_hits, on_line
+from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.search_sql import reads_whole_namespace
 from server.memory.store.reads import guidance_heads
 from server.memory.store.rows import IdentityKey
@@ -322,7 +324,7 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     namespace with no answer `ROW_READ_RESERVE_S` before that end is cut and named, and
     the rest of the budget is the row read's. That one read of the current rows of the
     hits says which hit is still served and who wrote it; without it no taken-up hit is
-    answered."""
+    answered. Each answered hit carries its scope label, as a home hit does."""
     read: _Read | None = ctx.taken_up
     if read is None or read.task is None:
         return
@@ -362,7 +364,10 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
         except Exception as e:  # noqa: BLE001 — without its row a hit's sensitivity is unknown
             log.warning("memory.search: the rows of the taken-up hits were not read: %r", e)
             degradations.partial("memory.search", "taken_up_rows_unread", e)
-    output.taken_up_results = _answered(hits, output.results, rows)
+    output.taken_up_results = _answered(hits, output.results, rows, input._serve_line)
+    mark_hits(
+        input.org, output.taken_up_results, await current_serve_line(input.org, input.namespace)
+    )
     # Each namespace once, in the order read.
     output.namespaces_searched = list(dict.fromkeys([*output.namespaces_searched, *searched]))
     output.namespaces_skipped = [*output.namespaces_skipped, *read.skipped]
@@ -398,23 +403,29 @@ async def _rows(
 
 
 def _answered(
-    hits: list[_MemorySearchHit], home: Sequence[Any], rows: dict[int, dict[str, Any]]
+    hits: list[_MemorySearchHit],
+    home: Sequence[Any],
+    rows: dict[int, dict[str, Any]],
+    line: ServeLine | None,
 ) -> list[_MemorySearchHit]:
     """The first `TAKEN_UP_HITS` of `hits`, in their order, each with its `author`, and
-    its `said_by` and `stage` read from its current row, as a home hit's are
+    its `said_by`, `stage` and scope read from its current row, as a home hit's are
     (`attach_stage`). A hit with no row in `rows` is left out, and so is a copy: a hit
     whose content hash is that of a home hit or of a taken-up hit before it. A hit whose
-    vector row holds no hash matches nothing."""
+    vector row holds no hash matches nothing. With a `line` (a pack's), a hit off it is
+    left out too, and the next one takes its place."""
     seen = {h._row_content_sha256 for h in home} - {""}
     out: list[_MemorySearchHit] = []
     for i, hit in enumerate(hits):
         digest = hit._row_content_sha256
         if i not in rows or digest in seen:
             continue
+        attach_stage(hit, rows[i])
+        if line is not None and not on_line(hit, line):
+            continue
         if digest:
             seen.add(digest)
         hit.author = str(rows[i].get("actor") or "")
-        attach_stage(hit, rows[i])
         out.append(hit)
         if len(out) == TAKEN_UP_HITS:
             break

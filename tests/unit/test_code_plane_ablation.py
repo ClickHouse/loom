@@ -168,6 +168,41 @@ def test_parse_transcript_arm_c_denial_and_loom_provenance() -> None:
     ]
 
 
+def test_parse_transcript_counts_a_code_hook_answer_with_no_permission_denial(
+    tmp_path: Path,
+) -> None:
+    refusal = (
+        "Answered from the Loom code index at 0123456 instead of running Read on "
+        "src/A.cpp; this is the result, not an error."
+    )
+    rows = [
+        {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "t1",
+                        "name": "Read",
+                        "input": {"file_path": "/work/ch/src/A.cpp"},
+                    }
+                ]
+            },
+        },
+        {
+            "type": "user",
+            "message": {
+                "content": [{"type": "tool_result", "tool_use_id": "t1", "content": refusal}]
+            },
+        },
+    ]
+    path = tmp_path / "transcript.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    tr = parse_transcript(path, "/work/ch")
+    assert tr.denied_calls == 1
+    assert [e.path for e in tr.events if e.denied] == ["src/A.cpp"]
+
+
 # -- scoring -----------------------------------------------------------------
 
 

@@ -243,10 +243,13 @@ counted on scripted upstreams: it measures no store's latency.
 | `recording`, one meeting with one recording                    | 2                        | 150                    | covers the 8 shared and crawl sources a namespace may hold      |
 | `crawl`, one person with one document                          | 15                       | 5                      | below the 8 shared and crawl sources a namespace may hold       |
 | `snapshot`, a registered worker source with two copies         | 2                        | 75                     | covers the 64 connected and worker sources a namespace may hold |
-| `selected_refresh`, a registered worker source with two copies | 2                        | 75                     | covers the 64 connected and worker sources a namespace may hold |
+| `selected_refresh`, a registered worker source with two copies | 3                        | 50                     | below the 64 connected and worker sources a namespace may hold  |
 | `assigned`, one listed document its worker does not upload     | 3, and 5 Loom operations | 8 turns in one run     | covers the 8 sources one claim reads                            |
 
 A crawl source's count holds its directory and delegation calls as well as the store's.
+A `selected_refresh` source's count holds the one call that asks its source worker which
+resources the server named as changed
+([change notices](mcp-source-worker-boundary.md#change-notices)).
 No pass polls an assigned source: its worker subject runs its turns, and one run of the
 worker starts at most 8.
 
@@ -358,8 +361,9 @@ or with **Edit assignment** on the dashboard's Sources list, which edits the ite
 it holds no private detail: its `kind`, `credential_mode`, `access`, `items`,
 `worker_subject`, `reader`, `max_documents`, `managed_by` (the subject that assigned it)
 and its `sync`. `add`, `update`, `check`, `rotate`, the push ops and the sealed
-registration's ops refuse it as they refuse any worker source. The restore checks that
-refuse a deployment holding worker rows refuse one holding an assignment too.
+registration's ops refuse it as they refuse any worker source. An assignment names no
+owner, so no owner's deletion can have removed it: no restore check counts it, and a
+restore leaves it as the backup held it.
 
 ### A worker subject's turn
 
@@ -2737,12 +2741,22 @@ ClickHouse-only deployment, stop every serving process, restore its configured s
 then run `loom restore-cleanup` and repeat with `--apply`. The
 command accepts only the configured deployment and preserves its authority and cell
 checks; it does not attach cleanup to the generic loader's arbitrary database or scratch
-target. Recent background-worker activity refuses cleanup, and so does any source row
-carrying a source-worker marker. Owner erasure is not in the erasure ledger that
-`loom reconcile` replays, so a restore can bring back the worker rows of an owner whose
-deletion erased them after the restore point; native rows go because the cleanup deletes
-every connected row, while worker rows are bound to Postgres worker accounts it does not
-clean up, so skipping them would keep erased rows. Local completion precedes bounded
+target. Recent background-worker activity refuses cleanup. Before it, both commands run
+a worker-source step over every row that carries a source-worker marker, an assignment
+excepted. Owner erasure writes no erasure ledger row, so the step reads the store the
+restore did not touch, which already records it. After a ClickHouse restore that is the
+Postgres account table: an account row stays, active or revoked, until an erasure
+deletes it, and a registration names its account, so `loom reconcile` queues the copies
+of a registration whose account is absent and deletes its rows, and keeps one whose
+account exists. After a Postgres restore it is the directory's deleted user and the
+owner's revocation, the inputs of the deletion itself: the reconcile deletes that owner's
+worker accounts, challenges and reader links again by the same cutoff rule, and asks no
+worker. After a ClickHouse restore a row that names no owner or no account refuses the
+reconcile, and `loom restore-cleanup`, which has no second store, refuses any row that
+names an owner
+([backup and recovery](../operations/backup-and-recovery.md#connected-account-authority-after-a-restore)).
+Native rows go because the cleanup deletes every connected row. Local completion precedes
+bounded
 best-effort provider revocation outside leases, and revocation failure cannot restore
 credentials. Complete the separate mirror-content restore cleanup before serving;
 account cleanup alone does not prove every mirror document, chunk, head and original was

@@ -26,7 +26,7 @@ from typing import Any, NamedTuple
 
 from server.core.naming import SENTINEL, is_anonymous_user, session_spellings
 from server.core.repo_base import _CHClient, _default_client
-from server.memory.domain import memory_stage
+from server.memory.domain import fact_scope, memory_stage
 from server.memory.store.embeddings import live_embedding_rows_for_key, reemit_rows
 
 # Aware: a naive datetime encodes as host time, which east of UTC is before 1970.
@@ -49,11 +49,13 @@ _LIVE_VECTOR = """tombstoned_at IS NULL
 ERASURE_ABANDONED_PREFIX = "max_attempts ("
 
 # The orgs with an erasure a write waits for (an abandoned saga never runs again). The
-# projection repair's scan reads it too.
+# projection repair's scan reads it too. A session saga deletes raw turns, never a memory
+# row the resolver or a projection repair writes, so it pauses neither.
 ERASING_ORGS_SQL = f"""
               SELECT org FROM loom.erasure_requests FINAL
               WHERE status IN ('queued', 'in_progress', 'failed')
-                AND NOT startsWith(failure_reason, '{ERASURE_ABANDONED_PREFIX}')"""
+                AND NOT startsWith(failure_reason, '{ERASURE_ABANDONED_PREFIX}')
+                AND scope_type != 'session'"""
 # Rows the resolver leaves out of its queue, so they hold no place in it: a namespace
 # soft-deleted by namespace.delete (its data stays in place; an unregistered namespace
 # has no directory row and is live), an org with an erasure queued, running or failed
@@ -274,7 +276,8 @@ def _nearest_sql(limit: int) -> str:
 # The candidates' rows, joined by the full identity (a key alone repeats across sessions),
 # within the row's subject like every read of the cluster. A pinned row is no peer: no
 # verdict may change it, so judging it is a paid call for nothing. `undecided` is the row's
-# stage (`memory_stage`), read from the columns by their table.
+# stage (`memory_stage`), read from the columns by their table; `scope_tags` what its scope
+# key is read from (`cluster_peers(scope_id=)`).
 _PEER_ROWS_SQL = (
     """
         SELECT toString(memory_id) AS memory_id, org, namespace, agent, user_id, session_id,
@@ -283,7 +286,10 @@ _PEER_ROWS_SQL = (
                arrayMap(x -> toString(x), conflict_with) AS conflict_with,
                """
     + memory_stage.undecided_sql("memory")
-    + """ AS undecided
+    + """ AS undecided,
+               """
+    + fact_scope.scope_tags_sql()
+    + """ AS scope_tags
         FROM loom.memory FINAL
         PREWHERE org = {org:String} AND namespace = {ns:String}
           AND (agent, user_id, session_id, memory_key)
@@ -365,6 +371,7 @@ async def cluster_peers(
     prefer: frozenset[str] = frozenset(),
     shown: frozenset[str] = frozenset(),
     only_flagged: bool = False,
+    scope_id: str | None = None,
     ch: _CHClient | None = None,
 ) -> Cluster:
     """Up to `limit` live peers of the queue row `row`, each with `similarity`: its flags
@@ -372,7 +379,9 @@ async def cluster_peers(
     key take places ahead of the nearest rows, so the pairs it is owed for are always
     judged. An undecided peer is no rule to contradict: it joins only when the row
     flags it. `only_flagged` (for an undecided row, which disputes nothing): only the
-    flagged peers, so a flag set before is still judged and no new pair is."""
+    flagged peers, so a flag set before is still judged and no new pair is. `scope_id`
+    (the row's `fact_scope.scope_id`): an unflagged peer of another scope key is left out
+    before the places are counted; a flagged one stays, its flag set before."""
     ch = ch or _default_client()
     emb = [float(x) for x in (row.get("embedding") or [])]
     if not emb:
@@ -404,7 +413,17 @@ async def cluster_peers(
     peers = [
         {**dict(r), "similarity": 1.0 - float(found[key_identity(r)]["dist"])}
         for r in rows
-        if key_identity(r) in found and (str(r["memory_id"]) in prefer or not r.get("undecided"))
+        if key_identity(r) in found
+        and (
+            str(r["memory_id"]) in prefer
+            or (
+                not r.get("undecided")
+                and (
+                    scope_id is None
+                    or fact_scope.scope_id(r["scope_tags"], str(r["session_id"])) == scope_id
+                )
+            )
+        )
     ]
     peers.sort(key=lambda p: (-p["similarity"], str(p["memory_key"])))
     key = str(row["memory_key"])

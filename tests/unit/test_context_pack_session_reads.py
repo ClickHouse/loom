@@ -6,6 +6,7 @@ token's ceiling). The namespace and user bounds are the search's own."""
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -67,7 +68,7 @@ def _install(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
                 temporal_anchor="",
                 valid_at="",
                 memory_type="semantic",
-                tags=[],
+                _row_tags=(),
             )
             for ns, user, session, key, text in _ROWS
             if ns == scoped.namespace
@@ -253,7 +254,17 @@ def _procedure_rows(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         open_session = ident.session_id == "*" or (ident.agent == "*" and ident.session_id == "-")
         if not (open_session or ident.session_id == "s-a"):
             return []
-        return [NS(memory_key=k, value=_value("deploy"), expires_at=None) for k in keys]
+        return [
+            NS(
+                memory_key=k,
+                value=_value("deploy"),
+                expires_at=None,
+                tags=[],
+                session_id="s-a",
+                created_at=datetime(2026, 9, 1),
+            )
+            for k in keys
+        ]
 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
     monkeypatch.setattr("server.memory.store.get_many_by_keys", _rows)

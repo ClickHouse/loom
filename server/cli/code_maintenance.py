@@ -808,7 +808,7 @@ async def _lint_instructions(args: argparse.Namespace) -> int:
         print(json.dumps(report.to_dict(), indent=2))
     else:
         print(render_report(report, stale_only=not args.all))
-    return 1 if (args.fail_on_stale and report.stale_count) else 0
+    return 1 if (args.fail_on_stale and (report.stale_count or report.drift_count)) else 0
 
 
 async def _stats(args: argparse.Namespace) -> int:

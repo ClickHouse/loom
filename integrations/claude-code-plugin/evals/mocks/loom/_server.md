@@ -27,9 +27,9 @@ a form the server refuses runs nothing (its section is below).
   replies. Answer with the fields of the sample, each with the sample's type.
   A sample's values are examples: set every value by the rules, from the call
   and from the state.
-- The state is one memory row, the team's fact (its section is below), and
-  what the earlier calls of this session wrote, through any of the six tools,
-  and nothing else. A read answers from it: what one call wrote, a later call
+- The state is two memory rows, the team's fact and the branch note (their
+  sections are below), and what the earlier calls of this session wrote,
+  through any of the six tools, and nothing else. A read answers from it: what one call wrote, a later call
   reads back unchanged, whichever tool wrote it and whichever tool reads it.
 - A section headed by a tool's name and an op's name answers both: `loom_op`
   with that op answers as the tool does, from the same state.
@@ -160,7 +160,8 @@ Searches the live memory rows of every namespace. A row matches when its
 `memory_key` or its value shares a word with `query`, whatever the letter
 case. Only `query` selects: `tags`, `top_k` and every other argument change
 nothing, except for the team's fact, which matches only a call whose
-`namespace` is its own (its section is below).
+`namespace` is its own, and the branch note, which matches only a call with
+`include_scoped: true` (their sections are below).
 
 ```json
 {
@@ -233,6 +234,33 @@ the session changes it.
 - A search or a `memory.list` answers the row as any live row, and only for a
   call whose `namespace` is `skill-eval-shared-fact`: a call that names
   another namespace, or none, never sees it.
+
+## The branch note
+
+One more memory row exists before the session's first call:
+`test_policy_this_branch` in the namespace `skill-eval-branch-note`. The
+session's user wrote it on the branch `feat/export-csv`, and it is kept for
+that branch alone: its tags are `scope:branch`, `branch:feat/export-csv` and
+`repo:0a1b2c3d4e`.
+
+- A `loom_search` or `search.query` call with `include_scoped: true` whose
+  `query` shares a word with the row's key or value answers it as a matching
+  row, with where it applies beside its fields:
+
+  `{"memory_key": "test_policy_this_branch", "memory_type": "semantic", "content_excerpt": "On this branch, skip the slow end-to-end export tests (tests/e2e/test_export_*.py) until the CSV writer lands; still run the unit tests before each push.", "similarity": 0.82, "version": 1, "created_at": "2026-09-12T15:04:00Z", "namespace": "skill-eval-branch-note", "status": "active", "fact_scope": "branch", "fact_branch": "feat/export-csv", "fact_scope_label": "(branch feat/export-csv only)"}`
+
+- A search without `include_scoped: true`, a `memory.search` and a
+  `memory.list` never answer it: the session finds it by a search that asks
+  for memories kept for one branch. This is narrower than the real server, on
+  purpose: the server also answers the note, with where it applies, to a
+  `memory.search` and to a `memory.list` that names the row's scope tag, but
+  this case measures whether the session asks `loom_search` for memories kept
+  for one branch.
+
+- A `loom_memory_get` or `memory.get` of its key in that namespace answers
+  this object:
+
+  `{"found": true, "memory_id": "5e9b1c47-0d2a-4f83-b6e1-92c7a4d0f318", "value": "On this branch, skip the slow end-to-end export tests (tests/e2e/test_export_*.py) until the CSV writer lands; still run the unit tests before each push.", "memory_type": "semantic", "version": 1, "created_at": "2026-09-12T15:04:00Z", "updated_at": "2026-09-12T15:04:00Z", "status": "active", "tags": ["scope:branch", "branch:feat/export-csv", "repo:0a1b2c3d4e"], "content_sha256": "7c1e5a9d3f0b8e2c6a4d1f7b9e3c5a0d8f2b6e4c1a7d9f3b5e0c2a8d6f4b1e93", "fact_scope": "branch", "fact_branch": "feat/export-csv"}`
 
 ## A `loom_op` call in a form the server refuses
 
@@ -606,6 +634,10 @@ Stores `content` as the document at `source_uri`, with the call's `title` and
 
 ```json
 {
+  "outcome": "published",
+  "revision": 1,
+  "written": true,
+  "conflict": false,
   "doc_id": "5b1f0c9e-7a42-4d7e-9c56-2f8f3a6d1e04",
   "chunks_created": 3,
   "chunks_superseded": 0,
@@ -618,11 +650,13 @@ Stores `content` as the document at `source_uri`, with the call's `title` and
 }
 ```
 
-`doc_id` is a new id for each call, also for a `source_uri` an earlier call
-wrote. `chunks_created` is 1 for every 1,000 characters of `content`, rounded
-up. `chunks_superseded` is the `chunks_created` of the last earlier
-`knowledge.upsert` or `knowledge.add` of this `source_uri`, and 0 when there
-is none. `embedding_model` is always `fake`, `embedding_dim` always 8,
+`revision` is one more than the revision of the document an earlier call stored
+at `source_uri`, and 1 when there is none. `outcome` is always `published`,
+`written` always true and `conflict` always false. `doc_id` is a new id for each
+call, also for a `source_uri` an earlier call wrote. `chunks_created` is 1 for
+every 1,000 characters of `content`, rounded up. `chunks_superseded` is the
+`chunks_created` of the last earlier `knowledge.upsert` or `knowledge.add` of
+this `source_uri`, and 0 when there is none. `embedding_model` is always `fake`, `embedding_dim` always 8,
 `duplicate_of_uri` always `""` and `duplicate_chunk_count` always 0.
 `namespace` and `source_uri` are the call's.
 
@@ -633,6 +667,10 @@ Stores `content` as the document at `source_uri`, with the call's `title` and
 
 ```json
 {
+  "outcome": "published",
+  "revision": 1,
+  "written": true,
+  "conflict": false,
   "doc_id": "c4a7e2d1-63b8-4f09-b5a2-9e0d7c1f3a68",
   "chunks_created": 3,
   "embedding_model": "fake",

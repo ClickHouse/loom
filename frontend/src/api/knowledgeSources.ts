@@ -159,7 +159,8 @@ export interface WorkerSourceSetupBody {
   team_access: boolean;
   /** The exact resources the source reads, in order. */
   selection: { type: "resource"; id: string }[];
-  replaces: string;
+  /** Left out by a first registration. */
+  replaces?: string;
 }
 
 /** What a preview answers: with `ok`, what the source reads and keeps, the proof a
@@ -366,6 +367,54 @@ export function workerCapabilities(
       worker_id: account.workerId,
       profile_digest: account.profileDigest,
       connection_id: account.connectionId,
+    },
+    opts.signal,
+  );
+}
+
+/** One resource of a worker account: the exact id a selection names, and the server's
+ *  title for it. */
+export interface WorkerResource {
+  id: string;
+  title: string;
+}
+
+export type WorkerResourcesStatus =
+  | "ok"
+  | "denied"
+  | "reconnect"
+  | "unsupported"
+  | "overloaded"
+  | "timeout"
+  | "unavailable";
+
+/** One page of an account's resources. `next_cursor` reads the page after it, with the
+ *  same query. `complete` says this page is the last the server offers and holds every row
+ *  of it; without it the pages read may not be everything. Only `ok` carries rows. */
+export interface WorkerResourcesPage {
+  status: WorkerResourcesStatus;
+  items: WorkerResource[];
+  next_cursor?: string | null;
+  complete?: boolean;
+}
+
+/** List the resources of the caller's own worker account, or search them with `query`.
+ *  The answer is returned as sent and kept nowhere: each call asks the worker again. */
+export function listWorkerResources(
+  id: Ns,
+  account: WorkerAccountIds,
+  opts: { query?: string; cursor?: string | null; signal?: AbortSignal } = {},
+): Promise<WorkerResourcesPage> {
+  return post(
+    "/v1/knowledge.source.worker_resources",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      worker_id: account.workerId,
+      profile_digest: account.profileDigest,
+      connection_id: account.connectionId,
+      query: opts.query ?? "",
+      ...(opts.cursor ? { cursor: opts.cursor } : {}),
     },
     opts.signal,
   );
