@@ -30,15 +30,16 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.code.domain.extract.lang_typescript_imports import Manifest
+    from server.code.domain.extract.py_layouts import Layout
 
 logger = logging.getLogger("loom.code_index.ingest")
 
-_PY_LAYOUT_CACHE: TtlCache[tuple[str, ...], Any] = TtlCache(
+_PY_LAYOUT_CACHE: TtlCache[tuple[str, ...], Layout] = TtlCache(
     lambda: settings.code_ingest_sibling_text_ttl_s, name="code.py_layout"
 )
 
 
-async def _py_layout(repo: CodeRepo, org: str, ns: str, present: set[str]) -> Any:
+async def _py_layout(repo: CodeRepo, org: str, ns: str, present: set[str]) -> Layout:
     """The namespace's Python layout — the roots its manifests declare (`pyproject.toml` /
     `setup.py` / `setup.cfg` / `pytest.ini` / `tox.ini`, read the way package.json is: from
     the mirror in a pass, up to `PACKAGE_JSON_MAX_BYTES`) and its entry points — from
@@ -52,7 +53,7 @@ async def _py_layout(repo: CodeRepo, org: str, ns: str, present: set[str]) -> An
     if hit is not None:
         return hit
 
-    async def _read() -> Any:
+    async def _read() -> Layout:
         manifests = sorted(
             (p for p in present if pl.is_manifest_path(p)), key=lambda p: (p.count("/"), p)
         )[: pl.MAX_MANIFESTS]
@@ -69,7 +70,7 @@ async def _py_layout(repo: CodeRepo, org: str, ns: str, present: set[str]) -> An
         return layout
 
     # One read for every file that misses the cache at once, not a thread each.
-    return await single_flight(("py_layout", *key), _read)
+    return cast("Layout", await single_flight(("py_layout", *key), _read))
 
 
 async def _py_roots_for(
@@ -82,7 +83,7 @@ async def _py_roots_for(
     """The manifest roots this importer may start an absolute specifier
     from (a vendored root only for the files under it)."""
     layout = await _py_layout(repo, org, ns, present)
-    return layout.roots_for(pf.path) if layout is not None else ()
+    return layout.roots_for(pf.path)
 
 
 _MAX_INCLUDE_PROBES = 3000  # one bloom-filtered membership read per file
@@ -158,22 +159,6 @@ def _probes(wanted: Callable[[str], list[str]], specs: list[str]) -> list[str]:
     return list(out)
 
 
-async def _present_for(
-    repo: CodeRepo,
-    org: str,
-    ns: str,
-    pf: ParsedFile,
-    wanted: Callable[[str], list[str]],
-    specs: list[str],
-) -> set[str]:
-    """The membership oracle for the specifiers' candidates (`wanted`): the live set or,
-    without one, the probing membership read."""
-    live = await _live_paths(repo, org, ns, pf)
-    if live is not None:
-        return live
-    return await _probed(repo, org, ns, wanted, specs)
-
-
 async def _probed(
     repo: CodeRepo,
     org: str,
@@ -218,15 +203,17 @@ async def _resolve_lane_includes(repo: CodeRepo, org: str, ns: str, pf: ParsedFi
     if not pf.includes:
         return
     if pf.lang == "python":
-        await _resolve_py_includes(repo, org, ns, pf)
+        await _resolve_py_includes(repo, org, ns, pf, live)
         return
     if pf.lang in LANE_UNIT_LANGS:
         # A proto import's root is protoc's `-I`, unknown here — the file's directory and
         # its nearest ancestors (`MAX_ANCESTOR_DIRS` in all), then the root, + the specifier
         unit_lane = _lane_module(pf.lang)
         specs = list(pf.includes)
-        present = await _present_for(
-            repo, org, ns, pf, lambda s: unit_lane.wanted_paths(pf.path, [s]), specs
+        present = (
+            live
+            if live is not None
+            else await _probed(repo, org, ns, lambda s: unit_lane.wanted_paths(pf.path, [s]), specs)
         )
         pf.includes = unit_lane.resolve_imports(pf.path, specs, present)
         return
@@ -270,23 +257,23 @@ async def _resolve_lane_includes(repo: CodeRepo, org: str, ns: str, pf: ParsedFi
     pf.includes = resolved
 
 
-async def _resolve_py_includes(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> None:
+async def _resolve_py_includes(
+    repo: CodeRepo, org: str, ns: str, pf: ParsedFile, live: set[str] | None
+) -> None:
     """An import names a repository module through the interpreter's own ladder (`a.b` → `a/b.py`,
     `a/b/__init__.py` under the importer's ancestors, the root and their `src/`; a relative
     specifier under its package), plus the roots the checkout's manifests declare. A specifier
-    nothing indexed satisfies (the standard library, a dependency) is not an edge."""
+    nothing indexed satisfies (the standard library, a dependency) is not an edge. `live` is
+    the namespace's live path set; without one, the specifiers' candidates are probed."""
     from server.code.domain.extract import lang_python as py_lane
 
     specs = list(pf.includes)
-    live = await _live_paths(repo, org, ns, pf)
     roots: tuple[str, ...] = ()
     if live is not None:
         roots = await _py_roots_for(repo, org, ns, pf, live)
         present = live
     else:
-        present = await _present_for(
-            repo, org, ns, pf, lambda s: py_lane.wanted_paths(pf.path, [s]), specs
-        )
+        present = await _probed(repo, org, ns, lambda s: py_lane.wanted_paths(pf.path, [s]), specs)
     pf.includes = [
         p for p in py_lane.resolve_imports(pf.path, specs, present, roots) if p != pf.path
     ]

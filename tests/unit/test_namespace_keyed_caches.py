@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -173,12 +174,11 @@ async def test_a_reader_handed_the_live_set_needs_no_cache_entry(
     assert await ingest_resolve._workspace_registry(None, "o", "b", None) == {}  # type: ignore[arg-type]
 
 
-async def test_a_listing_of_more_repositories_than_the_status_cache_holds_computes_each_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Past the status cache's cap a listing computes each status once, not once for the
-    warm-up and again for its row."""
-    from server.code.api.models_repos import CodeReposInput
+def _listing(
+    monkeypatch: pytest.MonkeyPatch, entries: list[Any], states: dict[tuple[str, str], Any]
+) -> list[str]:
+    """Lists `entries` to a caller who reads them all, with `states` as the batched state
+    read; returns the namespaces whose status the listing computes."""
     from server.code.api.models_status import CodeIndexStatusOutput
     from server.code.app import index_status
     from server.code.app import repos as listing
@@ -186,7 +186,6 @@ async def test_a_listing_of_more_repositories_than_the_status_cache_holds_comput
     from server.code.domain.index import repos
     from server.code.store import index as code_store
 
-    entries = [repo_config(namespace=f"code-{i}", repo=f"acme/r{i}") for i in range(6)]
     keys = {(c.org, c.namespace): "open" for c in entries}
     computed: list[str] = []
 
@@ -199,6 +198,9 @@ async def test_a_listing_of_more_repositories_than_the_status_cache_holds_comput
     async def nothing(*_a: Any, **_k: Any) -> Any:
         return {}
 
+    async def all_states(*_a: Any) -> dict[tuple[str, str], Any]:
+        return states
+
     async def readable(*_a: Any) -> bool:
         return True
 
@@ -210,18 +212,68 @@ async def test_a_listing_of_more_repositories_than_the_status_cache_holds_comput
 
     monkeypatch.setattr(repos, "configured_repos", lambda: entries)
     monkeypatch.setattr(repo_registry, "refresh_db_repos", nothing)
-    monkeypatch.setattr(code_store.CodeRepo, "all_state_many", nothing)
+    monkeypatch.setattr(code_store.CodeRepo, "all_state_many", all_states)
     monkeypatch.setattr(listing, "_repo_directory_state", directory)
     monkeypatch.setattr(listing, "_listing_gate", readable)
     monkeypatch.setattr(listing, "_bound_trackers", unbound)
     monkeypatch.setattr(index_status, "_repo_status", status)
     monkeypatch.setattr(index_status, "_publish_status_snapshot", nothing)
+    return computed
+
+
+async def test_a_listing_of_more_repositories_than_the_status_cache_holds_computes_each_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Past the status cache's cap a listing computes each status once, not once for the
+    warm-up and again for its row."""
+    from server.code.api.models_repos import CodeReposInput
+    from server.code.app import index_status
+    from server.code.app import repos as listing
+
+    entries = [repo_config(namespace=f"code-{i}", repo=f"acme/r{i}") for i in range(6)]
+    computed = _listing(monkeypatch, entries, {})
     monkeypatch.setattr(index_status._status_cache, "_maxsize", 4)
     for _ in range(2):
         computed.clear()
         rows = await listing._code_repo_rows(CodeReposInput(org="o"), None)
         assert [r.namespace for r in rows] == [c.namespace for c in entries]
         assert sorted(computed) == sorted(c.namespace for c in entries)
+
+
+async def test_a_listing_row_shows_the_published_status_its_warm_up_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A status another process published within the TTL is the row's status: the
+    listing computes none."""
+    from server.code.api.models_repos import CodeReposInput
+    from server.code.api.models_status import CodeIndexStatusOutput
+    from server.code.app import index_status
+    from server.code.app import repos as listing
+
+    entries = [repo_config(namespace=f"code-{i}", repo=f"acme/r{i}") for i in range(3)]
+    states = {
+        (c.org, c.namespace): {
+            index_status.STATUS_SNAPSHOT_KEY: {
+                "value": CodeIndexStatusOutput(
+                    org=c.org,
+                    namespace=c.namespace,
+                    repo=c.repo,
+                    branch=c.git_branch,
+                    git_head=f"head-{c.namespace}",
+                    fast_tier_lag=7,
+                    chunks_total=42,
+                ).model_dump_json(),
+                "updated_at": datetime.now(UTC),
+            }
+        }
+        for c in entries
+    }
+    computed = _listing(monkeypatch, entries, states)
+    rows = await listing._code_repo_rows(CodeReposInput(org="o"), None)
+    assert computed == []
+    assert [(r.namespace, r.git_head, r.fast_tier_lag, r.chunks_total) for r in rows] == [
+        (c.namespace, f"head-{c.namespace}", 7, 42) for c in entries
+    ]
 
 
 async def test_the_ledger_reads_a_key_share_long_past_its_ttl(

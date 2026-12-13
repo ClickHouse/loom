@@ -16,6 +16,7 @@ from server.code.api.models_repos import (
     CodeReposOutput,
     CodeRepoSummary,
 )
+from server.code.api.models_status import CodeIndexStatusOutput
 from server.code.app import groups
 from server.code.app.common import require_code_intel
 from server.code.app.index_status import _repo_status_cached, _s, _status_cache
@@ -199,13 +200,13 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     # The rows below read the warmed statuses from here, not the cache: a listing of more
     # entries than the cache holds would otherwise miss every one of them again, in order. A
     # warm-up that raised leaves none, and its row asks again.
-    statuses: dict[tuple[str, str], Any] = {}
+    statuses: dict[tuple[str, str], CodeIndexStatusOutput] = {}
 
     async def warm(c: Any) -> None:
         key = (c.org, c.namespace)
         statuses[key] = await _repo_status_cached(c, state=states.get(key), listing=True)
 
-    async def status_of(c: Any) -> Any:
+    async def status_of(c: Any) -> CodeIndexStatusOutput:
         st = statuses.get((c.org, c.namespace))
         return st if st is not None else await _repo_status_cached(c)
 
