@@ -597,7 +597,8 @@ def test_a_plugin_the_managed_settings_turn_off_asks_whoever_sets_them(tmp_path:
     (tmp_path / ".claude" / "settings.json").write_text("{}")
     remote.write_text(json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}}))
     assert detail().startswith("`loom@loom` is installed")
-    assert f"The managed settings in {remote} turn clickhouse-loom@loom off" in detail()
+    assert f"The managed settings in {remote}, which override every other" in detail()
+    assert "settings file, turn clickhouse-loom@loom off" in detail()
     assert "ask whoever sets them to turn it on, then `claude plugin marketplace update" in detail()
     remote.unlink()
     assert "managed settings" not in detail()  # nothing keeps it off: the plain move
