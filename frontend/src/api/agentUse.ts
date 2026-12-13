@@ -1,6 +1,6 @@
-// The code plane's adoption report: how coding agents used the code index, per repository,
-// client and week (server/code/api/models_agent_use.py). Imported by path, so it loads with
-// the page that uses it and not at boot.
+// The code plane's adoption report, how coding agents used the code index per repository,
+// client and week, and its session list (server/code/api/models_agent_use.py). Imported by
+// path, so it loads with the page that uses it and not at boot.
 import { post } from "../api";
 import type { RequestOpts } from "../api";
 
@@ -103,6 +103,60 @@ export async function codeAgentUse(
       branch: q.branch ?? "",
       since_days: q.since_days ?? AGENT_USE_DEFAULT_DAYS,
       client: q.client ?? "",
+    },
+    opts.signal,
+  );
+}
+
+/** One coding-agent session the caller may see: everyone's on a repository it maintains,
+ *  its own elsewhere. */
+export interface AgentSessionRow {
+  session_id: string;
+  /** The client of the session's latest event or call. */
+  client: string;
+  /** Who ran the session: the principal of its latest row. */
+  actor: string;
+  /** The session is the caller's own. */
+  own: boolean;
+  first_ts: string;
+  last_ts: string;
+  /** The session's namespaces, the first 16 by name. */
+  namespaces: string[];
+  checked: number;
+  answered: number;
+  re_ran: number;
+  worked_around: number;
+  /** Code ops the agent called itself. */
+  mcp_calls: number;
+}
+export interface CodeAgentSessions {
+  sessions: AgentSessionRow[];
+  /** Pass as `cursor` for the next page; "" at the end. */
+  next_cursor: string;
+  visible: "all" | "own";
+  empty_reason: string;
+}
+
+/** Sessions per page (`limit`: 1 to 200). */
+export const AGENT_SESSIONS_PAGE = 50;
+
+/** POST /v1/code.agent_sessions: one page of a repository's sessions, latest first, or of
+ *  every repository the caller reads when `namespace` is empty. A later page sends the
+ *  same filters with the previous page's `next_cursor`. */
+export async function codeAgentSessions(
+  q: { org: string; namespace?: string; branch?: string; since_days?: number; client?: string; cursor?: string },
+  opts: RequestOpts = {},
+): Promise<CodeAgentSessions> {
+  return post<CodeAgentSessions>(
+    "/v1/code.agent_sessions",
+    {
+      org: q.org,
+      namespace: q.namespace ?? "",
+      branch: q.branch ?? "",
+      since_days: q.since_days ?? AGENT_USE_DEFAULT_DAYS,
+      client: q.client ?? "",
+      limit: AGENT_SESSIONS_PAGE,
+      cursor: q.cursor ?? "",
     },
     opts.signal,
   );

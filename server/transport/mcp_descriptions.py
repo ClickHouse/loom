@@ -1955,6 +1955,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "reads and searches their hooks checked and answered, what they did next, and "
         "their own code calls; aggregates only, for one repository, a group or all."
     ),
+    "code.agent_sessions": (
+        "The coding-agent sessions on the code index you may see, latest first and paged: "
+        "everyone's on repositories you maintain, your own elsewhere, each with its counts."
+    ),
     "code.examples": (
         "Real call sites of a symbol, ranked test-covered-first — a "
         "current, tested usage example beats the deprecated one grep "

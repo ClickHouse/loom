@@ -1,10 +1,13 @@
 """code.agent_use: how coding agents used the code index, per repository, client and week,
-for one repository, a repository group or every repository the caller reads.
+for one repository, a repository group or every repository the caller reads; and
+code.agent_sessions: the sessions of such a scope the caller may see.
 
 Any reader of the scope's namespaces sees its aggregates; no session id or actor is in
-the answer. The statements run concurrently inside what is left of the op's latency
-budget, and a scope too big for it answers 422 SCOPE_TOO_LARGE naming how to narrow it,
-never a partial report. A report is cached for 60 s per caller, scope and minute."""
+the report. The session list holds every session on a namespace the caller maintains and
+the caller's own elsewhere, by a predicate in its statement. The statements run inside
+what is left of the op's latency budget, and a scope too big for it answers 422
+SCOPE_TOO_LARGE naming how to narrow it, never a partial answer. A report is cached for
+60 s per caller, scope and minute; the session list is read on every page."""
 
 from __future__ import annotations
 
@@ -12,12 +15,18 @@ import asyncio
 import hashlib
 import math
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Iterable
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
-from server.code.api.models_agent_use import CodeAgentUseInput, CodeAgentUseOutput
+from server.code.api.models_agent_use import (
+    CodeAgentSessionsInput,
+    CodeAgentSessionsOutput,
+    CodeAgentUseInput,
+    CodeAgentUseOutput,
+    SessionRow,
+)
 from server.code.app import groups
 from server.code.app.blame import repo_siblings
 from server.code.app.call_identity import own_actor_spellings
@@ -25,6 +34,7 @@ from server.code.app.common import require_code_intel
 from server.code.app.reach import CodeReach, code_reach
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain import agent_use as report
+from server.code.domain.agent_use_cursor import Keyset, decode_keyset, encode_keyset
 from server.code.domain.clients import REPORT_CLIENTS
 from server.code.domain.index.repos import RepoConfig, configured_repos
 from server.code.store.index import CodeRepo
@@ -40,6 +50,7 @@ from server.observability.budgets import request_time_left_s
 from server.settings import settings
 
 OP = "code.agent_use"
+SESSIONS_OP = "code.agent_sessions"
 # not a setting: the least a statement is given when the budget is nearly spent
 _MIN_STATEMENT_S = 0.5
 
@@ -77,6 +88,8 @@ async def report_reads[T](op: str, reads: Callable[[], Awaitable[T]]) -> T:
 
 
 ScopeKind = Literal["repository", "repo_group", "readable"]
+# The inputs that name a scope: namespace, branch and repo_group.
+ScopeInput = CodeAgentUseInput | CodeAgentSessionsInput
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +99,7 @@ class Scope:
 
     kind: ScopeKind
     candidates: tuple[str, ...]  # every readable namespace of the scope
+    listed: tuple[str, ...]  # the active namespaces code.agent_sessions lists
     repos: dict[str, list[str]]
     left_out: int  # active repositories not kept
     members_left_out: int | None  # group members among them; None outside a group scope
@@ -95,8 +109,15 @@ class Scope:
     def namespaces(self) -> list[str]:
         return [ns for nss in self.repos.values() for ns in nss]
 
+    @property
+    def seen(self) -> Sequence[str]:
+        """The namespaces whose roles decide what the caller sees, the same for both ops:
+        the active ones the session list covers, past the report's MAX_REPOSITORIES too,
+        else every readable one of the scope."""
+        return self.listed or self.candidates
 
-def check_scope(inp: CodeAgentUseInput, op: str) -> None:
+
+def check_scope(inp: ScopeInput, op: str) -> None:
     """The scope's rules: one repository or a group, and a branch of a named repository."""
     if inp.named_namespace and inp.repo_group.strip():
         raise ValidationError(
@@ -117,7 +138,7 @@ def _branches(org: str, ns: str, readable: frozenset[str]) -> list[RepoConfig]:
 
 
 async def _candidates(
-    inp: CodeAgentUseInput, org: str, reach: CodeReach, *, op: str
+    inp: ScopeInput, org: str, reach: CodeReach, *, op: str
 ) -> tuple[ScopeKind, list[RepoConfig], list[str]]:
     """(kind, the readable repository configs in scope, the group's members)."""
     if ns := inp.named_namespace:
@@ -137,18 +158,19 @@ async def _candidates(
 
 
 async def resolve_scope(
-    inp: CodeAgentUseInput,
+    inp: ScopeInput,
     *,
     op: str,
     org: str,
     reach: CodeReach,
     window: report.Window,
     clients: tuple[str, ...],
+    max_repositories: int | None = report.MAX_REPOSITORIES,
 ) -> Scope:
     """The repositories of the request's scope with activity in the window, grouped by
-    their mirror and ranked by it (`report.keep_active`). Raises for a repository group
-    the caller may not read (`groups.authorize`), and as `report_reads` does when the
-    activity read runs past the budget or fails."""
+    their mirror and ranked by it (`report.keep_active`, up to `max_repositories`).
+    Raises for a repository group the caller may not read (`groups.authorize`), and as
+    `report_reads` does when the activity read runs past the budget or fails."""
     kind, cfgs, members = await _candidates(inp, org, reach, op=op)
     entries = {c.namespace: (c.namespace, c.git_dir, c.repo) for c in cfgs}
     cands = sorted(entries)
@@ -160,7 +182,12 @@ async def resolve_scope(
         activity = await report_reads(
             op, lambda: CodeRepo().scope_activity(org, window, clients, namespaces=named)
         )
-    kept, left_out, capped = report.keep_active(repos, activity)
+    kept, left_out, capped = report.keep_active(repos, activity, max_repositories=max_repositories)
+    listed = (
+        kept
+        if max_repositories is None
+        else report.keep_active(repos, activity, max_repositories=None)[0]
+    )
     members_left_out = None
     if kind == "repo_group":
         dropped = {ns for label in left_out for ns in repos[label]}
@@ -168,11 +195,19 @@ async def resolve_scope(
     return Scope(
         kind=kind,
         candidates=tuple(cands),
+        listed=tuple(ns for nss in listed.values() for ns in nss),
         repos=kept,
         left_out=len(left_out),
         members_left_out=members_left_out,
         capped=capped,
     )
+
+
+def visible_sessions(scope: Scope, reach: CodeReach) -> Literal["all", "own"]:
+    """Whose sessions the scope shows the caller: everyone's to a maintainer of every
+    namespace in it (`Scope.seen`), else its own and everyone's on the namespaces it
+    maintains."""
+    return "all" if scope.seen and reach.admin.issuperset(scope.seen) else "own"
 
 
 def _digest(names: Iterable[str]) -> str:
@@ -282,11 +317,13 @@ async def _report(
         clients=clients,
         window=window,
     )
-    # Whose sessions code.agent_sessions shows for this scope: a maintainer of every
-    # namespace in it sees everyone's.
-    seen = namespaces or scope.candidates
-    visible: Literal["all", "own"] = "all" if seen and set(seen) <= reach.admin else "own"
-    own = await _own_spellings(org) if visible == "own" and namespaces else None
+    # Whose sessions code.agent_sessions shows for this scope. The caller's own rows (and
+    # the note when there are none) matter only when it does not maintain every namespace
+    # the report shows: past the 50 shown, the list can say `own` to a maintainer of all.
+    visible = visible_sessions(scope, reach)
+    own = (
+        await _own_spellings(org) if namespaces and not reach.admin.issuperset(namespaces) else None
+    )
     read = await report_reads(OP, lambda: _read(q, own)) if namespaces else _EMPTY_READ
     if scope.capped or any(
         len(rows) >= ROW_CAP
@@ -331,4 +368,77 @@ async def _report(
         empty_reason=empty,
         notes=report.build_notes(rows, totals, facts),
         method=report.METHOD,
+    )
+
+
+async def handle_code_agent_sessions(input: CodeAgentSessionsInput) -> CodeAgentSessionsOutput:
+    require_code_intel()
+    check_scope(input, SESSIONS_OP)
+    org = groups.org_of(input.org)
+    # What a cursor is bound to; `limit` may change from page to page.
+    filters = {
+        "org": org,
+        "namespace": input.named_namespace,
+        "branch": input.branch.strip(),
+        "repo_group": input.repo_group.strip(),
+        "since_days": input.since_days,
+        "client": input.client,
+    }
+    after = decode_keyset(input.cursor, filters) if input.cursor else None
+    # Every page reads the window page 1 read.
+    window = report.report_window(after.until if after else utc_now(), input.since_days)
+    clients = (input.client,) if input.client else REPORT_CLIENTS
+    reach = await code_reach(org)
+    scope = await resolve_scope(
+        input,
+        op=SESSIONS_OP,
+        org=org,
+        reach=reach,
+        window=window,
+        clients=clients,
+        max_repositories=None,
+    )
+    if scope.left_out or scope.capped:
+        degradations.partial("code_index", "agent_use_rows_capped")
+    namespaces = scope.namespaces
+    admin_ns = sorted(reach.admin.intersection(namespaces))
+    # Not caught: a failed alias read already narrows to the subject, so a raise is a fault.
+    own = await own_actor_spellings(org) if namespaces else []
+    rows: list[report.SessionActivity] = []
+    if admin_ns or own:
+        rows = await report_reads(
+            SESSIONS_OP,
+            lambda: CodeRepo().session_list(
+                org,
+                window,
+                clients,
+                namespaces=namespaces,
+                admin_ns=admin_ns,
+                own=own,
+                after=(after.at, after.sid) if after else None,
+                limit=input.limit + 1,
+            ),
+        )
+    page = rows[: input.limit]
+    next_cursor = ""
+    if len(rows) > input.limit:
+        last = Keyset(at=page[-1].last_ts, sid=page[-1].session_id, until=window.until)
+        next_cursor = encode_keyset(last, filters)
+    empty = (
+        ""
+        if after
+        else report.empty_reason(
+            page,
+            log_on=settings.code_trace_log_enabled,
+            reachable=bool(scope.candidates),
+            maintains=not reach.admin.isdisjoint(scope.seen),
+        )
+    )
+    mine = set(own)
+    set_code_span_attributes(kind="agent_sessions", results=len(page), truncated=scope.left_out)
+    return CodeAgentSessionsOutput(
+        sessions=[SessionRow(**asdict(s), own=s.actor in mine) for s in page],
+        next_cursor=next_cursor,
+        visible=visible_sessions(scope, reach),
+        empty_reason=empty,
     )

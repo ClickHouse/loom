@@ -53,6 +53,7 @@ OpName = Literal[
     "blacklist.remove",
     "blacklist.sweep",
     "calibration.get",
+    "code.agent_sessions",
     "code.agent_use",
     "code.ask",
     "code.backport_gap",
@@ -546,6 +547,7 @@ OP_NAMES: tuple[str, ...] = (
     "blacklist.remove",
     "blacklist.sweep",
     "calibration.get",
+    "code.agent_sessions",
     "code.agent_use",
     "code.ask",
     "code.backport_gap",
@@ -1135,6 +1137,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         60,
+        False,
+        True,
+    ),
+    "code.agent_sessions": OpSpec(
+        "code.agent_sessions",
+        "CodeAgentSessionsInput",
+        "CodeAgentSessionsBody",
+        "CodeAgentSessionsOutput",
+        True,
+        "viewer",
+        "stable",
+        2000,
         False,
         True,
     ),
@@ -7316,6 +7330,54 @@ class CalibrationGetOutput(TypedDict, total=False):
     instruction_close_threshold: NotRequired[float]
     rule_paraphrase_p10: NotRequired[float]
     rule_distractor_p90: NotRequired[float]
+
+
+class CodeAgentSessionsInput(TypedDict, total=False):
+    "The coding-agent sessions of a scope the caller may see, latest activity first."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    branch: NotRequired[str]
+    repo_group: NotRequired[str]
+    since_days: NotRequired[int]
+    client: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class CodeAgentSessionsBody(TypedDict, total=False):
+    "The coding-agent sessions of a scope the caller may see, latest activity first."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    branch: NotRequired[str]
+    repo_group: NotRequired[str]
+    since_days: NotRequired[int]
+    client: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class CodeAgentSessionsOutput(TypedDict, total=False):
+    sessions: Required[list["SessionRow"]]
+    next_cursor: NotRequired[str]
+    visible: Required[Literal["all", "own"]]
+    empty_reason: NotRequired[str]
+
+
+class SessionRow(TypedDict, total=False):
+    session_id: Required[str]
+    client: Required[str]
+    actor: Required[str]
+    own: Required[bool]
+    first_ts: Required[str]  # date-time as ISO-8601 text
+    last_ts: Required[str]  # date-time as ISO-8601 text
+    namespaces: Required[list[str]]
+    checked: Required[int]
+    answered: Required[int]
+    re_ran: Required[int]
+    worked_around: Required[int]
+    mcp_calls: Required[int]
 
 
 class CodeAgentUseInput(TypedDict, total=False):

@@ -439,6 +439,7 @@ python scripts/codegen/docs_reference.py
 | `loom instructions` | Render one instruction file into the files other coding agents read, and check the copies for drift (`loom instructions --help`). |  |
 | `loom repo-group` | List, set and delete the repository groups of an org: named sets of code namespaces a maintainer of every member edits (`loom repo-group --help`). |  |
 | `loom docs` | Loom's documents from a terminal with the stored session (`loom docs --help`; `loom knowledge` runs on the server host). |  |
+| `loom agent-use` | Print how coding agents used the code index, one row per repository (`loom agent-use --help`). |  |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->

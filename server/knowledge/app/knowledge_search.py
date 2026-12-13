@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth.fanout import namespaces_to_search
 from server.core import request_work
+from server.core.cursor_envelope import filters_digest
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
 from server.core.vectors.private_first import search_private_first
@@ -710,7 +711,7 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     # In the digest only when the request sets one, so a cursor of a request that sets
     # neither reads the same on a build without these fields.
     exact = tuple(name for name in ("match", "contains") if _narrows(input, name))
-    return search_cursor.filters_digest(
+    return filters_digest(
         {
             "tokens": knowledge_bm25.tokenize(input.query),
             **{name: getattr(input, name) for name in (*scope, *filters, *kinds, *exact)},
