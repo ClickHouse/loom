@@ -67,10 +67,11 @@ async def build_module(
                 repo.module_call_edges(
                     org, ns, prefix=prefix, base=base, depth=read_depth, limit=MODULE_PAIR_ROWS
                 ),
-                repo.callee_paths(org, ns, prefix=prefix),
+                repo.callee_paths(org, ns, prefix=prefix, limit=MODULE_PAIR_ROWS),
             )
             edges, folded_capped = fold_module_edges(pairs, paths, prefix=prefix, base=base)
-            capped = len(pairs) >= MODULE_PAIR_ROWS or folded_capped
+            # either read cut drops edges: a pair whose callee path is not read goes too
+            capped = folded_capped or max(len(pairs), len(paths)) >= MODULE_PAIR_ROWS
             span_attrs(sp, edges=len(edges), truncated=capped)
     return module_graph(
         [ModuleDir(str(r["key"]), int(r["files"])) for r in tree],

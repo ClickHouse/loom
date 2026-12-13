@@ -511,7 +511,7 @@ async def _diagram(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, prefix=prefix, base=prefix, depth=2, indexed=("src/", "lib/"), limit=5000
     )
     await repo.module_call_edges(ORG, NS, prefix=prefix, base=prefix, depth=2, limit=200_000)
-    await repo.callee_paths(ORG, NS, prefix=prefix)
+    await repo.callee_paths(ORG, NS, prefix=prefix, limit=200_000)
 
 
 async def _repo_directory(ch: RecordingCH, c: dict[str, Any]) -> None:

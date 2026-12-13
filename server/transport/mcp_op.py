@@ -116,6 +116,12 @@ def _routed(op: Operation, writes: bool) -> bool:
     return not is_hidden(op.name) and (op.read_only or writes)
 
 
+def callable_on_listing(op: Operation, listed: Set[str], *, writes: bool) -> bool:
+    """Whether a client of the listing whose tool names are ``listed`` can call ``op``:
+    the listing carries its tool, or carries `loom_op`, which routes it."""
+    return op.mcp_tool_name in listed or (LOOM_OP_TOOL_NAME in listed and _routed(op, writes))
+
+
 # Tool name → op: how a `tools/call` resolves its op, and how prose naming a
 # tool is read back to its op.
 TOOLS_BY_NAME: dict[str, Operation] = {op.mcp_tool_name: op for op in ALL_OPERATIONS}

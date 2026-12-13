@@ -106,13 +106,13 @@ class DiagramReadsMixin(CodeRepoBase):
             },
         )
 
-    async def callee_paths(self, org: str, ns: str, *, prefix: str) -> dict[str, str]:
+    async def callee_paths(self, org: str, ns: str, *, prefix: str, limit: int) -> dict[str, str]:
         """{symbol_id: its live defining path} for the callees of the call edges whose call
-        site is under `prefix`, the first path in sort order for an id two files share (a
-        header and its source). The callees are an IN subquery, so the namespace's symbols
-        are read once: `code_symbols` is sorted by name, so a bound list of ids would read
-        most of the namespace once per statement. Independent of `module_call_edges`, so
-        the two run together."""
+        site is under `prefix`, at most `limit` of them and any when cut, the first path in
+        sort order for an id two files share (a header and its source). The callees are an
+        IN subquery, so the namespace's symbols are read once: `code_symbols` is sorted by
+        name, so a bound list of ids would read most of the namespace once per statement.
+        Independent of `module_call_edges`, so the two run together."""
         scope = "AND startsWith(path, {prefix:String})" if prefix else ""
         rows = await self._ch.query_all(
             f"""
@@ -132,7 +132,8 @@ class DiagramReadsMixin(CodeRepoBase):
                 HAVING argMax(tombstoned_at IS NULL, version) = 1
             )
             GROUP BY symbol_id
+            LIMIT {{limit:UInt32}}
             """,
-            {"org": org, "ns": ns, "prefix": prefix},
+            {"org": org, "ns": ns, "prefix": prefix, "limit": limit},
         )
         return {str(r["symbol_id"]): str(r["callee_path"]) for r in rows}

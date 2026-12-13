@@ -56,6 +56,16 @@ REVIEW_RULE_WRITES = (
 )
 
 
+_CALLERS_DIAGRAM = "; code.diagram kind=calls draws them as a Mermaid diagram"
+# The clauses a tool's text carries that point at another op, by the tool's op: (the op
+# pointed at, the clause as the text spells it). A listing whose client can neither call
+# the op pointed at nor route it through `loom_op` (a listing of code tools alone) serves
+# the text without the clause (`mcp_tools._tools_descriptor`).
+OP_POINTERS: dict[str, tuple[tuple[str, str], ...]] = {
+    "code.callers": (("code.diagram", _CALLERS_DIAGRAM),),
+}
+
+
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.set": (
         "Save a durable fact to Loom, which teammates and the user's other tools share.\n\n"
@@ -1760,8 +1770,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "entry. `indexed: false` means read the file."
     ),
     "code.callers": (
-        "Find callers before editing shared code; code.diagram kind=calls draws them "
-        "as a Mermaid diagram. Walk up to three hops. "
+        f"Find callers before editing shared code{_CALLERS_DIAGRAM}. Walk up to three hops. "
         "`epistemic` and `causes` disclose exact or lower-bound coverage. "
         "SCIP edges are compiler-resolved. Tree-sitter edges carry confidence. "
         "`include_ambiguous: true` adds candidate sites and virtual dispatch via overrides. "

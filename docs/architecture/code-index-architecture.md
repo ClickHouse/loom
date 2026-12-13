@@ -900,23 +900,25 @@ statements.
   in the `more` node. `module_call_edges` groups the live call edges whose call site is
   in the scope per directory key and callee, strongest first, at most 200,000 rows.
   Beside it, `callee_paths` reads the defining file of every callee of the scope's call
-  edges in one statement, the callees an IN subquery: `code_symbols` is sorted by name, so
-  a bound list of ids would read most of the namespace once per statement. A scope of
-  more than 20,000 files reads no edges.
+  edges in one statement, at most 200,000 rows, the callees an IN subquery: `code_symbols`
+  is sorted by name, so a bound list of ids would read most of the namespace once per
+  statement. Either read cut at its bound marks the reply `module_edges_capped`. A scope
+  of more than 20,000 files reads no edges.
 - **Calls.** The walk is code.callers' own (`graph_seeds` and `graph_walk` in
   `server/code/app/symbol/graph.py`): the same resolution, dispatch fold, edge caps and
   coverage envelope, on call edges, one walk per direction asked, run together.
 - **Reply size.** `fit_to_reply` measures the whole reply as the transport writes it
-  (`units.reply_chars`) and the text in UTF-16 units, and drops nodes and edges from the
-  end of their keep order by the measured overshoot until the reply is at most 48,000
-  characters and the text at most 47,600 units. The `more` node alone fits whatever the
-  input.
+  (`units.reply_chars`), with the 32-character `trace_run_id` the handler adds, and the
+  text in UTF-16 units. It drops nodes and edges from the end of their keep order by the
+  measured overshoot until the reply is at most 48,000 characters and the text at most
+  47,600 units. The `more` node alone fits whatever the input.
 - **Cache.** A reply is a `CommitCache` entry of kind `diagram` (process cache
   `code.commit.diagram`). Its key holds the arguments the kind reads, with defaults filled,
   the caps and the graph stamp, so a second identical call at the same index state reads
-  one row and draws nothing. The handler reads the cache before it builds at a stable head
-  and stores the reply only when the build noted no degradation and the stamp read after
-  it is unchanged; a stored reply this build cannot validate is drawn again.
+  the index state and at most one cache row, and draws nothing. The handler reads the
+  cache before it builds at a stable head and stores the reply only when the build noted
+  no degradation and the stamp read after it is unchanged; a stored reply this build
+  cannot validate is drawn again.
 
 ## Query patterns
 

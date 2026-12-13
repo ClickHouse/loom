@@ -28,6 +28,7 @@ from server.transport.mcp_descriptions import (
     ASSISTANT_TOOL_DESCRIPTIONS,
     ATOMIC_TOOL_DESCRIPTIONS,
     CODING_TOOL_DESCRIPTIONS,
+    OP_POINTERS,
     REVISION_POLICY,
     TOOL_DESCRIPTIONS,
     revision_policy,
@@ -267,6 +268,28 @@ def test_an_unlisted_op_loom_op_routes_is_marked_via_loom_op(
                     assert marked(op).search(text), (
                         f"{toolset}: {t['name']} names unlisted {op} without saying how to reach it"
                     )
+
+
+def test_a_listing_of_code_tools_alone_names_no_op_it_leaves_out():
+    """A listing of the code tools alone, the plugin's code mode or a compact `coding`
+    listing bound to a repository, carries no `loom_op`: its texts name only the tools it
+    lists, and a clause pointing at another op (`OP_POINTERS`) is left out."""
+    scope = set_code_scope("acme/code-repo")
+    try:
+        bound = _listing("coding", False, "compact")
+    finally:
+        reset_code_scope(scope)
+    for tools in (bound, _listing("coding", False, "plugin-code")):
+        names = {t["name"] for t in tools}
+        assert "loom_op" not in names and "loom_code_callers" in names
+        listed = {TOOL_TO_OP[n] for n in names}
+        for t in tools:
+            for text in _texts(t):
+                assert _op_refs(text) <= listed, (t["name"], _op_refs(text) - listed)
+    for op, pointers in OP_POINTERS.items():
+        for target, clause in pointers:
+            assert target in OPS, (op, target)
+            assert any(clause in texts.get(op, "") for texts in _SOURCE_TEXTS), (op, target)
 
 
 def test_the_assistant_listing_names_only_its_own_tools():
@@ -800,8 +823,10 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
     Memory mode lists the plugin's listing without its code tools and with the
     duplicate check, which no hook runs there; code mode lists its code tools alone,
     bound to a repository or not. Each tool is exactly as the listing of both planes
-    describes it, and the duplicate check as the compact `coding` listing does. Any
-    other mode, and a mode on another profile, changes nothing."""
+    describes it, and the duplicate check as the compact `coding` listing does, except
+    `loom_code_callers` in code mode: with no `loom_op` there, its text leaves out the
+    pointer at code.diagram. Any other mode, and a mode on another profile, changes
+    nothing."""
     from server.transport.mcp import _capabilities, _listing_params
     from server.transport.mcp_schemas import plugin_profile
 
@@ -812,6 +837,10 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
     code_names = {name for name in both if TOOL_TO_OP.get(name, "").startswith("code.")}
     assert len(both) == 19 and len(code_names) == 13
     described = {t["name"]: t for t in _listing("coding", False, "compact")} | both
+    pointer = "; code.diagram (via loom_op) kind=calls draws them as a Mermaid diagram"
+    callers = both["loom_code_callers"]
+    assert pointer in callers["description"]
+    unpointed = {**callers, "description": callers["description"].replace(pointer, "")}
     listed = {}
     for mode in ("memory", "code"):
         profile = selectors(toolset="coding", schema_profile="plugin", mode=mode)["schema_profile"]
@@ -824,12 +853,10 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
             reset_code_scope(scope)
         listed[mode] = {t["name"]: t for t in unbound}
         for name, tool in listed[mode].items():
-            expected = described[name]
-            if mcp_op.LOOM_OP_TOOL_NAME not in listed[mode]:
-                # with no loom_op listed, an op the listing leaves out is named unmarked
-                text = mcp_op._MARKED.sub(r"\1\2", expected["description"])
-                expected = {**expected, "description": text}
-            assert tool == expected, name
+            if (mode, name) == ("code", "loom_code_callers"):
+                assert tool == unpointed
+            else:
+                assert tool == described[name], name
     assert set(listed["code"]) == code_names
     assert set(listed["memory"]) == (set(both) - code_names) | {"loom_tracker_duplicate_check"}
     assert {"loom_search", "loom_op", "loom_memory_set"} <= set(listed["memory"])

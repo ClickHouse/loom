@@ -795,8 +795,9 @@ before it answers, and escapes every label.
   reach most are drawn as outside nodes, at most 12. A directory node carries its path
   and file count and no line. Only call edges are drawn (`calls_only` in `causes`), and a
   scope of more than 20,000 files is drawn without edges (`module_edges_skipped`). When
-  the edge read stops at its cap, only the strongest call edges are drawn
-  (`module_edges_capped`).
+  the edge read stops at its cap, only the strongest call edges are drawn, and when the
+  read of the callees' files stops at its cap, the edges to the callees it left out are
+  not drawn; either sets `module_edges_capped`.
 - `kind: "calls"` draws a symbol's `callers`, `callees` or `both` (`direction`, default
   `both`) to `depth` hops (default 1, at most 3), walked as `code.callers` and
   `code.callees` walk them, on call edges only. Name the symbol with `symbol_id` or

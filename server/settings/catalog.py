@@ -7030,7 +7030,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.coverage_claim": 1200,
     # a miss: the tree read (code_files), then the edge read (code_edges) and the callee
     # path read (code_symbols) together (module), or the callers and callees walks
-    # gathered (calls); a hit is one keyed code_commit_cache read
+    # gathered (calls); a hit: all_state, then the process cache, else one keyed
+    # code_commit_cache read
     "code.diagram": 2500,
     # <=200 locations -> <=10 batched symbol-table reads
     "code.enclosing": 800,

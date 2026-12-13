@@ -22,8 +22,10 @@ from server.code.app import commit_cache as cc
 from server.code.app.commit_cache import CommitCache
 from server.code.app.diagram import calls as calls_mod
 from server.code.app.diagram import handler as h
+from server.code.app.diagram import module as module_mod
 from server.code.app.symbol.graph import GraphWalk
 from server.code.domain.diagram import (
+    CAUSE_MODULE_EDGES_CAPPED,
     MODULE_TREE_ROWS,
     REPLY_CAUSES,
     REPLY_TIERS,
@@ -102,9 +104,10 @@ class _Repo:
             }
         ]
 
-    async def callee_paths(self, org: str, ns: str, *, prefix: str) -> dict[str, str]:
+    async def callee_paths(self, org: str, ns: str, *, prefix: str, limit: int) -> dict[str, str]:
         self.calls.append("callee_paths")
-        return {"s1": "src/store/db.py"}
+        paths = {"s1": "src/store/db.py", "s2": "src/api/x.py", "s3": "lib/y.py"}
+        return dict(list(paths.items())[:limit])
 
     async def symbol_spans_by_ids(self, org: str, ns: str, ids: list[str]) -> list[dict]:
         self.calls.append("symbol_spans_by_ids")
@@ -272,6 +275,19 @@ def test_a_cut_tree_read_is_read_a_level_shallower_and_a_cut_at_depth_one_is_fol
     assert "16 more directories folded" in cut.summary
 
 
+def test_a_callee_path_read_cut_at_its_bound_marks_the_edges_capped(env, monkeypatch):
+    """A path read that returns its whole row bound may have left out a callee, and the
+    pairs calling it are dropped, so the reply says the edges were capped, as for a pair
+    read cut at the same bound."""
+    monkeypatch.setattr(module_mod, "MODULE_PAIR_ROWS", 4)
+    whole = _call(kind="module", max_nodes=50)
+    assert CAUSE_MODULE_EDGES_CAPPED not in whole.causes
+    monkeypatch.setattr(module_mod, "MODULE_PAIR_ROWS", 3)
+    cut = _call(kind="module")
+    assert CAUSE_MODULE_EDGES_CAPPED in cut.causes and cut.truncated
+    assert "not every call edge was read" in cut.summary
+
+
 # ---- the per-commit cache --------------------------------------------------------------
 
 
@@ -404,6 +420,11 @@ def test_the_trace_row_names_the_route_the_arguments_and_the_cache(env):
 # ---- the fit to the reply size ---------------------------------------------------------
 
 
+def _served_chars(out: CodeDiagramOutput) -> int:
+    """The size of `out` as `_served` sends it: a fresh trace_run_id, `cached` false."""
+    return reply_chars(out.model_dump() | {"trace_run_id": h.new_trace_run_id(), "cached": False})
+
+
 def _worst(path_char: str, name: str, *, path_len: int = 200, id_len: int = 512) -> DiagramGraph:
     nodes = [
         MNode(
@@ -436,12 +457,31 @@ def test_the_worst_case_reply_fits_inline_within_bounded_renders(
     real = h.render_flowchart
     monkeypatch.setattr(h, "render_flowchart", lambda *a, **k: renders.append(1) or real(*a, **k))
     out = h.fit_to_reply(_worst(path_char, name, path_len=path_len), as_of=SHA, comment="c")
-    assert reply_chars(out.model_dump()) <= MCP_REPLY_MAX_CHARS
+    assert _served_chars(out) <= MCP_REPLY_MAX_CHARS
     assert utf16_len(out.mermaid) <= TEXT_BUDGET
     assert out.truncated and "dropped to fit the reply size" in out.summary
     assert out.node_index[-1].label.endswith("more not shown")
     assert len(renders) <= 42
     assert h.check_flowchart(out.mermaid) == []
+
+
+def test_a_reply_that_fits_only_without_its_trace_run_id_is_cut():
+    """The fit counts the trace_run_id `_served` adds: a reply 10 characters under the cap
+    without one is over it as sent, so a node goes."""
+
+    def graph(id_len: int) -> DiagramGraph:
+        nodes = [MNode(key=k, label=k, path=f"{k}.py", line=1) for k in ("a", "b")]
+        ids = {"a": "a", "b": "x" * id_len}
+        return DiagramGraph(nodes=nodes, edges=[MEdge("a", "b", "")], symbol_ids=ids)
+
+    unserved = reply_chars(h._output(graph(0), as_of=SHA, comment="c").model_dump())
+    tight = graph(MCP_REPLY_MAX_CHARS - 10 - unserved)
+    assert reply_chars(h._output(tight, as_of=SHA, comment="c").model_dump()) == (
+        MCP_REPLY_MAX_CHARS - 10
+    )
+    out = h.fit_to_reply(tight, as_of=SHA, comment="c")
+    assert out.truncated and out.nodes == 1
+    assert _served_chars(out) <= MCP_REPLY_MAX_CHARS
 
 
 def test_trim_keeps_a_prefix_and_drops_a_subgraph_left_empty():
@@ -460,6 +500,7 @@ def test_the_fitted_reply_is_what_is_stored(env, monkeypatch):
     monkeypatch.setattr(h, "build_calls", big)
     out = _call(kind="calls", name="f")
     assert out.truncated and env["repo"].inserts == ["diagram"]
+    assert len(out.trace_run_id) == 32 and reply_chars(out.model_dump()) <= MCP_REPLY_MAX_CHARS
     stored = json.loads(next(iter(env["repo"].rows.values())))
     assert stored == out.model_dump(exclude={"cached", "trace_run_id"})
 
@@ -506,6 +547,6 @@ def test_any_graph_fits_both_caps_without_the_floor_branch(graph):
         out = h.fit_to_reply(graph, as_of=SHA, comment="c")
     finally:
         h.logger.error = real  # type: ignore[method-assign]
-    assert reply_chars(out.model_dump()) <= MCP_REPLY_MAX_CHARS
+    assert _served_chars(out) <= MCP_REPLY_MAX_CHARS
     assert utf16_len(out.mermaid) <= TEXT_BUDGET
     assert errors == []

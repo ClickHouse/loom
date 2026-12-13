@@ -30,7 +30,7 @@ from server.core.relative_paths import without_dot_slashes
 # Diagram-local causes; `epistemic.CAUSES` stays the graph envelope's closed set.
 CAUSE_CALLS_ONLY = "calls_only"  # module: only bound call edges are drawn
 CAUSE_MODULE_EDGES_SKIPPED = "module_edges_skipped"  # a scope over MODULE_EDGE_FILES_MAX files
-CAUSE_MODULE_EDGES_CAPPED = "module_edges_capped"  # the edge read or its fold stopped at a cap
+CAUSE_MODULE_EDGES_CAPPED = "module_edges_capped"  # an edge read or the fold stopped at a cap
 DIAGRAM_CAUSES: tuple[str, ...] = (
     CAUSE_CALLS_ONLY,
     CAUSE_MODULE_EDGES_SKIPPED,
@@ -318,26 +318,30 @@ def module_graph(
     undrawn_ends = len(pairs) - len(inside)
     omitted_edges = len(pairs) - len(drawn)
     truncated = bool(folded or omitted_edges or edges_skipped or edges_capped)
-    notes = [
-        *([f"{folded:,} more directories folded"] if folded else []),
-        *(
-            [f"depth lowered from {requested_depth} to fit {max_nodes} nodes"]
-            if d < requested_depth
-            else []
-        ),
-        *([f"{_count(capped_edges, 'edge', 'edges')} past the cap"] if capped_edges else []),
-        *(
-            [f"{_count(undrawn_ends, 'edge', 'edges')} to or from directories not drawn"]
-            if undrawn_ends
-            else []
-        ),
-        *([f"{scope_files:,} files in scope, so no call edges were read"] if edges_skipped else []),
-        *(["only the strongest call edges were read"] if edges_capped else []),
-    ]
-    children = sorted(
-        ((k, n) for k, n in _dirs_at(dirs, 1).items() if k), key=lambda kv: (-kv[1], kv[0])
-    )
-    advice = f"Narrow with prefix={base}{children[0][0]}/." if children else ""
+    notes: list[str] = []
+    if folded:
+        notes.append(f"{folded:,} more directories folded")
+    if d < requested_depth:
+        notes.append(f"depth lowered from {requested_depth} to fit {max_nodes} nodes")
+    if capped_edges:
+        notes.append(f"{_count(capped_edges, 'edge', 'edges')} past the cap")
+    if undrawn_ends:
+        notes.append(f"{_count(undrawn_ends, 'edge', 'edges')} to or from directories not drawn")
+    if edges_skipped:
+        notes.append(f"{scope_files:,} files in scope, so no call edges were read")
+    if edges_capped:
+        notes.append("not every call edge was read")
+    causes = [CAUSE_CALLS_ONLY]
+    if any(not seen for _, (_, _, seen) in drawn):
+        causes.append(CAUSE_TREESITTER)
+    if edges_skipped:
+        causes.append(CAUSE_MODULE_EDGES_SKIPPED)
+    if edges_capped:
+        causes.append(CAUSE_MODULE_EDGES_CAPPED)
+    if truncated:
+        causes.append(CAUSE_TRUNCATED)
+    narrower = _narrower(dirs, scope_files)
+    advice = f"Narrow with prefix={base}{narrower}/." if narrower else ""
     if len(advice) > _ADVICE_MAX:
         advice = "Narrow with prefix set to a directory path from node_index."
     return DiagramGraph(
@@ -357,17 +361,27 @@ def module_graph(
         omitted_nodes=folded,
         omitted_edges=omitted_edges,
         truncated=truncated,
-        causes=[
-            CAUSE_CALLS_ONLY,
-            *([CAUSE_TREESITTER] if any(not seen for _, (_, _, seen) in drawn) else []),
-            *([CAUSE_MODULE_EDGES_SKIPPED] if edges_skipped else []),
-            *([CAUSE_MODULE_EDGES_CAPPED] if edges_capped else []),
-            *([CAUSE_TRUNCATED] if truncated else []),
-        ],
+        causes=causes,
         edge_tiers={
             pair: frozenset({"scip" if seen else "treesitter"}) for pair, (_, _, seen) in drawn
         },
     )
+
+
+def _narrower(dirs: Sequence[ModuleDir], scope_files: int) -> str:
+    """The directory key a narrowing prefix names: the one with the most files at the
+    shallowest level whose largest holds fewer than all `scope_files`; '' when no level
+    the read holds has one. A directory holding every file is the scope itself, so a
+    prefix naming it would read the same files again."""
+    level = 1
+    while at := [
+        (k, n) for k, n in _dirs_at(dirs, level).items() if k and k.count("/") == level - 1
+    ]:
+        key, files = min(at, key=lambda kv: (-kv[1], kv[0]))
+        if files < scope_files:
+            return key
+        level += 1
+    return ""
 
 
 def _dirs_at(dirs: Sequence[ModuleDir], depth: int) -> dict[str, int]:
@@ -516,12 +530,13 @@ def calls_graph(
     omitted_edges = len(pairs) - len(drawn)
     truncated = bool(folded or omitted_edges or walk_cap)
     merged_causes = [c for c in CAUSES if c in causes or (c == CAUSE_TRUNCATED and truncated)]
-    levers = _calls_levers(direction, depth, max_nodes)
-    notes = [
-        *([f"{folded:,} more not shown{levers}"] if folded else []),
-        *([f"{_count(capped_edges, 'edge', 'edges')} past the cap"] if capped_edges else []),
-        *([f"walk truncated at {walk_cap:,} edges"] if walk_cap else []),
-    ]
+    notes: list[str] = []
+    if folded:
+        notes.append(f"{folded:,} more not shown{_calls_levers(direction, depth, max_nodes)}")
+    if capped_edges:
+        notes.append(f"{_count(capped_edges, 'edge', 'edges')} past the cap")
+    if walk_cap:
+        notes.append(f"walk truncated at {walk_cap:,} edges")
     return DiagramGraph(
         nodes=nodes,
         edges=[
@@ -574,10 +589,11 @@ def _hops(
 def _calls_levers(direction: str, depth: int, max_nodes: int) -> str:
     """The levers a calls diagram that folded nodes still has: a narrower direction or
     depth, else a higher `max_nodes`, else none."""
-    narrow = [
-        *(["direction=callers"] if direction == "both" else []),
-        *(["depth=1"] if depth > 1 else []),
-    ]
+    narrow: list[str] = []
+    if direction == "both":
+        narrow.append("direction=callers")
+    if depth > 1:
+        narrow.append("depth=1")
     if narrow:
         return " — narrow with " + " or ".join(narrow)
     if max_nodes < MAX_NODES_TOP:

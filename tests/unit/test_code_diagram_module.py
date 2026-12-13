@@ -143,9 +143,8 @@ def test_the_externals_reached_most_are_drawn_up_to_their_cap():
     assert len(externals) == EXTERNALS_MAX
     assert externals[0].label == f"ext{EXTERNALS_MAX + 2}/ (outside)"
     assert graph.omitted_edges == 3 and graph.truncated
-    summary = summary_for(graph)
-    assert "; 3 edges to or from directories not drawn." in summary
-    assert summary.endswith(" Narrow with prefix=a/.")
+    # a/ holds every file in scope, so no narrower prefix is named
+    assert summary_for(graph).endswith("; 3 edges to or from directories not drawn.")
     # one node in five under a small max_nodes
     small = _graph([("a", 1)], edges, base="", max_nodes=10)
     assert sum(n.cls == "external" for n in small.nodes) == 2
@@ -174,9 +173,25 @@ def test_the_narrowing_prefix_is_whole_when_the_summary_is_cut():
     assert len(summary) == SUMMARY_MAX and summary.endswith("…" + lever)
     # a prefix too long to quote within the line is named by where to find it
     deep = base * 3
-    summary = summary_for(_graph([("migrations", 9)], [], base=deep, edges_skipped=True))
+    summary = summary_for(
+        _graph([("migrations", 9), ("seeds", 1)], [], base=deep, edges_skipped=True)
+    )
     assert summary.endswith(" Narrow with prefix set to a directory path from node_index.")
     assert len(summary) <= SUMMARY_MAX
+
+
+def test_the_narrowing_prefix_never_names_the_scope_again():
+    """A directory holding every file in scope is the scope itself: the advice names the
+    largest directory of the first level down that splits the files, and none when the
+    read holds no such level. Under prefix=src the base is the root."""
+    dirs = [("src/a", 15_000), ("src/b", 9_000), ("src", 1_000)]
+    graph = _graph(dirs, [], base="", edges_skipped=True)
+    assert summary_for(graph).endswith(" Narrow with prefix=src/a/.")
+    java = [("src/main/java/a", 15_000), ("src/main/java/b", 10_000)]
+    deep = _graph(java, [], depth=4, base="", edges_skipped=True)
+    assert summary_for(deep).endswith(" Narrow with prefix=src/main/java/a/.")
+    flat = _graph([("src", 25_000)], [], depth=1, base="", edges_skipped=True)
+    assert summary_for(flat).endswith("; 25,000 files in scope, so no call edges were read.")
 
 
 def test_a_diagram_drawn_whole_ends_at_its_counts():
@@ -247,7 +262,7 @@ def test_a_scope_too_large_for_edges_and_a_capped_read_say_so():
     capped = _graph([("a", 1), ("b", 1)], [_edge("a", "b")], edges_capped=True)
     assert capped.causes == [CAUSE_CALLS_ONLY, CAUSE_MODULE_EDGES_CAPPED, CAUSE_TRUNCATED]
     assert capped.truncated
-    assert "only the strongest call edges were read" in summary_for(capped)
+    assert "not every call edge was read" in summary_for(capped)
 
 
 def test_directories_sharing_a_first_level_are_one_subgraph():

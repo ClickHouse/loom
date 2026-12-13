@@ -62,6 +62,9 @@ logger = logging.getLogger(__name__)
 
 # not a setting: each fit round keeps at most this share of each list, so the loop ends.
 FIT_MARGIN = 0.9
+# The fit measures the reply as `_served` sends it: with a trace_run_id as long as the one
+# `new_trace_run_id` gives (a uuid4 hex), and `cached` false, the longer of its values.
+SERVED_TRACE_RUN_ID = "0" * 32
 
 
 async def handle_code_diagram(input: CodeDiagramInput) -> CodeDiagramOutput:
@@ -135,14 +138,16 @@ def normalized_args(input: CodeDiagramInput, org: str, ns: str) -> dict[str, Any
 
 
 def fit_to_reply(graph: DiagramGraph, *, as_of: str, comment: str) -> CodeDiagramOutput:
-    """The reply for `graph`, its whole payload at most MCP_REPLY_MAX_CHARS characters as
-    the transport writes it and its text at most TEXT_BUDGET UTF-16 units. Each round
-    keeps the share of nodes and edges the measured overshoot allows, less FIT_MARGIN, and
-    at least one fewer of a list that is not empty, so the loop ends by the `more` node
-    alone at the latest, whose reply fits by construction."""
+    """The reply for `graph`, its whole payload as `_served` sends it at most
+    MCP_REPLY_MAX_CHARS characters as the transport writes it, and its text at most
+    TEXT_BUDGET UTF-16 units. Each round keeps the share of nodes and edges the measured
+    overshoot allows, less FIT_MARGIN, and at least one fewer of a list that is not empty,
+    so the loop ends by the `more` node alone at the latest, whose reply fits by
+    construction."""
     while True:
         out = _output(graph, as_of=as_of, comment=comment)
-        size, units = reply_chars(out.model_dump()), utf16_len(out.mermaid)
+        served = out.model_dump() | {"trace_run_id": SERVED_TRACE_RUN_ID}
+        size, units = reply_chars(served), utf16_len(out.mermaid)
         if size <= MCP_REPLY_MAX_CHARS and units <= TEXT_BUDGET:
             return out
         n, e = len(graph.nodes), len(graph.edges)
