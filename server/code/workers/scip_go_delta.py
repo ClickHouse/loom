@@ -22,16 +22,18 @@ outcome, never fatal to the pass; it fails the tier's health record (kind `modul
 until a run builds again. One that fails only for a dependency this host cannot
 fetch (a private repository) is noted instead (state `unavailable`), not failed.
 The watermark moves on without either, and without a module whose delta is held; each
-such module's changed files that the tier holds rows for are marked stale until a delta
-of the module applies them, or a later run from the same base builds the module
-(`_mark_unbuilt`). A module that failed is kept under
+such module's changed files that the tier holds rows for are marked stale (every one of
+its files with rows in a full run, or when the window changed its own `go.mod` or
+`go.sum`) until a delta of the module applies them, or a later run from the same base
+builds the module (`_mark_unbuilt`). A module that failed is kept under
 `scip_commit_go_retry` with the base of the window it failed in, and every later
 pass runs it again from that base until it builds, whether or not the branch moved;
 a module noted `unavailable` runs again when a window changes it, or with a module
 that failed or was held beside it. A module failure that no retry key names clears the
 watermark, so every module runs until a run gets as far as naming the modules that
 failed; the commit it clears is kept first (`DELETED_SINCE`), so the full run, in that
-pass or a later one, still retires the Go files the branch deleted since. Each refused
+pass or a later one, still retires the Go files the branch deleted since, and so does a
+pass that finds the watermark set to its target since by another writer. Each refused
 delta holds the run it came from (a retry's base, or the window's), and a pass runs the
 runs that are not held. A held module is still owed. Every pass
 writes the record its own modules give, whatever record it finds (`_record_pass`): a
@@ -429,8 +431,9 @@ async def _retire_owed(
 ) -> None:
     """Retire the Go deletions of the window to `target` from each commit `DELETED_SINCE`
     holds (`kept`) and from the commit of an upload's watermark (`batch_commit`, "" for
-    none). The key is emptied with the watermark (`_move_watermark`): a pass that stops
-    before it retires them again, to its own target."""
+    none). The key is emptied with the watermark (`_move_watermark`), or after this when
+    the watermark is already at `target` (`_retire_at_current`): a pass that stops before
+    it retires them again, to its own target."""
     for base in sorted({*kept, batch_commit} - {""}):
         await _retire_deleted(repo, cfg, checkout, base, target)
 
@@ -443,6 +446,43 @@ async def _move_watermark(
     await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp)
     if kept:
         await repo.set_state(cfg.org, cfg.namespace, DELETED_SINCE, "")
+
+
+async def _retire_at_current(
+    repo: CodeRepo, cfg: RepoConfig, kept: list[str], target: str, result: CodeScipGoDeltaResult
+) -> bool:
+    """Retire the deletions the `kept` commits owe when the watermark is already at
+    `target`, then empty `DELETED_SINCE`; the watermark stays as its writer set it. False
+    (a skip) when the host lacks the checkout, which keeps the key."""
+    if (checkout := await _checkout_at(cfg, target, result)) is None:
+        return False
+    await _retire_owed(repo, cfg, checkout, kept, "", target)
+    await repo.set_state(cfg.org, cfg.namespace, DELETED_SINCE, "")
+    return True
+
+
+async def _checkout_at(cfg: RepoConfig, target: str, result: CodeScipGoDeltaResult) -> Path | None:
+    """The entry's checkout at `target`, fetched from the local bare clone, or None (a
+    skip) on a host without it or the Go toolchain."""
+    checkout, bare, missing = await asyncio.to_thread(_resolve_paths, cfg)
+    if missing:
+        result.skipped.append(f"{cfg.namespace}: {missing}")
+        return None
+    fetch_s = fetch_timeout_s()  # one read for both steps
+    await git(
+        checkout,
+        *checkout_fetch_args(bare, target),
+        local_remote=bare,
+        timeout_s=fetch_s,
+    )
+    await git(
+        checkout,
+        "checkout",
+        "--force",
+        target,
+        timeout_s=fetch_s,
+    )
+    return checkout
 
 
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResult) -> bool:
@@ -460,7 +500,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     uploaded, written = await _uploaded(repo, cfg, scip_commit)
     # A full run lists no deletion: one from an upload's watermark still retires its
     # window's, and so does one from a watermark a module failure cleared (`_retire_owed`).
-    deleted_from = scip_commit if uploaded else ""
+    batch_commit = scip_commit if uploaded else ""
     kept = await _kept_commits(repo, cfg)
     if not retry and await _unnamed_module_failure(repo, cfg):
         # A module failure kept from before failed modules were retried names no module:
@@ -468,6 +508,10 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         kept = await _clear_for_module_failure(repo, cfg, scip_commit, kept)
         scip_commit = ""
     elif target == scip_commit and not retry and not written:
+        # A batch, or a build one release behind, can have set the watermark to the target
+        # after a module failure cleared it: the cleared commit's deletions are still owed.
+        if kept and not await _retire_at_current(repo, cfg, kept, target, result):
+            return False
         if not uploaded:  # an upload's batch vouches only for the modules it holds
             await restamp_current(repo, cfg, PRODUCER, WATERMARK, target, stamp)
         return not await _kept_when_nothing_built(repo, cfg)  # compiler tier is current
@@ -486,26 +530,10 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         # Held whole: the pass writes the hold's record, as a held run does (`_record_pass`).
         run = f"{scip_commit[:12]}..{target[:12]}" if scip_commit else "full run"
         return await _record_pass(repo, cfg, [], [], [f"{run}: delta refused; {REFUSAL_HELD}"])
-    checkout, bare, missing = await asyncio.to_thread(_resolve_paths, cfg)
-    if missing:
-        result.skipped.append(f"{cfg.namespace}: {missing}")
+    if (checkout := await _checkout_at(cfg, target, result)) is None:
         return False
-    fetch_s = fetch_timeout_s()  # one read for both steps
-    await git(
-        checkout,
-        *checkout_fetch_args(bare, target),
-        local_remote=bare,
-        timeout_s=fetch_s,
-    )
-    await git(
-        checkout,
-        "checkout",
-        "--force",
-        target,
-        timeout_s=fetch_s,
-    )
     retry = await _known_retry(repo, cfg, checkout, retry)
-    await _retire_owed(repo, cfg, checkout, kept, deleted_from, target)
+    await _retire_owed(repo, cfg, checkout, kept, batch_commit, target)
 
     # base -> the modules to run from it; [] is every module. A module still to retry
     # runs from the base it failed at, which covers any later window that touched it.

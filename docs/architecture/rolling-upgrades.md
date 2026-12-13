@@ -4595,12 +4595,13 @@ full stop covers it.
      `scip_commit_go` for a module failure, an upload's or its own, it first keeps the
      cleared commit under `scip_commit_go_deleted_since` (no migration), and the pass
      that retires the Go files deleted since then empties it as it moves the watermark,
-     so a pass that stops before that retires them again. N-1 neither writes nor
-     reads the key, so a full run N-1 makes from the cleared watermark leaves them until
-     N's next pass that moves the watermark. N's harness builds a module whose own
-     `go.mod` or `go.sum` a window changed and applies every file of it; N-1's skips
-     the module when no Go file changed, so its files keep the edges of the module's
-     last build, as they do on N-1 alone. A rollback leaves the marks, which read stale as above.
+     or after the retire when it finds the watermark at its target already, so a pass
+     that stops before that retires them again. N-1 neither writes nor reads the key, so
+     a full run N-1 makes from the cleared watermark leaves them until N's next pass.
+     N's harness builds a module whose own `go.mod` or `go.sum` a window changed and
+     applies every file of it; N-1's skips the module when no Go file changed, so its
+     files keep the edges of the module's last build, as they do on N-1 alone. A
+     rollback leaves the marks, which read stale as above.
      `tests/integration/test_code_scip_tier_watermark.py` checks N's writes and ends; the
      mixed-version gate does not check this rule.
 

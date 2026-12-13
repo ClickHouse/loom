@@ -1678,7 +1678,9 @@ the tier. A failing `module` record that no retry key names clears `scip_commit_
 (detail `module failure`), so the next passes run every module until one finishes. The
 cleared commit is kept first (`scip_commit_go_deleted_since`), since a full Go run lists
 no deletion: the full run, in that pass or a later one, retires the Go files the branch
-deleted since that commit. A delta refused from a retried module's base holds that
+deleted since that commit. So does a pass that finds `scip_commit_go` at the branch head
+already, set there since by an upload's batch or a build one release behind, before it
+reads the tier current. A delta refused from a retried module's base holds that
 module's run only: the window's modules still run and the watermark moves on. Each
 refused run is held at its target; a pass with several holds runs the rest. A held module is still owed, and the
 unreachable modules of its pass stay owed with it, running again on every pass until it
@@ -1742,9 +1744,9 @@ rows: it reads stale until a delta applies it or the file is deleted. The mark e
 a delta applies the file, so a module whose dependency cannot be fetched keeps those
 files marked until an upload builds it. A repair that re-ingests every Go file (`loom
 code backfill --paths-file` over them, or `--contract-facets`) has the next upload's first
-batch mark every Go file with compiler rows outside its module. An upload runs every module in full, so its
-later batches end those marks, except for a module that `MODULES` or `MODULES_FILE`
-leaves out, whose files stay marked until an upload runs it.
+batch mark every Go file with compiler rows outside its module. An upload runs every
+module in full, so its later batches end those marks, except for a module that `MODULES`
+or `MODULES_FILE` leaves out, whose files stay marked until an upload runs it.
 
 The fast tier stamps a live Go file's row and inserts it inside the namespace's Go-rows
 fence, however long before that it built the row. A batch then:

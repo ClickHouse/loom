@@ -1822,6 +1822,74 @@ async def test_a_watermark_written_after_a_clear_still_retires_the_kept_deletion
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("detail", ["batch-2", ""], ids=["upload", "native"])
+async def test_a_watermark_set_to_the_target_after_a_clear_still_retires_the_kept_deletions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, detail: str
+) -> None:
+    """A pass clears the watermark for a module failure and stops. Then a batch, or a build
+    one release behind that runs in full and clears the failure, sets it to the branch
+    head. The next pass finds the tier current and builds nothing, and it still retires
+    the deletions since the cleared commit before it reads current, leaving the watermark
+    as that writer set it."""
+    from server.code.domain.index import tier_health
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    record = tier_health.failed(None, "go", "TierDegraded: a: scip-go failed:", t0)
+    state = {"git_head": _T, w.WATERMARK: _B, "tier_health:go": record.to_json()}
+    repo = _stateful_repo(state)
+    repo.paths_written_after.return_value = []
+    windows: list[tuple[str, str]] = []
+
+    async def changed(co, base, head, *, deleted_only: bool = False) -> list[str]:
+        assert deleted_only
+        windows.append((base, head))
+        return ["a/gone.go"]
+
+    applied, restamp, harness = AsyncMock(), AsyncMock(), AsyncMock()
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock(side_effect=[RuntimeError("fetch failed"), None, None]))
+    monkeypatch.setattr(w, "_run_harness", harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
+    monkeypatch.setattr(w, "_changed_paths", changed)
+    monkeypatch.setattr(w, "restamp_current", restamp)
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
+    p1, p2 = _patched(repo, [_Cfg()])
+    with p1, p2:
+        first = await w.run_pass()
+    assert first.errors and state[w.WATERMARK] == ""
+    assert json.loads(state[w.DELETED_SINCE]) == [_B]
+    state[w.WATERMARK], repo.details[w.WATERMARK] = _T, detail
+    state["tier_health:go"] = tier_health.recovered("go", t0).to_json()
+    with p1, p2:
+        second = await w.run_pass()
+    assert not second.errors and not second.skipped, (second.errors, second.skipped)
+    harness.assert_not_awaited()
+    assert windows == [(_B, _T)]
+    assert [c.args[3].deleted_files for c in applied.await_args_list] == [["a/gone.go"]]
+    assert state[w.DELETED_SINCE] == ""
+    assert (state[w.WATERMARK], repo.details[w.WATERMARK]) == (_T, detail)
+    assert restamp.await_count == (0 if detail else 1)  # a batch vouches for its modules only
+
+
+@pytest.mark.asyncio
+async def test_a_current_tier_whose_checkout_is_missing_keeps_the_owed_deletions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The retire needs the checkout: a host without it skips the entry and keeps the key."""
+    state = {"git_head": _T, w.WATERMARK: _T, w.DELETED_SINCE: json.dumps([_B])}
+    repo = _stateful_repo(state)
+    repo.paths_written_after.return_value = []
+    monkeypatch.setattr(w.settings, "code_scip_checkout_dir", str(tmp_path / "absent"))
+    monkeypatch.setattr(w.settings, "code_git_dir", str(tmp_path / "absent.git"))
+    applied = AsyncMock()
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
+    result = w.CodeScipGoDeltaResult()
+    assert await w._run_repo(repo, _Cfg(git_branch=""), result) is False
+    assert result.skipped and json.loads(state[w.DELETED_SINCE]) == [_B]
+    applied.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_a_batch_commit_the_checkout_lacks_leaves_its_deletions(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1851,10 +1919,8 @@ async def test_the_tracked_files_of_a_module_are_read_under_its_directory_as_wri
     git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one")
     assert await w._tracked_files(tmp_path, {"svc[old]"}) == ["svc[old]/a.go"]
     assert sorted(await w._tracked_files(tmp_path, {"."})) == ["svc[old]/a.go", "svco/b.go", "x.go"]
-    plain = tmp_path.parent / f"{tmp_path.name}-plain"  # outside the repository
-    plain.mkdir()
     with pytest.raises(RuntimeError):
-        await w._tracked_files(plain, {"."})
+        await w._tracked_files(tmp_path / "missing", {"."})
 
 
 @pytest.mark.asyncio

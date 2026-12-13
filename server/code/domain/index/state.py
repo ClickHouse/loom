@@ -33,11 +33,12 @@ NAME_TABLE_KEY = "name_table"
 # whole apply has landed, applies at a commit that holds no file at the path
 # (`_gone_at`), or applies once the entry no longer keeps the path (its scope or
 # exclude globs changed). The Go tier marks a changed file of a module it moved past
-# without building it the same way, holding `unbuilt:` and the base of that run, which a
-# later run from that base that builds the module also empties (`scip_go_delta`), and an
-# uploaded Go batch marks, at its commit, a changed file it does not hold (`scip_apply`). A
-# build that writes no marks never empties one, and lists them in its whole-namespace
-# state reads.
+# without building it the same way, and every file of it with rows in a full run or when
+# the window changed the module's own `go.mod` or `go.sum`, holding `unbuilt:` and the
+# base of that run, which a later run from that base that builds the module also empties
+# (`scip_go_delta`), and an uploaded Go batch marks, at its commit, a changed file it does
+# not hold (`scip_apply`). A build that writes no marks never empties one, and lists them
+# in its whole-namespace state reads.
 # `scip_stale_paths` reads these rows by key; the whole-namespace reads leave them out.
 SCIP_STALE_PREFIX = "scip_stale:"
 # A failed clone's reasons, as the mirror job writes them into the bootstrap stage's
