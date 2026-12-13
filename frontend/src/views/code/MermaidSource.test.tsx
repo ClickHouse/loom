@@ -44,6 +44,11 @@ describe("MermaidSource", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it("counts one node and one edge in the singular", () => {
+    render(<MermaidSource diagram={diagram({ nodes: 1, edges: 1, truncated: false })} label="Calls diagram" />);
+    expect(screen.getByText("1 node, 1 edge")).toBeInTheDocument();
+  });
+
   it("words why it may be incomplete and keeps the codes in the tip", async () => {
     render(<MermaidSource diagram={diagram()} label="Change diagram" />);
     expect(await tipOf(screen.getByText("may be incomplete"))).toContain(

@@ -53,11 +53,23 @@ const diagram = (mermaid: string): CodeDiagram => ({
 
 function deferred<T>() {
   let resolve: (v: T) => void = () => {};
-  const promise = new Promise<T>((r) => (resolve = r));
-  return { promise, resolve };
+  let reject: (e: unknown) => void = () => {};
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 const openRow = (pr: number) => fireEvent.click(screen.getByText(`PR ${pr}`).closest("button") as HTMLElement);
+
+/** With no pack listed, types PR #123 in the filter, focuses the Draw button and presses it. */
+async function pressDraw() {
+  fireEvent.change(screen.getByLabelText("Filter by PR number"), { target: { value: "123" } });
+  const draw = await screen.findByRole("button", { name: "Draw the change diagram of PR #123" });
+  act(() => draw.focus());
+  fireEvent.click(draw);
+}
 
 beforeEach(() => {
   listCodeContextPacks.mockReset();
@@ -87,6 +99,8 @@ describe("PR packs change diagram", () => {
     expect(await screen.findByRole("heading", { name: "Change diagram" })).toBeInTheDocument();
     expect(screen.getByText("the pack")).toBeInTheDocument();
     expect(screen.getByLabelText("Change diagram as Mermaid")).toHaveTextContent("n1 --> n2");
+    // The mount's own read moves no focus.
+    expect(document.activeElement).toBe(document.body);
     expect(await axeViolations(container)).toEqual([]);
   });
 
@@ -138,6 +152,49 @@ describe("PR packs change diagram", () => {
     expect(codeDiagram.mock.calls[0].slice(0, 2)).toEqual([ID, { kind: "change", pr_number: 123 }]);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByLabelText("Change diagram as Mermaid")).toHaveTextContent("open --> pr");
+  });
+
+  it("hands the focus to the source a click drew", async () => {
+    listCodeContextPacks.mockResolvedValue({ rows: [], total: 0 });
+    const read = deferred<CodeDiagram>();
+    codeDiagram.mockReturnValue(read.promise);
+    render(<PacksTab id={ID} repo="acme/app" />);
+    await screen.findByText("Packs appear as merges are ingested.");
+    await pressDraw();
+    await waitFor(() => expect(codeDiagram).toHaveBeenCalledTimes(1));
+    await act(async () => read.resolve(diagram("flowchart LR\n  open --> pr")));
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Change diagram as Mermaid" }));
+  });
+
+  it("hands the focus to Try again when a click's read fails, then to the source it draws", async () => {
+    listCodeContextPacks.mockResolvedValue({ rows: [], total: 0 });
+    const failed = deferred<CodeDiagram>();
+    codeDiagram.mockReturnValueOnce(failed.promise).mockResolvedValueOnce(diagram("flowchart LR"));
+    render(<PacksTab id={ID} repo="acme/app" />);
+    await screen.findByText("Packs appear as merges are ingested.");
+    await pressDraw();
+    await waitFor(() => expect(codeDiagram).toHaveBeenCalledTimes(1));
+    await act(async () => failed.reject(new ApiError({ status: 503, code: "UNAVAILABLE", message: "busy" })));
+    const retry = screen.getByRole("button", { name: "Try again" });
+    expect(document.activeElement).toBe(retry);
+    fireEvent.click(retry);
+    const source = await screen.findByRole("region", { name: "Change diagram as Mermaid" });
+    expect(document.activeElement).toBe(source);
+  });
+
+  it("hands the focus to the page's heading when a click finds a server without diagrams", async () => {
+    listCodeContextPacks.mockResolvedValue({ rows: [], total: 0 });
+    codeDiagram.mockRejectedValue(new ApiError({ status: 404 }));
+    render(
+      <main id="main">
+        <h1>acme/app</h1>
+        <PacksTab id={ID} repo="acme/app" />
+      </main>,
+    );
+    await screen.findByText("Packs appear as merges are ingested.");
+    await pressDraw();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Draw the change diagram/ })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1, name: "acme/app" }));
   });
 
   it("drops a late diagram of a row that was closed while another opened", async () => {

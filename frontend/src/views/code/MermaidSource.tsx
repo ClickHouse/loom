@@ -1,7 +1,7 @@
 // A diagram from the code index as Mermaid source to copy: the PR packs tab's change diagram
 // and Explore's calls diagram. The dashboard never renders the Mermaid text; it shows it as
 // text (React escapes it) and copies it as the block GitHub draws in a comment.
-import { useState } from "react";
+import { type Ref, useLayoutEffect, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { codeDiagram, type CodeDiagram, type CodeId, type CodeUnit } from "../../api";
 import { CopyButton } from "../../components/CopyButton";
@@ -12,6 +12,7 @@ import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { isOpAbsentNotMissing } from "../../lib/opAbsent";
+import { focusViewHeading } from "../../lib/place";
 
 /** A Mermaid block GitHub draws when pasted in a comment. */
 export function mermaidBlock(mermaid: string): string {
@@ -27,15 +28,34 @@ function incompleteTip(causes: string[]): string {
 /** A diagram read: its answer, or why it failed. */
 type DiagramRead = { diagram: CodeDiagram } | { error: unknown };
 
-export function MermaidSource({ diagram, label }: { diagram: CodeDiagram; label: string }) {
-  const { causes, unplaced } = diagram;
+/** The control that held the focus went with a read's answer: focus that fell to the page
+ *  goes to `el`, else to the page's heading. Focus the person moved elsewhere stays. */
+function landFocus(el: HTMLElement | null): void {
+  const at = document.activeElement;
+  if (at && at !== document.body) return;
+  if (el) el.focus();
+  else focusViewHeading();
+}
+
+export function MermaidSource({
+  diagram,
+  label,
+  sourceRef,
+}: {
+  diagram: CodeDiagram;
+  label: string;
+  /** The focusable source region, for a caller that hands it the focus. */
+  sourceRef?: Ref<HTMLElement>;
+}) {
+  const { causes, unplaced, nodes, edges } = diagram;
   return (
     <div className="space-y-2">
       <div className="text-xs text-text-muted">
         {/* The summary is written for agents (it names call fields), so it is the tip. */}
         <TipTarget tip={diagram.summary}>
           <span className="tabular">
-            {fmtInt(diagram.nodes)} nodes, {fmtInt(diagram.edges)} edges{diagram.truncated ? " · cut to fit" : ""}
+            {`${fmtInt(nodes)} node${nodes === 1 ? "" : "s"}, ${fmtInt(edges)} edge${edges === 1 ? "" : "s"}`}
+            {diagram.truncated ? " · cut to fit" : ""}
           </span>
         </TipTarget>
       </div>
@@ -51,6 +71,7 @@ export function MermaidSource({ diagram, label }: { diagram: CodeDiagram; label:
         )}
       </div>
       <section
+        ref={sourceRef}
         aria-label={`${label} as Mermaid`}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: the source scrolls in this box, and the keyboard scrolls it only once it has focus
         tabIndex={0}
@@ -85,6 +106,12 @@ export function ChangeDiagram({ id, pr, auto }: { id: CodeId; pr: number; auto: 
   const [asks, setAsks] = useState(auto ? 1 : 0);
   const [busy, setBusy] = useState(auto);
   const [read, setRead] = useState<DiagramRead | null>(null);
+  // A click's answer replaces the button pressed, unless the read fails again: the focus goes
+  // to the source drawn, else to Try again, else (nothing drawn) to the page's heading. The
+  // mount's own read moves no focus.
+  const clicked = useRef(false);
+  const source = useRef<HTMLElement>(null);
+  const retry = useRef<HTMLButtonElement>(null);
   useAbortableEffect(
     (signal, live) => {
       if (asks === 0) return;
@@ -101,7 +128,15 @@ export function ChangeDiagram({ id, pr, auto }: { id: CodeId; pr: number; auto: 
     },
     [id.org, id.namespace, pr, asks],
   );
-  const ask = () => setAsks((n) => n + 1);
+  useLayoutEffect(() => {
+    if (read === null || !clicked.current) return;
+    clicked.current = false;
+    landFocus("diagram" in read ? source.current : retry.current);
+  }, [read]);
+  const ask = () => {
+    clicked.current = true;
+    setAsks((n) => n + 1);
+  };
 
   if (read === null)
     return auto ? (
@@ -117,7 +152,7 @@ export function ChangeDiagram({ id, pr, auto }: { id: CodeId; pr: number; auto: 
     return (
       <div className="flex flex-wrap items-center gap-2 py-2 text-xs">
         <span className="text-danger">Couldn't draw the change diagram: {errorLine(read.error, { read: true })}</span>
-        <BusyButton type="secondary" htmlType="button" busy={busy} onClick={ask}>
+        <BusyButton ref={retry} type="secondary" htmlType="button" busy={busy} onClick={ask}>
           Try again
         </BusyButton>
       </div>
@@ -126,7 +161,7 @@ export function ChangeDiagram({ id, pr, auto }: { id: CodeId; pr: number; auto: 
   return (
     <section className="w-full space-y-1 pt-2 text-left">
       <SectionHeading level={2} label="Change diagram" />
-      <MermaidSource diagram={read.diagram} label="Change diagram" />
+      <MermaidSource diagram={read.diagram} label="Change diagram" sourceRef={source} />
     </section>
   );
 }
@@ -139,8 +174,15 @@ export function CallsDiagram({ id, unit }: { id: CodeId; unit: CodeUnit }) {
   const [read, setRead] = useState<DiagramRead | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const diagram = read && "diagram" in read ? read.diagram : null;
+  // A server that draws no diagrams yet shows nothing, and the button pressed goes with it.
+  const absent = read !== null && "error" in read && isOpAbsentNotMissing(read.error);
+  useLayoutEffect(() => {
+    if (absent) landFocus(null);
+  }, [absent]);
   const text = () => {
     if (diagram) return mermaidBlock(diagram.mermaid);
+    // The failure a failed read left must not open the source this read draws before its copy settles.
+    setCopyFailed(false);
     const asked = codeDiagram(
       id,
       unit.unit_id ? { kind: "calls", symbol_id: unit.unit_id } : { kind: "calls", name: unit.symbol },
@@ -152,16 +194,10 @@ export function CallsDiagram({ id, unit }: { id: CodeId; unit: CodeUnit }) {
     return asked.then((d) => mermaidBlock(d.mermaid));
   };
 
-  // A server that draws no diagrams yet shows nothing.
-  if (read && "error" in read && isOpAbsentNotMissing(read.error)) return null;
+  if (absent) return null;
   return (
     <div className="mt-2 space-y-2">
-      <CopyButton
-        label="Copy calls diagram"
-        text={text}
-        onCopy={(copied) => copied || setCopyFailed(true)}
-        className=""
-      />
+      <CopyButton label="Copy calls diagram" text={text} onCopy={(copied) => setCopyFailed(!copied)} className="" />
       {read && "error" in read && (
         <div className="text-xs text-danger">
           Couldn't draw the calls diagram: {errorLine(read.error, { read: true })}

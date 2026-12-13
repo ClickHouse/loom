@@ -1,3 +1,4 @@
+import type { ReactElement } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodeDiagram, CodeUnit } from "../api";
@@ -80,7 +81,7 @@ function deferred<T>() {
 }
 
 /** Searches, then opens `load` from the results: the symbol panel lists its definitions. */
-async function openLoad(defs: CodeUnit[]) {
+async function openLoad(defs: CodeUnit[], wrap: (tab: ReactElement) => ReactElement = (tab) => tab) {
   codeSearch.mockResolvedValue({
     results: [unit({ unit_id: "u-hit" })],
     route: "hybrid",
@@ -91,7 +92,7 @@ async function openLoad(defs: CodeUnit[]) {
     tokens_returned: 10,
   });
   codeSymbol.mockResolvedValue({ definitions: defs, ambiguous: defs.length > 1 });
-  const view = render(<ExploreTab id={ID} />);
+  const view = render(wrap(<ExploreTab id={ID} />));
   fireEvent.change(screen.getByLabelText("Search code"), { target: { value: "load" } });
   fireEvent.click(screen.getByRole("button", { name: "Search" }));
   fireEvent.click(await screen.findByRole("button", { name: "load" }));
@@ -185,14 +186,45 @@ describe("Explore calls diagram", () => {
     await waitFor(() => expect(fold.open).toBe(true));
   });
 
-  it("shows nothing once the server turns out to draw no diagrams", async () => {
+  it("keeps the source folded when a copy after a failed read works", async () => {
+    const written = deferred<undefined>();
+    const writeText = vi.fn().mockReturnValue(written.promise);
+    Object.assign(navigator, { clipboard: { writeText } });
+    codeDiagram
+      .mockRejectedValueOnce(new ApiError({ status: 503, code: "UNAVAILABLE", message: "busy" }))
+      .mockResolvedValueOnce(diagram("flowchart LR\n  a --> load"));
+    await openLoad([unit({ unit_id: "u-1" }), unit({ unit_id: "u-2" })]);
+    await act(async () => {
+      fireEvent.click(copyButtons()[0]);
+    });
+    expect(copyButtons()[0].textContent).toContain("Copy failed — select the text");
+    await act(async () => {
+      fireEvent.click(copyButtons()[0]);
+    });
+    // The read has landed and the clipboard has not answered yet.
+    expect(writeText).toHaveBeenCalledWith("```mermaid\nflowchart LR\n  a --> load\n```\n");
+    const fold = screen.getByText("Calls diagram source").closest("details") as HTMLDetailsElement;
+    expect(fold.open).toBe(false);
+    await act(async () => written.resolve(undefined));
+    expect(copyButtons()[0].textContent).toContain("Copied");
+    expect(fold.open).toBe(false);
+  });
+
+  it("shows nothing once the server turns out to draw no diagrams, and hands the focus to the heading", async () => {
     Object.assign(navigator, { clipboard: { writeText: vi.fn() } });
     codeDiagram.mockRejectedValue(new ApiError({ status: 404 }));
-    await openLoad([unit({ unit_id: "u-1" }), unit({ unit_id: "u-2" })]);
+    await openLoad([unit({ unit_id: "u-1" }), unit({ unit_id: "u-2" })], (tab) => (
+      <main id="main">
+        <h1>acme/app</h1>
+        {tab}
+      </main>
+    ));
+    act(() => copyButtons()[0].focus());
     await act(async () => {
       fireEvent.click(copyButtons()[0]);
     });
     await waitFor(() => expect(copyButtons()).toHaveLength(1));
     expect(screen.queryByText(/Couldn't draw the calls diagram/)).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1, name: "acme/app" }));
   });
 });
