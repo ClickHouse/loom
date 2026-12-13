@@ -148,8 +148,8 @@ class ContextPackInput(_Identity):
     deadline_ms: int = Field(default=0, ge=0, le=60000, json_schema_extra=MCP_HIDDEN)
     # A startup pack also counts the caller's memories kept for one session or branch of
     # this repository (`x-loom-repo`) that ended since this time (`scoped_ended`): the
-    # plugin sends when it last had that count answered, at most once a week. None = no
-    # count.
+    # plugin sends when it last printed that count or was answered none. It asks again a
+    # week after either at the earliest. None = no count.
     scoped_ended_since: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
 
 

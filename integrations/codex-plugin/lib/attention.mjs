@@ -154,7 +154,7 @@ export function weeklyShownAt(key, { scopeKey = "", durable = durableStateDir() 
 
 /** Mark the weekly item `key` as told in this scope at `now` with `count`: `compose`
  *  does when it prints the item, and a hook whose own read is weekly does once the read
- *  answered, printed or not. */
+ *  answered with nothing to print. */
 export function markWeekly(key, { scopeKey = "", count = 1, now = Date.now(), durable = durableStateDir() } = {}) {
   return writeDurableJson(weeklyMarkerPath(key, { scopeKey, durable }), { at: now, count }, durable);
 }
@@ -373,7 +373,7 @@ function layout(items, noticeLine, trailers) {
   const printed = [];
   for (const item of items) {
     if (!item.line) continue; // only counted in "Also waiting"; takes no line
-    // One operator gap a section: slot 6 prints only the first item that came.
+    // Slot 6 (operator gaps, native memory, ended notes) prints one line: its first item's.
     if (item.slot === 6 && printed.some((shown) => shown.slot === 6)) continue;
     if (first.length + printed.length >= MAX_LINES) break;
     if (!fits(render(first, [...printed, item], [], trailers))) break;

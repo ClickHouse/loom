@@ -1439,9 +1439,7 @@ when you ask: on its recording line, or on a line of its own where the toolset l
 conversation tool, as the default `coding` one does.
 
 Claude Code shows the notice above the session. Under Codex or a hand-wired client it is
-the section's first line, `Tell the user once: …`, for the agent to pass on; there the
-conflicted rows, switches or native memory notice waits for a later start when it would
-leave no room for the section's first-slot line. The once and
+the section's first line, `Tell the user once: …`, for the agent to pass on. The once and
 weekly markers are files under `~/.loom/state/` (directory mode 0700), so a reboot or a
 cleared temp directory does not show them again; remove one there to see its line or
 notice again. `LOOM_INJECT_CONTEXT=false` turns the section and the notice off with the
