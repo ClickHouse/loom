@@ -43,7 +43,7 @@ class LockConn:
 
     async def execute(self, sql: str, *args: Any, timeout: float | None = None) -> str:  # noqa: ASYNC109 — asyncpg's API
         if self.is_closed():
-            raise asyncpg.ConnectionDoesNotExistError("connection was closed")
+            raise asyncpg.InterfaceError("connection is closed")  # as asyncpg's _check_open
         self.statements.append((sql, args))
         self.timeout = timeout
         self.running += 1
@@ -138,7 +138,25 @@ def idle_locks(monkeypatch: pytest.MonkeyPatch) -> Iterator[weakref.WeakKeyDicti
     yield idle
     for stack in list(idle.values()):
         for entry in list(stack):
-            pg._unstack(entry, end=True)
+            pg._drop_idle(entry, end=True)
+
+
+async def idle_lock_sessions(n: int) -> None:
+    """`n` lock sessions held at once, then left idle."""
+    leave = asyncio.Event()
+    entered = asyncio.Semaphore(0)
+
+    async def hold() -> None:
+        async with pg.lock_session():
+            entered.release()
+            await leave.wait()
+
+    holders = [asyncio.create_task(hold()) for _ in range(n)]
+    async with asyncio.timeout(5):
+        for _ in holders:
+            await entered.acquire()
+    leave.set()
+    await asyncio.gather(*holders)
 
 
 async def until(condition: Callable[[], object]) -> None:

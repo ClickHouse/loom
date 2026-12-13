@@ -24,7 +24,7 @@ from server.memory.app.run_feedback import ClaimBusyError
 from server.settings import settings
 from server.settings.catalog import StorageSettings
 from server.workers import child
-from tests.unit.pg_lock_fake import LockConn, Opens, idle_stack, short, until
+from tests.unit.pg_lock_fake import LockConn, Opens, idle_lock_sessions, idle_stack, short, until
 from tests.unit.pg_lock_fake import idle_locks as idle_locks
 from tests.unit.pg_pool_fake import FakePool
 
@@ -679,31 +679,13 @@ async def test_recovery_leaves_its_sagas_for_the_next_pass_while_the_long_sessio
     assert resumed == rows
 
 
-async def _idle_lock_sessions(n: int) -> None:
-    """`n` lock sessions held at once, then left idle."""
-    leave = asyncio.Event()
-    entered = asyncio.Semaphore(0)
-
-    async def hold() -> None:
-        async with pg.lock_session():
-            entered.release()
-            await leave.wait()
-
-    holders = [asyncio.create_task(hold()) for _ in range(n)]
-    async with asyncio.timeout(5):
-        for _ in holders:
-            await entered.acquire()
-    leave.set()
-    await asyncio.gather(*holders)
-
-
 @pytest.mark.asyncio
 async def test_idle_lock_sessions_hold_short_places(monkeypatch, idle_locks) -> None:
     from server.observability import metrics_gauges
 
     monkeypatch.setattr(settings, "pg_dedicated_max_sessions", 2)
     Opens(monkeypatch)
-    await _idle_lock_sessions(2)
+    await idle_lock_sessions(2)
     assert short() == {"in_use": 2, "max": 2, "idle_locks": 2}
     gauges: dict[str, Any] = {}
 
@@ -765,7 +747,7 @@ async def test_a_short_session_evicts_an_idle_lock_session_without_waiting(
     leave = asyncio.Event()
     holders: list[asyncio.Task[None]] = []
     if others == "idle":
-        await _idle_lock_sessions(2)
+        await idle_lock_sessions(2)
     else:
         entered = asyncio.Semaphore(0)
 
@@ -817,7 +799,7 @@ async def test_a_lost_pooled_connection_drops_idle_lock_sessions(
 ) -> None:
     monkeypatch.setattr(settings, "pg_dedicated_max_sessions", 2)
     opens = Opens(monkeypatch)
-    await _idle_lock_sessions(2)
+    await idle_lock_sessions(2)
     pools = weakref.WeakKeyDictionary({asyncio.get_running_loop(): _LosingPool()})
     monkeypatch.setattr(pg, "_pools", pools)
     with pytest.raises(error):

@@ -1188,17 +1188,17 @@ class LockSession:
 
 class _IdleLock:
     """A lock session kept idle on its short place, until a take, its lifetime, the server
-    ending it, a task that needs its place or a failover signal (`_unstack`)."""
+    ending it, a task that needs its place or a failover signal (`_drop_idle`)."""
 
     def __init__(self, conn: Any, places: _Places, stack: list[_IdleLock]) -> None:
         self.conn, self.places, self.stack = conn, places, stack
         self.timer: asyncio.TimerHandle | None = None
 
     def ended(self, _conn: Any) -> None:
-        _unstack(self, end=True)
+        _drop_idle(self, end=True)
 
 
-def _unstack(entry: _IdleLock, *, end: bool) -> None:
+def _drop_idle(entry: _IdleLock, *, end: bool) -> None:
     """Take `entry` off its idle stack if it is still there; with `end`, terminate its
     session and give its place back. An idle session holds no lock (its release unlocked it
     first), so it needs no graceful close and no wait."""
@@ -1217,7 +1217,7 @@ def _drop_idle_locks() -> None:
     """End every idle lock session of this loop: on a failover signal, and when the loop's
     Postgres state is closed or forgotten."""
     for entry in list(_idle_locks_by_loop.get(asyncio.get_running_loop(), ())):
-        _unstack(entry, end=True)
+        _drop_idle(entry, end=True)
 
 
 def _make_room(places: _Places) -> None:
@@ -1225,28 +1225,28 @@ def _make_room(places: _Places) -> None:
     needs one never waits behind a session doing nothing."""
     stack = _idle_locks_by_loop.get(asyncio.get_running_loop())
     if stack and places.full():
-        _unstack(stack[0], end=True)
+        _drop_idle(stack[0], end=True)
 
 
 def _take_idle() -> _IdleLock | None:
     """The idle lock session this loop used last, off the stack; one the server ended is
-    dropped on the way."""
+    dropped on the way, since its termination listener runs only on a later loop turn."""
     stack = _idle_locks_by_loop.get(asyncio.get_running_loop(), [])
     while stack:
         entry = stack[-1]
         lost = _lost(entry.conn)
-        _unstack(entry, end=lost)
+        _drop_idle(entry, end=lost)
         if not lost:
             return entry
     return None
 
 
-def _stack(conn: Any, places: _Places) -> None:
+def _keep_idle(conn: Any, places: _Places) -> None:
     loop = asyncio.get_running_loop()
     stack = _idle_locks_by_loop.setdefault(loop, [])
     entry = _IdleLock(conn, places, stack)
     entry.timer = loop.call_later(
-        _LOCK_IDLE_LIFETIME_S, functools.partial(_unstack, entry, end=True)
+        _LOCK_IDLE_LIFETIME_S, functools.partial(_drop_idle, entry, end=True)
     )
     conn.add_termination_listener(entry.ended)
     stack.append(entry)
@@ -1271,7 +1271,6 @@ async def lock_session(*, fresh: bool = False) -> AsyncIterator[LockSession]:
         session, places = LockSession(entry.conn, reused=True), entry.places
     else:
         places = _class_places("short")
-        _make_room(places)
         if not await places.enter(acquire_wait_s()):
             _overloaded["short"] += 1
             raise PgSessionBusyError("every short Postgres session of this process is open")
@@ -1318,10 +1317,11 @@ async def _release_lock(session: LockSession, places: _Places) -> None:
     except BaseException:
         _terminate(conn)
         raise
+    # Read again: retirement may have sealed the gate and dropped the stack under the unlock.
     if _lost(conn) or retirement.get_gate().pg_sealed or places.waiters:
         await _close(conn)
         return
-    _stack(conn, places)
+    _keep_idle(conn, places)
     session.stacked = True
 
 

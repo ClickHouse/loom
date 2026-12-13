@@ -45,13 +45,14 @@ async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator
     nests a second lease, never waits on a pool its own locks fill. It is reused
     (`pg.lock_session`): once the hold ends, its release ends every advisory lock on it and
     keeps it for the next write; a session cut off in the two lock statements is terminated
-    instead. The wait for a short session place, opening a connection and the first
-    statement are each bounded as a pooled acquire is (`pg.dedicated`), on top of
-    `wait_s`."""
+    instead. On top of `wait_s`, a new session's wait for a short place, its connect and its
+    first statement are each bounded as a pooled acquire is; a reused session's first
+    statement is bounded by `first_timeout_s`, and a reused session that fails it is
+    replaced once, with a second place wait and connect."""
     hold = Hold()
     async with AsyncExitStack() as stack:
         try:
-            await _lock(stack, org, namespace, wait_s)
+            await stack.enter_async_context(_locked(org, namespace, wait_s))
         except asyncpg.LockNotAvailableError:
             raise OverloadedError(
                 f"another change to the document sources of {namespace!r} is running; retry"
@@ -69,35 +70,38 @@ async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator
                 _kept.spawn(_release_after(kept, hold.keep_s), name="source lock hold")
 
 
-async def _lock(stack: AsyncExitStack, org: str, namespace: str, wait_s: float) -> None:
+@asynccontextmanager
+async def _locked(org: str, namespace: str, wait_s: float) -> AsyncIterator[None]:
+    """The lock on a lock session, for the block. A reused session from before a failover is
+    replaced once, on what is left of the wait."""
     started = time.monotonic()
-    session = await stack.enter_async_context(pg.lock_session())
-    try:
-        wait_ms = await _set_timeouts(session, wait_s)
-    except Exception as e:
-        if not session.stale(e):
-            raise
-        # A reused session from before a failover: replaced once, on what is left of the
-        # wait. Its release terminates it.
-        await stack.aclose()
-        session = await stack.enter_async_context(pg.lock_session(fresh=True))
-        wait_ms = await _set_timeouts(session, wait_s - (time.monotonic() - started))
-    # The client timeout must outlast lock_timeout as well.
-    await session.conn.execute(
-        f"SELECT pg_advisory_lock({pg.SOURCES_LOCK_KEY})",
-        org,
-        namespace,
-        timeout=wait_ms / 1000 + 1,
-    )
-    session.dirty = False
+    for fresh in (False, True):
+        async with pg.lock_session(fresh=fresh) as session:
+            # Dirty until the lock statement returns: a session cut off before then may hold
+            # the lock, so its release terminates it.
+            session.dirty = True
+            left_s = wait_s - (time.monotonic() - started) if fresh else wait_s
+            try:
+                wait_ms = await _set_timeouts(session, left_s)
+            except Exception as e:
+                if fresh or not session.stale(e):
+                    raise
+                continue
+            # The client timeout must outlast lock_timeout as well.
+            await session.conn.execute(
+                f"SELECT pg_advisory_lock({pg.SOURCES_LOCK_KEY})",
+                org,
+                namespace,
+                timeout=wait_ms / 1000 + 1,
+            )
+            session.dirty = False
+            yield
+            return
 
 
 async def _set_timeouts(session: pg.LockSession, wait_s: float) -> int:
     """Each hold sets both, so nothing an earlier hold left on the session applies."""
     wait_ms = max(1, int(wait_s * 1000))
-    # Dirty until the lock statement returns: a session cut off before then is terminated,
-    # never reused.
-    session.dirty = True
     # A server-side bound just past lock_timeout, so lock_timeout decides.
     await session.conn.execute(
         "SELECT set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false)",

@@ -29,14 +29,10 @@ def _own_sessions(idle_locks, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg, "connection", _no_pool)
 
 
-def _lock_session(monkeypatch: pytest.MonkeyPatch, conn: LockConn) -> None:
-    Opens(monkeypatch, conn)
-
-
 @pytest.mark.asyncio
 async def test_a_busy_source_lock_is_overloaded_not_a_statement_timeout(monkeypatch):
     conn = LockConn(busy=True)
-    _lock_session(monkeypatch, conn)
+    Opens(monkeypatch, conn)
     with pytest.raises(OverloadedError, match="document sources of 'docs'"):
         async with pg_source_lock.exclusive("org", "docs", wait_s=2.5):
             pytest.fail("the lock was not held")
@@ -52,7 +48,7 @@ async def test_a_busy_source_lock_is_overloaded_not_a_statement_timeout(monkeypa
 @pytest.mark.asyncio
 async def test_the_source_lock_is_held_for_the_block(monkeypatch):
     conn = LockConn(busy=False)
-    _lock_session(monkeypatch, conn)
+    Opens(monkeypatch, conn)
     async with pg_source_lock.exclusive("org", "docs", wait_s=0):
         assert len(conn.statements) == 2
     assert conn.statements[0][1] == ("1ms", "1001ms")
@@ -62,7 +58,7 @@ async def test_the_source_lock_is_held_for_the_block(monkeypatch):
 # A failover can surface on the session's first statement or on the lock itself.
 @pytest.mark.parametrize("statement", ["set_config(", "pg_advisory_lock("])
 async def test_a_lost_connection_while_locking_is_a_postgres_outage(monkeypatch, statement):
-    _lock_session(monkeypatch, LockConn(busy=False, lost=statement))
+    Opens(monkeypatch, LockConn(busy=False, lost=statement))
     with pytest.raises(pg.PostgresUnavailableError):
         async with pg_source_lock.exclusive("org", "docs", wait_s=1):
             pytest.fail("the lock was not held")
@@ -118,7 +114,7 @@ async def test_an_unanswered_source_write_keeps_the_lock_until_its_send_bound(
         if pending:
             raise sources.leases.LeaseUnavailable("claim has unanswered writes")
 
-    _lock_session(monkeypatch, conn)
+    Opens(monkeypatch, conn)
     monkeypatch.setattr(sources.pg, "enabled", lambda: True)
     monkeypatch.setattr(sources.leases, "holding", lease)
     monkeypatch.setattr(sources.rmt_carry, "send_bound_s", lambda: bound_s)
@@ -217,7 +213,7 @@ async def test_a_lock_session_that_stops_answering_is_a_postgres_outage(monkeypa
             raise TimeoutError
 
     monkeypatch.setattr(pg.settings, "pg_statement_timeout_ms", 50)
-    _lock_session(monkeypatch, _Silent(busy=False))
+    Opens(monkeypatch, _Silent(busy=False))
     started = time.monotonic()
     with pytest.raises(pg.PostgresUnavailableError):
         async with asyncio.timeout(5), pg_source_lock.exclusive("org", "docs", wait_s=0.05):
@@ -370,6 +366,59 @@ async def test_a_dead_reused_session_is_replaced_once(monkeypatch, first):
     with pytest.raises(pg.PostgresUnavailableError):
         await _write()
     assert len(opens.opened) == 4
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_replaced_session_waits_only_for_what_is_left(monkeypatch, pg_clock):
+    monkeypatch.setattr(pg_source_lock, "time", pg_clock)
+    monkeypatch.setattr(pg, "_LOCK_FIRST_STATEMENT_TIMEOUT_S", 0.4)
+    opens = Opens(monkeypatch)
+    await _write()
+    opens.opened[0].effects["set_config"] = "hang"
+    await _write()
+    # The dead session spent 0.4 s of the 1 s wait, so the fresh one's lock waits 0.6 s.
+    assert opens.opened[1].statements[0][1] == ("600ms", "1600ms")
+
+
+@pytest.mark.asyncio
+async def test_a_take_drops_a_session_ended_before_its_listener_ran(monkeypatch):
+    opens = Opens(monkeypatch)
+    await _write()
+    (entry,) = idle_stack()
+    # Taken in the same loop turn as the end, before the termination listener runs.
+    entry.conn.server_end()
+    await _write()
+    dead, fresh = opens.opened
+    assert dead.kinds() == ["timeouts", "lock", "unlock"] and dead.terminated
+    assert [entry.conn for entry in idle_stack()] == [fresh] and short()["in_use"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_connect_ends_the_sessions_that_went_idle_meanwhile(monkeypatch):
+    opens = Opens(monkeypatch)
+    leave, refuse = asyncio.Event(), asyncio.Event()
+
+    async def hold() -> None:
+        async with pg_source_lock.exclusive("org", "a", wait_s=1):
+            await leave.wait()
+
+    async def refused(**_: Any) -> LockConn:
+        await refuse.wait()
+        raise ConnectionRefusedError("the server is failing over")
+
+    holder = asyncio.create_task(hold())
+    await until(lambda: opens.opened)
+    monkeypatch.setattr(pg, "connect_dedicated", refused)
+    writer = asyncio.create_task(_write("org", "b"))
+    await until(lambda: short()["in_use"] == 2)  # the second write is connecting
+    leave.set()
+    await holder
+    (idle,) = idle_stack()
+    refuse.set()
+    with pytest.raises(pg.PostgresUnavailableError):
+        await writer
+    # A failed connect is a failover signal: the session from before it is not reused.
+    assert idle.conn.terminated and not idle_stack() and short()["in_use"] == 0
 
 
 @pytest.mark.asyncio(loop_scope="function")

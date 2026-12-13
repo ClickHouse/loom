@@ -15,7 +15,7 @@ import pytest
 from server.core import pg, provider_process, retirement
 from server.insights.app import provider_barrier as barrier
 from tests.unit import test_pg_retirement_settlement as settlement
-from tests.unit.pg_lock_fake import LockConn, Opens, idle_stack, short
+from tests.unit.pg_lock_fake import LockConn, Opens, idle_lock_sessions, idle_stack, short, until
 from tests.unit.pg_lock_fake import idle_locks as idle_locks
 
 pytestmark = pytest.mark.asyncio(loop_scope="function")
@@ -615,30 +615,12 @@ def lock_sessions(monkeypatch, idle_locks) -> Opens:
     return Opens(monkeypatch)
 
 
-async def _idle_lock_sessions(n):
-    """`n` lock sessions held at once, then left idle."""
-    leave = asyncio.Event()
-    entered = asyncio.Semaphore(0)
-
-    async def hold():
-        async with pg.lock_session():
-            entered.release()
-            await leave.wait()
-
-    holders = [asyncio.create_task(hold()) for _ in range(n)]
-    async with asyncio.timeout(5):
-        for _ in holders:
-            await entered.acquire()
-    leave.set()
-    await asyncio.gather(*holders)
-
-
 async def test_an_idle_lock_session_is_authority_state(lock_sessions):
     loop = asyncio.get_running_loop()
     for closing in ("close_pool", "close_pool_until"):
+        await idle_lock_sessions(1)
+        assert pg.authority_state_present()  # the idle session alone: no pool yet
         pg._pools[loop] = Pool()
-        await _idle_lock_sessions(1)
-        assert pg.authority_state_present()
         if closing == "close_pool":
             await pg.close_pool()
         else:
@@ -653,7 +635,8 @@ async def test_an_idle_lock_session_is_authority_state(lock_sessions):
 @pytest.mark.parametrize("closing", ["close_pool", "close_pool_until"])
 async def test_a_pool_less_loop_closes_its_idle_lock_sessions(lock_sessions, closing):
     # A CLI loop that only took a source lock: no pool to close, its sessions end anyway.
-    await _idle_lock_sessions(1)
+    await idle_lock_sessions(1)
+    assert pg.authority_state_present()
     if closing == "close_pool":
         await pg.close_pool()
     else:
@@ -676,7 +659,7 @@ async def test_forgetting_a_pool_gives_its_lock_places_back(monkeypatch, lock_se
     pg._pools[asyncio.get_running_loop()] = pool
     closing = asyncio.create_task(pg.close_pool())
     await pool.entered.wait()
-    await _idle_lock_sessions(2)  # writes that end while the pool closes
+    await idle_lock_sessions(2)  # writes that end while the pool closes
     pool.finish.set()
     with pytest.raises(OSError, match="pool public close failed"):
         await closing
@@ -719,3 +702,25 @@ async def test_a_sealed_gate_closes_a_released_lock_session(lock_sessions):
         async with pg.lock_session():
             pytest.fail("a lock session was taken past the seal")
     assert [entry.conn for entry in idle_stack()] == [older]
+
+
+async def test_a_gate_sealed_under_the_unlock_closes_the_session(lock_sessions):
+    conn = LockConn(effects={"unlock_all": 0.1})
+    lock_sessions.queued.append(conn)
+
+    async def write():
+        async with pg.lock_session():
+            pass
+
+    # The writer is cancelled mid-release, and retirement seals the gate and drops the idle
+    # sessions while the unlock still runs.
+    task = asyncio.create_task(write())
+    await until(lambda: "unlock" in conn.kinds())
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    retirement.get_gate().pg_sealed = True
+    assert await pg.close_pool_until(end=time.monotonic() + 1)
+    await until(lambda: short()["in_use"] == 0)
+    # Closed once the unlock returned, never kept past the drop.
+    assert conn.closed and not conn.ended_mid_statement and not idle_stack()
