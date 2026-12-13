@@ -370,7 +370,10 @@ of `*` is refused with `rows`), and the answer lists every row named, in the ord
 A key never written, a deleted one and one held by another agent, user, session or
 namespace all answer the same `NOT_FOUND` row, with no id and no version. An edit, a pin,
 an attestation, a lock or a label each write a new version, so a row a person changed
-after the preview is refused and the write that changed it stays. `matched` counts the
+after the preview is refused and the write that changed it stays. Under Postgres a `delete`
+is decided by its commit, which checks the head: when a write lands after that commit, above
+the tombstone, the row answers `applied`; on ClickHouse, when a write lands while the delete
+checks the key, the row answers `refused`. In both the write stays. `matched` counts the
 named rows that have a live memory; one refused row never stops the next, and nothing is
 rolled back.
 

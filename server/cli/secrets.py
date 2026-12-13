@@ -52,6 +52,18 @@ SEALED: tuple[tuple[str, str, tuple[str, ...], str, str], ...] = (
         "record_type = 'session_refresh' AND expires_at > toUnixTimestamp(now())",
     ),
 )
+# Postgres columns holding a sealed value, under the Postgres authority only: (table, its
+# key columns, column, purpose).
+PG_SEALED: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
+    (
+        "loom.org_oidc_connections",
+        ("org", "connection_id"),
+        "client_secret_sealed",
+        "org_oidc_connections.client_secret",
+    ),
+)
+# not a setting: rows per transaction of a one-off operator command
+_PG_BATCH = 500
 # Each table's key, to name a row whose value opens with neither root.
 _KEYS = {
     "loom.signing_keys": ("kid",),
@@ -205,6 +217,46 @@ async def reseal_all(
     return counts, lost, checked
 
 
+async def reseal_postgres(*, dry_run: bool) -> tuple[dict[str, int], dict[str, list[str]]]:
+    """`PG_SEALED`'s values that open only with the previous root, sealed again (unless
+    `dry_run`), up to `_PG_BATCH` rows a transaction: per table and column how many, and
+    the keys of the rows neither root opens. A row is written only while it still holds
+    the value read, so an edit made meanwhile, sealed under the new root, stands. Nothing
+    without the Postgres authority."""
+    from server.core import pg
+
+    counts: dict[str, int] = {}
+    lost: dict[str, list[str]] = {}
+    if not pg.enabled():
+        return counts, lost
+    for table, keys, column, purpose in PG_SEALED:
+        named = ", ".join(f"{k}::text AS {k}" for k in keys)
+        rows = await pg.fetch(
+            f"SELECT {named}, {column} FROM {table} WHERE {column} != '' ORDER BY {', '.join(keys)}"
+        )
+        changes: list[tuple[str, ...]] = []
+        unopened: list[str] = []
+        for row in rows:
+            key = tuple(str(row[k]) for k in keys)
+            new, opens = _resealed_value(str(row[column]), (), purpose)
+            if not opens:
+                unopened.append("/".join(key))
+            if new is not None:
+                changes.append((*key, new, str(row[column])))
+        counts[f"{table}.{column}"] = len(changes)
+        if unopened:
+            lost[f"{table}.{column}"] = unopened
+        if dry_run or not changes:
+            continue
+        where = " AND ".join(f"{k}::text = ${i}" for i, k in enumerate(keys, start=1))
+        n = len(keys)
+        update = f"UPDATE {table} SET {column} = ${n + 1} WHERE {where} AND {column} = ${n + 2}"
+        for start in range(0, len(changes), _PG_BATCH):
+            async with pg.transaction() as conn:
+                await conn.executemany(update, changes[start : start + _PG_BATCH])
+    return counts, lost
+
+
 async def _reseal_registry(
     table: str, column: str, purpose: str, *, dry_run: bool, ch: Any
 ) -> tuple[int, list[str]] | None:
@@ -321,9 +373,12 @@ def _cmd_reseal(args: argparse.Namespace) -> int:
         dry = args.dry_run or args.check
         try:
             counts, lost, checked = await reseal_all(ch, dry_run=dry)
+            pg_counts, pg_lost = await reseal_postgres(dry_run=dry)
         except Exception as e:  # noqa: BLE001 — reported with a failing exit
             print(f"✗ reseal failed: {e}", file=sys.stderr)
             return 1
+        counts |= pg_counts
+        lost |= pg_lost
         try:
             pending, until = await in_flight(ch)
         except Exception as e:  # noqa: BLE001 — only the check needs it; a reseal goes on

@@ -246,10 +246,11 @@ counters from the row and the usage totals themselves (`server/core/usage_counte
 A counter row lags its totals by one fold pass. The totals' `bumped_at` is the time an
 event reached ClickHouse, so an event that lands late (a flush requeued while ClickHouse
 refused inserts) is folded on the next pass too. A heads read under the Postgres authority
-serves the row as it stands, `memory.get` and `memory.bulk_get` among them: their head
-statement reads the counter row, and no ClickHouse read of the totals follows it.
-`memory.list`, `memory.outcome` and a merge's read of the row it absorbs into raise the
-row's counters to the totals (`usage_counters.raised`) and do not lag.
+serves the row as it stands, `memory.get`, `memory.bulk_get` and `memory.list` by score
+among them: their head statement reads the counter row, and no ClickHouse read of the totals
+follows it. The score list orders its page by those counts. The newest-first `memory.list`,
+`memory.outcome` and a merge's read of the row it absorbs into raise the row's counters to
+the totals (`usage_counters.raised`) and do not lag.
 
 A totals row a ClickHouse replica shows later than `usage_fold_visibility_lag_seconds`
 after its stamp is behind the fold's watermark when it appears
@@ -513,7 +514,9 @@ sequenceDiagram
      that tombstone) against the other writes of the key. They also hold the key's lock,
      which an older build relies on during a rolling upgrade ([rolling-upgrade rule
      151](rolling-upgrades.md#the-rules)). A key with no head has no row to lock, and its
-     writers are ordered by the namespace's generation row lock taken above;
+     writers are ordered by the namespace's generation row lock taken above. A delete of
+     `memory.apply` is a `memory.delete` held to the version the call resolved: the recheck
+     is its whole check, so it takes no key lease and owes no `memory.delete_version` check;
    - before that recheck, the rows are admitted over the locked heads
      (`admission.admit`): the pending-content permit, then the namespace's review rule
      read before the transaction, which refuses new shared content from a writer who is

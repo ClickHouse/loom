@@ -168,9 +168,10 @@ def test_install_codex_registers_through_codex_mcp_add(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import server.cli.install as cli
+    from server.cli._install_common import INSTALL_CLIENTS
 
     monkeypatch.setattr(shutil, "which", lambda name: None)
-    assert cli._INSTALL_CLIENTS["codex"]["linux"].endswith("config.toml")
+    assert INSTALL_CLIENTS["codex"]["linux"].endswith("config.toml")
     buf = io.StringIO()
     with redirect_stdout(buf):
         assert cli._install_one(
@@ -204,7 +205,9 @@ def test_install_codex_dry_run_runs_nothing_and_capture_writes_loom_config(
     cfg.write_text(json.dumps({"namespace": "keep-me"}))
     buf = io.StringIO()
     with redirect_stdout(buf):
-        assert cli._install_codex_capture("https://h/", "CAP", dry_run=False)
+        assert cli._install_codex_capture(
+            "https://h/", "CAP", dry_run=False, record_sessions=cli.RecordSessions(None, ["codex"])
+        )
     d = json.loads(cfg.read_text())
     assert d == {"namespace": "keep-me", "url": "https://h", "token": "CAP"}
     assert oct(cfg.stat().st_mode & 0o777) == "0o600"

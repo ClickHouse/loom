@@ -52,6 +52,9 @@ class LoginInput(BaseModel):
     # email or namespace name — looked up in that order
     identifier: Annotated[str, Field(min_length=1, max_length=320)]
     password: Annotated[str, Field(min_length=1, max_length=256, repr=False)]
+    # The org whose account signs in; empty: the org host's, else LOOM_SELF_SIGNUP_ORG.
+    # Ignored on an org host, which names its own.
+    org: Annotated[str, Field(max_length=2048)] = ""
 
 
 class LoginOutput(BaseModel):
@@ -65,8 +68,15 @@ class LoginOutput(BaseModel):
 # A signed-in person: (subject, org, namespaces, roles).
 Identity = tuple[str, str, list[str], list[str]]
 
-# Generic auth-failure message — never leak whether the account exists.
-_BAD_CREDS = {"code": "AUTH_INVALID", "message": "Invalid email or password."}
+# Generic auth-failure message — never leak whether the account exists. It names the
+# org field always, so it never says whether the account is in another org.
+BAD_CREDENTIALS = (
+    "Invalid email or password. An account of another org signs in with its org named, "
+    "or on its org's host."
+)
+_BAD_CREDS = {"code": "AUTH_INVALID", "message": BAD_CREDENTIALS}
+# Why a password is refused for an org that signs in through its own identity provider.
+ORG_SSO_ONLY = "this org signs in through its identity provider; use its org host"
 
 # Failed sign-ins per identifier (guessing one account's password) and per
 # client address (spraying many accounts), per 15 minutes. Each attempt is
@@ -108,8 +118,16 @@ async def verify_as_unknown(password: str) -> None:
     await verify_password_off_loop(await asyncio.to_thread(_unknown_account_hash), password)
 
 
+def password_org(named: str = "") -> str:
+    """The org a password sign-in reads accounts in: the org host's, else the one the
+    request names, else LOOM_SELF_SIGNUP_ORG. Never every org."""
+    from server.settings import settings
+
+    return org_host.current() or named.strip() or settings.self_signup_org
+
+
 async def resolve_user_credentials(
-    identifier: str, password: str, *, address: str = ""
+    identifier: str, password: str, *, address: str = "", org: str = ""
 ) -> Identity | None:
     """Verify (email-or-namespace + password) → (subject, org, namespaces, roles).
 
@@ -117,12 +135,12 @@ async def resolve_user_credentials(
     drift on identity / namespace-set / admin-role resolution. Returns None on
     bad credentials (caller picks the error shape); raises LoginThrottled past
     the failure limit for the identifier or `address`. Always runs one
-    password hash so response timing doesn't leak account existence. On an org
-    host only that org's accounts are candidates (`server.auth.org_host`).
+    password hash so response timing doesn't leak account existence. Only the
+    accounts of one org are candidates (`password_org` of `org`).
     """
     ident = identifier.strip().lower()
-    org = org_host.current()
-    return await throttled(ident, address, lambda: _check_credentials(ident, password, org))
+    in_org = password_org(org)
+    return await throttled(ident, address, lambda: _check_credentials(ident, password, in_org))
 
 
 async def throttled[T](
@@ -158,7 +176,7 @@ async def _release_quietly(admitted: attempts.Admission) -> None:
         log.warning("login: could not release a crashed attempt: %s", e)
 
 
-async def _check_credentials(ident: str, password: str, org: str = "") -> Identity | None:
+async def _check_credentials(ident: str, password: str, org: str) -> Identity | None:
     if not ident:
         # Agent accounts name no email: a blank identifier would test the
         # password against every one of them. Timed as an unknown account.
@@ -168,17 +186,16 @@ async def _check_credentials(ident: str, password: str, org: str = "") -> Identi
     # An unclaimed agent's claim code is no password: it only claims
     # (`server.identity.app.agent_claim`), and its row is timed as unknown here.
     # Email first (one email may own several namespaces → mint with all of them).
-    # An org host's sign-in reads only its org's rows, so another org's row that the same
-    # password verifies is never the one picked.
-    in_org = " AND org = {org:String}" if org else ""
-    params = {"ident": ident, "org": org} if org else {"ident": ident}
+    # Both reads name the org, so another org's row is never read, nor picked when the same
+    # password verifies it; the name fallback is then a primary-key read.
+    params = {"ident": ident, "org": org}
     rows = await ch.query_all(
         """
         SELECT namespace, owner_email, org, password_hash, contact_email
         FROM loom.namespaces FINAL
-        WHERE contact_email = {ident:String} AND active = 1 AND password_hash != ''
-          AND NOT {unclaimed}{in_org}
-        """.replace("{unclaimed}", UNCLAIMED_SQL).replace("{in_org}", in_org),
+        WHERE org = {org:String} AND contact_email = {ident:String} AND active = 1
+          AND password_hash != '' AND NOT {unclaimed}
+        """.replace("{unclaimed}", UNCLAIMED_SQL),
         params=params,
     )
     if not rows:  # fallback: identifier is a namespace name
@@ -186,9 +203,9 @@ async def _check_credentials(ident: str, password: str, org: str = "") -> Identi
             """
             SELECT namespace, owner_email, org, password_hash, contact_email
             FROM loom.namespaces FINAL
-            WHERE namespace = {ident:String} AND active = 1 AND password_hash != ''
-              AND NOT {unclaimed}{in_org}
-            """.replace("{unclaimed}", UNCLAIMED_SQL).replace("{in_org}", in_org),
+            WHERE org = {org:String} AND namespace = {ident:String} AND active = 1
+              AND password_hash != '' AND NOT {unclaimed}
+            """.replace("{unclaimed}", UNCLAIMED_SQL),
             params=params,
         )
     if not rows:
@@ -229,15 +246,22 @@ async def _with_restricted_grants(
 
 
 async def roles_at_issue(
-    subject: str, org: str, roles: list[str], *, read_must_answer: bool = False
+    subject: str,
+    org: str,
+    roles: list[str],
+    *,
+    read_must_answer: bool = False,
+    from_connection: bool = False,
 ) -> tuple[list[str], int]:
     """`roles` as a token issued now may carry them, and that issue time: org_admin only
     when the org admin row, read after the time was taken, is live. For a mint whose roles
     an earlier request read. A removal the read misses landed after the issue time, so its
     cutoff ends the token. A failed read answers writer, or with `read_must_answer` raises:
-    a mint that saves its roles for later refreshes must not save a demotion."""
+    a mint that saves its roles for later refreshes must not save a demotion. A session of
+    an org sign-in connection (`from_connection`) holds org_admin through the connection's
+    admin group, which its sign-in and each refresh read, so its roles stand."""
     issued_at = int(time.time())
-    if "org_admin" in roles:
+    if "org_admin" in roles and not from_connection:
         read = _holds_org_admin if read_must_answer else _org_admin
         roles = ["org_admin"] if await read(subject, org) else ["writer"]
     return roles, issued_at
@@ -375,33 +399,36 @@ async def refreshed_roles(subject: str, org: str, roles: list[str]) -> list[str]
     return platform_roles(subject, verified_email=str(row.get("verified_email") or ""))
 
 
-async def resolve_identity_for_email(
-    email: str,
-) -> Identity | None:
+async def resolve_identity_for_email(email: str, *, org: str = "") -> Identity | None:
     """Map an externally-verified email (e.g. an OIDC id_token's) to a loom
     identity. No password — the IdP already authenticated the user. Matches
     active SSO-only accounts (no password) by contact_email, and password
     accounts linked to the email (`sso_links`). An unlinked password account
     is never matched: self-signup takes any typed email unverified, so
     matching it would hand a stranger's namespace to whoever owns the address
-    at the IdP. None when nothing matches.
+    at the IdP. None when nothing matches. With `org`, for that org's own sign-in
+    connection: only `org`'s accounts, and no platform role; else the deployment
+    IdP's view (`sso_links.env_scope`).
     """
+    from server.auth import sso_links
+
     ident = email.strip().lower()
     if not ident:  # rows with no email (agents', bots') are nobody's to sign in as
         return None
     ch = get_client()
+    seen = await sso_links.scope(org)
     rows = await ch.query_all(
-        """
+        f"""
         SELECT namespace, owner_email, org, password_hash, contact_email
         FROM loom.namespaces FINAL
-        WHERE contact_email = {ident:String} AND active = 1
+        WHERE contact_email = {{ident:String}} AND active = 1{seen.rows}
           AND (password_hash = '' OR (org, namespace) IN (
               SELECT org, namespace FROM loom.sso_links FINAL
-              WHERE email = {ident:String} AND linked = 1
+              WHERE email = {{ident:String}} AND linked = 1{seen.links}
           ))
         ORDER BY org, namespace
         """,
-        params={"ident": ident},
+        params={"ident": ident, **seen.params},
     )
     if not rows:
         return None
@@ -415,30 +442,28 @@ async def resolve_identity_for_email(
     # first row's subject would win, and with it the other's namespaces.
     if len({r["owner_email"] for r in rows}) > 1:
         return None
-    return await _with_restricted_grants(_identity_from_rows(rows, verified_email=ident))
+    # An org's IdP vouches within its org only: no platform role from its email.
+    return await _with_restricted_grants(
+        _identity_from_rows(rows, verified_email="" if org else ident)
+    )
 
 
 @router.post("/v1/auth/login", response_model=LoginOutput)
 async def login(input: LoginInput, request: Request) -> LoginOutput:
-    from server.settings import settings
-
     # With SSO on, the identity provider is the only way in: a local password
     # would skip its MFA and outlive a deactivation there. An operator who is
     # locked out mints a token on the host (`loom mint-token`).
-    if settings.oauth_login_provider == "oidc":
+    org = password_org(input.org)
+    if refusal := await sso_only_refusal(org):
         raise HTTPException(
-            status_code=404,
-            detail={
-                "code": "PASSWORD_LOGIN_SSO",
-                "message": "this deployment uses SSO; sign in via your identity provider",
-            },
+            status_code=404, detail={"code": "PASSWORD_LOGIN_SSO", "message": refusal}
         )
     # Before the role read in `resolve_user_credentials`: a removal of the org admin row
     # that read misses postdates the token, so its cutoff ends it.
     issued_at = int(time.time())
     try:
         resolved = await resolve_user_credentials(
-            input.identifier, input.password, address=client_address(request)
+            input.identifier, input.password, address=client_address(request), org=org
         )
     except LoginThrottled as e:
         raise HTTPException(
@@ -469,6 +494,20 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
         namespaces=namespaces,
         expires_at=expires_at,
     )
+
+
+async def sso_only_refusal(org: str) -> str:
+    """Why a password or a sign-up is refused in `org`: the deployment signs in through
+    its identity provider, or the org through its own (`org_connections.sso_only`); ''
+    when neither does."""
+    from server.auth import org_connections
+    from server.settings import settings
+
+    if settings.oauth_login_provider == "oidc":
+        return "this deployment uses SSO; sign in via your identity provider"
+    if await org_connections.sso_only(org):
+        return ORG_SSO_ONLY
+    return ""
 
 
 def attach(app: Any) -> None:

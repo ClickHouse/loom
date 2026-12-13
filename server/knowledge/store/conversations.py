@@ -68,6 +68,9 @@ class MessageRow(BaseModel):
     metadata: str = "{}"
     tokens: int = 0
     ts: datetime
+    # Whom the turn belongs to (`session_owner()`); '' for a turn written before writers
+    # were recorded.
+    writer: str = ""
 
 
 class MessageInsert(BaseModel):
@@ -162,6 +165,7 @@ def _hydrate(row: dict[str, Any]) -> MessageRow:
         metadata=row.get("metadata", "{}") or "{}",
         tokens=int(row.get("tokens", 0) or 0),
         ts=row["ts"],
+        writer=row.get("writer", "") or "",
     )
 
 
@@ -964,7 +968,7 @@ async def list_thread(
         params["run_id"] = run_id
 
     columns = """org, namespace, agent, thread_id, msg_id, role, content,
-               reasoning, user_id, run_id, metadata, tokens, ts"""
+               reasoning, user_id, run_id, metadata, tokens, ts, writer"""
     if agent is not None:
         # One agent's read pages its own rows as stored, in the one WHERE; its count is
         # the same rows (count_thread_msgs).

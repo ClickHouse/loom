@@ -77,11 +77,16 @@ def origin(org: str) -> str:
     return f"{scheme}://{org}.{suffix()}{port}"
 
 
-def is_issuer(org: str) -> bool:
+async def is_issuer(org: str) -> bool:
     """Whether `org`'s host is the OAuth issuer of the sign-ins started on it: only for a
-    sign-in it can finish itself, the built-in password form. The env OIDC client's
-    callback is registered at LOOM_OAUTH_ISSUER, so under it the own host signs in."""
-    return settings.oauth_login_provider != "oidc"
+    sign-in it can finish itself, the built-in password form or the org's own sign-in
+    connection, whose IdP calls back on this host. The env OIDC client's callback is
+    registered at LOOM_OAUTH_ISSUER, so under it the own host signs in otherwise."""
+    from server.auth import org_connections
+
+    if settings.oauth_login_provider != "oidc":
+        return True
+    return await org_connections.serving(org) is not None
 
 
 def settings_problem() -> str:
