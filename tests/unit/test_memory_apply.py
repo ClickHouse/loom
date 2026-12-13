@@ -741,8 +741,9 @@ async def test_each_action_writes_over_the_head_the_call_resolved(
     monkeypatch: pytest.MonkeyPatch, action: str
 ) -> None:
     """Each action names the version `resolve` returned to the write that makes it: the
-    versioned delete, the touch and the lock by `expected_version`, a label and a demote
-    by an exact insert over the resolved row."""
+    versioned delete (on ClickHouse; under Postgres, the `test_under_postgres_*` cases), the
+    touch and the lock by `expected_version`, a label and a demote by an exact insert over
+    the resolved row."""
     import server.memory.store as memory_repo
     from server.memory.api.models_crud import MemoryDeleteVersionOutput, MemoryTouchOutput
     from server.memory.api.models_lock import MemoryLockOutput
@@ -757,7 +758,7 @@ async def test_each_action_writes_over_the_head_the_call_resolved(
         return MemoryDeleteVersionOutput(tombstoned=True, version=4243)
 
     async def _plain_delete(_: Any) -> None:
-        raise AssertionError("memory.apply deletes through the versioned delete only")
+        raise AssertionError("on ClickHouse memory.apply deletes through the versioned delete")
 
     async def _touch(inp: Any, **kw: Any) -> MemoryTouchOutput:
         seen["expire"] = (inp.memory_key, kw.get("expected_version"))

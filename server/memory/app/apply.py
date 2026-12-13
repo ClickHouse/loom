@@ -67,7 +67,9 @@ from server.memory.api.models_apply import (
 )
 from server.memory.api.models_crud import (
     MemoryDeleteInput,
+    MemoryDeleteOutput,
     MemoryDeleteVersionInput,
+    MemoryDeleteVersionOutput,
     MemoryTouchInput,
 )
 from server.memory.api.models_lock import MemoryLockInput
@@ -438,20 +440,19 @@ async def _delete(row: Any, ident: dict[str, str], base: dict[str, Any]) -> Appl
     check after the tombstone; on ClickHouse the versioned delete does both."""
     from server.memory.app.handlers import handle_memory_delete, handle_memory_delete_version
 
+    out: MemoryDeleteOutput | MemoryDeleteVersionOutput
     if pg.enabled():
         out = await handle_memory_delete(
             MemoryDeleteInput(**ident, memory_key=row.memory_key), expected_version=row.version
         )
-        tombstoned, version = out.tombstoned, out.version
     else:
-        out_v = await handle_memory_delete_version(
+        out = await handle_memory_delete_version(
             MemoryDeleteVersionInput(**ident, memory_key=row.memory_key, version=row.version)
         )
-        if out_v.reason == "version_changed":
+        if out.reason == "version_changed":
             return ApplyRow(**base, status="refused", detail=ROW_CHANGED_DETAIL)
-        tombstoned, version = out_v.tombstoned, out_v.version
-    if tombstoned:
-        return ApplyRow(**{**base, "version": version}, status="applied")
+    if out.tombstoned:
+        return ApplyRow(**{**base, "version": out.version}, status="applied")
     # `found: false`: the key holds no live row, which is what a delete asks for.
     return ApplyRow(**base, status="noop")
 

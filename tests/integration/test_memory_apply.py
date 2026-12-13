@@ -532,13 +532,26 @@ async def _update(c: httpx.AsyncClient, ns: str, key: str, tag: str) -> str | No
     return None
 
 
-async def _label_while_updating(
-    control_plane_url: str, mint_test_token, ns: str, *, keys: list[str], raced: list[str], target
+_RACED_ACTIONS = {
+    "label": {"action": "label", "label": {"tags": ["reviewed"]}},
+    "delete": {"action": "delete"},
+}
+
+
+async def _apply_while_updating(
+    control_plane_url: str,
+    mint_test_token,
+    ns: str,
+    *,
+    keys: list[str],
+    raced: list[str],
+    target,
+    action: str = "label",
 ) -> dict:
-    """Seed `keys` under the tag `old`, preview a label of them by `target`, then send
-    the previewed rows in one enforcing call while a second client updates the value of
-    each key of `raced`. Asserts what holds under any interleaving: no update that
-    answered 200 is lost, and no row of the call failed."""
+    """Seed `keys` under the tag `old`, preview `action` (a label or a delete) of them by
+    `target`, then send the previewed rows in one enforcing call while a second client
+    updates the value of each key of `raced`. Asserts what holds under any interleaving: no
+    update that answered 200 is lost, and no row of the call failed."""
     headers = {
         "Authorization": "Bearer "
         + mint_test_token(org=ORG, namespaces=["*"], roles=["writer"], subject="w1")
@@ -551,9 +564,8 @@ async def _label_while_updating(
         preview_body = _ident(
             ns,
             target=target,
-            action="label",
             reason="reviewed",
-            label={"tags": ["reviewed"]},
+            **_RACED_ACTIONS[action],
             **({} if "keys" in target else {"limit": len(keys)}),
         )
         preview = await past_rate_limit(lambda: first.post("/v1/memory.apply", json=preview_body))
@@ -582,10 +594,13 @@ async def _label_while_updating(
                 continue  # no update of this key answered 200
             got = (await first.post("/v1/memory.get", json=_ident(ns, memory_key=key))).json()
             assert got["found"] and got["value"] == value, key
-        # A row no other write touched carries the label.
+        # A row no other write touched carries the label, or is gone.
         quiet = next(k for k in keys if k not in raced)
         got = (await first.post("/v1/memory.get", json=_ident(ns, memory_key=quiet))).json()
-        assert sorted(got["tags"]) == ["old", "reviewed"], got
+        if action == "delete":
+            assert not got["found"], got
+        else:
+            assert sorted(got["tags"]) == ["old", "reviewed"], got
         return d
 
 
@@ -596,7 +611,7 @@ async def test_a_row_edited_during_an_apply_is_not_overwritten(
     20: a label built from the head the call resolved never lands above an update, which
     would put the earlier value back."""
     keys = [f"note_{i:03d}" for i in range(200)]
-    await _label_while_updating(
+    await _apply_while_updating(
         control_plane_url, mint_test_token, ns, keys=keys, raced=keys[-20:], target={"keys": keys}
     )
 
@@ -609,13 +624,35 @@ async def test_a_thousand_rows_with_writes_racing_apply_nothing_over_a_newer_hea
     a second client updates every tenth key: every update that answered 200 is the value
     read back, every row is accounted for and none failed."""
     keys = [f"bulk_{i:04d}" for i in range(1000)]
-    await _label_while_updating(
+    await _apply_while_updating(
         control_plane_url,
         mint_test_token,
         ns,
         keys=keys,
         raced=keys[::10],
         target={"filter": {"tags_all": ["old"]}},
+    )
+
+
+async def test_rows_deleted_while_a_client_updates_them_keep_every_update_under_postgres(
+    control_plane_url: str, mint_test_token, ns: str
+) -> None:
+    """Under Postgres each delete's commit checks the head it was held to, and no key lease
+    orders it: 200 keys deleted in one call while a second client updates every tenth key,
+    and every update that answered 200 is the value read back, with no row failed."""
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=10) as c:
+        health = (await c.get("/v1/health")).json()
+    if health.get("storage_authority") != "postgres":
+        pytest.skip("the server under test is not of the Postgres authority")
+    keys = [f"note_{i:03d}" for i in range(200)]
+    await _apply_while_updating(
+        control_plane_url,
+        mint_test_token,
+        ns,
+        keys=keys,
+        raced=keys[::10],
+        target={"keys": keys},
+        action="delete",
     )
 
 
