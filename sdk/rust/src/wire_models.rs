@@ -12000,6 +12000,8 @@ pub enum CodeDiagramInputKind {
     Module,
     #[serde(rename = "calls")]
     Calls,
+    #[serde(rename = "service")]
+    Service,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -12082,6 +12084,12 @@ pub struct CodeDiagramInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub repo_group: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub max_nodes: Option<Integer>,
     #[serde(
         default,
@@ -12104,6 +12112,7 @@ impl CodeDiagramInput {
             name: None,
             symbol_id: None,
             direction: None,
+            repo_group: None,
             max_nodes: None,
             max_edges: None,
         }
@@ -12150,6 +12159,10 @@ impl CodeDiagramInput {
     }
     pub fn direction(mut self, direction: CodeDiagramInputDirection) -> Self {
         self.direction = Some(direction);
+        self
+    }
+    pub fn repo_group(mut self, repo_group: impl Into<String>) -> Self {
+        self.repo_group = Some(repo_group.into());
         self
     }
     pub fn max_nodes(mut self, max_nodes: impl Into<Integer>) -> Self {

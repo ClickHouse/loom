@@ -7940,6 +7940,12 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # at most 15 ms. The fixture's statements read at most 52 rows, so each shape is the
     # op's own budget plus 500 ms for the leg over a larger group.
     "code.callers": {"group": 900},
+    # "service": a repository group's service diagram: the group's authorization, one
+    # state read of every member (two on a miss), then the provider read and the consumer
+    # read of the contract edges, each two statements side by side, priced for a 16-member
+    # group at their row bounds (3,000 provider rows a member, 5,000 consumer counts a
+    # statement). Not measured at that size.
+    "code.diagram": {"service": 3000},
     # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
     # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in
     # `latency_budget_overrides` (`{"code.symbol": "2x"}`), which scales every shape.

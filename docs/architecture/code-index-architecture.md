@@ -907,6 +907,14 @@ statements.
 - **Calls.** The walk is code.callers' own (`graph_seeds` and `graph_walk` in
   `server/code/app/symbol/graph.py`): the same resolution, dispatch fold, edge caps and
   coverage envelope, on call edges, one walk per direction asked, run together.
+- **Service.** `server/code/app/diagram/service.py` authorizes the repository group
+  (`groups.authorize`, then the request's namespace must be a member), reads every
+  member's index state in one statement, and folds `contract_edges` (the repository
+  groups architecture) per consumer, provider and contract kind, summing the sites of
+  each key. The edge read takes a row for each of the 20,000 provider keys the fold reads,
+  so an edge's count is not cut by another edge's keys, and notes
+  `code_index: contract_edges_capped` when it fills. Every edge is dotted and the reply
+  is a lower bound with tier `contract`.
 - **Reply size.** `fit_to_reply` measures the whole reply as the transport writes it
   (`units.reply_chars`), with the 32-character `trace_run_id` the handler adds, and the
   text in UTF-16 units. It drops nodes and edges from the end of their keep order by the
@@ -919,6 +927,14 @@ statements.
   cache before it builds at a stable head and stores the reply only when the build noted
   no degradation and the stamp read after it is unchanged; a stored reply this build
   cannot validate is drawn again.
+- **Service cache.** A service diagram spans namespaces, so it stays out of
+  `CommitCache`, whose rows are keyed by one namespace: a member's erasure would leave its
+  edges stored under another member's key. The process cache `code.diagram_service`
+  (300 seconds) keys it by the org, the group, the request's namespace, every member's
+  graph stamp and the caps, so a member that ingests is a miss. The group is authorized
+  on every call before the lookup, so a member that becomes unreadable refuses at once,
+  and a reply is stored only when the build noted no degradation and no member's stamp,
+  read again after it, moved. Another replica draws the diagram again.
 
 ## Query patterns
 

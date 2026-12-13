@@ -21,6 +21,8 @@ MAX_MEMBER_CHARS = 200  # not a setting: the op's schema bounds each member with
 MAX_DESCRIPTION_CHARS = 280  # not a setting: the op's schema bounds the description with it
 # The ops whose refusal suggests the readable members as `namespaces=[…]`.
 _TAKES_NAMESPACES = frozenset({"code.search", "code.grep"})
+# The read ops that draw the group itself: without `repo_group` they have nothing to draw
+_GROUP_ONLY = frozenset({"code.diagram"})
 # The edits, each audited under its op name.
 SET_OP = "code.repo_group.set"
 DELETE_OP = "code.repo_group.delete"
@@ -77,9 +79,10 @@ def refusal_text(
     """Why `op` refuses `group`: `verb` "read" for a read op given the group, whose caller
     cannot read some members, or "maintain" for an edit by a caller who does not
     administer some members. It names `named` in stored order and counts the `hidden`
-    members, never naming them, then says what to do. For code.search and code.grep a
-    read refusal also suggests `readable`, the members the caller reads that one call
-    takes, as `namespaces=[…]`."""
+    members, never naming them, then says what to do: a read refusal suggests a call
+    without the group, except for code.diagram, which draws the group itself. For
+    code.search and code.grep it also suggests `readable`, the members the caller reads
+    that one call takes, as `namespaces=[…]`."""
     hidden_clause = f"; and {_repositories(hidden)} you cannot see" if hidden else ""
     if verb == "maintain":
         if named:
@@ -100,10 +103,9 @@ def refusal_text(
         )
     else:
         head = f"{op}: repository group {group!r} has {_repositories(hidden)} you cannot see"
-    text = (
-        f"{head}; ask a maintainer of those repositories for access, "
-        "or call again without repo_group"
-    )
+    text = f"{head}; ask a maintainer of those repositories for access"
+    if op not in _GROUP_ONLY:
+        text += ", or call again without repo_group"
     if op in _TAKES_NAMESPACES and readable:
         text += f" (namespaces=[{', '.join(readable)}] searches the members you can read)"
     return text

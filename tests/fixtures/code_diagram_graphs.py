@@ -3,15 +3,17 @@
 `tests/unit/test_code_mermaid.py` renders each entry of `GRAPHS` and compares it with
 `tests/fixtures/code_diagram/<name>.mmd` byte for byte; the dashboard's vitest parses every
 golden with Mermaid itself. The graphs have the shapes the diagram kinds draw: directories
-for `module`, symbols with `path:line` for `calls`, plus adversarial text as every node
-label, subgraph title and edge label, and the largest graph the caps allow. The `*_drawn`
-graphs are what code.diagram's builders (`server/code/domain/diagram.py`) draw from rows.
+for `module`, symbols with `path:line` for `calls`, repositories for `service`, plus
+adversarial text as every node label, subgraph title and edge label, and the largest graph
+the caps allow. The `*_drawn` and `service_*` graphs are what code.diagram's builders
+(`server/code/domain/diagram.py`) draw from rows.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+from server.code.domain.contracts import ContractEdge
 from server.code.domain.diagram import (
     DiagramGraph,
     ModuleDir,
@@ -20,6 +22,7 @@ from server.code.domain.diagram import (
     Symbol,
     calls_graph,
     module_graph,
+    service_graph,
 )
 from server.code.domain.mermaid import (
     Direction,
@@ -334,3 +337,41 @@ def _calls_drawn() -> DiagramGraph:
 
 GRAPHS["module_drawn"] = _drawn(_module_drawn(), "code.diagram module at 1a2b3c4")
 GRAPHS["calls_drawn"] = _drawn(_calls_drawn(), "code.diagram calls at 1a2b3c4")
+
+
+def _service_drawn() -> DiagramGraph:
+    """A four-member group seen from its API: HTTP, IDL and package edges, the web
+    client's calls of two API routes summed on one edge."""
+    api, web, billing, fulfil = "code-orders-api", "code-web", "code-billing", "code-fulfil"
+    order = "proto:acme.orders.v1.OrderRequest"
+    edges = [
+        ContractEdge(web, api, "http_route", "GET /v1/orders/{}", 7),
+        ContractEdge(web, api, "http_route", "POST /v1/orders", 2),
+        ContractEdge(billing, api, "idl", order, 3),
+        ContractEdge(fulfil, api, "idl", order, 1),
+        ContractEdge(web, billing, "package_export", "npm:@acme/billing-sdk", 4),
+    ]
+    return service_graph(
+        edges,
+        [api, web, billing, fulfil],
+        group="checkout",
+        lead=api,
+        max_nodes=60,
+        max_edges=120,
+    )
+
+
+def _service_folded() -> DiagramGraph:
+    """Sixteen members in a ring of HTTP calls, drawn in five nodes and three edges."""
+    members = [f"code-svc-{i:02d}" for i in range(16)]
+    edges = [
+        ContractEdge(members[i], members[(i + 1) % 16], "http_route", f"GET /v1/r{i}", 16 - i)
+        for i in range(16)
+    ]
+    return service_graph(
+        edges, members, group="platform", lead=members[0], max_nodes=5, max_edges=3
+    )
+
+
+GRAPHS["service_drawn"] = _drawn(_service_drawn(), "code.diagram service of checkout")
+GRAPHS["service_folded"] = _drawn(_service_folded(), "code.diagram service of platform")

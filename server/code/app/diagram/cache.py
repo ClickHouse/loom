@@ -1,6 +1,9 @@
-"""The per-commit cache of code.diagram replies (`CommitCache` kind `diagram`)."""
+"""The caches of code.diagram replies: the per-commit cache (`CommitCache` kind
+`diagram`), and the process cache of service diagrams, which span namespaces."""
 
 from __future__ import annotations
+
+from typing import Any
 
 from server.code.app.commit_cache import CommitCache
 from server.core.ttl_cache import TtlCache
@@ -12,3 +15,11 @@ _DIAGRAM_L1: TtlCache[tuple[str, str, str, str], str] = TtlCache(
 )
 # A reply's shape change is a new version: replicas of two builds share the table.
 DIAGRAM_CACHE = CommitCache("diagram", version=1, l1=_DIAGRAM_L1)
+
+# (org, group, namespace, ((member, graph stamp), ...), max_nodes, max_edges) -> a service
+# diagram's reply. Never in CommitCache, which is keyed by one namespace: an erasure of a
+# member would leave its rows under another member's key. The key holds every member's
+# stamp, so a member that ingests is a miss; the caller is authorized before every lookup.
+SERVICE_CACHE: TtlCache[tuple[Any, ...], dict[str, Any]] = TtlCache(
+    300, name="code.diagram_service", maxsize=128
+)

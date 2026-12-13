@@ -168,6 +168,31 @@ Without `repo_group`, a call whose target has a contract key, in a namespace a g
 | Groups a not-searched answer names | 3     |
 | The lookup's deadline              | 1.5 s |
 
+## A group's services
+
+`code.diagram` with `kind: "service"` draws the group as one Mermaid flowchart: a node per
+member and a dotted edge from a member to each other member whose HTTP routes it calls,
+whose IDL types it uses or whose published package it imports, labelled with the
+contract kind and the call sites. Edges come from the same contract facts as the
+`cross_repo` block, so they are a lower bound in the same way; a member that indexes
+another branch of the same repository draws no edge to it.
+
+```bash
+curl -fsS -X POST "$LOOM_BASE_URL/v1/code.diagram" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org":"acme","namespace":"code-orders","kind":"service","repo_group":"checkout"}'
+```
+
+- `namespace` must be a member, checked after you are known to read the group, and its
+  node is highlighted.
+- A group with a member you cannot read is refused with 403, naming the members you may
+  ask for and counting the ones you cannot see, as for the other reads; ask a maintainer
+  of those repositories for access.
+- A diagram with no edge says so: a member indexed before contract facets were read
+  needs `loom code backfill --contract-facets`.
+- The caps, the `more` node and the reply fields are in
+  [operations](operations.md#draw-a-mermaid-diagram).
+
 ## Related
 
 - [Repository groups architecture](../../architecture/repository-groups.md)

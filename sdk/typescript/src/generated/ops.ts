@@ -1006,8 +1006,8 @@ export interface CodeDiagramInput {
   agent?: string;
   user_id?: string;
   consumer?: string;
-  /** module: directories and the calls between them; calls: a symbol's callers and callees. */
-  kind: "module" | "calls";
+  /** module: directories and the calls between them; calls: a symbol's callers and callees; service: a repository group's repositories and the contract edges between */
+  kind: "module" | "calls" | "service";
   /** module: the directory prefix to draw; '' (default) is the repository root. */
   prefix?: string;
   /** module: directory levels (default 2, at most 4); calls: hops (default 1, at most 3). */
@@ -1018,6 +1018,8 @@ export interface CodeDiagramInput {
   symbol_id?: string;
   /** calls: which side of the symbol to walk (default both). */
   direction?: "callers" | "callees" | "both";
+  /** service: the repository group to draw (code.repo_group.list names them); the namespace must be one of its members, and is highlighted. */
+  repo_group?: string;
   /** The most nodes drawn (default 60); the rest fold into one 'N more not shown' node. */
   max_nodes?: number;
   /** The most edges drawn (default 120). */

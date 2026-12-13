@@ -1440,6 +1440,7 @@ type CodeDiagramInput struct {
 	Name      *string         `json:"name,omitempty"`
 	SymbolID  *string         `json:"symbol_id,omitempty"`
 	Direction *string         `json:"direction,omitempty"`
+	RepoGroup *string         `json:"repo_group,omitempty"`
 	MaxNodes  *int64          `json:"max_nodes,omitempty"`
 	MaxEdges  *int64          `json:"max_edges,omitempty"`
 }

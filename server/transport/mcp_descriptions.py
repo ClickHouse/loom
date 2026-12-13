@@ -1792,9 +1792,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.diagram": (
         "Draw a Mermaid diagram of code from the index. kind=module: directories under "
         "`prefix` with call counts between them; calls: a symbol's callers and callees "
-        "(`depth` 1-3). Paste `mermaid` unchanged inside a ```mermaid code block. "
-        "Symbol nodes carry path:line; edges come only from index rows; `summary` says "
-        "what was cut and how to narrow."
+        "(`depth` 1-3); service: a `repo_group`'s repositories and the HTTP, IDL and "
+        "package contracts between them. Paste `mermaid` unchanged inside a ```mermaid "
+        "code block. Symbol nodes carry path:line; edges come only from index rows; "
+        "`summary` says what was cut and how to narrow."
     ),
     "code.context_pack": (
         "Briefing at the START of a task, instead of exploring file by file. "
