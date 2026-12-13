@@ -567,7 +567,7 @@ def test_dry_run_previews_only_the_keys_it_sets_and_masks_the_token(
     assert cli._install_one("cursor", token=tok, server_url="https://h", name="loom", dry_run=True)
     assert cli._install_claude_code_capture("https://h", tok, dry_run=True)
     assert cli._install_codex_capture(
-        "https://h", tok, dry_run=True, record_sessions=cli.RecordSessions(None)
+        "https://h", tok, dry_run=True, record_sessions=cli.RecordSessions(None, ["codex"])
     )
 
     out = capsys.readouterr().out
@@ -1537,7 +1537,10 @@ def test_only_zed_settings_writes_skip_newline_translation(
     monkeypatch.setenv("HOME", str(tmp_path))
     assert cli._install_claude_code_capture("https://h", "secret-token", dry_run=False)
     assert cli._install_codex_capture(
-        "https://h", "secret-token", dry_run=False, record_sessions=cli.RecordSessions(None)
+        "https://h",
+        "secret-token",
+        dry_run=False,
+        record_sessions=cli.RecordSessions(None, ["codex"]),
     )
     assert seen[1:] == [None, None]
     capsys.readouterr()
@@ -1885,12 +1888,12 @@ def test_codex_capture_writes_the_record_sessions_flag_without_asking(
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("the flag answers"))
     assert cli._install_codex_capture(
-        "https://h", "T", dry_run=False, record_sessions=cli.RecordSessions(flag)
+        "https://h", "T", dry_run=False, record_sessions=cli.RecordSessions(flag, ["codex"])
     )
     assert _codex_config(tmp_path) == {"url": "https://h", "token": "T", "record_sessions": flag}
     # A flag replaces a stored answer.
     assert cli._install_codex_capture(
-        "https://h", "T", dry_run=False, record_sessions=cli.RecordSessions(not flag)
+        "https://h", "T", dry_run=False, record_sessions=cli.RecordSessions(not flag, ["codex"])
     )
     assert _codex_config(tmp_path)["record_sessions"] is (not flag)
 
@@ -1908,7 +1911,7 @@ def test_codex_keeps_a_stored_answer_without_asking(
     asked: list[str] = []
     monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or "")
     assert cli._install_codex_capture(
-        "https://new", "T2", dry_run=False, record_sessions=cli.RecordSessions(None)
+        "https://new", "T2", dry_run=False, record_sessions=cli.RecordSessions(None, ["codex"])
     )
     assert _codex_config(tmp_path) == {
         "url": "https://new",
@@ -1931,13 +1934,44 @@ def test_codex_asks_on_a_terminal(
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     asked: list[str] = []
     monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or reply)
-    sessions = cli.RecordSessions(None)
-    assert sessions.answer(dry_run=False) is answer
+    sessions = cli.RecordSessions(None, ["codex"])
+    assert sessions.answer("codex", dry_run=False) is answer
     assert asked == ["Keep full session transcripts? [y/N] "]
-    assert cli.RECORD_SESSIONS_COPY in capsys.readouterr().out
-    # Asked once a run: a later client, even one with a stored answer, gets the same one.
-    assert sessions.answer(not answer, dry_run=False) is answer
+    out = capsys.readouterr().out
+    assert cli.RECORD_SESSIONS_COPY in out
+    assert cli.CURSOR_RECORD_SESSIONS_COPY not in out and "applies to" not in out
+
+
+def test_one_answer_a_run_shows_the_copy_of_every_client_it_applies_to(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    asked: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or "n")
+    sessions = cli.RecordSessions(None, ["cursor", "codex"])
+    assert sessions.answer("codex", dry_run=False) is False
+    assert capsys.readouterr().out == (
+        "\nKeep full session transcripts (record_sessions, off by default)\n"
+        "The answer applies to Codex and Cursor (Grok Build).\n"
+        f"Codex: {cli.RECORD_SESSIONS_COPY}\n"
+        f"Cursor (Grok Build): {cli.CURSOR_RECORD_SESSIONS_COPY}\n"
+    )
+    # The later client takes that answer, over the one it has stored.
+    assert sessions.answer("cursor", True, dry_run=False) is False
     assert len(asked) == 1
+
+
+def test_a_client_after_a_stored_answer_is_asked_with_its_own_copy(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    sessions = cli.RecordSessions(None, ["codex", "cursor"])
+    assert sessions.answer("codex", False, dry_run=False) is None
+    assert sessions.answer("cursor", dry_run=False) is True
+    out = capsys.readouterr().out
+    assert cli.CURSOR_RECORD_SESSIONS_COPY in out
+    assert cli.RECORD_SESSIONS_COPY not in out and "applies to" not in out
 
 
 def test_codex_without_a_terminal_or_in_a_dry_run_writes_no_answer(
@@ -1946,11 +1980,11 @@ def test_codex_without_a_terminal_or_in_a_dry_run_writes_no_answer(
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("nobody to ask"))
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    assert cli.RecordSessions(None).answer(dry_run=True) is None
+    assert cli.RecordSessions(None, ["codex"]).answer("codex", dry_run=True) is None
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
-    assert cli.RecordSessions(None).answer(dry_run=False) is None
+    assert cli.RecordSessions(None, ["codex"]).answer("codex", dry_run=False) is None
     assert cli._install_codex_capture(
-        "https://h", "T", dry_run=False, record_sessions=cli.RecordSessions(None)
+        "https://h", "T", dry_run=False, record_sessions=cli.RecordSessions(None, ["codex"])
     )
     assert "record_sessions" not in _codex_config(tmp_path)
 

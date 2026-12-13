@@ -31,7 +31,6 @@ from typing import Any
 from server.cli._client import jwt_claims
 from server.cli._paths import write_private
 from server.cli.install import (
-    CURSOR_RECORD_SESSIONS_COPY,
     RecordSessions,
     has_json_comments,
     opencode_config_dir,
@@ -200,7 +199,9 @@ def install_bundle(*, dry_run: bool) -> tuple[Path, bool]:
         print(f"would copy the code hook bundle {version} to {_tilde(target)}")
         return target, True
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
+        # ~/.loom also holds the token and config.json: a directory this creates is 0700.
+        bundles_dir().parent.mkdir(mode=0o700, exist_ok=True)
+        target.parent.mkdir(exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix=f".{version}.", dir=target.parent))
         try:
             shutil.copytree(BUNDLE, staging, dirs_exist_ok=True)
@@ -456,6 +457,18 @@ def _put(path: Path, text: str, *, dry_run: bool) -> None:
         raise HookInstallError(f"could not write {_tilde(path)} ({e})") from e
 
 
+def _preview(client: str, path: Path, ours: dict[str, list[dict[str, Any]]], after: str) -> str:
+    """What a dry run would do to `path`: Loom's own entries only, since the rest of the
+    file can hold the token of an earlier install and other servers' credentials."""
+    if not after:
+        return f"would remove {_tilde(path)}"
+    if client == "opencode":
+        return f"would write the code hook plugin {_tilde(path)}"
+    if ours:
+        return f'would set under "hooks" in {_tilde(path)}:\n{json.dumps(ours, indent=2)}'
+    return f"would remove Loom's entries from {_tilde(path)}"
+
+
 # ---- install -----------------------------------------------------------------------
 
 
@@ -531,10 +544,11 @@ class _Install:
             if client == "cursor" and not self.dry_run:
                 _cursor_self_test(node, bundle)
             ours = {} if client == "opencode" else _entries(client, node, bundle)
+        capture: list[str] = []
         if client == "cursor":
-            capture = self._cursor_capture(path)
-            if capture:
-                ours.setdefault(_EVENTS["cursor"][1], []).append(capture)
+            entry, capture = self._cursor_capture(path)
+            if entry:
+                ours.setdefault(_EVENTS["cursor"][1], []).append(entry)
         if client == "opencode":
             before = _read(path)
             after = _opencode_plugin(bundle) if bundle else before
@@ -543,31 +557,31 @@ class _Install:
         if after != before:
             _put(path, after, dry_run=self.dry_run)
             if self.dry_run:
-                print(
-                    f"would write {_tilde(path)}:\n{after}"
-                    if after
-                    else f"would remove {_tilde(path)}"
-                )
-            else:
-                # A capture wrapper the file no longer names (capture turned off) goes.
-                for wrapper in set(_wrappers(before)) - set(_wrappers(after)):
+                print(_preview(client, path, ours, after))
+            # A capture wrapper the file no longer names (capture turned off) goes.
+            for wrapper in sorted(set(_wrappers(before)) - set(_wrappers(after))):
+                if self.dry_run:
+                    print(f"would remove transcript capture {_tilde(wrapper)}")
+                else:
                     wrapper.unlink(missing_ok=True)
+                    print(f"✓ {client}: removed transcript capture {_tilde(wrapper)}")
+        for line in capture:
+            print(line)
         if bundle is None:
             print(not_verified_line(client))
         elif not self.dry_run:
             _report(client, path, node, bundle, before=before, changed=fresh or after != before)
 
-    def _cursor_capture(self, path: Path) -> dict[str, Any] | None:
-        """Cursor's transcript capture entry when the person keeps capture, after the
-        record-sessions question (a stored entry is kept without asking): its wrapper,
-        written into the bundle, exports the server, the token's namespace and the `loom`
-        CLI's directory, then runs the shipped capture script."""
+    def _cursor_capture(self, path: Path) -> tuple[dict[str, Any] | None, list[str]]:
+        """Cursor's transcript capture entry when the person keeps capture after the
+        record-sessions question (a stored entry is kept without asking), and the lines
+        `install` prints once hooks.json is written. Its wrapper, written into the bundle,
+        exports the server, the token's namespace and the `loom` CLI's directory, then runs
+        the shipped capture script."""
         had = bool(_wrappers(_read(path)))
-        answer = self.record_sessions.answer(
-            True if had else None, dry_run=self.dry_run, copy=CURSOR_RECORD_SESSIONS_COPY
-        )
+        answer = self.record_sessions.answer("cursor", True if had else None, dry_run=self.dry_run)
         if not (had if answer is None else answer):
-            return None
+            return None, []
         namespace = _only_namespace(self.token)
         if not namespace:
             print(
@@ -575,7 +589,7 @@ class _Install:
                 "one namespace, so set LOOM_NAMESPACE in the hook yourself "
                 "(integrations/cursor/README.md)"
             )
-            return None
+            return None, []
         bundle, _ = self.bundle()
         wrapper = bundle / _WRAPPER
         loom = Path(shutil.which("loom") or Path(sys.executable).with_name("loom")).resolve()
@@ -590,19 +604,17 @@ class _Install:
         )
         entry = {"command": _sq(str(wrapper)), "timeout": CAPTURE_TIMEOUT_S}
         where = f"{_tilde(path)} (sessionEnd runs {_tilde(wrapper)})"
-        if wrapper.is_file() and wrapper.read_text(encoding="utf-8") == text:
-            return entry
+        if _read(wrapper) == text:
+            return entry, []
         if self.dry_run:
-            print(f"would install transcript capture → {where}")
-            return entry
+            return entry, [f"would install transcript capture → {where}"]
         _put(wrapper, text, dry_run=False)
         wrapper.chmod(0o700)
-        print(f"✓ cursor: transcript capture → {where}")
-        print(
+        return entry, [
+            f"✓ cursor: transcript capture → {where}",
             f"  turns are stored once namespace {namespace} has Record conversations on (the "
-            "dashboard's Conversations page, or conversation.set_logging)"
-        )
-        return entry
+            "dashboard's Conversations page, or conversation.set_logging)",
+        ]
 
 
 def _cursor_self_test(node: str, bundle: Path) -> None:
@@ -683,7 +695,14 @@ def chosen_clients(
     """The clients whose code hook this run installs. A client named with --client gets it
     unless --no-hook. Auto-detect writes MCP entries only: on a terminal it asks once per
     detected client, `--hook` installs every detected one without asking, and otherwise
-    it prints the command that adds one."""
+    it prints the command that adds one. On Windows, none: the entries are shell command
+    lines."""
+    if sys.platform == "win32":
+        if hook is not False:
+            for client in clients:
+                if client in HOOK_INSTALL_CLIENTS:
+                    print(f"{client}: the code hook supports macOS and Linux in this build")
+        return []
     if named:
         if hook:
             for client in clients:
@@ -734,16 +753,12 @@ def install_hooks(
 ) -> list[str]:
     """Install each client's code hook, printing what each got; the clients that failed.
     One failing client does not stop the others."""
-    if sys.platform == "win32":
-        for client in clients:
-            print(f"{client}: the code hook supports macOS and Linux in this build")
-        return []
     run = _Install(server_url, token, dry_run=dry_run, record_sessions=record_sessions)
     failed = []
     for client in clients:
         try:
             run.install(client)
-        except HookInstallError as e:
+        except (HookInstallError, OSError) as e:
             print(f"ERROR ({client}): {e}", file=sys.stderr)
             failed.append(client)
     if not dry_run:
@@ -762,7 +777,7 @@ def remove_hooks(clients: Sequence[str], *, name: str, dry_run: bool) -> int:
     for client in clients:
         try:
             done, left = _remove(client, name=name, dry_run=dry_run)
-        except HookInstallError as e:
+        except (HookInstallError, OSError) as e:
             print(f"ERROR ({client}): {e}", file=sys.stderr)
             failed = True
             continue
@@ -792,8 +807,8 @@ def _remove(client: str, *, name: str, dry_run: bool) -> tuple[list[str], str]:
             done.append(f"✓ {client}: {verb} the code hook entries from {_tilde(path)}")
     left = ""
     mcp = resolve_install_path(client)
-    if mcp.is_file():
-        text = mcp.read_text(encoding="utf-8")
+    text = _read(mcp)
+    if text:
         try:
             after, entry = remove_nested_key(text, config_path_keys(client), name)
         except JsoncEditError as e:

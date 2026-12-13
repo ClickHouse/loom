@@ -25,14 +25,18 @@ The Claude Code and Codex hooks ship with the Loom plugin
 loom install --client gemini
 ```
 
-Name one or more of `cursor`, `copilot`, `gemini` and `opencode`. For each, the command:
+Name one or more of `cursor`, `copilot`, `gemini` and `opencode`. For `copilot`, `gemini`
+and `opencode`, the command:
 
 1. writes the client's MCP entry with an `X-Loom-Client` header naming the client, so the
    server attributes the client's MCP calls to it;
 2. copies the code hook bundle the `loom` package ships to `~/.loom/code-hook/<version>/`;
 3. writes the server URL and token to `~/.loom/config.json` (mode 0600), where the hook
    reads them;
-4. adds the hook to the client's configuration:
+4. adds the hook to the client's configuration, as the table below lists.
+
+For `cursor` it writes the MCP entry, and copies the bundle and writes
+`~/.loom/config.json` only when transcript capture is chosen ([below](#cursor-grok-build)).
 
 | Client              | Hook configuration                                                                                    | MCP entry                          |
 | ------------------- | ----------------------------------------------------------------------------------------------------- | ---------------------------------- |
@@ -45,8 +49,8 @@ Restart the client afterwards. The entries name the Node binary and the bundle b
 path. Running the command again with the same `loom` changes no file and prints one
 `code hook unchanged` line. A newer `loom` moves the entries to its own bundle and removes
 the bundle versions no client names. A configuration file with comments is left as it is:
-the command prints the entries to add by hand and exits 1. `--dry-run` prints what it
-would write.
+the command prints the entries to add by hand and exits 1. `--dry-run` writes nothing and
+prints only Loom's own entries, never the rest of a file that holds credentials.
 
 `--no-hook` writes the MCP entry only. Without `--client`, `loom install` writes the MCP
 entry of every client it finds, then on a terminal asks for each of these clients whether
@@ -68,7 +72,10 @@ output.
 The same command asks whether to keep full session transcripts (`--record-sessions`
 answers it). Yes installs Cursor's
 [transcript capture](../features/integrations/cursor.md#transcript-capture) as a
-`sessionEnd` entry, for a token that names one namespace.
+`sessionEnd` entry, for a token that names one namespace. A rerun keeps an installed
+capture without asking; `--no-record-sessions` takes it out and says so. With `codex` in
+the same command, one question covers both clients and shows what the answer means for
+each.
 
 ## What the hook answers and observes
 

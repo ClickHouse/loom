@@ -9,7 +9,7 @@ import argparse
 import os
 import shutil
 import sys
-from collections.abc import Callable
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -413,24 +413,36 @@ def _install_codex_mcp(*, server_url: str, name: str, dry_run: bool, toolset: st
     return ok
 
 
+# The capture `loom install` sets up itself, in the order a run reaches it, with the copy of
+# its record-sessions question.
+_CAPTURE_COPY = {"codex": RECORD_SESSIONS_COPY, "cursor": CURSOR_RECORD_SESSIONS_COPY}
+
+
 class RecordSessions:
-    """One `loom install` run's `record_sessions` answer: the flag, else the person's answer
-    on a terminal. Codex has no plugin options and Cursor no plugin hooks, so for them this
-    is where the question is asked, once a run: the first answer is every client's."""
+    """One `loom install` run's `record_sessions` answer for the capture it sets up itself:
+    Codex's, which has no plugin options, and Cursor's, which has no plugin hooks. The flag
+    answers it; else the first of `clients` with no stored answer asks on a terminal, once a
+    run. That answer is also every later client's, so the question shows each one's copy."""
 
-    def __init__(self, flag: bool | None) -> None:
+    def __init__(self, flag: bool | None, clients: Sequence[str]) -> None:
         self.flag = flag
+        self.clients = [c for c in _CAPTURE_COPY if c in clients]
 
-    def answer(
-        self, stored: object = None, *, dry_run: bool, copy: str = RECORD_SESSIONS_COPY
-    ) -> bool | None:
-        """The answer, asked after `copy` when nothing gave one yet; None (nothing written)
-        with no flag and no terminal, or when an answer is already stored (`stored`), which
-        a re-run to refresh the token keeps without asking."""
+    def answer(self, client: str, stored: object = None, *, dry_run: bool) -> bool | None:
+        """`client`'s answer; None (nothing written) with no flag and no terminal, or when
+        `client` has an answer stored (`stored`), which a re-run to refresh the token keeps
+        without asking."""
         if self.flag is not None:
             return self.flag
         if isinstance(stored, bool) or dry_run or not sys.stdin.isatty():
             return None
+        applies = self.clients[self.clients.index(client) :]
+        copy = _CAPTURE_COPY[client]
+        if len(applies) > 1:
+            labels = {c: HOOK_CLIENTS[c].label for c in applies}
+            copy = f"The answer applies to {' and '.join(labels.values())}.\n" + "\n".join(
+                f"{labels[c]}: {_CAPTURE_COPY[c]}" for c in applies
+            )
         print(f"\nKeep full session transcripts (record_sessions, off by default)\n{copy}")
         try:
             reply = input("Keep full session transcripts? [y/N] ")
@@ -440,37 +452,31 @@ class RecordSessions:
         return self.flag
 
 
-def loom_config_path() -> Path:
-    """~/.loom/config.json: the file the hooks of both coding-agent plugins and the code
-    hook read their server URL and token from when LOOM_BASE_URL / LOOM_API_KEY are not
-    exported."""
-    return Path(os.path.expanduser("~/.loom/config.json"))
-
-
 def write_loom_config(
     server_url: str,
     token: str,
     *,
     label: str,
     dry_run: bool,
-    record_sessions: Callable[[object], bool | None] | None = None,
+    record_sessions: RecordSessions | None = None,
 ) -> bool:
-    """Write url + token into ~/.loom/config.json (0600, merging what exists), and the
-    `record_sessions` answer `record_sessions` gives for the stored one when it gives one.
-    The file is written, and the line printed, only when its bytes change. False, with an
-    `ERROR (<label>)` line, when the file is not a JSON object."""
+    """Write url + token into ~/.loom/config.json, the file the hooks of both coding-agent
+    plugins and the code hook read when LOOM_BASE_URL / LOOM_API_KEY are not exported (0600,
+    merging what exists), and Codex's `record_sessions` answer when `record_sessions` gives
+    one. The file is written, and the line printed, only when its bytes change. False, with
+    an `ERROR (<label>)` line, when the file cannot be read as a JSON object."""
     import json as _json
 
-    path = loom_config_path()
+    path = Path(os.path.expanduser("~/.loom/config.json"))
     existing: dict[str, Any] = {}
     before = ""
     if path.exists():
-        before = path.read_text(encoding="utf-8")
         try:
+            before = path.read_text(encoding="utf-8")
             existing = _json.loads(before)
-        except _json.JSONDecodeError as e:
+        except (OSError, ValueError) as e:  # ValueError: not UTF-8, or not JSON
             print(
-                f"ERROR ({label}): {path} is not valid JSON ({e}); nothing was written there.",
+                f"ERROR ({label}): could not read {path} as JSON ({e}); nothing was written there.",
                 file=sys.stderr,
             )
             return False
@@ -484,7 +490,11 @@ def write_loom_config(
     existing["url"] = server_url.rstrip("/")
     existing["token"] = token
     changes: dict[str, Any] = {"url": existing["url"], "token": "<token>"}
-    answer = record_sessions(existing.get("record_sessions")) if record_sessions else None
+    answer = (
+        record_sessions.answer("codex", existing.get("record_sessions"), dry_run=dry_run)
+        if record_sessions
+        else None
+    )
     if answer is not None:
         existing["record_sessions"] = changes["record_sessions"] = answer
     rendered = _json.dumps(existing, indent=2) + "\n"
@@ -504,11 +514,7 @@ def _install_codex_capture(
     person answered it; then print the two plugin commands, since this CLI cannot run
     `codex plugin add` itself."""
     if not write_loom_config(
-        server_url,
-        token,
-        label="codex capture",
-        dry_run=dry_run,
-        record_sessions=lambda stored: record_sessions.answer(stored, dry_run=dry_run),
+        server_url, token, label="codex capture", dry_run=dry_run, record_sessions=record_sessions
     ):
         return False
     print("  then install the capture plugin (hooks + skills):")
@@ -967,16 +973,16 @@ def _cmd_install(args: argparse.Namespace) -> int:
         _install_claude_code_capture(
             args.server_url, token, dry_run=args.dry_run, record_sessions=record_sessions
         )
-    # Codex and Cursor capture ask the question once between them.
-    sessions = RecordSessions(record_sessions)
+    chosen = install_hooks.chosen_clients(
+        clients, named=bool(args.client), hook=hook, dry_run=args.dry_run
+    )
+    # Codex's capture, and Cursor's when its hooks are installed, take one answer a run.
+    sessions = RecordSessions(record_sessions, [c for c in clients if c != "cursor" or c in chosen])
     # Codex's capture plugin reads ~/.loom/config.json.
     if "codex" in clients:
         _install_codex_capture(
             args.server_url, token, dry_run=args.dry_run, record_sessions=sessions
         )
-    chosen = install_hooks.chosen_clients(
-        clients, named=bool(args.client), hook=hook, dry_run=args.dry_run
-    )
     if chosen:
         failed.update(
             install_hooks.install_hooks(
