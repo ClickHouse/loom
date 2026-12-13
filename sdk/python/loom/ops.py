@@ -107,6 +107,7 @@ OpName = Literal[
     "code.scip_ingest",
     "code.scip_status",
     "code.search",
+    "code.session_timeline",
     "code.setting_facts",
     "code.symbol",
     "code.symbol_history",
@@ -601,6 +602,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.scip_ingest",
     "code.scip_status",
     "code.search",
+    "code.session_timeline",
     "code.setting_facts",
     "code.symbol",
     "code.symbol_history",
@@ -1785,6 +1787,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "stable",
         400,
+        False,
+        True,
+    ),
+    "code.session_timeline": OpSpec(
+        "code.session_timeline",
+        "CodeSessionTimelineInput",
+        "CodeSessionTimelineBody",
+        "CodeSessionTimelineOutput",
+        True,
+        "viewer",
+        "stable",
+        2000,
         False,
         True,
     ),
@@ -10348,6 +10362,90 @@ class CodeSearchOutput(TypedDict, total=False):
     epistemic: NotRequired[Literal["", "partial"]]
     partial: NotRequired[bool]
     partial_reason: NotRequired[str]
+
+
+class CodeSessionTimelineInput(TypedDict, total=False):
+    "One coding-agent session's code calls and code hook decisions in order, across every"
+
+    org: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    client: NotRequired[str]
+    since_hours: NotRequired[int]
+    compare_with: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class CodeSessionTimelineBody(TypedDict, total=False):
+    "One coding-agent session's code calls and code hook decisions in order, across every"
+
+    org: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    client: NotRequired[str]
+    since_hours: NotRequired[int]
+    compare_with: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class CodeSessionTimelineOutput(TypedDict, total=False):
+    session_id: Required[str]
+    client: Required[str]
+    actor: Required[str]
+    own: NotRequired[bool]
+    first_ts: Required[Optional[str]]
+    last_ts: Required[Optional[str]]
+    steps: Required[list["TimelineStep"]]
+    next_cursor: NotRequired[str]
+    total_steps: Required[int]
+    truncated: Required[bool]
+    unattributed: Required[list["TimelineStep"]]
+    compare: NotRequired[Optional["CompareBlock"]]
+    empty_reason: NotRequired[str]
+
+
+class TimelineStep(TypedDict, total=False):
+    "A code call the session made (`code_call`) or a local read or search its code hook"
+
+    kind: Required[Literal["code_call", "local"]]
+    ts: Required[str]  # date-time as ISO-8601 text
+    namespace: Required[str]
+    repo: Required[str]
+    op: NotRequired[str]
+    query: NotRequired[str]
+    query_hidden: NotRequired[bool]
+    route: NotRequired[str]
+    returned_paths: NotRequired[list[str]]
+    returned_ids: NotRequired[list[str]]
+    result_count: NotRequired[int]
+    abstain: NotRequired[bool]
+    origin: NotRequired[str]
+    trace_run_id: NotRequired[str]
+    tool: NotRequired[str]
+    path: NotRequired[str]
+    start_line: NotRequired[int]
+    end_line: NotRequired[int]
+    decision: NotRequired[str]
+    reason: NotRequired[str]
+    follow: NotRequired[str]
+    event_id: NotRequired[str]
+    follows: NotRequired[str]
+    outcome: NotRequired[str]
+    only_here: NotRequired[bool]
+    redacted: NotRequired[bool]
+
+
+class CompareBlock(TypedDict, total=False):
+    session_id: Required[str]
+    only_here: Required["TouchedSet"]
+    only_there: Required["TouchedSet"]
+
+
+class TouchedSet(TypedDict, total=False):
+    paths: NotRequired[list[str]]
+    symbols: NotRequired[list[str]]
 
 
 class CodeSettingFactsInput(TypedDict, total=False):

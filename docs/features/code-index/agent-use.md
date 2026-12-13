@@ -1,6 +1,6 @@
 # Agent use of the code index
 
-A coding agent reaches the code index in two ways: it calls a code op itself, or its code hook checks a local file read or search before the agent runs it and answers it from the index when it can. Loom records each code op call with the client and the person behind it, and with the session when the call names one. A code hook that records its decisions posts them to `code.hook_events`, which stores each one with its session, client and person. This page covers what a hook event holds, which clients have a code hook, the adoption report built from those records and the sessions behind it, the dashboard tab that shows it, and how to turn recording off. How the server stamps, stores and erases these rows is in [agent-use telemetry](../../architecture/agent-use-telemetry.md).
+A coding agent reaches the code index in two ways: it calls a code op itself, or its code hook checks a local file read or search before the agent runs it and answers it from the index when it can. Loom records each code op call with the client and the person behind it, and with the session when the call names one. A code hook that records its decisions posts them to `code.hook_events`, which stores each one with its session, client and person. This page covers what a hook event holds, which clients have a code hook, the adoption report built from those records, the sessions behind it and the timeline of one session, the dashboard tab that shows it, and how to turn recording off. How the server stamps, stores and erases these rows is in [agent-use telemetry](../../architecture/agent-use-telemetry.md).
 
 ## What a code hook records
 
@@ -135,6 +135,27 @@ Each session row holds:
 A page holds `limit` sessions (1 to 200, default 50). When more follow, `next_cursor` is set: send it as `cursor` with the same filters for the next page, and change `limit` if you want. Every page reads up to the minute page 1 read up to, so activity after it does not move a session from one page to another. A cursor sent with other filters answers `CURSOR_FILTERS_CHANGED`, and one that cannot be read `CURSOR_INVALID`: start again without it. The cursor holds a position only, so who may see which session is decided again on every page.
 
 An empty page 1 names why in `empty_reason`: `trace_log_off`, `no_readable_repositories`, `no_own_sessions` (you maintain no repository in the scope and none of your sessions is in the window) or `no_hook_events`. A scope too large to list within the op's 2-second budget answers the same 422 `SCOPE_TOO_LARGE` as the report, which names how to narrow it.
+
+## One session's timeline
+
+[`code.session_timeline`](../../reference/operations/code.md#codesession_timeline) shows one coding-agent session in order: each code op the agent called (`code_call`) and each local read or search its code hook checked (`local`), across every code namespace you read. It is served over HTTP and the SDKs, not as an MCP tool. Name the session (`session_id`; `-`, which marks a call that named no session, is refused with a 422), or a run whose session it is (`run_id`): a run is read from an hour before it began to an hour after it ended. `since_hours` (1 to 4,320, default 720) sets how far back the timeline reaches, and `client` narrows it to one client.
+
+You see a session's steps on a namespace you maintain (admin on it) and your own steps elsewhere, as in the session list. A session you see no step of answers as a missing one, with `empty_reason` `no_such_session` (`trace_log_off` when the deployment records no code calls), never a refusal; for a run, `session_id` is then `''`, so the answer does not name the run's session.
+
+A step holds what it did and when:
+
+| Field                                     | Holds                                                                                                                                                                                        |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`, `ts`, `repo`                      | `code_call` or `local`; when, in whole seconds for a code call and milliseconds for a local step; the repository                                                                             |
+| `op`, `query`, `route`, `returned_paths`  | the code op called, its query, how the index answered and the first 10 paths returned; on a local step, `op` is the op that answered it                                                      |
+| `tool`, `path`, `start_line`, `end_line`  | a local step's tool, path and line span                                                                                                                                                      |
+| `decision`, `reason`, `follow`, `follows` | what the hook decided and why, and on a follow-up what the agent did after the answer it names (`follows`: its event id or trace id)                                                         |
+| `outcome`                                 | on an answer, its strongest follow-up, by the [report's rules](#the-adoption-report); on a code call the agent made, `followed` or `fell_back` when a local read followed it up, else `none` |
+| `redacted`                                | a restricted repository's step, whose path and query are digests                                                                                                                             |
+
+Within one second the code calls come before the local steps, since a code call's time has no milliseconds. `unattributed` lists, beside the steps and never among them, up to 200 code calls the session's person made in the session's time span that named no session: a client that sends no session id leaves its calls there. `compare_with` names a second session: `compare` lists the paths and symbols only one of the two touched, up to 200 of each, and `only_here` marks each step that touched a path or symbol the other session did not. A compared session you see no step of gives no `compare`.
+
+A page holds `limit` steps (1 to 500, default 200), and `next_cursor` continues it as in the session list: every page reads the window page 1 read, so a step written after page 1 does not move a step from one page to another. A session of more than 5,000 steps shows its first 5,000 and sets `truncated`. The whole timeline is cached for 30 seconds, so a later page reads no table.
 
 ## Compare repositories from the terminal
 

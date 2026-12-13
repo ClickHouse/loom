@@ -7068,6 +7068,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::CodeAgentSessionsOutput>, crate::CallFailure> {
         self.call("code.agent_sessions", &request, options)
     }
+    /// Call `code.session_timeline`.
+    pub fn code_session_timeline(
+        &self,
+        request: crate::CodeSessionTimelineInput,
+    ) -> Result<crate::CodeSessionTimelineOutput, crate::Error> {
+        self.code_session_timeline_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.session_timeline` with per-request options and metadata.
+    pub fn code_session_timeline_with_options(
+        &self,
+        request: crate::CodeSessionTimelineInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeSessionTimelineOutput>, crate::CallFailure> {
+        self.call("code.session_timeline", &request, options)
+    }
     /// Call `policy.set`.
     pub fn policy_set(
         &self,

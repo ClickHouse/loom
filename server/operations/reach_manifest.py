@@ -212,6 +212,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
+    "code.session_timeline": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.setting_facts": ("sdk_method",),
     "code.symbol": (
         "sdk_method",

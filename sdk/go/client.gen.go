@@ -632,6 +632,12 @@ type CodeSearchInput = wire.CodeSearchInput
 // CodeSearchOutput is the response from code.search.
 type CodeSearchOutput = wire.CodeSearchOutput
 
+// CodeSessionTimelineInput is the request to code.session_timeline.
+type CodeSessionTimelineInput = wire.CodeSessionTimelineInput
+
+// CodeSessionTimelineOutput is the response from code.session_timeline.
+type CodeSessionTimelineOutput = wire.CodeSessionTimelineOutput
+
 // CodeSettingFactsInput is the request to code.setting_facts.
 type CodeSettingFactsInput = wire.CodeSettingFactsInput
 
@@ -733,6 +739,9 @@ type CollectionMoveInput = wire.CollectionMoveInput
 
 // CollectionMoveOutput is the response from collection.move.
 type CollectionMoveOutput = wire.CollectionMoveOutput
+
+// CompareBlock is a model used by Loom operations.
+type CompareBlock = wire.CompareBlock
 
 // ConflictBacklog is a model used by Loom operations.
 type ConflictBacklog = wire.ConflictBacklog
@@ -4415,8 +4424,14 @@ type TaxonomyCommunity = wire.TaxonomyCommunity
 // TaxonomyEntry is a model used by Loom operations.
 type TaxonomyEntry = wire.TaxonomyEntry
 
+// TimelineStep is a model used by Loom operations.
+type TimelineStep = wire.TimelineStep
+
 // TopPath is a model used by Loom operations.
 type TopPath = wire.TopPath
+
+// TouchedSet is a model used by Loom operations.
+type TouchedSet = wire.TouchedSet
 
 // TrackerAnswerInput is the request to tracker.answer.
 type TrackerAnswerInput = wire.TrackerAnswerInput
@@ -5955,6 +5970,16 @@ func (s CodeService) Search(ctx context.Context, query string, opts ...Option[Co
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeSearchOutput](s.client, ctx, "code.search", in)
+}
+
+// SessionTimeline calls code.session_timeline.
+// Use WithInput to supply additional request fields.
+func (s CodeService) SessionTimeline(ctx context.Context, opts ...Option[CodeSessionTimelineInput]) (*CodeSessionTimelineOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeSessionTimelineOutput](s.client, ctx, "code.session_timeline", in)
 }
 
 // SettingFacts calls code.setting_facts.
@@ -11780,6 +11805,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.scip_ingest":                       {idempotent: true, readOnly: false},
 	"code.scip_status":                       {idempotent: true, readOnly: true},
 	"code.search":                            {idempotent: true, readOnly: true},
+	"code.session_timeline":                  {idempotent: true, readOnly: true},
 	"code.setting_facts":                     {idempotent: true, readOnly: true},
 	"code.symbol":                            {idempotent: true, readOnly: true},
 	"code.symbol_history":                    {idempotent: true, readOnly: true},

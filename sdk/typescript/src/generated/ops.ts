@@ -2367,6 +2367,124 @@ export interface CodeSearchOutput {
   partial_reason?: string;
 }
 
+export interface CodeSessionTimelineInput {
+  org?: string;
+  /** The session to show; give exactly one of session_id and run_id. */
+  session_id?: string;
+  /** A run whose session to show, read from an hour before the run began to an hour after it ended; give exactly one of session_id and run_id. */
+  run_id?: string;
+  /** Show one client id's steps only. */
+  client?: string;
+  /** Hours back from now the timeline covers. */
+  since_hours?: number;
+  /** A second session id; the paths and symbols only one session touched are marked. */
+  compare_with?: string;
+  /** Steps per page. */
+  limit?: number;
+  /** next_cursor of the previous page, sent with the same filters. */
+  cursor?: string;
+}
+
+export interface TimelineStep {
+  /** code_call: a code op the session called; local: a checked local step. */
+  kind: "code_call" | "local";
+  /** When: whole seconds on a code call, milliseconds else. */
+  ts: string; // date-time
+  /** The code namespace of the step's row. */
+  namespace: string;
+  /** The repository label of the namespace. */
+  repo: string;
+  /** The code op called, or the one that answered a local step. */
+  op?: string;
+  /** The call's query text; '' when query_hidden. */
+  query?: string;
+  /** The call has query text you may not read: only its author and the repository's maintainers read it. */
+  query_hidden?: boolean;
+  /** The route the call took, as hybrid; validation_failed if refused. */
+  route?: string;
+  /** The first 10 paths the call returned. */
+  returned_paths?: string[];
+  /** The first 10 symbol ids the call returned. */
+  returned_ids?: string[];
+  /** The results the call returned. */
+  result_count?: number;
+  /** The server did not stand behind the call's results. */
+  abstain?: boolean;
+  /** Who made the call: tool, hook, worker or unknown. */
+  origin?: string;
+  /** The call's trace id, or a local answer's. */
+  trace_run_id?: string;
+  /** The agent's tool, as Read or Bash:cat. */
+  tool?: string;
+  /** Repository-relative path read or searched. */
+  path?: string;
+  /** First line of a ranged read; 0 for none. */
+  start_line?: number;
+  /** Last line of a ranged read; 0 for none. */
+  end_line?: number;
+  /** The hook's decision: answered, ran_locally, no_full_answer or observed. */
+  decision?: string;
+  /** Why the hook decided so; '' for none. */
+  reason?: string;
+  /** What this local step did after the answer it follows. */
+  follow?: string;
+  /** A local step's hook event id. */
+  event_id?: string;
+  /** The event id or trace id of the answer this local step follows. */
+  follows?: string;
+  /** What the agent did after this answer, the strongest follow-up: none, followed, worked_around or re_ran for a hook answer, none, followed or fell_back for a code */
+  outcome?: string;
+  /** It touched a path or a symbol the compared session did not. */
+  only_here?: boolean;
+  /** A restricted repository's step: path and query hold digests. */
+  redacted?: boolean;
+}
+
+export interface CompareBlock {
+  /** The compared session. */
+  session_id: string;
+  /** What this session touched and that one did not. */
+  only_here: TouchedSet;
+  /** What that session touched and this one did not. */
+  only_there: TouchedSet;
+}
+
+export interface TouchedSet {
+  /** Up to 200, by name. */
+  paths?: string[];
+  /** Up to 200 symbol ids. */
+  symbols?: string[];
+}
+
+export interface CodeSessionTimelineOutput {
+  /** The session shown; '' when a run names none you see. */
+  session_id: string;
+  /** The client of the session's last step. */
+  client: string;
+  /** Who ran the session: the principal of its last step. */
+  actor: string;
+  /** The session is the caller's own. */
+  own?: boolean;
+  /** The session's first step; null when none. */
+  first_ts: string | null;
+  /** The session's last step; null when none. */
+  last_ts: string | null;
+  /** This page of the session's steps, in order. */
+  steps: TimelineStep[];
+  /** Pass as cursor for the next page; '' at the end. */
+  next_cursor?: string;
+  /** The session's steps on every page. */
+  total_steps: number;
+  /** The session has more than its first 5,000 steps. */
+  truncated: boolean;
+  /** Up to 200 code calls of the session's person in its time span that named no session; never merged into steps. */
+  unattributed: TimelineStep[];
+  /** What only one of the two sessions touched; null without compare_with or when you see no step of that session. */
+  compare?: CompareBlock | null;
+  /** Why steps is empty: no_such_session or trace_log_off; '' when not. */
+  empty_reason?: string;
+}
+
 export interface CodeSettingFactsInput {
   org?: string;
   namespace?: string;
@@ -16262,6 +16380,7 @@ export type OpName =
   | "code.scip_ingest"
   | "code.scip_status"
   | "code.search"
+  | "code.session_timeline"
   | "code.setting_facts"
   | "code.symbol"
   | "code.symbol_history"
@@ -16756,6 +16875,7 @@ export interface OpMap {
   "code.scip_ingest": { input: CodeScipIngestInput; output: CodeScipIngestOutput };
   "code.scip_status": { input: CodeScipStatusInput; output: CodeScipStatusOutput };
   "code.search": { input: CodeSearchInput; output: CodeSearchOutput };
+  "code.session_timeline": { input: CodeSessionTimelineInput; output: CodeSessionTimelineOutput };
   "code.setting_facts": { input: CodeSettingFactsInput; output: CodeSettingFactsOutput };
   "code.symbol": { input: CodeSymbolInput; output: CodeSymbolOutput };
   "code.symbol_history": { input: CodeSymbolHistoryInput; output: CodeSymbolHistoryOutput };
@@ -17250,6 +17370,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.scip_ingest", group: "code", method: "scipIngest", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "code.scip_status", group: "code", method: "scipStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "code.search", group: "code", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
+  { name: "code.session_timeline", group: "code", method: "sessionTimeline", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "code.setting_facts", group: "code", method: "settingFacts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1200, audit: false, readOnly: true },
   { name: "code.symbol", group: "code", method: "symbol", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "code.symbol_history", group: "code", method: "symbolHistory", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1800, audit: false, readOnly: true },

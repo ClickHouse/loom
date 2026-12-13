@@ -601,6 +601,15 @@ class CodeOps:
         """`code.search`."""
         return cast("_ops.CodeSearchOutput", await self._agent.call("code.search", body, **options))
 
+    async def session_timeline(
+        self, body: _ops.CodeSessionTimelineBody | None = None, /, **options: Any
+    ) -> _ops.CodeSessionTimelineOutput:
+        """`code.session_timeline`."""
+        return cast(
+            "_ops.CodeSessionTimelineOutput",
+            await self._agent.call("code.session_timeline", body, **options),
+        )
+
     async def setting_facts(
         self, body: _ops.CodeSettingFactsBody | None = None, /, **options: Any
     ) -> _ops.CodeSettingFactsOutput:

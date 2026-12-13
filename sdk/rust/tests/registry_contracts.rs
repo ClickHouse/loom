@@ -15015,6 +15015,35 @@ fn code_agent_sessions() {
     );
 }
 #[test]
+fn code_session_timeline() {
+    let value: clickhouse_loom::CodeSessionTimelineInput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeSessionTimelineOutput = serde_json::from_str("{\"session_id\":\"sample\",\"client\":\"sample\",\"actor\":\"sample\",\"first_ts\":\"sample\",\"last_ts\":\"sample\",\"steps\":[],\"total_steps\":1,\"truncated\":false,\"unattributed\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["own"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.session_timeline:own"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.session_timeline:next_cursor"
+    );
+    assert_eq!(
+        encoded["compare"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.session_timeline:compare"
+    );
+    assert_eq!(
+        encoded["empty_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.session_timeline:empty_reason"
+    );
+}
+#[test]
 fn policy_set() {
     let value: clickhouse_loom::PolicySetInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"policy_id\":\"sample\",\"effect\":\"forbid\",\"actions\":[],\"condition\":{}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();

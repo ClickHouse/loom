@@ -210,8 +210,22 @@ def visible_sessions(scope: Scope, reach: CodeReach) -> Literal["all", "own"]:
     return "all" if scope.seen and reach.admin.issuperset(scope.seen) else "own"
 
 
-def _digest(names: Iterable[str]) -> str:
+def names_digest(names: Iterable[str]) -> str:
+    """A cache key's stand-in for a set of names: a revoked grant changes it."""
     return hashlib.sha256("\x1f".join(sorted(names)).encode()).hexdigest()
+
+
+async def all_of(statements: Sequence[Coroutine[Any, Any, Any]]) -> list[Any]:
+    """The statements' results, in order, run at once. A failed statement stops the
+    others before its own error is raised with its own cause, the one `report_reads`
+    reads."""
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(s) for s in statements]
+    except ExceptionGroup as e:
+        first = e.exceptions[0]
+        raise first from first.__cause__  # its own cause, not the group
+    return [t.result() for t in tasks]
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,10 +246,9 @@ async def _zero() -> int:
 
 
 async def _read(q: report.ReportQuery, own: list[str] | None) -> _Read:
-    """Every statement of the report at once; the older plugins' decisions only when the
-    report counts their `unknown` client, and the caller's own rows only when `own` names
-    spellings to look for. A failed statement stops the others before its own error is
-    raised, the one `report_reads` reads."""
+    """Every statement of the report at once (`all_of`); the older plugins' decisions only
+    when the report counts their `unknown` client, and the caller's own rows only when
+    `own` names spellings to look for."""
     repo = CodeRepo()
     statements: tuple[Coroutine[Any, Any, Any], ...] = (  # in `_Read`'s field order
         repo.funnel_rows(q),
@@ -248,13 +261,7 @@ async def _read(q: report.ReportQuery, own: list[str] | None) -> _Read:
         repo.has_rows_before(q),
         repo.has_own_rows(q, own) if own else _zero(),
     )
-    try:
-        async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(s) for s in statements]
-    except ExceptionGroup as e:
-        first = e.exceptions[0]
-        raise first from first.__cause__  # its own cause, not the group
-    return _Read(*(t.result() for t in tasks))
+    return _Read(*await all_of(statements))
 
 
 _EMPTY_READ = _Read([], [], [], [], [], [], 0, 0, 0)
@@ -282,8 +289,8 @@ async def handle_code_agent_use(input: CodeAgentUseInput) -> CodeAgentUseOutput:
         key = (
             org,
             label_actor(),
-            _digest(reach.readable),
-            _digest(reach.admin),
+            names_digest(reach.readable),
+            names_digest(reach.admin),
             input.named_namespace,
             input.branch.strip(),
             input.repo_group.strip(),

@@ -1,7 +1,8 @@
 """Statements over loom.code_hook_events: one row per local read or search a coding
 agent's code hook checked (`code.hook_events`), and the adoption report's reads of it
-beside loom.code_search_trace and loom.code_search_outcome (`code.agent_use`) and its
-session list (`code.agent_sessions`). The rows carry no file content.
+beside loom.code_search_trace and loom.code_search_outcome (`code.agent_use`), its
+session list (`code.agent_sessions`) and one session's timeline (`code.session_timeline`).
+The rows carry no file content.
 
 Every report statement binds the org, the scope's namespaces and a time range, so it
 reads a prefix of the sort key; carries a LIMIT; and runs on at most 4 threads, so one
@@ -16,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.code.domain.agent_use import (
+    MAX_SCOPE_NAMESPACES,
     OUTCOME_WINDOW_S,
     AnswerGroup,
     DirectCalls,
@@ -28,6 +30,13 @@ from server.code.domain.agent_use import (
     Window,
 )
 from server.code.domain.hook_events import ANSWER_OPS, CodeHookEvent
+from server.code.domain.session_timeline import (
+    LANE_CAP,
+    STEP_CAP,
+    CodeCallRow,
+    HookEventRow,
+    SessionQuery,
+)
 from server.code.store.index.base import CodeRepoBase
 from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import as_aware_utc
@@ -458,6 +467,112 @@ LIMIT {{limit:UInt16}}
 """
 
 
+# The namespaces a session has rows on in a window, among the caller's readable ones or
+# org-wide; a session crosses repositories. The session bloom index skips the granules of
+# other sessions.
+def _session_ns_sql(in_scope: str) -> str:
+    return f"""
+SELECT session_ns
+FROM
+(
+    SELECT DISTINCT namespace AS session_ns
+    FROM loom.code_hook_events
+    WHERE org = {{org:String}} AND session_id = {{sid:String}}{in_scope}
+      AND ts >= {{since:DateTime64(3)}} AND ts < {{until:DateTime64(3)}}
+    UNION ALL
+    SELECT DISTINCT namespace AS session_ns
+    FROM loom.code_search_trace
+    WHERE org = {{org:String}} AND session_id = {{sid:String}}{in_scope}
+      AND ts >= {{since_s:DateTime}} AND ts < {{until_s:DateTime}}
+)
+GROUP BY session_ns
+LIMIT {MAX_SCOPE_NAMESPACES}
+"""
+
+
+_SESSION_NS_SQL = _session_ns_sql("")
+_SCOPE_SESSION_NS_SQL = _session_ns_sql(" AND namespace IN {readable:Array(String)}")
+
+# Who sees a session's row and reads a call's query text: the row's own actor, and a
+# maintainer of its namespace.
+_SEES = "(actor IN {own:Array(String)} OR namespace IN {admin_ns:Array(String)})"
+
+_SESSION_EVENTS_SQL = f"""
+SELECT ts, namespace, client, actor, toString(event_id) AS event_key, tool, path,
+       start_line, end_line, toString(decision) AS decision_name, reason,
+       toString(follow) AS follow_name, follows_event, follows_trace, answer_op, answer_tool,
+       trace_run_id, redacted
+FROM loom.code_hook_events FINAL
+WHERE org = {{org:String}}
+  AND namespace IN {{ns:Array(String)}}
+  AND session_id = {{sid:String}}
+  AND ts >= {{since:DateTime64(3)}} AND ts < {{until:DateTime64(3)}}
+  AND ({{client:String}} = '' OR client = {{client:String}})
+  AND {_SEES}
+ORDER BY ts, event_id
+LIMIT {STEP_CAP + 1}
+"""
+
+# A code call's columns: the query text only on a row its caller sees by `_SEES`, else ''
+# with `query_hidden`, so the text of another person's call never leaves ClickHouse.
+_CALL_COLUMNS = f"""ts, namespace, if(client = '', 'unknown', client) AS client_id, actor, op,
+       if({_SEES}, query, '') AS query_shown,
+       toUInt8(query != '' AND NOT {_SEES}) AS query_hidden,
+       route, arraySlice(returned_paths, 1, 10) AS paths_shown,
+       arraySlice(returned_ids, 1, 10) AS ids_shown, result_count, abstain, origin,
+       trace_run_id, redacted"""
+
+# A refused call (route validation_failed) is kept: it is a step the agent took.
+_SESSION_TRACES_SQL = f"""
+SELECT {_CALL_COLUMNS}
+FROM loom.code_search_trace
+WHERE org = {{org:String}}
+  AND namespace IN {{ns:Array(String)}}
+  AND session_id = {{sid:String}}
+  AND ts >= {{since_s:DateTime}} AND ts < {{until_s:DateTime}}
+  AND ({{client:String}} = '' OR if(client = '', 'unknown', client) = {{client:String}})
+  AND {_SEES}
+ORDER BY ts, trace_run_id
+LIMIT {STEP_CAP + 1}
+"""
+
+# The calls of the session's person that named no session, in the session's span: the
+# actor bloom index skips the granules of other people's.
+_UNATTRIBUTED_SQL = f"""
+SELECT {_CALL_COLUMNS}
+FROM loom.code_search_trace
+WHERE org = {{org:String}}
+  AND namespace IN {{lane_ns:Array(String)}}
+  AND session_id = '-'
+  AND ts >= {{first_s:DateTime}} AND ts <= {{last_s:DateTime}}
+  AND actor IN {{lane_actors:Array(String)}}
+  AND {_SEES}
+  AND client != 'dashboard'
+ORDER BY ts, trace_run_id
+LIMIT {LANE_CAP + 1}
+"""
+
+
+def _call_row(r: dict[str, Any]) -> CodeCallRow:
+    return CodeCallRow(
+        ts=as_aware_utc(r["ts"]),
+        namespace=r["namespace"],
+        client=r["client_id"],
+        actor=r["actor"],
+        op=r["op"],
+        query=r["query_shown"],
+        query_hidden=bool(r["query_hidden"]),
+        route=r["route"],
+        returned_paths=tuple(r["paths_shown"]),
+        returned_ids=tuple(r["ids_shown"]),
+        result_count=int(r["result_count"]),
+        abstain=bool(r["abstain"]),
+        origin=r["origin"],
+        trace_run_id=r["trace_run_id"],
+        redacted=bool(r["redacted"]),
+    )
+
+
 def _window(org: str, window: Window, clients: tuple[str, ...]) -> dict[str, Any]:
     """The bounds of a statement: events by their milliseconds, traces by their second
     (the same whole-minute instants)."""
@@ -485,8 +600,21 @@ def _params(q: ReportQuery) -> dict[str, Any]:
     }
 
 
+def _session_params(q: SessionQuery) -> dict[str, Any]:
+    return {
+        **_window(q.org, q.window, ()),
+        "sid": q.session_id,
+        "ns": list(q.namespaces),
+        "admin_ns": list(q.admin_ns),
+        "own": list(q.own),
+        "client": q.client,
+    }
+
+
 class AgentUseMixin(CodeRepoBase):
-    """The code hook's event rows and the adoption report's reads (`code.agent_use`)."""
+    """The code hook's event rows and their reads: the adoption report
+    (`code.agent_use`), its session list (`code.agent_sessions`) and a session's timeline
+    (`code.session_timeline`)."""
 
     async def insert_hook_events(self, rows: list[dict[str, Any]], *, token: str) -> None:
         """One batch, answered once its part is written (a waited async insert), so the
@@ -668,6 +796,77 @@ class AgentUseMixin(CodeRepoBase):
             )
             for r in rows
         ]
+
+    async def session_namespaces(
+        self, org: str, sid: str, window: Window, *, readable: list[str] | None
+    ) -> list[str]:
+        """The namespaces session `sid` has a hook event or a code call on in the window:
+        among `readable` when given, else org-wide; at most MAX_SCOPE_NAMESPACES."""
+        params = {**_window(org, window, ()), "sid": sid}
+        sql = _SESSION_NS_SQL
+        if readable is not None:
+            params["readable"] = readable
+            sql = _SCOPE_SESSION_NS_SQL
+        rows = await self._ch.query_all(sql, params, settings=_REPORT)
+        return [str(r["session_ns"]) for r in rows]
+
+    async def session_events(self, q: SessionQuery) -> list[HookEventRow]:
+        """The session's hook events the caller sees, in time order, up to STEP_CAP + 1."""
+        rows = await self._ch.query_all(_SESSION_EVENTS_SQL, _session_params(q), settings=_FINAL)
+        return [
+            HookEventRow(
+                ts=as_aware_utc(r["ts"]),
+                namespace=r["namespace"],
+                client=r["client"],
+                actor=r["actor"],
+                event_id=r["event_key"],
+                tool=r["tool"],
+                path=r["path"],
+                start_line=int(r["start_line"]),
+                end_line=int(r["end_line"]),
+                decision=r["decision_name"],
+                reason=r["reason"],
+                follow=r["follow_name"],
+                follows_event=r["follows_event"],
+                follows_trace=r["follows_trace"],
+                answer_op=r["answer_op"],
+                answer_tool=r["answer_tool"],
+                trace_run_id=r["trace_run_id"],
+                redacted=bool(r["redacted"]),
+            )
+            for r in rows
+        ]
+
+    async def session_traces(self, q: SessionQuery) -> list[CodeCallRow]:
+        """The session's code calls the caller sees, in time order, up to STEP_CAP + 1."""
+        rows = await self._ch.query_all(_SESSION_TRACES_SQL, _session_params(q), settings=_REPORT)
+        return [_call_row(r) for r in rows]
+
+    async def unattributed_calls(
+        self,
+        org: str,
+        *,
+        first: datetime,
+        last: datetime,
+        namespaces: list[str],
+        actors: list[str],
+        admin_ns: list[str],
+        own: list[str],
+    ) -> list[CodeCallRow]:
+        """Up to LANE_CAP + 1 code calls on `namespaces` by one of `actors` that named no
+        session, from `first` to `last` (whole seconds, both kept), not the dashboard's:
+        those on `admin_ns` or by one of `own` only."""
+        params = {
+            "org": org,
+            "first_s": first.replace(microsecond=0),
+            "last_s": last.replace(microsecond=0),
+            "lane_ns": namespaces,
+            "lane_actors": actors,
+            "admin_ns": admin_ns,
+            "own": own,
+        }
+        rows = await self._ch.query_all(_UNATTRIBUTED_SQL, params, settings=_REPORT)
+        return [_call_row(r) for r in rows]
 
     async def _count(self, sql: str, params: dict[str, Any], column: str) -> int:
         rows = await self._ch.query_all(sql, params, settings=_REPORT)
