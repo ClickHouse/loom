@@ -19,7 +19,6 @@ from server.core import pg, pg_lease
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, PreconditionFailedError
-from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.naming import named
 from server.core.vectors import codes_state
@@ -901,7 +900,7 @@ async def _update_live_row(
                 # A refusal leaves no audit row, so it carries no hash of a `high` row.
                 current_sha256=""
                 if head.sensitivity == "high"
-                else served_content_sha256(head.value),
+                else row_content_hash(head),
             )
         if pipeline:
             _refuse_stood_behind(head)
