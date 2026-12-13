@@ -110,14 +110,16 @@ class BundleReadsMixin(CodeRepoBase):
         prefix: str,
         base: str,
         indexed: tuple[str, ...],
+        max_file_bytes: int,
         limit: int = 200,
     ) -> tuple[list[dict[str, Any]], dict[str, int]]:
         """(children, totals): the estimated tokens of every live source file under
         `prefix` whole, summed per child directory of `base` (`base` itself for the files
         directly in it), most tokens first, and `scope_files`, `scope_tokens`,
-        `widest_path` (the longest path's `bundle.escaped_len`) and `children_total` over
-        all of them. A file costs `bundle.file_cost_estimate`, its rates and constants
-        passed in, so the statement and the planner agree."""
+        `widest_path` (the longest path's `bundle.escaped_len`), `unreadable_files` (those
+        a bundle does not read whole: no blob id, past `max_file_bytes`, or a notebook)
+        and `children_total` over all of them. A file costs `bundle.file_cost_estimate`,
+        its rates and constants passed in, so the statement and the planner agree."""
         exts, rates = rate_table()
         rows = await self._ch.query_all(
             f"""
@@ -125,6 +127,7 @@ class BundleReadsMixin(CodeRepoBase):
                    sum(files) OVER () AS scope_files,
                    sum(tokens) OVER () AS scope_tokens,
                    max(widest) OVER () AS widest_path,
+                   sum(unreadable) OVER () AS unreadable_files,
                    count() OVER () AS children_total
             FROM (
                 SELECT
@@ -139,9 +142,12 @@ class BundleReadsMixin(CodeRepoBase):
                         + intDiv(lengthUTF8(path) + {{header_chars:UInt32}}, 4) + 1) AS tokens,
                     max(lengthUTF8(path) + countMatches(path, {{to_two:String}})
                         + 5 * (lengthUTF8(path) - countMatches(path, {{short:String}}))
-                        + 6 * countMatches(path, {{astral:String}})) AS widest
+                        + 6 * countMatches(path, {{astral:String}})) AS widest,
+                    countIf(blob_sha = '' OR size_bytes > {{max_file_bytes:UInt64}}
+                            OR endsWith(lower(path), '.ipynb')) AS unreadable
                 FROM (
-                    SELECT path, size_bytes, substring(path, length({{base:String}}) + 1) AS rel
+                    SELECT path, size_bytes, blob_sha,
+                           substring(path, length({{base:String}}) + 1) AS rel
                     FROM loom.code_files FINAL
                     WHERE org = {{org:String}} AND namespace = {{ns:String}}
                       AND startsWith(path, {{prefix:String}})
@@ -169,12 +175,19 @@ class BundleReadsMixin(CodeRepoBase):
                 "to_two": ESCAPES_TO_TWO_RE,
                 "short": ESCAPES_SHORT_RE,
                 "astral": ASTRAL_RE,
+                "max_file_bytes": max_file_bytes,
                 "limit": limit,
             },
         )
         totals = {
             key: int(rows[0][key]) if rows else 0
-            for key in ("scope_files", "scope_tokens", "widest_path", "children_total")
+            for key in (
+                "scope_files",
+                "scope_tokens",
+                "widest_path",
+                "unreadable_files",
+                "children_total",
+            )
         }
         children = [
             {"dir": str(r["child"]), "files": int(r["files"]), "tokens": int(r["tokens"])}

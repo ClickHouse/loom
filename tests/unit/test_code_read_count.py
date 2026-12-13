@@ -15,7 +15,8 @@ from server.code.domain import bundle, units
 from server.code.domain.extract.lang_reference import REFERENCE_LANG
 from server.code.domain.units import CHARS_PER_TOKEN, rate_table
 from server.core.errors import ValidationError
-from tests.unit.test_code_read_bundle import HEAD, Env, World, install
+from server.settings import settings
+from tests.unit.test_code_read_bundle import HEAD, Env, World, install, py_file
 
 NAMES = [
     "a.py",
@@ -208,6 +209,50 @@ def test_fits_agrees_with_the_bundle_at_the_edge(
         assert (outcome == "whole") is counts.fits, size
         seen.add(outcome)
     assert seen == outcomes[mcp]
+
+
+@pytest.mark.parametrize("mcp", [False, True])
+def test_fits_agrees_with_the_bundle_beside_files_without_chunks(
+    monkeypatch: pytest.MonkeyPatch, mcp: bool
+) -> None:
+    # An empty `__init__.py` and a declared-only generated file (its declarations, no
+    # chunks) are read whole as any other file.
+    seen = set()
+    for size in range(1_000, 2_400, 23):
+        world = World()
+        _scope(world, 2, 3, size)
+        world.add("s/__init__.py", "", chunks=0)
+        text, units_ = py_file(["a", "b"])
+        world.add("s/c000/types_pb2.py", text, units=units_, chunks=0)
+        env = install(monkeypatch, world)
+        args = {"mcp": mcp, "prefix": "s/", "token_budget": 4_000}
+        counts = env.call(**args, count_only=True).counts
+        assert counts is not None
+        outcome = _outcome(env, **args)
+        assert (outcome == "whole") is counts.fits, size
+        seen.add(outcome)
+    assert seen == BOTH
+
+
+@pytest.mark.parametrize("unreadable", ["notebook", "past_the_cap", "without_a_blob"])
+def test_a_file_no_bundle_reads_whole_never_fits(
+    monkeypatch: pytest.MonkeyPatch, unreadable: str
+) -> None:
+    world = World()
+    _scope(world, 1, 2, 300)
+    if unreadable == "notebook":
+        world.add("s/c000/Run.IPYNB", '{"cells": []}\n')
+    elif unreadable == "past_the_cap":  # the cap lowered after the file was indexed
+        monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 1_000)
+        world.add("s/c000/big.py", "x" * 1_500 + "\n")
+    else:  # a row written before blob ids were recorded
+        world.add("s/c000/old.py", "x = 1\n")
+        world.files["s/c000/old.py"]["blob_sha"] = ""
+    env = install(monkeypatch, world)
+    counts = env.call(prefix="s/", count_only=True).counts
+    assert counts is not None and counts.fits is False
+    assert counts.total_tokens < 4_000  # every file whole would fit the default budget
+    assert _outcome(env, prefix="s/") == "partial"
 
 
 def test_a_scope_past_2000_files_never_fits(monkeypatch: pytest.MonkeyPatch) -> None:

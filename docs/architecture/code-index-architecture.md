@@ -1018,8 +1018,12 @@ plans and fits it without I/O; `server/code/store/index/bundle.py` holds its sta
   names the file it stopped at; later files have no outline. Outlines and units are
   built from the rows in a worker thread, as the plan and the exact pass are. A file
   larger than `code_ingest_max_file_bytes` is never read whole: the read stops at the
-  first blob past that cap, so the plan gives such a file its outline. Without a
-  mirror, the bundle holds outlines only.
+  first blob past that cap, so the plan gives such a file its outline. A notebook is not
+  read either: its lines in the index are those of its code cells, not of its bytes.
+  Every other file with a blob id is read, whatever its chunks: the chunker keeps no run
+  under 40 characters, so an empty `__init__.py` or an `x = 1` module has none, and a
+  generated file declared without its text has none either. Without a mirror, the
+  bundle holds outlines only.
 - **Budget.** The default is 16,000 estimated tokens; HTTP, the SDK and the primer take up
   to 64,000, filled whole. Over MCP the budget is capped at 20,000 and filled to 85 %, and
   the effective budget is at most 12,000, so the reply stays under the 48,000 characters
@@ -1034,9 +1038,12 @@ plans and fits it without I/O; `server/code/store/index/bundle.py` holds its sta
   450 characters), so they agree on the estimate. The room a bundle keeps for its own
   fields is costed from what a count reads too: the longest summary a scope of that many
   files and tokens can carry with its longest JSON-escaped path, each number at the
-  transport's largest budget. So `fits` is false exactly when a bundle at that budget is
-  refused. The count measures the longest path in SQL from three RE2 classes over its
-  code points (`bundle.ESCAPES_TO_TWO_RE`, `ESCAPES_SHORT_RE`, `ASTRAL_RE`). The exact
+  transport's largest budget. So a count's `fits` is false whenever a bundle at that
+  budget would be refused. The statement also counts the files a bundle does not read
+  whole (no blob id, past the cap, a notebook); any one of them makes `fits` false, as
+  the bundle is then never every file whole. The count measures the longest path in SQL
+  from three RE2 classes over its code points (`bundle.ESCAPES_TO_TWO_RE`,
+  `ESCAPES_SHORT_RE`, `ASTRAL_RE`). The exact
   pass measures the escaped text, in which a tab, newline, quote or backslash takes 2
   characters and a non-ASCII character 6, so a file that escapes past 1.08 can still come
   back as an outline when `fits` is true.
@@ -1045,7 +1052,11 @@ plans and fits it without I/O; `server/code/store/index/bundle.py` holds its sta
   bodies by fan-in, then a file whose whole text costs no more than its outline and
   bodies becomes `full`, and the bodies that still fit are added. A unit is an outermost
   function, method or fixture, so a nested body is never paid twice. Its fan-in is the
-  live call sites of every symbol id of its definition, both tiers.
+  live call sites of every symbol id of its definition, both tiers. The summary names as
+  the next call only a file the range read serves: one with chunks (the range read's
+  gate) whose blob was read when the plan asked for it, and none without a mirror. The
+  child directory it names has the most tokens left out for the budget; files left out
+  as unreadable do not count.
 - **Exact pass.** Once the sources are read, every line's JSON-escaped length (as
   `json.dumps` writes it, ASCII-escaped) is measured once. Escaping is per character, so a
   block's length is a sum of its lines' and no block is serialized while fitting. A

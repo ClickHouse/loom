@@ -486,11 +486,13 @@ sites the index records for the function. A file whose whole text costs no more 
 outline and bodies is sent whole. Files that do not fit are listed in `left_out` with
 their estimated tokens, and `left_out_count` counts all of them. Each block carries its
 indexed `blob`, and `local_note` says that files that differ locally from `as_of` must
-be read locally. The summary line says what was left out and names the next call: a
-`code.read` of the first outlined or left-out file by path, or the `prefix` of the child
-directory with the most left-out tokens. A bundle reads only as many declaration rows as
-its budget could carry outline lines; when a scope has more, the summary names the file
-the rows stop at, and the files after it in path order have no outline.
+be read locally. The summary line says what was left out and names the next calls: a
+`code.read` of the first outlined or left-out file by path that a range read serves (one
+with indexed chunks, whose source the server holds), and the `prefix` of the child
+directory with the most tokens left out for the budget. A bundle reads only as many
+declaration rows as its budget could carry outline lines; when a scope has more, the
+summary names the file the rows stop at, and the files after it in path order have no
+outline.
 
 The default budget is 16,000 tokens; HTTP takes up to 64,000. Over MCP the budget is
 capped at 20,000 and filled to 85 %, never past 12,000, so the reply stays under the
@@ -501,16 +503,20 @@ against o200k_base, and `tokenizer` says that other tokenizers count differently
 `count_only=true` returns `counts` instead: the scope's estimated tokens in total and
 per child directory, most first (up to 200), and `fits`, whether every file whole fits
 the effective budget (`token_budget` × 0.85 over MCP, at most 12,000) by its size
-estimate. A bundle then reads each file whole when the server holds its source, though a
-file whose JSON-escaped text runs longer than the estimate (tabs, quotes, non-ASCII) can
-still come back as an outline. A budget too small for a bundle's own fields (its summary
-at its longest for the scope's file count and longest path, `as_of`, room for left-out
-rows) is refused with a 422 that names the least budget with room for them, and `fits`
-is false at that budget. A scope of more than 2,000 files answers with its counts
-and an empty bundle (and `fits` false): read a child directory. Vendored, generated and
-excluded paths are never indexed, so no bundle holds them; expected-output fixtures are
-counted in the summary and left out. A bundle carries no lessons. On a server without a
-mirror of the repository, a bundle holds outlines only and says so.
+estimate. A bundle reads every indexed file whole, an empty one included, except a
+notebook (its outline) and a file larger than `code_ingest_max_file_bytes`; while the
+scope holds either, `fits` is false. A bundle then reads each file whole when the server
+holds its source, though a file whose JSON-escaped text runs longer than the estimate
+(tabs, quotes, non-ASCII) can still come back as an outline. A budget too small for a
+bundle's own fields (its summary at its longest for the scope's file count and longest
+path, `as_of`, room for left-out rows) is refused with a 422 that names the least budget
+with room for them, and `fits` is false at any budget the bundle refuses. A scope of
+more than 2,000 files answers with its counts and an empty bundle (and `fits` false):
+read a child directory. Vendored and excluded paths are never indexed, so no bundle
+holds them; a generated file, whose declarations the index holds without its text, is
+read as any other file. Expected-output fixtures are counted in the summary and left
+out. A bundle carries no lessons. On a server without a mirror of the repository, a
+bundle holds outlines only and says so.
 
 A caller with a clock of its own passes `deadline_ms` to `code.grep` or `code.search`
 (clamped to 200–60000; 0 means none, and unset takes `LOOM_CODE_SEARCH_DEADLINE_MS`):

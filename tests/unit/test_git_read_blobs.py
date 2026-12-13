@@ -60,6 +60,13 @@ async def test_a_missing_id_is_none_and_the_rest_are_read(repo: Path) -> None:
     assert got == {absent: None, present: b"print('x')\n"}
 
 
+async def test_an_empty_blob_reads_as_no_bytes(repo: Path) -> None:
+    # An empty `__init__.py`, which a bundle sends whole.
+    empty, after = _blob(repo, b""), _blob(repo, b"x = 1\n")
+    got = await gitrepo.read_blobs(str(repo), [empty, after], max_bytes_each=100, max_total=100)
+    assert got == {empty: b"", after: b"x = 1\n"}
+
+
 async def test_a_blob_over_its_cap_ends_the_read(repo: Path) -> None:
     small, big, after = (_blob(repo, data) for data in (b"a\n", b"b" * 500, b"c\n"))
     got = await gitrepo.read_blobs(

@@ -595,7 +595,13 @@ async def _bundle(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, ["src/a.py", "src/b.py"], kinds=OUTLINE_DEFAULT_KINDS, max_rows=8_726
     )
     await repo.prefix_token_counts(
-        ORG, NS, prefix=prefix, base=base_dir(prefix), indexed=indexed, limit=200
+        ORG,
+        NS,
+        prefix=prefix,
+        base=base_dir(prefix),
+        indexed=indexed,
+        max_file_bytes=8_000_000,
+        limit=200,
     )
 
 

@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.code.app import read_bundle
 from server.code.domain import bundle
 from server.code.domain.units import reply_chars
 from server.code.store.index import CodeRepo
@@ -26,6 +27,7 @@ from tests.integration._resources import unique_org
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("ch_target_required")]
 
 HEAD = "e" * 40
+_CAP = 8_000_000  # the per-file read cap, past every seeded file
 
 
 def _files(dirs: int, per_dir: int, functions: int) -> tuple[list[dict], list[dict]]:
@@ -70,13 +72,15 @@ async def _seed(org: str, namespace: str, files: list[dict], symbols: list[dict]
             [
                 build_row(
                     "code_files",
-                    org=org,
-                    namespace=namespace,
-                    lang="python",
-                    chunk_count=1,
-                    indexed_commit=HEAD,
-                    blob_sha=f"{n:040x}",
-                    **f,
+                    **{
+                        "org": org,
+                        "namespace": namespace,
+                        "lang": "python",
+                        "chunk_count": 1,
+                        "indexed_commit": HEAD,
+                        "blob_sha": f"{n:040x}",
+                        **f,
+                    },
                 )
                 for n, f in enumerate(files, 1)
             ],
@@ -228,7 +232,12 @@ async def test_the_scope_reads_keep_to_the_entrys_indexed_prefixes() -> None:
         )
         assert [r["path"] for r in rows] == kept and totals["scope_files"] == len(kept)
         children, totals = await repo.prefix_token_counts(
-            org, namespace, prefix="pkg/", base="pkg/", indexed=("pkg/d1/",)
+            org,
+            namespace,
+            prefix="pkg/",
+            base="pkg/",
+            indexed=("pkg/d1/",),
+            max_file_bytes=_CAP,
         )
     assert children == [
         {
@@ -242,6 +251,31 @@ async def test_the_scope_reads_keep_to_the_entrys_indexed_prefixes() -> None:
         }
     ]
     assert totals["scope_files"] == len(kept)
+
+
+async def test_a_count_finds_the_files_no_bundle_reads_whole() -> None:
+    # A notebook in any case, a file past the cap and a row without a blob id; an empty
+    # file without chunks is read whole. The statement counts as the bundle reads a row.
+    org, namespace = unique_org("read-count-unreadable"), "code-bundle"
+    cap = 5_000  # below _CAP: the statement takes the cap it is given
+    files = [
+        {"path": "ok/a.py", "size_bytes": 100, "loc": 4},
+        {"path": "ok/__init__.py", "size_bytes": 0, "loc": 1, "chunk_count": 0},
+        {"path": "ok/at_cap.py", "size_bytes": cap, "loc": 4},
+        {"path": "nb/Run.IPYNB", "size_bytes": 100, "loc": 4},
+        {"path": "big/data.py", "size_bytes": cap + 1, "loc": 4},
+        {"path": "old/x.py", "size_bytes": 100, "loc": 4, "blob_sha": ""},
+    ]
+    await _seed(org, namespace, files, [])
+    async with _repo() as repo:
+        for prefix, unreadable in (("ok/", 0), ("nb/", 1), ("big/", 1), ("old/", 1), ("", 3)):
+            _, totals = await repo.prefix_token_counts(
+                org, namespace, prefix=prefix, base=prefix, indexed=(), max_file_bytes=cap
+            )
+            assert totals["unreadable_files"] == unreadable, prefix
+        rows, _ = await repo.files_under_prefix(org, namespace, prefix="", indexed=(), limit=10)
+    unread = sorted(r["path"] for r in rows if not read_bundle._file_plan(r, cap).readable)
+    assert unread == ["big/data.py", "nb/Run.IPYNB", "old/x.py"]
 
 
 # Each kind of character JSON escapes differently: a quote, a backslash, \b \f \n \r \t (2
@@ -271,10 +305,12 @@ async def test_a_count_measures_the_longest_path_as_a_bundle_escapes_it() -> Non
         for f in files:
             directory = f["path"][:4]
             _, totals = await repo.prefix_token_counts(
-                org, namespace, prefix=directory, base=directory, indexed=()
+                org, namespace, prefix=directory, base=directory, indexed=(), max_file_bytes=_CAP
             )
             assert totals["widest_path"] == bundle.escaped_len(f["path"]), f["path"]
-        _, totals = await repo.prefix_token_counts(org, namespace, prefix="", base="", indexed=())
+        _, totals = await repo.prefix_token_counts(
+            org, namespace, prefix="", base="", indexed=(), max_file_bytes=_CAP
+        )
     assert totals["widest_path"] == max(bundle.escaped_len(f["path"]) for f in files)
 
 

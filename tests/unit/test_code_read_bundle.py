@@ -18,7 +18,7 @@ from hypothesis import strategies as st
 from pydantic import ValidationError as ModelValidationError
 
 from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
-from server.code.api.models_read import CodeReadInput, CodeReadOutput
+from server.code.api.models_read import CodeReadInput, CodeReadOutput, CountBlock
 from server.code.app import commit_cache, read, read_bundle, result_lessons
 from server.code.app.index import gitrepo
 from server.code.domain import bundle
@@ -165,10 +165,20 @@ class FakeRepo:
             row["call_sites"] += self.w.calls.get(sid, 0)
         return out
 
-    async def prefix_token_counts(self, org, ns, *, prefix, base, indexed, limit=200):
+    async def prefix_token_counts(
+        self, org, ns, *, prefix, base, indexed, max_file_bytes, limit=200
+    ):
         self.w.indexed.append(indexed)
         sums: dict[str, list[int]] = {}
         sources = [f for f in self._live(prefix) if f["lang"] != REFERENCE_LANG]
+        # As the statement: no blob id, past the cap, or a notebook (any case).
+        unreadable = [
+            f
+            for f in sources
+            if not f["blob_sha"]
+            or f["size_bytes"] > max_file_bytes
+            or f["path"].lower().endswith(".ipynb")
+        ]
         for f in sources:
             row = sums.setdefault(bundle.child_of(base, f["path"]), [0, 0])
             row[0] += 1
@@ -181,6 +191,7 @@ class FakeRepo:
             "scope_files": sum(c["files"] for c in children),
             "scope_tokens": sum(c["tokens"] for c in children),
             "widest_path": max((bundle.escaped_len(f["path"]) for f in sources), default=0),
+            "unreadable_files": len(unreadable),
             "children_total": len(children),
         }
         return children[:limit], totals
@@ -309,6 +320,26 @@ def test_a_scope_under_budget_is_every_file_whole(env: Env) -> None:
     assert trace["returned_paths"] == sorted(texts)
 
 
+def test_a_file_without_chunks_is_read_whole(env: Env) -> None:
+    # The chunker keeps no run under 40 characters, so an empty `__init__.py` and an
+    # `x = 1` module index no chunk; their blobs are read as any other.
+    texts = {"pkg/__init__.py": "", "pkg/const.py": "x = 1\n"}
+    for path, text in texts.items():
+        env.world.add(path, text, chunks=0)
+    text, units = py_file(["f"])
+    env.world.add("pkg/a.py", text, units=units)
+    texts["pkg/a.py"] = text
+    out = env.call(prefix="pkg/")
+    assert out.bundle is not None
+    assert [(f.path, f.mode, f.text) for f in out.bundle.files] == [
+        (p, "full", t) for p, t in sorted(texts.items())
+    ]
+    assert out.bundle.left_out == [] and out.bundle.left_out_count == 0
+    assert "every file in full; 0 left out" in out.bundle.summary
+    counts = env.call(prefix="pkg/", count_only=True).counts
+    assert counts is not None and counts.fits is True
+
+
 def test_a_file_outside_the_entrys_prefixes_is_left_out_of_the_bundle(
     monkeypatch: pytest.MonkeyPatch, env: Env
 ) -> None:
@@ -420,6 +451,25 @@ def test_left_out_rows_give_path_tokens_and_reason(env: Env) -> None:
     assert most == "lib/sub2/"
     assert f'prefix="{most}" (count_only=true sizes them)' in summary
     assert f"{out.bundle.left_out_count:,} left out" in summary
+
+
+def test_the_next_call_names_only_a_file_the_range_read_serves(env: Env) -> None:
+    # An empty `__init__.py` has no chunks, so the range read does not serve it; a
+    # declared-only generated file has its declarations and no chunks either.
+    over_budget_world(env.world)
+    env.world.add("pkg/__init__.py", "", chunks=0)
+    text, units = py_file([f"g{i}" for i in range(12)], body=30, width=40)
+    env.world.add("pkg/0/gen_pb2.py", text, units=units, chunks=0)
+    out = env.call(prefix="pkg/", token_budget=2_500)
+    assert out.bundle is not None
+    assert out.bundle.left_out_count == len(out.bundle.left_out)  # every row shown
+    modes = {f.path: f.mode for f in out.bundle.files}
+    assert modes["pkg/0/gen_pb2.py"] == "outline" and "pkg/__init__.py" not in modes
+    named = [p for p, m in modes.items() if m == "outline"]
+    named += [r.path for r in out.bundle.left_out]
+    first = min(p for p in named if env.world.files[p]["chunk_count"])
+    assert "pkg/0/gen_pb2.py" < "pkg/__init__.py" < first  # both would sort first
+    assert f'code.read path="{first}" with start_line and end_line' in out.bundle.summary
 
 
 def test_numbers_carry_thousands_separators_and_the_whole_summary_fits_its_reserve() -> None:
@@ -778,13 +828,24 @@ def test_plan_and_fit_run_off_the_event_loop(monkeypatch: pytest.MonkeyPatch, en
     assert ran == ["_outline_files", "plan", "fit"]
 
 
-def test_the_skeleton_at_its_widest_bounds_any_smaller_total(env: Env) -> None:
-    budget = bundle.budget_for(None, mcp=True)
-    reads = read_bundle._Reads(FakeRepo(env.world), "org", "ns", "", budget, 250)  # type: ignore[arg-type]
-    widest = reads.skeleton(bundle=reads._bundle_block("s"))
-    for total in (0, 9, 999, budget.effective - 1, budget.effective):
-        block = reads._bundle_block("s").model_copy(update={"total_tokens": total})
-        assert reads.skeleton(bundle=block) <= widest
+@pytest.mark.parametrize(("least", "most", "mcp"), [(500, 64_000, False), (500, 20_000, True)])
+def test_the_skeleton_costs_the_same_at_every_budget_of_a_transport(
+    env: Env, least: int, most: int, mcp: bool
+) -> None:
+    # What `minimum_budget` relies on: the least budget it names for the reply's own
+    # fields costs them as the budget it was named at did.
+    def skeletons(token_budget: int) -> list[tuple[int, int]]:
+        budget = bundle.budget_for(token_budget, mcp=mcp)
+        reads = read_bundle._Reads(FakeRepo(env.world), "org", "ns", "src/", budget, 250)  # type: ignore[arg-type]
+        block = reads._bundle_block("src/: a summary")
+        counts = CountBlock(total_tokens=9_999, files=12, budget=budget.budget, fits=False)
+        return [
+            reads.skeleton(bundle=block),
+            reads.skeleton(counts=counts),
+            reads.skeleton(bundle=block, counts=counts),
+        ]
+
+    assert skeletons(least) == skeletons(most)
 
 
 # ---- sources
@@ -869,11 +930,16 @@ def test_a_blob_that_is_not_utf8_is_kept(env: Env) -> None:
 
 def test_a_file_without_source_or_outline_is_left_out_as_unreadable(env: Env) -> None:
     env.world.add("ok.py", "x = 1\n")
-    env.world.add("data.bin", b"\x00\x01", chunks=0)
+    env.world.add("a/run.ipynb", '{"cells": []}\n')  # a notebook is never read whole
     out = env.call(prefix="")
     assert out.bundle is not None
     assert [f.path for f in out.bundle.files] == ["ok.py"]
-    assert [(r.path, r.reason) for r in out.bundle.left_out] == [("data.bin", "unreadable")]
+    assert [(r.path, r.reason) for r in out.bundle.left_out] == [("a/run.ipynb", "unreadable")]
+    # Nothing a later read serves: neither the notebook nor its directory is named.
+    assert "code.read path=" not in out.bundle.summary
+    assert "prefix=" not in out.bundle.summary
+    counts = env.call(prefix="", count_only=True).counts
+    assert counts is not None and counts.fits is False
 
 
 def test_a_file_past_the_read_cap_is_an_outline_and_the_rest_are_read(

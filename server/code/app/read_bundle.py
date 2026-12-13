@@ -25,13 +25,14 @@ from server.code.app.index.mirrors import history_dir, present_dir
 from server.code.app.spans import code_span, set_code_span_attributes
 from server.code.app.stable_head import at_stable_head
 from server.code.domain import bundle
-from server.code.domain.bundle import Budget, FilePlan
+from server.code.domain.bundle import TRANSPORT_ALLOWANCE, Budget, FilePlan, largest_budget
 from server.code.domain.extract.py_notebooks import is_notebook_path
 from server.code.domain.index.graph_stamp import graph_stamp
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.spread import round_robin_by_file
 from server.code.domain.units import estimate_json_tokens, reply_chars
 from server.code.store.index import CodeRepo
+from server.code.store.index.edges import CALLER_COUNT_IDS_MAX
 from server.code.store.index.symbol_rank import collapse_outline_rows
 from server.code.store.index.symbols import FUNCTION_KINDS
 from server.core.errors import LoomServerError, NotFoundError, ValidationError
@@ -51,8 +52,6 @@ _COUNT_L1: TtlCache[tuple[str, str, str, str], str] = TtlCache(
 )
 BUNDLE_CACHE = CommitCache("read_bundle", version=1, l1=_BUNDLE_L1)
 COUNT_CACHE = CommitCache("read_count", version=1, l1=_COUNT_L1)
-# The caller reads at most this many ids per statement (`CodeRepo.caller_counts`).
-_FAN_IN_IDS = 800
 
 
 def normalize_prefix(prefix: str) -> str:
@@ -65,6 +64,33 @@ def normalize_prefix(prefix: str) -> str:
     if p and ("\0" in p or not _safe_path(p.removesuffix("/"))):
         raise ValidationError("prefix must be a repository-relative path")
     return p
+
+
+def _read_cap() -> int:
+    """The most bytes a bundle reads of one file: `read_blobs` ends its read at the first
+    blob past this, so no such file is read."""
+    return min(
+        settings.code_ingest_max_file_bytes or gitrepo.SOURCE_BYTES_PER_REQUEST,
+        gitrepo.SOURCE_BYTES_PER_REQUEST,
+    )
+
+
+def _file_plan(row: dict[str, Any], cap: int) -> FilePlan:
+    """A file row as the plan reads it. Readable when `read_blobs` serves its blob: an id
+    within `cap` bytes, not a notebook, whose lines in the index are its code cells, not
+    its bytes (`prefix_token_counts` counts the files that are not). Chunks do not
+    matter: an empty `__init__.py` has none. The range read also needs them, so only a
+    readable file with chunks is named as the next call."""
+    path = row["path"]
+    readable = bool(row["blob_sha"]) and row["size_bytes"] <= cap and not is_notebook_path(path)
+    return FilePlan(
+        path=path,
+        blob=row["blob_sha"],
+        size_bytes=row["size_bytes"],
+        loc=row["loc"],
+        readable=readable,
+        ranged=readable and row["chunk_count"] > 0,
+    )
 
 
 def _empty_scope(prefix: str) -> NotFoundError:
@@ -214,23 +240,27 @@ class _Reads:
         self.cfg = repo_for_namespace(org, ns)
         self.indexed: tuple[str, ...] = self.cfg.path_prefixes if self.cfg is not None else ()
 
-    def skeleton(self, **block: BundleBlock | CountBlock | None) -> tuple[int, int]:
+    def skeleton(
+        self, *, bundle: BundleBlock | None = None, counts: CountBlock | None = None
+    ) -> tuple[int, int]:
         """(tokens, characters) of the reply without its files, left-out rows or
-        children: `block` is the bundle (`bundle=`) or counts (`counts=`) block, costed
-        with the numbers of the transport's largest budget so it costs the same at every
-        budget (`bundle.largest_budget`), with the notes this build has recorded, the
+        children: its `bundle` and `counts` blocks, each costed with the numbers of the
+        transport's largest budget (its budget, and a bundle's total) so it costs the same
+        at every budget (`largest_budget`), with the notes this build has recorded, the
         request's reserve and the transport's allowance."""
-        largest = bundle.largest_budget(self.budget)
-        at_largest: dict[str, Any] = {
-            name: _at_budget(b, largest) for name, b in block.items() if b is not None
-        }
-        dumped = degradations.on_response(
-            CodeReadOutput(
-                results=[], as_of={}, trace_run_id=new_trace_run_id(), **at_largest
-            ).model_dump(mode="json")
+        largest = largest_budget(self.budget)
+        if bundle is not None:
+            bundle = bundle.model_copy(
+                update={"budget": largest.budget, "total_tokens": largest.effective}
+            )
+        if counts is not None:
+            counts = counts.model_copy(update={"budget": largest.budget})
+        reply = CodeReadOutput(
+            results=[], as_of={}, trace_run_id=new_trace_run_id(), bundle=bundle, counts=counts
         )
+        dumped = degradations.on_response(reply.model_dump(mode="json"))
         reserve = self.reserve
-        tokens = estimate_json_tokens(dumped) + math.ceil(reserve / 4) + bundle.TRANSPORT_ALLOWANCE
+        tokens = estimate_json_tokens(dumped) + math.ceil(reserve / 4) + TRANSPORT_ALLOWANCE
         return tokens, reply_chars(dumped) + reserve
 
     def _bundle_block(self, summary: str, left_out_count: int = 0) -> BundleBlock:
@@ -280,6 +310,7 @@ class _Reads:
                 prefix=self.prefix,
                 base=bundle.base_dir(self.prefix),
                 indexed=self.indexed,
+                max_file_bytes=_read_cap(),
                 limit=bundle.CHILDREN_MAX,
             )
         if not children:
@@ -311,11 +342,16 @@ class _Reads:
 
     def _fits(self, totals: dict[str, int]) -> bool:
         """Whether a bundle at this budget is every file whole by the estimate: the scope
-        within BUNDLE_MAX_FILES files (a larger one is answered with counts), every file
-        whole within the budget beside the summary of every file whole, and the room a
-        bundle needs for its own fields at their widest, without which it is refused."""
+        within BUNDLE_MAX_FILES files (a larger one is answered with counts), each file one
+        a bundle reads (`_file_plan`), every file whole within the budget beside the
+        summary of every file whole, and the room a bundle needs for its own fields at
+        their widest, without which it is refused."""
         b, files, tokens = self.budget, totals["scope_files"], totals["scope_tokens"]
-        if files > bundle.BUNDLE_MAX_FILES or tokens + self._whole_reserve() > b.effective:
+        if (
+            totals["unreadable_files"]
+            or files > bundle.BUNDLE_MAX_FILES
+            or tokens + self._whole_reserve() > b.effective
+        ):
             return False
         bound = self._bound(files, tokens, totals["widest_path"])
         return not bundle.minimum_budget(b, *self.skeleton(bundle=bound))
@@ -335,26 +371,8 @@ class _Reads:
             raise _empty_scope(self.prefix)
         if len(rows) > bundle.BUNDLE_MAX_FILES:
             return await self._over_max(totals["scope_files"])
-        # `read_blobs` ends its read at the first blob past this, so no such file is read.
-        cap = min(
-            settings.code_ingest_max_file_bytes or gitrepo.SOURCE_BYTES_PER_REQUEST,
-            gitrepo.SOURCE_BYTES_PER_REQUEST,
-        )
-        files = [
-            FilePlan(
-                path=r["path"],
-                blob=r["blob_sha"],
-                size_bytes=r["size_bytes"],
-                loc=r["loc"],
-                readable=bool(
-                    r["chunk_count"] > 0
-                    and r["blob_sha"]
-                    and r["size_bytes"] <= cap
-                    and not is_notebook_path(r["path"])
-                ),
-            )
-            for r in rows
-        ]
+        cap = _read_cap()
+        files = [_file_plan(r, cap) for r in rows]
         capped = await self._outlines(files)
         counted = await self._fan_in(files)
         git_dir = await present_dir(self.cfg)
@@ -436,7 +454,7 @@ class _Reads:
         chosen = round_robin_by_file(units, lambda u: u.path)[: bundle.FAN_IN_UNITS_MAX]
         batches: list[dict[str, str]] = [{}]
         for u in chosen:
-            if len(batches[-1]) + len(u.ids) > _FAN_IN_IDS:
+            if len(batches[-1]) + len(u.ids) > CALLER_COUNT_IDS_MAX:
                 batches.append({})
             batches[-1].update(dict.fromkeys(u.ids, u.key))
         gate = asyncio.Semaphore(4)
@@ -451,7 +469,7 @@ class _Reads:
                     return
             sites.update({key: c["call_sites"] for key, c in counts.items()})
 
-        with code_span("bundle.fan_in", units=len(chosen)):
+        with code_span("bundle.fan_in"):
             await asyncio.gather(*(read(d) for d in batches if d))
         bundle.with_fan_in(files, sites)
         return (len(chosen), len(units)) if len(chosen) < len(units) else (0, 0)
@@ -493,13 +511,6 @@ class _Reads:
                 f.text = raw.decode("utf-8")
             except UnicodeDecodeError:
                 continue
-
-
-def _at_budget(block: BundleBlock | CountBlock, b: Budget) -> BundleBlock | CountBlock:
-    """`block` with the numbers it carries at budget `b`: its budget, and a bundle's total."""
-    if isinstance(block, BundleBlock):
-        return block.model_copy(update={"budget": b.budget, "total_tokens": b.effective})
-    return block.model_copy(update={"budget": b.budget})
 
 
 def _outline_files(files: list[FilePlan], raw: dict[str, list[dict[str, Any]]]) -> None:

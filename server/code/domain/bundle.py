@@ -210,8 +210,8 @@ class FilePlan:
     blob: str
     size_bytes: int
     loc: int
-    # indexed source a bundle may read: chunks, a blob id, within the per-file read cap, not
-    # a fixture or notebook
+    # its blob is one a bundle reads whole: an id within the per-file read cap, not a
+    # notebook
     readable: bool
     outline: list[str] = field(default_factory=list)  # `outline_line`s, source order
     units: list[Unit] = field(default_factory=list)
@@ -220,6 +220,9 @@ class FilePlan:
     bodies: list[Unit] = field(default_factory=list)
     text: str | None = None  # the blob, when read
     reason: Reason = "budget"
+    # `code.read` serves its lines by range: readable, with chunks (the range read's gate),
+    # and read when the plan asked for it. Only such a file is named as the next call.
+    ranged: bool = False
 
     @cached_property
     def outline_len(self) -> int:
@@ -383,13 +386,14 @@ def summary(
     child: str,
 ) -> str:
     """The bundle's first line: what it holds against the budget, what was left out
-    and why, and the next call for what it does not carry. `first` is the first outlined
-    or left-out file by path ('' when every file is whole); `child` the child directory
-    with the most left-out tokens ('' when none sits below one)."""
+    and why, and the next calls for what it does not carry. `first` is the first outlined
+    or left-out file by path that `code.read` serves by range and `child` the child
+    directory with the most tokens left out for the budget, each '' when there is none."""
     e = budget.effective
+    whole = not (outline or left)
     held = (
         "every file in full"
-        if not first
+        if whole
         else f"{full:,} full, {outline:,} outline with {bodies:,} bodies by fan-in"
     )
     text = (
@@ -404,17 +408,23 @@ def summary(
         text += "; source unread on this server: outlines only"
     if unread:
         text += f"; {unread:,} files with unreadable source as outlines"
-    if first:  # what qualifies the outlines and the next call; none when every file is whole
+    if not whole:  # what qualifies the outlines, and the next calls
         if scope.fan_in_units[0]:
             counted, every = scope.fan_in_units
             text += f"; fan-in read for {counted:,} of {every:,} units"
         if scope.outline_capped:
             text += f"; outline rows capped at {scope.outline_capped}, later files have none"
-        text += f'; for a file\'s body call code.read path="{first}" with start_line and end_line'
-        if child:
-            text += (
-                f', or read a child directory with prefix="{child}" (count_only=true sizes them)'
+        calls = []
+        if first:
+            calls.append(
+                f'for a file\'s body call code.read path="{first}" with start_line and end_line'
             )
+        if child:
+            calls.append(
+                f'read a child directory with prefix="{child}" (count_only=true sizes them)'
+            )
+        if calls:
+            text += "; " + ", or ".join(calls)
     return text + "."
 
 
@@ -554,6 +564,7 @@ class _LeftOut:
     def __init__(self, tokens: int, chars: int | None) -> None:
         self.room = (tokens, chars)
         self.paths: list[str] = []
+        self.files: dict[str, FilePlan] = {}
         # path -> row and its `json_lengths`
         self.rows: dict[str, tuple[dict[str, Any], tuple[int, int]]] = {}
         self.shown = self.tokens = self.chars = 0
@@ -565,6 +576,7 @@ class _LeftOut:
                 "tokens": file_cost_estimate(f.path, f.size_bytes),
                 "reason": f.reason,
             }
+            self.files[f.path] = f
             self.rows[f.path] = (row, json_lengths(row))
             bisect.insort(self.paths, f.path)
         tokens, chars = self.room
@@ -614,12 +626,12 @@ def fit(
 
 def _drop_unread(files: Sequence[FilePlan], scope: Scope) -> int:
     """A file the plan carries whole or with bodies whose text did not arrive keeps its
-    outline only (left out as unreadable without one); how many became outlines, unless no
-    mirror."""
+    outline only (left out as unreadable without one), and is not named as the next call:
+    the range read reads the same mirror. How many became outlines, unless no mirror."""
     unread = 0
     for f in files:
         if f.text is None and (f.mode == "full" or f.bodies):
-            f.bodies = []
+            f.bodies, f.ranged = [], False
             if f.outline:
                 f.mode = "outline"
                 unread += not scope.no_mirror
@@ -718,12 +730,17 @@ class _Reply:
             )
         left = self.left
         outlined = [r["path"] for r in out if r["mode"] == "outline"]
-        first = min(outlined + left.paths, default="")
+        # The next calls name only what a later read serves: a file the range read serves
+        # (none without a mirror), a child directory with files left out for the budget.
+        named = [p for p in outlined if self.blocks[p].f.ranged]
+        named += [p for p in left.paths if left.files[p].ranged]
+        first = "" if scope.no_mirror else min(named, default="")
         child_tokens: dict[str, int] = {}
         base = base_dir(scope.prefix)
         for path in left.paths:
-            if (c := child_of(base, path)) != base:
-                child_tokens[c] = child_tokens.get(c, 0) + left.rows[path][0]["tokens"]
+            row = left.rows[path][0]
+            if row["reason"] == "budget" and (c := child_of(base, path)) != base:
+                child_tokens[c] = child_tokens.get(c, 0) + row["tokens"]
         said = summary(
             scope,
             self.budget,
