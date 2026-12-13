@@ -145,14 +145,18 @@ supported client it finds. See [MCP clients](../features/integrations/mcp-client
 `loom init` saves the token to `~/.loom/token` and the server, org and namespace
 to `~/.loom/config.json`, the file the client commands and the plugin hooks read.
 
-`loom memory-search` prints each hit's key and excerpt. Under a definition whose name
+`loom memory-search` prints each hit's key and excerpt. The excerpt opens with the
+label `loom_search` prints for the hit, such as `(undecided, said=assistant)` for an idea
+nobody decided or `(out of date: PR #4127 merged 2026-12-09)`, and a section with a label
+opens with one legend line that explains it. Under a definition whose name
 another live definition of the namespace holds with different text it prints each
 other definition as an item with its own writer, `- [<other key> by=<writer>] <lead> <text>`,
 the text on one line cut at 160 characters. When a disputed definition's dispute object
 reads `incomplete`, the last printed of the definitions that share a key with it ends
 with `(disputed: the definitions of this name may not all be shown in full)`
 ([reading the memory section](../features/unified-search.md#reading-the-memory-section));
-`--json-agent` carries each hit's `use_guidance` as served.
+`--json-agent` carries each hit's `use_guidance` as served, `stage` and `said_by` on an
+undecided hit, and `event` on an out-of-date one.
 
 ### Re-embed after changing the embedder
 
@@ -414,7 +418,7 @@ python scripts/codegen/docs_reference.py
 | `loom lexical-postings-status` | Print the state of the postings (each chunk's stored term counts) of every namespace of an org, the largest first: none, filling or complete, the chunks with postings, the last check and a reset… | `--org`, `--namespace` |
 | `loom lexical-postings-reset` | Ask the postings worker to delete one namespace's postings and write them again from its chunks, after a suspected fault. | `--org`, `--namespace` |
 | `loom version` | Print installed Loom version. |  |
-| `loom install` | Wire Loom into a local AI client's config. | `--client`, `--server-url`, `--token`, `--name`, `--toolset`, `--dry-run`, `--force`, `--record-sessions` |
+| `loom install` | Wire Loom into a local AI client's config. | `--client`, `--hook`, `--remove`, `--server-url`, `--token`, `--name`, `--toolset`, `--dry-run`, `--force`, `--record-sessions` |
 | `loom demo` | The first five minutes: ingest this repo's AGENTS.md (or --file) into the knowledge plane the way `make ingest` does, ask it a question, and print the answer with its evidence rows. | `--file`, `--question`, `--tags`, `--base-url`, `--token`, `--org`, `--namespace`, `--root`, `--search-only` |
 | `loom init` | Create an identity on a Loom server. | `--agent`, `--server-url`, `--org`, `--purpose`, `--ttl-days`, `--token-path`, `--config-path`, `--no-files`, `--json` |
 | `loom ingest-transcript` | Import into Loom's conversation record the sessions coding tools keep on this machine, a transcript file, or a Claude or ChatGPT export .zip. | `--server-url`, `--token`, `--org`, `--namespace`, `--agent`, `--thread-id`, `--file`, `--discover`, `--project`, `--client`, `--undo`, `--newest`, `--retention-days`, `--list`, `--title`, `--since`, `--until`, `--select`, `--apply`, `--dry-run` |

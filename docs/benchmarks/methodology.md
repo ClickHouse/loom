@@ -417,6 +417,14 @@ bench-raw-vs-extracted` runs the stages ([running](./running.md#raw-sessions-vs-
 and `python -m bench.raw_sessions decide` reads their records against the
 [decision rows](#raw-sessions-vs-extracted-memory-decision-rows).
 
+The study is an internal decision tool, not a published comparison. One agent loop serves
+every arm, and one model (`--model`) is the agent, the judge and every server LLM role, so
+the judge grades its own model's answers; on LongMemEval the gate reads them through
+[judge calibration](#judge-calibration-on-longmemeval). That instrument chooses between
+Loom's own defaults; it does not rank Loom against other systems. Its numbers go to the
+pull request that acts on the decision rows and not to [results](./results.md), and its
+[coverage](./coverage.md) row stays Harness only.
+
 ### Fractional scores
 
 BEAM grades an answer by its rubric: each rubric item scores 1, 0.5 or 0, and the answer
@@ -513,7 +521,8 @@ change once the results are known.
 
 The Harbor corrections study (`corrections report`) reads these. Its verdicts come from
 `bench.session_ab.metric_verdicts` against `no-loom`. With one repository profile it
-prints `single repository: descriptive only` in place of any row.
+prints `single repository: descriptive only` in place of any row. Its numbers stay
+internal too and do not go to [results](./results.md).
 
 | Row                                                           | Condition                                                                                                                                            | What changes in Loom                                                                                                                      |
 | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |

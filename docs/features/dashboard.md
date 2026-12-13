@@ -696,6 +696,10 @@ on a row opens the memory. The count shows only where the checks ran:
 "Out of date (0)" means every repository the memories name is checked and none is out of
 date.
 
+In the header search, the Recall tab and **Why this result**, an out-of-date hit's suggested
+use names the event as well, such as "Suggested use: recheck source · Out of date: PR #4127
+merged {day}", in place of the bare reason "event recheck needed".
+
 ### Skills
 
 **Skills** (`/skills`) lists the [skills](skills.md) the server holds and the ones your
@@ -1245,8 +1249,8 @@ Each Library write of one document stores only over the document the person open
 
 An edit of details keeps the revision, so the guard does not see it. The list check sees
 an edit of the title or tags made before the dialog opened, but not an edit of the
-description alone, which the read of the document does not return; a save stores over an
-edit of details made after its dialog opened.
+description alone, which it does not compare; a save stores over an edit of details
+made after its dialog opened.
 
 When another write landed first, nothing is stored. The dialog keeps what was typed and
 says what is live now: its revision and when it was written, who wrote it when the
@@ -2208,6 +2212,15 @@ memories include it. A keep through your coding agent does not.": an administrat
 of a session memory another writer captured, as the person who claimed an agent sign-up
 keeps the agent's, and any keep with sign-in off.
 
+A proposal nobody decided ([stage and speaker](memory/extraction.md#stage-and-speaker))
+carries an **Undecided** badge under its key, with **said=assistant** beside it when the
+assistant alone said it, and its review shows the same as **Stage**. One line under the list
+says what the labels mean, in the server's words, and joins the parts a page Load more adds.
+A server a release behind sends no stage, and the tab shows no label. In a namespace that is
+the reader's own, a keep of a session memory that the assistant alone said, or that nobody
+decided, records it as the keeper's decision: its review and the accept plan say "Keeping
+this records it as your decision."
+
 The Proposals tab's toolbar lists the queue **Newest first** or **Oldest first**, the
 proposals that waited longest. It counts the list, and says which end it shows when the list
 is cut ("the oldest 100 of 140 proposals"). A server a release behind lists the newest first
@@ -2228,8 +2241,10 @@ decided from their own review. While rows are selected the toolbar holds **Rejec
   kept on each rejected fact, and rejects the rows as listed. Each row shows the hash its
   rejection sends, the one the list served, cut to 12 digits: the whole hash is its tooltip on
   hover and on keyboard focus, and **Copy** beside it copies the whole hash. A row the list
-  served no hash for shows none and is left out, with the reason. A rejection cannot be
-  undone: a rejected fact has to be proposed again.
+  served no hash for shows none and is left out, with the reason. The plan, like the
+  review's reason field, says that the tab cannot undo a rejection and that an API call puts
+  a rejected fact back in the queue (`memory.proposal_decide` with `decision` `reopen`, see
+  [proposals](memory/writing.md#proposals)).
 - **Accept…** takes at most 20 rows. Its plan reads each text whole and shows it with format
   and bidirectional control characters drawn as code points (`U+202E`), marks a proposal that
   lands in Conflicts when accepted, and leaves out, by name, a text it could not read. Each

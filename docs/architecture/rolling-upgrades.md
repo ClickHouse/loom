@@ -332,7 +332,12 @@ full stop covers it.
     bounded to the versions stamped before that census (rule 158). It touches nothing
     else:
     data written in the scope after the erasure finished, its links included, stays,
-    tombstoned by `memory.delete` or not.
+    tombstoned by `memory.delete` or not. Under the Postgres authority, N-1's erasure
+    also leaves N's rows of `loom.suite_revisions`, `loom.suite_result_sets` and
+    `loom.suite_drafts` (rule 252): for a namespace saga the command deletes, under each
+    namespace's suite lock, the Postgres suite rows with no ClickHouse twin of their id,
+    and refuses once a build that writes Postgres alone has booted
+    (`loom.suites_backfill.pg_only_since`).
 15. **A marker N writes in a column N-1 reads is not one N-1 reads as its own.** The
     conflict resolver's queue lives on `memory_embeddings.conflict_checked_at`, where an
     N-1 with the per-write judge on reads the epoch itself as a judgement it owes and
@@ -671,9 +676,16 @@ full stop covers it.
     revision alone, which also serves a refused writer's chunks of that revision until
     the source's next N write that inserts chunks (a delete, a metadata edit or a
     restore keeps the columns as they are). A head N-1 created holds none. N-1's
-    `knowledge.add` and `bulk_add` again keep the earlier version's chunks, which N does
-    not serve and retires at the source's next N write that inserts chunks. No gate
-    holds the rollout, and the mixed-version gate does not check this rule.
+    `knowledge.add` and `bulk_add` again keep the earlier version's chunks where N's
+    retire them: under the ClickHouse authority, and under the Postgres authority when
+    N-1 does not record a head's chunks. Under the Postgres authority N does not serve
+    the chunks N-1 kept. Under the ClickHouse authority N's search serves the newest
+    version among the passages it ranked (a search ordered by date or with
+    `known_as_of` excepted: [knowledge search](storage-authority.md#knowledge-search)),
+    so it returns the earlier version only for a query the newer one does not match, and
+    N-1's search returns both. Both versions' chunks stay stored until the source's next
+    N write that inserts chunks, which retires the earlier ones. No gate holds the
+    rollout, and the mixed-version gate does not check this rule.
 40. **Knowledge ingestion jobs** (`loom.knowledge_jobs`, Postgres migration
     `005_knowledge_jobs.sql`): under the Postgres authority N keeps each job in Postgres
     and projects each committed version into `loom.knowledge_ingestions`, best effort,
@@ -4891,6 +4903,59 @@ full stop covers it.
      dashboard. N-1's `knowledge.ingest` already applies the guard. An N-1 replica that
      predates `lines` answers the whole text, of which the dashboard reads only those
      four fields. A rollback serves N-1's dashboard, which sends no guard.
+
+251. **`knowledge.get` answers the description** (no migration): nothing is gated. N's
+     `knowledge.get` answers the document's `description` beside its title, tags and
+     metadata, so a read-modify-write loop sends it back and its `knowledge.upsert`, which
+     replaces the description whole, keeps it. N-1's answers none: a loop that read
+     through N-1 sends no description, and either build then stores the document without
+     one. A rollback stores nothing N-1 cannot read; the mixed-version gate does not check
+     this rule.
+
+252. **The regression suites in Postgres** (`loom.suite_revisions`,
+     `loom.suite_result_sets`, `loom.suite_drafts`, `loom.suites_backfill` and
+     `loom.suite_sends`, Postgres migration `037_suites.sql`; the `id` column of the three
+     ClickHouse suite tables, migration `221_knowledge_suite_ids.sql`): under the Postgres
+     authority, N commits every revision, result set and draft to both stores in one
+     Postgres transaction that holds the namespace's suite lock, with an `id` in both;
+     N-1 writes ClickHouse alone, with `id` `''`, and a publish on either build holds the
+     KeeperMap claim. N reads Postgres and N-1's ClickHouse rows stamped at or after the
+     backfill's boundary, which the `suites_backfill` worker moves as it copies N-1's
+     rows, so each build serves the other's writes. N never reads a ClickHouse row it
+     wrote itself, so a row whose Postgres commit was lost is served by N-1 alone, as a
+     lost reply's row is today, and N numbers a revision above every ClickHouse
+     revision so no number repeats where N-1 reads. N commits a send row before each
+     ClickHouse insert and deletes it in its commit; N's erasure waits out a live send
+     row before it deletes, so a write that ended without its commit cannot land a row
+     in an erased namespace. An erasure N-1 runs leaves N's Postgres rows (rule 14).
+     Under the ClickHouse authority N writes and reads ClickHouse alone, as N-1 does.
+     Under the Postgres authority the release after N reads and writes Postgres alone.
+     The three ClickHouse tables stay: the ClickHouse authority reads and writes them
+     alone. A rollback needs no step: ClickHouse stays written throughout N.
+     `tests/unit/test_suite_stores.py` checks the reads, writes and erasure, and
+     `tests/integration/test_suites_postgres.py` checks a write on N read by a
+     ClickHouse-only reader and an erasure racing a send; the mixed-version gate does
+     not check this rule.
+
+253. **Document marks and the anchor worker** (`loom.document_open_marks`,
+     `loom.document_marks` and `loom.document_mark_events`, migration
+     `222_document_marks.sql`; workers `code_doc_anchors` and
+     `code_doc_anchors_reconcile`): nothing is gated. N's writes close and open marks
+     under the source's claim, and N's workers follow each trunk's document anchors and
+     mark the sections whose code changed; N-1 neither reads nor writes the three tables,
+     and its document writes run no anchoring (rule 22). N's reconcile parses again each
+     document whose parse record is missing or behind its text, those N-1 wrote last
+     included, at the current indexed head: a re-parse of unchanged text raises and
+     closes nothing, and a text change only N-1 wrote closes its open parts
+     `text_changed` in its writer's name with channel `worker`. The cursors under the
+     `code_doc_anchors` state namespace of `loom.code_index_state` and the state keys
+     `doc_anchors_checked`, `doc_anchors_pass` and `doc_anchors_written` are N's alone. A
+     repository document N's mirror writes carries `repo_commit_changed` and
+     `repo_commit_author` metadata, which N-1's mirror writes lack: a mark closed by such
+     a write records no commit. N-1's erasure has no step for the three tables:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes them with
+     the parse records and anchors (rule 247). A rollback leaves the tables, which N-1
+     ignores; their open marks stay open until N runs again.
 
 ## What checks them
 

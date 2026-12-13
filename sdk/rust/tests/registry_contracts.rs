@@ -4293,6 +4293,11 @@ fn knowledge_get() {
         "knowledge.get:title"
     );
     assert_eq!(
+        encoded["description"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:description"
+    );
+    assert_eq!(
         encoded["content"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:content"
@@ -9784,6 +9789,40 @@ fn org_retention() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "org.retention:retention_applies_by"
     );
+}
+#[test]
+fn org_sso_set() {
+    let value: clickhouse_loom::OrgSsoSetInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgSsoSetOutput = serde_json::from_str("{\"org\":\"sample\",\"connections\":[],\"takes_effect_within_s\":1.0,\"connection_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn org_sso_get() {
+    let value: clickhouse_loom::OrgSsoGetInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgSsoOutput = serde_json::from_str(
+        "{\"org\":\"sample\",\"connections\":[],\"takes_effect_within_s\":1.0}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn org_sso_delete() {
+    let value: clickhouse_loom::OrgSsoDeleteInput =
+        serde_json::from_str("{\"org\":\"sample\",\"connection_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgSsoDeleteOutput =
+        serde_json::from_str("{\"deleted\":false,\"takes_effect_within_s\":1.0}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn facts_list() {

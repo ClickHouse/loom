@@ -618,6 +618,7 @@ async def test_conversation_repo_append_list_thread(
         role="user",
         content="hello",
         ts=datetime.now(UTC).replace(tzinfo=None),
+        writer="human:ana@example.com",
     )
     await conversation_repo.append(msg, ch=ch)
 
@@ -638,6 +639,12 @@ async def test_conversation_repo_append_list_thread(
     )
     assert len(msgs) >= 1
     assert msgs[-1].content == "hello"
+    # The writer reads back on one agent's read and on a read across agents, which
+    # conversation.get labels as each turn's `by`.
+    every_agent = await conversation_repo.list_thread(
+        org, ns, None, thread_id, reach=reach, ch=ch, limit=10
+    )
+    assert {m.writer for m in (*msgs, *every_agent)} == {"human:ana@example.com"}
 
     n = await conversation_repo.count_thread_msgs(org, ns, agent, thread_id, reach=reach, ch=ch)
     assert n >= 1

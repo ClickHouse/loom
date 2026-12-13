@@ -71,12 +71,18 @@ first read.
 
 The pass record holds `read`, `purged` and `kept` (versions), `postings_kept` (versions
 whose chunks went and whose postings and retirement rows stay), `deletes` (lists sent),
-`stopped` (`mutation`, `deletes`, `budget`, or empty) and `swept` (the walk reached the
-end).
+`stopped` (`mutation`, `deletes`, `budget`, or empty), `swept` (the walk reached the
+end) and `tombstones` (below).
+
+**Old tombstones.** In what is left of its budget the pass also purges, org by org, the
+keys of a document's parse records, anchors and open marks whose newest version is a
+tombstone older than seven days (`document_purge`), a page at a time from each table's
+cursor; each pass starts one org further on, and `tombstones` counts the keys purged.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import time
@@ -86,12 +92,15 @@ from datetime import datetime, timedelta
 from itertools import groupby
 from typing import Any
 
+from server.code.app.anchor_reads import Cursor
 from server.core import ch_params
 from server.core.ch import set_query_tag
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import record_bound_ns
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.app.restore import RESTORE_WINDOW
+from server.knowledge.domain.anchor_check import CURSOR_NS
+from server.knowledge.store import document_purge, documents
 from server.knowledge.store import retired_purge as store
 from server.knowledge.store.retired_purge import START, Key, Version
 from server.settings import settings
@@ -142,6 +151,8 @@ class Purged:
     stopped: str = ""
     # The walk reached the end of the retired versions.
     swept: bool = False
+    # Keys of the document-derived tables whose old tombstones went.
+    tombstones: int = 0
 
     def outcome(self) -> dict[str, Any]:
         return {
@@ -152,6 +163,7 @@ class Purged:
             "deletes": self.deletes,
             "stopped": self.stopped,
             "swept": self.swept,
+            "tombstones": self.tombstones,
         }
 
 
@@ -296,22 +308,59 @@ async def purge(
     return result
 
 
+_tombstone_turns = itertools.count()  # each pass's tombstone purge starts one org further on
+
+
+def _tombstone_cursor(table: str, org: str) -> Cursor[dict[str, Any]]:
+    """Where the purge of `org`'s old tombstones in `table` goes on from."""
+    return Cursor(f"purge/{table}/{org}", {}, namespace=CURSOR_NS)
+
+
+async def purge_document_tombstones(ch: _CHClient, *, until: float) -> int:
+    """Purge each org's old tombstones of the document-derived tables, a page at a time
+    from each table's cursor, until `until` (time.monotonic()), starting one org further
+    on each pass, so a budget that covers few orgs still reaches every one; the keys
+    purged. A table whose page comes back short starts over at its next turn."""
+    purged = 0
+    orgs = await documents.document_orgs(ch=ch)
+    first = next(_tombstone_turns) % max(1, len(orgs))
+    for org in orgs[first:] + orgs[:first]:
+        for table in document_purge.DOCUMENT_KEYS:
+            cursor = _tombstone_cursor(table, org)
+            held = await cursor.read()
+            start = after = tuple(held["after"]) if held.get("after") else None
+            while time.monotonic() < until:
+                pass_context.check_stop()
+                after, n = await document_purge.purge_page(org, table, after, ch=ch)
+                purged += n
+                if after is None:
+                    break
+            if after != start:
+                await (cursor.write({"after": list(after)}) if after else cursor.clear())
+            if time.monotonic() >= until:
+                return purged
+    return purged
+
+
 async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
     from server.workers.registry import pass_deadline_seconds
 
     set_query_tag(f"worker.{WORKER}")
     window_s = int(settings.knowledge_retired_version_purge_seconds)
+    until = time.monotonic() + pass_deadline_seconds(WORKER) * _BUDGET_SHARE
+    ch = ch or _default_client()
     with record_pass(WORKER) as rec:
         if not window_s:
             result = Purged(swept=True)  # every version is kept: no statement
         else:
             result = await purge(
-                ch or _default_client(),
+                ch,
                 now=naive_utc_now(),
                 window_s=window_s,
                 after=parse_cursor(pass_context.resume_cursor()),
-                seconds=pass_deadline_seconds(WORKER) * _BUDGET_SHARE,
+                seconds=until - time.monotonic(),
             )
+        result.tombstones = await purge_document_tombstones(ch, until=until)
         rec.outcome = result.outcome()
     # The walk starts over once it is done: the next pass's cutoff is later. The start
     # is a key too, never an empty cursor: a restarted process is handed the newest
@@ -319,12 +368,14 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
     pass_context.set_cursor(cursor_text(START if result.swept else result.after))
     if result.stopped in _OWN_BOUNDS:
         pass_context.mark_behind()
-    if result.purged:
+    if result.purged or result.tombstones:
         log.info(
-            "knowledge_retired_purge: %d retired versions purged, %d kept, stopped=%r",
+            "knowledge_retired_purge: %d retired versions purged, %d kept, stopped=%r;"
+            " %d tombstoned keys purged",
             result.purged,
             result.kept,
             result.stopped,
+            result.tombstones,
         )
     else:
         pass_context.mark_idle()

@@ -3979,6 +3979,7 @@ type ConversationDeleteOutput struct {
 type ConversationEntry struct {
 	MsgID     string                     `json:"msg_id"`
 	Agent     *string                    `json:"agent,omitempty"`
+	By        *string                    `json:"by,omitempty"`
 	Role      string                     `json:"role"`
 	Content   string                     `json:"content"`
 	Reasoning string                     `json:"reasoning"`
@@ -7484,6 +7485,7 @@ type KnowledgeGetOutput struct {
 	Found            bool                                 `json:"found"`
 	SourceURI        string                               `json:"source_uri"`
 	Title            Optional[string]                     `json:"title,omitempty"`
+	Description      Optional[string]                     `json:"description,omitempty"`
 	Content          Optional[string]                     `json:"content,omitempty"`
 	LineCount        Optional[int64]                      `json:"line_count,omitempty"`
 	Tags             Optional[[]string]                   `json:"tags,omitempty"`
@@ -14232,6 +14234,80 @@ type OrgSetRetentionInput struct {
 
 // OrgSetRetentionOutput is the response from org.set_retention.
 type OrgSetRetentionOutput = OrgRetentionOutput
+
+// OrgSsoConnection is a model used by Loom operations.
+type OrgSsoConnection struct {
+	ConnectionID     string   `json:"connection_id"`
+	Issuer           string   `json:"issuer"`
+	ClientID         string   `json:"client_id"`
+	EmailDomains     []string `json:"email_domains"`
+	JitRole          string   `json:"jit_role"`
+	AdminGroup       string   `json:"admin_group"`
+	Enabled          bool     `json:"enabled"`
+	Version          int64    `json:"version"`
+	Serving          bool     `json:"serving"`
+	NotServingReason string   `json:"not_serving_reason"`
+}
+
+// OrgSsoDeleteInput is the request to org.sso.delete.
+type OrgSsoDeleteInput struct {
+	Org          string `json:"org"`
+	ConnectionID string `json:"connection_id"`
+}
+
+// OrgSsoDeleteOutput is the response from org.sso.delete.
+type OrgSsoDeleteOutput struct {
+	IgnoredArgs        *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored           *bool              `json:"mirrored,omitempty"`
+	Degraded           *[]string          `json:"degraded,omitempty"`
+	Deleted            bool               `json:"deleted"`
+	TakesEffectWithinS float64            `json:"takes_effect_within_s"`
+}
+
+// OrgSsoGetInput is the request to org.sso.get.
+type OrgSsoGetInput struct {
+	Org string `json:"org"`
+}
+
+// OrgSsoGetOutput is the response from org.sso.get.
+type OrgSsoGetOutput = OrgSsoOutput
+
+// OrgSsoOutput is a model used by Loom operations.
+type OrgSsoOutput struct {
+	IgnoredArgs        *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored           *bool              `json:"mirrored,omitempty"`
+	Degraded           *[]string          `json:"degraded,omitempty"`
+	Org                string             `json:"org"`
+	Connections        []OrgSsoConnection `json:"connections"`
+	TakesEffectWithinS float64            `json:"takes_effect_within_s"`
+}
+
+// OrgSsoSetInput is the request to org.sso.set.
+type OrgSsoSetInput struct {
+	Org          string             `json:"org"`
+	ConnectionID *string            `json:"connection_id,omitempty"`
+	Issuer       Optional[string]   `json:"issuer,omitempty"`
+	ClientID     Optional[string]   `json:"client_id,omitempty"`
+	ClientSecret *string            `json:"client_secret,omitempty"`
+	EmailDomains Optional[[]string] `json:"email_domains,omitempty"`
+	JitRole      Optional[string]   `json:"jit_role,omitempty"`
+	AdminGroup   Optional[string]   `json:"admin_group,omitempty"`
+	Enabled      Optional[bool]     `json:"enabled,omitempty"`
+}
+
+// OrgSsoSetOutput is the response from org.sso.set.
+type OrgSsoSetOutput struct {
+	IgnoredArgs        *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored           *bool              `json:"mirrored,omitempty"`
+	Degraded           *[]string          `json:"degraded,omitempty"`
+	Org                string             `json:"org"`
+	Connections        []OrgSsoConnection `json:"connections"`
+	TakesEffectWithinS float64            `json:"takes_effect_within_s"`
+	ConnectionID       string             `json:"connection_id"`
+}
 
 // OrgUpdateInput is the request to org.update.
 type OrgUpdateInput struct {

@@ -23,7 +23,7 @@ from typing import Any, Literal
 
 from server.core import org_quota
 from server.core.ch import own_write_reads
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
 from server.core.hashing import sha256_document_text
 from server.core.logging_config import request_id_var
@@ -32,7 +32,13 @@ from server.core.shielded import shielded
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
 from server.knowledge.api.models_knowledge import KnowledgeRestoreInput, KnowledgeRestoreOutput
-from server.knowledge.app import chunk_writes, document_effects, document_gate, source_claims
+from server.knowledge.app import (
+    anchoring,
+    chunk_writes,
+    document_effects,
+    document_gate,
+    source_claims,
+)
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.store import blobs
@@ -240,9 +246,12 @@ async def _write_back(
             await chunk_writes.reset_after_erasure(org, ns)
         return _answer(doc, restored=False, reason="not_restorable")
     # Only once the restore stands: one taken back leaves the delete's records in place.
-    await document_effects.after_publish(
-        WriteContext.stored(row, route="knowledge.restore", actor=writer_actor(), prior=doc)
+    ctx = WriteContext.stored(row, route="knowledge.restore", actor=writer_actor(), prior=doc)
+    assert ctx.row is not None  # a stored write carries its row
+    await document_effects.guarded(
+        anchoring.revive(doc, ctx.row, actor=ctx.actor, at=naive_utc_now_ms()), ctx
     )
+    await document_effects.after_publish(ctx)
     return _answer(doc, restored=True, chunks_restored=live, original=original)
 
 

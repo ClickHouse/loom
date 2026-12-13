@@ -79,6 +79,12 @@ def _source_fields(source_link: str | None, source_modified_at: str | None) -> d
     return {name: value for name, value in given.items() if value}
 
 
+def _description(description: str | None) -> dict[str, str]:
+    """The `description` of a write, sent only when given; a document written without
+    one has none."""
+    return {} if description is None else {"description": description}
+
+
 def _guard(expected_revision: int | None) -> dict[str, int]:
     """The `expected_revision` of a write, sent only when given, so an unguarded write
     carries no field a server a release behind would name in `ignored_args`."""
@@ -119,13 +125,15 @@ class KnowledgeClient:
         *,
         source_uri: str,
         title: str = "",
+        description: str | None = None,
         tags: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         source_link: str | None = None,
         source_modified_at: str | None = None,
         expected_revision: int | None = None,
     ) -> dict[str, Any]:
-        """Add a document. `source_link` is an https link to where it came from;
+        """Add a document. `description` is stored with the title in each chunk's
+        context; `source_link` is an https link to where it came from;
         `source_modified_at` is when its source last changed, ISO 8601 with an offset.
         `expected_revision=0` stores only when no document is live at `source_uri`.
 
@@ -144,6 +152,7 @@ class KnowledgeClient:
                 "metadata": metadata or {},
             }
         )
+        payload.update(_description(description))
         payload.update(_source_fields(source_link, source_modified_at))
         payload.update(_guard(expected_revision))
         return await self._agent.transport.post("/v1/knowledge.add", payload)
@@ -192,6 +201,7 @@ class KnowledgeClient:
         *,
         source_uri: str,
         title: str = "",
+        description: str | None = None,
         tags: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         source_link: str | None = None,
@@ -200,11 +210,13 @@ class KnowledgeClient:
     ) -> dict[str, Any]:
         """Insert (or replace) content for a source_uri. Prior chunks are
         soft-superseded; search returns the latest content by default. The title,
-        tags, metadata, `source_link` and `source_modified_at` are replaced whole: an
-        upsert that omits the link or the date stores a document with none.
+        description, tags, metadata, `source_link` and `source_modified_at` are replaced
+        whole: an upsert that omits the description, the link or the date stores a
+        document with none.
 
         `expected_revision` stores only over that live revision: the `revision` your
-        `get` returned (0 creates only). `outcome` is as `add` answers it: on
+        `get` returned (0 creates only), sent with the `title`, `description`, `tags`
+        and `metadata` it answered to keep them. `outcome` is as `add` answers it: on
         `conflict` nothing was stored, so read the document again and redo the edit
         on it. Raises `OlderReplicaError` when the server that answered did not check
         `expected_revision`."""
@@ -218,6 +230,7 @@ class KnowledgeClient:
                 "metadata": metadata or {},
             }
         )
+        payload.update(_description(description))
         payload.update(_source_fields(source_link, source_modified_at))
         payload.update(_guard(expected_revision))
         return await self._agent.transport.post("/v1/knowledge.upsert", payload)

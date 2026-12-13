@@ -276,7 +276,9 @@ async def test_a_password_sign_in_is_issued_before_its_role_read(
     a removal it missed ends the token."""
     before = int(clock.now)
 
-    async def _checked(identifier: str, password: str, *, address: str = "") -> login.Identity:
+    async def _checked(
+        identifier: str, password: str, *, address: str = "", **kw: Any
+    ) -> login.Identity:
         clock.now += 3  # the password check
         return await login._with_restricted_grants(("ann", "acme", ["ann"], ["writer"]))
 
