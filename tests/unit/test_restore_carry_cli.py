@@ -35,7 +35,8 @@ def _iso(at: datetime) -> str:
 
 def _authority(ch: RecordingCH, deployment: str = DEPLOYMENT) -> RecordingCH:
     row = {"authority": "clickhouse", "epoch": 1, "deployment_id": deployment}
-    return ch.on("FROM loom.storage_authority", [row]).on("FROM loom.worker_status", [{"n": 0}])
+    ch.on("FROM loom.storage_authority", [row]).on("FROM loom.worker_status", [{"n": 0}])
+    return ch.on("HAVING last_stopped = 0", [])  # no process beats
 
 
 @pytest.fixture(autouse=True)
@@ -66,7 +67,7 @@ def _instances(ch: RecordingCH, older_build: timedelta | None = None) -> Recordi
     receipts' migration `older_build` ago, by default none ever (the epoch)."""
     age = older_build if older_build is not None else datetime.now(UTC) - EPOCH
     row = {"newest_age_ms": age // timedelta(milliseconds=1), "live": 0}
-    return ch.on("FROM loom.instances", [row])
+    return ch.on("WHERE schema_version <", [row])
 
 
 def _store(
@@ -829,7 +830,8 @@ def test_a_rerun_that_does_not_complete_fails_its_entry(
         (DEPLOYMENT, NOW + timedelta(seconds=1), "", "is later than the record's export"),
         (DEPLOYMENT, NOW - timedelta(days=90), "", "--past-erasure-window"),
         (DEPLOYMENT, POINT, "recent", "a worker reported a pass within two workers-lease"),
-        (DEPLOYMENT, POINT, "unread", "the workers' last passes could not be read"),
+        (DEPLOYMENT, POINT, "unread", "the workers' last passes or the processes' heartbeats"),
+        (DEPLOYMENT, POINT, "serving", "these processes beat within the live window: blue"),
     ],
 )
 def test_the_apply_refuses_what_it_cannot_run(
@@ -841,6 +843,7 @@ def test_the_apply_refuses_what_it_cannot_run(
     offline: str,
     why: str,
 ) -> None:
+    from server.core import instances
     from server.knowledge.store import connected_accounts
 
     copy = _Copy(monkeypatch, _copy())
@@ -848,9 +851,13 @@ def test_the_apply_refuses_what_it_cannot_run(
     async def workers_recent(ch: Any = None) -> int:
         if offline == "unread":
             raise RuntimeError("worker_status unread")
-        return 1 if offline else 0
+        return 1 if offline == "recent" else 0
+
+    async def read_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return [{"label": "blue", "instance_id": "i-1"}] if offline == "serving" else []
 
     monkeypatch.setattr(connected_accounts, "restore_workers_recent", workers_recent)
+    monkeypatch.setattr(instances, "read_live", read_live)
     path = _record(tmp_path, _delete(AFTER), deployment=deployment)
     copy.heads = {"k1": _head(1)}
     assert _run(path, apply=True, ch=copy.ch, point=point) == 2
@@ -1618,11 +1625,19 @@ def test_a_dry_run_lists_a_second_delete_of_a_key_as_the_apply_would(
 def test_the_export_refuses_while_a_worker_runs(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A removal made between the export and the stop would be lost with the restore."""
-    ch = RecordingCH().on("FROM loom.worker_status", [{"n": 1}])
+    """A removal made between the export and the stop would be lost with the restore. A
+    server with its workers off reports no pass: its heartbeat refuses the export."""
+    ch = RecordingCH().on("FROM loom.worker_status", [{"n": 1}]).on("last_stopped = 0", [])
     out = tmp_path / "carry.jsonl"
     assert asyncio.run(restore_carry.export(ch, out)) == 2
     assert not out.exists() and "a worker reported a pass" in capsys.readouterr().err
+    beats = [{"label": "blue", "instance_id": "i-1"}, {"label": "", "instance_id": "i-2"}]
+    ch = RecordingCH().on("FROM loom.worker_status", [{"n": 0}]).on("last_stopped = 0", beats)
+    assert asyncio.run(restore_carry.export(ch, out)) == 2
+    err = capsys.readouterr().err
+    assert not out.exists() and "these processes beat within the live window: blue, i-2" in err
+    (read,) = ch.statements("last_stopped = 0")
+    assert read.params["all_deployments"] is True
 
 
 def test_a_point_later_than_the_backup_is_refused_when_the_copy_lacks_an_erasure_it_skips(
@@ -1810,7 +1825,7 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     after = timedelta(seconds=instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S)
     cutover = exported - timedelta(days=2) + after
     assert datetime.fromisoformat(header["receipts_from"]) == cutover
-    (read,) = store.statements("FROM loom.instances")
+    (read,) = store.statements("WHERE schema_version <")
     assert read.params["migration"] == SESSION_RECEIPTS_MIGRATION
     # A store no older build ever ran on holds them all.
     fresh = tmp_path / "fresh.jsonl"

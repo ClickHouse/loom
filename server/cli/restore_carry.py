@@ -906,17 +906,26 @@ async def _apply_refusal(
 
 
 async def _workers_ran(ch: Any) -> str:
-    """Why the deployment may still be running, or ''."""
+    """Why the deployment may still be running, or ''. A server with its workers off
+    reports no pass and still takes writes: its heartbeat counts too."""
+    from server.core import instances
     from server.knowledge.store.connected_accounts import restore_workers_recent
 
     try:
         recent = await restore_workers_recent(ch=ch)
+        live = await instances.read_live(ch, all_deployments=True)
     except Exception:  # noqa: BLE001 — workers that cannot be read refuse the command
-        return "the workers' last passes could not be read"
+        return "the workers' last passes or the processes' heartbeats could not be read"
     if recent:
         return (
             "a worker reported a pass within two workers-lease terms "
             "(LOOM_SUPERVISOR_LEASE_TTL_S): stop every server and worker, then run again"
+        )
+    if live:
+        names = ", ".join(sorted(str(r["label"] or r["instance_id"]) for r in live))
+        return (
+            f"these processes beat within the live window: {names}; stop every server and "
+            "worker, then run again"
         )
     return ""
 

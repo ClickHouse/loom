@@ -627,7 +627,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
 
 - `loom restore-carry export --out <file>` reads the current store and writes a new file,
   readable by its owner only. It refuses while a worker reported a pass within two lease
-  terms, as the apply does, and while an erasure has not completed, an abandoned one
+  terms or a process's heartbeat is live (a server with its workers off reports no pass),
+  as the apply does, and while an erasure has not completed, an abandoned one
   included: start the deployment until the recovery worker completes a queued or running
   one, run a failed one with `loom erasure-re-verify --resume` until it completes, then
   stop the deployment and export again. The file holds every refusal fingerprint, the
@@ -688,7 +689,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   an entry a carried erasure removes as it would issue it; the apply runs the erasures
   first and skips it. The apply refuses a file of another deployment, one cut off or
   unread, a point later than the export, and a run while a worker reported a pass within
-  two lease terms (a minute by default). A point older than the erasures the file holds,
+  two lease terms (a minute by default) or a process's heartbeat is live. A point older than the erasures the file holds,
   than the session erasures the audit log kept, or than the last run of such an older
   build, is refused too;
   `--past-erasure-window` carries every other kind and the session erasures the ledger
@@ -726,9 +727,9 @@ refusal check leaves out: run the apply again then. A session's fences no write,
 session's turns are in the copy: the apply exits 3, and `erasure.request` for the
 session, sent as above, removes them. A session saga's row older than 6 days is left
 out, as every reader of the ledger leaves it. A session's erasure the apply runs again
-writes its ledger rows at the apply's time, which a later apply of the file reads for 6
-days: one later than that runs it again, which removes the turns written to the session
-in between.
+writes its ledger rows at the apply's time, which a later apply of the file reads until
+the ledger's TTL drops them, 7 days after the apply: one later than that runs it again,
+which removes the turns written to the session in between.
 
 A revocation that would leave a namespace no admin is refused when its other admin was
 granted after the backup: start the server with its workers off

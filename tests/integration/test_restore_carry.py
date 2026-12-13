@@ -134,6 +134,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.cli import restore_carry
+    from server.core import instances
     from server.knowledge.store import connected_accounts
     from server.memory.app import handlers
     from server.memory.domain.provenance import cli_actor, pipeline_actor
@@ -141,8 +142,12 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     async def no_worker_ran(ch: Any = None) -> int:
         return 0
 
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
     # The server under test is up, with its workers off; other tests' workers may report.
     monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
     # The bound on an erasure's ledger row landing after its completion, cut to a second:
     # an erasure completed a moment before the point is one the backup holds.
     monkeypatch.setattr(restore_carry, "margin", lambda: timedelta(seconds=1))
