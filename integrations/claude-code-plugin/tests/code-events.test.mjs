@@ -124,12 +124,12 @@ test("tokens a read puts into the context: a 300 KB file under each client's cap
   // Codex documents no cap: bytes/4, up to the most the server takes.
   assert.equal(estimateTokensRead({ bytes, lineCount: 3000, cap: CODEX_CAPS.shell }), 76800);
   assert.equal(estimateTokensRead({ bytes: 4 * TOKENS_MAX + 4, lineCount: 1, cap: CODEX_CAPS.shell }), TOKENS_MAX);
-  // Gemini CLI shows the first 2,000 lines of a read_file; OpenCode 2,000 lines and 50 KB of a read.
+  // Gemini CLI shows the first 2,000 lines of a read_file; OpenCode 2,000 lines and 50 KiB of a read.
   assert.equal(estimateTokensRead({ bytes, lineCount: 3000, cap: GEMINI_CAPS.read_file }), 51200);
   assert.equal(estimateTokensRead({ bytes, lineCount: 3000, offset: 2001, cap: GEMINI_CAPS.read_file }), 25600);
   assert.equal(estimateTokensRead({ bytes, lineCount: 3000, cap: OPENCODE_CAPS.read }), 12800);
   assert.equal(estimateTokensRead({ bytes, lineCount: 3000, offset: 1, limit: 100, cap: OPENCODE_CAPS.read }), 2560);
-  // OpenCode cuts a shell command's output to 2,000 lines and 50 KB too: a `cat` of the file,
+  // OpenCode cuts a shell command's output to 2,000 lines and 50 KiB too: a `cat` of the file,
   // and of an 18,000-byte file of 3,000 short lines, of which it shows 2,000.
   assert.equal(estimateTokensRead({ bytes, lineCount: 3000, cap: OPENCODE_CAPS.shell }), 12800);
   assert.equal(estimateTokensRead({ bytes: 18000, lineCount: 3000, cap: OPENCODE_CAPS.shell }), 3000);
@@ -587,21 +587,28 @@ test("the idle sweep never throws: with an unresolvable server it drops week-old
 });
 
 /** startInlineFlush of a copy of lib/code-events.mjs of its own, so the
- *  other tests keep the detached flusher, under mock interval timers:
- *  {events, dispose, tick}, `tick` the next minute's flush. It flushes again
- *  when the process runs out of work. */
+ *  other tests keep the detached flusher: {events, dispose, tick}, `tick` the
+ *  minute's flush, which the test runs in the interval's place. It flushes
+ *  again when the process runs out of work. */
 async function inProcess(t, copy) {
   const events = await import(`../lib/code-events.mjs?${copy}`);
-  t.mock.timers.enable({ apis: ["setInterval"] });
+  let unref = 0;
+  const every = t.mock.method(globalThis, "setInterval", () => ({ unref: () => void unref++ }));
   const once = t.mock.method(process, "once", () => process);
   const dispose = events.startInlineFlush();
+  every.mock.restore();
   once.mock.restore();
+  assert.deepEqual(
+    every.mock.calls.map((c) => c.arguments[1]),
+    [FLUSH_EVERY_MS],
+  );
+  assert.equal(unref, 1, "the minute's timer never holds the process");
   assert.deepEqual(
     once.mock.calls.map((c) => c.arguments),
     [["beforeExit", dispose]],
   );
   assert.equal(events.startInlineFlush(), dispose, "once per process");
-  return { events, dispose, tick: () => t.mock.timers.tick(FLUSH_EVERY_MS) };
+  return { events, dispose, tick: every.mock.calls[0].arguments[0] };
 }
 
 /** The hook-call headers of the requests `server` saw: none for a post that is the flusher's. */
@@ -685,7 +692,7 @@ test("in process, a dispose leaves the minute's flush running for a host that se
   }
 });
 
-test("in process, the dispose posts every spool in one flush whose posts wait 2 s each, so a server that never answers holds it once", async (t) => {
+test("in process, every post waits at most 2 s: a server that never answers holds the dispose for a minute's flush still running and for its own", async (t) => {
   const asked = [];
   const silent = http.createServer((req) => void asked.push(req.url));
   await new Promise((r) => silent.listen(0, "127.0.0.1", r));
@@ -693,27 +700,35 @@ test("in process, the dispose posts every spool in one flush whose posts wait 2 
   try {
     await inTmp(
       async ({ tmp }) => {
-        const { events, dispose } = await inProcess(t, "silent");
+        const { events, dispose, tick } = await inProcess(t, "silent");
+        const at = (session_id) => ({ ...CALL, session_id });
+        // s0 was posted a second before the others: a minute after theirs only s0 is due.
         const now = Date.now();
-        for (const session_id of ["s1", "s2"]) {
-          postedAt(tmp, now, SCOPE, { ...CALL, session_id }, url);
-          events.appendEvents(SCOPE, { ...CALL, session_id }, [event(now)], { tmp, now });
+        for (const session_id of ["s0", "s1", "s2"]) {
+          postedAt(tmp, session_id === "s0" ? now - 1000 : now, SCOPE, at(session_id), url);
+          events.appendEvents(SCOPE, at(session_id), [event(now)], { tmp, now });
         }
-        assert.equal(named(tmp, SPOOL_RE).length, 2);
+        assert.equal(named(tmp, SPOOL_RE).length, 3);
         const started = Date.now();
+        const clock = t.mock.method(Date, "now", () => now + FLUSH_EVERY_MS - 1);
+        tick();
+        clock.mock.restore();
+        // The host disposes the hook while the minute's post of s0 waits.
         await dispose();
-        // One post of 2 s, where a flush per spool waited 10 s for each.
+        // That post, then the dispose's first, of s0's retry file: 2 s each, where the minute's waited 10 s.
         const took = Date.now() - started;
-        assert.ok(took < 4000, String(took));
-        assert.deepEqual(asked, ["/v1/code.hook_events"]);
-        // That chunk waits in a retry file, and the other spool's lines are back in their spool.
+        assert.ok(took < 6000, String(took));
+        assert.deepEqual(asked, ["/v1/code.hook_events", "/v1/code.hook_events"]);
+        // s0's chunk waits in its retry file, and the other spools' lines are back in their spools.
         assert.deepEqual(
           linesOf(tmp, RETRY_RE).map((l) => l.session_id),
-          ["s1"],
+          ["s0"],
         );
         assert.deepEqual(
-          spoolLines(tmp).map((l) => l.session_id),
-          ["s2"],
+          spoolLines(tmp)
+            .map((l) => l.session_id)
+            .sort(),
+          ["s1", "s2"],
         );
       },
       { LOOM_BASE_URL: url },

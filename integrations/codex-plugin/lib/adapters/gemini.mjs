@@ -68,7 +68,7 @@ export function parse(payload) {
     client: CLIENT,
     session_id: sessionId,
     tool_use_id: crypto
-      .createHash("sha1")
+      .createHash("sha256")
       .update(JSON.stringify([sessionId, field(payload.timestamp), tool, input]))
       .digest("hex"),
     prompt_id: "",

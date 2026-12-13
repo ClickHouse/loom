@@ -1768,7 +1768,7 @@ adapter's `READ_CAPS` (Claude Code: a `Read` to 25,000 tokens, a whole `Read` of
 over 256 KB, which Claude Code refuses, to 100, and a `Bash` output to 30,000
 characters; Codex, Cursor and Copilot CLI document no cap; Gemini CLI: a `read_file` to
 its first 2,000 lines; OpenCode: a `read`, and a shell command's output, which it cuts to
-its first and last lines, to 2,000 lines and 50 KB, as recorded in
+its first and last lines, to 2,000 lines and 50 KiB, as recorded in
 `tests/fixtures/hook-clients/opencode/shell-output.json`).
 
 A call after an answer of the same session follows it, in this order:
@@ -1802,9 +1802,9 @@ starts OpenCode, not Node, the plugin posts the claims in OpenCode's process ins
 (`startInlineFlush`), one flush at a time, only while the code plane runs, naming no
 call, as the detached flusher does, and never awaited by a judged call: the spools it
 wrote are flushed when due each minute, and all of them when OpenCode disposes the plugin
-or its process runs out of work, each time in one flush. OpenCode's exit waits for the
-last one, so each of its posts waits at most 2 s. A line leaves the spool only once the
-server stored or refused it:
+or its process runs out of work, each time in one flush. OpenCode's exit waits for that
+flush and for any flush still running, so every post in OpenCode's process waits at most
+2 s. A line leaves the spool only once the server stored or refused it:
 
 | Answer of `code.hook_events` | The chunk                                                                                          |
 | ---------------------------- | -------------------------------------------------------------------------------------------------- |

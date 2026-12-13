@@ -18,7 +18,7 @@ export const ALLOW_OUTPUT = ALLOW_BY_CLIENT[CLIENT];
 export const SHELL_PREFIX = "Shell";
 
 /** What OpenCode shows of one call: a read returns at most 2,000 lines and
- *  50 KB, 12,800 tokens at 4 bytes a token (lib/code-events.mjs
+ *  50 KiB, 12,800 tokens at 4 bytes a token (lib/code-events.mjs
  *  estimateTokensRead), and so does a shell command, whose longer output
  *  OpenCode cuts to its first and last lines within those limits. */
 const SHOWN = Object.freeze({ lines: 2000, tokens: 12_800 });

@@ -14,18 +14,16 @@
 // process (startInlineFlush). Calls are judged one at a time, each once the
 // judge before it has finished, because lib/loom-client.mjs keeps the call a
 // judge's requests belong to in module state. No call waits past the entry's
-// deadline: one the policy has not judged by then runs, and one whose turn
-// comes after the policy's own deadline, JUDGE_MARGIN_MS earlier, is not
-// judged. An answer the policy has only after its deadline is recorded as
-// none in time, since the call may have run. Git calls are synchronous and
-// hold OpenCode's event loop while they run.
+// deadline, HOOK_DEADLINE_MS: one the policy has not judged by then runs, and
+// one whose turn comes after the policy's own deadline, JUDGE_MARGIN_MS
+// earlier, is not judged. An answer the policy has only after its deadline is
+// recorded as none in time, since the call may have run. Git calls are
+// synchronous and hold OpenCode's event loop while they run.
 
 import { READ_CAPS, SHELL_PREFIX, mcpTool, parse, reply } from "../lib/adapters/opencode.mjs";
+import { HOOK_DEADLINE_MS } from "../lib/code-contract.mjs";
 import { parseBashBulkSegments } from "../lib/shell-command.mjs";
 
-// As the entry's: a repository lookup the cache cannot answer can hold about
-// 3 s of it (LOOKUP_BOUND_MS, lib/code-policy.mjs), an answer what is left.
-const DEADLINE_MS = 4000;
 // The policy's deadline comes this much earlier, so that an answer it gives
 // by then reaches the call before the call stops waiting.
 const JUDGE_MARGIN_MS = 150;
@@ -70,7 +68,7 @@ export default {
       // own reads and greps renew the repository entry.
       if (call.kind === "shell" && !segments.length) return;
       if (offView(call).off) return;
-      const deadline = Date.now() + DEADLINE_MS;
+      const deadline = Date.now() + HOOK_DEADLINE_MS;
       const judgeCtx = {
         deadline: deadline - JUDGE_MARGIN_MS,
         segments,

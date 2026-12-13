@@ -986,8 +986,9 @@ in.
   minute after its last post, at Stop and SessionEnd unless the session is
   off the record, and once it has been idle ten minutes; under OpenCode,
   whose process.execPath is OpenCode, not Node, the plugin posts the spools
-  in OpenCode's own process instead (startInlineFlush), at its exit in one
-  flush whose posts wait at most 2 s each. A line leaves the
+  in OpenCode's own process instead (startInlineFlush), and all of them at
+  its exit in one flush; the exit waits for that flush and for any still
+  running, so every post there waits at most 2 s. A line leaves the
   spool only once the server stored or refused it: after a 404 the spool
   waits an hour, a chunk that got no answer, a 408, 429 or 5xx is posted
   again unchanged, and a line older than seven days is dropped. Under Codex,

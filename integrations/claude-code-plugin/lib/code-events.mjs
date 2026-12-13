@@ -78,9 +78,10 @@ const OLD_SERVER_MS = 60 * MINUTE_MS;
 // code.hook_events takes at most this many events per post.
 export const CHUNK_EVENTS = 200;
 const POST_TIMEOUT_MS = 10_000;
-// What one post of the inline flush at the host's exit may wait: the host's
-// exit waits for it. A post past it keeps its chunk for a retry.
-const EXIT_POST_TIMEOUT_MS = 2_000;
+// What one post of a flush in the host's process (startInlineFlush) may
+// wait: the host's exit waits for every such post still running. A post past
+// it keeps its chunk for a retry.
+const INLINE_POST_TIMEOUT_MS = 2_000;
 // The fields every line of one post shares, in the order of the group key.
 const GROUP = ["srv", "tid", "org", "namespace", "session_id", "client", "hook_version"];
 
@@ -221,14 +222,14 @@ let inline = null;
 /** Start the detached flusher on `claims`, or post them in this process
  *  after startInlineFlush, as the flusher's script and so naming none of the
  *  calls this process judges (asHookScript), each post there waiting at most
- *  `timeoutMs` (postClaims); true when it started. The flusher is given this
+ *  INLINE_POST_TIMEOUT_MS; true when it started. The flusher is given this
  *  hook's client, so it resolves the server this hook resolved. Either posts
  *  only while the code plane runs. A claim whose flusher never starts, or
  *  posts nothing, is taken over by a later sweep. */
-function startFlusher(claims, { tmp, spawn = spawnDetached, timeoutMs }) {
+function startFlusher(claims, { tmp, spawn = spawnDetached }) {
   if (!claims.length) return false;
   if (inline) {
-    const post = () => planeEnabled("code") && postClaims(claims, { tmp, timeoutMs });
+    const post = () => planeEnabled("code") && postClaims(claims, { tmp, timeoutMs: INLINE_POST_TIMEOUT_MS });
     inline.posts = inline.posts.then(() => asHookScript(FLUSHER, post)).catch(() => {});
     return true;
   }
@@ -238,9 +239,9 @@ function startFlusher(claims, { tmp, spawn = spawnDetached, timeoutMs }) {
 
 /** Claim `files`, spools in `tmp`, and flush them in one flush; nothing
  *  while the server answers 404. True when a flusher started. */
-function flushFiles(files, { tmp, now, spawn, timeoutMs }) {
+function flushFiles(files, { tmp, now, spawn }) {
   if (oldServer(resolveServerUrl(), tmp, now)) return false;
-  return startFlusher(files.map((file) => claim(file, tmp)).filter(Boolean), { tmp, spawn, timeoutMs });
+  return startFlusher(files.map((file) => claim(file, tmp)).filter(Boolean), { tmp, spawn });
 }
 
 /**
@@ -248,11 +249,12 @@ function flushFiles(files, { tmp, now, spawn, timeoutMs }) {
  * runs the hook in its own process (OpenCode), where process.execPath starts
  * the host, not the flusher. Every FLUSH_EVERY_MS the spools this process
  * wrote are flushed when due (claimDue), and all of them when the host
- * disposes the hook or its process runs out of work, each post then bounded
- * by EXIT_POST_TIMEOUT_MS. Returns that dispose, which resolves once the
- * posts settle and leaves the minute's flush running: its timer never holds
- * the process, and a host that sets the hook up again keeps it. Once per
- * process; a second call returns the first's.
+ * disposes the hook or its process runs out of work. Returns that dispose,
+ * which resolves once every post started so far settles, a flush already
+ * running included, each post waiting at most INLINE_POST_TIMEOUT_MS. It
+ * leaves the minute's flush running: its timer never holds the process, and a
+ * host that sets the hook up again keeps it. Once per process; a second call
+ * returns the first's.
  */
 export function startInlineFlush() {
   if (inline) return inline.dispose;
@@ -277,7 +279,7 @@ export function startInlineFlush() {
   };
   setInterval(() => each(flushDue), FLUSH_EVERY_MS).unref();
   const dispose = () => {
-    each((files, tmp) => flushFiles(files, { tmp, now: Date.now(), timeoutMs: EXIT_POST_TIMEOUT_MS }));
+    each((files, tmp) => flushFiles(files, { tmp, now: Date.now() }));
     return inline.posts;
   };
   inline = { spools, posts: Promise.resolve(), dispose };

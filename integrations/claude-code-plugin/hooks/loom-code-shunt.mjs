@@ -51,10 +51,11 @@
 // for Cursor, Copilot CLI and Gemini CLI), one `deny` whose reason carries the
 // index's answer, or the tool input replaced.
 // Whatever fails or hangs (the adapter's import, the payload, the policy), the
-// hook prints the allow output and exits 0 by DEADLINE_MS. This file and the
-// modules it imports statically import nothing that could fail or hang.
+// hook prints the allow output and exits 0 by HOOK_DEADLINE_MS. This file and
+// the modules it imports statically import nothing that could fail or hang.
 import fs from "node:fs";
 import { ALLOW_BY_CLIENT } from "../lib/allow-output.mjs";
+import { HOOK_DEADLINE_MS } from "../lib/code-contract.mjs";
 import { hookClient } from "../lib/hook-client.mjs";
 import { readStdinObject } from "../lib/hook-stdin.mjs";
 import { ghIssueSearchInCommand, parseBashBulkSegments } from "../lib/shell-command.mjs";
@@ -70,12 +71,6 @@ const ADAPTERS = Object.freeze({
 // (lib/tracker-shunt.mjs); in another client the command is judged as any other.
 const TRACKER_CLIENTS = new Set(["claude-code", "codex"]);
 const START = Date.now();
-// The whole hook, network included, ends within this, under the 5 s timeout
-// hooks.json gives each handler: a repository lookup the cache cannot answer
-// can hold about 3 s of it (code.repos gets LOOKUP_BOUND_MS, 2 s,
-// lib/code-policy.mjs), an answer what is left. Past it the call runs
-// unjudged.
-const DEADLINE_MS = 4000;
 const named = hookClient();
 const client = Object.hasOwn(ADAPTERS, named) ? named : "claude-code";
 const allow = ALLOW_BY_CLIENT[client] ?? "";
@@ -95,7 +90,7 @@ function finish(text) {
 process.stdout.on("error", () => process.exit(0));
 // Held, not unref'd: a module that stalls with nothing pending still ends in
 // the allow output rather than an exit with none.
-setTimeout(() => finish(allow), DEADLINE_MS);
+setTimeout(() => finish(allow), HOOK_DEADLINE_MS);
 
 /** Whether this process judges the call: the first of the processes started
  *  for it creates its claim file, keyed by session and tool call, and the
@@ -121,7 +116,7 @@ async function main() {
   const call = adapter.parse(payload);
   if (!call) return finish(adapter.ALLOW_OUTPUT);
   const ctx = {
-    deadline: START + DEADLINE_MS,
+    deadline: START + HOOK_DEADLINE_MS,
     segments: [],
     mcpTool: adapter.mcpTool,
     readCaps: adapter.READ_CAPS,

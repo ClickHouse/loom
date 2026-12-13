@@ -99,18 +99,18 @@ test("OpenCode's deny is the error the plugin throws; anything else lets the cal
   assert.equal(SHELL_PREFIX, "Shell");
 });
 
-test("what OpenCode shows of one read or shell command: 2,000 lines and 50 KB", () => {
+test("what OpenCode shows of one read or shell command: 2,000 lines and 50 KiB", () => {
   const shown = { lines: 2000, tokens: 12_800 };
   assert.deepEqual(READ_CAPS, { read: shown, shell: shown });
   assert.ok(Object.isFrozen(READ_CAPS) && Object.isFrozen(READ_CAPS.read) && Object.isFrozen(READ_CAPS.shell));
   const cap = READ_CAPS.read;
-  // A 300 KB file shows its first 50 KB however it is read.
+  // A 300 KiB file shows its first 50 KiB however it is read.
   assert.equal(estimateTokensRead({ bytes: 300 * 1024, lineCount: 1000, cap }), 12800);
   assert.equal(estimateTokensRead({ bytes: 300 * 1024, lineCount: 3000, offset: 1, limit: 2500, cap }), 12800);
-  // Short lines meet the line cap first: 2,000 of 10,000 lines of 8 KB.
+  // Short lines meet the line cap first: 2,000 of the 10,000 lines of an 80 KiB file.
   assert.equal(estimateTokensRead({ bytes: 80 * 1024, lineCount: 10000, cap }), 4096);
   // A shell `cat` is counted at what the recorded ones showed: the output's first and last
-  // lines, 2,000 lines or 50 KB in all, within 1%.
+  // lines, 2,000 lines or 50 KiB in all, within 1%.
   for (const { file, model_sees } of clientShellOutputs("opencode")) {
     const tokens = estimateTokensRead({ bytes: file.bytes, lineCount: file.lines, cap: READ_CAPS.shell });
     assert.ok(Math.abs(tokens - model_sees.bytes / 4) <= tokens / 100, `${tokens} for ${model_sees.bytes} bytes`);

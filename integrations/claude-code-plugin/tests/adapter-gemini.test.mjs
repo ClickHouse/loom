@@ -52,7 +52,7 @@ const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
 
 const callId = (p) =>
   crypto
-    .createHash("sha1")
+    .createHash("sha256")
     .update(JSON.stringify([p.session_id, p.timestamp, p.tool_name, p.tool_input]))
     .digest("hex");
 
