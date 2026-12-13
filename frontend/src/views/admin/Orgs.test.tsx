@@ -369,7 +369,7 @@ describe("Orgs", () => {
     expect(api.updateOrg.mock.calls[0]?.[0]).not.toHaveProperty("owner_claim");
   });
 
-  it("renames at the row's version, and after a stale version saves at the version read again", async () => {
+  it("saves a display name at the row's version, and after a stale version at the version read again", async () => {
     const stale = new ApiError({ status: 409, code: "PRECONDITION_FAILED", detail: { reason: "version" } });
     api.updateOrg.mockRejectedValueOnce(stale).mockImplementation(async (row: Org, change: object) => ({
       ...claimed(row),
@@ -393,5 +393,20 @@ describe("Orgs", () => {
       }),
     );
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Saved the display name of acme", "ok"));
+  });
+
+  it("closes as saved when the row read again after a stale version holds the name typed", async () => {
+    const stale = new ApiError({ status: 409, code: "PRECONDITION_FAILED", detail: { reason: "version" } });
+    api.updateOrg.mockRejectedValueOnce(stale);
+    api.getOrg.mockResolvedValue(org({ version: 5, display_name: "Acme Corp" }));
+    render(<Orgs />);
+    await menuOf("acme");
+    await userEvent.click(screen.getByRole("menuitem", { name: "Edit display name" }));
+    const dialog = await screen.findByRole("dialog", { name: "Display name of acme" });
+    fireEvent.change(within(dialog).getByLabelText("Display name"), { target: { value: "Acme Corp" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Display name of acme" })).toBeNull());
+    expect(toast).toHaveBeenCalledWith("Saved the display name of acme", "ok");
+    expect(api.updateOrg).toHaveBeenCalledTimes(1);
   });
 });

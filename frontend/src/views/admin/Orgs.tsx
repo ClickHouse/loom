@@ -70,10 +70,10 @@ const MENU = "Actions for ";
 const POLL_MS = 15_000;
 
 /** A row changed since it was read: org.update answers 409 PRECONDITION_FAILED with reason
- *  "version", or with none from a router. Its other reason, "state", refuses a deleting or
- *  deleted org, which the server's words say. */
+ *  "version". Its other reason here, "state", refuses a deleting or deleted org, which the
+ *  server's words say. */
 function staleVersion(e: unknown): boolean {
-  return e instanceof ApiError && e.code === "PRECONDITION_FAILED" && (e.detail.reason ?? "version") === "version";
+  return e instanceof ApiError && e.code === "PRECONDITION_FAILED" && e.detail.reason === "version";
 }
 
 function claimWords(o: Org): ReactNode {
@@ -107,9 +107,9 @@ function noDirectory(e: unknown): boolean {
 
 /**
  * A platform admin's org directory: every org of the deployment, with a router or without
- * one. An org is created here; renamed, suspended, reactivated or given a new owner claim at
- * its row's version; and deleted once suspended. The org ops need auth on, so the page and
- * its entry are a platform admin's on such a server alone.
+ * one. An org is created here; changed at its row's version (its display name edited, a new
+ * owner claim, a suspension or a reactivation); and deleted once suspended. The org ops
+ * need auth on, so only a platform admin on such a server sees the page and its entry.
  */
 export function Orgs() {
   const whoami = useStore((s) => s.whoami);
@@ -122,7 +122,7 @@ export function Orgs() {
   const [reads, setReads] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [dialog, setDialog] = useState<"create" | { rename: Org } | { remove: Org } | null>(null);
+  const [dialog, setDialog] = useState<"create" | { displayName: Org } | { remove: Org } | null>(null);
   // The one-time owner claim the server just answered: shown in its dialog, kept nowhere else.
   const [claim, setClaim] = useState<{ org: OrgClaimed; reissued: boolean } | null>(null);
   // The orgs this page deleted, read again until they are deleted.
@@ -333,7 +333,7 @@ export function Orgs() {
             const actions: RowMenuItem[] = [];
             if (o.state === "active" || o.state === "suspended") {
               actions.push(
-                { label: "Edit display name", icon: "pencil", onSelect: () => setDialog({ rename: o }) },
+                { label: "Edit display name", icon: "pencil", onSelect: () => setDialog({ displayName: o }) },
                 { label: "Issue owner claim", icon: "key", onSelect: () => void reissue(o) },
               );
             }
@@ -451,9 +451,9 @@ export function Orgs() {
           }}
         />
       )}
-      {dialog !== null && dialog !== "create" && "rename" in dialog && (
-        <RenameDialog
-          org={dialog.rename}
+      {dialog !== null && dialog !== "create" && "displayName" in dialog && (
+        <DisplayNameDialog
+          org={dialog.displayName}
           reread={reread}
           onClose={() => setDialog(null)}
           onSaved={(org) => {
@@ -539,7 +539,7 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
   );
 }
 
-function RenameDialog({
+function DisplayNameDialog({
   org,
   reread,
   onSaved,
@@ -565,6 +565,11 @@ function RenameDialog({
     } catch (e) {
       if (staleVersion(e)) {
         const fresh = await reread(row.name);
+        // Someone saved the same name meanwhile: nothing is left to save.
+        if (fresh?.display_name === shown) {
+          onSaved(fresh);
+          return;
+        }
         if (fresh) setRow(fresh);
         setError(
           fresh

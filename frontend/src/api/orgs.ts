@@ -1,7 +1,8 @@
 /**
  * The org directory (`org.*`, a platform admin's, on a server with auth on): the
- * deployment's orgs, each created, renamed, suspended, reactivated or deleted at its row's
- * version, with a router or without one (docs/architecture/cells.md, "The org directory").
+ * deployment's orgs, each created, changed at its row's version (its display name edited, a
+ * new owner claim, a suspension or a reactivation) and deleted once suspended, with a
+ * router or without one (docs/architecture/cells.md, "The org directory").
  */
 import { post } from "../api";
 

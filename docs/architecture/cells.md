@@ -1597,7 +1597,7 @@ row's version (its display name, a new owner claim, a suspension or a reactivati
 deletes a suspended one. The page and its entry show only to a token that wields
 `platform_admin` on a deployment that requires sign-in, since with auth off no org op runs
 ([the admin drawer](../features/dashboard.md#the-admin-drawer)). A Postgres deployment with
-no router, and a router cell other than the first, answer every org op 503
+no router, and a router cell other than the first, answer the page's org ops 503
 `ORG_REGISTRY_UNAVAILABLE`, so there the page says it has no org directory and offers no
 action.
 
