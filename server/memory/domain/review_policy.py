@@ -479,6 +479,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "code.calibrate",
             "code.coverage.unwatch",
             "code.coverage.watch",
+            "code.hook_events",
             "code.outcome",
             "code.refresh",
             "code.reindex",
