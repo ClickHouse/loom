@@ -30,8 +30,9 @@ the transport before it binds, so `session_id` is that rule's value or `-`.
 
 The declared values are the caller's word. They grant no permission and choose no tenant:
 a caller can label its own calls with any conversation or client, but not with another
-principal, because `actor` comes from the token. The call's span carries the same values
-as `gen_ai.conversation.id` and `loom.call.client`
+principal, because `actor` comes from the token. The call's span carries the declared
+conversation id as `gen_ai.conversation.id` and the declared client, as sent, as
+`loom.call.client`; the client the rules above derive is on the row only
 ([monitoring](../operations/monitoring.md)).
 
 A client that sends no conversation id leaves its calls unattributed: they keep their
