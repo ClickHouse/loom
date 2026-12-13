@@ -161,8 +161,19 @@ def test_the_user_list_asks_for_a_proposed_option_and_for_a_users_decision_of_on
     assert '"stage": "proposed"' in rules
     assert "accepts or rejects an option for the project" in rules
     assert '"do it now"' in rules and "is a decision: one fact citing that turn" in rules
+    # Putting an option off is no decision.
+    assert '"leave it for another day") decides nothing: the option stays proposed' in rules
     # The task-only sentence still follows the list: "for this spike" is no fact.
     assert rules.index('"stage": "proposed"') < rules.index("for this task alone")
+
+
+def test_the_stage_field_is_one_word_and_the_hedge_is_on_the_value() -> None:
+    """The model read "Its value is the option, then ' — floated by …'" as the stage's own
+    value and wrote the hedge there: the field now says it is the one word."""
+    schema = _CODING_SESSION_SYSTEM_PROMPT.partition("OUTPUT SCHEMA")[2]
+    field = " ".join(schema.partition('\n  "stage": ')[2].partition('\n  "')[0].split())
+    assert 'the one word "proposed" and nothing after it' in field
+    assert 'The fact\'s "value" is the option, then " — floated by the assistant"' in field
 
 
 def test_parse_reads_stage_in_any_case_and_nothing_else() -> None:
@@ -173,11 +184,60 @@ def test_parse_reads_stage_in_any_case_and_nothing_else() -> None:
 
     assert [stage_of(v) for v in ("proposed", " Proposed ", "PROPOSED")] == ["proposed"] * 3
     assert [stage_of(v) for v in ("decided", "", None, 1, ["proposed"])] == [""] * 5
+    # The first word decides: another word that starts with "propos" is no stage.
+    assert [stage_of(v) for v in ("proposal", "proposedly", "not proposed")] == [""] * 3
     (fact,) = _parse_fact_list(json.dumps({"facts": [{"key": "k", "value": "v"}]}))
     assert fact.stage == ""
 
 
 _OPTION = "Move CI caching to a Redis sidecar"
+
+
+@pytest.mark.parametrize(
+    ("stage", "stored"),
+    [
+        # Stages a model wrote after the prompt said "Its value is the option, then …".
+        (
+            "proposed — floated by the assistant; no user reply",
+            f"{_OPTION} — floated by the assistant; no user reply",
+        ),
+        (
+            "proposed — floated by the assistant; no user reply yet",
+            f"{_OPTION} — floated by the assistant; no user reply yet",
+        ),
+        (
+            "proposed — candidate names dump, export, snapshot floated by the user; the user"
+            " said to decide later with the team",
+            _OPTION,
+        ),
+        ("proposed", _OPTION),
+        ("Proposed", _OPTION),
+        ("proposed (floated by the user)", f"{_OPTION} — floated by the user"),
+        ("proposed: suggested by the assistant", f"{_OPTION} — floated by the assistant"),
+        ("proposed, maybe later", _OPTION),
+    ],
+)
+def test_parse_reads_a_stage_that_starts_with_proposed(stage: str, stored: str) -> None:
+    """A stage whose first word is "proposed" is "proposed". A hedge written after the
+    word moves onto the value in the canonical form; any other words after it are dropped."""
+    reply = {"facts": [{"key": "ci_cache", "value": _OPTION, "stage": stage}]}
+    (fact,) = _parse_fact_list(json.dumps(reply))
+    assert (fact.stage, fact.value) == ("proposed", stored)
+
+
+@pytest.mark.parametrize(
+    ("value", "stored"),
+    [
+        # A sentence's full stop does not stay between the option and the moved hedge.
+        (f"{_OPTION}.", f"{_OPTION} — floated by the assistant"),
+        # The value's own hedge wins over the stage's.
+        (f"{_OPTION}, suggested by the user", f"{_OPTION} — floated by the user"),
+    ],
+)
+def test_parse_moves_a_stage_hedge_onto_the_value(value: str, stored: str) -> None:
+    proposed = {"key": "ci_cache", "value": value, "stage": "proposed — floated by the assistant"}
+    (fact,) = _parse_fact_list(json.dumps({"facts": [proposed]}))
+    assert (fact.stage, fact.value) == ("proposed", stored)
 
 
 @pytest.mark.parametrize(

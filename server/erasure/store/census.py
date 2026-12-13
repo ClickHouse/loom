@@ -647,6 +647,25 @@ _CENSUS: tuple[Substrate, ...] = (
         "documents.tombstone",
     ),
     Substrate("loom.document_blobs", "1", None, "documents.tombstone", None, final=False),
+    # What Loom derives from a document's text: its sections, frontmatter properties and
+    # anchor warnings, and one row per anchor with the declaration as written. A user's
+    # keys go whole, so every version counts.
+    Substrate(
+        "loom.document_parses",
+        "1",
+        UID,
+        "living_documents.delete",
+        "living_documents.delete",
+        final=False,
+    ),
+    Substrate(
+        "loom.document_anchors",
+        "1",
+        UID,
+        "living_documents.delete",
+        "living_documents.delete",
+        final=False,
+    ),
     # Who uploaded each original: a user's rows go with their originals.
     Substrate(
         "loom.blob_uploads", "1", UID, "documents.tombstone", "documents.tombstone", final=False
@@ -1237,7 +1256,8 @@ def census_tables(scope_type: str) -> list[str]:
 # already. The link queue and the LLM cache are a week-long queue and cache, not ordered
 # by org; a code link goes with its loom.memory row, and so does an event ref; an upload
 # records who uploaded which original, and a usage event a request's use of a memory,
-# with no content.
+# with no content; a document's anchors go with its loom.documents row (and are ordered
+# by code namespace).
 _BESIDE_OTHER_ROWS = frozenset(
     {
         "loom.memory_code_link_queue",
@@ -1246,6 +1266,7 @@ _BESIDE_OTHER_ROWS = frozenset(
         "loom.memory_event_refs",
         "loom.blob_uploads",
         "loom.memory_usage_events",
+        "loom.document_anchors",
     }
 )
 

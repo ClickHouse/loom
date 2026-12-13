@@ -798,6 +798,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "the last ClickHouse write time per (org, namespace) on the Postgres clock; no "
         "content; erasure raises and deletes none."
     ),
+    "loom.graph_inflight": (
+        "a random token and a start time per graph projection in flight; no content; "
+        "deleted at the projection's end, or by the namespace's next begin once stale."
+    ),
+    "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "
         "content; deleted by erasure (`_erase_once`) and, when a racing fold adds one "

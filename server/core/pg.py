@@ -279,7 +279,14 @@ def pool_reading() -> dict[str, Any]:
 
 
 def enabled() -> bool:
+    """Whether Postgres holds live memory: every mode decision reads this, so a test
+    that patches it reaches them all (tests/unit/test_mode_reads.py)."""
     return settings.storage_authority == "postgres"
+
+
+def authority() -> Literal["clickhouse", "postgres"]:
+    """The mode's name, for code that shows or compares it; decided by `enabled()`."""
+    return "postgres" if enabled() else "clickhouse"
 
 
 def unstorable(val: Any) -> bool:

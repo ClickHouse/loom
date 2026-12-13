@@ -140,7 +140,7 @@ def test_census_covers_every_substrate_and_uses_final_on_soft_deleted_tables() -
     assert set(out) == set(erasure_census.census_tables("namespace"))
     # every namespace-scoped substrate, entity, cache, chunk-link and code table, the
     # spelling counts, and the org's instance transfers
-    assert len(out) == 95 and sum(out.values()) == 0
+    assert len(out) == 97 and sum(out.values()) == 0
     by_table = {sql.split("FROM ")[1].split()[0]: sql for sql, _ in ch.query_one_calls}
     assert (
         " FINAL" in by_table["loom.memory"] and "tombstoned_at IS NULL" in by_table["loom.memory"]
@@ -229,11 +229,14 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
         "loom.code_hook_events",
         # the user's correction events and examined turns
         "loom.memory_user_corrections",
+        # the parse records and anchors of documents the user wrote, by whole key
+        "loom.document_parses",
+        "loom.document_anchors",
     } <= set(out)
     assert "loom.memory_answers" not in out
     # the spelling counts of the namespaces that still hold a live search row of the user
     assert "loom.memory_spelling_freq" in out
-    assert len(out) == 74
+    assert len(out) == 76
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
     assert {"loom.learnings_queue", "loom.learnings_supporters"} <= set(out)

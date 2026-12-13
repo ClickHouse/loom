@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit, urlunsplit
 
+_REPO_ID = re.compile(r"[0-9a-f]{10}")
 _SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SCP_RE = re.compile(r"^(?P<user>[A-Za-z0-9_.-]+)@(?P<host>[A-Za-z0-9.-]+):(?P<path>[^\s]+)$")
 # The one host a fork lookup asks (`code.repos`), as `repo_key` spells it.
@@ -230,3 +231,10 @@ def repo_tag(remote: str) -> str:
     if len(parts) < 3:
         return ""
     return "repo:" + hashlib.sha256("/".join(parts[:3]).encode()).hexdigest()[:10]
+
+
+def repo_id_of(ref: str) -> str:
+    """The 10-hex id a repository reference names without the registry: `repo:<id>`,
+    `<id>`, a git remote URL or `host/owner/name` (`repo_tag`); '' for anything else."""
+    bare = ref.strip().removeprefix("repo:")
+    return bare if _REPO_ID.fullmatch(bare) else repo_tag(ref).removeprefix("repo:")

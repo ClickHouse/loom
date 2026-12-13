@@ -58,6 +58,14 @@ def budget_read_bound_s() -> float:
     return float(os.environ.get("LOOM_BUDGET_SPEND_CACHE_SECONDS", "60")) + 5.0
 
 
+def registry_change_adopted(changed_at: float) -> None:
+    """A row written to loom.code_repos reaches every server process at its next read of
+    the registry, one LOOM_CODE_REPOS_REFRESH_SECONDS apart; wait until that bound has
+    passed since `changed_at` (a `time.monotonic()` taken right after the write)."""
+    refresh = float(os.environ.get("LOOM_CODE_REPOS_REFRESH_SECONDS", "30"))
+    time.sleep(max(0.0, changed_at + max(1.0, refresh) + 2.0 - time.monotonic()))
+
+
 # The ops that change who may read what: a grant, a SCIM group or the collection tree.
 ACL_OPS = frozenset(
     {

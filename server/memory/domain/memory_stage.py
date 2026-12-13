@@ -127,6 +127,18 @@ def decided_value(value: str) -> str:
     return head or value
 
 
+def has_hedge(value: str) -> bool:
+    """Whether `value` ends in a hedge, in any form `canonical_hedge` reads."""
+    return _HEDGE.search(value) is not None
+
+
+def is_hedge(text: str) -> bool:
+    """Whether `text` is a hedge with nothing before it, not even a separator: "floated by
+    the assistant; no user reply". The model sometimes writes one after the stage word
+    "proposed" instead of on the fact's value."""
+    return _HEDGE.match(f" — {text}") is not None
+
+
 def canonical_hedge(value: str) -> str:
     """`value` with its hedge in the one form the coding prompt asks for, " — floated by
     …": a dash written without spaces, a parenthesis (its closing ")" dropped), a comma or

@@ -23,7 +23,7 @@ from typing import Any
 
 from server.code.domain.anchor import mentions as code_mentions
 from server.code.domain.extract.lang_markdown import is_markdown_path
-from server.knowledge.domain.chunking import SEPARATOR, Section, detect_sections
+from server.knowledge.domain.section_split import SEPARATOR, Section, detect_sections
 from server.memory.domain.corpus_synthesis import Window
 from server.memory.domain.decision_schema import Stage
 from server.memory.domain.decision_statement import (

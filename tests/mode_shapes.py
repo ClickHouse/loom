@@ -391,6 +391,12 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("knowledge.app.restore._restore", "chunks", "chunk_supersessions"),
         _CH_ROWS,
     ),
+    # A document's parse record, read under its source's claim.
+    *_kept(
+        ("knowledge.add", "knowledge.delete", "knowledge.restore"),
+        _seq("knowledge.app.anchoring.read", "document_parses"),
+        _CH_ROWS,
+    ),
     *_kept(
         ("memory.get",),
         _seq("memory.app.handlers.handle_memory_get", "memory_instruction_refs"),
@@ -527,6 +533,11 @@ P_KEPT: tuple[Kept, ...] = (
                 "erasure.store.steps_ledgers.scrub_schema_checks_by_user", "knowledge_schema_checks"
             ),
             *_seq("erasure.store.steps_ledgers.usage_label_namespaces", "memory_usage_events"),
+            *_seq(
+                "erasure.store.steps_living_documents.delete_by_user",
+                "document_anchors",
+                "document_parses",
+            ),
             *_seq("erasure.store.steps_memory._delete_user_spend", "agent_spend_hourly"),
             *_seq(
                 "erasure.store.steps_memory._fold_spellings_past",
