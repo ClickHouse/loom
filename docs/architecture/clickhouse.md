@@ -2006,11 +2006,11 @@ instance transfer's stored bundle and older versions.
   the [postings ranking](#rank-then-read-rows) leaves out the versions the table lists,
   so a version whose postings are stored is not ranked while its row is. A pass that
   stops between two of the statements leaves the supersession rows, and a later pass
-  reads them and sends the three deletes again. When term rows of a part's versions
-  are stored after their delete, the part's supersession rows stay as well and the
-  pass record counts its versions under `postings_kept`. A namespace that holds no
-  posting, which the pass reads once a batch, is sent no delete of postings: each is a
-  mutation that visits every part of `chunk_terms`. The predicate names the
+  reads them and sends the three deletes again. When term rows of one statement's
+  versions are stored after their delete, the supersession rows of those versions stay
+  as well and the pass record counts them under `postings_kept`. A namespace that holds
+  no posting, which the pass reads once a batch, is sent no delete of postings: each is
+  a mutation that visits every part of `chunk_terms`. The predicate names the
   embedding model, so a version stored under another model at the same address stays;
   a posting names no model, so the postings of such a version go with the first
   model's rows, and the [postings fill](#postings) writes those of a chunk the serving
@@ -2019,9 +2019,9 @@ instance transfer's stored bundle and older versions.
 
   A pass is bounded three ways. After it reads a batch and before it deletes any of it,
   it reads `system.mutations` and ends while a mutation of `chunks` or
-  `chunk_supersessions` is unfinished, and until it has sent the last delete of a
-  part's postings while one of `chunk_terms` is. After that delete the postings are
-  left out of the read: it is not waited for, and would end the pass that sent it.
+  `chunk_supersessions` is unfinished, and, until it has sent a delete of postings that
+  is not waited for, while one of `chunk_terms` is. After that delete the postings are
+  left out of the read: its mutation would end the pass that sent it.
   It sends at most 16 delete statements to `chunks` and to `chunk_supersessions`, and
   twice as many to `chunk_terms`, across every namespace. It
   starts no batch past 80% of its deadline. The cursor is the last key whose deletes

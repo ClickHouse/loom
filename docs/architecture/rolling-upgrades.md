@@ -4334,7 +4334,7 @@ full stop covers it.
      check reads the versions whose postings are stored and whose chunks are gone or
      stamped, and deletes their postings once a second read 120 s later agrees. N's
      retired-version purge deletes the postings of its versions after their chunks and
-     before their supersession rows, so only N-1's purge leaves postings to that check. An
+     before their supersession rows; N-1's purge leaves them to that check. An
      erasure N runs over their namespace or their writer removes them as well. N
      deletes a chunk row only once a count finds no term row of its chunk, in
      a delete that names every row of that chunk, and N-1 deletes neither kind, so that

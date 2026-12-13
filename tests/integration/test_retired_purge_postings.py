@@ -106,14 +106,21 @@ async def test_search_after_a_purge_returns_a_full_page(
             """Between two of the pass's deletes the page is the live versions' page."""
             assert (await lexical_leg.rank(q, ch=ch)).hits == expected
 
-        # A pass at a time by which the forty retirements are past the window.
+        # A pass at a time by which the forty retirements are past the window. The read
+        # that ends a pass names no org: a pass another test's mutation of the purged
+        # tables ended is run again once that mutation is done.
         own = _OwnOrg(ch, search, org)
-        result = await worker.purge(
-            own,
-            now=naive_utc_now() + timedelta(days=8),
-            window_s=WINDOW_S,
-            after=(org, "", "", "", 0),
-        )
+        result = worker.Purged(after=(org, "", "", "", 0))
+        for _ in range(20):
+            result = await worker.purge(
+                own,
+                now=naive_utc_now() + timedelta(days=8),
+                window_s=WINDOW_S,
+                after=result.after,
+            )
+            if result.stopped != "mutation":
+                break
+            await _settled(ch)
         assert (result.stopped, result.purged, result.postings_kept) == ("", DOCS, 0)
 
         # The leg, as this process reads the namespace now: one window of the ranking

@@ -39,9 +39,9 @@ version is never ranked while its retirement row is stored. A pass that stops be
 two of the statements leaves the retirement rows; a later pass reads them again and
 sends the three again, each a delete by literal versions that repeats without effect.
 When the count finds term rows, of a chunk of the versions written after their delete,
-the retirement rows of the part stay for a later pass as well, and the pass counts its
-versions as `postings_kept`. A namespace that holds no posting, read once a batch, is
-sent no delete of postings: each is a mutation that visits every part of
+the retirement rows of those versions stay for a later pass as well, and the pass
+counts them as `postings_kept`. A namespace that holds no posting, read once a batch,
+is sent no delete of postings: each is a mutation that visits every data part of
 `loom.chunk_terms`, whatever it matches.
 
 The chunks' delete and the retirement rows' name the embedding model, so a version
@@ -51,18 +51,18 @@ writes those of a chunk the serving model still holds again at its next check. T
 deletes mask rows: their bytes leave at a merge, or when `erasure_reclaim` applies the
 table's deleted mask.
 
-**Bounds.** A batch is 5,000 versions. Before it deletes any of a batch the pass reads
-`system.mutations` and ends while a mutation of `loom.chunks` or
+**Bounds.** A batch is 5,000 versions, sent as lists: a list is the versions of one
+namespace that one bound parameter carries. Before it deletes any of a batch the pass
+reads `system.mutations` and ends while a mutation of `loom.chunks` or
 `loom.chunk_supersessions` is unfinished. Until it has sent the last delete of a
-part's postings it also ends while one of `loom.chunk_terms` is: an erasure's, a
+list's postings it also ends while one of `loom.chunk_terms` is: an erasure's, a
 reclaim's, the postings fill's or an earlier pass's. After that delete the read leaves
 the postings out, since it is not waited for and would end the pass that sent it. A
-part of a batch is the versions one bound parameter carries, and costs the chunks'
-delete, the retirement rows' delete and, in a namespace that holds postings, a read
-with no table that computes the versions' ids and the two deletes of postings with
-the count between them. A pass sends
-at most 16 parts, across every namespace, and ends at its time budget. It leaves the
-key it stopped at as its cursor, and the start of the table once the walk is done.
+list costs the chunks' delete, the retirement rows' delete and, in a namespace that
+holds postings, a read with no table that computes the versions' ids and the two
+deletes of postings with the count between them. A pass sends at most 16 lists,
+across every namespace, and ends at its time budget. It leaves the key it stopped at
+as its cursor, and the start of the table once the walk is done.
 After a pass that stopped at its delete statements or its time budget the next one
 starts `knowledge_retired_purge_behind_interval_seconds` later instead of an hour
 later, so a backlog leaves in bounded passes a few minutes apart. With the setting at
@@ -70,7 +70,7 @@ later, so a backlog leaves in bounded passes a few minutes apart. With the setti
 first read.
 
 The pass record holds `read`, `purged` and `kept` (versions), `postings_kept` (versions
-whose chunks went and whose postings and retirement rows stay), `deletes` (parts sent),
+whose chunks went and whose postings and retirement rows stay), `deletes` (lists sent),
 `stopped` (`mutation`, `deletes`, `budget`, or empty) and `swept` (the walk reached the
 end).
 """
@@ -104,8 +104,8 @@ WORKER = "knowledge_retired_purge"
 
 # Retired versions one read of the walk returns.
 _BATCH = 5000  # not a setting: the rows of one walk read, which the deletes cut again
-# Parts one pass sends: a delete statement to the chunks and to the retirement rows
-# each, and two to the postings. Each is a mutation of the parts that hold a matching row.
+# Lists of versions one pass sends: for each, a delete statement to the chunks and to
+# the retirement rows, and two to the postings. Each statement is a mutation.
 MAX_DELETES = 16  # not a setting: bounds the mutations one pass queues
 # How long after its delete a document's versions are kept: past the last day
 # `knowledge.restore` brings it back.
@@ -133,9 +133,9 @@ class Purged:
     # Versions whose chunks went and whose postings a chunk written during their delete
     # kept: their retirement rows stay, and a later pass sends the three deletes again.
     postings_kept: int = 0
-    # Parts whose deletes were sent.
+    # Lists of versions whose deletes were sent.
     deletes: int = 0
-    # The pass sent the last delete of a part's postings, which is not waited for. Not
+    # The pass sent the last delete of a list's postings, which is not waited for. Not
     # in the pass record: it says which tables the pass's next mutation read counts.
     postings_unwaited: bool = False
     # Why the pass ended before the walk did: `mutation`, `deletes`, `budget`, or ''.
@@ -236,7 +236,8 @@ async def _purge_namespace(
         )
     versions: list[Version] = [k[2:] for k in keys if k[3] in purgeable]
     result.kept += len(keys) - len(versions)
-    # A delete of postings visits every part of their table: none for a namespace with none.
+    # A delete of postings visits every data part of their table: none for a namespace
+    # with none.
     postings = bool(versions) and await store.holds_postings(ch, org, namespace)
     for part in ch_params.chunks(versions):
         if result.deletes >= MAX_DELETES:
@@ -278,7 +279,7 @@ async def purge(
             result.stopped = "budget"
             break
         rows = await store.retired_before(ch, cutoff, result.after, _BATCH)
-        # The postings count until the pass has sent the last delete of a part's
+        # The postings count until the pass has sent the last delete of a list's
         # postings, which is not waited for: from then on their unfinished mutation
         # may be the pass's own.
         counted = not result.postings_unwaited

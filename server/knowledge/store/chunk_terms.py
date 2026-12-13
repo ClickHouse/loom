@@ -1,6 +1,8 @@
 """The statements on `loom.chunk_terms`, the postings of loom.chunks, outside an
 erasure. The view `loom.chunk_terms_mv` writes the rows inside each chunk insert; this
-module removes them when a write removes its own chunks, and holds what the worker
+module removes them when a write removes its own chunks or the retired-version purge
+deletes a version's (that purge's read of whether a namespace holds a posting is in
+`server/knowledge/store/retired_purge.py`), and holds what the worker
 `knowledge_chunk_terms` sends: the read of every namespace's chunks and state, the
 sweep's reads and its fill, the read of the versions whose chunks are gone, and the
 `terms` row of `loom.chunk_vector_state`, which that worker alone writes. It also holds

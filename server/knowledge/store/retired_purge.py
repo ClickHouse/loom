@@ -60,7 +60,7 @@ _OF_VERSIONS = (
 _DELETE_SETTINGS = {"lightweight_deletes_sync": 2}
 
 PURGED_TABLES = ("loom.chunks", "loom.chunk_supersessions")
-# The postings of loom.chunks. Its last delete of a part is not waited for
+# The postings of loom.chunks. Its last delete of a list of versions is not waited for
 # (`chunk_terms.delete_versions`), so a pass counts its mutations until it has sent
 # that delete: later, an unfinished one may be its own.
 POSTINGS_TABLE = "loom.chunk_terms"

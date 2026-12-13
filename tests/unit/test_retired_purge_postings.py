@@ -198,8 +198,8 @@ def _deletes(table: _Table) -> list[str]:
 
 
 async def test_the_statements_are_sent_chunks_then_postings_then_retirement_rows() -> None:
-    """Fails when a part's deletes come in another order, when the postings delete
-    names another set than the part's versions, or when the retirement rows of a part
+    """Fails when a list's deletes come in another order, when the postings delete
+    names another set than the list's versions, or when the retirement rows of a list
     whose term rows stayed are deleted: their versions would be ranked."""
     keys = _keys(3)
     table = _Table(keys)
@@ -214,7 +214,7 @@ async def test_the_statements_are_sent_chunks_then_postings_then_retirement_rows
     assert table.retired == []
 
     # Term rows stayed: no second postings delete, no retirement delete, and the walk
-    # goes on past the part.
+    # goes on past the list.
     table = _Table(keys)
     table.term_rows = 4
     result = await worker.purge(table, now=NOW, window_s=WINDOW_S)
@@ -280,7 +280,7 @@ async def test_an_unfinished_postings_mutation_ends_the_pass(
 
 class _MutatedByAnotherPath(_Table):
     """The recording client, with a mutation of the postings that another path starts
-    while the pass deletes its first part."""
+    while the pass deletes its first list of versions."""
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
         await super().execute(sql, params, **kw)
@@ -296,7 +296,7 @@ class _MutatedByAnotherPath(_Table):
 async def test_a_pass_with_no_unwaited_postings_delete_counts_their_mutations(
     monkeypatch: pytest.MonkeyPatch, postings: bool, term_rows: int
 ) -> None:
-    """Fails when a pass stops counting the postings' mutations after a part that sent
+    """Fails when a pass stops counting the postings' mutations after a list that sent
     no unwaited delete of postings (its namespace holds none, or its term rows stayed):
     an unfinished one is then another path's, and the pass would send its deletes of
     postings beside it."""
