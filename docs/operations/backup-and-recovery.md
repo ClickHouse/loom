@@ -568,12 +568,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   one, run a failed one with `loom erasure-re-verify --resume` until it completes, then
   stop the deployment and export again. The file holds every refusal fingerprint, the
   tombstone of each delete, clear and blacklist sweep, an earlier apply's included at the
-  version of the delete it carried, each
-  redaction, the live blacklist
-  patterns, the completed erasures of the ledger's last 89 days (a session's, 6: the
-  ledger drops a session saga's rows after 7) and the grant revocations, each with its
-  time. An erasure requested before those days is not in it: restore a backup younger
-  than that less the longest an erasure runs. It holds no
+  version of the last delete of its key it carried, each redaction, the live blacklist
+  patterns, the completed erasures of the ledger's last 89 days and the grant
+  revocations, each with its time. A session's erasure is read from the audit row of its
+  completion once the ledger, which keeps a session saga's rows for 6 days, no longer
+  holds it. An erasure requested before those 89 days is not in it: restore a backup
+  younger than that less the longest an erasure runs. It holds no
   memory value, but it holds unsalted SHA-256 digests of the deleted and redacted values,
   and of the value the head of a redacted version's key serves when the version's row or
   the head has no hash, which give away a short or guessable value to anyone who hashes
@@ -606,16 +606,14 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   an entry a carried erasure removes as it would issue it; the apply runs the erasures
   first and skips it. The apply refuses a file of another deployment, one cut off or
   unread, a point later than the export, and a run while a worker reported a pass within
-  two lease terms (a minute by default). A point older than the erasures the file holds,
-  a session's included, is refused too; `--past-erasure-window` carries every other
-  kind. The apply names each erasure whose refusals the file holds from the point on and
-  which it does not carry, one requested before the file's window, by the line of the
-  file that holds its user or namespace: its deletes are not carried. A session's erasure
-  records no refusal: the apply says those from the point to the file's window are not
-  carried, and the store's audit log names each in an `erasure.completed` row. It then
-  exits 3 once nothing failed: start the server with its workers off
-  (`LOOM_BACKGROUND_WORKERS=off`) on an address no client is configured for, send
-  `erasure.request` for the user, namespace or session of each one named,
+  two lease terms (a minute by default). A point older than the erasures the file holds
+  is refused too; `--past-erasure-window` carries every other kind. The apply names each
+  erasure whose refusals the file holds from the point on and which it does not carry,
+  one requested before the file's window, by the line of the file that holds its user or
+  namespace: its deletes are not carried. It then exits 3 once nothing failed: start the
+  server with its workers off (`LOOM_BACKGROUND_WORKERS=off`) on an address no client is
+  configured for, send `erasure.request` for the user, namespace or session of each one
+  named,
   stop it, and start the deployment as usual. A copy taken before its deployment
   recorded an id records none, or another once a start records one: check it is this
   deployment's and pass `--other-deployment`.
@@ -640,8 +638,9 @@ the copy holds unfinished and the file does not carry is named: one requested be
 file's erasures, which no command runs again. A carried delete in its scope fails until
 the ledger's TTL drops it, 90 days after its request, unless it was abandoned, which the
 refusal check leaves out: run the apply again then. A session's fences no write, and the
-session's turns are in the copy: the apply exits 3, and `erasure.request` for the session,
-sent as above, removes them.
+session's turns are in the copy: the apply exits 3, and `erasure.request` for the
+session, sent as above, removes them. A session saga's row older than 6 days is left
+out, as every reader of the ledger leaves it.
 
 A revocation that would leave a namespace no admin is refused when its other admin was
 granted after the backup: start the server with its workers off
@@ -655,22 +654,27 @@ those. A later apply of the file trusts a tombstone by its row written since. A 
 write of the rows derived from a deleted value (its vectors, chunks, run ledger,
 decision record or summaries), which `memory.delete` logs and passes, fails the entry,
 and the next run finishes it, the vectors of a summary the delete tombstoned included.
-While an entry of a sweep fails, each run finishes the sweep's other tombstones again, and lists
-each as issued. Its deletes and redactions announce no webhook event: receivers heard of
-each when the store made it. A completed erasure run again announces `memory.erased`
-under its first event id, which a receiver drops as a repeat. A version an earlier
-entry's redaction marked, a copy on its key or a profile version built from its memory,
-gets its own `memory.redact` row too. It prints one line per entry from twice the write
-limit before the point, and one for each earlier entry it issues or that fails, with a
-count of the rest; a pattern is named by its id, never its text. It exits 1 when one
-failed, after running the rest; run again, it issues only what the copy still lacks. The
-erasure's receipt, from `erasure.status` of the same id, is then a census of the
-restored copy.
+While an entry of a sweep fails, each run finishes the sweep's other tombstones again,
+and lists each as issued. Its deletes and redactions announce no webhook event:
+receivers heard of each when the store made it. A completed erasure run again announces
+`memory.erased` under its first event id, which a receiver drops as a repeat. A version
+an earlier entry's redaction marked, a copy on its key or a profile version built from
+its memory, gets its own `memory.redact` row too. It prints one line per entry from
+twice the write limit before the point, and one for each earlier entry it issues or that
+fails, with a count of the rest; a pattern is named by its id, never its text. It exits
+1 when one failed, after running the rest; run again, it issues only what the copy still
+lacks. The erasure's receipt, from `erasure.status` of the same id, is then a census of
+the restored copy.
 
 The file does not carry knowledge document deletes, `loom.shared` rows, blacklist
 removals, copy rules and webhooks removed since, token revocations, signing keys or bots,
 and nothing written after the backup: the restore loses those writes, and they are not
 carried.
+
+A file exported from a restored copy holds what the copy holds. A delete the apply
+skipped, the copy holding no such key or holding it deleted already, is not in it, and
+neither is an erasure the copy's ledger no longer keeps. To restore a backup from before
+an earlier restore, apply the earlier restore's file first, then the later one.
 
 ## The Postgres journal and a ClickHouse restore
 

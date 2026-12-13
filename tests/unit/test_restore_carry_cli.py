@@ -49,11 +49,18 @@ def _clickhouse_authority(monkeypatch: pytest.MonkeyPatch) -> None:
 # --------------------------------------------------------------------------- export
 
 
-def _store(*, patterns: bool = True, tombstone: dict[str, Any] | None = None) -> RecordingCH:
+def _store(
+    *,
+    patterns: bool = True,
+    tombstone: dict[str, Any] | None = None,
+    sessions: list[dict[str, Any]] | None = None,
+) -> RecordingCH:
     """A current store holding one removal of each kind and no running erasure; with
     `patterns` false, its blacklist read fails. `tombstone` overrides columns of the
-    delete's."""
+    delete's; `sessions` are the audit rows of session erasures the ledger no longer
+    holds."""
     ch = _authority(RecordingCH())
+    ch.on("event_type = 'erasure.completed'", sessions or [])
     ch.on(
         "FROM loom.erasure_requests FINAL WHERE requested_at",
         [
@@ -165,7 +172,6 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     assert header["deployment_id"] == DEPLOYMENT
     exported = datetime.fromisoformat(header["exported_at"])
     assert exported - datetime.fromisoformat(header["erasures_from"]) == timedelta(days=89)
-    assert exported - datetime.fromisoformat(header["sessions_from"]) == timedelta(days=6)
     *entries, end = entries
     assert end == {"kind": "end", "entries": 6}
     assert [e["kind"] for e in entries] == [
@@ -273,7 +279,6 @@ def _record(tmp_path: Path, *entries: dict[str, Any], deployment: str = DEPLOYME
         "deployment_id": deployment,
         "exported_at": _iso(NOW),
         "erasures_from": _iso(NOW - timedelta(days=89)),
-        "sessions_from": _iso(NOW - timedelta(days=6)),
     }
     end = {"kind": "end", "entries": len(entries)}
     path.write_text("".join(json.dumps(line) + "\n" for line in (header, *entries, end)))
@@ -870,8 +875,7 @@ def test_an_export_applied_to_a_copy_issues_its_entries(
     assert asyncio.run(restore_carry.export(_store(), out)) == 0
     point = datetime(1999, 12, 31, tzinfo=UTC)
     header, *entries = out.read_text().splitlines()
-    window = _iso(point - timedelta(days=1))
-    held = json.loads(header) | {"erasures_from": window, "sessions_from": window}
+    held = json.loads(header) | {"erasures_from": _iso(point - timedelta(days=1))}
     out.write_text("\n".join([json.dumps(held), *entries]) + "\n")
     grant = _grants(datetime(1999, 1, 1))
     copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.namespace_grants FINAL", grant)))
@@ -1307,24 +1311,6 @@ def test_an_unfinished_session_erasure_of_the_copy_is_to_send_again(
     assert "send `erasure.request` for the session again" in capsys.readouterr().out
 
 
-def test_a_point_older_than_the_session_erasures_is_refused_unless_asked(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The ledger keeps a session saga's rows 6 days for a reader, and a session's erasure
-    records no refusal: one erased since a week-old point is not in the record."""
-    copy = _Copy(monkeypatch, _copy())
-    week = NOW - timedelta(days=7)
-    path = _record(tmp_path, _refusal(AFTER))
-    assert _run(path, apply=False, ch=copy.ch, point=week) == 2
-    assert "older than the session erasures the record holds" in capsys.readouterr().err
-    rc = asyncio.run(
-        restore_carry.apply_record(path, week, apply=False, ch=copy.ch, past_window=True)
-    )
-    assert rc == restore_carry.UNCARRIED_EXIT
-    out = capsys.readouterr().out
-    assert "the session erasures requested before " in out and "are not carried" in out
-
-
 @pytest.mark.parametrize(
     ("held", "head", "target", "unscrubbed", "keeps", "status"),
     [
@@ -1617,6 +1603,57 @@ def test_a_point_later_than_the_backup_is_refused_when_the_copy_lacks_an_erasure
     assert copy.issued == []
 
 
+def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
+    tmp_path: Path,
+) -> None:
+    """The ledger keeps a session saga's rows for a reader 6 days; its completion's audit
+    row stays, and a rerun writes another under its id."""
+    scope = json.dumps({"namespace": "n", "session_id": "s1"})
+    done = datetime(2000, 1, 1, 0, 0, 5)
+    sessions = [
+        {"id": "e-s", "org": "o", "scope_value": scope, "requester": "u1", "completed_at": done},
+        {"id": "e-1", "org": "o", "scope_value": "u1", "requester": "ops", "completed_at": done},
+        {"id": "e-x", "org": "x", "scope_value": scope, "requester": "u9", "completed_at": done},
+    ]
+    out = tmp_path / "carry.jsonl"
+    ch = _store(sessions=sessions)
+    assert asyncio.run(restore_carry.export(ch, out, orgs={"o"})) == 0
+    lines = [json.loads(line) for line in out.read_text().splitlines()]
+    header = lines[0]
+    erasures = [e for e in lines[1:] if e["kind"] == "erasure"]
+    assert [e["id"] for e in erasures] == ["e-1", "e-s"]  # the ledger's, then the audit's
+    (session,) = [e for e in erasures if e["id"] == "e-s"]
+    assert session == {
+        "kind": "erasure",
+        "at": "2000-01-01T00:00:05+00:00",
+        "id": "e-s",
+        "org": "o",
+        "scope_type": "session",
+        "scope_value": scope,
+        "purge": True,
+        "requester": "u1",
+        "urgency": "normal",
+        "mirror_marked": False,
+        "requested_at": "2000-01-01T00:00:05+00:00",
+    }
+    (read,) = ch.statements("event_type = 'erasure.completed'")
+    assert "JSONExtractString(subject, 'scope_type') = 'session'" in read.sql
+    from server.core.datetimes import to_naive_utc
+
+    assert read.params["from"] == to_naive_utc(datetime.fromisoformat(header["erasures_from"]))
+
+
+def test_the_copys_unfinished_erasures_leave_out_a_stale_session_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A session saga's straggler checkpoint can outlive its completed row: it is no
+    erasure to send again, which would purge turns written since."""
+    copy = _Copy(monkeypatch, _copy())
+    assert _run(_record(tmp_path, _refusal(AFTER)), apply=False, ch=copy.ch) == 0
+    (read,) = copy.ch.statements("status != 'completed'")
+    assert "(scope_type != 'session' OR requested_at > now() - INTERVAL 6 DAY)" in read.sql
+
+
 def test_a_point_past_the_erasure_window_carries_the_rest_when_asked(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1628,8 +1665,7 @@ def test_a_point_past_the_erasure_window_carries_the_rest_when_asked(
     rc = asyncio.run(
         restore_carry.apply_record(path, old, apply=True, ch=copy.ch, past_window=True)
     )
-    # A session's erasures are not carried: the apply says so.
-    assert rc == restore_carry.UNCARRIED_EXIT and copy.names() == ["memory.delete"]
+    assert rc == 0 and copy.names() == ["memory.delete"]
 
 
 def test_a_copy_that_is_the_copys_head_is_listed_as_the_apply_scrubs_it(
@@ -1712,8 +1748,7 @@ def test_a_point_past_the_erasure_window_names_the_erasures_it_cannot_carry(
     assert f"an erasure of the namespace of o at line 3 of {path} is not carried" in captured.out
     assert "u7" not in captured.out and "n9" not in captured.out
     assert " u1 " not in captured.out and " u0 " not in captured.out
-    assert "the session erasures requested before " in captured.out
-    assert "3 erasures are not carried" in captured.err
+    assert "2 erasures are not carried" in captured.err
 
 
 def test_a_skipped_erasure_the_ledger_ttl_may_have_dropped_is_not_required(
@@ -2421,7 +2456,7 @@ def test_the_fingerprint_and_unhashed_reads_bind_lists_in_parts_one_form_field_c
         return []
 
     ch = RecordingCH().on("FROM loom.memory_refusals WHERE org", asked)
-    run = restore_carry._Apply(ch, False, POINT, "x", "t", NOW, POINT, POINT)
+    run = restore_carry._Apply(ch, False, POINT, "x", "t", NOW, POINT)
     entries = [
         _refusal(AFTER) | {"scope_value": f"namespace-{i:05d}-" + "n" * 40} for i in range(500)
     ]

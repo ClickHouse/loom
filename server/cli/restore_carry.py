@@ -245,6 +245,17 @@ _ERASURES = (
     "SELECT id, org, scope_type, scope_value, purge, requester, urgency, mirror_marked, "
     "requested_at, status, completed_at FROM loom.erasure_requests FINAL WHERE "
 )
+# The session erasures each org completed from the record's window on, by the audit row
+# of their completion, which outlives the ledger's rows: the first of each id (a rerun
+# writes another).
+_SESSION_ERASURES = (
+    "SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
+    "JSONExtractString(subject, 'scope_value') AS scope_value, "
+    "argMin(JSONExtractString(subject, 'requester'), ts) AS requester, min(ts) AS completed_at "
+    "FROM loom.audit_log WHERE event_type = 'erasure.completed' "
+    "AND JSONExtractString(subject, 'scope_type') = 'session' AND ts >= {from:DateTime64(3)} "
+    "GROUP BY id, org, scope_value ORDER BY completed_at"
+)
 # A later grant replaces the revoked head: FINAL reads only the head.
 _REVOKED = (
     "SELECT org, namespace, subject, revoked_at FROM loom.namespace_grants FINAL "
@@ -339,10 +350,10 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "--past-erasure-window",
         action="store_true",
         help="apply although the point is older than the erasures the record holds (its "
-        "export less the ledger's 89 days, or 6 for a session's): every other kind is "
-        "carried, and an erasure requested before then is not. The apply names the line of "
-        "the record that holds the refusals of each, says a session's are not carried, and "
-        "exits 3: send `erasure.request` for its user, namespace or session again",
+        "export less the ledger's 89 days): every other kind is carried, and an erasure "
+        "requested before then is not. The apply names the line of the record that holds "
+        "the refusals of each, and exits 3: send `erasure.request` for its user or "
+        "namespace again",
     )
     a.add_argument(
         "--checkpoints-after-point",
@@ -549,6 +560,35 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
         after = (*(str(last[c]) for c in _UNHASHED_KEY), int(last["version"]))
 
 
+async def _session_erasures(
+    ch: Any, held: list[dict[str, Any]], since: datetime, kept: Callable[[str], bool]
+) -> list[dict[str, Any]]:
+    """The session erasures completed from `since` on that the ledger read leaves out, as
+    it gives each: the ledger keeps a session saga's rows for a reader 6 days
+    (`LIVE_SESSION_ROWS`), its completion's audit row for good. The row's time stands for
+    the request's (a session saga ends within half an hour), and a session's turns always
+    leave the parts."""
+    read = {str(r["id"]) for r in held}
+    rows = await ch.query_all(_SESSION_ERASURES, params={"from": to_naive_utc(since)})
+    return [
+        {
+            "id": str(r["id"]),
+            "org": str(r["org"]),
+            "scope_type": "session",
+            "scope_value": str(r["scope_value"]),
+            "purge": True,
+            "requester": str(r["requester"]),
+            "urgency": "normal",
+            "mirror_marked": False,
+            "requested_at": r["completed_at"],
+            "status": "completed",
+            "completed_at": r["completed_at"],
+        }
+        for r in rows
+        if str(r["id"]) not in read and kept(str(r["org"]))
+    ]
+
+
 def _created(out: Path) -> TextIO:
     """`out`, created for writing by its owner alone; an existing path is refused."""
     return os.fdopen(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w")
@@ -561,7 +601,6 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
     from server.cli.instance_export import stream_rows
     from server.core.ch import sequential_reads
     from server.core.shielded import in_thread
-    from server.erasure.domain.ledger_sql import SESSION_ROW_DAYS
     from server.erasure.store.ledger import LIVE_LEDGER, LIVE_LEDGER_DAYS
 
     def kept(org: str) -> bool:
@@ -590,13 +629,14 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             )
             return 2
         now = datetime.now(UTC)
+        erasures_from = now - timedelta(days=LIVE_LEDGER_DAYS)
+        erasures += await _session_erasures(ch, erasures, erasures_from, kept)
         header = {
             "format": FORMAT,
             "version": VERSION,
             "deployment_id": await _deployment_id(ch),
             "exported_at": now.isoformat(),
-            "erasures_from": (now - timedelta(days=LIVE_LEDGER_DAYS)).isoformat(),
-            "sessions_from": (now - timedelta(days=SESSION_ROW_DAYS)).isoformat(),
+            "erasures_from": erasures_from.isoformat(),
         }
         try:
             f = _created(out)
@@ -643,7 +683,6 @@ def _checked(path: Path) -> dict[str, Any]:
             )
         try:
             _instant(header, "erasures_from", f"{path}:1")
-            _instant(header, "sessions_from", f"{path}:1")
             _instant(header, "exported_at", f"{path}:1")
             if not isinstance(header["deployment_id"], str):
                 raise TypeError("deployment_id")
@@ -697,8 +736,6 @@ async def _apply_refusal(
     header: dict[str, Any], point: datetime, *, ch: Any, other_deployment: bool, past_window: bool
 ) -> str:
     """Why the apply may not run, or ''."""
-    from server.erasure.domain.ledger_sql import SESSION_ROW_DAYS
-
     held = await _deployment_id(ch)
     if header["deployment_id"] != held and not other_deployment:
         return (
@@ -719,14 +756,6 @@ async def _apply_refusal(
             f"(from {oldest.isoformat()}): the erasure ledger keeps their requests that long. "
             "Pass --past-erasure-window to carry every other kind and name each erasure "
             "requested before then, to send again"
-        )
-    sessions = _instant(header, "sessions_from", "")
-    if point < sessions and not past_window:
-        return (
-            f"the point {point.isoformat()} is older than the session erasures the record "
-            f"holds (from {sessions.isoformat()}): the erasure ledger keeps a session's "
-            f"request {SESSION_ROW_DAYS} days. Pass --past-erasure-window to carry every "
-            "other kind, then send `erasure.request` again for each session erased since"
         )
     return await _workers_ran(ch)
 
@@ -781,7 +810,7 @@ async def apply_record(
             record=str(header["exported_at"]),
             exported=_instant(header, "exported_at", ""),
             since=_since(point),
-            sessions_from=_instant(header, "sessions_from", ""),
+            newest=_newest_deletes(path),
         )
         return await _apply_run(path, run, checkpoints_after_point)
 
@@ -798,8 +827,7 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
                 file=sys.stderr,
             )
             return 2
-    run.newest.update(_newest_deletes(path))
-    uncarried = _uncarried_erasures(path, run) + _uncarried_sessions(run)
+    uncarried = _uncarried_erasures(path, run)
     uncarried += await _unfinished_erasures(path, run)
     later = await _later_checkpoints(path, run)
     for row in later:
@@ -965,9 +993,12 @@ async def _unfinished_erasures(path: Path, run: _Apply) -> int:
     write there does. The store holds the rows of each erasure of the record's window,
     and refused the export on any unfinished, so this one was requested before it.
     Returns how many are a session's, which fences no write, so nothing fails on it."""
+    from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
+
     carried = {str(e["id"]) for e in _read(path, "erasure")}
     sessions = 0
-    for row in await run.ch.query_all(_COPY_UNFINISHED):
+    # A session saga's straggler checkpoint can outlive its completed row past those days.
+    for row in await run.ch.query_all(f"{_COPY_UNFINISHED} AND {LIVE_SESSION_ROWS}"):
         if str(row["erasure_id"]) not in carried:
             sessions += row["scope_type"] == "session"
             print(
@@ -976,20 +1007,6 @@ async def _unfinished_erasures(path: Path, run: _Apply) -> int:
                 f"{_to_finish(row)}"
             )
     return sessions
-
-
-def _uncarried_sessions(run: _Apply) -> int:
-    """1, with the line that says so, when the point is older than the session erasures
-    the record holds (`--past-erasure-window`): a session's erasure records no refusal,
-    so none erased since the point is named."""
-    if run.point >= run.sessions_from:
-        return 0
-    print(
-        f"  the session erasures requested before {run.sessions_from.isoformat()} are not "
-        "carried: send `erasure.request` again for each session the store's audit log shows "
-        "erased (`erasure.completed` of scope_type `session`) after the point"
-    )
-    return 1
 
 
 async def _later_checkpoints(path: Path, run: _Apply) -> list[dict[str, Any]]:
@@ -1013,8 +1030,7 @@ def _to_finish(row: dict[str, Any]) -> str:
     no write: the refusal check leaves it out."""
     from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
 
-    if row["scope_type"] == "session":
-        # It fences no memory write, and its rows leave the ledger 7 days after its request.
+    if row["scope_type"] == "session":  # it fences no memory write
         return (
             "a session's erasure fences no write and the session's turns are in the copy: "
             "send `erasure.request` for the session again"
@@ -1042,9 +1058,6 @@ class _Apply:
     # The record's export time, and the time an erasure is run again from (`_since`).
     exported: datetime
     since: datetime
-    # From when the record holds session erasures: the ledger keeps a session saga's rows
-    # `SESSION_ROW_DAYS` for a reader.
-    sessions_from: datetime
     # The marks this run's redaction calls returned, to the second as they are stored, by
     # (org, namespace): a call marks copies on its key and profile versions in its
     # namespace, and a version of the namespace holding one was marked by this run.

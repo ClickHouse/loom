@@ -230,6 +230,25 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     erasure = await o.call("erasure.request", erased)
     assert erasure["status"] == "completed", erasure
     assert (await o.call("grants.revoke", {"subject": "carol"}))["revoked"]
+    # A session erased after the backup whose rows the ledger no longer holds, as after
+    # the 6 days it keeps a session saga's for a reader: the audit row of its completion,
+    # as its saga writes it, is what the store holds of it.
+    old_session = str(uuid.uuid4())
+    session_scope = json.dumps({"namespace": o.ns, "session_id": "s-erased"}, sort_keys=True)
+    completion = {
+        "erasure_id": old_session,
+        "scope_type": "session",
+        "scope_value": session_scope,
+        "requester": "drill",
+    }
+    ch_client.insert(
+        "loom.audit_log",
+        [
+            [datetime.now(UTC), "erasure.completed", o.org, o.ns, "drill"]
+            + [json.dumps(completion), old_session]
+        ],
+        column_names=["ts", "event_type", "org", "namespace", "actor", "subject", "request_id"],
+    )
 
     # The store's refusal rows and the pattern as written, to read back from the copy.
     refusals_sql = (
@@ -248,6 +267,8 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     entries = [json.loads(line) for line in record.read_text().splitlines()[1:]]
     kinds = [e["kind"] for e in entries]
     assert {"refusal", "memory_delete", "blacklist", "erasure", "grant_revoke"} <= set(kinds)
+    (carried_session,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == old_session]
+    assert carried_session["scope_value"] == session_scope
     assert _DELETED not in record.read_text()
     redactions = {(e["memory_id"], e["version"]): e for e in entries if e["kind"] == "redaction"}
     # The head of k11's own key serves the version's text, not the restored namespace's.
@@ -401,6 +422,9 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     # census of the restored copy.
     rerun = [line for line in out.splitlines() if f" erasure {erasure['erasure_id']} " in line]
     assert len(rerun) == 1 and rerun[0].endswith(": issued, residue 0"), out
+    # The session's saga ran again in the copy under its own id.
+    (session_rerun,) = [line for line in out.splitlines() if f" erasure {old_session} " in line]
+    assert session_rerun.endswith(": issued, residue 0"), out
     status = await o.call("erasure.status", {"erasure_id": erasure["erasure_id"]})
     assert status["status"] == "completed" and status["residue_count"] == 0, status
     verified = datetime.fromisoformat(status["verified_at"])

@@ -59,8 +59,8 @@ def restore_carry_version(trace: str | None) -> int | None:
     trace = trace or ""
     if not trace.startswith(RESTORE_CARRY_TRACE):
         return None
-    _, at, version = trace.rpartition("@")
-    return int(version) if at and version.isdigit() else None
+    _, sep, version = trace.rpartition("@")
+    return int(version) if sep and version.isdigit() else None
 
 
 def copy_rule_trace(rule_id: str, revision: int | None = None) -> str:

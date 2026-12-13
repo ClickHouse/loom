@@ -781,7 +781,7 @@ async def downgrade_consolidated_dependents(
     Returns (tombstoned, downgraded), the rows written. Best effort, a failed write logged,
     unless `strict` (`loom restore-carry`, under the ClickHouse authority, whose next run
     finishes the delete): it raises, and it retires what an earlier strict call left
-    (`retire_tombstoned_dependents`)."""
+    (`_retire_tombstoned_dependents`)."""
     ch = ch or _default_client()
     written: set[IdentityKey] = set()
     tombstoned = downgraded = 0
@@ -796,11 +796,11 @@ async def downgrade_consolidated_dependents(
     else:
         _log.warning("summaries of %s kept changing; some are left as they were", source_key)
     if strict:
-        await retire_tombstoned_dependents(org, namespace, source_key, ch=ch)
+        await _retire_tombstoned_dependents(org, namespace, source_key, ch=ch)
     return tombstoned, downgraded
 
 
-async def retire_tombstoned_dependents(
+async def _retire_tombstoned_dependents(
     org: str, namespace: str, source_key: str, *, ch: _CHClient
 ) -> None:
     """Retire the vectors of each tombstoned summary built from `source_key`, below its
