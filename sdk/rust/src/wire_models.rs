@@ -2496,6 +2496,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("knowledge.grep", true, true, &["namespace", "org"], &[]),
 ];
 
 /// Each operation whose answer carries the coverage block: the request fields
@@ -32354,6 +32355,161 @@ impl KnowledgeGapsListInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<KnowledgeGapsListOutput>, crate::CallFailure> {
         client.call("knowledge.gaps.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GrepLine {
+    pub namespace: String,
+    pub source_uri: String,
+    pub line: Integer,
+    pub text: String,
+    #[serde(default = "default_grep_line_context_before")]
+    pub context_before: Vec<String>,
+    #[serde(default = "default_grep_line_context_after")]
+    pub context_after: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeGrepOutput {
+    pub lines: Vec<GrepLine>,
+    pub truncated: bool,
+    pub scanned_documents: Integer,
+    #[serde(default = "default_knowledge_grep_output_next_cursor")]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeGrepInputMode {
+    #[serde(rename = "literal")]
+    Literal,
+    #[serde(rename = "regex")]
+    Regex,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeGrepInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub pattern: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub mode: Option<KnowledgeGrepInputMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub uri_prefix: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub ignore_case: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub context: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+}
+impl KnowledgeGrepInput {
+    pub fn new(pattern: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            pattern: pattern.into(),
+            mode: None,
+            uri_prefix: None,
+            namespaces: None,
+            ignore_case: None,
+            context: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn mode(mut self, mode: KnowledgeGrepInputMode) -> Self {
+        self.mode = Some(mode);
+        self
+    }
+    pub fn uri_prefix(mut self, uri_prefix: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.uri_prefix = Some(uri_prefix.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn namespaces(mut self, namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.namespaces = Some(namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn ignore_case(mut self, ignore_case: bool) -> Self {
+        self.ignore_case = Some(ignore_case);
+        self
+    }
+    pub fn context(mut self, context: impl Into<Integer>) -> Self {
+        self.context = Some(context.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeGrepOutput>, crate::CallFailure> {
+        client.call("knowledge.grep", &self, options).await
     }
 }
 
@@ -87535,6 +87691,15 @@ fn default_knowledge_gaps_list_output_capturing() -> Option<bool> {
 }
 fn default_knowledge_gaps_list_output_enabled() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_grep_line_context_before() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_grep_line_context_after() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_grep_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_ingest_output_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")

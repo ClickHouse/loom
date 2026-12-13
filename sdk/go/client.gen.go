@@ -1472,6 +1472,9 @@ type GrantsUnshareAgentOutput = wire.GrantsUnshareAgentOutput
 // GrepDependency is a model used by Loom operations.
 type GrepDependency = wire.GrepDependency
 
+// GrepLine is a model used by Loom operations.
+type GrepLine = wire.GrepLine
+
 // GuidanceFreshness is a model used by Loom operations.
 type GuidanceFreshness = wire.GuidanceFreshness
 
@@ -1828,6 +1831,12 @@ type KnowledgeGetInput = wire.KnowledgeGetInput
 
 // KnowledgeGetOutput is the response from knowledge.get.
 type KnowledgeGetOutput = wire.KnowledgeGetOutput
+
+// KnowledgeGrepInput is the request to knowledge.grep.
+type KnowledgeGrepInput = wire.KnowledgeGrepInput
+
+// KnowledgeGrepOutput is the response from knowledge.grep.
+type KnowledgeGrepOutput = wire.KnowledgeGrepOutput
 
 // KnowledgeIngestCancelInput is the request to knowledge.ingest_cancel.
 type KnowledgeIngestCancelInput = wire.KnowledgeIngestCancelInput
@@ -7403,6 +7412,20 @@ func (s KnowledgeService) Get(ctx context.Context, sourceURI string, opts ...Opt
 	return callOperation[KnowledgeGetOutput](s.client, ctx, "knowledge.get", in)
 }
 
+// Grep calls knowledge.grep.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) Grep(ctx context.Context, pattern string, opts ...Option[KnowledgeGrepInput]) (*KnowledgeGrepOutput, error) {
+	in := applyOptions(opts)
+	in.Pattern = pattern
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeGrepOutput](s.client, ctx, "knowledge.grep", in)
+}
+
 // Ingest calls knowledge.ingest.
 func (s KnowledgeService) Ingest(ctx context.Context, in KnowledgeIngestInput) (*KnowledgeIngestOutput, error) {
 	if in.Agent == nil && s.client.identity.Agent != "" {
@@ -11801,6 +11824,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.gaps.draft":                   {idempotent: true, readOnly: false},
 	"knowledge.gaps.list":                    {idempotent: true, readOnly: false},
 	"knowledge.get":                          {idempotent: true, readOnly: true},
+	"knowledge.grep":                         {idempotent: true, readOnly: true},
 	"knowledge.ingest":                       {idempotent: false, readOnly: false},
 	"knowledge.ingest_cancel":                {idempotent: true, readOnly: false},
 	"knowledge.ingest_status":                {idempotent: true, readOnly: true},

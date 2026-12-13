@@ -4712,6 +4712,13 @@ full stop covers it.
      `tests/unit/test_org_deletion.py` checks the wait and the cancel, and the
      mixed-version gate does not check this rule.
 
+239. **`knowledge.grep`** (no migration): N-1 answers it as an unknown operation, 404 on
+     `/v1/knowledge.grep` and the unknown-operation catalog through `loom_op`, and its
+     assistant listing lacks the tool. The Python SDK raises `NotFound`, and
+     `loom docs grep` exits 2 saying the server does not support the op. Its cursor is
+     new in N, so no N-1 reader of it exists. It stores nothing, so a rollback leaves
+     nothing behind.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

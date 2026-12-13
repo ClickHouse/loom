@@ -219,6 +219,7 @@ OpName = Literal[
     "knowledge.gaps.draft",
     "knowledge.gaps.list",
     "knowledge.get",
+    "knowledge.grep",
     "knowledge.ingest",
     "knowledge.ingest_cancel",
     "knowledge.ingest_status",
@@ -710,6 +711,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.gaps.draft",
     "knowledge.gaps.list",
     "knowledge.get",
+    "knowledge.grep",
     "knowledge.ingest",
     "knowledge.ingest_cancel",
     "knowledge.ingest_status",
@@ -3126,6 +3128,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "stable",
         30,
+        False,
+        True,
+    ),
+    "knowledge.grep": OpSpec(
+        "knowledge.grep",
+        "KnowledgeGrepInput",
+        "KnowledgeGrepBody",
+        "KnowledgeGrepOutput",
+        True,
+        "viewer",
+        "experimental",
+        3000,
         False,
         True,
     ),
@@ -14958,6 +14972,52 @@ class DocumentPassage(TypedDict, total=False):
     section_path: NotRequired[list[str]]
     doc_version: Required[int]
     revision: NotRequired[int]
+
+
+class KnowledgeGrepInput(TypedDict, total=False):
+    "Every line of the namespace's documents that matches a pattern, in path and line order."
+
+    org: Required[str]
+    namespace: Required[str]
+    pattern: Required[str]
+    mode: NotRequired[Literal["literal", "regex"]]
+    uri_prefix: NotRequired[list[str]]
+    namespaces: NotRequired[list[str]]
+    ignore_case: NotRequired[bool]
+    context: NotRequired[int]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeGrepBody(TypedDict, total=False):
+    "Every line of the namespace's documents that matches a pattern, in path and line order."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    pattern: Required[str]
+    mode: NotRequired[Literal["literal", "regex"]]
+    uri_prefix: NotRequired[list[str]]
+    namespaces: NotRequired[list[str]]
+    ignore_case: NotRequired[bool]
+    context: NotRequired[int]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeGrepOutput(TypedDict, total=False):
+    lines: Required[list["GrepLine"]]
+    truncated: Required[bool]
+    scanned_documents: Required[int]
+    next_cursor: NotRequired[Optional[str]]
+
+
+class GrepLine(TypedDict, total=False):
+    namespace: Required[str]
+    source_uri: Required[str]
+    line: Required[int]
+    text: Required[str]
+    context_before: NotRequired[list[str]]
+    context_after: NotRequired[list[str]]
 
 
 class KnowledgeIngestInput(TypedDict, total=False):

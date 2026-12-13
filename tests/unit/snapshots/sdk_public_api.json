@@ -1061,6 +1061,10 @@
               "body",
               "options"
             ],
+            "grep": [
+              "body",
+              "options"
+            ],
             "ingest": [
               "body",
               "options"
@@ -3228,6 +3232,16 @@
           "source_uri",
           "include_superseded",
           "lines"
+        ],
+        "grep": [
+          "pattern",
+          "mode",
+          "uri_prefix",
+          "namespaces",
+          "ignore_case",
+          "context",
+          "limit",
+          "cursor"
         ],
         "ingest": [
           "upload_id",

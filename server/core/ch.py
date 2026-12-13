@@ -1152,10 +1152,11 @@ def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
     return OverloadedError(message, retry_after_s=_POOL_RETRY_AFTER_S)
 
 
-async def acquire_slot(slots: asyncio.Semaphore, what: str) -> None:
+async def acquire_slot(slots: asyncio.Semaphore, what: str, **extra: Any) -> None:
     """One of `slots`, or 503 OVERLOADED after `ch_pool_wait_ms`. Each caller
-    (ClickHouse streams, the document bucket's streams and transfers) passes
-    slots of its own and names them in `what` for the error."""
+    (ClickHouse streams, the document bucket's streams and transfers, knowledge.grep)
+    passes slots of its own and names them in `what` for the error, which carries
+    `extra` (a `reason`)."""
     wait_ms = int(settings.ch_pool_wait_ms)
     if wait_ms <= 0:
         await slots.acquire()
@@ -1168,6 +1169,7 @@ async def acquire_slot(slots: asyncio.Semaphore, what: str) -> None:
         raise OverloadedError(
             f"every {what} of this process is busy; retry shortly",
             retry_after_s=_POOL_RETRY_AFTER_S,
+            **extra,
         ) from None
 
 

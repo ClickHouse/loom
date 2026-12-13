@@ -6133,6 +6133,16 @@ type GrepDependency struct {
 	Body          string `json:"body"`
 }
 
+// GrepLine is a model used by Loom operations.
+type GrepLine struct {
+	Namespace     string    `json:"namespace"`
+	SourceURI     string    `json:"source_uri"`
+	Line          int64     `json:"line"`
+	Text          string    `json:"text"`
+	ContextBefore *[]string `json:"context_before,omitempty"`
+	ContextAfter  *[]string `json:"context_after,omitempty"`
+}
+
 // GuidanceFreshness is a model used by Loom operations.
 type GuidanceFreshness struct {
 	Source string  `json:"source"`
@@ -7341,6 +7351,32 @@ type KnowledgeGetOutput struct {
 	SupersededAt     Optional[string]                     `json:"superseded_at,omitempty"`
 	RestoredSince    Optional[bool]                       `json:"restored_since,omitempty"`
 	HistoryCoverage  Optional[Coverage]                   `json:"history_coverage,omitempty"`
+}
+
+// KnowledgeGrepInput is the request to knowledge.grep.
+type KnowledgeGrepInput struct {
+	Org        string           `json:"org"`
+	Namespace  string           `json:"namespace"`
+	Pattern    string           `json:"pattern"`
+	Mode       *string          `json:"mode,omitempty"`
+	URIPrefix  *[]string        `json:"uri_prefix,omitempty"`
+	Namespaces *[]string        `json:"namespaces,omitempty"`
+	IgnoreCase *bool            `json:"ignore_case,omitempty"`
+	Context    *int64           `json:"context,omitempty"`
+	Limit      *int64           `json:"limit,omitempty"`
+	Cursor     Optional[string] `json:"cursor,omitempty"`
+}
+
+// KnowledgeGrepOutput is the response from knowledge.grep.
+type KnowledgeGrepOutput struct {
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	Lines            []GrepLine         `json:"lines"`
+	Truncated        bool               `json:"truncated"`
+	ScannedDocuments int64              `json:"scanned_documents"`
+	NextCursor       Optional[string]   `json:"next_cursor,omitempty"`
 }
 
 // KnowledgeIngestCancelInput is the request to knowledge.ingest_cancel.

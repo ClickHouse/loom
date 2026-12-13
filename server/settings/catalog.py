@@ -7417,6 +7417,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.suites.add_draft": 400,
     "knowledge.suites.dismiss_drafts": 400,
     "knowledge.get": 30,
+    # A page: key and text reads of up to 512 MiB, none started after 2 s, and a line scan
+    # of at most 64 MiB of matching text.
+    "knowledge.grep": 3000,
     "knowledge.ingest": 60,
     "knowledge.ingest_cancel": 60,
     "knowledge.ingest_status": 40,

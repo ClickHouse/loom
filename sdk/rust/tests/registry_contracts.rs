@@ -17237,3 +17237,21 @@ fn knowledge_vector_search_set() {
         "knowledge.vector_search_set:changed"
     );
 }
+#[test]
+fn knowledge_grep() {
+    let value: clickhouse_loom::KnowledgeGrepInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"pattern\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeGrepOutput =
+        serde_json::from_str("{\"lines\":[],\"truncated\":false,\"scanned_documents\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.grep:next_cursor"
+    );
+}

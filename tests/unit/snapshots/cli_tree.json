@@ -24131,6 +24131,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "docs": {
+     "prog": "loom docs",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -24222,7 +24246,8 @@
     "memory": "loom memory",
     "namespace": "loom namespace",
     "instructions": "loom instructions",
-    "repo-group": "loom repo-group"
+    "repo-group": "loom repo-group",
+    "docs": "loom docs"
    },
    "choices_help": [
     {
@@ -24237,7 +24262,7 @@
     },
     {
      "dest": "knowledge",
-     "help": "Knowledge documents, their sources and their schema checks.",
+     "help": "Knowledge documents, their sources and their schema checks (`loom docs` reaches a server from any terminal with your stored session).",
      "metavar": "knowledge"
     },
     {
@@ -24669,6 +24694,11 @@
      "dest": "repo-group",
      "help": "List, set and delete the repository groups of an org: named sets of code namespaces a maintainer of every member edits (`loom repo-group --help`).",
      "metavar": "repo-group"
+    },
+    {
+     "dest": "docs",
+     "help": "Loom's documents from a terminal with the stored session (`loom docs --help`; `loom knowledge` runs on the server host).",
+     "metavar": "docs"
     }
    ]
   }

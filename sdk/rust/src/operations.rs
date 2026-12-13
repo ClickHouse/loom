@@ -8907,4 +8907,22 @@ impl crate::Client {
         self.call("knowledge.vector_search_set", &request, options)
             .await
     }
+    /// Call `knowledge.grep`.
+    pub async fn knowledge_grep(
+        &self,
+        request: crate::KnowledgeGrepInput,
+    ) -> Result<crate::KnowledgeGrepOutput, crate::Error> {
+        self.knowledge_grep_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.grep` with per-request options and metadata.
+    pub async fn knowledge_grep_with_options(
+        &self,
+        request: crate::KnowledgeGrepInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeGrepOutput>, crate::CallFailure> {
+        self.call("knowledge.grep", &request, options).await
+    }
 }

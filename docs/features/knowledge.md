@@ -141,6 +141,7 @@ the operations reference.
 | `knowledge.search`               | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                                                                                         |
 | `knowledge.get`                  | viewer | One document's full text and metadata by `source_uri`, or [a range of its lines](#reading-lines).                                                  |
 | `knowledge.list`                 | viewer | Documents of one or more namespaces in pages, by write time or by date, filterable by tag, date and URI prefix, or [a folder](#listing-a-folder).  |
+| `knowledge.grep`                 | viewer | Every line of the namespaces' documents that holds a literal string or matches an RE2 regex, in path and line order ([below](#grepping-lines)).    |
 | `knowledge.outline`              | viewer | A document's table of contents, and optionally one section's assembled text.                                                                       |
 | `knowledge.synthesize`           | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.                                                                    |
 | `knowledge.citations.check`      | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).                                                              |
@@ -168,7 +169,9 @@ the operations reference.
 `knowledge.search` and `knowledge.reads` are hidden from MCP: neither is listed, and
 `loom_op` refuses them too. An agent reaches the knowledge plane through
 [`loom_search`](./unified-search.md), whose knowledge section is a `knowledge.search`;
-both ops are callable over HTTP and the SDKs. A document's original file is served by `GET /v1/knowledge.download`
+both ops are callable over HTTP and the SDKs. `knowledge.grep` is on no curated listing:
+an agent calls it through `loom_op`, and the `assistant` toolset lists it. A document's
+original file is served by `GET /v1/knowledge.download`
 (`org`, `namespace`, `source_uri`, optional `inline`), a plain URL rather than a JSON
 op so a browser download works; a document with no stored original downloads as
 Markdown built from its text, and the `X-Loom-Download-Source` header says `blob` or
@@ -2861,8 +2864,9 @@ knowledge search concentrates on a few documents. See
 ## Browsing documents like files
 
 Addresses read as paths: `knowledge.list` with `delimiter` lists one folder of a
-namespace's documents, and `knowledge.get` with `lines` reads a range of one document's
-lines.
+namespace's documents, `knowledge.get` with `lines` reads a range of one document's lines,
+and `knowledge.grep` finds the lines that hold a string or match a regex. `loom docs`
+does the same [from a terminal](#from-a-terminal).
 
 ### Listing a folder
 
@@ -2939,6 +2943,82 @@ The Python client takes `knowledge.list(uri_prefix=["docs/"], delimiter="/")` an
 `knowledge.get(source_uri, lines=(1, 40))`. Each raises `NotAppliedError` when the server
 that answered does not know the field, as a server a release behind answers
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
+
+### Grepping lines
+
+`knowledge.grep` answers every line of the namespace's documents that holds `pattern`, as
+`{namespace, source_uri, line, text}` in path order, then line order. Lines are numbered
+as `knowledge.get` `lines` numbers them, so line N of a hit is line N of a range read.
+
+```bash
+loom call knowledge.grep pattern='token_ttl' 'uri_prefix:=["docs/"]'
+loom call knowledge.grep mode=regex pattern='^## (Auth|Tokens)' ignore_case:=true context:=2
+```
+
+- **Modes.** `literal` (the default) matches `pattern` as written, so `.` and `(` are
+  plain characters; `mode: "regex"` reads it as RE2, which has no backreferences or
+  lookaround. `ignore_case` folds case as RE2 does, in both modes. A pattern holds at most
+  500 characters. A regex RE2 refuses, and a literal that holds a line break, answer 422
+  `reason: "bad_pattern"` with RE2's message.
+- **One line at a time.** A line never holds its line break, and a carriage return before
+  a line feed is not part of the line. `^` and `$`, and `\A` and `\z`, are a line's start
+  and end.
+- **Context.** `context` (0 to 3) adds the lines before and after each match in
+  `context_before` and `context_after`. A line is returned once per answer: the lines
+  before a match start after the last line the answer already returned, and the lines
+  after it stop before the next match. A line longer than 500 characters is cut around
+  its match, with `…` on each side that was cut.
+- **Scope.** `uri_prefix` (up to 8) keeps the documents whose address starts with one of
+  them, and `namespaces` adds more namespaces, each checked as a read. Titles,
+  descriptions and tags are not searched, only the text.
+- **Pages.** `limit` (default 100, at most 1,000) counts matching lines. An answer with
+  `truncated: true` goes on from `next_cursor`, sent as `cursor` with the same `pattern`,
+  `mode`, `ignore_case`, `uri_prefix` and `namespaces` (`context` and `limit` may change);
+  a cursor of another request answers 422. A call also stops between documents once it
+  has read 512 MiB of text, scanned 64 MiB of matching text or run for about 2 seconds,
+  so a page can be empty and still truncated. `scanned_documents` counts the documents a
+  call examined.
+- **What is read.** The namespaces' own live documents, as a folder listing reads them:
+  copies of an assigned source nobody verified within the bound are left out, and copies
+  of a source that admits each reader separately are searched by
+  [`loom_search`](./unified-search.md) only. A document is read as it is now, right after
+  the caller's own write.
+- **Load.** A server runs 4 grep calls at once, 2 of them for one organization. Past that
+  a call answers 503 `OVERLOADED` (`reason: "grep_busy"`) or 429 `RATE_LIMITED`
+  (`reason: "grep_org_busy"`), each with `retry_after_s`.
+
+The Python client takes `knowledge.grep(pattern, mode="regex", uri_prefix=["docs/"])`, one
+page a call; a server a release behind has no such op and answers `NotFound`.
+
+### From a terminal
+
+`loom docs` reads a server's documents as files with the session `loom login` stored, from
+any terminal; `loom knowledge` runs on the server host.
+
+```bash
+loom docs ls docs/adr/
+loom docs cat docs/adr/0001.md --lines 10:40 -n
+loom docs grep -i -C 2 'token validation' docs/
+```
+
+- `loom docs ls [<prefix>]` prints a folder's entries in path order, one address a line,
+  a subfolder ending in `/`; `-l` adds a subfolder's document count and a document's
+  write time and title.
+- `loom docs cat <address>` prints a document as stored; `--lines A:B` (or `A:` to the
+  end, or `A` alone) prints a range, and `-n` prints each line as `path:line:text`.
+- `loom docs grep <pattern> [<prefix> ...]` prints each matching line as
+  `path:line:text`, `-E` reads the pattern as RE2, `-i` ignores case, and `-C N` prints
+  context lines as `path-line-text` with `--` between groups that do not touch. It
+  follows the cursors up to `--limit` lines (10,000 by default).
+- `--in NS ...` reads more namespaces; a path is then
+  `knowledge:<namespace>/<source_uri>`, which `cat` reads back. A path may hold `:`: split
+  a line at the first `:<digits>:`.
+- On a terminal, a character that is not printable is shown escaped; piped output is the
+  text as stored.
+- Exit codes are grep's: 0 when something was printed, 1 when nothing was (an empty
+  folder, a range past the end, no match), 2 when the command could not run: a refusal of
+  the server, a document that does not exist or that you cannot read, or a field or an
+  operation the server does not support.
 
 ## Checking a quote
 
@@ -4478,6 +4558,10 @@ reports, facts or documents records the investigation as a
   ([knowledge search](../architecture/storage-authority.md#knowledge-search)).
 - **A line range holds at most 2,000 lines.** Read a longer text in ranges, or whole
   without `lines` ([reading lines](#reading-lines)).
+- **A grep call returns at most 1,000 lines.** It reads at most 64 MiB of text a
+  statement and 512 MiB a call, starts no statement after about 2 seconds and returns a
+  matching line of at most 500 characters; a pattern holds at most 500 characters and a
+  call takes at most 8 prefixes ([grepping lines](#grepping-lines)).
 - **The citation check reads the live document only.** A quote of a revision that is no
   longer live, of a document over 512 KiB or of a connected source's passage answers
   `unchecked`, and `found` does not say the passage supports a claim

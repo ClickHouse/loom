@@ -432,6 +432,7 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
         "knowledge.search",
         "knowledge.get",
         "knowledge.list",
+        "knowledge.grep",
         "code.search",
         "code.symbol",
         # Read-only SQL over the analysis allowlist, held to the namespace by ClickHouse.
@@ -527,6 +528,7 @@ ASSISTANT_CITABLE_OPS: frozenset[str] = frozenset(
         "knowledge.search",
         "knowledge.get",
         "knowledge.list",
+        "knowledge.grep",
         "code.search",
         "code.symbol",
         "insights.query",
@@ -555,6 +557,7 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     "knowledge.search": ("results",),
     # A folder's subfolders are finds too.
     "knowledge.list": ("rows", "prefixes"),
+    "knowledge.grep": ("lines",),
     "knowledge.inspect": ("listed",),
     "code.search": ("results",),
     # A fuzzy candidate is no find; a presence answer is.

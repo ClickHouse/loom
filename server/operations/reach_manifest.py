@@ -592,6 +592,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
+    "knowledge.grep": ("sdk_method",),
     "knowledge.ingest": (
         "sdk_method",
         "sdk_example",

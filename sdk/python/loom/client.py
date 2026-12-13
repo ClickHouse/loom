@@ -1724,6 +1724,14 @@ class KnowledgeOps:
             "_ops.KnowledgeGetOutput", await self._agent.call("knowledge.get", body, **options)
         )
 
+    async def grep(
+        self, body: _ops.KnowledgeGrepBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeGrepOutput:
+        """`knowledge.grep`."""
+        return cast(
+            "_ops.KnowledgeGrepOutput", await self._agent.call("knowledge.grep", body, **options)
+        )
+
     async def ingest(
         self, body: _ops.KnowledgeIngestBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeIngestOutput:

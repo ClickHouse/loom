@@ -185,6 +185,7 @@ module ClickHouse
         "knowledge.gaps.draft" => OpSpec.new("knowledge.gaps.draft", "knowledge", "gaps_draft", true, false, "admin", "experimental", %w[org namespace gap_id].freeze, %w[org namespace gap_id].freeze),
         "knowledge.gaps.list" => OpSpec.new("knowledge.gaps.list", "knowledge", "gaps_list", true, false, "admin", "experimental", %w[org namespace limit].freeze, %w[org namespace].freeze),
         "knowledge.get" => OpSpec.new("knowledge.get", "knowledge", "get", true, true, "viewer", "stable", %w[org namespace source_uri include_superseded known_as_of revision lines].freeze, %w[org namespace source_uri].freeze),
+        "knowledge.grep" => OpSpec.new("knowledge.grep", "knowledge", "grep", true, true, "viewer", "experimental", %w[org namespace pattern mode uri_prefix namespaces ignore_case context limit cursor].freeze, %w[org namespace pattern].freeze),
         "knowledge.ingest" => OpSpec.new("knowledge.ingest", "knowledge", "ingest", false, false, "writer", "experimental", %w[org namespace upload_id source_uri title description tags metadata source_link source_modified_at expected_revision allow_partial options agent session_id source_class].freeze, %w[org namespace upload_id source_uri].freeze),
         "knowledge.ingest_cancel" => OpSpec.new("knowledge.ingest_cancel", "knowledge", "ingest_cancel", true, false, "writer", "experimental", %w[org namespace ingestion_id].freeze, %w[org namespace ingestion_id].freeze),
         "knowledge.ingest_status" => OpSpec.new("knowledge.ingest_status", "knowledge", "ingest_status", true, true, "viewer", "experimental", %w[org namespace ingestion_id].freeze, %w[org namespace ingestion_id].freeze),
@@ -1720,6 +1721,13 @@ module ClickHouse
         # Required: org, namespace, source_uri.
         def get(body = nil, request_options: nil, **fields)
           call_op("knowledge.get", body, fields, request_options)
+        end
+
+        # `knowledge.grep` (viewer, read-only, experimental).
+        # Every line of the namespace's documents that matches a pattern, in path and line order.
+        # Required: org, namespace, pattern.
+        def grep(body = nil, request_options: nil, **fields)
+          call_op("knowledge.grep", body, fields, request_options)
         end
 
         # `knowledge.ingest` (writer, writes, experimental).

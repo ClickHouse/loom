@@ -830,8 +830,9 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30); a `conversation.delete` while the caller has three session deletes
     unfinished (`retry_after_s` 60); a write of a knowledge document whose source's claim
     another write held past its 10 s wait (`reason: "source_busy"`, `retry_after_s` 2;
-    nothing was written). Safe to resend on an idempotent op, or when it came before the
-    handler ran; `retry_after_s` is the wait."""
+    nothing was written); a `knowledge.grep` call while every grep slot of the process
+    stayed busy past `ch_pool_wait_ms` (`reason: "grep_busy"`). Safe to resend on an
+    idempotent op, or when it came before the handler ran; `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
     status_code = 503
@@ -846,15 +847,15 @@ class OverrideBusyError(OverloadedError):
 
 
 class RateLimitedError(LoomServerError):
-    """429 — the caller is over one of its admission limits (for example the org's in-flight
-    requests or its requests scanning memory vectors); `retry_after_s` is the hint the SDK's
-    retry layer honours."""
+    """429 — the caller is over one of its admission limits (the org's in-flight requests,
+    memory vector scans or knowledge.grep calls); `retry_after_s` is the hint the SDK's retry
+    layer honours."""
 
     code = "RATE_LIMITED"
     status_code = 429
 
-    def __init__(self, message: str = "", *, retry_after_s: int = 1) -> None:
-        super().__init__(message, retry_after_s=retry_after_s)
+    def __init__(self, message: str = "", *, retry_after_s: int = 1, **extra: Any) -> None:
+        super().__init__(message, retry_after_s=retry_after_s, **extra)
 
 
 class GatewayRequiredError(LoomServerError):

@@ -5576,6 +5576,35 @@ export interface KnowledgeGetOutput {
   history_coverage?: Coverage | null;
 }
 
+export interface KnowledgeGrepInput {
+  org: string;
+  namespace: string;
+  pattern: string;
+  mode?: "literal" | "regex";
+  uri_prefix?: string[];
+  namespaces?: string[];
+  ignore_case?: boolean;
+  context?: number;
+  limit?: number;
+  cursor?: string | null;
+}
+
+export interface GrepLine {
+  namespace: string;
+  source_uri: string;
+  line: number;
+  text: string;
+  context_before?: string[];
+  context_after?: string[];
+}
+
+export interface KnowledgeGrepOutput {
+  lines: GrepLine[];
+  truncated: boolean;
+  scanned_documents: number;
+  next_cursor?: string | null;
+}
+
 export interface KnowledgeIngestOptions {
   format?: string;
   encoding?: string;
@@ -16186,6 +16215,7 @@ export type OpName =
   | "knowledge.gaps.draft"
   | "knowledge.gaps.list"
   | "knowledge.get"
+  | "knowledge.grep"
   | "knowledge.ingest"
   | "knowledge.ingest_cancel"
   | "knowledge.ingest_status"
@@ -16677,6 +16707,7 @@ export interface OpMap {
   "knowledge.gaps.draft": { input: KnowledgeGapsDraftInput; output: KnowledgeGapsDraftOutput };
   "knowledge.gaps.list": { input: KnowledgeGapsListInput; output: KnowledgeGapsListOutput };
   "knowledge.get": { input: KnowledgeGetInput; output: KnowledgeGetOutput };
+  "knowledge.grep": { input: KnowledgeGrepInput; output: KnowledgeGrepOutput };
   "knowledge.ingest": { input: KnowledgeIngestInput; output: KnowledgeIngestOutput };
   "knowledge.ingest_cancel": { input: KnowledgeIngestCancelInput; output: KnowledgeIngestCancelOutput };
   "knowledge.ingest_status": { input: KnowledgeIngestStatusInput; output: KnowledgeIngestStatusOutput };
@@ -17168,6 +17199,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.gaps.draft", group: "knowledge", method: "gapsDraft", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.gaps.list", group: "knowledge", method: "gapsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"lines": ""} },
+  { name: "knowledge.grep", group: "knowledge", method: "grep", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true },
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },

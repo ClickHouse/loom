@@ -2192,16 +2192,19 @@ def test_guarded_write_names_nothing_across_namespaces(control_plane_url, seed, 
     assert not seed.leaked(r.text) and before["content_sha256"] not in r.text
 
 
-def test_the_folder_listing_names_and_counts_nothing_of_another_namespace(
+def test_grep_and_the_folder_listing_name_and_count_nothing_of_another_namespace(
     control_plane_url, seed, tokens
 ) -> None:
     """Tenant B lists the folder that holds A's canary document, in its own namespace,
     where B wrote one document under a subfolder of it: B is served its own subfolder
-    with a count of one and no row or nonce of A. Naming namespace A, by `namespace` or
-    in `namespaces`, is a 403, and so is a line range of A's document. A, listing and
-    reading the same, finds its canary, so the check is not vacuous."""
+    with a count of one and no row or nonce of A. B's grep of the folder for A's canary
+    text finds no line and counts B's one document. Naming namespace A, by `namespace` or
+    in `namespaces`, is a 403 for both reads, and so is a line range of A's document. A,
+    listing, grepping and reading the same, finds its canary, so the check is not
+    vacuous."""
     folder = seed.document_uri.split("//")[0] + "//"
     listing = {"uri_prefix": [folder], "delimiter": "/", "limit": 50}
+    grep = {"uri_prefix": [folder], "pattern": seed.nonces[2]}
     own_uri = f"{folder}b-{uuid.uuid4().hex[:6]}/note"
     r = _post(
         control_plane_url,
@@ -2214,6 +2217,10 @@ def test_the_folder_listing_names_and_counts_nothing_of_another_namespace(
     def listed(who: str, namespace: str, **extra: Any) -> httpx.Response:
         body = {"org": seed.org, "namespace": namespace, **listing, **extra}
         return _past_own_pace(control_plane_url, tokens[who], "knowledge.list", body)
+
+    def grepped(who: str, namespace: str, **extra: Any) -> httpx.Response:
+        body = {"org": seed.org, "namespace": namespace, **grep, **extra}
+        return _past_own_pace(control_plane_url, tokens[who], "knowledge.grep", body)
 
     def lines(who: str, namespace: str) -> httpx.Response:
         body = {
@@ -2229,6 +2236,8 @@ def test_the_folder_listing_names_and_counts_nothing_of_another_namespace(
     assert seed.leaked(a_list.text), "tenant A does not list its own canary document"
     a_lines = lines("a_writer", seed.ns_a)
     assert a_lines.status_code == 200 and seed.leaked(a_lines.text), a_lines.text[:200]
+    a_grep = grepped("a_writer", seed.ns_a)
+    assert a_grep.status_code == 200 and seed.leaked(a_grep.text), a_grep.text[:200]
 
     for who in ("b_writer", "b_viewer"):
         r = listed(who, seed.ns_b)
@@ -2239,10 +2248,16 @@ def test_the_folder_listing_names_and_counts_nothing_of_another_namespace(
             (seed.ns_b, own_uri.rsplit("/", 1)[0] + "/", 1)
         ], out
         assert not seed.leaked(r.text), (who, seed.leaked(r.text))
+        r = grepped(who, seed.ns_b)
+        assert r.status_code == 200, r.text[:200]
+        assert (r.json()["lines"], r.json()["scanned_documents"]) == ([], 1), r.text[:200]
+        assert not seed.leaked(r.text), (who, seed.leaked(r.text))
     for who in ("b_writer", "b_viewer", "other_org"):
         for r in (
             listed(who, seed.ns_b, namespaces=[seed.ns_a]),
             listed(who, seed.ns_a),
+            grepped(who, seed.ns_b, namespaces=[seed.ns_a]),
+            grepped(who, seed.ns_a),
             lines(who, seed.ns_a),
         ):
             assert r.status_code in (403, 404), (who, r.status_code, r.text[:200])

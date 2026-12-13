@@ -947,7 +947,7 @@ HTTP 409, raised as `server.core.errors.QuotaExceededError`. 409 — the write w
 
 #### `RATE_LIMITED`
 
-HTTP 429, raised as `server.core.errors.RateLimitedError`. 429 — the caller is over one of its admission limits (for example the org's in-flight requests or its requests scanning memory vectors); `retry_after_s` is the hint the SDK's retry layer honours. Category `capacity`, retryable: yes. What to do: [common errors](#common-errors-and-what-to-do).
+HTTP 429, raised as `server.core.errors.RateLimitedError`. 429 — the caller is over one of its admission limits (the org's in-flight requests, memory vector scans or knowledge.grep calls); `retry_after_s` is the hint the SDK's retry layer honours. Category `capacity`, retryable: yes. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `READS_LLM_FREE`
 
