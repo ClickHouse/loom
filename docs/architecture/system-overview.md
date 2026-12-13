@@ -126,7 +126,7 @@ from the injected success response do not transfer to an error response.
 | Verify token         | `_extract_auth`                                   | 401 `AUTH_INVALID` (missing when auth is on, foreign scheme, failing token); 503 `AUTH_UNAVAILABLE` until the revocation list is loaded.                                                                                                                    |
 | Parse body           | `_parse_body`                                     | 400 `VALIDATION_FAILED` on invalid JSON; 429 `SERVER_BUSY` or 413 `PAYLOAD_TOO_LARGE` when the process cannot hold the parsed body.                                                                                                                         |
 | Early charge         | `_charge` → `gates.charge_call`                   | 429 `RATE_LIMITED` with `Retry-After` when the token's org bucket or its credential's is empty. Sets the `X-RateLimit-*` headers.                                                                                                                           |
-| Org slot             | `_hold_tenant_slot` → `gates.tenant_slot`         | 429 `RATE_LIMITED` with `Retry-After` when the org's in-flight share is in use. A call whose token names no org takes its slot after Authorize.                                                                                                             |
+| Org slot             | `_hold_tenant_slot` → `gates.tenant_slot`         | 429 `RATE_LIMITED` with `Retry-After` when the org's in-flight share is all in use. A call whose token names no org takes its slot after Authorize.                                                                                                         |
 | Session protection   | `gates.session_content`                           | On an op that carries session content: 409 `SESSION_PROTECTION_REQUIRED` or 503 `BACKEND_UNAVAILABLE` ([the session rule](document-sources.md#the-session-rule)).                                                                                           |
 | Check body           | `_checked_body`                                   | 422 `VALIDATION_FAILED` naming an identity field that holds a lone surrogate; 422 `UNKNOWN_ARGUMENT` when a write op's unknown key is close to one of its fields.                                                                                           |
 | Fill identity        | `gates.with_single_user_identity`                 | None. On a single-user server, for a call with no token: the install's org on every op but `code.*` and `tracker.*`, and its namespace and the op's agent on the everyday memory and search ops ([which ops](../reference/http-api.md#request)). HTTP only. |
@@ -289,9 +289,9 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
    failure is an `isError` result with the field errors, the likely intended field for
    each unknown key, the op's arguments and an example call (`arg_feedback.py`).
 6. **Authorize** (`_authorize_call`), the shared gate.
-7. **Admission** (`_admission_refusal`): traffic class, history policy, rate limit. On a 429
-   with a short hint the transport waits once and re-checks (at most
-   `LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S`).
+7. **Admission** (`_admission_refusal`): traffic class, the namespace rate tier, what an
+   admitted call leaves, read scope, history policy. On a 429 with a short hint the
+   transport waits once and re-checks (at most `LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S`).
 8. **Idempotency replay**, for an admitted caller only.
 9. **Handler.**
 10. **Response.** `structuredContent` drops ranking and accounting detail
