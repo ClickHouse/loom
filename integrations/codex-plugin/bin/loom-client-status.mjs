@@ -22,11 +22,12 @@ import {
   requestJson,
   resolveScope,
   resolveServerUrl,
+  tokenId,
   tokenLookup,
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
 import { claudeStartDir } from "../lib/claude-start-dir.mjs";
-import { captureReviewCheck, entryKey, tokenId } from "../lib/capture-review.mjs";
+import { captureReviewCheck, entryKey } from "../lib/capture-review.mjs";
 import { untrustedHooks } from "../lib/hook-trust.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import {

@@ -21,7 +21,8 @@ import { appendRecalledStash, readRecalledStash, recalledStashPath } from "../li
 import { readCursor, sessionStatePath } from "../lib/tmp-state.mjs";
 import { appendTurn, journalTurns, parseJournal } from "../lib/turn-journal.mjs";
 import { hostEnv } from "./host-env.mjs";
-import { entryKey, tokenId } from "../lib/capture-review.mjs";
+import { entryKey } from "../lib/capture-review.mjs";
+import { tokenId } from "../lib/loom-client.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
 const objs = [
