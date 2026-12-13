@@ -70,6 +70,9 @@ authority every memory insert takes per-key Keeper fences. `memory.lock`,
 rows they read inside those fences and answer 503 `ADMISSION_CONTENDED` without
 inserting when a head has moved. Value writers
 take the same fences, so another replica cannot insert between that check and the copy.
+A promotion to `loom.shared`, and a repair of a shared row's vector, holds its source
+key's `memory_insert/` fence while it checks the source head and sends the shared row, so
+a value write of the source, such as a relabel to `high`, cannot land between the two.
 The comparison includes the served value and persisted metadata: clock skew can make
 two writers choose the same version. Derived usage fields (`recall_count`,
 `evidence_count`, `last_recalled_at`) and JSON projection formatting are excluded
