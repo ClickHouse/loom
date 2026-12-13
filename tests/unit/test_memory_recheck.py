@@ -974,6 +974,8 @@ async def test_a_recheck_time_waits_under_postgres_for_every_process_to_keep_it(
         _timed(status="superseded"),
     ]
     for rows, down in (
+        # The previous build's heartbeat: the migrations keep no repeat and no new gap
+        # (test_migration_numeric_order), so its newest is the one below.
         ([recheck.MIGRATION, recheck.MIGRATION - 1], False),
         ([], False),
         ([recheck.MIGRATION], True),
