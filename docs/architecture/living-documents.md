@@ -156,8 +156,9 @@ or `after_delete` inside its claim, right after its insert (a route's list:
 at once: they are planned eight at a time and inserted in waves of 100, one insert per
 table a wave, anchors before parse records, since the record names the revision its
 anchors were written for. A failure is logged and counted
-(`loom.knowledge.anchoring{outcome}`), the write stands and answers no warnings, and the
-next write parses again; a nested claim is raised.
+(`loom.knowledge.anchoring{outcome}`) and listed in the answer's `degraded`, the write
+stands and answers no warnings, and the next write parses again; a nested claim is
+raised.
 
 `knowledge.outline` reads the record and the live rows of the repositories it names, and
 serves code details (repository, path, name, lines, commits) only to a caller who reads

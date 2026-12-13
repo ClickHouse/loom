@@ -6,9 +6,9 @@ right after the insert: the document's sections and anchors are recorded
 a few at a time over one read of their parse records, and inserted in waves, one insert
 per table a wave.
 
-The effects never fail a write that was stored: a failure is logged and counted, the
-document answers no anchor warnings, and its parse record stays behind its text until
-the next parse.
+The effects never fail a write that was stored: a failure is logged, counted and listed
+in the answer's `degraded` (`knowledge: anchors_deferred`), the document answers no
+anchor warnings, and its parse record stays behind its text until the next parse.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from server.knowledge.app.anchoring import AnchorOutcome, RevisionPlan, WaveRead
 from server.knowledge.app.code_readers import CodeReaders
 from server.knowledge.app.source_claims import ClaimNested
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, row_of
+from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.observability.metrics import record_document_anchoring
 from server.settings import settings
@@ -111,6 +112,8 @@ def _log_deferred(failed: Sequence[tuple[WriteContext, BaseException]]) -> None:
 
 def _deferred(ms: float) -> AnchorOutcome:
     record_document_anchoring(outcome="deferred", ms=ms, rows_written=0)
+    # no warnings is also what a document with nothing wrong answers
+    degradations.partial("knowledge", "anchors_deferred")
     return AnchorOutcome()
 
 

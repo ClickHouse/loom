@@ -20,6 +20,7 @@ from server.knowledge.domain.anchor_grammar import AnchorWarning
 from server.knowledge.domain.anchor_rows import anchor_row
 from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.documents import DocumentRow
+from server.observability import degradations
 from tests.unit.ch_fake import RecordingCH
 
 pytestmark = pytest.mark.document_anchors
@@ -180,6 +181,29 @@ async def test_a_failed_insert_defers_the_wave_and_the_write_stands(
     assert [r.getMessage() for r in caplog.records] == [
         f"anchoring deferred for 5 documents ({named}): ConnectionError"
     ]
+
+
+@pytest.mark.parametrize("where", ["plan", "insert"])
+async def test_a_deferred_document_is_named_in_degraded_and_a_recorded_one_is_not(
+    monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """A deferred document answers no warnings, as one with nothing wrong does, so the
+    answer's `degraded` is what tells them apart: one entry, however many are deferred."""
+    _ch(monkeypatch)
+    failed = {f"doc://d{i}.md": RuntimeError("index read failed") for i in (1, 2)}
+    _Planner(failed if where == "plan" else {}).install(monkeypatch)
+    degradations.begin()
+    assert len((await document_effects.after_publish(_ctx(0))).warnings) == 1
+    assert degradations.current() == []
+    if where == "insert":
+
+        async def refused(plans: Sequence[RevisionPlan]) -> None:
+            raise ConnectionError("ClickHouse went away")
+
+        monkeypatch.setattr(anchoring, "write_plans", refused)
+    outcomes = await document_effects.after_publish_many([_ctx(i) for i in range(3)])
+    assert outcomes[1:] == [AnchorOutcome()] * 2
+    assert degradations.current() == ["knowledge: anchors_deferred"]
 
 
 async def test_a_wave_reads_its_parse_records_once_and_hands_each_plan_its_own(
