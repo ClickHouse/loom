@@ -1013,6 +1013,8 @@ async def test_paging_while_proposals_are_filed_and_decided(desk: _Desk, ch_clie
             await desk.propose(f"filed_{writer}_{i}", "")
 
     async def decide(decider: int) -> None:
+        # Under the Postgres authority the seeded rows are not the authority's: each
+        # decision answers `not_found` and rejects nothing, so only the filing races the pages.
         for key in leave[decider::2]:
             await desk.call(
                 "memory.proposal_decide",
