@@ -1649,7 +1649,7 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 ## The code hook
 
 The coding-agent plugins run one code hook, `hooks/loom-code-shunt.mjs`, before a read
-or a search, and Cursor (Grok Build) and Copilot CLI run it from the code hook bundle. It refuses a call only with the index's answer, and only for files unchanged
+or a search. It refuses a call only with the index's answer, and only for files unchanged
 since the indexed commit: by default, a whole-file read of a file over 800 lines with the
 file's declarations, and a one-file grep for a symbol with its definition. With `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused
 with the declarations in its span, at most twice per file per session. Every other code read
@@ -1677,28 +1677,32 @@ The hook is one policy and a thin adapter per client:
 - The spool (`lib/code-events.mjs`) keeps the events before the verdict returns, and a
   detached flusher posts them to `code.hook_events` (below).
 
-What each client's adapter reads and writes:
+The code hook bundle (below) also carries adapters for Cursor (Grok Build) and Copilot
+CLI. What each client's adapter reads and writes:
 
-| Client              | Started                                                                | Refused                | Observed only        | Allow output | Refusal in                         |
-| ------------------- | ---------------------------------------------------------------------- | ---------------------- | -------------------- | ------------ | ---------------------------------- |
-| Claude Code         | before `Read`, `Grep` and a `gh` command                               | `Read`, `Grep`, `Bash` | —                    | nothing      | `permissionDecisionReason`         |
-| Codex               | before every shell command, `loom_code_symbol` and `loom_code_callers` | shell commands         | —                    | nothing      | `permissionDecisionReason`         |
-| Cursor (Grok Build) | `PreToolUse cursor`, and `SessionEnd cursor` at the session's end      | `Shell`, `Grep`        | `Read`               | `{}`         | `user_message` and `agent_message` |
-| Copilot CLI         | `PreToolUse copilot`, and `SessionEnd copilot` at the session's end    | `bash`                 | `view`, `grep`, `rg` | `{}`         | `permissionDecisionReason`         |
+| Client              | Started                                                                                                                                  | Refused                | Observed only        | Allow output | Refusal in                         |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | -------------------- | ------------ | ---------------------------------- |
+| Claude Code         | before `Read`, `Grep`, and a Bash command running `cat`, `bat`, `less`, `more`, `nl`, `tac`, `head`, `tail`, `sed`, `grep`, `rg` or `gh` | `Read`, `Grep`, `Bash` | —                    | nothing      | `permissionDecisionReason`         |
+| Codex               | before every shell command, `loom_code_symbol` and `loom_code_callers`                                                                   | shell commands         | —                    | nothing      | `permissionDecisionReason`         |
+| Cursor (Grok Build) | `PreToolUse cursor`, and `SessionEnd cursor` at the session's end                                                                        | `Shell`, `Grep`        | `Read`               | `{}`         | `user_message` and `agent_message` |
+| Copilot CLI         | `PreToolUse copilot`, and `SessionEnd copilot` at the session's end                                                                      | `bash`                 | `view`, `grep`, `rg` | `{}`         | `permissionDecisionReason`         |
 
-A call the client may not show a refusal of (the adapter's `enforce: false`) is never
-refused: where the rules would refuse it, it runs as `observed`, `refusal_unverified`,
-and the index is not asked. Cursor leaves a `Read`'s line range out of the payload and
-has run reads its hook refused; Copilot CLI does not document the arguments of `view`,
-`grep` and `rg`. A call that lacks the field it is judged by (a path, a pattern, a
-command, Cursor's directory) is not judged. Cursor blocks a call whose hook prints output
-its schema rejects, empty output included, so its allow output is `{}`, which names no
-permission: `{"permission":"allow"}` would grant one past the user's own rules. Copilot
-CLI denies a call whose hook exits non-zero, which the entry never does. Copilot's
-payload names no call, so the call's id is a digest of the session, the time, the tool
-and its arguments. A shell segment's tool is `Bash:<program>`, or `Shell:<program>`
-under Cursor, after the client's shell tool. Only the Loom plugins (Claude Code, Codex)
-answer a GitHub issue search from the tracker.
+No Loom command installs the Cursor and Copilot CLI hook entries yet. A call the client
+may not show a refusal of (the adapter's `enforce: false`) is never refused: where the
+rules would refuse it, it runs as `observed`, `refusal_unverified`, and the index is not
+asked. Cursor leaves a `Read`'s line range out of the payload and has run reads its hook
+refused; Copilot CLI does not document the arguments of `view`, `grep` and `rg`. A call
+that lacks the field it is judged by (a path, a pattern, a command, Cursor's directory) is
+not judged, and neither is a read of a directory or of a missing path. Cursor's hook
+reference lists `permission` as the one required `preToolUse` output and says output its
+schema rejects blocks the call. Its allow output is `{}`, which names no permission, where
+`{"permission":"allow"}` would grant one past the user's own rules; no hook has run in
+Cursor, so whether Cursor accepts `{}` is not verified. Copilot CLI denies a call whose
+hook exits non-zero, which the entry never does. Copilot's payload names no call, so the
+call's id is a digest of the session, the time, the tool and its arguments. A shell
+segment's tool is `Bash:<program>`, or `Shell:<program>` under Cursor, after the client's
+shell tool. Only the Loom plugins (Claude Code, Codex) answer a GitHub issue search from
+the tracker.
 
 ### Hook events
 
@@ -1756,7 +1760,8 @@ lines together, dropping the oldest files, so a server that never answers costs 
 files.
 
 The hook runs on its own too: `scripts/codegen/agent_plugin_sync.py` writes
-`integrations/code-hook/`, the closure of the entry's and the flusher's imports with a
+`integrations/code-hook/`, the closure of the entry's and the flusher's imports with
+Cursor's session-capture script (`integrations/cursor/cursor-session-hook.sh`) and a
 `code-hook.json` that carries the plugin's version, and the wheel ships it.
 
 The host decides which calls start the hook. Codex starts it before every read, search and

@@ -201,17 +201,23 @@ test("a closed stdout ends Copilot's hook with exit 0", { skip: !posix }, async 
   }
 });
 
-test("in an indexed checkout Copilot's view and rg are observed, a bash read refused, the named tool's call followed, and the session's events posted at its end", async () => {
+test("in an indexed checkout Copilot's view of a file and rg are observed, a view of anything else records nothing, a bash read is refused, the named tool's call followed, and the session's events posted at its end", async () => {
   const session = await indexedSession({
     "/v1/code.outline": outlineAt,
     "/v1/code.hook_events": () => ({ accepted: 4 }),
   });
   try {
     const { dir } = session;
-    const view = { ...payload("copilot", "view", dir), toolArgs: { path: `${dir}/src/a.cpp` } };
-    for (const p of [view, payload("copilot", "grep-args-string", dir)]) {
+    const view = (at) => ({ ...payload("copilot", "view", dir), toolArgs: { path: `${dir}/${at}` } });
+    // A view of a directory or of a missing path is no read of a file: no event.
+    for (const p of [
+      view("src"),
+      view("src/gone.cpp"),
+      view("src/a.cpp"),
+      payload("copilot", "grep-args-string", dir),
+    ]) {
       const r = await session.run(["PreToolUse", "copilot"], p);
-      assert.deepEqual([r.status, r.stdout], [0, "{}\n"], p.toolName);
+      assert.deepEqual([r.status, r.stdout], [0, "{}\n"], p.toolArgs.path || p.toolName);
     }
     assert.deepEqual(session.seen, [], "view and rg are never refused, so the index is not asked");
     const bash = await session.run(["PreToolUse", "copilot"], payload("copilot", "bash", dir));

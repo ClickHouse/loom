@@ -53,7 +53,7 @@ A batch posted again, after a reply that did not arrive, stores each event once.
 
 ## Clients with a code hook
 
-The Claude Code and Codex hooks ship with the Loom plugin. The Cursor (Grok Build) and Copilot CLI hooks are experimental and run from the code hook bundle (`integrations/code-hook/`), which the server package ships. Cursor leaves a `Read`'s line range out of the hook's payload and has run reads its hook refused, and Copilot CLI does not document the arguments of `view`, `grep` and `rg`, so those calls are only observed.
+The Claude Code and Codex hooks ship with the Loom plugin. The Cursor (Grok Build) and Copilot CLI hooks are experimental: their adapters are in the code hook bundle (`integrations/code-hook/`), which the server package ships, and no Loom command installs their hook entries yet. Cursor leaves a `Read`'s line range out of the hook's payload and has run reads its hook refused, and Copilot CLI does not document the arguments of `view`, `grep` and `rg`, so those calls are only observed.
 
 <!-- client-table:start -->
 
@@ -66,7 +66,7 @@ The Claude Code and Codex hooks ship with the Loom plugin. The Cursor (Grok Buil
 
 <!-- client-table:end -->
 
-"Calls refused" are the tools whose calls the hook can answer from the index in place of the local call. "Calls observed only" are recorded and never refused. "MCP calls attributed" says what the server learns of a code op the agent calls over MCP: the client and the session, or the client alone, whose calls then have no session. "Versions checked" are the client versions whose hook reference the hook was checked against.
+"Calls refused" are the tools whose calls the hook can answer from the index in place of the local call. "Calls observed only" are recorded and never refused. "MCP calls attributed" says what the server learns of a code op the agent calls over MCP: the client and the session, or the client alone, whose calls then have no session. "Versions checked" are the client versions the hook was tested against. Cursor (Grok Build) and GitHub Copilot CLI were checked only against their hook references at those versions; the hook has not run in either.
 
 ## The adoption report
 

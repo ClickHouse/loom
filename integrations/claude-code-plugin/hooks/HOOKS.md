@@ -966,11 +966,12 @@ in.
   seven days is dropped. Under Codex, Cursor and Copilot CLI, whose MCP calls
   carry no session, a call of the loom_code_symbol or loom_code_callers tool
   an answer named is recorded as followed (tool_follow). An issue search
-  records no event, and only Claude Code and Codex answer one. Cursor (Grok
-  Build) and Copilot CLI start the hook from the code hook bundle as
-  `PreToolUse <client>`, and as `SessionEnd <client>`, which flushes the
-  session's spool; a Cursor Read and a Copilot view, grep or rg are only
-  observed (refusal_unverified), never refused.
+  records no event, and only Claude Code and Codex answer one. The code hook
+  bundle runs in Cursor (Grok Build) and Copilot CLI as `PreToolUse <client>`,
+  and as `SessionEnd <client>`, which flushes the session's spool; no Loom
+  command installs those entries yet. A Cursor Read and a Copilot view, grep
+  or rg are only observed (refusal_unverified), never refused, and a read of
+  a directory or of a missing path is not judged.
   LOOM_CODE_SHUNT=off, local_first and `git config loom.codeShunt off` (one
   repository) stand it down; the calls then run and are recorded as shunt_off.
 - **loom-mentor-hint.** On a loom tool result, lifts the store's one `hint`

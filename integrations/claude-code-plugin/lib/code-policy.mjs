@@ -757,7 +757,7 @@ function fileBytes(abs) {
   }
 }
 
-/** Whether the search root at `abs` is one file; null when it does not exist. */
+/** Whether `abs` (a read path or a search root) is one file; null when it does not exist. */
 function isFileAt(abs) {
   try {
     return fs.statSync(abs).isFile();
@@ -891,11 +891,13 @@ async function readDeclarations(job, rel, span, missKey) {
  * inside a `compound` command, or when the file's cap budget is spent, and is
  * only observed where the client may not show a refusal; else it is refused
  * with the declarations of the lines asked for, or runs when the index does
- * not hold them all. `fromEnd`: the slice is the file's last
+ * not hold them all. A path that is no regular file is not judged: the read
+ * fails itself. `fromEnd`: the slice is the file's last
  * `limit` lines (`tail -n N`). `word` names the tool in the refusal.
  */
 async function readShapedItem(job, opts) {
   const { tool, word, rel, abs, limit, fromEnd, compound } = opts;
+  if (isFileAt(abs) !== true) return null;
   const lineCount = countLines(abs);
   const offset = fromEnd ? Math.max(1, lineCount - limit + 1) : opts.offset;
   const ranged = offset != null || limit != null;

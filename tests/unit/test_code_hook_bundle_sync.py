@@ -1,11 +1,13 @@
 """The code hook bundle (`integrations/code-hook/`) the plugin sync writes: its entries,
-every adapter and the plugin modules they import, and `code-hook.json`; `--check` fails
-on a missing or stale file, an orphan, and a dynamic import of no string literal.
+every adapter and the plugin modules they import, Cursor's session-capture script, and
+`code-hook.json`; `--check` fails on a missing or stale file, an orphan, a missing
+source, and a dynamic import of no string literal.
 The Codex target is `tests/unit/test_codex_plugin.py`'s."""
 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -21,7 +23,11 @@ def test_the_bundle_is_the_closure_of_its_entries_and_is_current() -> None:
     # what the policy and the spool need, loaded only by a literal dynamic import
     assert {"lib/code-policy.mjs", "lib/code-events.mjs", "lib/repo-due.mjs"} <= closure
     shipped = {p.relative_to(sync.BUNDLE).as_posix() for p in sync.BUNDLE.rglob("*") if p.is_file()}
-    assert shipped == closure | {sync.BUNDLE_MANIFEST}
+    assert shipped == closure | set(sync.BUNDLE_COPIES) | {sync.BUNDLE_MANIFEST}
+    # what `loom install` runs at a Cursor session's end, executable as its source is
+    session_hook = "cursor/cursor-session-hook.sh"
+    assert sync.BUNDLE_COPIES[session_hook] == "integrations/cursor/cursor-session-hook.sh"
+    assert os.access(sync.BUNDLE / session_hook, os.X_OK)
     manifest = json.loads((sync.BUNDLE / sync.BUNDLE_MANIFEST).read_text())
     plugin = json.loads((sync.SOURCE / ".claude-plugin" / "plugin.json").read_text())
     assert manifest == {"name": "loom-code-hook", "version": plugin["version"]}
@@ -48,6 +54,10 @@ def _plugin(root: Path) -> Path:
     for rel, text in files.items():
         (src / rel).parent.mkdir(parents=True, exist_ok=True)
         (src / rel).write_text(text)
+    script = root / "elsewhere" / "run.sh"
+    script.parent.mkdir()
+    script.write_text("#!/bin/sh\n")
+    script.chmod(0o755)
     return src
 
 
@@ -58,6 +68,7 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(sync, "BUNDLE", tmp_path / "bundle")
     monkeypatch.setattr(sync, "ROOT", tmp_path)
     monkeypatch.setattr(sync, "BUNDLE_DYNAMIC_IMPORTS", {})
+    monkeypatch.setattr(sync, "BUNDLE_COPIES", {"bin/run.sh": "elsewhere/run.sh"})
     assert sync.sync() > 0
     return tmp_path / "bundle"
 
@@ -71,8 +82,10 @@ def test_the_sync_writes_the_closure_and_the_manifest(fake: Path) -> None:
         "lib/b.mjs",
         "lib/later.mjs",
         "lib/adapters/one.mjs",
+        "bin/run.sh",
         "code-hook.json",
     }
+    assert os.access(fake / "bin" / "run.sh", os.X_OK)
     assert json.loads((fake / "code-hook.json").read_text())["version"] == "9.9.9"
     assert sync.check() == []
 
@@ -105,6 +118,15 @@ def test_a_dynamic_import_of_no_literal_fails_unless_named(
     monkeypatch.setattr(sync, "BUNDLE_DYNAMIC_IMPORTS", {("lib/b.mjs", "where"): "test"})
     sync.sync()
     assert sync.check() == []
+
+
+def test_a_copy_is_checked_and_a_missing_source_fails(fake: Path) -> None:
+    (sync.ROOT / "elsewhere" / "run.sh").write_text("#!/bin/sh\nexit 1\n")
+    assert sync.check() == ["differs: bundle/bin/run.sh"]
+    (sync.ROOT / "elsewhere" / "run.sh").unlink()
+    assert sync.check() == ["bundle: elsewhere/run.sh is bundled but missing"]
+    with pytest.raises(sync.BundleError):
+        sync.sync()
 
 
 def test_an_import_outside_the_plugin_fails(fake: Path) -> None:

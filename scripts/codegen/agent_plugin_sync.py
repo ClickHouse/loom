@@ -12,8 +12,9 @@ break there).
 The second target, `integrations/code-hook/`, is the code hook alone for a
 client that runs no Loom plugin: its entry
 (`hooks/loom-code-shunt.mjs`), its spool's flusher, every client adapter, the
-library modules they import, and `code-hook.json`, which names the bundle and
-the plugin version it was cut from. The import closure follows `import … from
+library modules they import, the files BUNDLE_COPIES names from outside the
+plugin (Cursor's session-capture script), and `code-hook.json`, which names the
+bundle and the plugin version it was cut from. The import closure follows `import … from
 "…"`, `export … from "…"` and `import("…")` string literals; a dynamic import of
 anything else fails the sync unless BUNDLE_DYNAMIC_IMPORTS names it and says
 why it needs no file of its own.
@@ -62,6 +63,11 @@ BUNDLE_DYNAMIC_IMPORTS: dict[tuple[str, str], str] = {
     ("hooks/loom-code-shunt.mjs", "ADAPTERS[client]"): "the adapters are bundled whole",
     ("lib/loom-client.mjs", "url"): "runHooksTogether loads plugin hooks the code hook never runs",
 }
+# Bundle path -> source relative to ROOT, for a file the bundle carries from outside
+# the plugin: what `loom install` runs from the bundle besides the hook.
+BUNDLE_COPIES: dict[str, str] = {
+    "cursor/cursor-session-hook.sh": "integrations/cursor/cursor-session-hook.sh",
+}
 BUNDLE_MANIFEST = "code-hook.json"
 
 # (subdirectory, glob) mirrored from SOURCE into TARGET
@@ -105,8 +111,9 @@ _LITERAL = re.compile(r"""^(["'`])([^"'`$]*)\1$""")
 
 
 class BundleError(Exception):
-    """The bundle's closure cannot be computed: a dynamic import of no literal that
-    BUNDLE_DYNAMIC_IMPORTS does not name, or an import that leaves the plugin."""
+    """The bundle cannot be computed: a dynamic import of no literal that
+    BUNDLE_DYNAMIC_IMPORTS does not name, an import that leaves the plugin, or a
+    missing source."""
 
 
 def _imports(src: Path) -> list[str]:
@@ -156,7 +163,12 @@ def bundle_manifest() -> bytes:
 
 
 def _bundle_pairs() -> list[tuple[Path, Path]]:
-    return [(src, BUNDLE / src.relative_to(SOURCE)) for src in bundle_closure()]
+    pairs = [(src, BUNDLE / src.relative_to(SOURCE)) for src in bundle_closure()]
+    for dst, src in BUNDLE_COPIES.items():
+        if not (ROOT / src).is_file():
+            raise BundleError(f"{src} is bundled but missing")
+        pairs.append((ROOT / src, BUNDLE / dst))
+    return pairs
 
 
 def _bundle_orphans() -> list[Path]:
@@ -207,7 +219,7 @@ def check() -> list[str]:
 
 def sync() -> int:
     """Write every stale copy and remove every orphan; the number of files changed.
-    Raises BundleError before writing anything when the bundle's closure fails."""
+    Raises BundleError before writing anything when the bundle cannot be computed."""
     pairs = _pairs() + _bundle_pairs()
     n = int(write_atomic(BUNDLE / BUNDLE_MANIFEST, bundle_manifest()))
     for src, dst in pairs:

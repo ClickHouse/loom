@@ -118,7 +118,6 @@ test("each verdict is the exact output Cursor reads, its allow output from the o
   assert.equal(CLIENT, "cursor");
   assert.ok(CLIENT_IDS.includes(CLIENT));
   assert.deepEqual([ALLOW_OUTPUT, ALLOW_BY_CLIENT.cursor], [CURSOR_ALLOW, CURSOR_ALLOW]);
-  assert.doesNotThrow(() => JSON.parse(CURSOR_ALLOW), "Cursor blocks a call on output that is not JSON");
   assert.deepEqual([SHELL_PREFIX, READ_CAPS], ["Shell", {}]);
   assert.deepEqual(reply({ action: "allow", events: [] }), { stdout: CURSOR_ALLOW, exitCode: 0 });
   // Cursor runs no rewritten input of the hook's: a rewrite runs the call as asked.

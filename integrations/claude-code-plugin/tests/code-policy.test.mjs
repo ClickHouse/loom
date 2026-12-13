@@ -391,6 +391,26 @@ test("a call the client may not show a refusal of is observed where it would be 
   });
 });
 
+test("a read of a directory or of a missing path is not judged: no event and no lookup", async () => {
+  await inSession(OUTLINE, {}, async ({ dir, seen, log }) => {
+    const reads = [
+      readCall(dir, "src"),
+      readCall(dir, "src/gone.cpp"),
+      readCall(dir, ""),
+      { ...readCall(dir, "src"), client: "copilot", tool: "view", enforce: false },
+    ];
+    for (const call of reads) {
+      const v = await judge(call, ample());
+      assert.deepEqual([v.action, v.events], ["allow", []], call.read.path);
+    }
+    for (const command of ["cat src", "cat src/gone.cpp", "tail -n 5 src/gone.cpp"]) {
+      const v = await judgeShell(shellCall(dir, command));
+      assert.deepEqual([v.action, v.events], ["allow", []], command);
+    }
+    assert.deepEqual([seen, log()], [[], []]);
+  });
+});
+
 test("a shell segment's tool takes the client's shell prefix", async () => {
   await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir }) => {
     const call = { ...shellCall(dir, "cat src/small.cpp; grep -n renameTempPartAndAdd src/a.h"), client: "cursor" };

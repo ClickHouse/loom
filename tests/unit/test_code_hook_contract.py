@@ -137,7 +137,8 @@ def test_each_client_s_tool_list_names_loom_tools_the_server_lists() -> None:
     assert lists
     for path in lists:
         fixture = json.loads(path.read_text())
-        assert fixture["client"] == path.parent.name in clients.HOOK_CLIENTS
+        assert fixture["client"] == path.parent.name, path
+        assert path.parent.name in clients.HOOK_CLIENTS, path
         loom = {t for t in fixture["tools"] if t.startswith("loom_")}
         assert {"loom_code_symbol", "loom_code_callers", "loom_code_outline"} <= loom, path
         assert loom <= served, (path.parent.name, loom - served)
