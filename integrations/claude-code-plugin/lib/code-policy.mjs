@@ -18,8 +18,8 @@
 // did not answer in full, a file that may differ from the indexed commit, a
 // targeted read, a shell command of several parts → the call runs.
 // Bounds: the repository lookup (cached 10 min, 1 min when unanswered) gives
-// code.repos 2 s, or LOOM_SHUNT_RESOLVE_TIMEOUT_MS when lower, and can hold
-// a call about 3 s (LOOKUP_CEILING_MS); a symbol or outline answer
+// code.repos 2 s (LOOKUP_BOUND_MS), or LOOM_SHUNT_RESOLVE_TIMEOUT_MS when
+// lower, and can hold a call about 3 s; a symbol or outline answer
 // 2.5 s; code.changed_paths 1.5 s and each git call 1.5 s. None runs into the
 // last moments before the caller's deadline.
 //
@@ -133,7 +133,7 @@ const checkouts = new WeakMap();
 // 4 s deadline bounds it. Unanswered, the call runs unjudged, and the lookup
 // is recorded as unresolved: asked again within a minute, and at once by a
 // hook whose bound is longer (`standsFor`).
-const LOOKUP_CEILING_MS = 2000;
+const LOOKUP_BOUND_MS = 2000;
 
 /** The indexed repository of the call's checkout, with its `root` and `off`
  *  (the developer turned the hook off: shuntOn, or `git config
@@ -158,7 +158,7 @@ async function lookUpCheckout(call, deadline) {
   const off = !shuntOn() || repositoryOff(root, deadline);
   const repo = off
     ? readCache(root)
-    : await resolveIndexedRepo(root, { timeoutMs: Math.min(LOOKUP_CEILING_MS, resolveTimeoutMs()) });
+    : await resolveIndexedRepo(root, { timeoutMs: Math.min(LOOKUP_BOUND_MS, resolveTimeoutMs()) });
   return repo?.indexed ? { ...repo, root, off } : null;
 }
 

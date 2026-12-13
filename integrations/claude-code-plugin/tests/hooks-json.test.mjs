@@ -78,14 +78,15 @@ const shellShunts = () =>
 test("the code hook has one Bash handler per program it judges, each the same command under a one-word if", () => {
   const shunts = shellShunts();
   // One program word per rule: a rule naming more than the command (`git grep *`)
-  // starts the hook for every command with `$()`, backticks or a `$VAR`.
+  // starts the hook for every command with `$()` or backticks.
   assert.deepEqual(
     shunts.map((h) => h.if),
     SHELL_PROGRAMS.map((p) => `Bash(${p} *)`),
   );
-  for (const h of shunts) assert.match(h.if, /^Bash\([a-z]+ \*\)$/);
   // Identical command, arguments and timeout: whichever starts, the same entry
   // runs, ends by its 4 s deadline, and the host's 5 s stops a stuck one.
+  // Claude Code starts each handler whose `if` takes the call, identical or
+  // not: a pipe of two listed programs starts two (tests/e2e/agent-session.mjs).
   const [{ if: _first, ...first }] = shunts;
   assert.deepEqual(first, {
     type: "command",
@@ -110,11 +111,14 @@ test("the code hook has one Bash handler per program it judges, each the same co
     sed: "sed -n '1,40p' a.py",
     grep: "grep -n renameTempPartAndAdd a.py",
     rg: "rg renameTempPartAndAdd src",
+    gh: 'gh issue list --search "merge hangs"',
   };
   for (const program of SHELL_PROGRAMS) {
     const command = reads[program];
-    if (program === "gh") assert.ok(ghIssueSearchInCommand('gh issue list --search "merge hangs"'));
-    else assert.equal(parseBashBulkSegments(command).length, 1, command);
+    assert.ok(
+      program === "gh" ? ghIssueSearchInCommand(command) : parseBashBulkSegments(command).length === 1,
+      command,
+    );
   }
 });
 
@@ -177,18 +181,18 @@ test("before a shell command the host starts the code hook only for a listed pro
   for (const command of ["echo gh issue list", "catalog --list", "git log --grep fix", "less_is_more"]) {
     assert.deepEqual(before(command), [], command);
   }
-  for (const command of [
-    "python -m pytest tests/test_app.py -q",
-    "cd /work/app && TZ=UTC .venv/bin/pytest -q tests 2>&1 | tail -3",
-    "sed -i s/a/b/ src/app.py; python -m pytest -q -n8 tests/test_big.py tests/test_app.py",
+  // A command that names pytest starts the test limit, and the code hook too
+  // for each listed program it runs (`tail`, `sed`).
+  for (const [command, scripts] of [
+    ["python -m pytest tests/test_app.py -q", ["loom-test-limit"]],
+    ["cd /work/app && TZ=UTC .venv/bin/pytest -q tests 2>&1 | tail -3", ["loom-code-shunt", "loom-test-limit"]],
+    [
+      "sed -i s/a/b/ src/app.py; python -m pytest -q -n8 tests/test_big.py tests/test_app.py",
+      ["loom-code-shunt", "loom-test-limit"],
+    ],
   ]) {
-    assert.deepEqual(
-      before(command).filter((s) => s === "loom-test-limit"),
-      ["loom-test-limit"],
-      command,
-    );
+    assert.deepEqual(before(command), scripts, command);
   }
-  assert.deepEqual(before("python -m pytest tests/test_app.py -q"), ["loom-test-limit"]);
   // A command that does both starts both.
   assert.deepEqual(before("gh pr checks; python -m pytest tests/test_app.py"), ["loom-code-shunt", "loom-test-limit"]);
   // The Read and Grep tools start it for every call: no `if` narrows them.

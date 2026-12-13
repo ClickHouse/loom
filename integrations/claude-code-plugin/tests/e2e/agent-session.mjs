@@ -2,13 +2,15 @@
 // One real agent session with the Loom plugin installed, on whatever OS runs
 // it: the agent CLI installs the plugin from this checkout into a scratch
 // home, then runs one headless turn against a local fake that answers both
-// the model API and Loom. The model's turn runs one shell command, so the
-// session fires SessionStart, UserPromptSubmit, PostToolUse, Stop and
-// SessionEnd the way the agent runs hooks on this platform (Claude Code with
-// no shell, Codex through its shell), and the MCP entry's header helper runs
-// the way the agent runs it. Under Claude Code no hook is started before the
-// shell command, which runs no `gh`, and the session's close arrives after the
-// client has exited. No model provider is called.
+// the model API and Loom. The model's turn runs shell commands (SHELL_TURN
+// under Claude Code, one `echo` under Codex), so the session fires
+// SessionStart, UserPromptSubmit, PostToolUse, Stop and SessionEnd the way
+// the agent runs hooks on this platform (Claude Code with no shell, Codex
+// through its shell), and the MCP entry's header helper runs the way the
+// agent runs it. Under Claude Code the `echo` starts no hook before it, a
+// `grep` starts the code hook, which judges it, and a pipe of `cat` into
+// `grep` starts it twice; the session's close arrives after the client has
+// exited. No model provider is called.
 //
 //   node agent-session.mjs claude --bin <path to claude>
 //   node agent-session.mjs codex  --bin <path to the native codex binary>
@@ -46,9 +48,9 @@
 //
 // Exit 0 when the helper sent the token, each event's own Loom call arrived
 // with it, and (Claude Code, which reports them) every hook exited 0 with
-// nothing on stderr and none ran before the shell command; with --no-node,
-// when every hook failed on the missing
-// node, none with exit 2, and the turn's command ran; with --switch, when
+// nothing on stderr and each shell command ran after the PreToolUse hooks
+// SHELL_TURN names; with --no-node, when every hook failed on the missing
+// node, none with exit 2, and the turn's commands ran; with --switch, when
 // the helper sent the token and each of those turns went as described.
 // Otherwise exit 1 naming what is missing.
 import { execFileSync, spawn } from "node:child_process";
@@ -60,6 +62,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { sessionView } from "../../lib/session-lineage.mjs";
+import { tmpStatePath } from "../../lib/tmp-state.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const TOKEN = "loom-e2e-token";
@@ -100,12 +103,12 @@ function parseArgs(argv) {
   return out;
 }
 
-// The model's side: the first turn asks for one shell command, the turn
-// that carries its output ends with text. Under --switch (`mcp`, the fake's
-// state) the first request of a turn asked to "search loom" calls the Loom
-// search tool instead, and every other request only answers. Claude Code
-// speaks the Messages API, Codex the Responses API; both stream server-sent
-// events.
+// The model's side: Claude Code's turn runs SHELL_TURN's commands one at a
+// time and Codex's one shell command, and the request that carries the last
+// output ends with text. Under --switch (`mcp`, the fake's state) the first
+// request of a turn asked to "search loom" calls the Loom search tool
+// instead, and every other request only answers. Claude Code speaks the
+// Messages API, Codex the Responses API; both stream server-sent events.
 function sse(res, events) {
   res.writeHead(200, { "content-type": "text/event-stream" });
   for (const [type, data] of events) res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
@@ -114,6 +117,20 @@ function sse(res, events) {
 
 // Each tool call has its own id: a resumed session holds the earlier ones.
 let calls = 0;
+
+// Claude Code's shell commands, in the scratch checkout that holds e2e.txt,
+// and the PreToolUse hooks each starts: one code hook handler for each listed
+// program it runs (hooks/hooks.json), so none for the echo, one for the grep
+// and two for the pipe. No PreToolUse hook matches PowerShell, the shell tool
+// without Git Bash, whose turn runs the echo alone.
+const SHELL_TURN = {
+  Bash: [
+    ["echo e2e-ok", 0],
+    ["grep -n e2e-ok e2e.txt", 1],
+    ["cat e2e.txt | grep e2e-ok", 2],
+  ],
+  PowerShell: [["echo e2e-ok", 0]],
+};
 
 /** Whether this request of the turn in `state.phase` calls the Loom search:
  *  the first one whose person's message asks for it, when the tool is listed. */
@@ -127,13 +144,15 @@ function messagesTurn(body, res, mcp) {
   const tools = (body.tools || []).map((t) => t.name);
   // A hook's context may follow the person's message as a system message.
   const last = (body.messages || []).findLast((m) => m.role === "user")?.content ?? "";
-  const answered = JSON.stringify(last).includes("tool_result");
   const shell = ["Bash", "PowerShell"].find((t) => tools.includes(t));
   const loom = tools.find((t) => /^mcp__.*loom.*__loom_search$/.test(t));
+  // The next command is the one after those whose results the conversation holds.
+  const blocks = (body.messages || []).flatMap((m) => (Array.isArray(m.content) ? m.content : []));
+  const [command] = SHELL_TURN[shell]?.[blocks.filter((c) => c.type === "tool_result").length] ?? [];
   let call = null;
   if (mcp) {
     if (searchOnce(mcp, JSON.stringify(last), loom)) call = { name: loom, input: { query: "e2e" } };
-  } else if (!answered && shell) call = { name: shell, input: { command: "echo e2e-ok", description: "e2e" } };
+  } else if (command) call = { name: shell, input: { command, description: "e2e" } };
   const message = {
     id: "msg_e2e",
     type: "message",
@@ -465,6 +484,7 @@ async function claudeSession(opts, box, url) {
   }
   if (opts.noNode) stripNode(env);
   if (opts.tokenEnv) Object.assign(env, { LOOM_API_KEY: TOKEN, LOOM_BASE_URL: url });
+  fs.writeFileSync(path.join(box.work, "e2e.txt"), "e2e-ok\n");
   const r = await run(
     opts.bin,
     [
@@ -484,27 +504,37 @@ async function claudeSession(opts, box, url) {
   const events = jsonLines(r.stdout);
   const hooks = events.filter((e) => e.type === "system" && e.subtype === "hook_response");
   const fired = new Set(hooks.map((h) => h.hook_event));
-  // PreToolUse is wired for Read and Grep, and for a Bash command that runs
-  // `gh` (the handler's `if`): the turn's `echo` waits for no hook. Without
-  // Git Bash the shell tool is PowerShell, which no PreToolUse hook matches.
-  const tool = events
-    .flatMap((e) => (e.type === "assistant" ? e.message?.content || [] : []))
-    .find((c) => c.type === "tool_use")?.name;
+  // Each tool call in stream order: its command, the PreToolUse hooks Claude
+  // Code reported between the call and its result, and whether it ran.
+  // PreToolUse runs for Read and Grep, and for a Bash command that runs one of
+  // the listed programs (cat … rg, gh), once for each it runs.
+  const calls = [];
+  for (const e of events) {
+    for (const c of Array.isArray(e.message?.content) ? e.message.content : []) {
+      if (c.type === "tool_use")
+        calls.push({ id: c.id, tool: c.name, command: c.input?.command, hooks: 0, ran: false });
+      const call = calls.find((k) => k.id === c.tool_use_id);
+      if (c.type === "tool_result" && call) call.ran = !c.is_error && String(c.content).includes("e2e-ok");
+    }
+    if (e.type === "system" && e.subtype === "hook_response" && e.hook_event === "PreToolUse" && calls.length)
+      calls.at(-1).hooks++;
+  }
+  const tool = calls[0]?.tool;
   const expected = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"];
   if (opts.expectTool && tool !== opts.expectTool)
     problems.push(`the turn's shell tool was ${tool}, not ${opts.expectTool}`);
   for (const ev of expected) {
     if (!fired.has(ev)) problems.push(`no ${ev} hook ran`);
   }
-  if (fired.has("PreToolUse")) problems.push("a PreToolUse hook ran before a shell command that runs no gh");
-  const ran = events.some(
-    (e) =>
-      e.type === "user" &&
-      (e.message?.content || []).some(
-        (c) => c.type === "tool_result" && !c.is_error && String(c.content).includes("e2e-ok"),
-      ),
-  );
-  if (!ran) problems.push("the shell command did not run");
+  const turn = SHELL_TURN[tool] ?? [];
+  if (!turn.length) problems.push("no shell command ran");
+  else if (calls.length !== turn.length) problems.push(`the turn made ${calls.length} tool calls, not ${turn.length}`);
+  for (const [i, [command, starts]] of turn.entries()) {
+    const call = calls[i];
+    if (call?.command !== command || !call.ran) problems.push(`the shell command \`${command}\` did not run`);
+    else if (call.hooks !== starts)
+      problems.push(`${call.hooks} PreToolUse hooks ran before \`${command}\`, not ${starts}`);
+  }
   if (opts.noNode) {
     // Each hook fails on the missing node, and none blocks the turn.
     for (const h of hooks) {
@@ -513,6 +543,12 @@ async function claudeSession(opts, box, url) {
     }
     return { problems, transcript: r.stdout + r.stderr };
   }
+  // The code hook judged the grep: its process claimed the call under the
+  // session and tool call ids Claude Code gave it (hooks/loom-code-shunt.mjs).
+  const sid = events.find((e) => e.type === "system" && e.subtype === "init")?.session_id;
+  const grep = calls.find((c) => c.command?.startsWith("grep "));
+  if (grep && !fs.existsSync(tmpStatePath("code-call", `${sid}|${grep.id}`, { ext: ".claim", tmp: env.TMPDIR })))
+    problems.push(`the code hook did not judge \`${grep.command}\``);
   // A hook's stdout reaches the agent: the primer is SessionStart's.
   if (!hooks.some((h) => h.hook_event === "SessionStart" && String(h.output || "").includes("# Loom"))) {
     problems.push("SessionStart's primer never reached Claude Code");

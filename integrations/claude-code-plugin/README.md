@@ -98,7 +98,7 @@ claude plugin install clickhouse-loom@loom \
   graded and names no memory as relied on; a pipeline that starts a session
   can grade it ([grade runs from CI](../../docs/guides/grade-runs-from-ci.md)).
 - **An event starts one hook process in every mode**, and a shell command
-  none before it unless it runs a program the code shunt reads
+  none before it unless it runs a program the shunt judges
   ([below](#loom-code-shunt-the-bulk-read-reflex-goes-to-the-index)). At a prompt, after a
   tool call, at Stop, at SessionEnd and before a compaction that process is the launcher
   (`loom-record.mjs`), which loads a script the session waits for only
@@ -844,14 +844,14 @@ command one of whose parts runs `cat`, `bat`, `less`, `more`, `nl`, `tac`,
 `head`, `tail`, `sed`, `grep`, `rg` or `gh`: `hooks/hooks.json` starts it
 through one handler per program (`"if": "Bash(cat *)"`), so any other command
 starts no process. A command that runs two of them, or one Claude Code cannot
-split into parts (a heredoc, a `case` block), starts several handlers: the
-first claims the call (an empty file in the OS temp dir, named by the session
-and the tool call) and judges it, and the others exit at once. Only Codex,
-which starts the shunt before every shell command, refuses a `git grep` or
-`awk` slice: a handler rule that names more than the program
-(`Bash(git grep *)`) starts the hook for every command holding `$()`,
-backticks or a variable. Under Claude Code one starts the hook only beside a
-listed program (`git grep -n Foo a.py | head -5`), and is then counted as a
+split into parts (a `case` block, a process substitution, a heredoc with a
+redirect), starts several handlers: the first claims the call (an empty file
+in the OS temp dir, named by the session and the tool call) and judges it, and
+the others exit at once. Only Codex, which starts the shunt before every shell
+command, refuses a `git grep` or `awk` slice: a handler rule that names more
+than the program (`Bash(git grep *)`) starts the hook for every command
+holding `$()` or backticks. Under Claude Code one starts the hook only beside
+a listed program (`git grep -n Foo a.py | head -5`), and is then counted as a
 part of a command of several parts, which is never refused.
 
 What is shunted, and what passes:

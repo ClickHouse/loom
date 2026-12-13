@@ -1474,14 +1474,15 @@ one of whose parts runs `cat`, `bat`, `less`, `more`, `nl`, `tac`, `head`, `tail
 `grep`, `rg` or `gh`: the plugin's `hooks/hooks.json` holds one handler per program, each
 the same command under a one-word `if` (`Bash(cat *)`), and any other shell command starts
 no process. The words stay single because a rule that names more than the program, such
-as `Bash(git grep *)`, also matches every command holding `$()`, backticks or a variable.
+as `Bash(git grep *)`, also matches every command holding `$()` or backticks.
 So only Codex refuses a `git grep` or `awk` slice: under Claude Code one starts the hook
 only beside a listed program (`git grep -n Foo a.py | head -5`), and is then counted as a
 part of a command of several parts, which is never refused. Two consequences follow:
 
 - One call can start several handlers: a command that runs two of the programs starts two,
-  and one the host cannot split into parts (a heredoc, a `case` block) starts all twelve,
-  since the host then skips the `if`. Before it judges, the entry creates
+  and one the host cannot split into parts (a `case` block, a process substitution, a
+  heredoc with a redirect) starts all twelve, since the host then skips the `if`. Before it
+  judges, the entry creates
   `tmpStatePath("code-call", session + "|" + tool_use_id, {ext: ".claim"})` with flag
   `wx`; the process whose create fails with `EEXIST` prints the allow output and exits, so
   each call is judged, answered and recorded once. Any other failure judges, since judging

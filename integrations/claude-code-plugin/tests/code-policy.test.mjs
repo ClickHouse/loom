@@ -380,7 +380,7 @@ test("a repository lookup the cache cannot answer waits at most 2 s, whatever th
   }
 });
 
-test("a lookup the 2 s ceiling cut short does not stand for a hook that would wait longer", async () => {
+test("a lookup the 2 s bound cut short does not stand for a hook that would wait longer", async () => {
   // code.repos answers in 3 s. The code hook gives up at 2 s and records the
   // lookup unresolved with that bound; a hook at the 8 s default (the blast
   // radius, the test gate) asks again instead of taking the entry for a minute.

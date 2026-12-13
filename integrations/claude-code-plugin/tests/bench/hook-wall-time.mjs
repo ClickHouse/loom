@@ -22,10 +22,10 @@
 // | grep node`), 20 % are judged and run locally (a slice, a short file, a
 // changed file) and 15 % are answered (an 1,800-line file, a symbol grep).
 // Every fourth shell command also fires two classes of their own: input
-// Claude Code cannot split (a heredoc, a `case` block), which starts every
-// Bash handler, and a Codex shell command with nothing to judge. The report
-// gives each class's firings, processes, p50 and p95, and the p95 target it is
-// held to.
+// Claude Code cannot split (a heredoc with a redirect, a `case` block, a
+// process substitution), which starts every Bash handler, and a Codex shell
+// command with nothing to judge. The report gives each class's firings,
+// processes, p50 and p95, and the p95 target it is held to.
 //
 // To compare two revisions, run it on each one's plugin directory (for
 // `main`: `git archive origin/main integrations/claude-code-plugin | tar -x
@@ -214,7 +214,7 @@ function wired(manifest, event, tool, input, { unsplit = false } = {}) {
 // its share and spread through it. `k` numbers the answered calls, so each
 // asks about a file or a symbol no earlier call of the session was answered for.
 const NOT_LISTED = ["ls", "git status", "npm test", "git diff --stat", "make lint"];
-const NOTHING_TO_JUDGE = ["ps aux | grep node", "head -1 <(git log)", "cat src/m0.py | head -5"];
+const NOTHING_TO_JUDGE = ["ps aux | grep node", "git log --oneline | head -5", "cat src/m0.py | head -5"];
 const RUNS_LOCALLY = ["sed -n '10,40p' src/m1.py", "cat src/m2.py", "cat src/changed.py", "grep -n TODO src/m3.py"];
 const answered = (k) => (k % 2 ? `grep -n UniqueSymbolName${k} src/big${k}.py` : `cat src/big${k}.py`);
 const CYCLE = "NUNLNANLNUNANLNUNLNA";
@@ -224,7 +224,11 @@ const CLASS_OF = {
   L: "Bash (judged, runs locally)",
   A: "Bash (judged, answered)",
 };
-const UNSPLITTABLE = ["cat <<'EOF' > notes.txt\nhello\nEOF", 'case "$1" in\n  a) cat src/m0.py ;;\n  *) ls ;;\nesac'];
+const UNSPLITTABLE = [
+  "cat <<'EOF' > notes.txt\nhello\nEOF",
+  'case "$1" in\n  a) cat src/m0.py ;;\n  *) ls ;;\nesac',
+  "head -1 <(git log)",
+];
 const CODEX_ENTRY = { args: ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse", "codex"] };
 
 /** The code-bash scenario's `n`th shell command: [class, command]. */

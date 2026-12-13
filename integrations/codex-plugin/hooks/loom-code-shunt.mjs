@@ -50,8 +50,9 @@ const ADAPTERS = Object.freeze({
 const START = Date.now();
 // The whole hook, network included, ends within this, under the 5 s timeout
 // hooks.json gives each handler: a repository lookup the cache cannot answer
-// has about 3 s of it (LOOKUP_CEILING_MS, lib/code-policy.mjs), an answer
-// what is left. Past it the call runs unjudged.
+// can hold about 3 s of it (code.repos gets LOOKUP_BOUND_MS, 2 s,
+// lib/code-policy.mjs), an answer what is left. Past it the call runs
+// unjudged.
 const DEADLINE_MS = 4000;
 const named = hookClient();
 const client = Object.hasOwn(ADAPTERS, named) ? named : "claude-code";
