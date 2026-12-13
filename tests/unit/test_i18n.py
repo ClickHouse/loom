@@ -14,7 +14,6 @@ import types
 from collections import Counter
 
 import pytest
-from markdown_it import MarkdownIt
 
 from scripts.i18n import chunks
 from scripts.i18n import translate as t
@@ -30,7 +29,9 @@ def test_page_requests_reconstruct_the_anchored_source(source: str) -> None:
 
 
 def _code(span: str) -> str:
-    # Whitespace collapsed, as the translation check compares code; a table cell unescapes \|.
+    # Whitespace collapsed, as the translation check compares code. Markdown drops the quote
+    # markers of a span's later lines and unescapes \| in a table cell.
+    span = re.sub(r"\n[ \t]*(?:>[ \t]*)+", "\n", span)
     return " ".join(span.replace("\\|", "|").split())
 
 
@@ -40,7 +41,7 @@ def _first_mispaired_line(text: str) -> int | None:
     span Markdown reads inline is placed at its block's first line, so the line never comes
     after the difference. Backticks in a link destination or title, an autolink or a link
     reference definition count as a difference: Markdown reads no span there."""
-    tokens = MarkdownIt("commonmark").enable("table").parse(text)
+    _, tokens = chunks._github_parse(text)
     blocks = list(text)
     for a, b in chunks._code_blocks(text):
         blocks[a:b] = ["\n" if c == "\n" else " " for c in text[a:b]]
@@ -90,6 +91,7 @@ def _first_mispaired_line(text: str) -> int | None:
         ("!!! note\n    Use `a` here.\n\n<!-- From `x`. -->\n\n| `a \\| b` |\n| --- |\n", None),
         ("![The `x` panel](a.png) and <!-- `y` --> then `z`.\n", None),
         ("Use `` `a` `` and `b\n  c` here.\n", None),
+        ("> Use `a\n> b` here.\n", None),
         ("<div>\n~~~\n</div>\n\nStray ` here.\n\n<div>\n~~~\n</div>\n\nThen `x`.\n", 5),
     ],
 )
