@@ -51,8 +51,12 @@ from server.identity.api.models import (
     _BrowseEntry,
     _NamespaceEntry,
 )
-from server.identity.app import namespace_kinds, registration, retention_stamp
-from server.identity.app.user_corrections_switch import admit_user_corrections_change
+from server.identity.app import (
+    namespace_kinds,
+    registration,
+    retention_stamp,
+    user_corrections_switch,
+)
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
 from server.identity.store import grants as grants_repo
@@ -656,6 +660,28 @@ async def _applies_by(ch: Any, org: str, lowers: bool, lengthens: bool) -> datet
         return None
 
 
+def _forget_cached_settings(org: str, namespace: str) -> None:
+    """Drop this replica's cached copies of the namespace's settings, so a change a user
+    just made applies to its next request here instead of waiting out each cache's 60 s
+    TTL. Non-fatal: the caches expire on their own regardless."""
+    try:
+        from server.observability import capture_consent as _consent
+
+        _consent.invalidate(org, namespace)
+    except Exception:  # noqa: BLE001 — the cache expires on its own
+        pass
+    try:
+        from server.memory.app import coverage_sweep_gate as _sweep_gate
+
+        _sweep_gate.invalidate(org, namespace)
+    except Exception:  # noqa: BLE001 — the cache expires on its own
+        pass
+    from server.memory.app.proposals import invalidate_policy
+
+    invalidate_policy(org, namespace)
+    user_corrections_switch.forget(org, namespace)
+
+
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
 ) -> NamespaceRegisterOutput:
@@ -699,7 +725,7 @@ async def handle_namespace_register(
             input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
         )
         refuse_curator_mode(row)
-        await admit_user_corrections_change(input, existing, ch)
+        await user_corrections_switch.admit_user_corrections_change(input, existing, ch)
         rule_was = str((existing or {}).get("review_policy") or "")
         rule_by = (
             await admit_review_policy_change(row["review_policy"], ch)
@@ -763,24 +789,7 @@ async def handle_namespace_register(
             settings={"async_insert": 0, "wait_for_async_insert": 1},
         )
 
-    # Drop the cached capture-consent for this namespace so a user who just
-    # toggled it in the UI sees it apply on the next request instead of waiting
-    # out the 60s TTL. Non-fatal: the cache expires on its own regardless.
-    try:
-        from server.observability import capture_consent as _consent
-
-        _consent.invalidate(input.org, input.namespace)
-    except Exception:  # noqa: BLE001 — the cache expires on its own
-        pass
-    try:
-        from server.memory.app import coverage_sweep_gate as _sweep_gate
-
-        _sweep_gate.invalidate(input.org, input.namespace)
-    except Exception:  # noqa: BLE001 — the cache expires on its own
-        pass
-    from server.memory.app.proposals import invalidate_policy
-
-    invalidate_policy(input.org, input.namespace)
+    _forget_cached_settings(input.org, input.namespace)
 
     # Per-namespace TTL policy is NOT re-applied here. The namespace row is the source of
     # truth; the supervisor's retention_reconcile worker recomposes the table TTLs on its

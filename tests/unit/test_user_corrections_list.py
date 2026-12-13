@@ -130,13 +130,31 @@ async def test_counting_reflects_switches(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(settings, "memory_user_corrections_enabled", True)
     off = RecordingCH().on("uniqExactIf", []).on("ORDER BY observed_at DESC", [])
     off.on("FROM loom.namespaces", [{"user_corrections": False}]).install(monkeypatch)
-    # The switch is read once a minute per namespace: the stored answer holds until then.
+    # Another replica's register reaches this one within a minute: the stored answer holds.
     assert (await _list()).counting is True and len(ch.statements("FROM loom.namespaces")) == 1
-    from server.identity.app import user_corrections_switch
-
-    user_corrections_switch._switch.clear()
+    # A register this replica serves applies here at once.
+    await _turn_off(monkeypatch)
     out = await _list()
     assert out.counting is False and (out.corrections, out.turns) == (0, 0)
+
+
+async def _turn_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`namespace.register(user_corrections=false)` from the namespace's owner, with every
+    replica at the migration."""
+    from server.auth import machines
+    from server.identity.app import namespace
+    from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
+    from tests.unit.test_namespace_register_preserve import _existing
+    from tests.unit.test_namespace_user_corrections import _register
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        return True
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(namespace, "resolve_subject", lambda *_a, **_k: "o@x")
+    stored = _existing(owner_email="o@x", tags=[AUTO_REGISTER_TAG], user_corrections=None)
+    [(_, [row])] = (await _register(monkeypatch, stored, user_corrections=False)).inserts
+    assert row["user_corrections"] is False
 
 
 @pytest.mark.parametrize("gate", ["session_captures_off", "fleet_behind"])

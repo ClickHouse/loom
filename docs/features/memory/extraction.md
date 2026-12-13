@@ -1064,7 +1064,8 @@ curl -sX POST http://localhost:7777/v1/extraction_policy.set \
 - **What follows it.** Every model call of the memory, knowledge and observe planes
   that writes stored text from raw text:
   `memory.set_from_messages` inline and deferred (the queue reads the policy when it
-  replays the request) with its retries and its coverage sweep, the typed-record value
+  replays the request) with its retries, its coverage sweep and its
+  [user-corrections call](user-corrections.md), the typed-record value
   stage, the session digest, observation replays from the `observe_extract` worker and
   that worker's event and hint notes, the `conversation.compact` summary, the
   `session.brief_save` rewrite, the context lines `memory.bulk_set` writes with

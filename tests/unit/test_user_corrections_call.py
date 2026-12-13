@@ -21,6 +21,7 @@ from server.memory.app import pipeline
 from server.memory.app import user_corrections as app
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain import user_corrections as uc
+from server.memory.domain.extraction_policy import policy_block
 from server.observability.genai import current_stage
 from server.settings import settings
 
@@ -66,7 +67,7 @@ class _Routed:
         self.in_flight = 0
 
     async def complete(self, system: str, user: str, max_tokens: int = 0, **kw: Any) -> Any:
-        asked = system == uc.PROMPT
+        asked = _is_corrections(system)
         self.calls.append(
             {"system": system, "user": user, "stage": current_stage(), "busy": self.in_flight}
         )
@@ -88,11 +89,16 @@ class _Routed:
         return [
             {"system": c["system"], "user": c["user"]}
             for c in self.calls
-            if c["system"] != uc.PROMPT
+            if not _is_corrections(c["system"])
         ]
 
     def corrections_calls(self) -> list[dict[str, Any]]:
-        return [c for c in self.calls if c["system"] == uc.PROMPT]
+        return [c for c in self.calls if _is_corrections(c["system"])]
+
+
+def _is_corrections(system: str) -> bool:
+    """The corrections call's system prompt, the operator's policy block after it or not."""
+    return system.startswith(uc.PROMPT)
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, llm: _Routed) -> None:
@@ -171,6 +177,23 @@ async def test_corrections_call_shows_memories_and_answered_turns(
         f"[assistant] {tail}\n[1:user] {said}"
     )
     assert state.user_corrections == []
+
+
+async def test_corrections_call_ends_with_the_operator_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The policy that bounds the fact call bounds the corrections call too: its claims and
+    instructions are model text written from the same turns."""
+    policy = "Never store customer names."
+    llm = _Routed()
+    _install(monkeypatch, llm)
+    state = _declared("short_window")
+    state.operator_policy = policy
+    await pipeline._step_llm_extract(state, {})
+    (call,) = llm.corrections_calls()
+    assert call["system"] == uc.PROMPT + policy_block(policy)
+    (fact,) = llm.fact_calls()
+    assert fact["system"].endswith(policy_block(policy))
 
 
 @pytest.mark.parametrize("why", ["undeclared", "no_answered_turn"])

@@ -17,7 +17,8 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 # (org, namespace) -> whether the switch reads on, kept 60 s from its read's start; not a
-# setting: a privacy switch read per capture, which a change reaches within a minute.
+# setting: a privacy switch read per capture, which a change reaches within a minute, and
+# at once on the replica that served its `namespace.register` (`forget`).
 _switch: TtlCache[tuple[str, str], bool] = TtlCache(
     60, name="identity.user_corrections", maxsize=5000
 )
@@ -40,6 +41,11 @@ async def counting(org: str, namespace: str) -> bool:
         return False
     _switch.put(key, on, started=started)
     return on
+
+
+def forget(org: str, namespace: str) -> None:
+    """Drop the namespace's cached switch, so this replica's next capture reads it."""
+    _switch.pop((org, namespace), None)
 
 
 async def admit_user_corrections_change(

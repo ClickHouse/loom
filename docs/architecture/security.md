@@ -1822,8 +1822,8 @@ a build that reads it ([rolling upgrades](rolling-upgrades.md)).
 
 The handler reads the policy for the request's `(org, namespace)` itself; no request
 field carries it. Each model call of the memory, knowledge and observe planes that
-writes stored text from raw text (fact extraction with its retries and coverage sweep,
-the typed-record value stage, the session digest, observation distillation,
+writes stored text from raw text (fact extraction with its retries, coverage sweep and
+user-corrections call, the typed-record value stage, the session digest, observation distillation,
 conversation summaries and titles, session briefs and `bulk_set` context lines) ends
 its system prompt with it, after the request's `extraction_instructions` and any retry
 addendum, in a delimited block that states it outranks them and the messages. The

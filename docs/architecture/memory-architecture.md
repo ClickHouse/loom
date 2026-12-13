@@ -2894,7 +2894,7 @@ changes it, and a row is replaced only by a replay of its own window (`event_id`
 of the scope, the session, the turn and the row kind) or, in a later rewrite, at a higher
 `version`. The recorder (`server/memory/app/user_corrections.py`, `record`) runs beside the
 evidence links, the chunks and the session summary once the batch is written, and its
-failure never fails the capture.
+failure never fails the capture: it notes `user_corrections_write_failed`.
 
 - **The write path.** Every row goes through `refusals.insert_content_rows`, the fence the
   raw evidence takes: it holds the erasure lease for the rows' scope and refuses a row
@@ -2903,7 +2903,8 @@ failure never fails the capture.
   deleted value does not refuse the window's other rows.
 - **A call of its own.** The corrections come from one more model call,
   `user_corrections.ask` (stage `extract_user_corrections`), which `_step_llm_extract`
-  runs at the same time as the fact extraction. The fact call's prompt and input are the
+  runs at the same time as the fact extraction. Its system prompt ends with the operator's
+  extraction policy, as the fact call's does. The fact call's prompt and input are the
   same whether or not the capture declared it, so what a capture writes as memory does not
   depend on whether it counts corrections. A corrections call that fails or answers
   without its list leaves `WorkflowState.user_corrections` at None and notes

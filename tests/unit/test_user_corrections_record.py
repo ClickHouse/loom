@@ -190,6 +190,8 @@ async def test_sdk_caller_writes_nothing(
 ) -> None:
     state = _state()
     state.user_corrections = None  # not asked: no corrections call either
+    # Mid-rollout too: a capture a switch holds back notes no `user_corrections_unrecorded`.
+    rec.fleet = False
     if why == "sdk":
         state.count_user_corrections = False
     elif why == "setting_off":
@@ -383,7 +385,8 @@ async def test_author_is_session_owner_on_replay(rec: _Recorder) -> None:
 async def test_recorder_error_never_fails_capture(rec: _Recorder) -> None:
     rec.insert_error = RuntimeError("ClickHouse down")
     await _record()  # raises nothing
-    assert rec.partials == ["user_corrections_unrecorded"]
+    # Its own name: a lost write is no rollout in progress (`user_corrections_unrecorded`).
+    assert rec.partials == ["user_corrections_write_failed"]
 
 
 async def test_insert_goes_through_content_fence(monkeypatch: pytest.MonkeyPatch) -> None:

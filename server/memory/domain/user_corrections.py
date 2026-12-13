@@ -1,7 +1,7 @@
 """User corrections: the turns of a coding session where the user tells the agent it was
-wrong and what to do instead. A model call of their own reports them
-(`USER_CORRECTIONS_PROMPT`); this module picks the turns and the served memories that call
-is shown, checks what it reported and names the rows. Pure: no I/O.
+wrong and what to do instead. A model call of their own reports them (`PROMPT`); this
+module picks the turns and the served memories that call is shown, checks what it
+reported and names the rows. Pure: no I/O.
 
 docs/features/memory/user-corrections.md describes the whole path."""
 
@@ -154,10 +154,11 @@ def validate(
     existing: Sequence[Mapping[str, Any]],
 ) -> tuple[list[Correction], Counter[str]]:
     """The reported corrections that hold, and the drops by reason. An item holds when its
-    `turn` is a user turn of `msgs` that answers an assistant turn (the last of
+    `turn` is a user turn of `msgs`, not empty, that answers an assistant turn (the last of
     `last_messages` for turn 0), is no switch turn, and names a subject and an instruction;
-    one item per turn, the first. `contradicts` and `stated_by` index `existing`, the list
-    the corrections call was shown (an index out of range names nothing)."""
+    one item per turn, the first. These are the turns `answered_turns` shows the call, each
+    of which gets a `turn` row. `contradicts` and `stated_by` index `existing`, the list the
+    corrections call was shown (an index out of range names nothing)."""
     kept: list[Correction] = []
     drops: Counter[str] = Counter()
     seen: set[int] = set()
@@ -166,7 +167,11 @@ def validate(
         before = msgs[turn - 1] if turn else (last_messages[-1] if last_messages else None)
         subject = str(item.get("subject") or "").strip().lower()
         instruction = _one_line(item.get("instruction"))
-        if turn is None or msgs[turn].get("role") != "user":
+        if (
+            turn is None
+            or msgs[turn].get("role") != "user"
+            or not str(msgs[turn].get("content") or "").strip()
+        ):
             drops["turn"] += 1
         elif before is None or before.get("role") != "assistant":
             drops["no_assistant_turn"] += 1

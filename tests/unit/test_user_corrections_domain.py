@@ -43,11 +43,19 @@ def test_validate_keeps_a_correction_and_resolves_its_indices() -> None:
 
 
 def test_validate_drops_by_reason() -> None:
-    msgs = [ASSISTANT, USER, {"role": "user", "content": "loom: off-record"}, USER]
+    msgs = [
+        ASSISTANT,
+        USER,
+        {"role": "user", "content": "loom: off-record"},
+        USER,
+        ASSISTANT,
+        {"role": "user", "content": " \n "},
+    ]
     items = [
         _item(turn=0),  # an assistant turn
         _item(turn=9),  # out of range
         _item(turn=True),  # a bool is no index
+        _item(turn=5),  # an empty user turn: never shown, and it gets no turn row
         _item(turn=3),  # answers a user turn, not an assistant turn
         _item(turn=2),  # a switch turn: answers the user turn before it, so no_assistant
         _item(subject="No"),
@@ -57,8 +65,9 @@ def test_validate_drops_by_reason() -> None:
     ]
     found, drops = uc.validate(items, msgs, [], EXISTING)
     assert [c.turn for c in found] == [1]
+    assert [i for i, _ in uc.answered_turns(msgs, [])] == [1]
     assert drops == {
-        "turn": 3,
+        "turn": 4,
         "no_assistant_turn": 2,
         "subject": 1,
         "instruction": 1,

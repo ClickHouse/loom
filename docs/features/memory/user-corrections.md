@@ -26,7 +26,9 @@ when it holds beyond the session; the event records that the agent had to be cor
 A capture that counts user corrections ([switches](#switches)) makes one more model call,
 the corrections call, at the same time as its fact extraction ([extraction](extraction.md)),
 whose prompt and input stay the same whether or not the capture counts corrections. The
-corrections call has a system prompt of its own and the extraction model; it is shown the
+corrections call runs on the extraction model with a system prompt of its own, which ends
+with the operator's [extraction policy](extraction.md#operator-extraction-policy) as the
+fact call's does. It is shown the
 [memories a correction can name](#which-memories-the-corrections-call-sees), then each user
 turn that answers an assistant turn, after the last 800 characters of that assistant turn.
 It answers `{"user_corrections": [...]}`, one item per correcting turn. Each item names the
@@ -40,7 +42,7 @@ The server checks each item before it records anything:
 
 | Check                                                                         | Dropped as          |
 | ----------------------------------------------------------------------------- | ------------------- |
-| The turn is a user turn of the window                                         | `turn`              |
+| The turn is a user turn of the window, not empty                              | `turn`              |
 | It answers an assistant turn (the last of `last_messages` for the first turn) | `no_assistant_turn` |
 | It does not start with `loom:` (a plugin switch line)                         | `switch_turn`       |
 | The subject is 3 to 80 characters of `a-z`, `0-9` and `_`                     | `subject`           |
@@ -57,7 +59,9 @@ A capture writes two kinds of rows to `loom.memory_user_corrections`:
 The turn rows are the denominator of a correction rate. A corrections call that fails,
 times out or answers without a `user_corrections` list writes no row at all, so the window
 reads as "no data" rather than as a window with no correction; the capture notes the
-degradation `user_corrections_unread` and writes its facts as usual.
+degradation `user_corrections_unread` and writes its facts as usual. A write of the rows
+that fails, or that the refusal fence refuses after an erasure of their scope, notes
+`user_corrections_write_failed`, and the capture stands.
 
 An event carries the identity tuple of the capture, its session (which is also the
 session's [Conversations](../conversations-and-sessions.md) thread) and the turn's `msg_id` and evidence
@@ -103,7 +107,8 @@ makes no corrections call, reads no served heads, and writes no row:
 
 A namespace admin turns counting off for a namespace with
 `namespace.register(user_corrections=false)`; `namespace.get` and `namespace.list` show the
-value, `null` when it was never set. Each replica reads the switch at most once a minute. A
+value, `null` when it was never set. The replica that serves the `namespace.register`
+applies the change at once; every other replica reads the switch at most once a minute. A
 switch that cannot be read counts nothing. A `namespace.register` that a build without user
 corrections serves, during a rollback to it, resets a stored `false` to `null`: after
 rolling forward again, check `user_corrections` on the namespaces that turned counting off
