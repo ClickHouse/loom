@@ -112,6 +112,7 @@ def test_operation_metrics_keep_ordinary_values_and_drop_marked(monkeypatch, tra
         slo_class="search",
         status_class=status,
         duration_ms=17.5,
+        budget_ms=200,
         transport=transport,
         error_code="" if success else "UNAVAILABLE",
     )
@@ -128,7 +129,7 @@ def test_operation_metrics_keep_ordinary_values_and_drop_marked(monkeypatch, tra
         "loom.slo_class": "search",
         "loom.status_class": status,
     }
-    counter.add.assert_called_once_with(1, attributes=attrs)
+    counter.add.assert_called_once_with(1, attributes={**attrs, "loom.over_budget": "false"})
     duration.record.assert_called_once_with(17.5, attributes=attrs)
     if success:
         errors.add.assert_not_called()

@@ -42,6 +42,8 @@ from tests.integration._resources import unique_org
 if not os.environ.get("LOOM_CH_HOST"):
     pytest.skip("needs LOOM_CH_HOST", allow_module_level=True)
 
+pytestmark = pytest.mark.oldest_clickhouse
+
 MODEL = "mem-idx-model"
 KEYS = 3000
 

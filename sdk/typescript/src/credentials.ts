@@ -637,10 +637,14 @@ function oauthField(r: Answer, field: "error" | "error_description"): string {
 
 /** The typed SDK error for a refused sign-in request, as the Python SDK maps it. */
 function failed(r: Answer, doing: string): LoomError {
-  const error = oauthField(r, "error") || `HTTP ${r.status}`;
-  const opts = { status: r.status, code: oauthField(r, "error") };
+  const code = oauthField(r, "error");
+  const why = oauthField(r, "error_description");
+  const error = (code || `HTTP ${r.status}`) + (why ? ` (${why})` : "");
+  const opts = { status: r.status, code };
   if (r.status === 429 || r.status >= 500) return busy(`${doing}: ${error}; retry`, opts);
-  if (r.status === 401 || r.status === 403 || error === "invalid_grant")
+  // Refused while it lasts, such as a suspended org: signing in again is refused too.
+  if (r.status === 403 && code === "access_denied") return new AuthError(`${doing}: ${error}`, opts);
+  if (r.status === 401 || r.status === 403 || code === "invalid_grant")
     return new AuthError(`${doing}: ${error}; run \`loom login\` again`, opts);
   return new LoomError(`${doing}: ${error}`, opts);
 }
@@ -799,7 +803,13 @@ async function poll(
       interval += 5; // RFC 8628 §3.5
       continue;
     }
-    if (error === "access_denied") throw new AuthError("the sign-in was denied", { status: r.status, code: error });
+    if (error === "access_denied") {
+      const why = oauthField(r, "error_description");
+      throw new AuthError(why ? `the sign-in was refused: ${why}` : "the sign-in was denied", {
+        status: r.status,
+        code: error,
+      });
+    }
     if (error === "expired_token") break;
     throw failed(r, "sign-in failed");
   }

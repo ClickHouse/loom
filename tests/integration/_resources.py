@@ -8,11 +8,12 @@ nothing is left. Only ids of the minted shape are ever purged, so a shared
 dev stack keeps every other tenant's rows. `memory_rows` reads a tenant's
 memory rows for a check that an op wrote nothing. `minted_identity` gives a test a
 fresh org and a writer token for it. `remove_worker_sources` deletes the source
-registry rows a test wrote for a source worker, which the restore drills cannot run
-beside, and `worker_history_orgs` names the orgs that hold one. `past_rate_limit`
+registry rows a test wrote for a source worker, which the restore drills would verify,
+remove or refuse, and `worker_history_orgs` names the orgs that hold one. `past_rate_limit`
 sends a call again after a rate limit refuses it, the namespace's, the org's or the
-credential's, and `past_rate_limit_sync` does so for a blocking client. `as_person`
-runs an in-process handler call as a person's token.
+credential's, and `past_rate_limit_sync` does so for a blocking client.
+`past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
+refuses it as contended. `as_person` runs an in-process handler call as a person's token.
 """
 
 from __future__ import annotations
@@ -65,6 +66,29 @@ def past_rate_limit_sync(send: Callable[[], httpx.Response]) -> httpx.Response:
     return send()
 
 
+async def past_admission_contention(
+    send: Callable[[], Awaitable[httpx.Response]],
+) -> httpx.Response:
+    """The answer to `send()`. A write refused because a commit or a policy change landed
+    in its scope while it was checked (503 `ADMISSION_CONTENDED`, under either storage
+    authority) waits the time the refusal names and is sent again, ten sends in all: for
+    a test about something other than the contention of its writes, on a write that is
+    safe to send again after that refusal. The status and the code decide, not the
+    answer's `retryable`, which is false on an op that is not idempotent. Any other
+    answer, another 5xx, another code under 503 and a tenth refusal included, is returned
+    as it came."""
+    for _ in range(9):
+        r = await send()
+        try:
+            detail = r.json()["detail"] if r.status_code == 503 else None
+        except (ValueError, KeyError, TypeError):
+            detail = None
+        if not isinstance(detail, dict) or detail.get("code") != "ADMISSION_CONTENDED":
+            return r
+        await asyncio.sleep(float(detail.get("retry_after_s") or 1))
+    return await send()
+
+
 def unique_org(label: str) -> str:
     """A fresh org id `it-<label>-<8 hex>`, registered for the session purge."""
     org = f"it-{label}-{secrets.token_hex(4)}"
@@ -89,8 +113,8 @@ def minted_orgs() -> frozenset[str]:
 
 def worker_history_orgs(client: Any, orgs: Iterable[str] | None = None) -> dict[str, int]:
     """Raw source registry rows that carry the worker marker, counted by org and read
-    without FINAL, as `loom reconcile` reads them before it refuses; `orgs` narrows the
-    count to those orgs."""
+    without FINAL, as `loom reconcile` reads them after a ClickHouse restore; `orgs`
+    narrows the count to those orgs."""
     from server.knowledge.domain.source_bindings import WORKER_HISTORY
 
     where, parameters = WORKER_HISTORY, {}
@@ -106,9 +130,10 @@ def worker_history_orgs(client: Any, orgs: Iterable[str] | None = None) -> dict[
 
 def remove_worker_sources(client: Any, orgs: Iterable[str]) -> None:
     """Delete every raw worker-marked source registry row of `orgs`, then fail unless
-    none is left. `loom reconcile` refuses a deployment that holds one; the session
-    purge comes after the restore drills of the same run and never reaches an org
-    `unique_org` did not mint."""
+    none is left. After a ClickHouse restore `loom reconcile` verifies each against the
+    worker accounts in Postgres: it removes a registration whose account is gone and
+    refuses a row no account can vouch for. The session purge comes after the restore
+    drills of the same run and never reaches an org `unique_org` did not mint."""
     from server.knowledge.domain.source_bindings import WORKER_HISTORY
 
     named = sorted(set(orgs))
@@ -333,6 +358,20 @@ def as_person(subject: str, org: str, namespace: str) -> Iterator[None]:
         yield
     finally:
         set_current_auth(before)
+
+
+def decided_nothing_for_a_writer(r: httpx.Response, code: str = "not_writer") -> bool:
+    """Whether `memory.proposal_decide` decided nothing for a caller with no reach of the
+    keys it sent: refused whole with 403 where sign-in is on, and each key answered
+    `code` where it is off, since every namespace is then the caller's own and a writer
+    there decides the session memories it wrote. Read from this process's settings, as
+    `decides_as_single_user` is."""
+    from server.settings import settings
+
+    if settings.auth_actually_required():
+        return r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    results = (r.json().get("results") or []) if r.status_code == 200 else []
+    return bool(results) and all(not x["decided"] and x["code"] == code for x in results)
 
 
 def decides_as_single_user(base_url: str) -> bool:

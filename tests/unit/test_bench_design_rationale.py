@@ -1920,3 +1920,17 @@ def test_citation_recall_counts_the_claims_of_a_and_d_and_no_other_kind():
     out = score.arm_summary(rows)
     assert out["citation_recall"] == round((3 + 1) / (4 + 6), 4)
     assert out["citation_precision"] == 1.0
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "Past-session turns (quotes, not current facts; ...)\n  - [session:s-1#4 2026-12-01] hi",
+        "Past-session turns: No past-session turn matched.",
+    ],
+)
+def test_the_memory_section_ends_where_the_past_session_turns_start(tail):
+    from bench.design_rationale.loom import memory_section
+
+    text = f"5 memory hits\nMemory hits:\n  - deploy_rule: retry once\n{tail}"
+    assert memory_section(text) == "5 memory hits\nMemory hits:\n  - deploy_rule: retry once"

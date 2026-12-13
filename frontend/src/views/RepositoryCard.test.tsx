@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "../test/rtl";
+import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -1368,7 +1368,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const { section } = mountWith(OFF);
     await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => expect(within(section()).getByRole("button", { name: "Save" })).toBeDisabled());
+    await waitFor(() => expect(within(section()).getByRole("button", { name: "Save" })).toBeDisabled());
     const fold = screen.getByRole("button", { name: "ClickHouse/ClickHouse" });
     await user.click(fold);
     expect(screen.queryByRole("region", { name: "Markdown files as documents" })).toBeNull();
@@ -1425,7 +1425,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const { section, reread, code } = mountWith(OFF);
     await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
     // The row says what was saved; then the option is turned off elsewhere.
     reread(ON);
     reread({ ...ON, enabled: false });
@@ -1442,7 +1442,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const { section, reread, code } = mountWith(OFF);
     await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
     // One process answers with the saved option; another still serves the status it cached before.
     reread(ON);
     reread(OFF);
@@ -1456,7 +1456,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     await user.click(within(section()).getByLabelText("Link template"));
     await user.paste(TEMPLATE);
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledTimes(2));
     reread(OFF);
     expect(within(section()).getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
     expect(within(section()).getByLabelText("Link template")).toHaveValue(TEMPLATE);
@@ -1469,7 +1469,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     await user.click(within(section()).getByLabelText("Paths"));
     await user.paste("README.md");
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledTimes(3));
     reread({ ...ON, link_template: TEMPLATE });
     expect(within(section()).getByLabelText("Paths")).toHaveValue("README.md");
   });
@@ -1500,13 +1500,13 @@ describe("RepositoryCard — Markdown files as documents", () => {
       link_template: "https://example.com/blob/{commit}/{path}",
     });
     // Off again: no count, and the list drops its note.
-    await vi.waitFor(() => expect(within(section()).queryByText(/are documents/)).toBeNull());
+    await waitFor(() => expect(within(section()).queryByText(/are documents/)).toBeNull());
     expect(screen.queryByText(/are searched as documents and are not listed here/)).toBeNull();
     // Turning it on asks nothing.
     vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({}));
     await user.click(toggle);
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => expect(setCodeRepoDocuments).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(setCodeRepoDocuments).toHaveBeenCalledTimes(2));
     expect(confirmAction).toHaveBeenCalledTimes(2);
   });
 
@@ -1577,7 +1577,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({ link_template: "" }));
     await user.clear(within(section()).getByLabelText("Link template"));
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => expect(within(section()).queryByRole("alert")).toBeNull());
+    await waitFor(() => expect(within(section()).queryByRole("alert")).toBeNull());
   });
 
   it("every control is off while a call runs", async () => {
@@ -1600,7 +1600,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     ])
       expect(control).toBeDisabled();
     settle(stored({ link_template: "" }));
-    await vi.waitFor(() => expect(section()).not.toHaveAttribute("aria-busy"));
+    await waitFor(() => expect(section()).not.toHaveAttribute("aria-busy"));
     expect(within(section()).getByRole("switch")).toBeEnabled();
     cleanup();
     // Another write of the card is out: the same.
@@ -1625,7 +1625,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const { section } = mountWith(OFF);
     await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => expect(screen.queryByRole("region", { name: "Markdown files as documents" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Markdown files as documents" })).toBeNull());
     expect(screen.queryByRole("alert")).toBeNull();
   });
 });

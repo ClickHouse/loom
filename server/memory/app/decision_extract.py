@@ -1380,6 +1380,7 @@ async def _frozen_restatement(
     from server.memory.app.conflicts import resolve_conflict_floor
     from server.memory.app.search import handle_memory_search
     from server.memory.app.search.scoring import one_per_key, per_key_fetch
+    from server.memory.domain.request_repo import without_request_repo
     from server.settings import settings
 
     # Cosine only, so cheap; read once so the fetch and the walk agree.
@@ -1393,25 +1394,27 @@ async def _frozen_restatement(
         },
         proposed=inp.stage == "proposed",
     )
-    res = await handle_memory_search(
-        MemorySearchInput(
-            org=org,
-            namespace=namespace,
-            agent="*",
-            query=statement,
-            # a row per writer and session: enough of them for top_k keys
-            top_k=per_key_fetch(top_k),
-            memory_type="decision",
-            namespace_scope="this",
-            auto_touch=False,
-            # Cosine alone, no model call: the similarity is compared to the conflict
-            # threshold, which is a cosine, and the run pays for no rerank or HyDE.
-            search_mode="semantic",
-            rerank="none",
-            hyde=False,
-            retrieval_budget="fast",
+    # A frozen row an instruction file carries still counts: this search decides a write.
+    with without_request_repo():
+        res = await handle_memory_search(
+            MemorySearchInput(
+                org=org,
+                namespace=namespace,
+                agent="*",
+                query=statement,
+                # a row per writer and session: enough of them for top_k keys
+                top_k=per_key_fetch(top_k),
+                memory_type="decision",
+                namespace_scope="this",
+                auto_touch=False,
+                # Cosine alone, no model call: the similarity is compared to the conflict
+                # threshold, which is a cosine, and the run pays for no rerank or HyDE.
+                search_mode="semantic",
+                rerank="none",
+                hyde=False,
+                retrieval_budget="fast",
+            )
         )
-    )
     threshold, _ = await resolve_conflict_floor(org, namespace, "decision")
     close = [h for h in res.results if h.memory_key != key and h.similarity >= threshold]
     close.sort(key=lambda h: h.similarity, reverse=True)

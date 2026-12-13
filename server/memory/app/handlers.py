@@ -50,7 +50,9 @@ from server.memory.api.models_crud import (
     MemoryUnpinInput,
     MemoryUnpinOutput,
 )
-from server.memory.app import past_time, pg_admission, webhooks
+from server.memory.api.models_instructions import InstructionRef
+from server.memory.app import graph_write_marks, past_time, pg_admission, webhooks
+from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
     duplicate_of_shown,
     item_fields,
@@ -61,9 +63,12 @@ from server.memory.app.get_output import (
 )
 from server.memory.app.provenance import writer_actor
 from server.memory.app.write import handle_memory_set
+from server.memory.domain import fact_scope
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import delete_version_trace
+from server.memory.domain.event_refs import EventRef
+from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.past_time import Verdict
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
@@ -116,13 +121,17 @@ async def _fetch_relevant_existing_memories(
     msgs: list[dict[str, str]],
     *,
     limit: int = 50,
+    line: ServeLine | None = None,
 ) -> list[dict[str, str]]:
     """Retrieve the `limit` existing memories under `identity` most
     semantically relevant to `msgs`, as extractor cross-session dedup
-    context (recency alone loses early sessions in long haystacks).
+    context (recency alone loses early sessions in long haystacks). With
+    `line`, only the rows that line is served: a session or branch row of
+    another line is no context for this capture.
 
-    Returns `{memory_key, value, content_sha256}` dicts. Fail-open:
-    caller wraps in try/except; we never block extraction.
+    Returns `{memory_key, value, content_sha256, scope}` dicts, `scope` the
+    row's `fact_scope.scope_id`. Fail-open: caller wraps in try/except; we
+    never block extraction.
     """
     query_text = (
         " ".join(str(m.get("content", "")).strip() for m in msgs if m.get("role") == "user")[:1024]
@@ -140,8 +149,9 @@ async def _fetch_relevant_existing_memories(
             "value": str(r.value)[:200] if r.value is not None else "",
             # sha over canonical JSON so the caller can hash-dedup extractions.
             "content_sha256": served_content_sha256(r.value),
+            "scope": fact_scope.scope_id(r.tags, r.session_id),
         }
-        for r in await nearest_existing_rows(identity, query_text, top_k)
+        for r in in_line_rows(await nearest_existing_rows(identity, query_text, top_k), line)
     ]
 
 
@@ -681,15 +691,30 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     canonical = await _canonical_keys_for_rows(input.org, input.namespace, [row])
     duplicate_of = duplicate_of_shown(row, canonical.get(input.memory_key))
     from server.memory.app.code_link_reads import head_of, links_of
+    from server.memory.app.event_ref_reads import events_of
+    from server.memory.app.instructions import instruction_refs_of
     from server.memory.app.served_superseded import shown_successors
 
     wants_code = not input.fields or "code" in input.fields
+    wants_events = not input.fields or "events" in input.fields
+    wants_refs = not input.fields or "instruction_refs" in input.fields
+    head = head_of(row)
 
     async def code() -> list[CodeLink]:
-        return await links_of(input.org, head_of(row)) if wants_code else []
+        return await links_of(input.org, head) if wants_code else []
 
-    successors, links = await asyncio.gather(
-        shown_successors(input.org, input.namespace, [row]), code()
+    async def events() -> list[EventRef]:
+        return await events_of(input.org, head) if wants_events else []
+
+    async def instruction_refs() -> list[InstructionRef]:
+        if not wants_refs:
+            return []
+        return await instruction_refs_of(
+            input.org, row.namespace, str(row.memory_id), sha, op="memory.get"
+        )
+
+    successors, links, served_events, refs = await asyncio.gather(
+        shown_successors(input.org, input.namespace, [row]), code(), events(), instruction_refs()
     )
     return row_output(
         row,
@@ -700,9 +725,11 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         duplicate_of=duplicate_of,
         superseded_by=successors.get(str(row.memory_id), ""),
         code=links,
+        events=served_events,
         resolved_from=resolved_from,
         conflict_verdict=verdict_from_status(row.status, duplicate_of),
         recall_by_agent=recall_by_agent,
+        instruction_refs=refs,
         **served,
     )
 
@@ -1605,6 +1632,36 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
     )
 
 
+def _touch_rows(
+    input: MemoryTouchInput,
+    wanted: list[str],
+    by_key: dict[str, Any],
+    new_expires_at: datetime | None,
+) -> tuple[list[dict[str, Any]], list[Any], dict[str, int]]:
+    """One version row for each wanted key that has a head: the rows, the head each is
+    built from, in the same order, and the version each key is written at."""
+    import server.memory.store as memory_repo
+
+    touch_rows: list[dict[str, Any]] = []
+    touched: list[Any] = []
+    versions: dict[str, int] = {}
+    for key in wanted:
+        existing = by_key.get(key)
+        if existing is None:
+            continue
+        version = version_over(existing)
+        versions[key] = version
+        # Mirror every persisted column; only the touch deltas override.
+        overrides: dict[str, Any] = {"version": version, "expires_at": new_expires_at}
+        if input.on_expire:
+            overrides["on_expire"] = input.on_expire
+        if input.expire_reason:
+            overrides["expire_reason"] = input.expire_reason[:512]
+        touch_rows.append(memory_repo.build_memory_version_row(existing, **overrides))
+        touched.append(existing)
+    return touch_rows, touched, versions
+
+
 async def handle_memory_touch(
     input: MemoryTouchInput, *, expected_version: int | None = None
 ) -> MemoryTouchOutput:
@@ -1656,26 +1713,31 @@ async def handle_memory_touch(
     if not input.clear_expiry:
         new_expires_at = datetime.now(UTC) + timedelta(seconds=input.ttl_seconds or 0)
     naive_expiry = new_expires_at.replace(tzinfo=None) if new_expires_at else None
-    touch_rows: list[dict[str, Any]] = []
-    touched: list[Any] = []  # the head each touch row is built from
-    versions: dict[str, int] = {}
-    for key in wanted:
-        existing = by_key.get(key)
-        if existing is None:
-            continue
-        version = version_over(existing)
-        versions[key] = version
-        # Mirror every persisted column; only the touch deltas override.
-        overrides: dict[str, Any] = {"version": version, "expires_at": new_expires_at}
-        if input.on_expire:
-            overrides["on_expire"] = input.on_expire
-        if input.expire_reason:
-            overrides["expire_reason"] = input.expire_reason[:512]
-        touch_rows.append(memory_repo.build_memory_version_row(existing, **overrides))
-        touched.append(existing)
+    touch_rows, touched, versions = _touch_rows(input, wanted, by_key, new_expires_at)
     if touch_rows:
+
+        def revived() -> None:
+            # A row that had expired holds its pairs again and writes no edge: the walks
+            # remembered while it held none are dropped. A touch of a live row records
+            # nothing. Called once the rows are in, so a call that raises after that
+            # (holder cleanup cancelled, a publication that fails) still records it.
+            for existing, row in zip(touched, touch_rows, strict=True):
+                graph_write_marks.mark_revision(existing, row, str(row["content_sha256"]))
+
+        async def settled() -> None:
+            # The single-valued relations of a row that holds again are settled once the
+            # rows are in ClickHouse, which under Postgres is after their publication:
+            # the settle reads the holders there.
+            for existing, row in zip(touched, touch_rows, strict=True):
+                graph_write_marks.settle_revision(existing, row, str(row["content_sha256"]))
+
         await memory_repo.insert_versions_over_heads(
-            touch_rows, touched, ch=ch, exact=expected_version is not None
+            touch_rows,
+            touched,
+            ch=ch,
+            exact=expected_version is not None,
+            on_commit=revived,
+            landed=settled,
         )
         # search filters on the denormalized memory_embeddings.expires_at, so mirror the new
         # expiry there or a touched row vanishes from search at its old expiry. A versioned
@@ -1729,8 +1791,8 @@ async def handle_memory_touch(
 
 
 def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> MemoryGetByIdOutput:
-    """The memory.get_by_id answer for one stored row; `extra` carries what only an
-    answer for another time has."""
+    """The memory.get_by_id answer for one stored row; `extra` carries the instruction
+    refs and what only an answer for another time has."""
     return MemoryGetByIdOutput(
         found=True,
         sensitivity=str(getattr(row, "sensitivity", "") or ""),
@@ -1933,4 +1995,9 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
             actor=writer_actor("-"),
             subject={"memory_id": str(row.memory_id), "memory_key": row.memory_key},
         )
-    return _by_id_output(row, sha=sha, omit_value=omit_value)
+    from server.memory.app.instructions import instruction_refs_of
+
+    refs = await instruction_refs_of(
+        input.org, row.namespace, str(row.memory_id), sha, op="memory.get_by_id"
+    )
+    return _by_id_output(row, sha=sha, omit_value=omit_value, instruction_refs=refs)

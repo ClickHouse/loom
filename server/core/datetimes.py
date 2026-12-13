@@ -96,6 +96,13 @@ def naive_utc_now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+def naive_utc_now_ms() -> datetime:
+    """`naive_utc_now()` truncated to whole milliseconds, what a DateTime64(3) column
+    keeps, so a write answers the time a read of its row returns."""
+    now = naive_utc_now()
+    return now.replace(microsecond=now.microsecond // 1000 * 1000)
+
+
 def naive_utc_now_seconds() -> datetime:
     """`naive_utc_now()` truncated to whole seconds (DateTime has no sub-second part)."""
     return datetime.now(UTC).replace(tzinfo=None, microsecond=0)

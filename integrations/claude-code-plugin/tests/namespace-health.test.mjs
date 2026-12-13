@@ -139,3 +139,63 @@ test("healthPayload: the line rides a block-once reason, nothing else", () => {
     reason: "loom: namespace ns has 1 critical usage finding (x) — run /loom-optimize",
   });
 });
+
+// --- the capture-review line at a Stop ---------------------------------------------------
+
+test("a Stop with the namespace audit off sends the session's one capture-review line, at a boundary, once", async () => {
+  const { spawn } = await import("node:child_process");
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const { hostEnv } = await import("./host-env.mjs");
+  const { entryKey, offerLine } = await import("../lib/capture-review.mjs");
+  const { sessionStatePath, writeJsonFile } = await import("../lib/tmp-state.mjs");
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-nshealth-review-")));
+  const env = hostEnv({
+    PATH: process.env.PATH,
+    HOME: tmp,
+    TMPDIR: tmp,
+    LOOM_BASE_URL: "http://127.0.0.1:9",
+    LOOM_API_KEY: `e30.${Buffer.from('{"jti":"tok"}').toString("base64url")}.sig`,
+    LOOM_ORG: "acme",
+    LOOM_NAMESPACE: "personal-dev",
+    LOOM_CAPTURE_REVIEW: "on",
+    LOOM_NAMESPACE_HEALTH: "off",
+  });
+  const hook = fileURLToPath(new URL("../hooks/loom-namespace-health.mjs", import.meta.url));
+  const stop = (payload) =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, [hook, "Stop"], { cwd: tmp, env });
+      let out = "";
+      child.stdout.on("data", (c) => (out += c));
+      child.on("close", () => resolve(out.trim()));
+      child.stdin.end(JSON.stringify({ session_id: "s1", cwd: tmp, last_assistant_message: "Done.", ...payload }));
+    });
+  try {
+    const started = Date.now() - 60_000;
+    writeJsonFile(sessionStatePath("capreview", "s1", { tmp }), {
+      own: true,
+      supported: true,
+      waiting: 4,
+      expiring_3d: 0,
+      turns: 9,
+      question: "",
+      started_at: started,
+    });
+    fs.mkdirSync(path.join(tmp, ".loom"), { mode: 0o700 });
+    const key = entryKey("http://127.0.0.1:9", "acme", "personal-dev");
+    const entry = { own: true, own_at: Date.now(), own_token: "tok" };
+    fs.writeFileSync(path.join(tmp, ".loom", "capture-review.json"), JSON.stringify({ [key]: entry }), { mode: 0o600 });
+
+    assert.equal(await stop({ stop_hook_active: true }), "", "a Stop this hook caused never blocks again");
+    assert.equal(await stop({ last_assistant_message: "Shall I go on?" }), "", "a reply that asks is mid-task");
+    assert.deepEqual(JSON.parse(await stop({})), { decision: "block", reason: offerLine(4, 0) });
+    assert.equal(await stop({}), "", "one Stop line a session");
+    const written = JSON.parse(fs.readFileSync(path.join(tmp, ".loom", "capture-review.json"), "utf8"))[key];
+    assert.equal(written.offer_at, started);
+    assert.equal(written.offer_session, "s1");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

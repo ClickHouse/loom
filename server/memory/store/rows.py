@@ -145,6 +145,11 @@ class MemoryRow(BaseModel):
     # Set by a preview read (list_by_namespace(preview=True)) when the stored
     # value is longer than the 2 KB preview `value` then carries.
     value_truncated: bool = False
+    # Set by a preview read on a located row whose version its fetch did not return
+    # (merged away or erased between the two statements): `value` is None because it
+    # was not read. A row read with an empty stored value, or the JSON null, also has
+    # None and is not marked.
+    value_unread: bool = False
     recall_count: int = 0
     last_recalled_at: datetime | None = None
     value_json: str = "{}"
@@ -253,7 +258,8 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
     if row is None:
         return None
     # Usage totals can be overlaid by the read and change without a version insert.
-    # Compare served values, not the projection's JSON encoding or preview metadata.
+    # The value is the object of the stored text (`compared_value`), not the rendering a
+    # read served, the projection's JSON encoding or preview metadata.
     state = row.model_dump(
         exclude={
             "recall_count",
@@ -262,6 +268,9 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
             "value_text",
             "value_json",
             "value_truncated",
+            # A mark of the read, not of the row. A delete stores the hash of this state
+            # for its recovery, so a field left in changes every row's hash.
+            "value_unread",
         }
     )
     state["value"] = compared_value(row)
@@ -270,8 +279,27 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
 
 
 def compared_value(row: MemoryRow) -> str:
-    """`row`'s value as `memory_head_state` compares it."""
-    return json.dumps(row.value, sort_keys=True, separators=(",", ":"), default=str)
+    """`row`'s value as `memory_head_state` compares it: the object of the stored text,
+    which every full read carries. `row.value` depends on the statement that read the
+    row: the JSON type's rendering from the full projection, the parsed text from a
+    `SELECT *`, a version row or a Postgres head. The rendering is not the text's object
+    where it drops a null or empty-object member, serves a whole float as an integer or
+    nests a dotted key, so one head read both ways would compare as two. A row with no
+    text (a preview page, a row built from a parsed value) is compared by its `value`."""
+    if not row.value_text:
+        return _dumped(row.value)
+    try:
+        return _dumped(parse_memory_value(row.value_text))
+    except RecursionError:
+        # The depth the parser accepts is what the stack leaves at this call: a text
+        # nested past it is compared as the text itself. So is one nested to that depth:
+        # sorting an object's members compares its keys one call deeper than the parser
+        # went.
+        return _dumped(row.value_text)
+
+
+def _dumped(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
 
 # Canonical column list for loom.memory — single source of truth for
@@ -902,11 +930,20 @@ def _bound_capture(row: Mapping[str, Any]) -> dict[str, str]:
     return {"capture_origin": "", "capture_sha256": ""}
 
 
+def _json_column_text(column: Any) -> str:
+    """A `value_json` cell as the JSON text an insert parses. A statement that selects
+    the column as `toString(value_json)` hands the text; the client decodes the bare JSON
+    column into a dict, whose `str()` is no JSON."""
+    if isinstance(column, dict):
+        return json.dumps(column, default=str)
+    return str(column or "{}")
+
+
 def _hydrate(row: dict[str, Any]) -> MemoryRow:
     """Convert a CH row dict into a typed MemoryRow."""
     value = parse_memory_value(row.get("value"))
     # The stored text — `value_text` when the projection
-    # aliases it (the FINAL projection renders `value` from value_json), the
+    # aliases it (the FINAL projection serves an object `value` as the JSON type renders it), the
     # raw `value` column otherwise (`SELECT *`, the versions mirror). A
     # preview page carries a truncated value and no text at all.
     raw_text = row["value_text"] if "value_text" in row else row.get("value")
@@ -928,6 +965,8 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         value=value,
         value_text=value_text,
         value_truncated=bool(row.get("value_truncated") or False),
+        # No statement selects it: the preview read sets it on the rows it joins.
+        value_unread=bool(row.get("value_unread") or False),
         confidence=float(row["confidence"]),
         version=int(row["version"]),
         pinned=bool(row["pinned"]),
@@ -953,7 +992,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         entities=list(row.get("entities") or []),
         recall_count=int(row.get("recall_count") or 0),
         last_recalled_at=row.get("last_recalled_at"),
-        value_json=str(row.get("value_json") or "{}"),
+        value_json=_json_column_text(row.get("value_json")),
         redacted_at=row.get("redacted_at"),
         redaction_reason=row.get("redaction_reason", "") or "",
         conflict_with=[str(x) for x in (row.get("conflict_with") or [])],

@@ -45,6 +45,23 @@ async def read(ch: _CHClient, org: str, namespaces: Sequence[str]) -> dict[str, 
     return {namespace: found.get(namespace, "") for namespace in namespaces}
 
 
+async def _read_or_refuse(ch: _CHClient, org: str, namespaces: Sequence[str]) -> dict[str, str]:
+    """`read`, refusing the write with 503 when it fails: an unread rule stores nothing."""
+    try:
+        return await read(ch, org, namespaces)
+    except Exception as e:  # an unread rule refuses the write
+        log.warning("review rule read failed: %s", error_summary(e))
+        raise OverloadedError(review_policy.RULE_UNREAD, retry_after_s=1) from e
+
+
+async def rule_of(ch: _CHClient, org: str, namespace: str) -> dict[tuple[str, str], str]:
+    """The rule of one namespace, for an operation that decides on it before its commit.
+    The operation holds the answer in `review_policy.known`, so the commit check of its
+    writes reads the rule no second time. A failed read refuses the write with 503."""
+    got = await _read_or_refuse(ch, org, [namespace])
+    return {(org, namespace): got[namespace]}
+
+
 def _asked(rows: Sequence[Mapping[str, Any]], writer: str) -> dict[str, set[str]]:
     """org -> the namespaces whose rule a commit of `rows` by `writer` is judged by:
     none for a person, inside the restore permit, or for a batch with no candidate."""
@@ -79,10 +96,6 @@ async def rules_for(
         rules.update({(org, n): known[(org, n)] for n in namespaces if (org, n) in known})
         if not unread:
             continue
-        try:
-            got = await read(ch or _default_client(), org, unread)
-        except Exception as e:  # an unread rule refuses the write
-            log.warning("review rule read failed: %s", error_summary(e))
-            raise OverloadedError(review_policy.RULE_UNREAD, retry_after_s=1) from e
+        got = await _read_or_refuse(ch or _default_client(), org, unread)
         rules.update({(org, n): rule for n, rule in got.items()})
     return rules

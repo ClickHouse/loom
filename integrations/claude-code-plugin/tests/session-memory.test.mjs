@@ -21,6 +21,7 @@ import { appendRecalledStash, readRecalledStash, recalledStashPath } from "../li
 import { readCursor, sessionStatePath } from "../lib/tmp-state.mjs";
 import { appendTurn, journalTurns, parseJournal } from "../lib/turn-journal.mjs";
 import { hostEnv } from "./host-env.mjs";
+import { entryKey, tokenId } from "../lib/capture-review.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
 const objs = [
@@ -104,6 +105,69 @@ test("sessionMemoryBody is a deferred set_from_messages for the session", () => 
   assert.deepEqual(b.extra_tags, ["source:claude-code", "project:loom"]);
   assert.equal(b.messages.length, 2);
   assert.equal(b.messages[0].timestamp, "2026-09-12T10:00:01Z");
+});
+
+test("sessionMemoryBody tags the capture with its line of work", () => {
+  const body = (line) =>
+    sessionMemoryBody(scope, { session_id: "S2", cwd: "/repo" }, transcriptTurns(objs), {
+      now: "2026-09-12T11:00:00Z",
+      line,
+    }).extra_tags;
+  const line = { repo: "repo:0a1b2c3d4e", branch: "feat/x", lineage: "s1", session: "s2" };
+  assert.deepEqual(body(line), ["source:claude-code", "project:loom", "branch:feat/x", "lineage:s1"]);
+  // On the default branch no branch, and a session that continues none carries no lineage.
+  assert.deepEqual(body({ ...line, branch: "", lineage: "s2" }), ["source:claude-code", "project:loom"]);
+  // The scope's own tags never hold the line: a later capture of the scope does not inherit it.
+  assert.deepEqual(scope.tags, ["project:loom"]);
+});
+
+test("a transcript row's uuid rides as the msg_id of its message and context turn", () => {
+  const rows = [
+    { type: "user", uuid: "u-0", message: { content: "Earlier: the cache key holds the tenant." } },
+    { type: "assistant", uuid: "a-1", message: { content: [{ type: "text", text: "Noted." }] } },
+    { type: "user", uuid: "u-2", message: { content: "Fix the flaky test in ingest." } },
+    { type: "user", message: { content: "A row with no uuid gets no msg_id." } },
+    { type: "assistant", uuid: "a-4", message: { content: [{ type: "text", text: "Pinned the order." }] } },
+  ];
+  const turns = transcriptTurns(rows);
+  assert.deepEqual(
+    turns.map((t) => t.msg_id),
+    ["u-0", "a-1", "u-2", undefined, "a-4"],
+  );
+  const b = sessionMemoryBody(scope, { session_id: "s1" }, turns.slice(2), { before: turns.slice(0, 2) });
+  assert.deepEqual(
+    b.messages.map((m) => m.msg_id),
+    ["u-2", undefined, "a-4"],
+  );
+  assert.ok(!("msg_id" in b.messages[1]));
+  assert.deepEqual(
+    b.last_messages.map((m) => m.msg_id),
+    ["u-0", "a-1"],
+  );
+});
+
+test("a journal capture's turns carry the msg_id the conversation hook records them under", () => {
+  const rows = parseJournal(
+    [
+      JSON.stringify({ role: "user", content: "Fix the flaky test in ingest, it races the queue.", at: "t1" }),
+      JSON.stringify({ role: "assistant", content: "Pinned the order of the two writes.", at: "t2" }),
+    ].join("\n"),
+  );
+  const b = sessionMemoryBody(scope, { session_id: "s1" }, journalTurns(rows, "s1"));
+  assert.deepEqual(
+    b.messages.map((m) => m.msg_id),
+    ["s1-j0", "s1-j1"],
+  );
+});
+
+test("a msg_id longer than the server takes is left off, and the capture is still sent", () => {
+  const turns = [
+    { role: "user", content: "Fix the flaky test in ingest.", msg_id: "x".repeat(200) },
+    { role: "assistant", content: "Pinned the order of the two writes.", msg_id: "x".repeat(201) },
+  ];
+  const b = sessionMemoryBody(scope, { session_id: "s1" }, turns);
+  assert.equal(b.messages[0].msg_id.length, 200);
+  assert.ok(!("msg_id" in b.messages[1]));
 });
 
 test("too little to remember is null; the tail is kept under the bound", () => {
@@ -426,6 +490,13 @@ test("SessionEnd body from a transcript carries no captured secret", () => {
   const wire = JSON.stringify(body);
   assert.ok(!wire.includes(GH_TAIL), wire);
   assert.ok(wire.includes("[redacted]"));
+});
+
+test("a branch named after a token is not sent as a capture tag", () => {
+  const line = { repo: "repo:0a1b2c3d4e", branch: `fix/${GH_TOKEN}`, lineage: "s1", session: "s2" };
+  const body = sessionMemoryBody(scope, { session_id: "s2" }, transcriptTurns(objs), { line });
+  assert.deepEqual(body.extra_tags, ["source:claude-code", "project:loom", "lineage:s1"]);
+  assert.ok(!JSON.stringify(body).includes(GH_TAIL.toLowerCase()));
 });
 
 test("SessionEnd body from the journal carries no captured secret, even at the clip edge", () => {
@@ -908,7 +979,7 @@ async function windows(extra = {}) {
     TMPDIR: tmp,
     HOME: tmp,
     LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
-    LOOM_API_KEY: `${b64({ alg: "none" })}.${b64({ org: "o", namespaces: ["coding"], sub: "t" })}.sig`,
+    LOOM_API_KEY: `${b64({ alg: "none" })}.${b64({ org: "o", namespaces: ["coding"], sub: "t", jti: "t1" })}.sig`,
     LOOM_NAMESPACE: "coding",
     LOOM_PROJECT_NAME: "x",
     ...extra,
@@ -924,6 +995,7 @@ async function windows(extra = {}) {
   let said = 0;
   return {
     tmp,
+    env,
     answer,
     transcript,
     flushing,
@@ -1213,6 +1285,52 @@ test("a client whose transcript is in a shape of its own is read from the turn j
       sent[1].last_messages.map((m) => m.content),
       texts(sent[0]),
     );
+  } finally {
+    await w.close();
+  }
+});
+
+test("capture review: a window carries proposed while on, and nothing where this token found the namespace shared", async () => {
+  const w = await windows({ LOOM_CAPTURE_REVIEW: "on" });
+  try {
+    w.say("held", 4);
+    await w.fire("SessionEnd", "held");
+    const [held] = await w.sent("held");
+    assert.equal(held.proposed, true);
+    assert.equal("expire_offered_before" in held, false, "nothing was offered yet");
+
+    w.say("off", 4);
+    await w.fire("SessionEnd", "off", { vars: { LOOM_CAPTURE_REVIEW: "off" } });
+    const [off] = await w.sent("off");
+    assert.equal("proposed" in off, false);
+
+    // This token's cached answer: the namespace is shared, so nothing is held.
+    const key = entryKey(w.env.LOOM_BASE_URL, "o", "coding");
+    const entry = {
+      own: false,
+      own_at: Date.now(),
+      own_token: tokenId(w.env.LOOM_API_KEY),
+      offer_at: 1,
+      offer_session: "x",
+    };
+    fs.mkdirSync(path.join(w.tmp, ".loom"), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(w.tmp, ".loom", "capture-review.json"), JSON.stringify({ [key]: entry }), {
+      mode: 0o600,
+    });
+    w.say("shared", 4);
+    await w.fire("SessionEnd", "shared");
+    const [shared] = await w.sent("shared");
+    assert.equal("proposed" in shared, false);
+    assert.equal("expire_offered_before" in shared, false);
+
+    // Another token: the server decides, so the window holds and bounds the expiry by the last offer.
+    w.say("other", 4);
+    const [head, , sig] = w.env.LOOM_API_KEY.split(".");
+    const claims = Buffer.from(JSON.stringify({ org: "o", namespaces: ["coding"], sub: "t", jti: "t2" }));
+    await w.fire("SessionEnd", "other", { vars: { LOOM_API_KEY: `${head}.${claims.toString("base64url")}.${sig}` } });
+    const [other] = await w.sent("other");
+    assert.equal(other.proposed, true);
+    assert.equal(other.expire_offered_before, new Date(1).toISOString());
   } finally {
     await w.close();
   }

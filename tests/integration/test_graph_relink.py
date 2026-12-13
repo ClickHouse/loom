@@ -1,9 +1,11 @@
 """The relink pass against ClickHouse: a fact a row holds by its memory key's link alone
-gets a row link (`loom.entity_triple_rows`, `loom.entity_edge_rows`), by inserts only.
-Each test drives the pass on its own namespace by calling it."""
+gets a row link (`loom.entity_triple_rows`, `loom.entity_edge_rows`), and a row link
+written without its row's sort key gets it, by inserts only. Each test drives the pass on
+its own namespace by calling it."""
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -52,7 +54,8 @@ def org() -> str:
 
 
 class _Inserts:
-    """A client that counts the rows each table is sent, and the rows of each insert."""
+    """A client that counts the rows each table is sent, the rows of each insert, and
+    the statements that insert what they select (under "statements")."""
 
     def __init__(self, ch: Any) -> None:
         self._ch = ch
@@ -66,6 +69,11 @@ class _Inserts:
         self.rows[table] = self.rows.get(table, 0) + len(rows)
         self.sizes.append(len(rows))
         return await self._ch.insert(table, rows, **kw)
+
+    async def execute(self, sql: str, **kw: Any) -> Any:
+        if "INSERT INTO" in sql:
+            self.rows["statements"] = self.rows.get("statements", 0) + 1
+        return await self._ch.execute(sql, **kw)
 
 
 class _Reads:
@@ -94,7 +102,8 @@ async def _pass(ch: Any, org: str, **budget: Any) -> Any:
 
 
 async def _triple_links(ch: Any, org: str) -> list[tuple]:
-    """Every triple link of the namespace, every column, in a fixed order."""
+    """Every triple link of the namespace, in a fixed order: every column but those of
+    its row's key (`_link_keys`)."""
     rows = await ch.query_all(
         "SELECT org, namespace, toString(memory_id) AS id, user_id,"
         " toString(content_sha256) AS sha, subject, relation, object, inferred"
@@ -118,7 +127,8 @@ async def _triple_links(ch: Any, org: str) -> list[tuple]:
 
 
 async def _pair_links(ch: Any, org: str) -> list[tuple]:
-    """Every pair link of the namespace, every column, in a fixed order."""
+    """Every pair link of the namespace, in a fixed order: every column but those of
+    its row's key (`_link_keys`)."""
     rows = await ch.query_all(
         "SELECT org, namespace, toString(memory_id) AS id, user_id,"
         " toString(content_sha256) AS sha, entity_a, entity_b"
@@ -303,7 +313,8 @@ async def test_every_pair_a_row_holds_is_linked_with_its_first(ch, org) -> None:
     )
     inserts = _Inserts(ch)
 
-    await _pass(inserts, org, page=1, pages=3)  # three pages: two of triples, one of pairs
+    # Five pages: one of each leg that keys links, two of triples, one of pairs.
+    await _pass(inserts, org, page=1, pages=5)
 
     mid = str(row["memory_id"])
     pairs = [(a, b) for a, b in _pairs_of("alice", "bob", "cara", "dan")]
@@ -328,7 +339,7 @@ async def test_a_second_pass_writes_nothing(ch, org) -> None:
 
     second = await _pass(inserts, org)
 
-    assert (second.found, inserts.rows) == (0, {})
+    assert (second.found, second.keyed, inserts.rows) == (0, 0, {})
     assert (await _triple_links(ch, org), await _pair_links(ch, org)) == before
 
 
@@ -365,11 +376,12 @@ async def test_a_pass_resumes_from_its_cursor_after_the_worker_stops(ch, org) ->
     ]
 
 
-async def test_the_rule_applies_to_a_namespace_only_after_the_pass_reached_it(
+async def test_the_rule_applies_only_after_a_sweep_that_keys_links_reached_the_namespace(
     ch, org, monkeypatch
 ) -> None:
-    # Fails when a namespace reads by row links before the first sweep linked it, or
-    # when a namespace that switched goes back after a later read of the cursor.
+    # Fails when a namespace reads by row links before a sweep that keys them linked
+    # it, a sweep of the build before among those that do not count, or when a
+    # namespace that switched goes back after a later read of the cursor.
     from server.memory.app import graph_relink, graph_support
     from server.workers import status_store
 
@@ -377,36 +389,42 @@ async def test_the_rule_applies_to_a_namespace_only_after_the_pass_reached_it(
     await _legacy_stated(ch, org, "I like jazz", JAZZ, "legacy")
     stored = {"cursor": ""}
 
-    async def cursor_row(worker: str, **_: Any) -> str:
+    async def cursor_rows(worker: str, **_: Any) -> list[str]:
         assert worker == "graph_relink"
-        return stored["cursor"]
+        return [stored["cursor"]] if stored["cursor"] else []
 
     async def these_namespaces(ch: Any, *, org: str, namespace: str, limit: int) -> list:
         return [n for n in [(mine, NS), (other, NS)] if n >= (org, namespace)][:limit]
 
     mine = org
-    monkeypatch.setattr(status_store, "resume_cursor", cursor_row)
+    monkeypatch.setattr(status_store, "read_resume_cursors", cursor_rows)
     monkeypatch.setattr(graph_relink.store, "namespaces_from", these_namespaces)
     monkeypatch.setattr(graph_support, "_REFRESH_SECONDS", 0.0)
     graph_support.forget()
     assert not await graph_support.applies(org, NS)
 
+    # Three sweeps the build before finished, as it stores them: it keyed no link.
+    stored["cursor"] = '[3,"","","","","",[]]'
+    assert not await graph_support.applies(org, NS)
+    assert Cursor.parse(stored["cursor"]) == Cursor(3)
+
     # Stopped inside the first namespace: neither has switched.
-    done = await graph_relink.relink(ch, Cursor(), pages=1)
+    done = await graph_relink.relink(ch, Cursor.parse(stored["cursor"]), pages=1)
     stored["cursor"] = done.cursor.text()
     assert not done.swept
     assert not await graph_support.applies(org, NS) and not await graph_support.applies(other, NS)
 
-    # Stopped inside the second: the first has switched, the second has not. Four
+    # Stopped inside the second: the first has switched, the second has not. Six
     # pages end the first namespace's other legs.
-    done = await graph_relink.relink(ch, done.cursor, pages=5)
+    done = await graph_relink.relink(ch, done.cursor, pages=7)
     stored["cursor"] = done.cursor.text()
     assert (done.cursor.org, done.swept) == (other, False)
     assert await graph_support.applies(org, NS) and not await graph_support.applies(other, NS)
 
     done = await graph_relink.relink(ch, done.cursor)
     stored["cursor"] = done.cursor.text()
-    assert done.swept and (done.cursor.sweeps, done.cursor.org) == (1, "")
+    assert done.swept
+    assert (done.cursor.sweeps, done.cursor.keyed, done.cursor.org) == (4, 1, "")
     assert await graph_support.applies(org, NS) and await graph_support.applies(other, NS)
 
     # A cursor row that is lost, or older, switches nothing back.
@@ -743,3 +761,340 @@ async def test_a_later_sweep_judges_only_the_rows_written_since_the_sweep_before
     assert await _triple_links(ch, org) == sorted(
         [at_first, (org, NS, mid, USER, sha256_value(SAID_AGAIN), PARIS, False)]
     )
+
+
+# The columns the build before names when it writes a link: all but its row's key.
+_KEYLESS = {
+    "entity_triple_rows": "org, namespace, memory_id, user_id, content_sha256,"
+    " subject, relation, object, inferred",
+    "entity_edge_rows": "org, namespace, memory_id, user_id, content_sha256, entity_a, entity_b",
+}
+_OF_NS = "WHERE org = {org:String} AND namespace = {ns:String}"
+
+
+async def _written_without_a_key(ch: Any, org: str, table: str) -> None:
+    """Write each of the namespace's links of `table` again as the build before writes
+    it: by an insert that names every column but those of its row's key."""
+    await ch.execute(
+        f"INSERT INTO loom.{table} ({_KEYLESS[table]})"
+        f" SELECT {_KEYLESS[table]} FROM loom.{table} FINAL {_OF_NS}"
+        " SETTINGS select_sequential_consistency = 1",
+        params={"org": org, "ns": NS},
+    )
+
+
+async def _link_keys(ch: Any, org: str, table: str, *, merged: bool = True) -> list[tuple]:
+    """(row id, fact, agent, user, session, memory key) of each of the namespace's links
+    of `table`: of the copy a merge keeps, or of every stored copy.
+
+    The copy a merge keeps is the one a `FINAL` read keeps. A case cannot ask for the
+    merge itself: other cases write and delete rows of these tables, and `OPTIMIZE`
+    merges nothing, and raises nothing, while the table's parts differ in their
+    projections or a mutation is not done on all of them. A part that a delete of
+    another organization's links emptied carries no projection until ClickHouse drops
+    it, minutes later."""
+    fact = "object" if table == "entity_triple_rows" else "entity_b"
+    rows = await ch.query_all(
+        f"SELECT toString(memory_id) AS id, {fact} AS fact, agent, user_id, session_id,"
+        f" memory_key FROM loom.{table} {'FINAL' if merged else ''} {_OF_NS}"
+        " SETTINGS select_sequential_consistency = 1",
+        params={"org": org, "ns": NS},
+    )
+    return sorted(
+        (r["id"], r["fact"], r["agent"], r["user_id"], r["session_id"], r["memory_key"])
+        for r in rows
+    )
+
+
+def _keyed(row: dict[str, Any], fact: str) -> tuple:
+    """The link of `row` to `fact` as `_link_keys` reads it once it names the row."""
+    return (str(row["memory_id"]), fact, "bot", USER, row["session_id"], row["memory_key"])
+
+
+def _unkeyed(row: dict[str, Any], fact: str, user: str = USER) -> tuple:
+    return (str(row["memory_id"]), fact, "", user, "", "")
+
+
+async def _bare_links(ch: Any, org: str, *links: tuple[str, str, str, str]) -> None:
+    """A triple link and a pair link with no key for each (row id, user, hash, name):
+    of the triple that the user likes `name`, and of the pair of alice and `name`."""
+    scope = {"org": org, "namespace": NS}
+    await ch.insert(
+        "loom.entity_triple_rows",
+        [
+            scope
+            | {"memory_id": mid, "user_id": user, "content_sha256": sha}
+            | {"subject": "user", "relation": "like", "object": name, "inferred": 0}
+            for mid, user, sha, name in links
+        ],
+    )
+    await ch.insert(
+        "loom.entity_edge_rows",
+        [
+            scope
+            | {"memory_id": mid, "user_id": user, "content_sha256": sha}
+            | {"entity_a": "alice", "entity_b": name}
+            for mid, user, sha, name in links
+        ],
+    )
+
+
+async def _stored(ch: Any, org: str, session: str, value: str, **extra: Any) -> dict[str, Any]:
+    """A row of `value` under `session`, written with no link."""
+    from server.memory import store as M
+
+    row = _row(org, session, value, naive_utc_now(), **extra)
+    await M.insert_memory_versions([row], ch=ch)
+    return row
+
+
+_LINK_TABLES = ("entity_triple_rows", "entity_edge_rows")
+
+
+async def test_a_link_written_without_a_key_gets_its_rows_key(ch, org) -> None:
+    # Fails when a pass leaves a link the build before wrote without its row's key, keys
+    # it with another row's, changes another column of it, or when a merge keeps the copy
+    # with no key over the one the pass wrote.
+    row = await _stated(ch, org, "s1", SAID)
+    await _mentions(ch, org, row, "alice", "bob")
+    facts = {"entity_triple_rows": "paris", "entity_edge_rows": "bob"}
+    for table, fact in facts.items():
+        assert await _link_keys(ch, org, table) == [_keyed(row, fact)]  # as this build writes
+        await _written_without_a_key(ch, org, table)
+        # The copy with no key is the newer one: a merge keeps it, and the pass reads it.
+        assert await _link_keys(ch, org, table) == [_unkeyed(row, fact)]
+    before = (await _triple_links(ch, org), await _pair_links(ch, org))
+
+    done = await _pass(ch, org)
+
+    assert (done.keyed, done.left, done.found) == (2, 0, 0)
+    assert (await _triple_links(ch, org), await _pair_links(ch, org)) == before
+    for table, fact in facts.items():
+        # Of the copies stored now, a merge keeps the one the pass wrote.
+        assert await _link_keys(ch, org, table) == [_keyed(row, fact)]
+
+
+async def test_a_link_written_again_without_a_key_is_keyed_by_the_next_sweep(ch, org) -> None:
+    # The build before can write a link again after a sweep keyed it. Fails when a pass
+    # takes a link for keyed because an older stored copy has a key: the merge keeps the
+    # newest copy, and the link would name no row for good.
+    row = await _stated(ch, org, "s1", SAID)
+    await _mentions(ch, org, row, "alice", "bob")
+    inserts = _Inserts(ch)
+    first = await _pass(inserts, org)
+    assert (first.keyed, first.left, inserts.rows) == (0, 0, {})  # nothing to key, no write
+    for table in _LINK_TABLES:
+        # Each table then stores the keyed copy and, in a newer part, one with no key.
+        # Nothing is asserted about the older copy: both tables replace by insertion
+        # order and have no partition key, so a merge may drop it before the pass
+        # starts. The pass reads each link's newest copy and answers the same either
+        # way. With both copies stored the case holds the defect named above; once
+        # they are merged it holds what the case before this one does.
+        await _written_without_a_key(ch, org, table)
+
+    second = await _pass(inserts, org)
+
+    assert (second.keyed, second.left, inserts.rows) == (2, 0, {"statements": 2})
+    assert await _link_keys(ch, org, "entity_triple_rows") == [_keyed(row, "paris")]
+    assert await _link_keys(ch, org, "entity_edge_rows") == [_keyed(row, "bob")]
+
+
+async def test_a_link_whose_row_is_gone_or_under_another_user_is_left(ch, org) -> None:
+    # Fails when a pass keys a link to a row that is not stored, or keys a link with
+    # the key of a row stored under another user. The row's own link shows it ran.
+    row = await _stored(ch, org, "s1", "I like jazz", memory_key="mine")
+    mid, gone = str(row["memory_id"]), str(uuid.uuid4())
+    await _bare_links(
+        ch,
+        org,
+        (mid, USER, _sha(row), "jazz"),
+        (mid, "someone-else", _sha(row), "rock"),
+        (gone, USER, _sha(row), "folk"),
+    )
+
+    done = await _pass(ch, org)
+
+    assert (done.keyed, done.left) == (2, 4)
+    for table in _LINK_TABLES:
+        assert await _link_keys(ch, org, table) == sorted(
+            [
+                _keyed(row, "jazz"),
+                _unkeyed(row, "rock", "someone-else"),
+                (gone, "folk", "", USER, "", ""),
+            ]
+        )
+    again = await _pass(ch, org)
+    assert (again.keyed, again.left) == (0, 4)  # counted again, and written by neither
+
+
+async def test_a_high_rows_link_to_a_pair_it_does_not_name_is_not_keyed(ch, org) -> None:
+    # A 'high' row's links to pairs it no longer names are taken to be gone. Fails when
+    # a pass keys such a link: a read would follow it to the row and find it held.
+    row = await _stored(
+        ch, org, "s1", "Alice met Bob", memory_key="high", sensitivity="high",
+        entities=["alice", "bob"],
+    )  # fmt: skip
+    plain = await _stored(ch, org, "s2", "Alice met Dan", memory_key="plain", entities=["alice"])
+    await _bare_links(
+        ch,
+        org,
+        (str(row["memory_id"]), USER, _sha(row), "bob"),
+        (str(row["memory_id"]), USER, _sha(row), "carol"),
+        (str(plain["memory_id"]), USER, _sha(plain), "dan"),
+    )
+
+    done = await _pass(ch, org)
+
+    assert await _link_keys(ch, org, "entity_edge_rows") == sorted(
+        [_keyed(row, "bob"), _unkeyed(row, "carol"), _keyed(plain, "dan")]
+    )
+    # Only an erasure deletes a triple link: each names its row.
+    assert await _link_keys(ch, org, "entity_triple_rows") == sorted(
+        [_keyed(row, "bob"), _keyed(row, "carol"), _keyed(plain, "dan")]
+    )
+    assert (done.keyed, done.left) == (5, 1)
+
+
+async def test_a_link_of_an_id_two_keys_hold_takes_the_holders_key(ch, org) -> None:
+    # Fails when the link of an id stored under two sort keys is keyed with the first
+    # of them and not with the key of the row that holds the link's value: the read
+    # would look for the id under a key where it is deleted.
+    now = naive_utc_now()
+    deleted = await _stored(
+        ch, org, "s1", "I like jazz", memory_key="moved", tombstoned_at=now, status="tombstoned"
+    )
+    holder = await _stored(
+        ch, org, "s2", "I like jazz", memory_key="moved", memory_id=deleted["memory_id"]
+    )
+    assert holder["memory_id"] == deleted["memory_id"]
+    await _bare_links(ch, org, (str(holder["memory_id"]), USER, _sha(holder), "jazz"))
+
+    done = await _pass(ch, org)
+
+    assert (done.keyed, done.left) == (2, 0)
+    for table in _LINK_TABLES:
+        assert await _link_keys(ch, org, table) == [_keyed(holder, "jazz")]
+
+
+async def test_a_namespace_with_row_links_and_no_key_link_is_swept(ch, org) -> None:
+    # Fails when a sweep lists namespaces by their key links alone: a namespace whose
+    # rows were all written since rows are linked would never have its links keyed.
+    from server.memory.app import graph_relink
+    from server.memory.store import graph_relink as store
+
+    row = await _stored(ch, org, "s1", "I like jazz", memory_key="mine")
+    await _bare_links(ch, org, (str(row["memory_id"]), USER, _sha(row), "jazz"))
+    for table in ("entity_triple_memories", "entity_edge_memories"):
+        (links,) = await ch.query_all(
+            f"SELECT count() AS n FROM loom.{table} {_OF_NS}", params={"org": org, "ns": NS}
+        )
+        assert links["n"] == 0
+    assert await store.namespaces_from(ch, org=org, namespace="", limit=1) == [(org, NS)]
+
+    # Four pages: each leg that keys links reads its one link, then that none is left.
+    done = await graph_relink.relink(ch, Cursor(0, org), pages=4)
+
+    assert done.keyed == 2
+    for table in _LINK_TABLES:
+        assert await _link_keys(ch, org, table) == [_keyed(row, "jazz")]
+
+
+async def test_a_key_sweep_stopped_after_every_slice_keys_what_one_that_ran_through_does(
+    ch, org, monkeypatch
+) -> None:
+    # Fails when a pass stopped inside a leg that keys links reads the namespace's
+    # links from the first again and never ends, skips a slice, or counts a link twice.
+    from server.memory.app import graph_relink
+
+    rows = [
+        await _stored(ch, org, f"s{i}", f"I like genre {i}", memory_key=f"k{i}") for i in range(6)
+    ]
+    await _bare_links(
+        ch, org, *[(str(row["memory_id"]), USER, _sha(row), f"g{i}") for i, row in enumerate(rows)]
+    )
+    # One stored link a slice, so the pass stops after each.
+    monkeypatch.setattr(graph_relink, "KEY_ROWS", graph_relink.PAGE)
+    cursor, stops, keyed, finished = Cursor(0, org, NS), 0, 0, False
+    while not finished:
+        done = await graph_relink.relink_namespace(ch, cursor, page=1, pages=1)
+        assert done.cursor != cursor or done.finished, "a stopped pass must move its cursor"
+        # The cursor crosses a restart as the text the status row stores.
+        cursor, finished = Cursor.parse(done.cursor.text()), done.finished
+        stops, keyed = stops + (not finished), keyed + done.keyed
+    assert stops >= 10 and keyed == 2 * len(rows)
+
+    for table in _LINK_TABLES:
+        assert await _link_keys(ch, org, table) == sorted(
+            _keyed(row, f"g{i}") for i, row in enumerate(rows)
+        )
+
+
+async def test_an_erasure_counts_and_removes_a_keyed_link_written_after_its_delete(ch, org) -> None:
+    # A pass's insert can land after an erasure deleted the links of the user's rows.
+    # Fails when the copy the pass wrote is outside the user's residue, which is what
+    # runs the step again, or when the step's next run leaves it.
+    from server.erasure.store import census
+    from server.erasure.store.steps_graph import delete_graph_links_by_user
+
+    row = await _stored(ch, org, "s1", "I like jazz", memory_key="mine")
+    await _bare_links(ch, org, (str(row["memory_id"]), USER, _sha(row), "jazz"))
+    await delete_graph_links_by_user(org, USER, ch=ch)
+    await _mutations_done(ch, org)
+    for table in _LINK_TABLES:
+        assert await _link_keys(ch, org, table) == []
+    # The row's links again, then keyed: what a pass that read them before the delete
+    # writes after it.
+    await _bare_links(ch, org, (str(row["memory_id"]), USER, _sha(row), "jazz"))
+    assert (await _pass(ch, org)).keyed == 2
+
+    residue = await census.table_residue(org, "user_id", USER, ch=ch, spellings=[USER])
+    # The copy the pass wrote counts, and the one with no key until a merge removes it.
+    assert all(residue.get(f"loom.{table}", 0) >= 1 for table in _LINK_TABLES), residue
+    assert "graph_links.delete" in census.steps_to_reopen(residue, "user_id")
+    await delete_graph_links_by_user(org, USER, ch=ch)
+    await _mutations_done(ch, org)
+    residue = await census.table_residue(org, "user_id", USER, ch=ch, spellings=[USER])
+    assert [residue.get(f"loom.{table}", 0) for table in _LINK_TABLES] == [0, 0]
+    for table in _LINK_TABLES:
+        assert await _link_keys(ch, org, table, merged=False) == []
+
+
+async def test_a_candidate_of_an_id_two_keys_hold_names_one_of_its_rows(ch, org) -> None:
+    # The legs that link a fact at a row's current value read the row's sort key and
+    # hash with one aggregate over the tuple of them. Fails when its columns come from
+    # different rows of an id that is live under two keys: the link would name a key
+    # no row has, and no sweep keys a link that has one.
+    from server.memory import store as M
+    from server.memory.domain.triples_follow_rows import SortKey
+    from server.memory.store import graph_relink as store
+
+    now, ids = naive_utc_now(), [str(uuid.uuid4()) for _ in range(300)]
+    # Each id under two keys that differ in every column, one insert a key.
+    for agent, user, session, name in (("bot-a", USER, "sa", "ka"), ("bot-b", "u2", "sb", "kb")):
+        await M.insert_memory_versions(
+            [
+                _row(org, session, f"I like genre {i}", now, memory_key=f"{name}{i}")
+                | {"agent": agent, "user_id": user, "memory_id": mid}
+                for i, mid in enumerate(ids)
+            ],
+            ch=ch,
+        )
+    # A link of each id at a value neither of its rows holds.
+    await _bare_links(ch, org, *[(mid, USER, "f" * 64, f"g{i}") for i, mid in enumerate(ids)])
+    rows = {
+        mid: {SortKey("bot-a", USER, "sa", f"ka{i}"), SortKey("bot-b", "u2", "sb", f"kb{i}")}
+        for i, mid in enumerate(ids)
+    }
+    (live,) = await ch.query_all(
+        f"SELECT count() AS n FROM loom.memory FINAL {_OF_NS} AND memory_id IN {{ids:Array(UUID)}}"
+        " SETTINGS select_sequential_consistency = 1",
+        params={"org": org, "ns": NS, "ids": ids},
+    )
+    assert live["n"] == 2 * len(ids)  # both rows of each id are read
+
+    for tables in (store.TRIPLES, store.PAIRS):
+        page = await store.rows_linking_another_value(
+            ch, tables, org=org, namespace=NS, after="", limit=2 * len(ids), since=None
+        )
+        assert sorted(c.memory_id for c in page.candidates) == sorted(ids)
+        assert all(c.key in rows[c.memory_id] for c in page.candidates)

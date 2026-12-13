@@ -34,6 +34,7 @@ from server.memory.domain.provenance import pipeline_actor_var
 from server.observability import audit
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 ORG, NS = "acme", "code-acme-app"
 TOKEN = "ntn_integration_token_for_tests"
@@ -253,8 +254,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _Store:
         }
 
     async def _delete(inp: Any) -> Any:
-        gone = w.docs.pop(inp.source_uri, None)
-        return writes.KnowledgeDeleteOutput(deleted=gone is not None, chunks_tombstoned=1)
+        deleted = w.docs.pop(inp.source_uri, None) is not None
+        return writes.KnowledgeDeleteOutput(
+            deleted=deleted,
+            chunks_tombstoned=1,
+            outcome="deleted" if deleted else "unchanged",
+            revision=0,
+            written=deleted,
+        )
 
     async def _emit(event: str, **kw: Any) -> str:
         w.audits.append({"event": event, **kw})

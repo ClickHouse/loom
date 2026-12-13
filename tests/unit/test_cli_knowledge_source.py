@@ -207,6 +207,7 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
         changed_since=False,
         max_documents=None,
         paused=True,
+        dry_run=False,
     )
     assert cli._cmd_assign(args) == 0
     assert calls == [
@@ -368,6 +369,71 @@ def test_sync_now_prints_the_start(
     assert _run(SYNC_NOW) == 0 and sent[-1]["full"] is False
 
 
+def test_sync_now_accept_absent_sends_a_full_acceptance(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--accept-absent` sends no acceptance or one that is not a full
+    request, when a call without the flag sends the field, when an accepted loss is
+    answered with the sentence that the copies are kept, when the sentence of an
+    accepted request tells a source worker's registration of a retirement, when a
+    server that did not read the field is not named, or when a source that keeps no
+    copies is told of a retirement."""
+    kept = {"name": "decks", "enabled": True, "copies": "kept"}
+    sent = _answers(monkeypatch, 200, kept)
+    assert _run([*SYNC_NOW, "--accept-absent"]) == 0
+    assert (sent[-1]["full"], sent[-1]["accept_absent"]) == (True, True)
+    printed = capsys.readouterr()
+    assert printed.err == ""
+    # `kept` is the answer of an assigned source and of a registration alike.
+    assert printed.out.splitlines()[3:] == [
+        "An assigned source's next full turn retires every copy its listing no longer "
+        "names; a source worker's registration keeps its copies."
+    ]
+    assert _run(SYNC_NOW) == 0 and "accept_absent" not in sent[-1]
+    assert capsys.readouterr().out.splitlines()[3:] == ["Stored copies are kept."]
+    _answers(monkeypatch, 200, kept | {"ignored_args": ["accept_absent"]})
+    assert _run([*SYNC_NOW, "--accept-absent"]) == 0
+    printed = capsys.readouterr()
+    # A server that did not read the field accepted nothing: its own sentence stands.
+    assert printed.out.splitlines()[3:] == ["Stored copies are kept."]
+    assert printed.err.strip() == (
+        "The server that answered holds no retirement: --accept-absent was not read, and "
+        "the request is a full sync."
+    )
+    # A source the sync worker reads answers no `copies` word and holds no retirement.
+    _answers(monkeypatch, 200, {"name": "decks", "enabled": True})
+    assert _run([*SYNC_NOW, "--accept-absent"]) == 0
+    assert capsys.readouterr().out.splitlines()[3:] == []
+
+
+def test_list_names_each_held_retirement_on_stderr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a source whose turn held a retirement is not named with its two
+    counts and the command that accepts it, when a source that holds none or an answer
+    without the fields is named, or when stdout is no longer the op's answer."""
+    held = {"name": "wiki notes", "sync": {"status": "ok", "absent_held": 500, "copies": 1000}}
+    fine = {"name": "decks", "sync": {"status": "ok", "absent_held": 0, "copies": 0}}
+    answer = {"sources": [held, fine, {"name": "older", "sync": {"status": "ok"}}]}
+    _answers(monkeypatch, 200, answer)
+    assert _run(["list", "--namespace", "team docs", "--org", "acme"]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer
+    line = (
+        "HELD wiki notes: 500 of 1000 documents are no longer listed and were not retired. "
+        "Check the source, then accept the loss: loom knowledge source sync-now "
+        "--namespace 'team docs' --name 'wiki notes' --accept-absent"
+    )
+    assert printed.err.splitlines() == [line]
+    # The command prints the op's answer as JSON: the mark of private source text is
+    # in that answer, and no line of the commands that word theirs is added to it.
+    _answers(monkeypatch, 200, answer | {"mirrored": True})
+    assert _run(["list", "--namespace", "team docs", "--org", "acme"]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer | {"mirrored": True}
+    assert printed.err.splitlines() == [line]
+
+
 def test_sync_now_against_a_server_without_the_field_prints_the_next_pass(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -512,3 +578,229 @@ def test_a_server_that_cannot_pause_says_not_changed(
     # An item change the server refuses for a worker source keeps the server's line.
     assert _run([*UPDATE, "--link", LINK]) == 1
     assert "HTTP 422 SOURCE_WORKER_OWNED" in capsys.readouterr().err
+
+
+ASSIGN = ["assign", "--namespace", "fleet-scout", "--org", "acme", "--name", "notes"]
+ASSIGN += ["--worker-subject", "sa:fleet:scout", "--reader", "pages", "--ref", "notes-1"]
+ASSIGN += ["--generation", "3", "--profile-digest", "ab" * 32, "--selection", "selected"]
+ASSIGN += ["--item", "page-1", "--item", "page-2"]
+PREVIEWED = {
+    "name": "notes",
+    "source_id": "",
+    "created": True,
+    "changed": True,
+    "access_rule": {"reader_policy": "collection_wide", "reason": "", "stores_copy": True},
+    "stores_copy": True,
+    "includes_later_matches": False,
+    "item_count": 2,
+}
+
+
+def test_dry_run_calls_the_preview_operation(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--dry-run` sends the assignment, sends the preview another body than
+    the assignment gets, or sends both."""
+    sent = _answers(monkeypatch, 200, PREVIEWED)
+    assert _run([*ASSIGN, "--dry-run"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "Nothing was written."
+    assert _run(ASSIGN) == 0
+    preview, assignment = sent
+    assert preview.pop("op") == "knowledge.source.worker_assign_preview"
+    assert assignment.pop("op") == "knowledge.source.worker_assign"
+    assert preview == assignment
+    assert preview["items"] == [{"id": "page-1"}, {"id": "page-2"}] and "dry_run" not in preview
+
+
+@pytest.mark.parametrize(
+    ("status", "answer", "code", "line"),
+    [
+        (404, {"detail": "Not Found"}, 2, "This server cannot preview; nothing was written."),
+        (
+            405,
+            {"detail": "Method Not Allowed"},
+            2,
+            "This server cannot preview; nothing was written.",
+        ),
+        (404, {}, 2, "This server cannot preview; nothing was written."),
+        (
+            404,
+            {"detail": {"code": "NAMESPACE_NOT_FOUND", "message": "no namespace 'fleet-scout'"}},
+            1,
+            "knowledge.source.worker_assign_preview → HTTP 404 NAMESPACE_NOT_FOUND: "
+            "no namespace 'fleet-scout'",
+        ),
+        (
+            403,
+            {"detail": {"code": "SOURCE_MANAGED_BY_REGISTRANT", "message": "managed by host"}},
+            1,
+            "knowledge.source.worker_assign_preview → HTTP 403 SOURCE_MANAGED_BY_REGISTRANT: "
+            "managed by host",
+        ),
+    ],
+    ids=["no-such-path", "no-such-method", "no-detail", "coded-404", "refusal"],
+)
+def test_an_unknown_operation_is_reported_as_nothing_written(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    status: int,
+    answer: dict[str, Any],
+    code: int,
+    line: str,
+) -> None:
+    """Fails when a server that does not serve the preview reads as a refusal of the
+    assignment, when a refusal a serving server coded reads as an absent operation, or
+    when either sends the assignment after it."""
+    sent = _answers(monkeypatch, status, answer)
+    assert _run([*ASSIGN, "--dry-run"]) == code
+    printed = capsys.readouterr()
+    assert printed.out == "" and printed.err.strip() == line
+    assert [call["op"] for call in sent] == ["knowledge.source.worker_assign_preview"]
+    # The assignment itself keeps its one line for the same answer.
+    assert _run(ASSIGN) == 1
+    assert "cannot preview" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("answer", "lines"),
+    [
+        (
+            PREVIEWED,
+            [
+                "Would create source notes.",
+                "Read by: every reader of the namespace.",
+                "A copy is stored.",
+                "Later matches are not included: only the items named are read.",
+                "Items named: 2.",
+                "Nothing was written.",
+            ],
+        ),
+        (
+            PREVIEWED
+            | {"created": False, "source_id": "id-1", "includes_later_matches": True}
+            | {"item_count": 1},
+            [
+                "Would change source notes (id id-1).",
+                "Read by: every reader of the namespace.",
+                "A copy is stored.",
+                "Later matches are included: the worker lists the container on each pass.",
+                "Items named: 1.",
+                "Nothing was written.",
+            ],
+        ),
+        (
+            PREVIEWED
+            | {"created": False, "changed": False, "source_id": "id-1", "stores_copy": False}
+            | {"access_rule": {"reader_policy": "unavailable", "reason": "auth_off"}},
+            [
+                "Source notes (id id-1) is already as sent: the assignment would write nothing.",
+                "Read by: unavailable (auth_off).",
+                "No copy is stored.",
+                "Later matches are not included: only the items named are read.",
+                "Items named: 2.",
+                "Nothing was written.",
+            ],
+        ),
+        (
+            PREVIEWED | {"access_rule": {"reader_policy": "not_stated"}},
+            [
+                "Would create source notes.",
+                "Read by: not_stated.",
+                "A copy is stored.",
+                "Later matches are not included: only the items named are read.",
+                "Items named: 2.",
+                "Nothing was written.",
+            ],
+        ),
+    ],
+    ids=["new", "change", "as-sent-other-policy", "policy-without-reason"],
+)
+def test_each_answer_prints_its_sentences(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    answer: dict[str, Any],
+    lines: list[str],
+) -> None:
+    """Fails when a previewed answer prints as JSON, drops one of its six facts, or
+    words a policy other than `collection_wide` as every reader of the namespace."""
+    _answers(monkeypatch, 200, answer)
+    assert _run([*ASSIGN, "--dry-run"]) == 0
+    printed = capsys.readouterr()
+    assert printed.out.splitlines() == lines and printed.err == ""
+
+
+SUITE_LIST = ["list", "--namespace", "docs", "--org", "acme"]
+RECORD_RESULTS = (
+    "record passing results for a hash with: loom call knowledge.suites.submit_results "
+    "--data @results.json (source_uri, content_sha256); the next sync writes the file"
+)
+
+
+def _suite_held(uri: str, sha: str, state: str = "missing") -> dict[str, Any]:
+    """One file a required suite holds, as a source's status serves it."""
+    counts = {"passed": 0, "failed": 1 if state == "failed" else 0, "unavailable": 0}
+    held = {"source_uri": uri, "suite": "finance", "revision": 3, "state": state}
+    return held | counts | {"content_sha256": sha}
+
+
+def test_source_list_prints_the_held_files_with_their_hashes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when stdout is no longer the op's answer alone, when a source with held
+    files is not named with their count, when a listed file lacks its address, hash,
+    suite or state, when the files past the listed ones are not counted, when the
+    command that records results is missing or printed once a source, or when a source
+    that holds none, or an answer without the fields, prints a line."""
+    first, second = "51" * 32, "a7" * 32
+    files = [_suite_held("drive/refunds.md", first), _suite_held("drive/tax.md", second, "failed")]
+    decks = {"name": "decks", "sync": {"status": "ok", "checks_held": files}}
+    decks["sync"]["checks_held_total"] = 5
+    wiki = {"name": "wiki", "sync": {"status": "ok", "checks_held": files[:1]}}
+    wiki["sync"]["checks_held_total"] = 1
+    fine = {"name": "notes", "sync": {"status": "ok", "checks_held": [], "checks_held_total": 0}}
+    older = {"name": "older", "sync": {"status": "ok"}}
+    answer = {"sources": [decks, fine, wiki, older]}
+    _answers(monkeypatch, 200, answer)
+    assert _run(SUITE_LIST) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer
+    assert printed.err.splitlines() == [
+        "decks: 5 file(s) held by a required regression suite",
+        f"  drive/refunds.md  {first}  suite finance revision 3  missing",
+        f"  drive/tax.md  {second}  suite finance revision 3  failed",
+        "  and 3 more",
+        "wiki: 1 file(s) held by a required regression suite",
+        f"  drive/refunds.md  {first}  suite finance revision 3  missing",
+        RECORD_RESULTS,
+    ]
+    # No held file anywhere: stderr stays empty and stdout is the answer.
+    answer = {"sources": [fine, older]}
+    _answers(monkeypatch, 200, answer)
+    assert _run(SUITE_LIST) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer and printed.err == ""
+
+
+def test_source_list_prints_no_state_the_server_did_not_serve(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a held file served with no state (a token narrowed below the
+    namespace) is printed with one, or loses its address, hash or suite, or when an
+    address that holds a line break or an escape character breaks its line."""
+    sha = "51" * 32
+    unserved = dict.fromkeys(("passed", "failed", "unavailable"))
+    narrowed = _suite_held("drive/refunds.md", sha, "") | unserved
+    sync = {"status": "ok", "checks_held": [narrowed], "checks_held_total": 1}
+    _answers(monkeypatch, 200, {"sources": [{"name": "decks", "sync": sync}]})
+    assert _run(SUITE_LIST) == 0
+    assert capsys.readouterr().err.splitlines() == [
+        "decks: 1 file(s) held by a required regression suite",
+        f"  drive/refunds.md  {sha}  suite finance revision 3",
+        RECORD_RESULTS,
+    ]
+    sync["checks_held"] = [narrowed | {"source_uri": "drive/a\n\x1b[2Jb.md"}]
+    assert _run(SUITE_LIST) == 0
+    assert capsys.readouterr().err.split("\n")[1:3] == [
+        f"  drive/a  [2Jb.md  {sha}  suite finance revision 3",
+        RECORD_RESULTS,
+    ]

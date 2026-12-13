@@ -241,6 +241,13 @@ async def _retrieve(run: _AskRun) -> None:
     search_input, _settings = run.search_input, run.settings
     run.retrieved_at = _dt.now(_UTC)
     run.retrieval = await handle_memory_search(search_input)
+    # The searches that widen the pool read the scope this one settled: sent with none,
+    # each would read the deployment default again, a live setting.
+    settled = getattr(run.retrieval, "_settled_input", None)
+    if settled is not None and getattr(search_input, "namespace_scope", None) is None:
+        run.search_input = search_input = _with(
+            search_input, namespace_scope=settled.namespace_scope
+        )
     run.ranked = list(run.retrieval.results or [])
     # Probation: declared-external rows nobody attested stay
     # out of the synthesis pool; they still reach the caller as hits.

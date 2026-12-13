@@ -249,8 +249,8 @@ async def _publish(
     # against the list the storage authority holds, a commit not yet published included.
     held = {copy["source_uri"]: copy["access_json"] for copy in copies}
     held |= await documents.committed_lists(source.org, source.mirror, list(held))
-    if not await mirror_sync._write_lists(source, _changed_lists(copies, listed, held)):
-        result.fail("failed", "crawl permissions changed ownership")
+    if unwritten := await mirror_sync._write_lists(source, _changed_lists(copies, listed, held)):
+        result.fail("failed", mirror_sync.unwritten_note(unwritten))
         return
     for uri, file in listed.items():
         prior = stored.get(file.id)

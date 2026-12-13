@@ -92,7 +92,9 @@ async def test_unverified_keeper_cleanup_refuses_before_publication(monkeypatch,
         monkeypatch.setattr(accounts.claims, "get", unreadable)
     published = []
     _unrelated_restore_participants(monkeypatch, lambda: published.append(True))
-    result = await cli_restore.reconcile("clickhouse", datetime.now(UTC), apply=True, ch=world)
+    result = await cli_restore.reconcile(
+        "clickhouse", datetime.now(UTC), apply=True, ch=world, steps=[]
+    )
     assert result != 0 and not published
     assert world.rows[_KEY] == account and len(world.source_history) == 1
     assert world.writes == world.source_writes == world.retirement_rows == world.revokes == []
@@ -112,9 +114,12 @@ async def test_dry_run_discovers_history_without_changing_any_authority(world):
 
 
 @pytest.mark.parametrize("apply", [False, True], ids=["dry-run", "apply"])
-async def test_worker_history_holds_native_restore_before_any_retirement(world, apply):
+async def test_an_owners_worker_row_refuses_the_cleanup_before_any_native_retirement(world, apply):
+    """A cleanup with one store cannot tell whether a registration's owner was deleted:
+    the worker step refuses first, and a native cleanup that ran before it would have
+    retired authority beside a row the command then refused."""
     native = world.source
-    worker_history = replace(
+    registration = replace(
         native,
         kind="mcp",
         credential_mode="worker",
@@ -122,17 +127,39 @@ async def test_worker_history_holds_native_restore_before_any_retirement(world, 
         connection_id="dcba0000-1234-4abc-8000-0000ffffffff",
         credential_enc="",
     )
-    world.source_history.append(worker_history)
+    world.source_history.append(registration)
     rows = dict(world.rows)
     fences = dict(world.fences)
 
-    # The CLI and the script show a RestoreRefused's message; this one must be shown.
-    with pytest.raises(RestoreRefused, match="worker source history requires worker-aware restore"):
-        await connected_restore.restore_all(apply=apply, ch=world)
+    # The command shows a RestoreRefused's message; this one must be shown.
+    with pytest.raises(RestoreRefused, match="source worker rows that name an owner"):
+        await cli_restore._restore_private_sources(world, apply=apply, restored=None)
 
     assert world.rows == rows and world.fences == fences
-    assert world.source_history == [native, worker_history]
+    assert world.source_history == [native, registration]
     assert world.writes == world.source_writes == world.retirement_rows == world.revokes == []
+
+
+async def test_an_assignment_beside_a_native_row_lets_the_native_cleanup_run(world):
+    """An assignment names no owner, so the worker step counts none and the native
+    census passes beside it: the cleanup retires the native authority and leaves the
+    assignment as restored."""
+    assignment = replace(
+        world.source,
+        kind="mcp",
+        credential_mode="worker",
+        owner_subject="",
+        connection_id="host-ref-1",
+        credential_enc="",
+    )
+    world.source_history.append(assignment)
+
+    await cli_restore._restore_private_sources(world, apply=False, restored=None)
+    assert len(world.source_history) == 2 and world.retirement_rows == []
+
+    await cli_restore._restore_private_sources(world, apply=True, restored=None)
+    assert world.source_history == [assignment]
+    assert not world.rows and not world.account_history and world.retirement_rows
 
 
 async def test_legacy_live_override_does_not_override_connection_offline_check(monkeypatch, world):
@@ -148,7 +175,7 @@ async def test_legacy_live_override_does_not_override_connection_offline_check(m
     _unrelated_restore_participants(monkeypatch, lambda: published.append(True))
     account = world.rows[_KEY]
     result = await cli_restore.reconcile(
-        "clickhouse", datetime.now(UTC), apply=True, live=True, ch=world
+        "clickhouse", datetime.now(UTC), apply=True, live=True, ch=world, steps=[]
     )
     assert result != 0 and not published
     assert world.rows[_KEY] == account and len(world.source_history) == 1
@@ -169,7 +196,9 @@ async def test_failed_final_residue_verification_holds_publication_and_remote_re
     monkeypatch.setattr(world, "query_one", unverifiable)
     published = []
     _unrelated_restore_participants(monkeypatch, lambda: published.append(True))
-    result = await cli_restore.reconcile("clickhouse", datetime.now(UTC), apply=True, ch=world)
+    result = await cli_restore.reconcile(
+        "clickhouse", datetime.now(UTC), apply=True, ch=world, steps=[]
+    )
     assert result != 0 and not published
     assert not world.rows and not world.source_history
     assert world.retirement_rows and not world.revokes

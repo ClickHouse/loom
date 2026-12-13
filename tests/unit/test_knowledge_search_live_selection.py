@@ -260,7 +260,7 @@ async def test_a_served_selection_writes_no_read_receipt_for_its_stored_hits(
     monkeypatch.setattr(
         instances, "live_rows", lambda: [{"schema_version": receipt_store.MIGRATION}]
     )
-    monkeypatch.setattr(read_receipts, "_enqueue", queued.extend)
+    monkeypatch.setattr(read_receipts.RECEIPTS, "enqueue", queued.extend)
     stored = _SearchHit(
         source_uri="doc://a",
         chunk_idx=0,

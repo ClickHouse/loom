@@ -9,7 +9,7 @@ import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRo
 import { ForgetMemoriesDialog } from "../../flows/ForgetMemoriesDialog";
 import { RowMenu } from "../../components/ui/RowMenu";
 import { listConnectedAgents, type ConnectedAgentRow } from "../../api";
-import { parseChTime } from "../../lib/format";
+import { parseChTime } from "../../lib/chTime";
 import { AgentBadge } from "../../components/AgentBadge";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";

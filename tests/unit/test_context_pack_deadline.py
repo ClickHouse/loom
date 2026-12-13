@@ -4,6 +4,7 @@ served, and a section still running then is left out and named."""
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -13,6 +14,7 @@ from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 from server.memory.app import context_pack
 from server.memory.app.context_pack import handle_context_pack
+from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain.search_types import SearchHit
 from server.observability import degradations
 
@@ -125,6 +127,36 @@ async def test_without_a_deadline_the_pack_waits_for_every_section(
     assert legs.stopped == []
 
 
+async def test_a_weekly_count_the_deadline_cuts_leaves_the_pack_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A startup pack's count of ended session and branch memories is no section: one the
+    deadline cuts is stopped, names nothing in `partial_reason` and answers no count, so
+    the plugin asks again at its next start."""
+    legs = _Legs(monkeypatch)
+    for released in legs.release.values():
+        released.set()
+    stopped: list[str] = []
+
+    async def slow_count(*_a: Any) -> Any:
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            stopped.append("scoped_ended")
+            raise
+
+    monkeypatch.setattr(context_pack, "scoped_ended", slow_count)
+    since = datetime(2026, 12, 5, tzinfo=UTC)
+
+    out = await handle_context_pack(
+        _request(mode="startup", deadline_ms=200, scoped_ended_since=since)
+    )
+
+    assert _sections(out) == ["memories", "procedures"]
+    assert (out.partial, out.partial_reason, out.scoped_ended) == (False, "", None)
+    assert stopped == ["scoped_ended"]
+
+
 # --- `namespace_scope: taken_up` under a deadline ---------------------------------------
 
 
@@ -169,15 +201,18 @@ async def test_a_cut_memories_section_names_the_taken_up_section(
     # The search answered and the read of the home hit's writers never does: the
     # taken-up section is left out with the memories section it is named beside.
     def _hit(namespace: str, key: str, text: str) -> _MemorySearchHit:
-        return _MemorySearchHit(
-            namespace=namespace,
-            memory_key=key,
-            memory_type="semantic",
-            content_excerpt=text,
-            distance=0.1,
-            similarity=0.9,
-            rank_score=0.9,
-            author="" if namespace == "ns" else "human:lee",
+        return stamp_row_tags(
+            _MemorySearchHit(
+                namespace=namespace,
+                memory_key=key,
+                memory_type="semantic",
+                content_excerpt=text,
+                distance=0.1,
+                similarity=0.9,
+                rank_score=0.9,
+                author="" if namespace == "ns" else "human:lee",
+            ),
+            (),
         )
 
     async def _answers(input: Any) -> MemorySearchOutput:

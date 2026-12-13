@@ -10,7 +10,9 @@ exist (by name: that the handler calls it is the reviewer's to read). A
 into `namespace`.
 
 Out of this pattern: names that resolve to a namespace indirectly (`code.repos`'
-`repo` / `repos`, filtered by readability), `namespace_scope` (the `all_mine`
+`repo` / `repos`, filtered by readability; `repo_group` on `code.search`, `code.grep`,
+`code.symbol`, `code.callers` and `code.impact` (refused by `code.callees`), whose every
+member `server.code.app.groups.authorize` checks), `namespace_scope` (the `all_mine`
 fan-out, which `server/auth/fanout.py` filters through the gate), a
 collection's `parent` (`collection.create` / `move`, checked for WRITER by
 `server/identity/app/collections.py`), `scope_value` (`erasure.request` /
@@ -36,6 +38,7 @@ _FANOUT = "server.code.app.search_fanout.authorize"
 _PROMOTE = "server.memory.app.copy_ops.handle_memory_cross_promote"
 _COPY = "server.memory.app.copy_ops.handle_memory_copy_to"
 _READABLE_INBOX = "server.tasks.app.common._load_readable_inbox"
+_INSTRUCTIONS = "server.memory.app.instructions.resolve_namespaces"
 
 # (op, field) -> the function that authorizes the field's value.
 AUTHORIZED: dict[tuple[str, str], str] = {
@@ -122,6 +125,12 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("instance.export", "namespaces"): "server.identity.app.instance_transfers._admin",
     ("code.coverage.watch", "inbox"): "server.code.app.coverage_watch._authorize",
     ("code.coverage.unwatch", "inbox"): "server.code.app.coverage_watch._authorize",
+    # each named namespace passes row_reach at the op's role (viewer for a plan, writer
+    # for a sync) or is refused; an optional one that fails is skipped
+    ("memory.instructions_plan", "namespaces"): _INSTRUCTIONS,
+    ("memory.instructions_plan", "optional_namespaces"): _INSTRUCTIONS,
+    ("memory.instructions_sync", "namespaces"): _INSTRUCTIONS,
+    ("memory.instructions_sync", "optional_namespaces"): _INSTRUCTIONS,
 }
 
 

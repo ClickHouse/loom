@@ -32,7 +32,7 @@ _CLAIM = FIELDS[-4:]
 
 _SYNC_STATE = "SELECT generation, seq FROM loom.org_sync_state WHERE cell = $1"
 _LOCAL = (
-    "SELECT org, display_name, legacy_name, origin, version, owner_claim_sha256, "
+    "SELECT org, state, display_name, legacy_name, origin, version, owner_claim_sha256, "
     "owner_claim_expires_at, owner_claim_version, claimed_at FROM loom.orgs "
     "WHERE org = ANY($1::text[]) AND version IS NOT NULL"
 )

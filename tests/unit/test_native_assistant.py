@@ -12,12 +12,15 @@ import pytest
 from server.assistant.app import agent, evidence, runtime, service, tools
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import context, history
+from server.code.api.models_symbol import CodeSymbolInput
 from server.core.errors import AssistantUpstreamError, AuthInsufficientError
 from server.llm import agent as model
 from server.llm.agent_bedrock import BedrockStream, converse_body
 from server.llm.agent_http import AnthropicStream, OpenAIStream
 from server.observability import cost_accumulator
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from server.transport import mcp_call
 
 
 @pytest.fixture
@@ -83,33 +86,126 @@ def test_host_context_precedes_the_first_model_request(
     assert chunks[-1]["usage"]["prompt_tokens"] == 100
 
 
+def _planned_symbol_request() -> tuple[str, dict[str, Any]]:
+    """What the chat sends for the symbol lookup the host plans for a question that
+    names `authorize_request`."""
+    return (
+        "loom_code_symbol",
+        {
+            "name": "authorize_request",
+            "include_history": False,
+            "include_examples": False,
+            "lead": False,
+            "token_budget": settings.assistant_max_tool_result_chars // 8,
+            "org": "org",
+        },
+    )
+
+
+def test_a_question_that_names_a_symbol_reads_it_before_the_first_model_request(
+    offline: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Replay:
+        async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
+            # A plan the tool bound refuses fails the answer before this request.
+            assert offline == [_planned_symbol_request()]
+            turn.sent = turn.usage_complete = True
+            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.text = "Nothing stored in Loom answers this."
+            yield turn.text
+
+    monkeypatch.setattr(model, "model_for", lambda *_: Replay())
+    state, _ = run("Who calls `authorize_request`?")
+    assert state.turns == 1
+    assert [(r.op, r.origin) for r in state.receipts] == [("code.symbol", "host_context")]
+
+
 _SEARCHES = ["memory.search", "knowledge.search"]
 _WORKLIST_THEN_CATALOG = ["namespace.worklist", "insights.catalog"]
 
+# One row per branch of the plan. A new branch adds its row here, which also sends its
+# read through the tool bound.
+_ROUTES = [
+    ("Where is function `run_agent` implemented?", ["code.symbol"]),
+    ("How does repository code enforce isolation?", ["code.search"]),
+    ("How do I use Loom?", ["help.search"]),
+    ("How many calls ran?", ["insights.catalog"]),
+    # What waits for a decision is the worklist, read before the count rule.
+    ("What waits for a decision here?", ["namespace.worklist"]),
+    ("Which proposals are pending review?", ["namespace.worklist"]),
+    # A count of what waits reads the worklist first and keeps the catalog: the
+    # worklist counts conflicts, proposals and stale verifications, and other things
+    # wait too.
+    ("How many conflicts are waiting?", _WORKLIST_THEN_CATALOG),
+    ("How many memories are still waiting for an embedding?", _WORKLIST_THEN_CATALOG),
+    ("What is the trend of pending proposals this month?", _WORKLIST_THEN_CATALOG),
+    # A decision made, and how to settle a conflict, are not about waiting rows.
+    ("What did we decide about the deploy window?", _SEARCHES),
+    ("How do I resolve a conflict?", ["help.search"]),
+]
 
-@pytest.mark.parametrize(
-    ("question", "operations"),
-    [
-        ("Where is function `run_agent` implemented?", ["code.symbol"]),
-        ("How does repository code enforce isolation?", ["code.search"]),
-        ("How do I use Loom?", ["help.search"]),
-        ("How many calls ran?", ["insights.catalog"]),
-        # What waits for a decision is the worklist, read before the count rule.
-        ("What waits for a decision here?", ["namespace.worklist"]),
-        ("Which proposals are pending review?", ["namespace.worklist"]),
-        # A count of what waits reads the worklist first and keeps the catalog: the
-        # worklist counts conflicts, proposals and stale verifications, and other things
-        # wait too.
-        ("How many conflicts are waiting?", _WORKLIST_THEN_CATALOG),
-        ("How many memories are still waiting for an embedding?", _WORKLIST_THEN_CATALOG),
-        ("What is the trend of pending proposals this month?", _WORKLIST_THEN_CATALOG),
-        # A decision made, and how to settle a conflict, are not about waiting rows.
-        ("What did we decide about the deploy window?", _SEARCHES),
-        ("How do I resolve a conflict?", ["help.search"]),
-    ],
-)
+
+@pytest.mark.parametrize(("question", "operations"), _ROUTES)
 def test_initial_context_routes_without_a_model(question: str, operations: list[str]) -> None:
     assert [op for op, _ in context.initial(question)] == operations
+
+
+@pytest.mark.parametrize(("question", "operations"), _ROUTES)
+def test_every_planned_read_is_inside_the_tool_bound(
+    offline: list, question: str, operations: list[str]
+) -> None:
+    plan = context.initial(question)
+
+    async def scenario() -> None:
+        tool = tools.Tools("org", "ns", "t", "r")
+        for op, args in plan:
+            await tool.call("loom_" + op.replace(".", "_"), args, origin="host_context")
+
+    # The transport is replaced here, so the bound is the one check a planned read meets.
+    asyncio.run(scenario())
+    assert [name for name, _ in offline] == ["loom_" + op.replace(".", "_") for op in operations]
+    for (_, sent), (_, planned) in zip(offline, plan, strict=True):
+        assert {k: sent[k] for k in planned if k in sent} == planned
+
+
+def test_the_model_is_offered_no_input_the_mcp_listing_hides() -> None:
+    offered = tools.Tools("org", "ns", "t", "r").descriptors(
+        context.relevant({"code.symbol", "insights.catalog", "help.search"})
+    )
+    by_name = {t["function"]["name"]: t["function"]["parameters"]["properties"] for t in offered}
+    # `lead` is accepted when a call names it and costs the model no schema text.
+    assert set(by_name["loom_code_symbol"]) == {
+        "agent",
+        "user_id",
+        "name",
+        "symbol_id",
+        "include_body",
+        "include_history",
+        "include_examples",
+    }
+    marked = [
+        (tool, k)
+        for tool, props in by_name.items()
+        for k, v in props.items()
+        if "x-mcp-hidden" in v
+    ]
+    assert marked == []
+
+
+def test_the_assistant_connection_accepts_the_planned_symbol_read() -> None:
+    _, planned = _planned_symbol_request()
+    op = OPERATIONS_BY_NAME["code.symbol"]
+    read = mcp_call._validated_input(1, op, planned, "rid", toolset="assistant")
+    assert isinstance(read, CodeSymbolInput) and read.lead is False
+    assert (read.name, read.include_history, read.include_examples) == (
+        "authorize_request",
+        False,
+        False,
+    )
+    # A lookup that names no `lead`, as the model's do, is served with the block.
+    unnamed = {k: v for k, v in planned.items() if k != "lead"}
+    served = mcp_call._validated_input(2, op, unnamed, "rid", toolset="assistant")
+    assert isinstance(served, CodeSymbolInput) and served.lead is True
 
 
 @pytest.mark.parametrize(
@@ -176,6 +272,8 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
         harm_count=10**6,
         verified_by="process:" + "v" * 64,
         verified_at=served,
+        # The longer of the two states an item of changed evidence carries.
+        state="source_changed",
         steward="group:" + "g" * 64,
         responsible="r" * 64,
         steward_problem="steward_no_grant",
@@ -1653,7 +1751,7 @@ def test_a_worklist_row_is_not_a_memory_citation():
 
 # The most lines the worklist paragraph of the instructions holds: every answer pays for
 # each of them.
-_WORKLIST_PARAGRAPH_LINES = 14
+_WORKLIST_PARAGRAPH_LINES = 16
 
 
 def _worklist_paragraph() -> str:
@@ -1705,6 +1803,20 @@ def test_the_worklist_paragraph_says_how_a_dispute_and_a_skill_draft_are_named()
     assert (
         "Name a skill draft by its skill and revision; an admin publishes it or sends it "
         "back on the skill's Changes tab."
+    ) in said
+
+
+def test_the_worklist_paragraph_says_how_changed_evidence_and_a_drafted_answer_are_named():
+    """Fails when an answer may name the document a fact cites, which the row does not
+    carry, or may say what a drafted answer holds, which the worklist never reads."""
+    said = " ".join(_worklist_paragraph().split())
+    assert (
+        "For changed evidence, say from state whether the cited document changed or is gone; "
+        "the row does not name the document."
+    ) in said
+    assert (
+        "Name a drafted answer by its key; its text is read in the Review queue, and the "
+        "worklist never carries it."
     ) in said
 
 

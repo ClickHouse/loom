@@ -289,6 +289,40 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::MemoryForFileOutput>, crate::CallFailure> {
         self.call("memory.for_file", &request, options)
     }
+    /// Call `memory.instructions_sync`.
+    pub fn memory_instructions_sync(
+        &self,
+        request: crate::InstructionsSyncInput,
+    ) -> Result<crate::InstructionsSyncOutput, crate::Error> {
+        self.memory_instructions_sync_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.instructions_sync` with per-request options and metadata.
+    pub fn memory_instructions_sync_with_options(
+        &self,
+        request: crate::InstructionsSyncInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::InstructionsSyncOutput>, crate::CallFailure> {
+        self.call("memory.instructions_sync", &request, options)
+    }
+    /// Call `memory.instructions_plan`.
+    pub fn memory_instructions_plan(
+        &self,
+        request: crate::InstructionsPlanInput,
+    ) -> Result<crate::InstructionsPlanOutput, crate::Error> {
+        self.memory_instructions_plan_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.instructions_plan` with per-request options and metadata.
+    pub fn memory_instructions_plan_with_options(
+        &self,
+        request: crate::InstructionsPlanInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::InstructionsPlanOutput>, crate::CallFailure> {
+        self.call("memory.instructions_plan", &request, options)
+    }
     /// Call `memory.search`.
     pub fn memory_search(
         &self,
@@ -731,6 +765,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::MemoryUpdateByIdOutput>, crate::CallFailure> {
         self.call("memory.update_by_id", &request, options)
+    }
+    /// Call `memory.apply_everywhere`.
+    pub fn memory_apply_everywhere(
+        &self,
+        request: crate::MemoryApplyEverywhereInput,
+    ) -> Result<crate::MemoryApplyEverywhereOutput, crate::Error> {
+        self.memory_apply_everywhere_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.apply_everywhere` with per-request options and metadata.
+    pub fn memory_apply_everywhere_with_options(
+        &self,
+        request: crate::MemoryApplyEverywhereInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryApplyEverywhereOutput>, crate::CallFailure> {
+        self.call("memory.apply_everywhere", &request, options)
     }
     /// Call `memory.verify`.
     pub fn memory_verify(
@@ -2165,6 +2216,29 @@ impl crate::blocking::Client {
     {
         self.call("knowledge.source.worker_assign", &request, options)
     }
+    /// Call `knowledge.source.worker_assign_preview`.
+    pub fn knowledge_source_worker_assign_preview(
+        &self,
+        request: crate::KnowledgeSourceWorkerAssignPreviewInput,
+    ) -> Result<crate::KnowledgeSourceWorkerAssignPreviewOutput, crate::Error> {
+        self.knowledge_source_worker_assign_preview_with_options(
+            request,
+            crate::CallOptions::default(),
+        )
+        .map(|result| result.data)
+        .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_assign_preview` with per-request options and metadata.
+    pub fn knowledge_source_worker_assign_preview_with_options(
+        &self,
+        request: crate::KnowledgeSourceWorkerAssignPreviewInput,
+        options: crate::CallOptions,
+    ) -> Result<
+        crate::CallResult<crate::KnowledgeSourceWorkerAssignPreviewOutput>,
+        crate::CallFailure,
+    > {
+        self.call("knowledge.source.worker_assign_preview", &request, options)
+    }
     /// Call `knowledge.source.live`.
     pub fn knowledge_source_live(
         &self,
@@ -2300,6 +2374,26 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::WorkerDisconnectOutput>, crate::CallFailure> {
         self.call("knowledge.source.worker_disconnect", &request, options)
+    }
+    /// Call `knowledge.source.worker_capabilities`.
+    pub fn knowledge_source_worker_capabilities(
+        &self,
+        request: crate::WorkerCapabilitiesInput,
+    ) -> Result<crate::WorkerCapabilitiesOutput, crate::Error> {
+        self.knowledge_source_worker_capabilities_with_options(
+            request,
+            crate::CallOptions::default(),
+        )
+        .map(|result| result.data)
+        .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_capabilities` with per-request options and metadata.
+    pub fn knowledge_source_worker_capabilities_with_options(
+        &self,
+        request: crate::WorkerCapabilitiesInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerCapabilitiesOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_capabilities", &request, options)
     }
     /// Call `knowledge.source.worker_resources`.
     pub fn knowledge_source_worker_resources(
@@ -3121,6 +3215,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::ConversationCompactOutput>, crate::CallFailure> {
         self.call("conversation.compact", &request, options)
     }
+    /// Call `conversation.undo_import`.
+    pub fn conversation_undo_import(
+        &self,
+        request: crate::ConversationUndoImportInput,
+    ) -> Result<crate::ConversationUndoImportOutput, crate::Error> {
+        self.conversation_undo_import_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `conversation.undo_import` with per-request options and metadata.
+    pub fn conversation_undo_import_with_options(
+        &self,
+        request: crate::ConversationUndoImportInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ConversationUndoImportOutput>, crate::CallFailure> {
+        self.call("conversation.undo_import", &request, options)
+    }
     /// Call `context.pack`.
     pub fn context_pack(
         &self,
@@ -3749,6 +3860,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::InsightsCatalogOutput>, crate::CallFailure> {
         self.call("insights.catalog", &request, options)
+    }
+    /// Call `insights.sql_access`.
+    pub fn insights_sql_access(
+        &self,
+        request: crate::InsightsSqlAccessInput,
+    ) -> Result<crate::InsightsSqlAccessOutput, crate::Error> {
+        self.insights_sql_access_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `insights.sql_access` with per-request options and metadata.
+    pub fn insights_sql_access_with_options(
+        &self,
+        request: crate::InsightsSqlAccessInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::InsightsSqlAccessOutput>, crate::CallFailure> {
+        self.call("insights.sql_access", &request, options)
     }
     /// Call `assistant.ask`.
     pub fn assistant_ask(
@@ -6467,6 +6595,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::CodeIndexStatusOutput>, crate::CallFailure> {
         self.call("code.index_status", &request, options)
     }
+    /// Call `code.changed_paths`.
+    pub fn code_changed_paths(
+        &self,
+        request: crate::CodeChangedPathsInput,
+    ) -> Result<crate::CodeChangedPathsOutput, crate::Error> {
+        self.code_changed_paths_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.changed_paths` with per-request options and metadata.
+    pub fn code_changed_paths_with_options(
+        &self,
+        request: crate::CodeChangedPathsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeChangedPathsOutput>, crate::CallFailure> {
+        self.call("code.changed_paths", &request, options)
+    }
     /// Call `code.repos`.
     pub fn code_repos(
         &self,
@@ -6789,6 +6934,91 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::CodeCoverageUnwatchOutput>, crate::CallFailure> {
         self.call("code.coverage.unwatch", &request, options)
+    }
+    /// Call `code.repo_group.list`.
+    pub fn code_repo_group_list(
+        &self,
+        request: crate::CodeRepoGroupListInput,
+    ) -> Result<crate::CodeRepoGroupListOutput, crate::Error> {
+        self.code_repo_group_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.repo_group.list` with per-request options and metadata.
+    pub fn code_repo_group_list_with_options(
+        &self,
+        request: crate::CodeRepoGroupListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRepoGroupListOutput>, crate::CallFailure> {
+        self.call("code.repo_group.list", &request, options)
+    }
+    /// Call `code.repo_group.set`.
+    pub fn code_repo_group_set(
+        &self,
+        request: crate::CodeRepoGroupSetInput,
+    ) -> Result<crate::CodeRepoGroupSetOutput, crate::Error> {
+        self.code_repo_group_set_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.repo_group.set` with per-request options and metadata.
+    pub fn code_repo_group_set_with_options(
+        &self,
+        request: crate::CodeRepoGroupSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRepoGroupSetOutput>, crate::CallFailure> {
+        self.call("code.repo_group.set", &request, options)
+    }
+    /// Call `code.repo_group.delete`.
+    pub fn code_repo_group_delete(
+        &self,
+        request: crate::CodeRepoGroupDeleteInput,
+    ) -> Result<crate::CodeRepoGroupDeleteOutput, crate::Error> {
+        self.code_repo_group_delete_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.repo_group.delete` with per-request options and metadata.
+    pub fn code_repo_group_delete_with_options(
+        &self,
+        request: crate::CodeRepoGroupDeleteInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRepoGroupDeleteOutput>, crate::CallFailure> {
+        self.call("code.repo_group.delete", &request, options)
+    }
+    /// Call `code.diagram`.
+    pub fn code_diagram(
+        &self,
+        request: crate::CodeDiagramInput,
+    ) -> Result<crate::CodeDiagramOutput, crate::Error> {
+        self.code_diagram_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.diagram` with per-request options and metadata.
+    pub fn code_diagram_with_options(
+        &self,
+        request: crate::CodeDiagramInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeDiagramOutput>, crate::CallFailure> {
+        self.call("code.diagram", &request, options)
+    }
+    /// Call `code.hook_events`.
+    pub fn code_hook_events(
+        &self,
+        request: crate::CodeHookEventsInput,
+    ) -> Result<crate::CodeHookEventsOutput, crate::Error> {
+        self.code_hook_events_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.hook_events` with per-request options and metadata.
+    pub fn code_hook_events_with_options(
+        &self,
+        request: crate::CodeHookEventsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeHookEventsOutput>, crate::CallFailure> {
+        self.call("code.hook_events", &request, options)
     }
     /// Call `policy.set`.
     pub fn policy_set(

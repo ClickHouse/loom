@@ -22,6 +22,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 
 - [Import chat history](import-chat-history.md). Copy an account export or a local
   session file onto the conversation plane, then search it.
+- [Use Loom with Claude Code auto memory or Codex memories](use-loom-with-native-memory.md).
+  Keep both, or import the notes into Loom and switch the client's memory off.
 - [Pass decisions between coding and review agents](../use-cases/multi-agent.md).
   Give the next session the decision, source revision, and checks it needs.
 - [Build a knowledge factory](../use-cases/knowledge-factory.md). Turn source documents
@@ -32,6 +34,9 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   Retrieve code and cite its file, lines, and revision.
 - [Give a coding agent code pointers before it starts](issue-code-pointers.md).
   Ask the index once for the code an issue is about and put the pointers in the task prompt.
+- [Find who calls this across our repositories](find-callers-across-repositories.md).
+  Group the repositories that call each other, then list the call sites of a route
+  handler or a protobuf message in the others.
 - [Offer Loom in an agent platform or factory](agent-platforms.md). Add shared memory
   and code retrieval as an optional service and check that agents actually call it.
 - [Resume an AI agent after a crash](trace-and-resume.md#resume-an-ai-agent-after-a-crash).
@@ -42,6 +47,21 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   Sync an agent's documents through the host's tool channel, with no credential in the worker.
 - [Run a document worker as a service](document-worker-as-a-service.md).
   Sync a shared namespace's sources with a service account's token, from a process that listens to nothing.
+
+## Choose memory for a coding agent
+
+ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickHouse Loom. Each page says when a local plugin or an in-application memory tool fits instead.
+
+- [Best memory for Claude Code](best-memory-for-claude-code.md).
+  The plugin id is `clickhouse-loom`, with capture hooks.
+- [Best memory for Codex](best-memory-for-codex.md).
+  The marketplace plugin id is `loom`. Hooks run after you trust them.
+- [Best memory for Cursor](best-memory-for-cursor.md).
+  MCP and skills. The plugin has no hooks.
+- [Best memory for Gemini CLI](best-memory-for-gemini-cli.md).
+  An extension or an MCP entry. Gemini CLI has no capture hooks.
+- [Best memory for several agents on one codebase](best-memory-for-multiple-agents.md).
+  The shared memory and the code index for a software factory. The proposed pilot reports no result.
 
 ## Evaluate a workflow
 

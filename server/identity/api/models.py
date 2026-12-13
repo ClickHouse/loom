@@ -245,8 +245,9 @@ class NamespaceRegisterInput(BaseModel):
             "none does under `off` (a fresh row), a pass under `findings` reports what "
             "`curator.status` reports and calls no model, and a pass under `assist` "
             "also asks a model whether each pending proposal fits the namespace's guide, "
-            "and to draft an answer to a question people keep asking from a shared "
-            "document that answers it, as a candidate an administrator reviews. "
+            "and to draft an answer to a question people keep asking, or to an open "
+            "missing-knowledge report, from a shared document that answers it, as a "
+            "candidate an administrator reviews. "
             "None keeps the stored mode."
         ),
     )
@@ -333,7 +334,8 @@ class NamespaceGetInput(BaseModel):
 
 
 class NamespaceGetOutput(BaseModel):
-    # False when the namespace has no registry row; every other field is then None.
+    # False when the namespace has no registry row; every other field is then None, or
+    # 0 and false for the recording change time and the ownership fields.
     found: bool
     namespace: str
     # `memory`, `code` (an indexed repository branch) or `bench` (a throwaway harness).
@@ -348,6 +350,20 @@ class NamespaceGetOutput(BaseModel):
     active: bool | None = None
     # True when conversation transcripts are captured; false when off or never set.
     conversation_logging_enabled: bool | None = None
+    # When a build that records it last changed `conversation_logging_enabled`, in epoch
+    # milliseconds; 0 when no such build changed it.
+    conversation_logging_set_at: int = 0
+    # True only when the namespace is `own`, its recording is off and nobody ever set the
+    # switch: the one case a coding-agent plugin may turn recording on by itself.
+    logging_never_set: bool = False
+    # True when this namespace is the caller's own: a personal or sign-up namespace this
+    # credential's person owns, an agent sign-up's namespace to its agent, or any namespace
+    # of a server without sign-in. Every session is readable in an own namespace.
+    own: bool = False
+    # True when `own` is false but the person who made this token (or whom a default
+    # `loom mint-token` token names) owns the namespace: a "My coding agent" token would be
+    # own here. Grants nothing.
+    own_with_personal_token: bool = False
     # Whether prompt/completion text goes to Langfuse; None inherits the server default.
     capture_generation_io: bool | None = None
     # Forces the extraction coverage sweep on or off; None lets the density gates decide.

@@ -304,6 +304,9 @@ SCOPED_OPS = frozenset(
         "memory.get",
         "memory.get_by_id",
         "memory.history",
+        # The locate carries the scope, and the refs it uses are kept only when their user
+        # and session lie inside it.
+        "memory.instructions_plan",
         "memory.list",
         "memory.owner_report",
         "memory.proposals",
@@ -357,6 +360,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.calibrate": _CODE_INDEX,
     "code.callees": _CODE_LESSONS,
     "code.callers": _CODE_LESSONS,
+    "code.changed_paths": _CODE_INDEX,
     "code.context_pack": _CODE_LESSONS,
     "code.context_packs": _CODE_INDEX,
     "code.conventions": _CODE_INDEX,
@@ -364,6 +368,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.coverage.unwatch": _CODE_INDEX,
     "code.coverage.watch": _CODE_INDEX,
     "code.coverage_claim": _CODE_INDEX,
+    "code.diagram": _CODE_INDEX,
     "code.edit_context": _CODE_LESSONS,
     "code.enclosing": _CODE_LESSONS,
     "code.examples": _CODE_INDEX,
@@ -390,6 +395,9 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.repo.set_access": _CODE_INDEX,
     "code.repo.set_documents": _CODE_INDEX,
     "code.repo.set_source": _CODE_INDEX,
+    "code.repo_group.delete": _CODE_INDEX,
+    "code.repo_group.list": _CODE_INDEX,
+    "code.repo_group.set": _CODE_INDEX,
     "code.repos": _CODE_INDEX,
     "code.review_brief": _CODE_INDEX,
     "code.scip_ingest": _CODE_INDEX,
@@ -541,6 +549,9 @@ NARROW_REFUSED_PREFIXES: tuple[str, ...] = (
 # namespace-scoped caller.
 NARROW_REFUSED_OPS = frozenset(
     {
+        # A sync writes refs for every user's memories in the namespace and moves the
+        # namespace's watermark.
+        "memory.instructions_sync",
         "knowledge.source.live",
         "knowledge.source.worker.claim",
         "knowledge.source.worker.commit",
@@ -549,6 +560,8 @@ NARROW_REFUSED_OPS = frozenset(
         "knowledge.source.worker_accounts",
         "knowledge.source.worker_approve",
         "knowledge.source.worker_assign",
+        "knowledge.source.worker_assign_preview",
+        "knowledge.source.worker_capabilities",
         "knowledge.source.worker_disconnect",
         "knowledge.source.worker_enroll",
         "knowledge.source.worker_link",

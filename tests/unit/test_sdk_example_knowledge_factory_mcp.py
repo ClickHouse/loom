@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 import pytest
+from loom.transport import Transport
 
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.knowledge_factory_example import OVERLAYS, comparable, load_example, overlaid
@@ -38,7 +39,9 @@ from tests.knowledge_factory_scripted import (
     misses,
     not_routed,
     patched_example,
+    rate_limited,
     read,
+    recorded_waits,
     run,
     scripted_server,
     session_run,
@@ -130,13 +133,14 @@ async def test_the_mcp_result_equals_the_expected_document(
     code, result = await run_mcp(kf, tmp_path / "result.json")
     printed = capsys.readouterr()
     expected = json.loads((kf.FIXTURE / "expected.json").read_text())["result"]
-    (name,) = OVERLAYS[kf.DEFAULT_CASE]
+    name = OVERLAYS[kf.DEFAULT_CASE]["--transport mcp"]
     assert (name,) == load_example(MODULE).FIXTURE_FILES
     over = json.loads((kf.FIXTURE / name).read_text())["result"]
     assert code == 0 and result["status"] == "passed"
     assert comparable(result) == overlaid(expected, over)
     assert json.loads(printed.out) == result
-    assert printed.err.splitlines()[-1] == "13 of 24 coverage entries exercised; qualified: false"
+    assert printed.err.splitlines()[-1] == "16 of 28 coverage entries exercised; qualified: true"
+    assert result["qualified"] is True and expected["qualified"] is True
     assert [entry["stage"] for entry in result["stages"]] == [*kf.STAGES, STAGE]
     # The overlay holds what the flag adds and nothing the default result holds as is.
     assert over["transport"] == "mcp" and expected["transport"] == "http"
@@ -261,7 +265,9 @@ async def test_reach_lists_the_fresh_runs_operations_per_transport_and_nothing_o
     listed = {found["op"] for name in ("http", "mcp") for found in reached(result, name)}
     assert REPORT_LIST not in listed and "run.grade" not in listed
     assert RUN_GET not in {found["op"] for found in reached(result, "http")}
-    assert server.ops(REPORT_LIST, REVIEWER) and not server.ops(REPORT_LIST, REPORTER)
+    # The reader lists reports in the report stage only, which no reach entry covers.
+    assert server.ops(REPORT_LIST, REVIEWER)
+    assert {call["stage"] for call in server.ops(REPORT_LIST, REPORTER)} == {"report"}
 
 
 async def test_each_mcp_run_opens_its_own_session(
@@ -440,8 +446,15 @@ async def test_a_tool_result_with_the_error_flag_is_read_as_a_refusal_with_its_c
         ),
         (lambda: coded(503, "BACKEND_UNAVAILABLE"), "503 BACKEND_UNAVAILABLE"),
         (lambda: coded(401, "AUTH_INVALID"), "AUTH_INVALID"),
+        (lambda: error_frame(-32000, code="RATE_LIMITED", status=429), "RATE_LIMITED"),
     ],
-    ids=["no data", "a 503 in the data", "a 503 of the operation", "a 401 of the operation"],
+    ids=[
+        "no data",
+        "a 503 in the data",
+        "a 503 of the operation",
+        "a 401 of the operation",
+        "the limiter's code in the data",
+    ],
 )
 @pytest.mark.parametrize("op", WRITES)
 async def test_a_json_rpc_error_frame_is_no_usable_answer_and_its_write_is_not_resent(
@@ -469,6 +482,102 @@ async def test_a_json_rpc_error_frame_is_no_usable_answer_and_its_write_is_not_r
     assert (read_as.status, read_as.code, read_as.refused) == (0, "X", False)
     assert mcp.framed(kf, {"result": []}).code == "INVALID_RESPONSE"
     assert mcp.framed(kf, {"result": {"a": 1}}).data == {"a": 1}
+
+
+# ---- a call the rate limiter refused ------------------------------------------------------
+
+
+def expected_over_mcp(kf: ModuleType) -> dict[str, Any]:
+    """The comparable result of a passing run with `--transport mcp`."""
+    expected = json.loads((kf.FIXTURE / "expected.json").read_text())["result"]
+    name = OVERLAYS[kf.DEFAULT_CASE]["--transport mcp"]
+    return dict(overlaid(expected, json.loads((kf.FIXTURE / name).read_text())["result"]))
+
+
+@pytest.mark.parametrize(
+    "refused,wait",
+    [
+        (lambda: rate_limited(2), 2.0),
+        (lambda: tool_refusal("RATE_LIMITED", retry_after_s=2), 2.0),
+        (lambda: tool_refusal("RATE_LIMITED"), 1.0),
+    ],
+    ids=["with its status", "without a status", "without a wait"],
+)
+@pytest.mark.parametrize("op", [SUBMIT, GET], ids=["a write", "a read"])
+async def test_a_tool_call_a_rate_limit_refused_is_sent_again_after_the_wait_it_names(
+    kf: ModuleType,
+    server: ScriptedLoom,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    op: str,
+    refused: Made,
+    wait: float,
+) -> None:
+    # Fails for a session that takes the refusal as the call's answer: the stage ends
+    # with `RATE_LIMITED` and `reach` reads the operation as not answered.
+    server.script[(STAGE, op, 1)] = refused()
+    waits = recorded_waits(monkeypatch)
+    code, result = await run_mcp(kf, tmp_path / "result.json")
+    # The wait changed no stage, check or count the result holds, `reach` included.
+    assert code == 0 and comparable(result) == expected_over_mcp(kf)
+    assert waits == [wait]
+    # The refused call ran nothing and the same call followed it, as a new request.
+    first, again = staged(server, op)[:2]
+    assert (again["body"], again["tool"]) == (first["body"], first["tool"])
+    assert len(server.state["reports"]) == 1
+
+
+async def test_a_post_to_the_mcp_endpoint_a_rate_limit_refused_is_sent_again(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails for a client that reports the 429 at once: the stage ends `429 RATE_LIMITED`
+    # at its first tool call, which follows `initialize`.
+    server.script[(STAGE, MCP_PATH, 2)] = rate_limited(2)
+    waits = recorded_waits(monkeypatch)
+    code, result = await run_mcp(kf, tmp_path / "result.json")
+    assert code == 0 and comparable(result) == expected_over_mcp(kf)
+    assert waits == [2.0]
+    refused, again = [post for post in server.posts if post["stage"] == STAGE][1:3]
+    assert again["envelope"] == refused["envelope"] and len(staged(server, BEGIN)) == 1
+
+
+async def test_a_429_of_the_post_that_outlasts_the_sdks_waits_is_the_tool_calls_answer(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails for a session that waits out a 429 the SDK already waited out: the waits of
+    # the one call run past the bound, and a second request carries the tool call.
+    for post in range(2, 80):
+        server.script[(STAGE, MCP_PATH, post)] = rate_limited()
+    waits = recorded_waits(monkeypatch)
+    code, result = await run_mcp(kf, tmp_path / "result.json")
+    entry = stage(result, STAGE)
+    assert code == 1 and entry["status"] == "failed"
+    assert entry["detail"] == f"{BEGIN} over MCP as reporter: 429 RATE_LIMITED"
+    assert waits == [1.0] * int(Transport.DEFAULT_RATELIMIT_MAX_WAIT_S)
+    posts = [post for post in server.posts if post["stage"] == STAGE][1:]
+    assert len(posts) == len(waits) + 1
+    assert all(post["envelope"] == posts[0]["envelope"] for post in posts)
+
+
+async def test_a_rate_limit_that_outlasts_the_waits_fails_the_mcp_stage_with_the_refusal(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails for a session that waits without a bound: the report is sent until the
+    # script ends, and the stage passes.
+    for call in range(1, 60):
+        server.script[(STAGE, SUBMIT, call)] = rate_limited()
+    waits = recorded_waits(monkeypatch)
+    code, result = await run_mcp(kf, tmp_path / "result.json")
+    entry = stage(result, STAGE)
+    assert code == 1 and entry["status"] == "failed"
+    assert entry["detail"] == f"{SUBMIT} over MCP as reporter: 429 RATE_LIMITED"
+    # One second a wait, as each refusal names, up to the bound the SDK keeps for one
+    # call over HTTP: the refusal is then the call's answer, as it came.
+    assert waits == [1.0] * int(Transport.DEFAULT_RATELIMIT_MAX_WAIT_S)
+    assert len(staged(server, SUBMIT)) == len(waits) + 1
+    last = reached(result, "mcp")[-1]
+    assert last == {"op": SUBMIT, "tool": "loom_op", "answered": False, "code": "RATE_LIMITED"}
+    assert len(server.state["reports"]) == 1
 
 
 async def test_an_answer_without_its_empty_fields_is_read_as_the_http_answer_is(
@@ -527,7 +636,8 @@ async def test_the_repeated_submit_answers_the_first_report_and_the_reader_reads
     assert stage(result, STAGE)["report_id"] == report_id
     assert list(server.state["reports"]) == [report_id]
     assert over_mcp(server, REPORT_GET)[0]["body"]["report_id"] == report_id
-    (listed,) = server.ops(REPORT_LIST)
+    # The report stage lists reports too, with no filter: this is the MCP stage's read.
+    (listed,) = [call for call in server.ops(REPORT_LIST) if call["stage"] == STAGE]
     assert listed["subject"] == REVIEWER and not listed.get("tool")
     assert (listed["body"]["target_kind"], listed["body"]["target_key"]) == (
         "memory",
@@ -793,7 +903,7 @@ async def test_an_mcp_check_fails_when_the_server_gets_its_property_wrong(
 
 
 def test_every_check_of_the_mcp_expected_result_has_a_fault(kf: ModuleType) -> None:
-    (name,) = OVERLAYS[kf.DEFAULT_CASE]
+    name = OVERLAYS[kf.DEFAULT_CASE]["--transport mcp"]
     over = json.loads((kf.FIXTURE / name).read_text())["result"]
     checked = {check["name"] for check in over["checks"]}
     assert set().union(*(failing for *_, failing in FAULTS)) == checked
@@ -917,7 +1027,7 @@ async def test_the_default_run_passes_when_only_an_op_of_mcp_is_missing(
     kf: ModuleType, mcp: ModuleType, server: ScriptedLoom, tmp_path: Path
 ) -> None:
     only = set(mcp.NEEDS) - set(kf.NEEDS)
-    assert only == {SEARCH, REPORT_LIST}
+    assert only == {SEARCH}
     server.lacks_ops |= only
     server.lacks_mcp = True
     code, result = await run(kf, tmp_path / "result.json")

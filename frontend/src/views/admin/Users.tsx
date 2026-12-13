@@ -12,7 +12,7 @@ import { ListPager, usePageSize } from "../../components/ui/ListPager";
 import { hasOrgAdminClaim } from "../../lib/role";
 import { adminListUsers, claimRelease, type AdminUserRow, type AdminUsersResult } from "../../api";
 import { EmptyState } from "../../components/EmptyState";
-import { parseChTime } from "../../lib/format";
+import { parseChTime } from "../../lib/chTime";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";

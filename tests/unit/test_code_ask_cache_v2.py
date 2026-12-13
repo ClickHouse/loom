@@ -805,7 +805,7 @@ def test_a_stale_stamped_entry_is_tombstoned_with_its_memory(quoted: dict[str, A
     # or a redact deleted the entry brings back nothing
     assert tomb["answer"] == "" and tomb["citations"] == ""
     # the candidate read the tombstone mirrors selects both columns
-    assert "memory_namespace, memory_keys" in answer_statements._candidate_sql()
+    assert "memory_namespace, memory_keys" in answer_statements._candidate_sql(5)
 
 
 def test_answers_purge_tombstones_keep_the_memory(monkeypatch: pytest.MonkeyPatch) -> None:

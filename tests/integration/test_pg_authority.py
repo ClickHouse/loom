@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import httpx
 import pytest
 
+from server.memory.domain.entity_sentinels import PARSE_FAILED_SENTINEL
 from tests.integration._authority_reports import (
     ANSWER_WITHIN_S,
     REPORTS,
@@ -2402,6 +2403,11 @@ async def test_a_flush_an_erasure_holds_back_publishes_the_other_organizations_c
     other = unique_org("pgauth-other")
     erased_row, other_row = _copy(head, org, ns), _copy(head, other, ns)
     held_back, landing = await _commit(erased_row), await _commit(other_row)
+    delivery = (
+        "SELECT lease_until, lease_until <= now() AS ended, held FROM loom.memory_deliveries "
+        "WHERE (org, namespace, seq) = ($1, $2, $3)"
+    )
+    committed = await holding.watcher.fetchrow(delivery, *held_back.seqs[0])
     await refusals.lock_postgres(pg_conn, [], erasure=("user_id", org, "u"))
     client = get_client()
     done = await asyncio.gather(
@@ -2410,19 +2416,20 @@ async def test_a_flush_an_erasure_holds_back_publishes_the_other_organizations_c
         return_exceptions=True,
     )
     assert isinstance(done[0], pg_lease.PublicationPending) and done[1] is None, done
+    # A flush answers its writers before it hands over the commits it left.
+    await pg_batch.drain(timeout_s=5)
     sent = ch_client.query(
         "SELECT count() FROM loom.memory FINAL WHERE org = {o:String} AND memory_id = {id:UUID}",
         parameters={"o": other, "id": other_row["memory_id"]},
         settings=_SEQUENTIAL,
     ).result_rows[0][0]
     assert sent == 1
-    handed_over = await holding.watcher.fetchrow(
-        "SELECT bool_and(lease_until <= now()) AS ended, bool_or(held) AS held "
-        "FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 AND NOT settled",
-        org,
-        ns,
-    )
-    assert (handed_over["ended"], handed_over["held"]) == (True, False)
+    handed = await holding.watcher.fetchrow(delivery, *held_back.seqs[0])
+    # A delivery that published every target is deleted.
+    assert handed is not None, "the erased commit was published"
+    # The hand-over moves the lease's end earlier; a lease that ran out keeps its own.
+    assert handed["lease_until"] < committed["lease_until"], "the lease was not handed over"
+    assert (handed["ended"], handed["held"]) == (True, False)
 
 
 @pytest.mark.parametrize("scope", ["namespace", "user"])
@@ -4159,7 +4166,9 @@ async def test_a_search_document_is_judged_by_its_own_keys_revision(
 ) -> None:
     """The same id under two keys (a namespace restored into itself under another agent),
     the first written again: the copy's document, its version lifted above that write,
-    is judged by its own key's revision and stays live."""
+    is judged by its own key's revision and stays live, with the head's content hash or
+    with none. One that carries the rewrite's hash, which the copy's head does not hold,
+    is not."""
     from server.core import pg
     from server.memory.store import pg_memory, rows
     from server.memory.store.pg_publish import audit_row_for
@@ -4175,10 +4184,13 @@ async def test_a_search_document_is_judged_by_its_own_keys_revision(
         rewritten = (await call("memory.set", _set(ns, "k", "the badge was reissued"))).json()
         lifted = int(rewritten["version"]) + 1
         doc = (ns, "b", "-", "-", "k", str(head["memory_type"]), lifted)
-        live = await pg_memory.live_versions(org, [doc])
+        unhashed, hashed = (*doc, ""), (*doc, str(head["content_sha256"]))
+        other = (*doc, str(rewritten["content_sha256"]))
+        live = await pg_memory.live_versions(org, [unhashed, hashed, other])
     finally:
         await pg.close_pool()
-    assert live == {doc}
+    assert other[7] != hashed[7] and len(other[7]) == 64
+    assert live == {unhashed, hashed}
 
 
 async def test_a_delete_not_yet_in_clickhouse_is_restored(
@@ -4447,6 +4459,62 @@ async def test_the_entity_pass_follows_the_text_it_read(
         assert head["lock_mode"] == "no_delete" and int(head["version"]) > int(read["version"])
     else:
         assert written["memory"] == 0 and "vault" not in (head.get("entities") or [])
+
+
+@pytest.mark.parametrize(
+    ("tagged", "kept"), [(["vault"], ["vault"]), ([PARSE_FAILED_SENTINEL], [])]
+)
+async def test_a_set_of_the_same_text_carries_the_heads_entities_but_not_a_parse_failure(
+    call: Any, pg_conn: Any, org: str, tagged: list[str], kept: list[str]
+) -> None:
+    """A set that repeats the head's text with no entities takes the head's, read from the
+    authority's head, so the entity pass does not send the same text to its model again. It
+    does not carry the parse-failure mark, which leaves the row to the entity pass to try
+    again, and a set of other text takes none."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.memory.store import entities
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    assert (await call("memory.set", _set(ns, "k", "a fact to tag"))).status_code == 200
+    read = await _head_row(pg_conn, org, ns, "k")
+    ch = get_client()
+    await ch.connect()
+    try:
+        written = await entities.apply_entities_batch([_entity_item(org, ns, read, tagged)])
+    finally:
+        await ch.disconnect()
+        await pg.close_pool()
+    assert written["memory"] == 1
+    first = await _head_row(pg_conn, org, ns, "k")
+    assert first["entities"] == tagged
+
+    again = await call("memory.set", _set(ns, "k", "a fact to tag", tags=["kept"]))
+    assert again.status_code == 200, again.text
+    head = await _head_row(pg_conn, org, ns, "k")
+    assert int(head["version"]) > int(first["version"]) and "kept" in head["tags"]
+    assert head["content_sha256"] == first["content_sha256"]
+    assert head["entities"] == kept
+
+    assert (await call("memory.set", _set(ns, "k", "another fact"))).status_code == 200
+    assert (await _head_row(pg_conn, org, ns, "k"))["entities"] == []
+
+
+async def test_a_high_set_of_a_high_rows_text_keeps_its_entities(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """A 'high' set of a 'high' row's text that sends no entities keeps them, read from the
+    authority's head."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    high = {"sensitivity": "high"}
+    first = await call("memory.set", _set(ns, "k", "the vault code", entities=["Vault"], **high))
+    assert first.status_code == 200, first.text
+
+    again = await call("memory.set", _set(ns, "k", "the vault code", tags=["kept"], **high))
+    assert again.status_code == 200, again.text
+    head = await _head_row(pg_conn, org, ns, "k")
+    assert int(head["version"]) == again.json()["version"] and "kept" in head["tags"]
+    assert (head["sensitivity"], head["entities"]) == ("high", ["vault"])
 
 
 async def test_the_entity_pass_lands_the_keys_that_did_not_move(

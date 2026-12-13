@@ -7,6 +7,7 @@ import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { invalidateShared } from "../lib/sharedReads";
 import { Setup } from "./Setup";
 import { QuickConnect } from "./Tokens";
+import { codexToolTables } from "../lib/clients";
 
 // One token form: what it reads (everything you belong to, or only the ticked
 // namespaces), where it saves, a name and an expiry; one result dialog for every tool.
@@ -77,7 +78,13 @@ const switchTo = (namespace: string) =>
     useStore.setState({ identity: { org: ORG, namespace, agent: "loom-ui" } });
   });
 const savesTo = () => screen.getByLabelText(/Saves memories to/);
+const CREDENTIAL_TYPES = ["My coding agent (acts as you)", "Standard token", "Claude Code capture", "Codex capture"];
+const typePicked = () =>
+  CREDENTIAL_TYPES.some((name) => screen.queryByRole("radio", { name })?.getAttribute("aria-checked") === "true");
 const create = async () => {
+  // The Tokens page preselects no credential type for a signed-in person: a case about
+  // something else makes a Standard token.
+  if (!typePicked()) await userEvent.click(screen.getByRole("radio", { name: "Standard token" }));
   await userEvent.click(screen.getByRole("button", { name: /Create token/ }));
   await waitFor(() => expect(createToken).toHaveBeenCalledTimes(1), WAIT);
   return vi.mocked(createToken).mock.calls[0][0];
@@ -615,6 +622,21 @@ describe("the token form", () => {
     );
   });
 
+  it("the Codex setup follows codex mcp add with the output limit tables to append", async () => {
+    vi.mocked(createToken).mockResolvedValueOnce(created());
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await create();
+    await pickOption(/^Connect/, /^Codex$/);
+    const command = await screen.findByText(/^codex mcp add loom /, undefined, WAIT);
+    const tables = screen.getByText(/^\[mcp_servers\.loom\.tools\.loom_code_read\]/);
+    expect(tables.textContent).toBe(codexToolTables().trimStart());
+    expect(command.compareDocumentPosition(tables) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText(/^Then append each of these tables that/)).toHaveTextContent(
+      "Then append each of these tables that ~/.codex/config.toml lacks: codex mcp add sets no output limit, and without one Codex cuts a long Loom reply.",
+    );
+  });
+
   it("the result of a `*` token whose claim names a collection names it, and no other", async () => {
     const rows = [...ROWS, row("col-r", { role: "viewer", kind: "collection", title: "Research" })];
     vi.mocked(listMine).mockResolvedValue(rows);
@@ -1122,6 +1144,69 @@ describe("the token form", () => {
       await new Promise((r) => setTimeout(r, 0));
     });
     expect(screen.queryByTestId("token-read-scope-collections")).toBeNull();
+  });
+
+  it("tokens page form preselects no credential type and blocks create", async () => {
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    const types = CREDENTIAL_TYPES.map((name) => screen.getByRole("radio", { name }));
+    expect(types.map((r) => r.getAttribute("aria-checked"))).toEqual(["false", "false", "false", "false"]);
+    expect(screen.getByText("Pick what this token is for.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+    await userEvent.click(screen.getByRole("radio", { name: "My coding agent (acts as you)" }));
+    expect(screen.queryByText("Pick what this token is for.")).toBeNull();
+    // A "My coding agent" token keeps both reach choices and sends no capture origin.
+    expect(screen.getByRole("radio", { name: "Everything you belong to" })).toBeChecked();
+    expect(await create()).toEqual({ name: undefined, namespaces: ["ns-a", "*"], ttl_days: 90, personal: true });
+  });
+
+  it("connect form preselects my coding agent for a signed-in person", async () => {
+    vi.mocked(createToken).mockResolvedValueOnce(
+      created({ namespaces: ["ns-c"], ns_roles: { "ns-c": "viewer" }, reads_everything: false, personal: true }),
+    );
+    render(<QuickConnect onMinted={() => {}} onClose={() => {}} />);
+    await screen.findByRole("region", { name: "New token" }, WAIT);
+    expect(screen.getByRole("radio", { name: "My coding agent (acts as you)" })).toBeChecked();
+    expect(await create()).toMatchObject({ personal: true });
+    // Its setup opens on Claude Code whatever it reads, with no Standard-token line.
+    expect(await screen.findByLabelText(/^Connect/, undefined, WAIT)).toHaveTextContent("Claude Code");
+    expect(screen.queryByTestId("standard-token-writes-as-itself")).toBeNull();
+  });
+
+  it.each([
+    ["a service account", { is_service_account: true }],
+    ["a delegated session", { delegated: true }],
+  ])("standard preselected and my coding agent hidden for %s", async (_who, over) => {
+    useStore.setState({ whoami: { ...admin, ...over } });
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    expect(screen.queryByRole("radio", { name: "My coding agent (acts as you)" })).toBeNull();
+    expect(screen.getByRole("radio", { name: "Standard token" })).toBeChecked();
+    cleanup();
+    render(<QuickConnect onMinted={() => {}} onClose={() => {}} />);
+    await screen.findByRole("region", { name: "New token" }, WAIT);
+    expect(screen.queryByRole("radio", { name: "My coding agent (acts as you)" })).toBeNull();
+    expect(screen.getByRole("radio", { name: "Standard token" })).toBeChecked();
+  });
+
+  it("my coding agent hidden with auth off", async () => {
+    vi.mocked(isAuthDisabled).mockReturnValue(true);
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    expect(screen.queryByRole("radio", { name: "My coding agent (acts as you)" })).toBeNull();
+    expect(screen.getByRole("radio", { name: "Standard token" })).toBeChecked();
+  });
+
+  it("a standard token set up in a coding agent says it writes as itself", async () => {
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    expect(await create()).not.toHaveProperty("personal");
+    await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    expect(screen.getByTestId("standard-token-writes-as-itself")).toHaveTextContent(
+      'This token writes as itself, not as you. For your own coding agent, create a "My coding agent" token.',
+    );
+    await pickOption(/^Connect/, /^A script/);
+    expect(screen.queryByTestId("standard-token-writes-as-itself")).toBeNull();
   });
 
   it("in a checklist step, says a token was made and is done once its setup dialog closes", async () => {

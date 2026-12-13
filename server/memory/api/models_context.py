@@ -8,12 +8,13 @@ conversation snippets.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, PrivateAttr
 
 from server.core.naming import SENTINEL
-from server.memory.api.models_common import _Identity
+from server.memory.api.models_common import IdentityName, _Identity
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 
@@ -22,11 +23,11 @@ class ContextPackInput(_Identity):
     # The user the pack reads for; "-" reads every user in the memories, profile,
     # procedures, runs and other_namespaces sections, and the rows filed under no user
     # in the stack and working-memory sections.
-    user_id: str = Field(default=SENTINEL)
+    user_id: IdentityName = Field(default=SENTINEL)
     # The session that reads: its rows fill the stack and working-memory sections ("-":
     # the rows under no session), and bound the memories, decisions and procedures
     # sections only when `read_scope` is "own_session".
-    session_id: str = Field(default=SENTINEL)
+    session_id: IdentityName = Field(default=SENTINEL)
     query: str = Field(
         default="",
         description="Optional task/question used to select relevant memories and docs.",
@@ -75,8 +76,12 @@ class ContextPackInput(_Identity):
     mode: Literal["startup", "task", "debug", "handoff"] = "task"
     # Add a `knowledge` section of matching document chunks; needs a `query`.
     include_knowledge: bool = False
-    # Add a `conversations` section of matching past messages; needs a `query`.
+    # Add a `conversations` section of past-session turns that match the query's rare words
+    # (two in one turn, one with `history_cue`); needs a `query`.
     include_conversations: bool = False
+    # The query asks about past sessions ("why did we", "last time"): the `conversations`
+    # section drops the cue's own words and needs one rare word in a turn, not two.
+    history_cue: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # The runs manifest — one line per recent session of this
     # identity (date, run status and goal, tool calls by kind with errors,
     # files touched, digest), newest first, `runs_limit` rows. The
@@ -141,6 +146,17 @@ class ContextPackInput(_Identity):
     # How long the caller waits for the answer, in ms (0 = no deadline): a section still
     # running after three quarters of it is left out, and the answer says `partial`.
     deadline_ms: int = Field(default=0, ge=0, le=60000, json_schema_extra=MCP_HIDDEN)
+    # A startup pack also counts the caller's memories kept for one session or branch of
+    # this repository (`x-loom-repo`) that ended since this time (`scoped_ended`): the
+    # plugin sends when it last had that count answered, at most once a week. None = no
+    # count.
+    scoped_ended_since: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+
+
+class ScopedEnded(BaseModel):
+    # How many ended, and the newest five distinct keys.
+    count: int = 0
+    keys: list[str] = Field(default_factory=list)
 
 
 class ContextBlock(BaseModel):
@@ -240,3 +256,7 @@ class ContextPackOutput(BaseModel):
     # The deadline and the sections it left out (`deadline 3000 ms: procedures not
     # finished`); empty when `partial` is false.
     partial_reason: str = ""
+    # The caller's session and branch memories that ended since `scoped_ended_since`;
+    # None when the request sent no such time, is not a startup pack, or the count was
+    # not read in time.
+    scoped_ended: ScopedEnded | None = None

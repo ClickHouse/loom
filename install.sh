@@ -760,7 +760,7 @@ main() {
         if claude_plugin_is clickhouse-loom@loom enabled; then
           printf 'Claude Code: the Loom plugin is installed already; `claude mcp list` shows the server it uses, and `claude plugin install clickhouse-loom@loom --config "server_url=%s"` points it here\n' "$claude_endpoint"
         elif claude_plugin_is clickhouse-loom@loom disabled; then
-          printf 'Claude Code: the Loom plugin is installed but disabled, so it loads nothing; `claude plugin enable clickhouse-loom@loom` turns it on, and `claude plugin install clickhouse-loom@loom --config "server_url=%s"` points it here\n' "$claude_endpoint"
+          printf 'Claude Code: the Loom plugin is installed but disabled, so it loads nothing; `claude plugin enable clickhouse-loom@loom` turns it on (unless your organization'"'"'s policy blocks it: then only whoever sets the managed settings can), and `claude plugin install clickhouse-loom@loom --config "server_url=%s"` points it here\n' "$claude_endpoint"
         else
           # Failed to load: enabling does not repair it, a reinstall does.
           printf 'Claude Code: the Loom plugin is installed but failed to load (`claude plugin list` says why); to reinstall it for this server: claude plugin marketplace update loom && claude plugin uninstall clickhouse-loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=%s"\n' "$claude_endpoint"

@@ -1,5 +1,5 @@
-"""An administrator's review of a curator's draft: who may accept it, the hash that names
-the text accepted, and the fact the acceptance writes."""
+"""An administrator's review of a curator's draft: who may accept or rewrite it, the hash
+that names the text decided on, and the fact an acceptance or a rewrite writes."""
 
 from __future__ import annotations
 
@@ -20,9 +20,10 @@ from server.identity.app.reviewers import NotAReviewer, reviewer_subjects
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.domain import citation_pointer
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
-from server.memory.api.models_learnings import LearningsReviewInput
+from server.memory.api.models_learnings import LearningsReviewInput, ListedDecision
 from server.memory.app.provenance import deciding_actor
-from server.memory.domain.definitions import CURATOR_DRAFT_MIGRATION
+from server.memory.domain import curator
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND, CURATOR_DRAFT_MIGRATION
 from server.memory.domain.grounding import CITED
 from server.tasks.domain.session_runs import PASS_AGENT
 
@@ -79,18 +80,54 @@ def pointer(row: dict[str, Any]) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def report_of(row: dict[str, Any]) -> str:
+    """The id of the problem report a curator's draft answers, as its candidate stores
+    it; '' for a draft that answers a repeated question and for any other candidate. No
+    report is read: the id stands when the report is closed or gone."""
+    if row.get("source_kind") != CURATOR_DRAFT_KIND:
+        return ""
+    return curator.report_of(str(row.get("source_resource_id") or ""))
+
+
+# The state each decision leaves a draft in.
+_DECIDED = {"promote": "promoted", "reject": "rejected", "rewrite": "rewritten"}
+
+
+def state(row: dict[str, Any]) -> str:
+    """What a draft's row says of it: its status, or `rewritten` for a `rejected` row
+    whose reason names the fact a rewrite left (`curator.rewritten_fact`)."""
+    status = str(row["status"])
+    reason = str(row.get("decision_reason") or "")
+    return "rewritten" if curator.rewritten_fact(status, reason) else status
+
+
+def decided(row: dict[str, Any]) -> tuple[ListedDecision, str]:
+    """The `decision` and `memory_id` `learnings.list` serves for a candidate: neither
+    while it is pending, `rewritten` and the fact's id for a rewritten draft, else its
+    status. Only a `curator_draft` reads as rewritten."""
+    status = row["status"]
+    if status == "pending":
+        return "", ""
+    if row.get("source_kind") != CURATOR_DRAFT_KIND:
+        return status, ""
+    fact_id = curator.rewritten_fact(status, str(row.get("decision_reason") or ""))
+    return ("rewritten", fact_id) if fact_id else (status, "")
+
+
 def refuse_other_decision(input: LearningsReviewInput, row: dict[str, Any]) -> None:
     """A draft is decided once: its `rejected` or `promoted` row is what keeps the
-    question from being drafted again, and a promotion's fact is already served."""
-    target = "promoted" if input.decision == "promote" else "rejected"
-    if row["status"] not in ("pending", target):
-        raise PreconditionFailedError(f"this draft is already {row['status']}")
+    question from being drafted again, and the fact of a promotion or a rewrite is
+    already served."""
+    held = state(row)
+    if held not in ("pending", _DECIDED[input.decision]):
+        raise PreconditionFailedError(f"this draft is already {held}")
 
 
 async def require_acceptance(input: LearningsReviewInput, row: dict[str, Any]) -> None:
-    """Refuse a promotion unless a person who administers the namespace accepts, under
-    their own name, the text `learnings.list` served them (on a single-user server only
-    this machine reaches, the one user, `reviewers.reviewer_subjects`). Writes nothing."""
+    """Refuse a promotion or a rewrite unless a person who administers the namespace
+    decides, under their own name, on the text `learnings.list` served them (on a
+    single-user server only this machine reaches, the one user,
+    `reviewers.reviewer_subjects`). Writes nothing."""
     if (input.destination or "memory") != "memory":
         raise ValidationError("a curator draft is promoted only to memory")
     try:
@@ -106,6 +143,20 @@ async def require_acceptance(input: LearningsReviewInput, row: dict[str, Any]) -
         )
     if not str((pointer(row) or {}).get("key") or ""):
         raise ValidationError("this draft cites no document, so there is nothing to accept")
+
+
+def require_rewrite(input: LearningsReviewInput, row: dict[str, Any]) -> None:
+    """Refuse a rewrite with no text, with a reason of the caller's (the stored reason
+    names the fact) or with the draft's own text, which would store an acceptance as
+    the reviewer's own statement. Writes nothing."""
+    if not input.value.strip():
+        raise ValidationError("a rewrite needs `value`, the text of the fact")
+    if input.reason:
+        raise ValidationError("a rewrite takes no `reason`")
+    if served_content_sha256(input.value) == content_sha256(row):
+        raise ValidationError(
+            "this is the draft's own text; accept the draft", reason="same_as_draft"
+        )
 
 
 def reference(namespace: str, cited: dict[str, Any]) -> dict[str, Any]:
@@ -127,6 +178,20 @@ def fact(org: str, namespace: str, row: dict[str, Any]) -> MemorySetInput:
     reference to the document the draft cites. The row's `actor` is the reviewer: the
     review's token, else the single user deciding from the HTTP op transport
     (`provenance.deciding_actor`)."""
+    return _fact(org, namespace, row, value(row), "derived")
+
+
+def rewrite_fact(org: str, namespace: str, row: dict[str, Any], text: str) -> MemorySetInput:
+    """The write that stores a reviewer's own `text` in place of a draft: `fact()` with
+    that text and no declared class, so the row is `asserted` as any statement of its
+    writer. The identity, key, trace and citation are the accepted draft's, so one draft
+    leaves at most one fact."""
+    return _fact(org, namespace, row, text, None)
+
+
+def _fact(
+    org: str, namespace: str, row: dict[str, Any], text: Any, source_class: str | None
+) -> MemorySetInput:
     cited = pointer(row) or {}
     write = MemorySetInput(
         org=org,
@@ -134,8 +199,8 @@ def fact(org: str, namespace: str, row: dict[str, Any]) -> MemorySetInput:
         agent=PASS_AGENT,
         memory_key=row["memory_key"],
         memory_type="semantic",
-        value=value(row),
-        source_class="derived",
+        value=text,
+        source_class=source_class,
         source_trace=f"{TRACE}{row['candidate_id']}",
         source_resource_id=str(cited.get("key") or ""),
         if_match_sha256="absent",
@@ -145,11 +210,10 @@ def fact(org: str, namespace: str, row: dict[str, Any]) -> MemorySetInput:
     return write
 
 
-async def written(write: MemorySetInput) -> bool:
-    """Whether a promotion of this draft already wrote its fact: a review that stopped
-    between the write and its decision row completes on a repeat without a second
-    write, which the `absent` precondition would refuse."""
-    head = await memory_repo.get_by_key(
+async def head(write: MemorySetInput) -> Any:
+    """The live row under the draft's key and the curator's identity, read from a
+    replica that has every write; None where the key holds none."""
+    return await memory_repo.get_by_key(
         memory_repo.Identity(org=write.org, namespace=write.namespace, agent=write.agent),
         write.memory_key,
         scope=WHOLE_NAMESPACE,
@@ -157,22 +221,55 @@ async def written(write: MemorySetInput) -> bool:
         strong=True,
         include_expired=False,
     )
+
+
+async def written(write: MemorySetInput) -> bool:
+    """Whether a promotion of this draft already wrote its fact: a review that stopped
+    between the write and its decision row completes on a repeat without a second
+    write, which the `absent` precondition would refuse."""
+    row = await head(write)
     return (
-        head is not None
-        and head.source_trace == write.source_trace
-        and served_content_sha256(head.value) == served_content_sha256(write.value)
+        row is not None
+        and row.source_trace == write.source_trace
+        and served_content_sha256(row.value) == served_content_sha256(write.value)
     )
 
 
+def left_by_review(write: MemorySetInput, row: dict[str, Any], held: Any) -> str:
+    """The id of the fact an earlier review of this pending draft left under its key,
+    which a rewrite closes the draft on with no second write: `held`, the key's live
+    row, when it carries the draft's trace. '' where the key is free or holds any other
+    row, which the write's `absent` precondition judges. A row with the draft's own
+    text is an acceptance's, and a rewrite is refused over it."""
+    if held is None or held.source_trace != write.source_trace:
+        return ""
+    if served_content_sha256(held.value) == content_sha256(row):
+        raise PreconditionFailedError(
+            "an acceptance already wrote this draft's fact; send `promote` to close it"
+        )
+    return str(held.memory_id)
+
+
+def require_same_rewrite(fact_id: str, text: str, held: Any) -> None:
+    """Refuse a repeated rewrite of a rewritten draft unless `held`, the key's live row,
+    is the fact `fact_id` the draft's record names and still holds `text`."""
+    if (
+        held is None
+        or str(held.memory_id) != fact_id
+        or served_content_sha256(held.value) != served_content_sha256(text)
+    ):
+        raise PreconditionFailedError("this draft is already rewritten")
+
+
 def require_stored(answer: MemorySetOutput) -> None:
-    """Refuse a promotion whose write stored no row under the draft's key: `memory.set`
-    merges a text a row of the namespace already states and inserts nothing, so no row
-    would carry the reviewer, the draft's trace or its pointer."""
+    """Refuse a promotion or a rewrite whose write stored no row under the draft's key:
+    `memory.set` merges a text a row of the namespace already states and inserts
+    nothing, so no row would carry the reviewer, the draft's trace or its pointer."""
     if not answer.noop:
         return
     held = f" ({answer.merged_into_key!r})" if answer.merged_into_key else ""
     raise PreconditionFailedError(
-        f"a row of this namespace{held} already states this draft's text, so no fact "
+        f"a row of this namespace{held} already states this text, so no fact "
         "was written; reject the draft"
     )
 

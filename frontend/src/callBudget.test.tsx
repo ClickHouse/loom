@@ -147,8 +147,14 @@ const BUDGET: Record<string, { render: () => JSX.Element; view: View; allow: Rec
   Memories: {
     render: () => <Recent />,
     view: "memories",
-    // The header's Guide button reads the guide once.
-    allow: { "/v1/memory.list": 1, "/v1/conflicts.list": 1, "/v1/namespace.guide_get": 1 },
+    // The header's Guide button reads the guide once; the Out of date chip's count reads the
+    // out-of-date memories once (`memory.health` with `events_only`, no scan of the rows).
+    allow: {
+      "/v1/memory.list": 1,
+      "/v1/conflicts.list": 1,
+      "/v1/namespace.guide_get": 1,
+      "/v1/memory.health": 1,
+    },
   },
   Documents: {
     render: () => <Documents />,

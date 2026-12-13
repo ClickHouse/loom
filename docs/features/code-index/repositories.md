@@ -380,9 +380,12 @@ with `kind: "code"`.
 
 `namespace.delete` keeps a repository's directory row, inactive: `namespace.browse` and
 `namespace.join` skip it, and `code.repos` lists it only to a caller who may read it. No
-ingest pass, `loom code init` or `code.repo.*` call makes it active again, an add over the
-deleted name included. An admin of the namespace reactivates it with `namespace.register`
-and `active: true`.
+ingest pass or `loom code init` makes it active again. An admin of the namespace
+reactivates it with `namespace.register` and `active: true`. Once no entry holds the name
+(`code.repo.remove`), `code.repo.add` or `code.repo.add_branch` by an admin of it registers
+it again as new, live, before it stores the entry, keeping a restriction it had, a `closed`
+rule included. A soft-deleted namespace of another kind under the name is in use to them
+(`REPO_EXISTS`).
 
 Both `namespace.register` calls send `tags` and `owner_email` as `namespace.get` returns
 them (`["code"]` and empty for a row the registry wrote). On a restricted row, each takes
@@ -391,6 +394,33 @@ the token and grant any change to its row takes
 
 A `code.repo.set_access` row wins over the configured classification and join policy
 and survives restarts. `code.refresh` (writer) and the admin ops always need a grant.
+
+## Repository groups
+
+The Repositories page lists the org's [repository groups](repository-groups.md) that hold
+a branch you read, under the repositories, each with its description and its members. A
+member you read is a chip. A member you cannot read shows its name with **Join** when its
+repository is open or **Request access** when a maintainer approves readers; either opens
+the page's join dialog, where **Join** admits you at once and **Request access** goes to a
+maintainer. A member you already asked for shows "requested". The members you cannot see
+are counted, never named.
+
+**New group** opens a dialog with a name, an optional description and every branch you
+read. A group holds 2 to 16 branches, and you must maintain each one: **Create group**
+stays unavailable while a chosen branch is one you do not maintain, and **Ask to maintain**
+beside that branch requests the maintainer role through the join dialog. When a group you
+cannot see already has the name, the dialog says so on the name field; choose another.
+
+**Edit** in a group's menu opens the same dialog with the name fixed. It keeps the members
+in their stored order, adds the branches you tick at the end, and drops the members no
+longer indexed. If someone changed the group after the page read it, the save is refused
+and the dialog says so: close it and open the group again. **Delete** asks first; the
+repositories and their indexes stay as they are. Edit and Delete need maintainer on every
+member, and the menu names the members you do not maintain.
+
+On a server without the group operations the section says that this server does not
+serve repository groups yet. The fields, limits and refusals, and `loom repo-group` for
+the same edits from a terminal, are in [repository groups](repository-groups.md).
 
 ## Failure modes
 
@@ -402,7 +432,7 @@ and survives restarts. `code.refresh` (writer) and the admin ops always need a g
 | A self-service card stays at `error`                     | read `stage_detail` in `code.repos`; a failed clone retries next pass (timeout `LOOM_CODE_BOOTSTRAP_CLONE_TIMEOUT_S`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | A private self-service repository stops fetching         | `LOOM_JWT_SECRET` was rotated; re-enter the token                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | An entry is missing from `code.repos`                    | check `loom.code.repos_config_errors`; `code.repos` lists only what the caller may read, plus permitted request-only and adoption rows with `readable: false`. To a caller who may not read it, an entry is listed only once its namespace has an active directory row and, to a caller with no grant or request there, its rule is not `closed` (a flat admin still sees a standard one); a restricted one only as [who can read](#who-can-read) says. A failed read of the directory rows or of the repository's maintainers hides such an entry, and a failed read of the caller's grants hides one listed only for the caller's own grant or request, until a later read succeeds |
-| A deleted repository namespace cannot be found or joined | `namespace.delete` keeps its directory row, inactive, and nothing the code index runs makes it active again: an admin of the namespace reactivates it with `namespace.register` ([who can read](#who-can-read))                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| A deleted repository namespace cannot be found or joined | `namespace.delete` keeps its directory row, inactive, and no ingest pass makes it active again: an admin of the namespace reactivates it with `namespace.register`, or adds the repository again once no entry holds the name ([who can read](#who-can-read))                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Revoking or lowering an admin answers busy               | a revoke on a code namespace first re-reads `loom.code_repos`, so it sees the branches added here from another process, and answers busy while that read fails; retry once the read succeeds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | A restricted branch added here has no admin              | its admins were all copies from branches added here, which the sync revokes; grant admin on one of the repository's operator entries (with none, the operator lists a branch of it in `LOOM_CODE_REPOS_JSON` first)                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | A new maintainer lacks the other branches                | the admin grant was made before this process read `loom.code_repos` (that process logs `not synced` the first time); the next admin grant or approval on a branch of the repository, or a branch added, copies it; or grant it again                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -414,3 +444,4 @@ and survives restarts. `code.refresh` (writer) and the admin ops always need a g
 - [Freshness](freshness.md) and [history and PRs](history-and-prs.md)
 - [Code index operations runbook](../../operations/code-index-operations.md)
 - [Index an org's repositories for its members](../../guides/code-index-for-an-org.md)
+- [Repository groups](repository-groups.md): named sets of an org's repositories

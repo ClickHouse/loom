@@ -33,6 +33,11 @@ and `dispute` for the underlying facts. The first applicable rule selects the st
 | Eligible current content with a matching human attestation and applicable freshness checks satisfied | `follow_if_applicable` |
 | Other served claims, including authored claims without review and process-verified claims            | `validate_lead`        |
 
+A memory nobody decided (`stage=undecided`, see
+[stage and speaker](extraction.md#stage-and-speaker)) adds `stage_undecided` after the
+rules' reasons. It changes no step: the label a printed line carries says the memory is
+no rule, and the reader asks the user before acting on it.
+
 A person or process attests to a content hash. A missing hash gives `unknown`;
 a successful read showing no verifier gives `none`. Freshness measures the source
 or code the claim describes. A fresh link alone leaves an unreviewed claim a lead.
@@ -67,7 +72,7 @@ governed, shared or saved for the whole namespace. Its `dispute` reads:
 - `unresolved`: another definition of the name says something else and nothing
   separates the two. `next_step` is `clarify_dispute`.
 - `none`: no other definition holds its names with different text, or each one that
-  does applies to another team or product or was recorded as applying too.
+  does applies to another team, product or period or was recorded as applying too.
 - `unknown`: the comparison was not made or could not prove the answer.
 
 When another definition holds one of its names with different text, the hit also
@@ -77,7 +82,7 @@ carries `use_guidance.definition_dispute`:
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `state`      | `suspected`, `alternatives`, `allowed` or `confirmed`, as [`memory.definitions.disputes`](../../concepts/identities-and-namespaces.md#definitions-that-differ) reads it. A definition in several disputes carries the worst of their states.                                                                                                                                                                                                           |
 | `names`      | The names in dispute, folded and sorted, at most eight.                                                                                                                                                                                                                                                                                                                                                                                                |
-| `applies_to` | The team or product the served definition declares.                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `applies_to` | What the served definition declares it applies to: its team, product, period (`effective_from`, `effective_to`) and `note`.                                                                                                                                                                                                                                                                                                                            |
 | `others`     | At most three other definitions, by key: `memory_key`, `memory_id`, `version`, `content_sha256` (the hash `memory.promote` and `conflicts.resolve` take as an approved hash), `actor` (who wrote it), `term`, `applies_to` and `body`, cut at 600 characters and null when it is not text or when a search that keeps [reviewed rows only](search-and-ask.md#reviewed-rows-only) finds that no person other than its writer attested its current text. |
 | `incomplete` | True when more than three other definitions hold the names, a body was cut or left out (a response carries at most twenty, and a search that keeps reviewed rows only carries none that only its writer attested), the namespace holds more definitions than were compared, or a definition changed while it was read.                                                                                                                                 |
 
@@ -150,7 +155,26 @@ A history row carries `version` (the write's nanosecond epoch), `written_at`, `v
 `confidence`, `pinned`, `expires_at`, `tombstoned_at`, `redacted_at`,
 `redaction_reason`, `content_sha256`, `agent`, `actor` and `source_class`. `created_at`
 is the row's first write and repeats on every version. `agent="*"` spans every writer of
-the key.
+the key. `content_sha256` is the hash of the value the version serves: the hash
+`memory.get` answers for it as the head, which `if_match_sha256` and a required suite's
+results take. Under the ClickHouse authority an object's stored text can hold a null
+member, an empty object, a whole float or a dotted key that the served value drops or
+renders otherwise, so the hash of that text can differ. Under the Postgres authority a
+head serves its stored text. A history row's `value` is the stored text, so for such an
+object under ClickHouse `content_sha256` is not the hash of `value`.
+
+A version whose `status` is `rejected` carries `rejection_reason`: the reason
+`memory.reject` was called with, or the one stored for a rejected proposal, which is
+the reason `memory.proposal_decide` was given, `proposal rejected` when it was given
+none, or `owner policy:` and the policy for a proposal the namespace's
+`proposal_policy` rejected. Whoever can read the key's history can read it. It is null
+on a version that is not rejected, on one `memory.reject` rejected with no reason, on
+one `memory.update_by_id` wrote with a `value`, changed or not, and on one
+`loom import-clickgap` wrote with other text over a rejected lesson. A caller's reason can
+quote the value it rejected, so [`memory.redact`](#scrubbing-history-memoryredact) clears
+the stored reason of each version it scrubs, and the history returns a reason only where
+it returns the version's text: a redacted or anonymized version and one with
+`withheld: "refused"` carry null.
 
 ```python
 from loom import Agent
@@ -162,7 +186,10 @@ async with Agent(org="acme", namespace="support", agent="auditor") as agent:
 
 Each row also says what the revision meant in time. `valid_from` is when its content
 starts to hold, and `valid_basis` says where that time came from: the stated start, the
-time the text anchors to, or the key's first write. `valid_to` is the stated end.
+time the text anchors to, or the key's first write. A revision with no stated start
+whose anchor and first write fall on or after its end held from an unknown time:
+`valid_from` is null, and `valid_basis` says where it would have come from. `valid_to`
+is the stated end.
 `retired_at` is when the retirement a revision records took effect, null on a delete
 and on a later write of a retired key, and `amend` marks a correction bounded to its own span. `held_for` is the record-time period the revision stood for:
 `start` is when it was recorded and `end` is when the next listed revision was, null
@@ -183,9 +210,11 @@ the newest revisions; the Python client raises on that answer.
 ```
 
 `loom history versions <key> --namespace <ns>` prints one line a revision with the
-period it stood for. `--diff A B` reads the two versions and prints who wrote each and
-a unified diff of their texts, or says which side is redacted or withheld. In the
-dashboard, tick **Compare** on two versions under a memory's **History**: each is read
+period it stood for and, for a rejected revision, `rejection reason:` and the reason on
+the same line; `--json` prints the answer with `rejection_reason`. `--diff A B` reads
+the two versions and prints who wrote each and a unified diff of their texts, or says
+which side is redacted or withheld. In the dashboard, a memory's **History** shows the
+reason under a rejected version. Tick **Compare** on two versions there: each is read
 by its version, and the drawer shows who wrote each, when, its source and the period it
 stood for, then the difference of the two texts, or why a side has none.
 
@@ -348,8 +377,11 @@ on every row from the token and the operation. The `source_class` values are in
 - `source_trace` and a `source_kind` derived from it, with a `source_label` in words;
 - the `source_resource_id` the writer cited;
 - the conversation `thread_id` and `thread_exists` (false when the namespace does not
-  record transcripts, when the transcript is gone, and when the caller's read scope does
-  not read it: a token narrowed to one user or one session reads none);
+  record transcripts, when the transcript is gone, when the caller's read scope does not
+  read it (a token narrowed to one user or one session reads none), when none of its
+  turns is in the caller's [session reach](../../architecture/security.md#session-reach),
+  and when the namespace directory or the thread could not be read, which `degraded` names
+  as `thread_unread`);
 - the authored links (`memory.link`) touching the row.
 
 The first rule that matches the trace names the kind. The `source` of a listed
@@ -402,6 +434,25 @@ The response counts links by scope, so a check can tell a cited fact from a loos
 one. For a conversation's exact wording, `memory.recall` searches the stored turns
 ([extraction](./extraction.md)).
 
+An item also names the recorded turn it came from. A capture may send each message's
+`msg_id`, its id in the conversation recorded under the request's `session_id`; the Claude
+Code and Codex plugins send the transcript row's id, or the turn journal's, which their
+conversation capture records the turn under. The evidence row keeps it in its metadata.
+`thread_id` is the row's `session_id` when that conversation holds a live turn in the
+caller's session reach, as `conversation.get` opens one
+([session reach](../../architecture/security.md#session-reach)), `msg_id` is the turn while
+it is live and in reach, and `recorded` says whether there is a conversation to open; it is
+null when the capture named no session (`session_id` `-`), for a `derived` item, and when
+the item's evidence row is not readable: deleted, or outside the user or session a token is
+bounded to. A token bounded below the namespace gets no link. When the namespace directory
+or the turns cannot be read, no item gets a link, the excerpts are still served, and
+`degraded` names `turn_links_unread` ([conversations](../conversations-and-sessions.md)).
+In the memory drawer's Evidence section, **Open turn** opens the replay at the turn,
+reading up to five pages of turns to reach it, and **Open session** opens the conversation
+when the turn is gone or the capture named no turn. Otherwise an item whose capture named a
+session says it is not in Conversations for the reader, in one text whether it was not
+recorded, was deleted or is out of reach.
+
 ## Lineage
 
 - `memory.consolidate` and period digests write one `derived_from` link per source into
@@ -451,8 +502,15 @@ with who verified each and when
 ([the worklist](../namespaces-and-sharing.md#the-worklist)).
 
 - An edit does not clear an attestation; it makes it `stale` until someone re-verifies.
-- `revoke=true` clears it. Re-verifying an unchanged row by the same actor is a no-op
-  (`changed=false`).
+- `revoke=true` clears it; revoking a row with no attestation writes nothing
+  (`changed=false`). Every attestation writes a version dated now, a repeat by the same
+  actor on an unchanged row too, so a "still true" after a PR merges keeps a memory that
+  names it ([memories made stale by an event](../../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
+- A row whose `expires_at` has passed answers `found=false`, as `memory.get` reads its
+  key: it takes no attestation and no revoke.
+- Without sign-in, a call with no `actor` attests as `human:you` only when it is the
+  single user's own HTTP call from this machine; otherwise (over MCP, or on a server with
+  no single user) it is refused with 422, and an agent passes `actor: "process:you"`.
 - The `human:` prefix comes from the token, so an agent cannot mark its own write human.
   The body's `actor` is read only in dev mode without auth. On a single-user server only
   this machine reaches, the one `human:` actor is `human:you`, named or by default, and
@@ -470,7 +528,7 @@ personal detail that leaked into an earlier version.
 
 | Where                                             | What happens                                                                                                                                                                                                                   |
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `loom.memory`, `loom.memory_versions`             | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `entities` and `concepts` are cleared.                                                                                                                               |
+| `loom.memory`, `loom.memory_versions`             | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared.                                                                                                           |
 | `loom.memory_embeddings`, `loom.memory_chunks`    | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                                |
 | The user's profile versions built from the memory | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                      |
 | `loom.shared`, a copy promoted from the key       | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                                |
@@ -483,6 +541,17 @@ redacted version row stays as the marker. A record that states the redacted text
 deleted whichever version of the key it was written with, the live head's aside. The
 key's other records keep every field; a conflict row that named the deleted record goes
 with it.
+
+A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed
+loses its `rejection_reason` and stays `rejected`. That holds for the version the call
+names, for the later versions of the key that copy its text and for the profile versions
+it reaches. A version with other text keeps its own reason. A version that an earlier
+build redacted still stores its reason
+([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)), until the
+redaction is made again: a repeat of `memory.redact` on the same `(memory_id, version)`
+scrubs the named version again, and each copy or profile version it reaches that is
+redacted and still stores a reason. `memory.history` returns no reason for a redacted
+version, whatever is stored.
 
 - When a decision's row was revised without a new record (`memory.update_by_id`), the
   key's active record is the one written with the older version. Redacting that version
@@ -749,6 +818,12 @@ covers the text `knowledge.get` returned and nothing the extraction did not read
 the answer's `coverage` names failed or lost parts, the original file holds content the
 review does not cover. An answer with no `content_sha256` has nothing to send, and the
 document takes no review until it is written again.
+
+When a document's text is stored again after its review and still has the reviewed
+hash, the review stays as it is and the item carries `rewritten_since_review: true`;
+the Stewardship tab marks it **Text stored again since the review**, with a link to the
+document. The next review clears the mark
+([what sets it](../../architecture/stewardship.md#text-stored-again-since-the-review)).
 
 `result` is one of:
 

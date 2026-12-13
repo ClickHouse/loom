@@ -129,7 +129,7 @@ class NamespaceFindingsHistoryOutput(BaseModel):
     )
     not_shown: list[str] = Field(
         description=(
-            "The stored keys of worklist kinds the caller's role may not list: named, and "
-            "in no other list or map of the answer."
+            "The stored keys of worklist kinds whose count the caller is not shown: named, "
+            "and in no other list or map of the answer."
         )
     )

@@ -34,6 +34,17 @@
 // what the session's slow shell calls took (lib/command-cost.mjs), both
 // under the same switches.
 //
+// A window keeps only what may leave (lib/session-switches.mjs): no turn of
+// an off-the-record span and no switch line. A session that is off hands
+// nothing off, and one that ever went off sends no repository rows and no
+// change record, which read the whole session.
+//
+// With capture review on (lib/capture-review.mjs) a window carries `proposed`,
+// so in a namespace that is the token's own its memories wait for the
+// developer's OK, and `expire_offered_before` once some were offered to them.
+// The switch and the cached ownership are read at each window, so turning
+// review on, or a token that acts as the developer, holds the next window.
+//
 // Off-switch: LOOM_SESSION_MEMORY=off. LOOM_SESSION_MEMORY_EVERY_TURNS (40)
 // and LOOM_SESSION_MEMORY_IDLE_MINUTES (30) set when a Stop hands off; 0 turns
 // that rule off. Needs a writer token; fire-and-forget through the detached
@@ -47,10 +58,12 @@ import {
   planeEnabled,
   readStdinJson,
   resolveScope,
+  resolveServerUrl,
   resolveToken,
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { captureFields, entryKey, readEntry, tokenId } from "../lib/capture-review.mjs";
 import { commandsPost, endCommands } from "../lib/command-cost.mjs";
 import { endFlags, flagsPost } from "../lib/command-flags.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
@@ -68,8 +81,9 @@ import { sessionStart } from "../lib/test-gate.mjs";
 import { testReportOn } from "../lib/test-report.mjs";
 import { editedFiles } from "../lib/working-memory.mjs";
 import { recalledStashPath } from "../lib/run-hook.mjs";
+import { keptObjs, keptTurns, noteLineSpans, offView, personRow } from "../lib/session-switches.mjs";
 import { completeLines, fileSize, parseLines, readRange, readTail } from "../lib/transcript.mjs";
-import { readCursor, removeFile, sessionStatePath, writeCursor } from "../lib/tmp-state.mjs";
+import { readCursor, readJsonFile, removeFile, sessionStatePath, writeCursor } from "../lib/tmp-state.mjs";
 import { journalTurns, readJournal, rowsSince } from "../lib/turn-journal.mjs";
 
 const EVENTS = ["PreCompact", "Stop", "SessionEnd"];
@@ -94,7 +108,7 @@ function writtenAt(file) {
  *  MAX_TRANSCRIPT_BYTES of the file are read. A client whose transcript holds
  *  no row this script reads (it names none, or one in a shape of its own) is
  *  read from the turn journal, whose cursor is a row index. */
-function windowSince(transcript, sessionId, from) {
+function windowSince(transcript, sessionId, from, view) {
   const size = transcript ? fileSize(transcript) : 0;
   const floor = Math.max(0, size - MAX_TRANSCRIPT_BYTES);
   const start = from <= size ? from : 0;
@@ -105,22 +119,31 @@ function windowSince(transcript, sessionId, from) {
   const objs = parsed(fresh);
   if (readsAsTranscript(objs)) {
     return {
-      turns: transcriptTurns(objs),
+      turns: transcriptTurns(keptObjs(objs, view)),
+      // The turns a switch line is looked for in: the person's rows only.
+      all: transcriptTurns(objs.filter(personRow)),
       next: fresh[fresh.length - 1].end,
       session: () => {
-        const prior = start > floor ? parsed(rows(floor, start, floor > 0)) : [];
-        return { before: transcriptTurns(prior), objs: [...prior, ...objs] };
+        const prior = start > floor ? keptObjs(parsed(rows(floor, start, floor > 0)), view) : [];
+        return { before: transcriptTurns(prior), objs: [...prior, ...keptObjs(objs, view)] };
       },
     };
   }
   const journal = readJournal(sessionId);
-  const after = rowsSince(journal, from);
+  const after = journalTurns(rowsSince(journal, from), sessionId);
   return {
-    turns: journalTurns(after),
-    next: after.length ? after[after.length - 1].i + 1 : from,
+    turns: keptTurns(after, view),
+    all: after,
+    next: after.length ? journal.at(-1).i + 1 : from,
     session: () => ({
-      before: journalTurns(journal.filter((r) => r.i < from)),
-      objs: size ? parseLines(readTail(transcript, MAX_TRANSCRIPT_BYTES)) : [],
+      before: keptTurns(
+        journalTurns(
+          journal.filter((r) => r.i < from),
+          sessionId,
+        ),
+        view,
+      ),
+      objs: size ? keptObjs(parseLines(readTail(transcript, MAX_TRANSCRIPT_BYTES)), view) : [],
     }),
   };
 }
@@ -141,6 +164,7 @@ async function main() {
   const payload = await readStdinJson();
   const sid = payload.session_id || "";
   const ends = event === "SessionEnd";
+  const view = offView(payload);
   // This hook removes the capture hook's recalled stash and its own cursor when
   // the session ends. The turn journal stays: the other
   // SessionEnd hooks run alongside this one and read it too; SessionStart sweeps
@@ -152,16 +176,17 @@ async function main() {
     removeFile(recalledStashPath(sid));
     removeFile(cursorFile);
   }
-  const stores = planeEnabled("memory") && envSwitch("LOOM_SESSION_MEMORY", true) && resolveToken();
+  const stores = !view.off && planeEnabled("memory") && envSwitch("LOOM_SESSION_MEMORY", true) && resolveToken();
   // Read for a session that stores, and removed for every session.
-  const cost = ends && stores && testReportOn() ? costPost(sid, payload.cwd) : null;
-  const flags = ends && stores && testReportOn() ? flagsPost(sid) : null;
-  const commands = ends && stores && testReportOn() ? commandsPost(sid) : null;
+  const repoRows = ends && stores && testReportOn() && !view.everOff;
+  const cost = repoRows ? costPost(sid, payload.cwd) : null;
+  const flags = repoRows ? flagsPost(sid) : null;
+  const commands = repoRows ? commandsPost(sid) : null;
   if (ends) endCost(sid);
   if (ends) endFlags(sid);
   if (ends) endCommands(sid);
   if (stores) {
-    const window = await handOff(event, payload, from, handedOffAt);
+    const window = await handOff(event, payload, from, handedOffAt, view);
     if (ends) {
       const posts = [window && window.post, cost, flags, commands].filter(Boolean);
       // Spawn failure: nothing is lost that the next session cannot say again.
@@ -177,11 +202,13 @@ async function main() {
  *  once they are sent, `{ post, next }`; or none, and the cursor stays, so the
  *  turns join the next window: no turn follows the cursor, a Stop's window is
  *  not due, or the window has too little to extract. */
-async function handOff(event, payload, from, handedOffAt) {
+async function handOff(event, payload, from, handedOffAt, view) {
   // With both rules off no Stop hands off: the transcript is not read for it.
   if (event === "Stop" && !EVERY_TURNS && !IDLE_MINUTES) return;
   const transcript = payload.transcript_path || "";
-  const window = windowSince(transcript, payload.session_id, from);
+  const window = windowSince(transcript, payload.session_id, from, view);
+  // A switch line the prompt hook did not see holds for later windows too.
+  noteLineSpans(payload.session_id, window.all, view);
   if (!window.turns.length) return;
   if (event === "Stop") {
     // The last hand-off is the cursor's last write, or the session's first
@@ -191,11 +218,21 @@ async function handOff(event, payload, from, handedOffAt) {
   }
   const { before, objs } = window.session();
   const echoes = sessionToolEchoes(objs);
-  const opts = { echoes, before };
-  const body = sessionMemoryBody(resolveScope(payload.cwd), payload, window.turns, opts);
+  const scope = resolveScope(payload.cwd);
+  const opts = { echoes, before, review: reviewFields(scope, payload.session_id) };
+  const body = sessionMemoryBody(scope, payload, window.turns, opts);
   if (!body) return;
-  if (event === "SessionEnd") await addChange(body, payload, transcript, objs);
+  if (event === "SessionEnd" && !view.everOff) await addChange(body, payload, transcript, objs);
   return { post: { op: "memory.set_from_messages", body }, next: window.next };
+}
+
+/** Capture review's fields for this window: the switch, and this token's
+ *  cached ownership of the namespace, read now; the session's start from the
+ *  state its SessionStart wrote (0 without one). */
+function reviewFields(scope, sessionId) {
+  const startedAt = Number(readJsonFile(sessionStatePath("capreview", sessionId)).started_at) || 0;
+  const entry = readEntry(entryKey(resolveServerUrl(), scope.org, scope.namespace));
+  return captureFields(entry, { sessionId, startedAt, digest: tokenId(resolveToken()) });
 }
 
 /** What the session changed in its checkout, for its fix record: asked of git

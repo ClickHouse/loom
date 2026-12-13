@@ -72,7 +72,7 @@ function at(search: string) {
 
 async function score(text = "deploy") {
   fireEvent.change(screen.getByLabelText("Recall query"), { target: { value: text } });
-  return screen.findByRole("table", { name: "Recall scores" }, { timeout: 3000 });
+  return screen.findByRole("table", { name: "Recall scores" });
 }
 
 describe("Recall at another time", () => {
@@ -258,9 +258,7 @@ describe("Recall at another time", () => {
     at("?known_as_of=2030-01-01T09:00:00Z");
     render(<RecallLab />);
     fireEvent.change(screen.getByLabelText("Recall query"), { target: { value: "deploy" } });
-    expect(
-      await screen.findByText(/The server did not answer for the time asked/, {}, { timeout: 3000 }),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/The server did not answer for the time asked/)).toBeInTheDocument();
     expect(screen.queryByRole("table", { name: "Recall scores" })).not.toBeInTheDocument();
     expect(screen.queryByText("todays/row")).not.toBeInTheDocument();
   });
@@ -272,7 +270,7 @@ describe("Recall at another time", () => {
     fireEvent.click(screen.getByRole("button", { name: "Today" }));
     // The rows of then go at once: none reads as a row of today.
     expect(screen.queryByText("by meaning")).not.toBeInTheDocument();
-    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(2));
     const [, , opts] = vi.mocked(searchMemory).mock.calls[1] ?? [];
     expect(opts?.known_as_of).toBeUndefined();
     expect(opts).toMatchObject({ explain: true });

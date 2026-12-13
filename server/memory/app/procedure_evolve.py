@@ -19,6 +19,8 @@ from server.memory.api.models_procedure import (
     ProcedureReviseOutput,
 )
 from server.memory.app.procedure import _load_procedure_value, _procedure_memory_key
+from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
+from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
 
 if TYPE_CHECKING:
     from server.memory.domain.procedure_graph import ProcedureGraph
@@ -232,6 +234,12 @@ async def _rmw_procedure(
     race. We read the row + its content hash, apply `mutate`, and write back
     with `if_match_sha256`; a stale read makes the precondition fail, and we
     re-read and retry with backoff until it converges. Returns (version, value).
+    A write that loses every attempt raises the retryable 503 `ADMISSION_CONTENDED`.
+    Under the Postgres memory authority a write that gives up before its commit raises
+    the same, at once; a contention raised after the commit is raised as it came.
+    The write goes to the row the read found, under the agent, user and session that
+    hold it: the read reaches the same user's row under another agent or session, and
+    the precondition is checked where the write lands.
     `trace` is the server's own `source_trace` of the version written, '' for none.
     """
     import asyncio
@@ -242,7 +250,7 @@ async def _rmw_procedure(
 
     last: Exception | None = None
     for attempt in range(attempts):
-        value, sha = await _load_procedure_value(
+        value, sha, stored = await _load_procedure_value(
             org,
             namespace,
             agent,
@@ -251,6 +259,8 @@ async def _rmw_procedure(
             memory_key,
         )
         new_value = mutate(value)
+        # `stored` is set past the model's validation, which reads an empty user or
+        # session as `-`: a row held under the empty string is written back there.
         write = MemorySetInput(
             org=org,
             namespace=namespace,
@@ -259,14 +269,20 @@ async def _rmw_procedure(
             session_id=session_id,
             memory_key=memory_key,
             value=new_value,
-            memory_type="procedural",
+            memory_type=PROCEDURAL_TYPE,
             tags=["procedure", *list(new_value.get("tags", []))],
             if_match_sha256=sha,
-        )
+        ).model_copy(update=stored)
         write._trace = trace
         try:
             result = await handle_memory_set(write)
             return int(result.version), new_value
+        except ContendedBeforeCommitError as e:
+            # It stored no version and neither caller writes before this helper, so the
+            # same call can be sent again. No further attempt here: the rounds and the
+            # deadline bound how long a namespace's admissions queue.
+            e.extra["retryable"] = True
+            raise
         except HTTPException as e:
             code = ""
             if isinstance(e.detail, dict):
@@ -275,9 +291,11 @@ async def _rmw_procedure(
                 raise
             last = e
             await asyncio.sleep(0.25 * (attempt + 1))
-    raise RuntimeError(
-        f"procedure {memory_key!r} write lost to contention after {attempts} attempts"
-    ) from last
+    contended = AdmissionContendedError(f"procedure {memory_key!r} kept changing during this write")
+    # No attempt stored a version and neither caller writes before this helper, so the
+    # same call can be sent again, on an op that is not idempotent too.
+    contended.extra["retryable"] = True
+    raise contended from last
 
 
 MAX_AGENTS_TRACKED = 32
@@ -348,7 +366,7 @@ async def _evolve_ledger(
     by_revision: dict[int, tuple[int, int]] | None = None
     cost_by_revision: dict[int, dict[str, float]] | None = None
     cost_pool: list[int] | None = None
-    probe, _ = await _load_procedure_value(
+    probe, _, _ = await _load_procedure_value(
         input.org,
         input.namespace,
         input.agent,
@@ -780,7 +798,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
     from_org = input.from_org or input.org
     caller = await _assert_can_read_namespace(from_org, input.from_namespace)
 
-    source, _ = await _load_procedure_value(
+    source, _, _ = await _load_procedure_value(
         from_org,
         input.from_namespace,
         "*",
@@ -852,7 +870,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
             session_id=input.session_id,
             memory_key=target_key,
             value=value,
-            memory_type="procedural",
+            memory_type=PROCEDURAL_TYPE,
             tags=["procedure", *value["tags"]],
         )
     )

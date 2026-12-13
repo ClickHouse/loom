@@ -172,10 +172,15 @@ def test_an_unusable_row_is_skipped_and_the_rest_adopted() -> None:
                 ("ns", "memory"): {"capacity": 2, "rate": 1},
                 ("bad", "memory"): "3x",
                 ("zero", "memory"): {"capacity": 0, "rate": 1},
+                ("half", "memory"): {"capacity": 0.5, "rate": 1},
             }
         }
     )
-    assert lim._ns_overrides == {("ns", "memory"): Limit(2.0, 1.0)}
+    # Below the one token a call costs, a capacity is raised to it, not dropped.
+    assert lim._ns_overrides == {
+        ("ns", "memory"): Limit(2.0, 1.0),
+        ("half", "memory"): Limit(1.0, 1.0),
+    }
 
 
 def test_a_read_that_began_before_this_processs_write_keeps_the_write() -> None:
@@ -248,12 +253,14 @@ def test_an_override_on_a_live_bucket_is_the_replica_share(monkeypatch: pytest.M
 
     monkeypatch.setattr(settings, "replica_count", 4)
     lim = Limiter(clock=lambda: 0.0)
+    key = ("o", "ns", "memory.read")
     lim.check("ns", "memory.get", org="o")  # a live bucket
     lim.adopt({ro.RATELIMIT_NAMESPACE: {("ns", "memory.read"): {"capacity": 40, "rate": 4}}})
-    live = lim.check("ns", "memory.get", org="o").limit
+    live = lim._ns_buckets[key]
     lim.reset()
-    fresh = lim.check("ns", "memory.get", org="o").limit
-    assert live == fresh == 10
+    lim.check("ns", "memory.get", org="o")
+    fresh = lim._ns_buckets[key]
+    assert (live.capacity, live.rate) == (fresh.capacity, fresh.rate) == (40, 1)
 
 
 def test_an_unchanged_override_leaves_the_live_bucket_as_it_is() -> None:

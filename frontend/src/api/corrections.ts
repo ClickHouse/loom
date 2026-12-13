@@ -1,5 +1,5 @@
 // The correction clients, imported from here rather than through the `api.ts` barrel: only
-// the Review queue's Corrections tab calls them.
+// the Review queue's Corrections tab and the worklist card's read call them.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 

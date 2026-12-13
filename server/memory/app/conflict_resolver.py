@@ -27,7 +27,8 @@ from server.llm.fake import FakeLLMClient
 from server.memory.app import intent_marks
 from server.memory.app.projection_errors import ProjectionScope
 from server.memory.domain import conflict_resolution as cr
-from server.memory.domain.conflicts import ConflictPeer
+from server.memory.domain import fact_scope, memory_stage
+from server.memory.domain.conflicts import conflict_peer
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import subject_of
@@ -205,20 +206,6 @@ def _holds(row: Any, namespace: str, sha: str) -> bool:
     )
 
 
-def _conflict_peer(row: Any) -> ConflictPeer:
-    return ConflictPeer(
-        memory_id=str(row.memory_id),
-        memory_key=str(row.memory_key),
-        similarity=1.0,
-        pinned=bool(row.pinned),
-        canonical="",
-        agent=str(row.agent),
-        user_id=str(row.user_id),
-        session_id=str(row.session_id),
-        run_id=str(getattr(row, "run_id", "-") or "-"),
-    )
-
-
 def _field(r: Any, name: str) -> Any:
     return r.get(name) if isinstance(r, Mapping) else getattr(r, name, None)
 
@@ -300,7 +287,7 @@ async def _retire(
         namespace=namespace,
         new_memory_id=str(winner.memory_id),
         new_memory_key=str(winner.memory_key),
-        refined_peers=[_conflict_peer(loser)],
+        refined_peers=[conflict_peer(loser)],
         record_into=into,
         expected_sha256=str(winner.content_sha256 or ""),
         skip_peer=lambda row: str(row.content_sha256 or "") != loser_sha,
@@ -761,6 +748,13 @@ async def resolve_row(
         # it was queued (its dead flags are released above, as for any row).
         await queue.stamp_judged(q)
         return None
+    # An undecided row disputes nothing: with no flag it is owed nothing (N-1 marked it),
+    # and with one it is judged against its flagged peers alone, so a flag set before is
+    # still judged and no new pair is.
+    undecided = memory_stage.row_stage(row) == "undecided"
+    if undecided and not row.conflict_with:
+        await queue.stamp_judged(q)
+        return None
     flagged = frozenset(str(x) for x in row.conflict_with)
     cluster = await queue.cluster_peers(
         q,
@@ -768,6 +762,8 @@ async def resolve_row(
         limit=int(settings.memory_conflict_resolver_max_peers),
         prefer=flagged,
         shown=shown,
+        only_flagged=undecided,
+        scope_id=fact_scope.scope_id(row.tags, row.session_id),
     )
     # A peer the Postgres authority no longer serves at the version read is never sent; an
     # unflagged one is left out of this judgement, a flagged one holds the row back.

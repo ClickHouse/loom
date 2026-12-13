@@ -810,6 +810,21 @@ async def test_an_active_vector_still_carrying_invalid_at_is_rewritten() -> None
 
 
 @pytest.mark.asyncio
+async def test_a_carried_column_rewrites_a_vector_whose_status_already_matches() -> None:
+    """A keep changes a capture's tags, which a search filters on. Fails when a vector with
+    the old tags is skipped as mirrored, or one with the new tags is written again."""
+    ch = _RMTCH()
+    ch.emb.append(dict(_LIVE))
+    head = {**_LIVE, "tags": ["t", "source_role:user"]}
+    head.pop("version")
+    assert await M.mirror_status_to_embeddings([head], ch=ch) == 0, "status alone matches"
+    assert await M.mirror_status_to_embeddings([head], ch=ch, carry=("tags",)) == 1
+    (live,) = ch.live_emb()
+    assert live["tags"] == ["t", "source_role:user"]
+    assert await M.mirror_status_to_embeddings([head], ch=ch, carry=("tags",)) == 0
+
+
+@pytest.mark.asyncio
 async def test_an_explicit_version_override_is_kept() -> None:
     ch = _CH([dict(_LIVE)])
     await M.reemit_embedding_rows_for_key(*_KEY, ch=ch, tombstoned_at=datetime.now(), version=99)

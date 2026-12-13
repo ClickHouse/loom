@@ -244,7 +244,6 @@ def test_the_mentor_skill_names_only_ops_the_server_serves() -> None:
     an op of the row for facts that disagree refused by `loom_op`, leaves the agent
     with a refusal where the skill promised an answer."""
     from server.operations.registry import OPERATIONS_BY_NAME
-    from server.transport import mcp_op
 
     groups = {name.split(".")[0] for name in OPERATIONS_BY_NAME}
     named: dict[str, set[str]] = {}
@@ -263,18 +262,65 @@ def test_the_mentor_skill_names_only_ops_the_server_serves() -> None:
         ("conflicts.resolve", "coding"),
     ):
         assert name in named["reference.md"]
-        call = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": mcp_op.LOOM_OP_TOOL_NAME,
-                "arguments": {"op": name, "arguments": {}},
-            },
+        _assert_loom_op_routes(name, toolset)
+
+
+def _assert_loom_op_routes(name: str, toolset: str) -> None:
+    """`loom_op` on a connection of `toolset` hands the call to the op named `name`."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_op
+
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": mcp_op.LOOM_OP_TOOL_NAME,
+            "arguments": {"op": name, "arguments": {}},
+        },
+    }
+    rewritten, refusal = mcp_op.route(call, toolset=toolset, auth=None)
+    assert refusal is None, refusal
+    assert rewritten["params"]["name"] == OPERATIONS_BY_NAME[name].mcp_tool_name
+
+
+def test_the_mentor_skill_names_the_correction_ops() -> None:
+    """The correction ops are experimental, so no tool listing shows them: this text is
+    how an agent learns of them. Fails when the mentor reference lacks one of the three
+    calls an investigation makes or `loom_op` refuses one on the plugins' connection,
+    and when the reference or the guide `mentor.guide` serves names a correction op MCP
+    hides: a person accepts a plan, and a session told the op's name is sent into a
+    refusal."""
+    from server.core.paths import AGENT_GUIDE_DIR
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_op
+
+    family = "knowledge.corrections."
+    groups = {name.split(".")[0] for name in OPERATIONS_BY_NAME}
+    texts = {
+        "loom-mentor/reference.md": MENTOR_SKILL / "reference.md",
+        "skills/loom/SKILL.md": AGENT_GUIDE_DIR / "SKILL.md",
+        "skills/loom/reference.md": AGENT_GUIDE_DIR / "reference.md",
+    }
+    named = {
+        where: {
+            m.name
+            for m in operation_mentions(path.read_text(), groups)
+            if m.kind == "op" and m.name.startswith(family)
         }
-        rewritten, refusal = mcp_op.route(call, toolset=toolset, auth=None)
-        assert refusal is None, refusal
-        assert rewritten["params"]["name"] == OPERATIONS_BY_NAME[name].mcp_tool_name
+        for where, path in texts.items()
+    }
+    steps = {family + step for step in ("open", "checkpoint", "close")}
+    lacking = steps - named["loom-mentor/reference.md"]
+    assert not lacking, f"loom-mentor/reference.md does not name {sorted(lacking)}"
+    for name in sorted(steps):
+        _assert_loom_op_routes(name, "coding")
+    for where, ops in named.items():
+        assert ops, f"{where} names no correction op"
+        hidden = sorted(op for op in ops if mcp_op.is_hidden(op))
+        assert not hidden, f"{where} names a correction op kept off MCP: {hidden}"
+    # The row says an admin accepts outside MCP: the server keeps that op off it.
+    assert mcp_op.is_hidden(family + "apply")
 
 
 def _matches(rule: str, command: str, strip_env: bool = True) -> bool:

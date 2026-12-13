@@ -308,6 +308,12 @@ class MemoryAskOutput(BaseModel):
     # Citations: the memory_keys the answer drew on (all recalled keys in
     # retrieval_only mode).
     memory_keys: list[str] = Field(default_factory=list)
+    # The version of each key of `memory_keys`, in the same order, as decimal text: the
+    # version this answer's read receipt records for the row, which can differ from the
+    # `version` its hit in `results` prints. "0" when the answer holds no row version
+    # for the key (cited from a passage of the row, or a row of another namespace).
+    # Send it beside the key in run.complete's `used_versions`.
+    memory_key_versions: list[str] = Field(default_factory=list)
     # The raw retrieved memories, so callers still see the sources.
     results: list[_MemorySearchHit] = Field(default_factory=list)
     # The sessions the cited memories were written under: the `session_id` of every hit

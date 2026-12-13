@@ -2612,3 +2612,43 @@ async def test_get_of_a_ten_item_plan_makes_one_check_call(team: _Team) -> None:
         # One check: per namespace, one read of the documents' heads and one of their text.
         assert len(statements) == 2 * len(spaces), statements
         assert sum("content.size" in s for s in statements) == len(spaces)
+
+
+async def test_a_service_accounts_plan_is_judged_where_review_is_required(team: _Team) -> None:
+    """In a namespace whose review rule is on, a service account's own write over a fact
+    is refused, and a correction plan is the way through. Fails when the plan's dry run
+    meets that refusal, so a service account can submit no plan there, or when the
+    submission changes the fact."""
+    ann, admin = team.token("ann", "writer"), team.token("ann", "admin")
+    bot = team.mint(
+        org=team.org,
+        namespaces=[team.ns],
+        roles=["writer"],
+        subject=team.name("bot"),
+        is_service_account=True,
+    )
+    fact, document = await _fact(team, ann), await _handbook(team, ann)
+    await team.call(admin, "namespace.register", owner_email="owner@example.com")
+    # The rule, as a person's turn-on stores it on a server that requires sign-in.
+    await get_client().execute(
+        "INSERT INTO loom.namespaces SELECT * REPLACE ('independent' AS review_policy, "
+        "updated_at + INTERVAL 1 SECOND AS updated_at) FROM loom.namespaces FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        params={"org": team.org, "ns": team.ns},
+        settings={"async_insert": 0, "wait_for_async_insert": 1},
+    )
+    assert (await team.call(ann, "namespace.get"))["review_policy"] == "independent"
+
+    direct = await team.send(
+        bot, "memory.set", agent="cli", memory_key="pricing/plan", value="The plan is $12 a month."
+    )
+    assert _refused(direct)[:2] == (409, "KEY_HOLDS_FACT"), direct.text
+    assert "knowledge.corrections.open" in direct.json()["detail"]["message"]
+
+    cid = await _opened(team, bot, [f"memory:{fact['memory_id']}"])
+    got = await _submit(team, bot, cid, [_revise(fact, citations=[_cite(document)])])
+    assert got.status_code == 200, got.text
+    served = got.json()["correction"]
+    state = ("state", "result", "plan_state", "plan_items", "applied_items")
+    assert tuple(served[f] for f in state) == ("closed", "awaiting_review", "awaiting_review", 1, 0)
+    assert await team.call(ann, "memory.get", agent="cli", memory_key="pricing/plan") == fact

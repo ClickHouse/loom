@@ -16,7 +16,8 @@ import pytest
 
 from server.memory.api.models_for_file import MemoryForFileInput
 from server.memory.app import for_file as mff
-from server.memory.domain import code_change
+from server.memory.domain import code_change, served_label
+from server.memory.domain.fact_scope import ServeLine
 
 
 class _CH:
@@ -262,7 +263,7 @@ async def test_a_hot_files_links_are_bound_in_slices_and_the_best_of_all_are_kep
         return linked
 
     task = asyncio.ensure_future(links())
-    rows = await mff._rows_for(request, "ns", "src/a.cpp", [], task)
+    rows = await mff._rows_for(request, "ns", "src/a.cpp", [], task, line=ServeLine())
     assert file_scans == 1  # the files match runs once, not once per slice
     assert len(bound) > 1 and sorted(m for part in bound for m in part) == sorted(linked)
     assert [r["memory_key"] for r in rows] == ["named", f"k{len(bound)}", f"k{len(bound) - 1}"]
@@ -577,7 +578,7 @@ def test_a_more_line_from_a_constraint_left_out_by_its_sentence_fits_the_budget(
     newer = _superseding(
         "rules/new", older, "n" * 100, "me", tags=["constraint"], code_state="moved"
     )
-    line = len(mff._row_line(newer, _NOW, "me")) + 1
+    line = len(mff._row_line(newer, _NOW, "me", mff._stage_of(newer))) + 1
     assert line <= 200 < line + len(_INDEXED) + 1
     header = "Loom: 3 memories anchored to src/a.cpp — read before editing:"
     used = len(header) + len("- notes/old: Keep 32.") + 1
@@ -1820,8 +1821,343 @@ async def test_a_failed_extra_namespace_read_is_dropped_and_named(
     monkeypatch.setattr(mff, "_rows_for", rows_for)
     request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
     with degradations.unit():
-        rows, skipped, _dropped = await mff._merged_rows(request, "src/a.cpp")
+        rows, skipped, _dropped = await mff._merged_rows(request, "src/a.cpp", line=ServeLine())
         assert degradations.current() == [
             "memory.for_file: other_namespaces_dropped (TimeoutError)"
         ]
     assert [r["memory_key"] for r in rows] == ["style"] and not skipped
+
+
+# --- undecided rows -------------------------------------------------------------
+
+_ASSISTANT = ["source:claude-code", "source_role:assistant"]
+_IDEA = "Move CI caching to a Redis sidecar — floated by the assistant; the user said maybe later"
+_HEAD = "Loom: 1 memory anchored to src/a.cpp — read before editing:"
+
+
+def _idea(key: str = "ci_cache_redis_sidecar", **over: Any) -> dict[str, Any]:
+    """The Redis-sidecar idea a coding session floated, as `loom.memory` holds it."""
+    tags = [*_ASSISTANT, "decision", "decision:proposed"]
+    fields = {"memory_type": "decision", "tags": tags, "source_resource_id": ""}
+    return _row(key, json.dumps(_IDEA), **(fields | over))
+
+
+def test_an_own_undecided_row_is_labelled_under_the_legend() -> None:
+    text, _, _ = mff.render_block("src/a.cpp", [_idea()], 10_000, home="me", now=_NOW)
+    assert text.splitlines() == [
+        _HEAD,
+        served_label.legend(["(undecided, said=assistant)"]),
+        # the label says what it is, so no `[decision]` marker
+        f"- ci_cache_redis_sidecar: (undecided, said=assistant) {_IDEA}",
+    ]
+
+
+def test_a_team_undecided_row_names_whose_session_saved_it() -> None:
+    team = _idea(namespace="code-repo", actor="human:dana", updated_at=datetime(2026, 9, 22, 12))
+    lines = _lines([team])
+    assert lines[1] == served_label.legend(["(undecided, said=assistant)"], writer_shown=True)
+    assert lines[2] == (
+        f"- Team memory (by dana, 3 days ago): (undecided, said=assistant) {_IDEA}"
+        " [id: ci_cache_redis_sidecar]"
+    )
+
+
+def test_team_head_for_labelled_rows() -> None:
+    team = {"namespace": "code-repo", "actor": "human:dana"}
+    rows = [
+        _idea("a", **team, memory_type="preference", tags=_ASSISTANT),
+        _idea("b", **team),
+        _idea("c", **team, pinned=True),
+        _idea(
+            "d", **team, memory_type="preference", tags=["source:claude-code", "source_role:user"]
+        ),
+    ]
+    heads = {line.split(" (")[0] for line in _lines(rows) if line.startswith("- ")}
+    by_key = {
+        line.rsplit("[id: ", 1)[1].rstrip("]"): line.split(" (")[0]
+        for line in _lines(rows)
+        if "[id: " in line
+    }
+    assert heads >= {"- Team memory", "- Decision", "- Team rule"}
+    assert by_key == {
+        "a": "- Team memory",
+        "b": "- Team memory",
+        "c": "- Decision",
+        "d": "- Team rule",
+    }
+
+
+def test_a_pinned_idea_prints_the_option_alone() -> None:
+    lines = _lines([_idea(pinned=True)])
+    assert (
+        lines[1]
+        == "- ci_cache_redis_sidecar [decision] (pinned): Move CI caching to a Redis sidecar"
+    )
+
+
+def test_a_decided_value_opening_with_a_quote_loses_only_its_hedge() -> None:
+    """Fails when the block reads a decided row's text as JSON a second time: a value that
+    opens with a quoted phrase would then keep its hedge."""
+    value = '"pnpm" for every package — floated by the assistant'
+    pinned = _row(
+        "ci_cache_redis_sidecar",
+        json.dumps(value),
+        memory_type="preference",
+        tags=_ASSISTANT,
+        pinned=True,
+    )
+    assert _lines([pinned])[1] == '- ci_cache_redis_sidecar (pinned): "pnpm" for every package'
+
+
+def test_attested_row_reads_verification() -> None:
+    # The block prints served hits, which hold `verification` and no attestation columns.
+    row = _idea(memory_type="preference", tags=_ASSISTANT, verification="human")
+    lines = _lines([row])
+    assert len(lines) == 2 and "undecided" not in lines[1]
+
+
+def test_labelled_rows_stay_inside_the_budget() -> None:
+    own = [_row(f"k{i}", json.dumps("r" * (20 + 37 * i % 200)), memory_type="preference",
+                tags=_ASSISTANT) for i in range(6)]  # fmt: skip
+    team = [
+        _row(
+            f"t{i}",
+            json.dumps("t" * 60),
+            memory_type="preference",
+            tags=_ASSISTANT,
+            namespace="team",
+            actor="human:dana",
+        )  # fmt: skip
+        for i in range(3)
+    ]
+    plain = [_row(f"p{i}", json.dumps("p" * 40)) for i in range(3)]
+    # A block of team rows needs room for its removal footer first, labelled or not.
+    for hits, least in (([*plain, *own], 50), ([*plain, *team, *own], 100)):
+        for budget in range(least, 700):
+            text, tokens, truncated = mff.render_block("src/a.cpp", hits, budget, home="me")
+            assert len(text) <= budget * mff.CHARS_PER_TOKEN and tokens <= budget, budget
+            assert truncated is any(line.startswith("- … ") for line in text.splitlines())
+
+
+@pytest.mark.asyncio
+async def test_listing_rows_leave_out_undecided(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [_idea("idea"), _row("rule", json.dumps("Keep 32."), tags=["source_role:user"])]
+
+    async def _merged(*_a: Any, **_k: Any) -> tuple[list[dict[str, Any]], bool, int]:
+        return [dict(r) for r in rows], False, 0
+
+    async def _states(_org: str, found: list[dict[str, Any]]) -> list[str]:
+        return ["unknown"] * len(found)
+
+    monkeypatch.setattr(mff, "_merged_rows", _merged)
+    monkeypatch.setattr(mff, "guidance_code_states", _states)
+    monkeypatch.setattr(mff, "guidance_source_states", _states)
+    listed, _ = await mff.listing_rows(
+        MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
+    )
+    assert [r["memory_key"] for r in listed] == ["rule"]
+
+
+@pytest.mark.asyncio
+async def test_a_labelled_row_guidance_says_undecided(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _states(_org: str, found: list[dict[str, Any]]) -> list[str]:
+        return ["unknown"] * len(found)
+
+    monkeypatch.setattr(mff, "guidance_code_states", _states)
+    monkeypatch.setattr(mff, "guidance_source_states", _states)
+    rows = [_idea("idea"), _row("rule", json.dumps("Keep 32."))]
+    await mff.guided_file_rows("o", rows)
+    assert "stage_undecided" in rows[0]["use_guidance"].reasons
+    assert "stage_undecided" not in rows[1]["use_guidance"].reasons
+
+
+# --- out-of-date rows ---------------------------------------------------------------------
+
+_MERGED = {"ref": "#12", "kind": "pr", "state": "merged", "at": "2026-12-09T10:00:00Z"}
+_OUT_OF_DATE = "(out of date: PR #12 merged 2026-12-09)"
+
+
+def _flag(writer: str = "") -> Any:
+    from server.memory.domain.event_refs import EventFlag
+
+    return EventFlag.model_validate({**_MERGED, "cue": "waiting", "writer": writer})
+
+
+def _sign_in(monkeypatch: pytest.MonkeyPatch, *, on: bool = True) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "auth_required", on)
+    monkeypatch.setattr(settings, "identity_provider", "gateway" if on else "single-user")
+
+
+def _flags_by_key(monkeypatch: pytest.MonkeyPatch, flags: dict[str, Any]) -> None:
+    """The event read flags the rows under these keys, as `guidance_event_flags` hands
+    them back; every other row is not out of date. The code and source reads know
+    nothing."""
+
+    async def event_flags(_org: str, rows: list[dict[str, Any]]) -> list[Any]:
+        return [flags.get(r["memory_key"]) for r in rows]
+
+    async def unknown(_org: str, rows: list[dict[str, Any]]) -> list[str]:
+        return ["unknown"] * len(rows)
+
+    monkeypatch.setattr(mff, "guidance_event_flags", event_flags)
+    monkeypatch.setattr(mff, "guidance_code_states", unknown)
+    monkeypatch.setattr(mff, "guidance_source_states", unknown)
+
+
+async def _for_file(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], **kw: Any) -> Any:
+    monkeypatch.setattr(mff, "get_client", lambda: _CH(rows))
+    request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp", **kw)
+    return await mff.handle_memory_for_file(request)
+
+
+@pytest.mark.asyncio
+async def test_marked_hit_carries_event_and_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [
+        _row("auth", json.dumps("Auth refactor waits on PR #12.")),
+        _row("plain", json.dumps("Deploys are Tue/Thu.")),
+    ]
+    _flags_by_key(monkeypatch, {"auth": _flag()})
+    out = await _for_file(monkeypatch, rows)
+    marked, plain = out.hits
+    assert marked.event == _flag()
+    assert marked.use_guidance is not None and marked.use_guidance.next_step == "recheck_source"
+    lines = out.rendered.splitlines()
+    assert lines[1] == f"{served_label.OUT_OF_DATE_PART}."
+    assert f"- auth: {_OUT_OF_DATE} Auth refactor waits on PR #12." in lines
+    assert "- plain: Deploys are Tue/Thu." in lines
+    # an unmarked hit carries no `event` on the wire
+    assert "event" not in plain.model_dump() and '"event"' not in plain.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_teammate_marked_row_in_home_names_writer_and_clause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A teammate's row in the caller's own namespace prints in the own format, which names
+    no writer: once out of date it names its writer, and the legend says a line with `by=`
+    is a teammate's. The caller's own marked row prints neither. The writer is read from
+    the hit as served (`_with_ids(_hit(r), r)`)."""
+    _sign_in(monkeypatch)
+    rows = [
+        _row("auth", json.dumps("Auth refactor waits on PR #12."), actor="human:ana"),
+        _row("login", json.dumps("Login waits on PR #12.")),
+    ]
+    _flags_by_key(monkeypatch, {"auth": _flag("human:ana"), "login": _flag()})
+    out = await _for_file(monkeypatch, rows)
+    lines = out.rendered.splitlines()
+    assert lines[1] == f"{served_label.OUT_OF_DATE_PART}{served_label.OTHERS_CLAUSE}."
+    assert lines[2:] == [
+        f"- auth by=human:ana: {_OUT_OF_DATE} Auth refactor waits on PR #12.",
+        f"- login: {_OUT_OF_DATE} Login waits on PR #12.",
+    ]
+    # the caller's own marked row alone: no writer, no clause
+    _flags_by_key(monkeypatch, {"login": _flag()})
+    out = await _for_file(monkeypatch, rows[1:])
+    assert out.rendered.splitlines()[1:] == [
+        f"{served_label.OUT_OF_DATE_PART}.",
+        f"- login: {_OUT_OF_DATE} Login waits on PR #12.",
+    ]
+
+
+def test_the_budget_charges_the_writer_and_the_clause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a block printing a teammate's out-of-date line passes its budget: the
+    writer and the legend's clause are charged where they print."""
+    _sign_in(monkeypatch)
+    hits = [
+        _row(f"k{i}", json.dumps("r" * (30 + 41 * i % 150)), event=_flag("human:ana").model_dump())
+        for i in range(5)
+    ] + [_row(f"p{i}", json.dumps("p" * 40)) for i in range(3)]
+    for budget in range(60, 500):
+        text, tokens, truncated = mff.render_block("src/a.cpp", hits, budget, home="ns")
+        assert len(text) <= budget * mff.CHARS_PER_TOKEN and tokens <= budget, budget
+        assert served_label.OTHERS_CLAUSE in text or "by=human:ana" not in text
+
+
+@pytest.mark.asyncio
+async def test_listing_line_prints_label_and_writer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The review brief lists a teammate's out-of-date trunk row with its label and its
+    writer, as facts: its header has no place for a legend."""
+    _sign_in(monkeypatch)
+    rows = [_row("auth", json.dumps("Auth refactor waits on PR #12."), actor="human:ana")]
+
+    async def merged(*_a: Any, **_k: Any) -> tuple[list[dict[str, Any]], bool, int]:
+        return [dict(r, namespace="code-repo") for r in rows], False, 0
+
+    monkeypatch.setattr(mff, "_merged_rows", merged)
+    _flags_by_key(monkeypatch, {"auth": _flag("human:ana")})
+    listed, _ = await mff.listing_rows(
+        MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
+    )
+    assert listed[0]["event"]["writer"] == "human:ana"
+    assert mff.listing_line(listed[0]) == (
+        f"- auth by=human:ana: {_OUT_OF_DATE} Auth refactor waits on PR #12."
+    )
+
+
+def test_taken_up_marked_row_prints_legend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A taken-up row prints outside the budget; its out-of-date label is still explained,
+    with the clause on a server with sign-in, since its head names its writer."""
+    _sign_in(monkeypatch)
+    taken = _row(
+        "auth",
+        json.dumps("Auth refactor waits on PR #12."),
+        namespace="team-pay",
+        actor="human:ana",
+        taken_up=True,
+        event=_flag("human:ana").model_dump(),
+    )
+    lines = _lines([taken])
+    assert lines[1] == f"{served_label.OUT_OF_DATE_PART}{served_label.OTHERS_CLAUSE}."
+    assert lines[2].startswith('- Team rule (namespace "team-pay", by ana, ')
+    assert f": {_OUT_OF_DATE} Auth refactor waits on PR #12. [id: auth]" in lines[2]
+
+
+@pytest.mark.asyncio
+async def test_marked_row_is_labelled_under_clickhouse_authority(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row read from ClickHouse holds its status as `status_text` only: the event read
+    still sees it served and flags it. A failing event read keeps the block, unlabelled."""
+    import hashlib
+
+    from server.memory.store import event_refs
+    from server.observability import degradations
+    from tests.unit.event_ref_fakes import WIDGETS_TAG, pr_12_merged
+
+    text = json.dumps("Auth refactor waits on PR #12.")
+    row = _row(
+        "auth",
+        text,
+        namespace="ns",
+        tags=[WIDGETS_TAG],
+        files=[],
+        user_id="-",
+        content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        verified_by="",
+        verified_sha256="",
+        verified_at=None,
+        status_text="active",
+    )
+    del row["status"]
+    _sign_in(monkeypatch, on=False)  # one user's server: its rows name no writer
+    pr_12_merged(monkeypatch, [row])
+
+    async def unknown(_org: str, rows: list[dict[str, Any]]) -> list[str]:
+        return ["unknown"] * len(rows)
+
+    monkeypatch.setattr(mff, "guidance_code_states", unknown)
+    out = await _for_file(monkeypatch, [dict(row)])
+    assert out.hits[0].event is not None and out.hits[0].event.ref == "#12"
+    assert f"- auth: {_OUT_OF_DATE} Auth refactor waits on PR #12." in out.rendered
+
+    async def down(_org: str, _keys: list[tuple[str, str]]) -> list[dict[str, Any]]:
+        raise RuntimeError("refs table down")
+
+    monkeypatch.setattr(event_refs, "cued_for_memories", down)
+    degradations.begin()
+    out = await _for_file(monkeypatch, [dict(row)])
+    assert out.hits[0].event is None
+    assert out.rendered.splitlines()[1] == "- auth: Auth refactor waits on PR #12."
+    assert any(n.startswith("use_guidance: event_state_unknown") for n in degradations.current())

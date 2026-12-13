@@ -33,6 +33,7 @@ from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
+from server.knowledge.domain.write_outcome import BulkOutcome, Outcome
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
@@ -94,7 +95,26 @@ class KnowledgeAddInput(BaseModel):
     source_class: str | None = None
 
 
-class KnowledgeAddOutput(BaseModel):
+# ---- Safe concurrent writes (FR-25..FR-28) ----
+
+
+class _DocumentWriteAnswer(BaseModel):
+    # What the call did: `published` (a new revision is live), `unchanged` (nothing was
+    # stored), `deleted`, or `updated` (the title, description or tags changed, or
+    # `reindex` rewrote it). Null from a server that does not report it, as `revision`
+    # and `written` are.
+    outcome: Outcome | None = None
+    # The live revision after the call; 0 when no document is live.
+    revision: int | None = None
+    # True when the call stored something (outcome `published`, `deleted` or `updated`),
+    # as skill.save's.
+    written: bool | None = None
+    # True when the call stored nothing because the live revision was not the one it was
+    # to replace, as skill.save's.
+    conflict: bool = False
+
+
+class KnowledgeAddOutput(_DocumentWriteAnswer):
     # Id of the document version this call wrote (a fresh UUID per write).
     doc_id: str
     # How many chunks the content was split into and embedded.
@@ -116,7 +136,7 @@ class KnowledgeUpsertInput(KnowledgeAddInput):
     content while the rows stay for audit and time-travel."""
 
 
-class KnowledgeUpsertOutput(BaseModel):
+class KnowledgeUpsertOutput(_DocumentWriteAnswer):
     # Id of the document version this call wrote (a fresh UUID per write).
     doc_id: str
     # How many chunks the new content was split into and embedded.
@@ -545,6 +565,51 @@ class _KnowledgeBulkEntryResult(BaseModel):
     chunks_created: int
 
 
+class _KnowledgeEntryRefusal(BaseModel):
+    # The error code the entry would have answered alone: `CHECKS_REQUIRED` for a text a
+    # required regression suite holds.
+    code: str
+    # That error's `reason`; '' when it has none.
+    reason: str = ""
+
+
+class _KnowledgeBulkEntryOutcome(BaseModel):
+    source_uri: str
+    # As `knowledge.add`'s `outcome`, or `refused`: the entry was not written, and
+    # `refused` says why.
+    outcome: BulkOutcome
+    # The entry's live revision after the call; 0 when none is live.
+    revision: int
+    # True when this entry was written.
+    written: bool
+    # True when the entry was not written because its live revision was not the one it
+    # was to replace.
+    conflict: bool = False
+    # With `refused`: why.
+    refused: _KnowledgeEntryRefusal | None = None
+
+
+class DocumentChecksHeld(BaseModel):
+    """A document text a required regression suite holds.
+
+    The entry a 409 `CHECKS_REQUIRED` of a document write lists for the address."""
+
+    source_uri: str
+    # The required suite that covers the address, and its current revision.
+    suite: str
+    revision: int
+    # The state of the text under that revision; '' for a token narrowed below the
+    # namespace, which also reads no counts (null).
+    state: str = ""
+    # The deciding result set's cases by outcome.
+    passed: int | None = None
+    failed: int | None = None
+    unavailable: int | None = None
+    # The hash of the document's title and text, to record results under with
+    # knowledge.suites.submit_results (`source_uri`); the same write is then stored.
+    content_sha256: str = ""
+
+
 class KnowledgeBulkAddOutput(BaseModel):
     # One result per entry written, in input order: its `source_uri`, new `doc_id` and
     # chunk count.
@@ -552,6 +617,14 @@ class KnowledgeBulkAddOutput(BaseModel):
     # With `replace`: the `source_uri` of each entry skipped because its live document
     # already matches it, in input order. Empty without `replace`.
     unchanged: list[str] = Field(default_factory=list)
+    # The entries not written because a required regression suite holds their text, in
+    # input order; the other entries are written. Once an administrator of the
+    # namespace records passing results for an entry's `content_sha256`, the same entry
+    # is written.
+    skipped_checks_required: list[DocumentChecksHeld] = Field(default_factory=list)
+    # One per entry, in input order: what was done with it. Null from a server that does
+    # not report it.
+    outcomes: list[_KnowledgeBulkEntryOutcome] | None = None
     # Embedding model that produced the chunk vectors.
     embedding_model: str
     # Dimension of the chunk vectors.
@@ -919,12 +992,12 @@ class KnowledgeDeleteInput(BaseModel):
     source_uri: str
 
 
-class KnowledgeDeleteOutput(BaseModel):
+class KnowledgeDeleteOutput(_DocumentWriteAnswer):
     # True when a live document was tombstoned, or leftover chunks of a deleted or never
     # committed source were retired.
     deleted: bool
     # The chunks the delete retired; 0 when it had none, or when a deleted source was
-    # restored or written again before the delete took its claim. For a live document,
+    # written again while the delete ran. For a live document,
     # those it held when the delete read it and, under the ClickHouse authority, those a
     # write that stamped an older version stored while the delete ran; with no document
     # row, those older than the orphan age; already deleted, those up to its tombstone.
@@ -1029,7 +1102,7 @@ class KnowledgeUpdateMetadataInput(BaseModel):
     reindex: bool = False
 
 
-class KnowledgeUpdateMetadataOutput(BaseModel):
+class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
     # True when the title, description or tags changed; a reindex's rewrite shows in
     # chunks_reindexed.
     updated: bool
@@ -1051,8 +1124,8 @@ class KnowledgeBulkDeleteInput(BaseModel):
     uri held when the delete read it and, under the ClickHouse authority, those a write
     that stamped an older version stored while the delete ran (for one with no document
     row, only those older than the orphan age; for one already deleted, only those up
-    to its tombstone), 0 for one restored or written again before the delete took its
-    claim. A write that stamped a later version keeps its own chunks.
+    to its tombstone), 0 for one written again while the delete ran. A write that
+    stamped a later version keeps its own chunks.
     """
 
     org: str
@@ -1063,8 +1136,8 @@ class KnowledgeBulkDeleteInput(BaseModel):
 
 class _KnowledgeBulkDeleteResult(BaseModel):
     source_uri: str
-    # The chunks the delete retired, counted as `knowledge.delete`'s; 0 if restored or
-    # written again before the delete took its claim.
+    # The chunks the delete retired, counted as `knowledge.delete`'s; 0 if written again
+    # while the delete ran.
     chunks_tombstoned: int
 
 

@@ -351,7 +351,10 @@ async def write_private_event(event: AgentEvent) -> None:
 
 
 async def write_marked_request_event(event: AgentEvent) -> None:
-    """Commit a captured marked request with the server clock, outside the queue."""
+    """Commit a captured marked request with the server clock, outside the queue. Like
+    the queued rows, it is not held to the call's write deadline: the answer waits for
+    it, and a read runs on past the deadline."""
+    from server.core import write_deadline
     from server.core.diagnostics import codes_only
     from server.observability.event_args import marked_request_args
 
@@ -361,9 +364,10 @@ async def write_marked_request_event(event: AgentEvent) -> None:
     row.pop("ts", None)
     row["args"] = marked_request_args(row["args"])
     row["memory_key"] = ""
-    await get_client().insert(
-        "loom.agent_events_private",
-        [row],
-        settings=batched_insert_settings(),
-        required_columns=frozenset({"mirror_marked"}),
-    )
+    with write_deadline.lifted():
+        await get_client().insert(
+            "loom.agent_events_private",
+            [row],
+            settings=batched_insert_settings(),
+            required_columns=frozenset({"mirror_marked"}),
+        )

@@ -1,7 +1,8 @@
 """The erasure saga (server/erasure/store/): every step's
-count + mutation under both scopes, as a single namespace and a namespace
-list, tombstone vs purge (DELETE), lightweight vs part-rewrite; the census
-(the Substrate registry), the exports, the request ledger reads."""
+count + mutation under the user and namespace scopes, as a single namespace and a
+namespace list, and under the session scope, tombstone vs purge (DELETE), lightweight
+vs part-rewrite; the census (the Substrate registry), the exports, the request ledger
+reads."""
 
 from __future__ import annotations
 
@@ -22,6 +23,10 @@ STEP_MODULES = (
 )
 # A partition drop is one statement, under a purge or not, inside a saga or not.
 ONE_FORM_MODULES = ("server.erasure.store.steps_index_vectors",)
+# The modules with a session saga's steps (`saga_steps.SESSION_STEPS`).
+SESSION_STEP_MODULES = ("server.erasure.store.steps_memory", "server.erasure.store.steps_ledgers")
+_SESSION_SCOPE = '{"namespace": "n", "session_id": "s"}'
+
 CENSUS_MODULE = "server.erasure.store.census"
 EXPORTS_MODULE = "server.erasure.store.exports"
 
@@ -41,13 +46,31 @@ _ROWS = rows_by_substring(
         "system.mutations": [
             {"mutation_id": "m1", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}
         ],
+        # The postings step's count after its delete of term rows finds none left, so its
+        # delete of chunk rows renders. Before "count()", which it also holds.
+        "count() AS term_rows": [{"term_rows": 0}],
         "count()": [{"n": 1}],
         # A user-scope step's scope reads find one row each, so its bound mutation renders.
         " AS keys": [{"keys": ["k"]}],
+        # One chunk row of the user, so the postings step's deletes by chunk render.
+        "SELECT namespace, version_id, chunk_idx FROM loom.chunk_terms": [
+            {"namespace": "n", "version_id": 1, "chunk_idx": 0}
+        ],
         "SELECT DISTINCT namespace, memory_key FROM (": [{"namespace": "n", "memory_key": "k"}],
         # graph keys and document uris are read as hashes of their key columns
         ") AS h FROM ": [{"h": 1}],
         "AS id FROM (SELECT record_id": [{"id": _ID}],
+        # one summary of the user's memories, so the steps that retire summaries render
+        "toString(memory_id) AS id FROM (SELECT ": [
+            {
+                "ns": "n",
+                "agent": "a",
+                "user_id": "bob",
+                "session_id": "-",
+                "memory_key": "k",
+                "id": _ID,
+            }
+        ],
         "AS id FROM loom.memory ": [{"id": _ID}],
         "SELECT DISTINCT namespace, memory_key FROM loom.shared": [
             {"namespace": "n", "memory_key": "k"}
@@ -87,17 +110,21 @@ def _steps(module: str, suffix: str) -> list[Any]:
 
 
 async def _run_steps(
-    ch: RecordingCH, c: dict[str, Any], module: str, suffix: str, value: Any
+    ch: RecordingCH, c: dict[str, Any], module: str, suffix: str, *scope: Any
 ) -> None:
     from server.erasure.store import mutations as erasure_mutations
 
     saga = "erasure-corpus" if c["saga"] else ""
     with erasure_mutations.purge_scope(c["purge"]), erasure_mutations.saga_scope(saga):
         for fn in _steps(module, suffix):
-            # A user step scoped to the namespaces it claimed (the label scrub) takes them.
-            claimed = (["n", "n2"],) if "namespaces" in inspect.signature(fn).parameters else ()
+            params = inspect.signature(fn).parameters
+            # A user step keyed by the user id and the user's spellings (the code traces)
+            # takes both, and one scoped to the namespaces it claimed (the label scrub)
+            # takes them.
+            spelled = (["alice"],) if {"user_id", "spellings"} <= params.keys() else ()
+            claimed = (["n", "n2"],) if "namespaces" in params else ()
             try:
-                await fn(ORG, value, *claimed, ch=ch)
+                await fn(ORG, *scope, *spelled, *claimed, ch=ch)
             except Exception:  # noqa: BLE001 — one step's stub mismatch must not hide the rest
                 continue
 
@@ -113,6 +140,22 @@ async def _by_user(module: str, ch: RecordingCH, c: dict[str, Any]) -> None:
     names = getattr(importlib.import_module(module), "namespaces_of_user", None)
     if names is not None:
         await names(ORG, "alice", ch=ch)
+
+
+async def _by_session(module: str, ch: RecordingCH, c: dict[str, Any]) -> None:
+    await _run_steps(ch, c, module, "_by_session", "n", "s")
+
+
+async def _session_census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The session census, purging as its saga does or counting live rows, and the
+    ledger read a session delete reuses and caps by."""
+    from server.erasure.store import census as erasure_census
+    from server.erasure.store import ledger as erasure_ledger
+    from server.erasure.store import mutations as erasure_mutations
+
+    with erasure_mutations.purge_scope(c["purge"]):
+        await erasure_census.residue_census(ORG, "session", _SESSION_SCOPE, ch=ch)
+    await erasure_ledger.open_session_sagas(ORG, "n", "s", requester="human:alice", ch=ch)
 
 
 async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -271,8 +314,25 @@ def cases() -> list[Case]:
                 rows=_ROWS,
             ),
         ]
+    steps += [
+        Case(
+            f"erasure.{module.rsplit('.', 1)[1]}_by_session",
+            module,
+            functools.partial(_by_session, module),
+            {"purge": (False, True), "saga": (False, True)},
+            rows=_ROWS,
+        )
+        for module in SESSION_STEP_MODULES
+    ]
     return [
         *steps,
+        Case(
+            "erasure.session_census_and_ledger",
+            CENSUS_MODULE,
+            _session_census_and_reads,
+            {"purge": (False, True)},
+            rows=_ROWS,
+        ),
         Case(
             "erasure.consent_capture",
             "server.erasure.store.refusals",

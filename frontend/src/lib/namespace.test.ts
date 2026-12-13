@@ -8,6 +8,7 @@ import {
   isOwnPlace,
   isPersonalNamespace,
   isSelectableNamespace,
+  landableClaims,
   landingNamespace,
   landingTarget,
   needsMemoryNamespace,
@@ -48,6 +49,13 @@ describe("landingNamespace: the saved pick wins when it is still reachable", () 
 
   it("ignores a saved pick the user can no longer reach", () => {
     expect(landingNamespace("gone", ["team-b"], [])).toBe("team-b");
+  });
+
+  it("lands on no claim list_mine leaves out: a soft-deleted namespace a sign-in names for its take-back", () => {
+    const mine = [entry("team-b", { role: "jwt" })];
+    const claims = landableClaims(["vault", "team-b"], mine);
+    expect(claims).toEqual(["team-b"]);
+    expect(landingNamespace("vault", claims, mine)).toBe("team-b");
   });
 });
 

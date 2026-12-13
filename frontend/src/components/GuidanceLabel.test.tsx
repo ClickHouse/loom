@@ -79,14 +79,18 @@ describe("GuidanceLabel", () => {
     const scoped = detail({
       state: "alternatives",
       applies_to: { team: "Growth", period: "2026" },
-      others: [other({ applies_to: { team: "Finance", product: "billing" } })],
+      others: [
+        other({
+          applies_to: { team: "Finance", product: "billing", effective_from: "2025-01-01", effective_to: "2025-12-31" },
+        }),
+      ],
     });
     const { container } = render(<GuidanceLabel hit={hit(scoped, "none")} />);
     expect(screen.getByText("Alternatives")).toBeInTheDocument();
     const [item] = within(await open()).getAllByRole("listitem");
     // A key this build does not know (`period`) is not shown.
     expect(screen.getByText("This definition applies to: team Growth")).toBeVisible();
-    expect(item).toHaveTextContent("Applies to: team Finance · product billing");
+    expect(item).toHaveTextContent("Applies to: team Finance · product billing · from 2025-01-01 · to 2025-12-31");
     expect(screen.getByText("These apply to different teams, products or periods.")).toBeVisible();
     expect(container.textContent?.toLowerCase()).not.toContain("disputed");
   });

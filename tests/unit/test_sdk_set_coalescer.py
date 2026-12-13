@@ -312,13 +312,16 @@ async def test_a_coalesced_set_against_a_pinned_row_raises_as_alone(agent: Agent
     [
         ("skipped_pinned", "pinned", "PINNED_CONFLICT", 409),
         ("skipped_locked", "locked", "LOCKED", 423),
+        ("skipped_review_required", "review_required", "KEY_HOLDS_FACT", 409),
     ],
 )
 async def test_a_coalesced_set_to_a_pinned_or_locked_key_raises_as_alone(
     agent: Agent, skipped: str, verdict: str, code: str, status: int
 ) -> None:
-    # Alone, a set to a pinned key answers 409 and to a read_only key 423; the
-    # batch skips the entry, gives it that verdict and names it in its skipped list.
+    # Alone, a set to a pinned key answers 409 and to a read_only key 423, and a
+    # service account's set over a fact answers 409 where the namespace requires
+    # review; the batch skips the entry, gives it that verdict and names it in its
+    # skipped list.
     from loom.errors import LoomError
 
     t: Any = agent.transport
@@ -330,6 +333,32 @@ async def test_a_coalesced_set_to_a_pinned_or_locked_key_raises_as_alone(
     (refused,) = [r for r in results if isinstance(r, BaseException)]
     assert isinstance(refused, LoomError) and refused.code == code
     assert refused.status == status
+
+
+async def test_a_coalesced_set_stored_as_a_proposal_says_so(agent: Agent) -> None:
+    """Fails when a coalesced set the namespace's review rule stored as a proposal
+    comes back without `status: "proposed"` and the advisory line memory.set alone
+    answers: the caller's next recall does not return what it wrote. A duplicate, and
+    a set that wrote nothing, wait for nobody and carry neither."""
+    from server.memory.domain.review_policy import SET_ADVISORY
+
+    t: Any = agent.transport
+    t.row_verdicts = {"d": "duplicate"}
+    t.unchanged_values = {"e"}
+    # The server lists a key once, whichever of its entries waits as a proposal.
+    t.bulk_extra = {"proposed": ["a", "c", "d", "e"]}
+    t.row_extra = {"c": {"advisories": ["the value looks base64"]}}
+    by_key = {
+        r["memory_key"]: r for r in await asyncio.gather(*[agent.memory.set(k, k) for k in "abcde"])
+    }
+    assert t.paths().count("/v1/memory.bulk_set") == 1
+    # The first two sets went alone, and the server answered them itself.
+    waiting = {k: (r.get("status"), r.get("advisories")) for k, r in by_key.items() if k in "cde"}
+    assert waiting == {
+        "c": ("proposed", [SET_ADVISORY, "the value looks base64"]),
+        "d": (None, None),
+        "e": (None, None),
+    }
 
 
 async def test_a_coalesced_set_a_required_suite_holds_raises_as_alone(agent: Agent) -> None:

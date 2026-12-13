@@ -21,19 +21,22 @@ import server.memory.store as memory_repo
 from server.core import org_quota
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
-from server.core.errors import ChecksRequiredError
+from server.core.errors import ChecksRequiredError, LoomServerError
 from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_move import MemoryMoveInput, MemoryMoveOutput
+from server.memory.app import conflicts as _conflicts
 from server.memory.app import handlers as _mem
 from server.memory.app import set_chunks as _set_chunks
 from server.memory.app import webhooks
 from server.memory.app import write as write_mod
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
+from server.memory.domain import review_policy
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.memory_types import is_searchable_type
+from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store.rows import version_over
 from server.observability.budget_shape import note_budget_shape
@@ -84,12 +87,7 @@ async def _load_source(input: MemoryMoveInput) -> MemoryRow:
     if input.if_match_sha256:
         current = served_content_sha256(source.value)
         if current != input.if_match_sha256:
-            raise _refuse(
-                409,
-                "PRECONDITION_FAILED",
-                f"if_match_sha256 does not match current row (current_sha256={current!r})",
-                current_sha256=current,
-            )
+            raise stale_hash_refusal(source, current)
     return source
 
 
@@ -184,29 +182,37 @@ async def _tombstone_source(source: MemoryRow) -> None:
             note_budget_shape("webhook")
 
 
-async def _destination_id(set_out: Any, set_input: Any) -> str:
-    """The destination row's memory_id: memory.set's, or — on a `merge` that
-    reinforced an existing row and wrote nothing — the live row under the key."""
+async def _destination_id(set_out: Any, set_input: Any, source: MemoryRow) -> str:
+    """The destination row's memory_id: memory.set's (on a `merge`, the row the write
+    merged into), or the live row under the key when the merge names no row. Never the
+    source's own: retired into itself, the row would be hidden from every read, or
+    deleted, with nothing written in its place."""
     dest_id = str(getattr(set_out, "memory_id", "") or "")
-    if dest_id:
-        return dest_id
-    identity = memory_repo.Identity(
-        org=set_input.org,
-        namespace=set_input.namespace,
-        agent=set_input.agent,
-        user_id=set_input.user_id,
-        session_id=set_input.session_id,
-    )
-    dest = await memory_repo.get_by_key(
-        identity, set_input.memory_key, fresh=True, strong=True, scope=WHOLE_NAMESPACE
-    )
-    if dest is None:
-        raise _refuse(
-            409,
-            "DESTINATION_NOT_WRITTEN",
-            f"memory.set left no live row under {set_input.memory_key!r}; the source is unchanged",
+    if not dest_id:
+        identity = memory_repo.Identity(
+            org=set_input.org,
+            namespace=set_input.namespace,
+            agent=set_input.agent,
+            user_id=set_input.user_id,
+            session_id=set_input.session_id,
         )
-    return str(dest.memory_id)
+        dest = await memory_repo.get_by_key(
+            identity, set_input.memory_key, fresh=True, strong=True, scope=WHOLE_NAMESPACE
+        )
+        if dest is None:
+            raise _refuse(
+                409,
+                "DESTINATION_NOT_WRITTEN",
+                f"memory.set left no live row under {set_input.memory_key!r}; "
+                "the source is unchanged",
+            )
+        dest_id = str(dest.memory_id)
+    if dest_id == str(source.memory_id):
+        raise LoomServerError(
+            f"the write of {set_input.memory_key!r} answered the row under "
+            f"{source.memory_key!r} itself; the source is unchanged"
+        )
+    return dest_id
 
 
 async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
@@ -235,13 +241,20 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
     try:
         # Without a redirect the source is deleted next: the move adds no head, so it
         # is admitted whatever the org holds.
-        with org_quota.retiring(0 if input.keep_redirect else 1):
+        # The destination is served or the move is refused: the source is retired for it.
+        # A rename is one fact under a new key: the write is not judged against the
+        # row it replaces.
+        with (
+            org_quota.retiring(0 if input.keep_redirect else 1),
+            review_policy.replacing(),
+            _conflicts.renaming(source.memory_key),
+        ):
             set_out = await write_mod.handle_memory_set(set_input)
     except ChecksRequiredError as e:
         # The request named a row, not a value: the hash of a `high` row stays unserved.
         e.mark_value_carried(False)
         raise
-    dest_id = await _destination_id(set_out, set_input)
+    dest_id = await _destination_id(set_out, set_input, source)
     if input.keep_redirect:
         await _redirect_source(source, dest_id, get_client())
     else:

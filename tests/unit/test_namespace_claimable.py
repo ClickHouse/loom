@@ -24,11 +24,14 @@ from server.identity.app.directory import IdentityDirectory
         (None, True, Role.WRITER, "alice", False),
         (None, True, Role.ADMIN, "alice", True),  # already acts there as admin
         # a row: the in-use read is not asked
-        ({"active": True}, False, Role.ADMIN, "alice", False),
-        ({"active": False}, False, Role.ADMIN, "alice", True),
-        ({"active": False}, False, Role.WRITER, "alice", False),
-        ({"active": False}, False, None, "alice", False),  # revoked there, or never granted
-        ({"active": False}, False, Role.ADMIN, "", False),
+        ({"active": True, "kind": "code"}, False, Role.ADMIN, "alice", False),
+        ({"active": False, "kind": "code"}, False, Role.ADMIN, "alice", True),
+        ({"active": False, "kind": "code"}, False, Role.WRITER, "alice", False),
+        # revoked there, or never granted
+        ({"active": False, "kind": "code"}, False, None, "alice", False),
+        ({"active": False, "kind": "code"}, False, Role.ADMIN, "", False),
+        # another kind keeps its data under its own rules
+        ({"active": False, "kind": "memory"}, False, Role.ADMIN, "alice", False),
     ],
 )
 def test_a_namespace_is_claimable_only_when_free_or_taken_back_by_its_admin(
@@ -58,7 +61,8 @@ def test_a_namespace_is_claimable_only_when_free_or_taken_back_by_its_admin(
     monkeypatch.setattr(IdentityDirectory, "in_use", _in_use)
     monkeypatch.setattr("server.auth.context.current_caller", lambda: (subject, None))
     monkeypatch.setattr("server.auth.default_namespace.auth_off_subject", lambda: "")
-    assert asyncio.run(registration.namespace_claimable("acme", "code-x")) is claimable
+    taken_back = registration.namespace_claimable("acme", "code-x", kinds=("code",))
+    assert asyncio.run(taken_back) is claimable
 
 
 @pytest.mark.parametrize("caller", ["a delegated token", "a token of its own"])
@@ -85,7 +89,7 @@ def test_a_signed_in_caller_takes_back_a_soft_deleted_name_as_the_gate_admits_ad
     noted: list[str] = []
 
     async def _row(org: str, namespace: str, **_k: Any) -> dict[str, Any] | None:
-        return {"active": False, "classification": classification}
+        return {"active": False, "kind": "code", "classification": classification}
 
     async def _reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
         asked.append(role)
@@ -108,7 +112,8 @@ def test_a_signed_in_caller_takes_back_a_soft_deleted_name_as_the_gate_admits_ad
     if caller == "a delegated token":
         extra = {"subject": "sa:t", "creator": "ann"}
     with acting_as(principal("admin", org="acme", **extra)):
-        assert asyncio.run(registration.namespace_claimable("acme", "code-x")) is claimable
+        taken_back = registration.namespace_claimable("acme", "code-x", kinds=("code",))
+        assert asyncio.run(taken_back) is claimable
     assert asked == [Role.ADMIN]
     assert marked == ([True] if verdict is None else [])
     assert noted == (["code-x"] if classification == "restricted" else [])
@@ -153,7 +158,7 @@ def test_a_restricted_name_goes_back_only_to_a_token_naming_it(
     from server.auth.jwt import AuthInfo
 
     async def _row(org: str, namespace: str, **_k: Any) -> dict[str, Any]:
-        return {"active": False, "classification": "restricted"}
+        return {"active": False, "kind": "tracker", "classification": "restricted"}
 
     async def _grant(org: str, namespace: str, subject: str) -> Role | None:
         return Role.ADMIN if (namespace, subject) == ("tracker-ops", "ops@x") else None
@@ -172,7 +177,31 @@ def test_a_restricted_name_goes_back_only_to_a_token_naming_it(
         )
     )
     try:
-        assert asyncio.run(registration.namespace_claimable("acme", "tracker-ops")) is claimable
+        taken_back = registration.namespace_claimable("acme", "tracker-ops", kinds=("tracker",))
+        assert asyncio.run(taken_back) is claimable
     finally:
         set_current_auth(None)
         nc.reset()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["code", "tracker", "qa", "memory"])
+async def test_an_add_takes_back_only_a_row_of_its_own_kind(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A soft-deleted row of another kind keeps its data under that kind's rules: a
+    repository or tracker source over it finds the name in use."""
+    from server.code.app import repo_admin
+    from server.tracker.app import sources
+
+    async def _row(org: str, namespace: str, **_k: Any) -> dict[str, Any]:
+        return {"active": False, "kind": kind}
+
+    async def _admin(org: str, namespace: str, who: str) -> Role:
+        return Role.ADMIN
+
+    monkeypatch.setattr(registration, "namespace_row", _row)
+    monkeypatch.setattr("server.auth.authz.grant_role_for", _admin)
+    monkeypatch.setattr("server.auth.context.current_caller", lambda: ("alice", None))
+    assert await repo_admin._namespace_taken("acme", "code-x") is (kind != "code")
+    assert await sources._namespace_taken("acme", "tracker-x") is (kind not in ("tracker", "qa"))

@@ -275,6 +275,9 @@ impl Client {
             };
             let (status, headers, mut response) =
                 sent.map_err(|error| transport(error, metadata.clone()))?;
+            if status.as_u16() == 401 {
+                self.auth.reject(&token);
+            }
             if status.as_u16() < 400 {
                 log::info!(target: "clickhouse_loom", "{route} status={} elapsed_ms={} attempts={attempts} rid={request_id}", status.as_u16(), started.elapsed().as_millis());
                 return Ok(CallResult {
