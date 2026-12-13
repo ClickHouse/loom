@@ -465,7 +465,8 @@ export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
 }
 
 /** `code.agent_use` for `codeReposFixture`'s repository: Claude Code and Cursor over the last
- *  three weeks, Cursor experimental with its savings not measured, and one path to improve. */
+ *  three weeks, data starting inside the window, Cursor experimental with its savings and
+ *  follows not measured, and one path to improve. */
 export function agentUseFixture(now = Date.now()): Record<string, unknown> {
   const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
   // The ISO week's Monday, UTC, `back` weeks before this one.
@@ -474,6 +475,7 @@ export function agentUseFixture(now = Date.now()): Record<string, unknown> {
     return day(d.getTime() - ((d.getUTCDay() + 6) % 7) * 86_400_000);
   };
   const ratio = (num: number, den: number) => ({ num, den });
+  const firstEvent = day(now - 18 * 86_400_000);
   const row = (client: string, wk: string, n: number, tokens: number | null) => ({
     repo: CODE_REPO,
     namespaces: ["code-clickhouse", "code-clickhouse-25-8"],
@@ -510,7 +512,7 @@ export function agentUseFixture(now = Date.now()): Record<string, unknown> {
     summary: `${CODE_REPO} (2 branches), 28 days: 280 reads and searches checked.`,
     scope: "repository",
     since: day(now - 28 * 86_400_000),
-    first_event: day(now - 18 * 86_400_000),
+    first_event: firstEvent,
     rows,
     totals: [
       row("claude-code", day(now - 28 * 86_400_000), 6, 19600),
@@ -523,6 +525,12 @@ export function agentUseFixture(now = Date.now()): Record<string, unknown> {
     empty_reason: "",
     notes: [
       {
+        code: "data_starts",
+        client: "",
+        text: `Data starts at ${firstEvent}; nothing in this scope was recorded before it.`,
+        detail: { first_event: firstEvent },
+      },
+      {
         code: "client_experimental",
         client: "cursor",
         text: "Cursor (Grok Build) support is experimental; checked with version 3.32.10.",
@@ -532,6 +540,12 @@ export function agentUseFixture(now = Date.now()): Record<string, unknown> {
         code: "savings_not_measured",
         client: "cursor",
         text: "Est. tokens saved is not measured for Cursor (Grok Build): Loom has not verified that its refusals reach the model.",
+        detail: {},
+      },
+      {
+        code: "follow_by_tool_unmeasured",
+        client: "cursor",
+        text: "Calls of the tool an answer named are not seen for Cursor (Grok Build); 'followed' is a lower bound.",
         detail: {},
       },
       {

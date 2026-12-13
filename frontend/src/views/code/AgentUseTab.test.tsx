@@ -63,6 +63,13 @@ const cursor = reportRow({
 const CURSOR_SAVINGS =
   "Est. tokens saved is not measured for Cursor (Grok Build): Loom has not verified that its refusals reach the model.";
 const CURSOR_EXPERIMENTAL = "Cursor (Grok Build) support is experimental; checked with version 3.32.10.";
+const CURSOR_FOLLOW =
+  "Calls of the tool an answer named are not seen for Cursor (Grok Build); 'followed' is a lower bound.";
+const CURSOR_NOTES = [
+  reportNote("client_experimental", CURSOR_EXPERIMENTAL, "cursor"),
+  reportNote("savings_not_measured", CURSOR_SAVINGS, "cursor"),
+  reportNote("follow_by_tool_unmeasured", CURSOR_FOLLOW, "cursor"),
+];
 
 const ANSWER: CodeAgentUse = report({
   first_event: "2026-11-20",
@@ -77,9 +84,10 @@ const ANSWER: CodeAgentUse = report({
     { namespace: "code-gone", path: "src/old.py", answers: 1, re_ran: 1, worked_around: 0 },
   ],
   notes: [
-    reportNote("client_experimental", CURSOR_EXPERIMENTAL, "cursor"),
-    reportNote("savings_not_measured", CURSOR_SAVINGS, "cursor"),
-    reportNote("data_starts", "Data starts at 2026-11-20; nothing in this scope was recorded before it."),
+    reportNote("data_starts", "Data starts at 2026-11-20; nothing in this scope was recorded before it.", "", {
+      first_event: "2026-11-20",
+    }),
+    ...CURSOR_NOTES,
   ],
 });
 
@@ -151,9 +159,22 @@ describe("the Agent use tab", () => {
       "https://loom.clickhouse.com/docs/benchmarks/running#code-index",
     );
     expect(screen.getByText(/Data starts Nov 20/)).toHaveTextContent(
-      "Code lookups and local read paths are recorded per session; this repository's maintainers see every session.",
+      "Data starts Nov 20 · last 28 days · Code lookups and local read paths are recorded per session; this repository's maintainers see every session.",
     );
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("names the day data starts only when the server places it inside the window", async () => {
+    // Events before the window: the first one inside it is not where the data starts.
+    vi.mocked(codeAgentUse).mockResolvedValue({ ...ANSWER, notes: CURSOR_NOTES });
+    show();
+    expect(await screen.findByText(/^Last 28 days · Code lookups/)).toBeInTheDocument();
+    expect(screen.queryByText(/Data starts/)).toBeNull();
+    cleanup();
+
+    vi.mocked(codeAgentUse).mockResolvedValue(report({ empty_reason: "no_hook_events" }));
+    show();
+    expect(await screen.findByText(/^No code hook events in this window · last 28 days · /)).toBeInTheDocument();
   });
 
   it("shows a labelled skeleton while the first read runs, never a raw one", async () => {
@@ -188,7 +209,7 @@ describe("the Agent use tab", () => {
     const table = await screen.findByRole("table", { name: "By client" });
     expect(cellTexts(table).map((cells) => cells.slice(0, 2))).toEqual([
       ["Claude Code", "800"],
-      ["Cursor (Grok Build)experimental1 recorded only", "100"],
+      ["Cursor (Grok Build)experimentalfollowed is a lower bound1 recorded only", "100"],
     ]);
     await user.click(within(table).getByRole("button", { name: "Claude Code" }));
     await waitFor(() => expect(lastAsked()).toMatchObject({ client: "claude-code" }));
@@ -250,7 +271,7 @@ describe("the Agent use tab", () => {
     expect(section("Why the index had no full answer")).toHaveTextContent("the index took too long · 1");
   });
 
-  it("states an unmeasured saving with the server's note, and an experimental client's badge", async () => {
+  it("states an unmeasured saving with the server's note, and a client's badges with theirs", async () => {
     show();
     const table = await screen.findByRole("table", { name: "By client" });
     const row = must(within(table).getByRole("button", { name: "Cursor (Grok Build)" }).closest("tr"), "Cursor's row");
@@ -263,8 +284,28 @@ describe("the Agent use tab", () => {
     expect(
       await tipOf(must(within(row).getByText("experimental").closest<HTMLElement>("[role=note]"), "the badge tip")),
     ).toBe(CURSOR_EXPERIMENTAL);
+    act(() => (document.activeElement as HTMLElement).blur());
+    expect(
+      await tipOf(
+        must(within(row).getByText("followed is a lower bound").closest<HTMLElement>("[role=note]"), "the follow tip"),
+      ),
+    ).toBe(CURSOR_FOLLOW);
     // The note the intro covers is not drawn again.
     expect(screen.queryByText(/nothing in this scope was recorded before it/)).toBeNull();
+  });
+
+  it("draws a filtered client's badge notes as alerts, since its By client row is gone", async () => {
+    const user = userEvent.setup();
+    show();
+    await screen.findByText("By client");
+    vi.mocked(codeAgentUse).mockResolvedValue(report({ rows: [cursor], totals: [cursor], notes: CURSOR_NOTES }));
+    await pick(user, "Client", "cursor");
+    await waitFor(() => expect(screen.queryByRole("table", { name: "By client" })).toBeNull());
+    for (const text of [CURSOR_EXPERIMENTAL, CURSOR_FOLLOW])
+      expect(screen.getByText(text).closest('[class*="alert_state_info"]')).not.toBeNull();
+    // The funnel's tokens hint says it already.
+    expect(screen.queryByText(CURSOR_SAVINGS)).toBeNull();
+    expect(screen.getByText("not measured for Cursor (Grok Build)")).toBeInTheDocument();
   });
 
   it("draws a warning note and an info note as alerts, the hook note with its install link", async () => {
@@ -282,6 +323,7 @@ describe("the Agent use tab", () => {
     show();
     const warning = await screen.findByText("Code lookups and hook events are not being recorded.");
     expect(warning.closest('[class*="alert_state_warning"]')).not.toBeNull();
+    expect(screen.queryByText(/recorded per session/)).toBeNull();
     const hook = screen.getByText(/Codex calls the index over MCP/);
     expect(hook.closest('[class*="alert_state_info"]')).not.toBeNull();
     expect(within(hook).getByRole("link", { name: /Install the code hook/ })).toHaveAttribute(
@@ -328,6 +370,8 @@ describe("the Agent use tab", () => {
     expect(screen.queryByText("By week")).toBeNull();
     // The empty state says it: the matching note is not drawn above it.
     expect(screen.queryByText("The server's own words.")).toBeNull();
+    // Nothing recorded, so nothing is recorded per session.
+    if (reason === "trace_log_off") expect(screen.queryByText(/recorded per session/)).toBeNull();
     if (reason === "no_hook_events")
       expect(screen.getByRole("link", { name: /Make your agent use the index/ })).toHaveAttribute(
         "href",
@@ -346,6 +390,20 @@ describe("the Agent use tab", () => {
     await user.click(screen.getByRole("button", { name: "Clear the client filter" }));
     await waitFor(() => expect(lastAsked()).toMatchObject({ client: "" }));
     expect(await screen.findByText("By client")).toBeInTheDocument();
+  });
+
+  it("says a branch filter found nothing, and shows every branch with the focus on the filter", async () => {
+    const user = userEvent.setup();
+    show();
+    await screen.findByText("By client");
+    vi.mocked(codeAgentUse).mockResolvedValue(report({ empty_reason: "no_hook_events" }));
+    await pick(user, "Branch", "code-app-dev");
+    expect(await screen.findByText("Nothing on dev in this window.")).toBeInTheDocument();
+    vi.mocked(codeAgentUse).mockResolvedValue(ANSWER);
+    await user.click(screen.getByRole("button", { name: "Show every branch" }));
+    await waitFor(() => expect(lastAsked()).toMatchObject({ branch: "" }));
+    expect(await screen.findByText("By client")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Branch" })).toHaveFocus();
   });
 
   it("lists the answers to improve as served, each branch by name", async () => {

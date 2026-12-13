@@ -28,11 +28,16 @@ export function reportRow(over: Partial<AgentUseRow> = {}): AgentUseRow {
 }
 
 /** A note as the report words it. */
-export const reportNote = (code: string, text: string, client = ""): AgentUseNote => ({
+export const reportNote = (
+  code: string,
+  text: string,
+  client = "",
+  detail: Record<string, string> = {},
+): AgentUseNote => ({
   code,
   client,
   text,
-  detail: {},
+  detail,
 });
 
 /** A one-repository `code.agent_use` answer: `rows` and `totals` as given, nothing else. */

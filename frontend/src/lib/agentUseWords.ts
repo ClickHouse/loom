@@ -2,7 +2,7 @@
 // clients that report them. The keys are the server's sets (server/code/domain/clients.py,
 // server/code/domain/hook_events.py, server/code/domain/agent_use.py), held equal by
 // tests/unit/test_agent_use_words.py: a code the server adds without words here fails there.
-// Each entry stays on its own line ("key: …" at two spaces), which that test reads.
+// Each key starts its own line at two spaces ("key: …"), which that test reads; its value may wrap below it.
 import type { BadgeState } from "@clickhouse/click-ui/Badge";
 
 export const CLIENT_LABELS = {

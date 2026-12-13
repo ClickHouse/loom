@@ -115,13 +115,13 @@ The net saving of an answer is the local result it replaced, less the answer's s
 
 ## The Agent use tab
 
-A repository's **Agent use** tab on the dashboard's **Repositories** page (`/repositories?repo=<namespace>&tab=agent-use`) shows its adoption report. It covers every indexed branch of the repository that you can read, over the last 28 days, and a line under its title names the first day the repository has data. The filters narrow it:
+A repository's **Agent use** tab on the dashboard's **Repositories** page (`/repositories?repo=<namespace>&tab=agent-use`) shows its adoption report. It covers every indexed branch of the repository that you can read, over the last 28 days, and when the repository's data starts inside the window, a line under its title names that day. The filters narrow it:
 
 - **Window**: the last 7, 28, 90 or 180 days.
 - **Branch**: every branch, or one.
 - **Client**: every client, or one; a client's name in the **By client** table picks it too.
 
-**Refresh** reads the report again; the server caches it for 60 seconds. When the repository has too much activity to report in time, the tab offers **Last 28 days** for a longer window and **Retry**, and keeps the last report on screen when there is one.
+**Refresh** reads the report again; the server caches it for 60 seconds. When the repository has too much activity to report in time, the tab offers **Last 28 days** when the window is longer, and **Retry**, and keeps the last report on screen when there is one.
 
 The funnel draws three steps: the reads and searches the code hook checked, the share of them the index could have answered, and the share it answered. Under it come the calls that ran locally by design, the calls the index had no full answer for, the answers the agent re-ran or worked around, the estimated tokens saved (with how they are estimated), the sessions, and the calls only recorded, when there are any.
 
@@ -137,7 +137,7 @@ The **By client** and **By week** tables share their columns, whose header tips 
 | Re-ran or worked around    | Within 10 minutes of an answer, the agent repeated the refused call or read the same unchanged file another way.                                                                                                                                 |
 | Est. tokens saved (net)    | Per answer: the local result it replaced, minus the answer and the agent's follow-up reads of that file, floored at zero; an answer the agent re-ran or worked around counts minus its own size; searches count zero. The total can be negative. |
 
-A client whose savings are not measured shows "not measured", and a week's total names the clients it excludes. A badge beside a client says its support is experimental, or that its "followed" count is a lower bound because its hook cannot see which tool the agent called next. An alert above the report names a client that calls the code tools with no code hook, with a link to [install one](#clients-with-a-code-hook), and events from a plugin too old to name its client.
+A client whose savings are not measured shows "not measured", and a week's total names the clients it excludes. A badge beside a client says its support is experimental, or that its "followed" count is a lower bound because its hook cannot see which tool the agent called next; with the client filter set, which hides the **By client** table, these show as alerts above the report. An alert above the report names a client that calls the code tools with no code hook, with a link to [install one](#clients-with-a-code-hook), and events from a plugin too old to name its client.
 
 **Why calls ran locally** lists the reasons by count. The four a person can fix come first, as warnings under "Can be fixed:", with the fix in their tip; the rest are by design. **Why the index had no full answer** lists the index's reasons:
 

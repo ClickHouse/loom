@@ -54,6 +54,7 @@ import {
   SETUP_REASONS,
   clientLabel,
   isClientId,
+  type NotePlacement,
 } from "../../lib/agentUseWords";
 import { docsUrl } from "../../lib/docsLinks";
 import { errorLine } from "../../lib/errorWords";
@@ -140,7 +141,7 @@ export function AgentUseTab({ repo, siblings }: { repo: CodeRepoSummary; sibling
         </div>
         {shown && (
           <div className="text-xs text-text-muted">
-            {`${shown.data.first_event ? `Data starts ${utcDay(shown.data.first_event)}` : "No events recorded yet"} · last ${shown.days} days · Code lookups and local read paths are recorded per session; this repository's maintainers see every session. `}
+            {windowLine(shown)}
             <ExternalLink href={docsUrl(ABOUT_PAGE)} size="sm">
               About these numbers
             </ExternalLink>
@@ -244,6 +245,20 @@ export function AgentUseTab({ repo, siblings }: { repo: CodeRepoSummary; sibling
   );
 }
 
+/** The line under the intro: the day the data starts when the server places it inside the
+ *  window (`data_starts`), the window, and who sees the sessions when lookups are recorded. */
+function windowLine({ data, days }: Shown): string {
+  const starts = data.notes.find((n) => n.code === "data_starts")?.detail.first_event;
+  const recorded = !data.notes.some((n) => n.code === "trace_log_off");
+  const parts = [
+    data.first_event === null ? "No code hook events in this window" : starts && `Data starts ${utcDay(starts)}`,
+    `last ${days} days`,
+    recorded &&
+      "Code lookups and local read paths are recorded per session; this repository's maintainers see every session",
+  ];
+  return `${capitalized(parts.filter(Boolean).join(" · "))}. `;
+}
+
 // ---------------------------------------------------------------------------
 // The report
 // ---------------------------------------------------------------------------
@@ -262,8 +277,10 @@ function Report({
   const { data } = shown;
   const placement = (n: AgentUseNote) => NOTE_PLACEMENT[n.code] ?? "alert-info";
   // An empty report's empty state says what its own note would; the session list words
-  // `no_own_sessions`, and the intro says where the data starts.
-  const alerts = data.notes.filter((n) => placement(n).startsWith("alert") && n.code !== data.empty_reason);
+  // `no_own_sessions`, and the intro says where the data starts. A client filter hides the
+  // By client table, so the badges its row would carry are alerts.
+  const alerted = (p: NotePlacement) => p.startsWith("alert") || (p === "client-badge" && shown.client !== "");
+  const alerts = data.notes.filter((n) => alerted(placement(n)) && n.code !== data.empty_reason);
   const notes = alerts.map((n) => <NoteAlert key={`${n.code}:${n.client}`} note={n} />);
   if (data.empty_reason) {
     const filtered = data.empty_reason === "no_hook_events" && (shown.client || shown.branch);
