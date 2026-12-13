@@ -33,7 +33,7 @@ it is optional runs without it, except a `code.*` op, which takes the code names
 | Secrets written as memory are embedded and served                     | Sensitivity detection; `high` rows, and chunks, digests and turns that read as high, are never embedded                                                                                                                                                                                                                                                                                                  | `server/memory/domain/sensitivity.py`, `sensitivity_sweep` worker                                                                 |
 | Audit rows are edited or deleted                                      | Per-row hashes plus a hash-chained checkpoint per window                                                                                                                                                                                                                                                                                                                                                 | `server/observability/audit.py`, `audit_verifier` worker                                                                          |
 | Erasure leaves residue                                                | Checkpointed saga ending in a residue census                                                                                                                                                                                                                                                                                                                                                             | `server/erasure/app/saga.py`, `server/erasure/store/census.py`                                                                    |
-| A service signs beyond its end users                                  | Each issuer signs for its listed orgs alone, no two for one org; a token names one user and agent, never a group or a role                                                                                                                                                                                                                                                                               | `server/auth/jwt.py` (`_verify_end_user`), `server/settings/catalog.py` (`EndUserIssuer`)                                         |
+| A service signs beyond its end users                                  | A platform issuer signs for its listed orgs alone, no two for one org, and an org's own issuer for that org alone; a token names one user and agent, never a group or a role                                                                                                                                                                                                                             | `server/auth/jwt.py` (`_verify_end_user`), `server/settings/catalog.py` (`EndUserIssuer`)                                         |
 | A collection is read without a grant                                  | Only grants of the request's principals, inherited down the tree, open one                                                                                                                                                                                                                                                                                                                               | `server/auth/sharing.py`, `server/auth/authz.py` (`check_authorized`)                                                             |
 | A hostile document takes over a parser                                | Parsing runs in the extractor service, never the server: each extraction in a child with no token, no environment, no socket (seccomp) while extractions run one at a time (the default), no new process and bounded memory and CPU; the server checks what it returns as untrusted                                                                                                                      | `extractor/loom_extractor/child.py`, `server/knowledge/domain/extract/validate.py`, [document extraction](document-extraction.md) |
 | A hostile repository file stalls a code parser or exhausts its memory | Every tree-sitter parse runs first in a child process (resource limits, not a sandbox) under `code_parse_timeout_s` and `code_parse_memory_mb`, and is parsed in the server, one parse at a time and off the event loop, only when it finished there within both; a PR overlay starts no overlay job later than one parse deadline past its window. The bounds and their overhead are in `bounded_parse` | `server/code/domain/extract/bounded_parse.py`, `server/code/domain/extract/parse_child.py`, `server/code/app/index/pr_overlay.py` |
@@ -1507,6 +1507,38 @@ Each process keeps an org's rows and the set of orgs with an enabled connection 
 most `LOOM_ORG_IDENTITY_CACHE_S`, so a change reaches every process within it. A set
 that could not be read again within that bound answers 503 rather than reopening a
 closed way in.
+
+### An org's own end-user issuers
+
+Under the Postgres memory authority an org's admin registers the org's own end-user token
+issuers with `org.issuers.set` (rows of `loom.org_token_issuers`, one per org and issuer,
+`server/auth/org_issuers.py`); `org.issuers.get` lists them and `org.issuers.delete` removes
+one. A token whose `iss` is none of Loom's own, the trusted and the platform end-user
+issuers (`LOOM_JWT_END_USER_ISSUERS_JSON`) and whose `org` claim names one org verifies only
+with an enabled issuer of that org for its `iss`, as a platform issuer's end-user token does
+(`_verify_end_user`): RS256, a key of the row's `jwks_url` by `kid`, and an `aud` among the
+row's `audiences` (`LOOM_JWT_AUDIENCE` when it lists none). An org's issuer signs for that
+org alone, so its token naming another org is refused, and so is one on another org's host.
+Several orgs may register one issuer; its token verifies only with the keys at the
+`jwks_url` of the org it names.
+
+A write refuses an issuer the deployment already accepts, so a row never widens Loom's own,
+a trusted or a platform issuer, and a `jwks_url` that is not https at a public address. Each
+key fetch is vetted again and bounded as a sign-in connection's calls are
+(`server/auth/issuer_keys.py`), and a federated key (`LOOM_JWT_PUBLIC_KEYS_JSON`) served
+there verifies nothing.
+
+Each process keeps an org's rows and the set of orgs with an enabled issuer for at most
+`LOOM_ORG_IDENTITY_CACHE_S`. A token naming an org outside the set is refused before any row
+is read, so tokens of made-up issuers and orgs cost no store read, and a change made
+anywhere, a disable or a delete included, reaches every process within that bound. A set or
+rows that could not be read again within it answer 503 rather than honour a removed issuer.
+With ClickHouse alone there is no table, `org.issuers.*` answers 409, and the token path
+reads no store.
+
+Behind a router no cell lists an end-user issuer: the router sends a token of an issuer no
+cell lists to the cell its `org` claim is placed on ([cells](cells.md#the-router), rule 3),
+which verifies it and refuses an org it does not hold.
 
 ### The one user
 

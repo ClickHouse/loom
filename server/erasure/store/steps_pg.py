@@ -788,6 +788,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "client secret, email domains, roles, admin group), which the org's admin writes "
         "with org.sso.set; no memory content; deleted with the org. Move class: fenced."
     ),
+    "loom.org_token_issuers": (
+        "auth plane: an org's own end-user token issuers (issuer, the URL of its keys, "
+        "audiences), which the org's admin writes with org.issuers.set; no memory content; "
+        "deleted with the org. Move class: fenced."
+    ),
     "loom.org_usage_counts": (
         "each org's counts of live memory heads and live sources, sharded, and when the org "
         "was last recounted; no memory content. An erasure's own deletes lower the counts."

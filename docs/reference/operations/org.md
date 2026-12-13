@@ -95,6 +95,54 @@ Start the deletion of a suspended org: it moves to `deleting`, and the org_delet
 | `deleting_at` | `str \| None` | When org.delete started the org's deletion (ISO 8601); null before. |
 | `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
 
+## `org.issuers.delete`
+
+`POST /v1/org.issuers.delete` · MCP `loom_org_issuers_delete` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose issuers these are: the caller's own. |
+| `issuer` | `str` | required | The `iss` its tokens carry, compared exactly. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `deleted` | `bool` | Whether the issuer was there. |
+| `takes_effect_within_s` | `float` | Seconds within which every process stops accepting its tokens. |
+
+## `org.issuers.get`
+
+`POST /v1/org.issuers.get` · MCP `loom_org_issuers_get` · role `org_admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose issuers these are: the caller's own. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org the issuers belong to. |
+| `issuers` | `list[OrgIssuer]` | The org's issuers. |
+| `takes_effect_within_s` | `float` | Seconds within which a change reaches every process. |
+
+## `org.issuers.set`
+
+A field left out keeps its stored value on a change, or takes its default on a create.
+
+`POST /v1/org.issuers.set` · MCP `loom_org_issuers_set` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose issuers these are: the caller's own. |
+| `issuer` | `str` | required | The `iss` its tokens carry, compared exactly. |
+| `jwks_url` | `str \| None` | `None` | Where its signing keys are published (an https JWKS URL at a public host); required to create. |
+| `audiences` | `list[str] \| None` | `None` | The `aud` values its tokens may carry; empty takes the deployment's audience, the default. |
+| `enabled` | `bool \| None` | `None` | Whether its tokens are accepted; default true. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org the issuers belong to. |
+| `issuers` | `list[OrgIssuer]` | The org's issuers. |
+| `takes_effect_within_s` | `float` | Seconds within which a change reaches every process. |
+
 ## `org.list`
 
 `POST /v1/org.list` · not served over MCP · role `platform_admin` · idempotent

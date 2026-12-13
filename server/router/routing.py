@@ -2,8 +2,9 @@
 
 Pure: `Table` is built from the directory's cells and host aliases, and `decide` reads
 only the request's host, path, `Authorization` header, for a token revocation the revoked
-token, and for an org host the router's placement set (`server/router/org_hosts.py`). A
-token's `iss` is read unverified; the cell it is sent to verifies it.
+token, and for an org host or an end-user token the router's placement set
+(`server/router/org_hosts.py`). A token's `iss` and `org` are read unverified; the cell it
+is sent to verifies it.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import ipaddress
 import json
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Set
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
@@ -50,6 +51,7 @@ class Table:
     shared: frozenset[str]  # the shared host and its aliases
     by_host: dict[str, CellRoute] = field(default_factory=dict)  # each cell's own host
     by_issuer: dict[str, CellRoute] = field(default_factory=dict)
+    by_cell: dict[str, CellRoute] = field(default_factory=dict)  # each cell by its name
     first: CellRoute | None = None
     passthrough: str = ""  # rule 4's cell before the first cell is registered
     org_host_suffix: str = ""  # LOOM_ORG_HOST_SUFFIX as normalise_host writes it
@@ -128,6 +130,7 @@ def build(
         frozenset(shared),
         by_host,
         by_issuer,
+        routes,
         first,
         passthrough,
         org_host_suffix=suffix,
@@ -214,8 +217,8 @@ def usable_host(host: str) -> bool:
     return ipaddress.ip_address(bare).compressed == bare
 
 
-def issuer(token: str) -> str:
-    """The `iss` claim of a JWT, read unverified; '' for anything that is not one."""
+def _claim(token: str, name: str) -> str:
+    """A string claim of a JWT, read unverified; '' for anything that is not one."""
     parts = token.split(".")
     if len(parts) != 3:
         return ""
@@ -224,8 +227,13 @@ def issuer(token: str) -> str:
         claims = json.loads(base64.urlsafe_b64decode(payload))
     except (binascii.Error, ValueError, RecursionError):  # a payload nested past the parser
         return ""
-    value = claims.get("iss") if isinstance(claims, dict) else None
+    value = claims.get(name) if isinstance(claims, dict) else None
     return value if isinstance(value, str) else ""
+
+
+def issuer(token: str) -> str:
+    """The `iss` claim of a JWT, read unverified; '' for anything that is not one."""
+    return _claim(token, "iss")
 
 
 def bearer(authorization: str) -> str:
@@ -251,14 +259,18 @@ def decide(
     authorization: str = "",
     revoked: str = "",
     org_cells: Mapping[str, str] = _NO_ORGS,
+    hostless: Set[str] = frozenset(),
 ) -> Decision:
-    """Rule 1 by host, 2 SCIM, 3 by issuer, 4 the first cell; `revoked` is the token a
-    `POST /oauth/revoke` names. `org_cells` maps each routable org to its cell: an org
-    host goes there when that cell takes org hosts, after every exact host."""
+    """Rule 1 by host, 2 SCIM, 3 by issuer, then by the token's org, 4 the first cell;
+    `revoked` is the token a `POST /oauth/revoke` names. `org_cells` maps each placed org
+    to its cell: an org host goes there, after every exact host, when that cell takes org
+    hosts and the org is not `hostless`; a token whose issuer no cell lists goes there by
+    its `org` claim."""
     h = normalise_host(host)
     if h not in table.shared:
         route = table.by_host.get(h)
-        if route is None and (org := org_of_host(h, table)) and org in org_cells:
+        org = "" if route is not None else org_of_host(h, table)
+        if org and org in org_cells and org not in hostless:
             route = table.org_host_cells.get(org_cells[org])
         if route is None:
             return Decision(status=421, reason=f"no cell answers for host {h or host!r}")
@@ -266,19 +278,24 @@ def decide(
     # The shared host. Until the first cell serves, rule 4's cell verifies everything.
     if not table.first_serving:
         return _to(table.rule4(), _rule4_missing(table))
-    if path.rstrip("/") == "/oauth/revoke":
-        iss = issuer(revoked)
-    else:
-        iss = issuer(bearer(authorization))
-        scim = path == "/scim/v2" or path.startswith("/scim/v2/")
-        if scim and not (path.startswith("/scim/v2/Groups") and iss):
-            iss = ""  # SCIM on the shared host is the first cell's
-    if iss:
-        route = table.by_issuer.get(iss)
-        if route is None:
+    token = revoked if path.rstrip("/") == "/oauth/revoke" else bearer(authorization)
+    iss = issuer(token)
+    scim = path == "/scim/v2" or path.startswith("/scim/v2/")
+    if scim and not (path.startswith("/scim/v2/Groups") and iss):
+        iss = ""  # SCIM on the shared host is the first cell's
+    if not iss:
+        return _to(table.rule4(), _rule4_missing(table))
+    route = table.by_issuer.get(iss)
+    if route is None:
+        # An end-user token names its one org: it goes to that org's cell, and an org
+        # placed nowhere yet to the first cell, whose gate places or refuses it.
+        org = _claim(token, "org")
+        if not org:
             return Decision(status=401, reason="no cell accepts this token's issuer")
-        return _to(route.upstream, f"cell {route.cell!r} has no upstream address yet")
-    return _to(table.rule4(), _rule4_missing(table))
+        route = table.by_cell.get(org_cells.get(org, ""))
+        if route is None:
+            return _to(table.rule4(), _rule4_missing(table))
+    return _to(route.upstream, f"cell {route.cell!r} has no upstream address yet")
 
 
 def _rule4_missing(table: Table) -> str:

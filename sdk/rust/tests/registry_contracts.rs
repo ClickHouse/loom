@@ -9825,6 +9825,41 @@ fn org_sso_delete() {
     assert!(encoded.is_object());
 }
 #[test]
+fn org_issuers_set() {
+    let value: clickhouse_loom::OrgIssuersSetInput =
+        serde_json::from_str("{\"org\":\"sample\",\"issuer\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgIssuersOutput =
+        serde_json::from_str("{\"org\":\"sample\",\"issuers\":[],\"takes_effect_within_s\":1.0}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn org_issuers_get() {
+    let value: clickhouse_loom::OrgIssuersGetInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgIssuersOutput =
+        serde_json::from_str("{\"org\":\"sample\",\"issuers\":[],\"takes_effect_within_s\":1.0}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn org_issuers_delete() {
+    let value: clickhouse_loom::OrgIssuersDeleteInput =
+        serde_json::from_str("{\"org\":\"sample\",\"issuer\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgIssuersDeleteOutput =
+        serde_json::from_str("{\"deleted\":false,\"takes_effect_within_s\":1.0}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn facts_list() {
     let value: clickhouse_loom::FactsListInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();

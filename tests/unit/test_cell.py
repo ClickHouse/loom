@@ -104,7 +104,12 @@ def test_nothing_is_gated_without_loom_cell(monkeypatch: pytest.MonkeyPatch) -> 
         ({"first": (True, "other")}, "names cell 'other'"),
         ({"mode": ""}, "tenancy mode row is absent"),
         ({"current": None}, "own row is absent"),
-        ({"current": {"v": 1, "fields": {"oidc_client_id": "x"}}}, "matches neither value"),
+        (
+            {"current": {"v": 1, "fields": {"oidc_client_id": "x"}}},
+            "matches neither value of its cell's own row",
+        ),
+        # A new build of an unchanged configuration is staged as a changed one is.
+        ({"current": {"v": 1, "fields": {"oidc_client_id": "x"}}}, "`loom cell update --config`"),
     ],
 )
 def test_a_cell_is_gated_until_its_rows_accept_it(

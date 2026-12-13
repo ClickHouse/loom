@@ -22,11 +22,11 @@ from tests.unit.clock_fake import ManualClock
 SHARED = "loom.example"
 
 
-def _jwt(iss: str) -> str:
+def _jwt(iss: str, **claims: Any) -> str:
     def part(obj: dict[str, Any]) -> str:
         return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
 
-    return f"{part({'alg': 'HS256'})}.{part({'iss': iss, 'sub': 'u'})}.sig"
+    return f"{part({'alg': 'HS256'})}.{part({'iss': iss, 'sub': 'u', **claims})}.sig"
 
 
 def _cells(first_state: str = "serving") -> list[dict[str, Any]]:
@@ -86,6 +86,44 @@ def test_a_token_on_the_shared_host_goes_by_its_issuer() -> None:
 def test_an_issuer_no_cell_accepts_answers_401() -> None:
     auth = f"Bearer {_jwt('https://stranger.example')}"
     assert _to(_table(), host=SHARED, authorization=auth) == 401
+
+
+def test_an_end_user_token_goes_to_the_cell_its_org_is_placed_on() -> None:
+    """An issuer no cell lists, such as a platform end-user issuer every cell accepts, goes
+    by the token's `org` claim: one issuer serves orgs on both cells."""
+    orgs = {"acme": "eu-2", "beta": "eu-1"}
+    for org, cell in (("acme", "eu-2"), ("beta", "eu-1")):
+        auth = f"Bearer {_jwt('chat-app', org=org)}"
+        assert _to(_table(), host=SHARED, authorization=auth, org_cells=orgs) == (
+            f"http://{cell}.internal:7777"
+        )
+    # A cell's own issuer still goes by the issuer, whatever org it names.
+    auth = f"Bearer {_jwt('https://eu-2.example', org='beta')}"
+    assert _to(_table(), host=SHARED, authorization=auth, org_cells=orgs) == (
+        "http://eu-2.internal:7777"
+    )
+
+
+@pytest.mark.parametrize("org", [None, 7, ""])
+def test_a_token_of_an_unlisted_issuer_naming_no_org_answers_401(org: Any) -> None:
+    claims = {} if org is None else {"org": org}
+    auth = f"Bearer {_jwt('chat-app', **claims)}"
+    assert _to(_table(), host=SHARED, authorization=auth, org_cells={"acme": "eu-2"}) == 401
+
+
+def test_an_end_user_token_of_an_org_placed_nowhere_goes_to_the_first_cell() -> None:
+    """The first cell's gate places the org or refuses it, as for a request with no token."""
+    auth = f"Bearer {_jwt('chat-app', org='new-org')}"
+    assert _to(_table(), host=SHARED, authorization=auth, org_cells={"acme": "eu-2"}) == (
+        "http://eu-1.internal:7777"
+    )
+
+
+def test_an_end_user_tokens_revocation_goes_by_its_org() -> None:
+    revoked = _jwt("chat-app", org="acme")
+    assert _to(
+        _table(), host=SHARED, path="/oauth/revoke", revoked=revoked, org_cells={"acme": "eu-2"}
+    ) == ("http://eu-2.internal:7777")
 
 
 @pytest.mark.parametrize("token", ["opaque-key", "a.b", "a.!!!.c", f"{_jwt('x')[:-4]}"])
@@ -198,7 +236,11 @@ def routed(
             raise directory.DirectoryUnavailable("the directory could not be read: OSError")
         return state["cells"], []
 
+    async def _org_feed(after: int, limit: int, top: int | None = None) -> tuple[int, list[Any]]:
+        return 0, []
+
     monkeypatch.setattr(directory, "routing", _routing)
+    monkeypatch.setattr(directory, "org_feed", _org_feed)
     monkeypatch.setattr(settings, "router_shared_host", SHARED)
     monkeypatch.setattr(settings, "router_upstream_url", "http://passthrough:7777")
     upstream = _Upstream()
