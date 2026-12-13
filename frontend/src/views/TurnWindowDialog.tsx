@@ -1,31 +1,33 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
-import { getConversationWindow, type ConversationWindow, type Identity } from "../api";
+import { getConversationWindow, type ConversationHit, type ConversationWindow, type Identity } from "../api";
 import { ListTime, Loading } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
 import { Modal } from "../components/ui/Modal";
 import { ScopeBadge } from "../components/ScopeBadge";
-import { MessageBody, ROLE_META, RoleBadge, threadTitle, UNTITLED_THREAD } from "../components/ThreadReplayDialog";
+import {
+  MessageBody,
+  ROLE_META,
+  RoleBadge,
+  speakerLabel,
+  threadTitle,
+  UNTITLED_THREAD,
+  type ReplayThread,
+} from "../components/ThreadReplayDialog";
 import { deleteSession } from "../flows/ThreadActions";
 import { useAbortableEffect } from "../lib/hooks";
 
 /** Turns read on each side of the hit's turn. */
 const WINDOW = 10;
 
-/** Who said a turn. A user turn is "You" only in the caller's own session (`by` is empty);
- *  in a teammate's it is the teammate's name, so their words never read as the caller's. An
- *  assistant turn of a teammate's session names whose assistant it was. */
-export function speakerLabel(said: "user" | "assistant", by: string | undefined): string {
-  if (said === "user") return by || "You";
-  return by ? `Assistant (${by})` : "Assistant";
-}
-
 /** The hit whose turns are open: its ref, the namespace to read it in, and the name its row
- *  shows until the answer names the session. */
+ *  shows until the answer names the session. A `?ref=` link has no hit. */
 export interface OpenTurns {
   ref: string;
   namespace: string;
   knownTitle?: string;
+  /** The search hit opened: the whole thread opens scrolled to its turn. */
+  hit?: ConversationHit;
 }
 
 /**
@@ -45,7 +47,7 @@ export function TurnWindowDialog({
   open: OpenTurns | null;
   onClose: () => void;
   /** Open the session's whole thread in the replay, in the namespace it was read in. */
-  onOpenThread: (threadId: string, namespace: string, title: string) => void;
+  onOpenThread: (thread: ReplayThread) => void;
   /** Called once a delete was sent. */
   onDeleted: () => void;
 }) {
@@ -88,6 +90,18 @@ export function TurnWindowDialog({
   const recorded = answer?.found === true && answer.source === "conversation";
   const canDelete = answer?.found === true && answer.deletable === true;
 
+  // The replay's turns name no writer, so it takes the session's from the hit's turn.
+  const openWholeThread = () => {
+    if (!answer || !open) return;
+    onOpenThread({
+      thread_id: answer.thread_id,
+      namespace,
+      hit: open.hit,
+      knownTitle: title,
+      by: answer.turns.find((t) => t.ref === open.ref)?.by,
+    });
+  };
+
   const removeSession = async () => {
     if (!answer) return;
     setDeleting(true);
@@ -117,7 +131,7 @@ export function TurnWindowDialog({
       {(recorded || canDelete) && answer && (
         <div className="mt-2 flex flex-wrap items-center gap-2">
           {recorded && (
-            <Button type="secondary" htmlType="button" onClick={() => onOpenThread(answer.thread_id, namespace, title)}>
+            <Button type="secondary" htmlType="button" onClick={openWholeThread}>
               Open the whole thread
             </Button>
           )}

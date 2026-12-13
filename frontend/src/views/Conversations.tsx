@@ -39,9 +39,15 @@ import { SessionHandoff } from "../components/SessionHandoff";
 import { SessionBriefsSection } from "../components/SessionBriefsSection";
 import { PageContainer } from "../layout/PageContainer";
 import { ScopeBadge } from "../components/ScopeBadge";
-import { ThreadReplayDialog, threadTitle, UNTITLED_THREAD, type ReplayThread } from "../components/ThreadReplayDialog";
+import {
+  speakerLabel,
+  ThreadReplayDialog,
+  threadTitle,
+  UNTITLED_THREAD,
+  type ReplayThread,
+} from "../components/ThreadReplayDialog";
 import { deleteSession, ThreadActions } from "../flows/ThreadActions";
-import { speakerLabel, TurnWindowDialog, type OpenTurns } from "./TurnWindowDialog";
+import { TurnWindowDialog, type OpenTurns } from "./TurnWindowDialog";
 
 const THREADS_PAGE = 30;
 
@@ -64,18 +70,40 @@ const KEPT_ONLY = "Kept for memories; this session was not recorded.";
 
 /** How a search reads the box: by its words, as one exact phrase, or by its meaning. */
 type SearchBy = "words" | "phrase" | "meaning";
-/** Meaning reads the embeddings of recorded turns only: where nothing is recorded it could
- *  never find a turn, while Words finds the same turns. */
-const MEANING_OFF = "Meaning searches recorded conversations only; recording is off here";
+/** Meaning reads the embeddings of recorded turns only. It stays available where this
+ *  namespace's recording is off: a search also reads the caller's other namespaces, and
+ *  turning recording off keeps the sessions recorded before. When no namespace searched
+ *  records anything, the server's empty_note says so. */
+const MEANING_RECORDED_ONLY = "Recording is off here; Meaning finds recorded sessions only.";
+/** Mine narrows a search; the recent threads stay every writer's. */
+const MINE_SEARCH_ONLY = "Applies to the search.";
 /** More turns matched than one search scores: the newest were scored. */
 const OLDER_NOT_SEARCHED = "Older matches were not searched.";
+/** A previous build, during a rolling upgrade, ignores `phrase` and `mine` (it names them in
+ *  `ignored_args`) and answers turns that do not hold the phrase or are not the caller's. */
+const SEARCH_NOT_SERVED = "This server does not support this search yet; try again shortly.";
+/** The longest phrase the server takes. */
+const PHRASE_MAX_CHARS = 200;
+
+/** The box's text as a phrase the server takes. A longer one, such as a pasted error line,
+ *  is cut after its last whole word within the limit: every turn that holds the whole text
+ *  holds that start of it too. */
+function phraseOf(text: string): string {
+  const phrase = text.trim();
+  if (phrase.length <= PHRASE_MAX_CHARS) return phrase;
+  // One character past the limit tells a cut at a word's end from a cut through a word.
+  return phrase
+    .slice(0, PHRASE_MAX_CHARS + 1)
+    .replace(/\s+\S*$/, "")
+    .slice(0, PHRASE_MAX_CHARS);
+}
 
 /** What the search sends for the box's text under each way of searching. */
 function searchArgs(
   by: SearchBy,
   text: string,
 ): { query: string; phrase?: string; search_mode: ConversationSearchMode } {
-  if (by === "phrase") return { query: "", phrase: text, search_mode: "lexical" };
+  if (by === "phrase") return { query: "", phrase: phraseOf(text), search_mode: "lexical" };
   return { query: text, search_mode: by === "meaning" ? "semantic" : "lexical" };
 }
 
@@ -295,12 +323,7 @@ export function Conversations() {
     });
   };
 
-  // Meaning is unavailable where the namespace records nothing; a Meaning picked in another
-  // namespace searches by words here.
-  const meaningOff = loggingEnabled === false;
-  const by: SearchBy = meaningOff && searchBy === "meaning" ? "words" : searchBy;
-
-  const run = async (text: string, how: { by: SearchBy; mine: boolean } = { by, mine }) => {
+  const run = async (text: string, how: { by: SearchBy; mine: boolean } = { by: searchBy, mine }) => {
     if (!text.trim()) return;
     const seq = ++searchSeq.current;
     setBusy(true);
@@ -309,6 +332,12 @@ export function Conversations() {
       const { query, ...mode } = searchArgs(how.by, text);
       const r = await searchConversations(identity, query, { ...mode, mine: how.mine, top_k: 50, agent: agentFilter });
       if (seq !== searchSeq.current) return;
+      const ignored = r.ignored_args ?? [];
+      if (ignored.includes("phrase") || ignored.includes("mine")) {
+        setSearchError(SEARCH_NOT_SERVED);
+        setAnswer(null);
+        return;
+      }
       setAnswer({ ...r, hits: r.hits || [] });
       setHitsFor(text);
     } catch (e) {
@@ -364,13 +393,14 @@ export function Conversations() {
   // The open thread is the page's URL (`?thread=`, with the namespace a hit of another was
   // read in): a reload or Back reopens it there.
   const openThreadDialog = useCallback(
-    (thread_id: string, opts: { namespace?: string; hit?: ConversationHit; knownTitle?: string } = {}) => {
+    (thread_id: string, opts: Partial<Omit<ReplayThread, "thread_id" | "focusMsgId">> = {}) => {
       openEntryThread(thread_id, opts.namespace);
       setOpenThread({
         thread_id,
         namespace: opts.namespace || identity.namespace,
         hit: opts.hit,
         knownTitle: opts.knownTitle,
+        by: opts.by,
       });
     },
     [identity.namespace],
@@ -391,24 +421,31 @@ export function Conversations() {
     setViewParam("ref", null);
   };
 
-  // A hit opens the turns around it. A hit from a previous build has no ref: it opens its
-  // thread, at the hit's turn when a hit line was pressed.
+  // A hit opens the turns around it; their dialog names an untitled session by its first
+  // user turn once read. A hit from a previous build has no ref: it opens its thread, at the
+  // hit's turn when a hit line was pressed.
   const openHit = (g: { thread_id: string; namespace: string; title: string }, h: ConversationHit, atTurn: boolean) => {
-    const knownTitle = g.title || UNTITLED_THREAD;
-    if (h.ref) openTurnsDialog({ ref: h.ref, namespace: g.namespace, knownTitle });
-    else openThreadDialog(g.thread_id, { namespace: g.namespace, hit: atTurn ? h : undefined, knownTitle });
+    if (h.ref) openTurnsDialog({ ref: h.ref, namespace: g.namespace, knownTitle: g.title || undefined, hit: h });
+    else
+      openThreadDialog(g.thread_id, {
+        namespace: g.namespace,
+        hit: atTurn ? h : undefined,
+        knownTitle: g.title || UNTITLED_THREAD,
+        by: h.by,
+      });
   };
 
-  // Another way of searching, or Mine, searches the text on screen again.
+  // Another way of searching, or Mine, searches the text on screen again. Click UI's
+  // ButtonGroup calls onClick on the option already pressed too, which changes nothing.
   const pickSearchBy = (value: string) => {
     const next = value as SearchBy; // the group's option values
-    if (next === "meaning" && meaningOff) return;
+    if (next === searchBy) return;
     setSearchBy(next);
     if (q) void run(q, { by: next, mine });
   };
   const pickMine = (next: boolean) => {
     setMine(next);
-    if (q) void run(q, { by, mine: next });
+    if (q) void run(q, { by: searchBy, mine: next });
   };
 
   // After a session delete: the lists read again, so the session leaves them.
@@ -591,7 +628,11 @@ export function Conversations() {
 
   const phone = useMedia(PHONE_QUERY);
   const loggingWhyId = useId();
-  const meaningWhyId = useId();
+  const meaningNoteId = useId();
+  const mineNoteId = useId();
+  // Mine filters a search only (conversation.threads has no writer filter, so the recent
+  // threads list every writer's): ticked with no search on screen, a note says so.
+  const mineNoteShown = mine && hits === null;
   // A role that cannot set it sees the switch, off-limits: a native switch cannot hold focus
   // while disabled, so the reason sits in the info button's tooltip beside it and in the
   // switch's own description.
@@ -665,12 +706,12 @@ export function Conversations() {
         {agentSelect("hidden w-48 shrink-0 sm:block")}
       </ListToolbar>
       {/* How the box is searched, under the bar, which keeps its one row for the search and
-          the count; a phone's agent filter sits here too. Meaning stays in view where it is
-          unavailable, focusable, with why beside it. */}
+          the count; a phone's agent filter sits here too. Where this namespace's recording
+          is off, a note beside Meaning says what it finds. */}
       <div className="-mt-1 mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
         <ButtonGroup
           aria-label="Search by"
-          selected={by}
+          selected={searchBy}
           onClick={pickSearchBy}
           options={[
             { value: "words", label: "Words" },
@@ -678,19 +719,25 @@ export function Conversations() {
             {
               value: "meaning",
               label: "Meaning",
-              ...(meaningOff && {
-                "aria-disabled": true,
-                "aria-describedby": meaningWhyId,
-                "data-unavailable": "group",
-              }),
+              ...(loggingEnabled === false && { "aria-describedby": meaningNoteId }),
             },
           ]}
         />
-        <Checkbox label="Mine" checked={mine} onCheckedChange={(checked) => pickMine(checked === true)} />
+        <Checkbox
+          label="Mine"
+          checked={mine}
+          onCheckedChange={(checked) => pickMine(checked === true)}
+          aria-describedby={mineNoteShown ? mineNoteId : undefined}
+        />
+        {mineNoteShown && (
+          <span id={mineNoteId} className="text-xs text-text-muted">
+            {MINE_SEARCH_ONLY}
+          </span>
+        )}
         {agentSelect("w-48 sm:hidden")}
-        {meaningOff && (
-          <span id={meaningWhyId} className="text-xs text-text-muted">
-            {MEANING_OFF}
+        {loggingEnabled === false && (
+          <span id={meaningNoteId} className="text-xs text-text-muted">
+            {MEANING_RECORDED_ONLY}
           </span>
         )}
       </div>
@@ -898,9 +945,9 @@ export function Conversations() {
         identity={identity}
         open={openTurns}
         onClose={closeTurnsDialog}
-        onOpenThread={(threadId, namespace, title) => {
+        onOpenThread={(thread) => {
           closeTurnsDialog();
-          openThreadDialog(threadId, { namespace, knownTitle: title });
+          openThreadDialog(thread.thread_id, thread);
         }}
         onDeleted={() => {
           closeTurnsDialog();

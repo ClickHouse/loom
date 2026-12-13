@@ -21,7 +21,9 @@ export interface ConversationHit {
   // answer, whose hit opens its thread instead.
   ref?: string;
   title?: string;
-  by?: string; // who wrote the session, when not the caller
+  // Who wrote the session: "" when it is the caller, else the writer's name. Absent from a
+  // previous build's answer.
+  by?: string;
   // "evidence": a turn kept for memories from a session that was not recorded, so it has
   // no thread to open. Absent from a previous build's answer during a rolling upgrade.
   source?: "conversation" | "evidence";
@@ -37,6 +39,8 @@ export interface ConversationSearchAnswer {
   empty_note?: string;
   /** More turns matched the words than one search scores: older matches were left out. */
   lexical_truncated?: boolean;
+  /** The arguments the server did not apply: a previous build names `phrase` and `mine`. */
+  ignored_args?: string[];
 }
 
 export type SearchScope = "this" | "all_mine";
@@ -172,8 +176,8 @@ export interface ConversationWindow {
 }
 
 /** POST /v1/conversation.get with a search hit's `ref`: its turn and `window` turns on each
- *  side, every agent's. The server looks for the session in the addressed namespace, then
- *  in the caller's others. */
+ *  side (the server's default when unset), every agent's. The server looks for the session
+ *  in the addressed namespace, then in the caller's others. */
 export async function getConversationWindow(
   id: Pick<Identity, "org" | "namespace">,
   ref: string,
@@ -181,7 +185,13 @@ export async function getConversationWindow(
 ): Promise<ConversationWindow> {
   return post(
     "/v1/conversation.get",
-    { org: id.org, namespace: id.namespace, agent: "*", ref, window: opts.window ?? 3 },
+    {
+      org: id.org,
+      namespace: id.namespace,
+      agent: "*",
+      ref,
+      ...(opts.window !== undefined ? { window: opts.window } : {}),
+    },
     opts.signal,
   );
 }

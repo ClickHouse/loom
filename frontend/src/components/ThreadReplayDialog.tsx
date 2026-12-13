@@ -34,6 +34,9 @@ export interface ReplayThread {
   focusMsgId?: string;
   /** The name its opener shows (`threadTitle`), until the thread's own detail lands. */
   knownTitle?: string;
+  /** Who wrote the session, as a search hit or a ref read names it: "" for the caller, else
+   *  the writer's name. Unset when the opener does not know, and the user's turns read "You". */
+  by?: string;
 }
 
 export const UNTITLED_THREAD = "Untitled thread";
@@ -47,6 +50,14 @@ const FOCUS_PAGES = 5;
  *  "Untitled thread". Never the thread id. */
 export function threadTitle(title: string | null | undefined, firstUserMessage?: string | null): string {
   return (title || "").trim() || (firstUserMessage || "").replace(/\s+/g, " ").trim();
+}
+
+/** Who said a turn. A user turn is "You" only in the caller's own session (`by` is empty);
+ *  in a teammate's it is the teammate's name, so their words never read as the caller's. An
+ *  assistant turn of a teammate's session names whose assistant it was. */
+export function speakerLabel(said: "user" | "assistant", by: string | undefined): string {
+  if (said === "user") return by || "You";
+  return by ? `Assistant (${by})` : "Assistant";
 }
 
 // Role → treatment for the thread replay. The role is a neutral badge on each turn, and the
@@ -456,8 +467,14 @@ export function ThreadReplayDialog({
           >
             {threadDetail.messages.map((m) => {
               const meta = ROLE_META[m.role] || ROLE_META.assistant;
+              // The thread read names no writer per turn: the user's turns take the session's
+              // writer when the opener knows it.
               const label =
-                m.role === "assistant" ? displayAgent(m.agent || threadDetail.agent || "assistant") : meta.label;
+                m.role === "assistant"
+                  ? displayAgent(m.agent || threadDetail.agent || "assistant")
+                  : m.role === "user" && thread?.by !== undefined
+                    ? speakerLabel("user", thread.by)
+                    : meta.label;
               const highlighted = turnId(m) === highlightedTurn;
               return (
                 <div

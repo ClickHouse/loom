@@ -465,11 +465,6 @@ body {
     border-color: var(--click-button-basic-color-danger-stroke-disabled);
     color: var(--click-button-basic-color-danger-text-disabled);
   }
-  /* An option of a ButtonGroup: Click UI's button-group disabled look. */
-  [data-unavailable="group"]:not(:disabled) {
-    background: var(--click-button-group-color-background-disabled);
-    color: var(--click-button-group-color-text-disabled);
-  }
   /* An icon button (components/ui/GatedIconButton), of any variant: Click UI's icon-button
      disabled look. */
   .gated-icon[data-unavailable]:not(:disabled) {

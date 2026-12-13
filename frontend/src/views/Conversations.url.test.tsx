@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getConversationThread, getConversationWindow } from "../api";
@@ -170,6 +170,21 @@ describe("Conversations keeps the open thread in its URL", () => {
     await userEvent.click(await within(turns).findByRole("button", { name: "Open the whole thread" }));
     await waitFor(() => expect(location.search).toBe("?thread=t-7"));
     expect(history.length).toBe(before);
+  });
+
+  // Fails when a namespace switch leaves the turns open, or `?ref=` in the address: a reload
+  // would read namespace A's ref under B.
+  it("a namespace switch closes a hit's turns and drops ?ref=", async () => {
+    history.replaceState(null, "", "/conversations");
+    render(<Conversations />);
+    const box = screen.getByLabelText("Search conversation transcripts");
+    await userEvent.type(box, "ship{Enter}");
+    await userEvent.click(await screen.findByRole("button", { name: /^You ship it/ }));
+    await screen.findByRole("dialog", { name: "Deploy chat" });
+    expect(new URLSearchParams(location.search).get("ref")).toBe("session:t-7#2");
+    act(() => useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Deploy chat" })).toBeNull());
+    expect(new URLSearchParams(location.search).has("ref")).toBe(false);
   });
 
   it("opens the pinned handoff in Conversations after a reload", async () => {

@@ -140,6 +140,10 @@ const window5 = (thread_id: string, over: Partial<ConversationWindow> = {}): Con
 const setNamespace = (namespace: string) =>
   useStore.setState({ identity: { org: "dev", namespace, agent: "loom-ui" } });
 
+// A test that opens a hit's turns leaves `?ref=` in the address, which the next test's mount
+// would open.
+beforeEach(() => history.replaceState(null, "", "/conversations"));
+
 describe("Conversations: answers follow the current thread and namespace", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -735,9 +739,6 @@ describe("Conversations: answers follow the current thread and namespace", () =>
   });
 });
 
-// Every thread in the namespace can be reached, a page of 30 at a time: the next page asks
-// the server for the threads after the first 30, and a build that predates paging (it
-// names offset in ignored_args) ends the paging instead of repeating threads.
 describe("Conversations: search by words, an exact phrase or meaning", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -772,6 +773,13 @@ describe("Conversations: search by words, an exact phrase or meaning", () => {
     const user = userEvent.setup();
     render(<Conversations />);
     const mode = screen.getByRole("group", { name: "Search by" });
+    // Ticked with no search on screen, Mine says it narrows the search, not the threads.
+    const mine = screen.getByRole("checkbox", { name: "Mine" });
+    await user.click(mine);
+    expect(mine).toHaveAccessibleDescription("Applies to the search.");
+    expect(searchConversations).not.toHaveBeenCalled();
+    await user.click(mine);
+    expect(screen.queryByText("Applies to the search.")).toBeNull();
     expect(within(mode).getByRole("button", { name: "Words" })).toHaveAttribute("aria-pressed", "true");
     search("retry budget");
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(1));
@@ -796,24 +804,78 @@ describe("Conversations: search by words, an exact phrase or meaning", () => {
     await user.click(screen.getByRole("checkbox", { name: "Mine" }));
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(4));
     expect(lastSearch().opts).toMatchObject({ search_mode: "semantic", mine: true });
+
+    // Pressing the way already picked searches nothing again.
+    await user.click(within(mode).getByRole("button", { name: "Meaning" }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(searchConversations).toHaveBeenCalledTimes(4);
   });
 
-  it("meaning disabled when recording off, with its hint", async () => {
+  // Fails when Meaning is held back where this namespace's recording is off: the search also
+  // reads the caller's other namespaces, and the sessions recorded before recording was
+  // turned off, so Meaning can still find turns.
+  it("with recording off, keeps Meaning and says it finds recorded sessions only", async () => {
     const user = userEvent.setup();
     getNamespace.mockResolvedValue({ conversation_logging_enabled: false });
     render(<Conversations />);
     const mode = screen.getByRole("group", { name: "Search by" });
     const meaning = within(mode).getByRole("button", { name: "Meaning" });
-    await waitFor(() => expect(meaning).toHaveAttribute("aria-disabled", "true"));
-    expect(meaning).toHaveAccessibleDescription("Meaning searches recorded conversations only; recording is off here");
+    await waitFor(() =>
+      expect(meaning).toHaveAccessibleDescription("Recording is off here; Meaning finds recorded sessions only."),
+    );
+    expect(meaning).not.toHaveAttribute("aria-disabled");
     search("retry");
     await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(1));
-    // Pressed, it stays unpicked and sends nothing.
     await user.click(meaning);
-    expect(meaning).toHaveAttribute("aria-pressed", "false");
-    expect(within(mode).getByRole("button", { name: "Words" })).toHaveAttribute("aria-pressed", "true");
-    expect(searchConversations).toHaveBeenCalledTimes(1);
-    expect(lastSearch().opts).toMatchObject({ search_mode: "lexical" });
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(2));
+    expect(meaning).toHaveAttribute("aria-pressed", "true");
+    expect(lastSearch()).toEqual({ query: "retry", opts: expect.objectContaining({ search_mode: "semantic" }) });
+  });
+
+  it("cuts an exact phrase longer than the server takes after its last whole word", async () => {
+    const user = userEvent.setup();
+    render(<Conversations />);
+    await user.click(
+      within(screen.getByRole("group", { name: "Search by" })).getByRole("button", { name: "Exact phrase" }),
+    );
+    // 269 characters; the 200th falls inside "word30".
+    const words = Array.from({ length: 40 }, (_, i) => `word${i}`).join(" ");
+    search(words);
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(1));
+    const phrase = String(lastSearch().opts.phrase);
+    expect(phrase).toHaveLength(199);
+    expect(phrase.endsWith(" word29")).toBe(true);
+    expect(words.startsWith(`${phrase} word30`)).toBe(true);
+  });
+
+  // Fails when a previous build's answer is shown: it ignores the phrase and Mine, so its
+  // turns need not hold the phrase or be the caller's.
+  it("says the search is not served yet when the server ignores the phrase or Mine", async () => {
+    const user = userEvent.setup();
+    searchConversations.mockResolvedValue({
+      hits: [hit("thread-x", "an unrelated turn")],
+      ignored_args: ["phrase", "search_mode"],
+    });
+    render(<Conversations />);
+    await user.click(
+      within(screen.getByRole("group", { name: "Search by" })).getByRole("button", { name: "Exact phrase" }),
+    );
+    search("retry budget");
+    expect(
+      await screen.findByText("This server does not support this search yet; try again shortly."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("an unrelated turn")).toBeNull();
+
+    searchConversations.mockResolvedValue({ hits: [hit("thread-x", "another turn")], ignored_args: ["mine"] });
+    await user.click(within(screen.getByRole("group", { name: "Search by" })).getByRole("button", { name: "Words" }));
+    await user.click(screen.getByRole("checkbox", { name: "Mine" }));
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledTimes(3));
+    expect(
+      await screen.findByText("This server does not support this search yet; try again shortly."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("another turn")).toBeNull();
   });
 
   // Fails when a teammate's turn is labelled as the viewer's ("You").
@@ -872,6 +934,82 @@ describe("Conversations: search by words, an exact phrase or meaning", () => {
     expect(screen.queryByText("turn 5 of thread-r")).toBeNull();
   });
 
+  // Fails when the replay labels a teammate's turns "You", or opens at its first page with
+  // nothing ringed: the thread read names no writer, and the hit names its turn.
+  it("replays a teammate's thread from its turns with their name on the user's turns, at the hit's turn", async () => {
+    const user = userEvent.setup();
+    searchConversations.mockResolvedValueOnce({
+      hits: [{ ...hit("thread-b", "body of"), ref: "session:thread-b#5", title: "Ben's retry", by: "ben@example.com" }],
+    });
+    getConversationWindow.mockResolvedValueOnce(
+      window5("thread-b", {
+        title: "Ben's retry",
+        turns: window5("thread-b").turns.map((t) => ({ ...t, by: "ben@example.com" })),
+      }),
+    );
+    getConversationThread.mockResolvedValue(detail("thread-b", "Ben's retry"));
+    render(<Conversations />);
+    search("body");
+    await user.click(await screen.findByRole("button", { name: /^ben@example\.com body of/ }));
+    const turns = await screen.findByRole("dialog", { name: "Ben's retry" });
+    await user.click(await within(turns).findByRole("button", { name: "Open the whole thread" }));
+    const replay = await screen.findByRole("dialog", { name: "Ben's retry" });
+    const card = must((await within(replay).findByText("body of thread-b")).closest("[id^='msg-']"), "the turn");
+    expect(card).toHaveTextContent("ben@example.com");
+    expect(within(replay).queryByText("You")).toBeNull();
+    await waitFor(() => expect(card).toHaveAttribute("data-highlighted"));
+  });
+
+  // Fails when the row's "Untitled thread" stands in for the session's own words: a session
+  // kept for memories has no title, and its hits here are all the assistant's.
+  it("names an untitled session's turns by the first user turn read", async () => {
+    searchConversations.mockResolvedValueOnce({
+      hits: [
+        {
+          ...hit("session-e", "the assistant's answer"),
+          said: "assistant",
+          source: "evidence",
+          ref: "session:session-e#4",
+        },
+      ],
+    });
+    getConversationWindow.mockResolvedValueOnce(window5("session-e", { source: "evidence" }));
+    render(<Conversations />);
+    search("answer");
+    fireEvent.click(await screen.findByRole("button", { name: /^Assistant the assistant's answer/ }));
+    expect(await screen.findByRole("dialog", { name: "turn 5 of session-e" })).toBeInTheDocument();
+  });
+
+  it("says when a hit's turn can't be shown", async () => {
+    searchConversations.mockResolvedValueOnce({
+      hits: [{ ...hit("thread-g", "gone turn"), ref: "session:thread-g#5", title: "Gone" }],
+    });
+    getConversationWindow.mockResolvedValueOnce({ ...window5("thread-g"), found: false, turns: [] });
+    render(<Conversations />);
+    search("gone");
+    fireEvent.click(await screen.findByRole("button", { name: /^You gone turn/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Gone" });
+    expect(await within(dialog).findByText("This turn can't be shown. It may have been deleted.")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Open the whole thread" })).toBeNull();
+  });
+
+  it("says a failed read of a hit's turns, and Retry reads them again", async () => {
+    searchConversations.mockResolvedValueOnce({
+      hits: [{ ...hit("thread-f", "flaky turn"), ref: "session:thread-f#5", title: "Flaky" }],
+    });
+    getConversationWindow
+      .mockRejectedValueOnce(new Error("down"))
+      .mockResolvedValueOnce(window5("thread-f", { title: "Flaky" }));
+    render(<Conversations />);
+    search("flaky");
+    fireEvent.click(await screen.findByRole("button", { name: /^You flaky turn/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Flaky" });
+    expect(await within(dialog).findByText("Couldn't load the turns")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+    expect(await within(dialog).findByText("turn 5 of thread-f")).toBeInTheDocument();
+    expect(getConversationWindow).toHaveBeenCalledTimes(2);
+  });
+
   it("says why a search found nothing", async () => {
     searchConversations.mockResolvedValueOnce({
       hits: [],
@@ -893,6 +1031,9 @@ describe("Conversations: search by words, an exact phrase or meaning", () => {
   });
 });
 
+// Every thread in the namespace can be reached, a page of 30 at a time: the next page asks
+// the server for the threads after the first 30, and a build that predates paging (it
+// names offset in ignored_args) ends the paging instead of repeating threads.
 describe("Conversations: thread pages", () => {
   const page = (from: number, n: number) =>
     Array.from({ length: n }, (_, i) => summary(`t${from + i}`, `Thread ${from + i}`));
