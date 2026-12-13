@@ -348,7 +348,7 @@ async def _plan_parsed(
     }
     refused = _unread(parsed.scope, readable)
     unread = frozenset(targets[rid].repository.code_namespace for rid in refused if rid in targets)
-    inp = _plan_input(row, parsed, stored, rec, _anchor_commit(row, heads), writer, unread)
+    inp = _plan_input(row, parsed, stored, rec, rules, _anchor_commit(row, heads), writer, unread)
     need = to_resolve(inp)
     wanted = {w.anchor_key for w in need.explicit}
     explicit = [d for d in parsed.explicit if d.anchor_key in wanted]
@@ -382,6 +382,7 @@ def _plan_input(
     parsed: ParsedDocument,
     stored: list[AnchorRow],
     rec: ParseRow | None,
+    rules: AnchorRules,
     anchor_commit: Mapping[str, str],
     writer: str,
     unread: frozenset[str],
@@ -407,6 +408,7 @@ def _plan_input(
         text_changed=not document_parses.is_current(
             live_rec, content_sha256=row.content_sha256, version=row.version
         ),
+        rules_changed=live_rec is not None and live_rec["rules_digest"] != rules.digest(),
         wanted=[
             Wanted(d.anchor_key, d.section_key, d.channel, d.kind, d.declared)
             for d in parsed.explicit

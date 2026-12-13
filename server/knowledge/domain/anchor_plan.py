@@ -105,6 +105,7 @@ class PlanInput:
     previous_scope: tuple[str, ...] | None  # the previous record's repo ids; None: no record
     scope: tuple[str, ...]
     text_changed: bool  # the text differs from the previous record's
+    rules_changed: bool  # the rules differ from the previous record's (a first index)
     wanted: Sequence[Wanted]
     stored: Sequence[AnchorRow]  # the document's rows, tombstones included
     anchor_commit: Mapping[str, str]  # code namespace -> the commit re-anchored rows take
@@ -141,10 +142,11 @@ def to_resolve(inp: PlanInput) -> Resolve:
     """The declarations that need the index: new ones, all of them when the scope
     changed, those of a changed section, a document-level container whose sections
     changed (it follows the names they cite), refused ones (this writer may read their
-    repository), and, on a text write, those never resolved. Otherwise a metadata write
-    in an unchanged scope resolves nothing. A row resolved in a scope repository the
-    writer cannot read is never resolved again by them: they cannot see whether it
-    still holds, so it is kept as it is."""
+    repository), and, on a text write or once the rules changed, those never resolved
+    (a repository's first index resolves what waited for it). Otherwise a metadata
+    write in an unchanged scope under the same rules resolves nothing. A row resolved
+    in a scope repository the writer cannot read is never resolved again by them: they
+    cannot see whether it still holds, so it is kept as it is."""
     live = {r["anchor_key"]: r for r in inp.stored if r["tombstoned_at"] is None}
     changed = _changed(inp)
     context = inp.previous_scope != inp.scope
@@ -157,7 +159,7 @@ def to_resolve(inp: PlanInput) -> Resolve:
             return True
         if w.section_key == DOCUMENT_KEY and p["def_kind"] == "container" and changed:
             return True
-        return inp.text_changed and _never_resolved(p)
+        return (inp.text_changed or inp.rules_changed) and _never_resolved(p)
 
     return Resolve(tuple(w for w in inp.wanted if needs(w)))
 

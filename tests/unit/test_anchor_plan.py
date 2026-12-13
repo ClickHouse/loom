@@ -98,6 +98,7 @@ def _input(
     scope: tuple[str, ...] = ("0123456789",),
     previous_scope: tuple[str, ...] | None = ("0123456789",),
     text_changed: bool = False,
+    rules_changed: bool = False,
     anchor_commit: dict[str, str] | None = None,
     unread: frozenset[str] = frozenset(),
 ) -> PlanInput:
@@ -109,6 +110,7 @@ def _input(
         previous_scope=previous_scope if stored else None,
         scope=scope,
         text_changed=text_changed,
+        rules_changed=rules_changed,
         wanted=wanted,
         stored=stored,
         anchor_commit=anchor_commit or {},
@@ -146,15 +148,19 @@ def test_a_section_that_did_not_change_keeps_its_row_whoever_writes() -> None:
     assert kept.rows == () and kept.live == first.rows
 
 
-def test_a_text_write_resolves_again_what_never_resolved() -> None:
-    sections, w, _ = _first_write()
+@pytest.mark.parametrize("reason", ["not_found", "not_indexed"])
+def test_a_text_write_or_new_rules_resolve_again_what_never_resolved(reason: str) -> None:
+    """A resolved row stays as it is under new rules."""
+    sections, w, first = _first_write()
+    assert to_resolve(_input(sections, [w], first.rows, rules_changed=True)).explicit == ()
     unresolved = plan(
         _input(sections, [w]),
-        [_resolved(w, sections, state="unresolved", reason="not_found", qualified_name="*")],
+        [_resolved(w, sections, state="unresolved", reason=reason, qualified_name="*")],
         at=T0,
     )
     assert to_resolve(_input(sections, [w], unresolved.rows)).explicit == ()
     assert to_resolve(_input(sections, [w], unresolved.rows, text_changed=True)).explicit == (w,)
+    assert to_resolve(_input(sections, [w], unresolved.rows, rules_changed=True)).explicit == (w,)
 
 
 def test_a_refused_row_and_a_changed_scope_resolve_again() -> None:

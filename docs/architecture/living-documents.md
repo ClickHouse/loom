@@ -96,7 +96,10 @@ file; none is `not_found`, several `ambiguous`. A file or glob that matches no l
 is `missing`. An anchor of any form that more than one scope repository holds is
 `ambiguous` and placed in none (`repo_id` empty), with the warning detail
 `ambiguous_repositories`. Before a repository's first index its anchors are
-`not_indexed`. Rows are anchored at the fetched tip the index pass published
+`not_indexed`. The record's rules digest (`AnchorRules`) covers the scope repositories
+that are indexed, so the next write after that index, even one of the same text,
+resolves every anchor that never resolved (`anchor_plan.to_resolve`), as a text write
+does. Rows are anchored at the fetched tip the index pass published
 (`repo_scope.AnchorTarget.tip`), else at the indexed head.
 
 When the scope names a repository the writer cannot read, an anchor found in none of

@@ -321,7 +321,7 @@ async def _glob_rows(globs: Sequence[str]) -> list[AnchorRow]:
         readable={BILLING.repo_id},
         targets={BILLING.repo_id: target},
     )
-    inp = anchoring._plan_input(doc, parsed, [], None, {}, doc.actor, frozenset())
+    inp = anchoring._plan_input(doc, parsed, [], None, AnchorRules(), {}, doc.actor, frozenset())
     return list(plan(inp, resolved, at=AT).rows)
 
 

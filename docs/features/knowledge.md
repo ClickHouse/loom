@@ -3147,7 +3147,9 @@ The first of these that applies gives the document's repositories:
 
 A document scoped to more than eight repositories keeps the first eight. Anchors are
 resolved on the code index of the scope's repositories the writer reads, and taken at
-the commit the repository was last fetched at. An anchor that more than one of those
+the commit the repository was last fetched at. Before a repository's first index its
+anchors wait unresolved (`not_indexed`); the document's next write after that index
+resolves them, even one that sends the same text. An anchor that more than one of those
 repositories holds tracks nothing (`ambiguous`). A repository the writer cannot read
 answers as one Loom does not know: the anchor stays unresolved with reason
 `repository_unknown`, and the warning reads the same for both, also when a reader of

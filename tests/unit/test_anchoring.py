@@ -628,6 +628,28 @@ async def test_the_fast_path_parses_again_when_an_input_changed(
     assert again.parse is not None
 
 
+async def test_a_same_text_write_after_the_first_index_resolves_what_waited(
+    world: _World,
+) -> None:
+    """A scope repository's first index changes the rules, so the next write, of the same
+    text too, resolves the anchors stored `not_indexed` at its head; the one after is on
+    the fast path again."""
+    world.heads[BILLING.repo_id] = ""
+    first = _doc("---\npaths: [src/billing.py]\n---\n# Guide\n")
+    waiting = await _plan(first)
+    (row,) = waiting.anchors
+    assert (row["reason"], row["anchored_commit"]) == ("not_indexed", "")
+    world.store(waiting)
+    world.heads[BILLING.repo_id] = HEAD
+    second = first.model_copy(update={"version": 2})
+    again = await _plan(second, prior=first, at=T0 + timedelta(minutes=1))
+    (row,) = again.anchors
+    assert (row["state"], row["reason"], row["anchored_commit"]) == ("fresh", "", HEAD)
+    world.store(again)
+    third = first.model_copy(update={"version": 3})
+    assert (await _plan(third, prior=second, at=T0 + timedelta(minutes=2))).parse is None
+
+
 async def test_a_refused_repository_the_writer_reads_now_parses_again(world: _World) -> None:
     text = "---\nloom-repo: acme/billing\npaths: [src/billing.py]\n---\n# Guide\n"
     first = _doc(text, namespace="docs")
