@@ -25,7 +25,7 @@ default `core` MCP toolset lists no code tools unless `LOOM_MCP_CODE_TOOLS=true`
 | Where is the code that does X?                                                 | `code.search`, or `code.ask` for a cited answer         |
 | Where is this exact string, message or identifier?                             | `code.grep` (`mode: "message"` for a printed log line)  |
 | What is `Foo::bar`, and what does its body say?                                | `code.symbol`                                           |
-| What does this directory hold, read whole in one reply?                        | [`code.read` with `prefix`](operations.md#find)         |
+| What does this directory hold, read as one bundle within a token budget?       | [`code.read` with `prefix`](operations.md#find)         |
 | Who calls it, and what does it call?                                           | `code.callers`, `code.callees`                          |
 | What does my change reach, and which tests must run?                           | `code.impact`, `code.test_gate`                         |
 | Can you draw this change, a symbol's calls, a directory or a group's services? | [`code.diagram`](operations.md#draw-a-mermaid-diagram)  |

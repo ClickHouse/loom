@@ -3034,8 +3034,8 @@ the Grep tool and the Bash tool respectively.
 
 The repository's **Agent use** tab on the dashboard's **Repositories** page shows these
 events: what the index answered, what ran locally and why, what the agent did after an
-answer, and each session's timeline. `loom agent-use` prints their counts per repository
-([agent use and session timelines](../code-index/agent-use.md)).
+answer, and each session's timeline. `loom agent-use --client claude-code` prints their
+counts per repository ([agent use and session timelines](../code-index/agent-use.md)).
 
 `claude --bare` skips hooks, so none of this runs there; the
 [grep shim](grep-shim.md) covers that case. The operations are described in
