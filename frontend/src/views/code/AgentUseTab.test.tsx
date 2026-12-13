@@ -164,6 +164,18 @@ describe("the Agent use tab", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it("underlines each link set in its muted text, so it is told from the words around it without colour", async () => {
+    // The link colour on muted text is under 3:1 against that text (WCAG 1.4.1): a link there
+    // with no underline reads as more of the sentence.
+    show();
+    await screen.findByText("By client");
+    for (const name of [/How to run the benchmark/, /About these numbers/]) {
+      const link = screen.getByRole("link", { name });
+      expect(must(link.parentElement, "the link's text block")).toHaveClass("text-text-muted");
+      expect(link).toHaveClass("underline");
+    }
+  });
+
   it("names the day data starts only when the server places it inside the window", async () => {
     // Events before the window: the first one inside it is not where the data starts.
     vi.mocked(codeAgentUse).mockResolvedValue({ ...ANSWER, notes: CURSOR_NOTES });

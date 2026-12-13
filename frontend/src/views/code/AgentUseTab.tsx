@@ -136,15 +136,19 @@ export function AgentUseTab({ repo, siblings }: { repo: CodeRepoSummary; sibling
   const namedBranch = shown ? shown.branch : branch;
   return (
     <div className="space-y-5">
+      {/* Each link ends a line of muted text, which the link colour is under 3:1 against: the
+          underline tells it from the words before it. */}
       <div className="space-y-1">
         <div className="text-sm text-text-muted max-w-3xl">
           {`How coding agents used this repository's index${namedBranch ? ` on ${branchLabel(namedBranch, siblings)}` : ", on every indexed branch"}: the local reads and searches the code hook checked, how many the index answered, and what the agent did next. These numbers describe how agents use the index, not whether their tasks succeeded; a paired benchmark run measures that. `}
-          <ExternalLink href={docsUrl("benchmarks/running.md", "code-index")}>How to run the benchmark</ExternalLink>
+          <ExternalLink href={docsUrl("benchmarks/running.md", "code-index")} className="underline">
+            How to run the benchmark
+          </ExternalLink>
         </div>
         {shown && (
           <div className="text-xs text-text-muted">
             {windowLine(shown)}
-            <ExternalLink href={docsUrl(ABOUT_PAGE)} size="sm">
+            <ExternalLink href={docsUrl(ABOUT_PAGE)} size="sm" className="underline">
               About these numbers
             </ExternalLink>
           </div>
