@@ -1853,6 +1853,9 @@ def test_a_claude_mcp_entry_from_before_is_left_as_it_is(
     assert result.returncode == 0, result.stderr
     assert claude.read_text().splitlines() == ["plugin list"]
     assert "Claude Code: a loom MCP server is set up already" in result.stdout
+    # One copyable command: no prose inside it, as `claude mcp remove` takes extra words.
+    assert "instead: `claude mcp remove loom; claude plugin marketplace add" in result.stdout
+    assert 'schema_profile=plugin"`\n' in result.stdout
 
 
 def test_a_codex_mcp_entry_from_before_is_left_as_it_is(
