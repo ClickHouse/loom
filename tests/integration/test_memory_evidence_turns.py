@@ -1,6 +1,7 @@
 """memory.evidence names the recorded turn each evidence row came from: the row's session is
-the conversation's thread and its metadata `msg_id` the turn. A deleted conversation, or a
-session nobody recorded, links nothing; a capture that names no turn links its session alone.
+the conversation's thread and its metadata `msg_id` the turn. A deleted conversation takes
+its evidence rows with it, a session nobody recorded links nothing, and a capture that names no
+turn links its session alone.
 
 Runs against a real server and ClickHouse (LOOM_BASE_URL), on any LLM provider.
 """
@@ -97,16 +98,20 @@ def test_evidence_opens_the_recorded_turn(control_plane_url: str, token: str) ->
     key = _capture(base, token, NS_REC, session)
     _linked(base, token, session, key, {text: (session, mid, True) for mid, _, text in TURNS})
 
-    # A deleted conversation is not the caller's to open: the excerpt alone.
-    _post(
+    # The delete runs the session's erasure, which removes the turns kept for extraction
+    # too: the memory stays, and each of its items holds no excerpt and opens no turn.
+    deleted = _post(
         base,
         token,
         NS_REC,
         "conversation.delete",
         {"thread_id": session, "confirm_thread_id": session},
     )
-    gone = _links(base, token, NS_REC, session, key)
-    assert gone and all(link == ("", "", False) for link in gone.values()), gone
+    assert deleted["status"] == "completed", deleted
+    out = _post(base, token, NS_REC, "memory.evidence", {"session_id": session, "memory_key": key})
+    assert out["found"] and out["items"], out
+    gone = {(it["content"], *(it[f] for f in LINK_FIELDS)) for it in out["items"]}
+    assert gone == {("", "", "", None)}, out
 
 
 def test_a_capture_without_msg_id_opens_its_session(control_plane_url: str, token: str) -> None:

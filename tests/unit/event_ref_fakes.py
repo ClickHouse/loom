@@ -110,7 +110,7 @@ def repo_entry(remote: str, namespace: str, repo: str, **fields: Any) -> RepoCon
 def marked(n: int) -> Marked:
     """Out-of-date memory `n`: PR #n merged after it was written."""
     head = marked_head(
-        f"Auth refactor waiting on PR #{n}.",
+        f"Auth refactor in progress in PR #{n}.",
         memory_key=f"project/status/{n}",
         mid=f"00000000-0000-0000-0000-{n:012d}",
     )
@@ -120,7 +120,7 @@ def marked(n: int) -> Marked:
         state="merged",
         at=datetime(2026, 12, 5, 9, 0, tzinfo=UTC),
         title="Auth refactor",
-        cue="waiting",
+        cue="in_progress",
     )
     return Marked({}, head, flag)
 
@@ -135,7 +135,7 @@ def pr_12_merged(
 ) -> None:
     """The world in which the real `guidance_event_flags` reads `rows` (served rows
     tagged `WIDGETS_TAG`, with `namespace`, `memory_id`, `content_sha256`, `files` and
-    `user_id`): `acme/widgets` indexed into `cns`, a `waiting` ref on PR #12 from each
+    `user_id`): `acme/widgets` indexed into `cns`, an `in_progress` ref on PR #12 from each
     row's current text written on 1 December, and the PR merged at `MERGED_AT`. The
     caller may read every namespace."""
     from server.auth import authz
@@ -151,7 +151,7 @@ def pr_12_merged(
             "memory_id": r["memory_id"],
             "code_namespace": cns,
             "ref": "12",
-            "cue": "waiting",
+            "cue": "in_progress",
             "inputs_hash": inputs_hash(
                 hash_text(r["content_sha256"]), list(r["files"]), cns, r["user_id"]
             ),

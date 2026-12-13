@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ALLOW_BY_CLIENT } from "../lib/allow-output.mjs";
-import { ALLOW_OUTPUT, CLIENT, mcpTool, parse, reply } from "../lib/adapters/claude-code.mjs";
+import { ALLOW_OUTPUT, CLIENT, READ_CAPS, foreignHost, mcpTool, parse, reply } from "../lib/adapters/claude-code.mjs";
 import { MAX_REFUSAL_CHARS, readAnswer, refusalText } from "../lib/code-shunt.mjs";
 import { CLIENT_IDS } from "../lib/code-contract.mjs";
 import { DENYING_POLICY, PLUGIN, STALLING_MODULE, payload, pluginCopy, runEntry } from "./code-hook-entry.mjs";
@@ -73,6 +73,32 @@ test("Claude Code's Read, Grep and Bash payloads are the policy's calls; any oth
   for (const other of others) {
     assert.equal(parse(other), null, JSON.stringify(other));
   }
+});
+
+test("a payload from another host running this plugin's hooks is not judged", () => {
+  const read = payload("claude-code", "read", CWD);
+  assert.equal(foreignHost(read), false);
+  assert.ok(parse(read));
+  // Cursor's agent CLI and Copilot CLI add fields Claude Code never sends.
+  for (const extra of [
+    { cursor_version: "1.7" },
+    { conversation_id: "c1" },
+    { workspace_roots: [CWD] },
+    { toolName: "Read" },
+    { toolArgs: {} },
+  ]) {
+    assert.equal(foreignHost({ ...read, ...extra }), true, Object.keys(extra)[0]);
+    assert.equal(parse({ ...read, ...extra }), null, Object.keys(extra)[0]);
+  }
+  assert.equal(parse({ ...read, tool_name: "Shell", tool_input: { command: "cat a" } }), null, "Cursor's shell tool");
+});
+
+test("what Claude Code shows of one call: a Read to 25,000 tokens, a refused Read of over 256 KB, a Bash output to 30,000 characters", () => {
+  assert.deepEqual(READ_CAPS, {
+    Read: { tokens: 25_000, refuseBytes: 256 * 1024, refusedTokens: 100 },
+    Bash: { inlineChars: 30_000 },
+  });
+  assert.ok(Object.isFrozen(READ_CAPS) && Object.isFrozen(READ_CAPS.Read));
 });
 
 test("a session or prompt id is read as text, and a prompt and turn that disagree name no prompt", () => {

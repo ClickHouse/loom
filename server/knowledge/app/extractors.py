@@ -84,6 +84,9 @@ class Capabilities:
     name: str
     formats: frozenset[str]
     max_bytes: int
+    # `hidden_text: true`: its DOCX, HTML and PDF artifacts say in
+    # `attrs.hidden_checked` whether they checked the whole file for hidden text.
+    hidden_text: bool = False
 
 
 _declared: dict[str, tuple[float, Capabilities]] = {}
@@ -159,6 +162,7 @@ def _capabilities(data: bytes) -> Capabilities:
             f["format"] for f in formats if isinstance(f, dict) and f.get("format") in KNOWN_FORMATS
         ),
         max_bytes=max_bytes,
+        hidden_text=d.get("hidden_text") is True,
     )
 
 

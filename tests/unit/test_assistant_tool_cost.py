@@ -489,6 +489,48 @@ def _hooked(answer: Any) -> httpx.AsyncClient:
     )
 
 
+_UNPRICED_BEDROCK_PROFILE = (
+    "arn:aws:bedrock:us-east-1:000000000000:inference-profile/claude-sonnet-4-6"
+)
+
+
+def test_reserve_requires_an_exact_price() -> None:
+    from server.observability import provider_budget
+
+    budget = provider_budget.Budget(1)
+    with pytest.raises(AssistantUpstreamError, match="cost budget"):
+        budget.reserve(f"bedrock:{_UNPRICED_BEDROCK_PROFILE}", 0.01)
+    assert budget.reserved == 0 and budget.sends == []
+
+    with provider_budget.limited(1) as priced:
+        priced.reserve("claude-sonnet-4-6", 0.01)
+        priced.observed("claude-sonnet-4-6", 0.01)
+    assert priced.reserved == 0.01
+
+
+async def test_unpriced_bedrock_profile_never_reaches_transport(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from urllib.parse import quote
+
+    from server.observability import provider_budget
+
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(_http, "refuse_off_gateway", lambda _: None)
+    url = f"https://bedrock.invalid/model/{quote(_UNPRICED_BEDROCK_PROFILE, safe='')}/converse"
+    async with _hooked(answer) as client:
+        with pytest.raises(AssistantUpstreamError, match="cost budget"):
+            with provider_budget.limited(1) as budget:
+                await client.post(url, json={"messages": [], "inferenceConfig": {"maxTokens": 12}})
+    assert sent == []
+    assert budget.reserved == 0 and budget.sends == []
+
+
 @pytest.mark.parametrize("redirect", [False, True])
 def test_a_tool_call_to_the_operators_own_model_server_costs_nothing(
     monkeypatch: pytest.MonkeyPatch, redirect: bool

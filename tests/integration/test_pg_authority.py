@@ -432,11 +432,12 @@ async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_c
     then commits. The write that creates the key adds its org's usage count, the commit's
     last statement: one for the commit, whatever the number of heads it adds. A revision
     changes no count; one that projects entities adds the head read of each of its two
-    graph fences, and an Idempotency-Key adds its claim. Each counted write waits for the
-    last one's publication, so its commit finds no gap to read. A connection's first run
-    of a statement can add the driver's type lookups, and the server's processes and
-    pooled connections are not all warm, so the count pinned for the revisions is the
-    fewest a write took."""
+    graph fences, its probe for rows that restated the replaced value reads the new head
+    (`restates.flag_restaters`), and an Idempotency-Key adds its claim. Each counted write
+    waits for the last one's publication, so its commit finds no gap to read. A
+    connection's first run of a statement can add the driver's type lookups, and the
+    server's processes and pooled connections are not all warm, so the count pinned for
+    the revisions is the fewest a write took."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     # The namespace's first write also checks its registration.
     assert (await call("memory.set", _set(ns, "first", "the first fact"))).status_code == 200
@@ -454,8 +455,8 @@ async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_c
     # Write 0 creates the key and every later one revises it.
     created, *revised = counts[False]
     assert created == 20, counts
-    assert min(revised) == 21, counts
-    assert min(counts[True]) == 27, counts
+    assert min(revised) == 22, counts
+    assert min(counts[True]) == 28, counts
     got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "k"})
     assert got.json()["value"] == "the deploy window is day 9", got.text
     assert got.json()["pinned"] is True, got.text

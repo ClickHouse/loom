@@ -683,6 +683,8 @@ async def test_count_only_answers_the_namespace_policy(monkeypatch):
         "expiring_3d": 0,
         "corrected_7d": 0,
         "capture_ttl_days": 0,
+        # No proposal on a count, so no label to explain.
+        "legend": "",
     }
 
 

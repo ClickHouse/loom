@@ -718,6 +718,57 @@ def test_a_cancel_writes_the_next_version_inside_the_fence(
     assert again.model_dump() == out.model_dump() and len(store.inserts) == written
 
 
+def test_a_rejected_plan_is_served_with_the_rejecter_s_reason(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closing, rejection = "The handbook has the new price.", "The handbook is out of date."
+    _as(monkeypatch, "alice")
+    opened = _open().correction
+    cid = opened.correction_id
+    assert opened.decision_reason == ""
+    store.rows[cid] = {
+        **store.rows[cid],
+        "version": 2,
+        "state": "closed",
+        "result": "awaiting_review",
+        "reason": closing,
+        "plan_state": "awaiting_review",
+    }
+    _as(monkeypatch, "erin", Role.ADMIN)
+    out = _cancel(cid, f"  {rejection}\n").correction
+    stored = store.inserts[-1]
+    assert (stored["plan_state"], stored["decision_reason"], stored["reason"]) == (
+        "rejected",
+        rejection,
+        closing,
+    )
+    # The closing reason keeps its field; the rejecter's words are served beside it.
+    assert (out.plan_state, out.decided_by, out.reason, out.decision_reason) == (
+        "rejected",
+        "erin",
+        closing,
+        rejection,
+    )
+    # A repeat answers the stored reason and writes nothing, whatever reason it sends.
+    written = len(store.inserts)
+    assert _cancel(cid, "Another reason.").correction.decision_reason == rejection
+    assert len(store.inserts) == written
+    for subject, role in (("alice", Role.WRITER), ("erin", Role.ADMIN)):
+        _as(monkeypatch, subject, role)
+        assert _get(cid).correction.decision_reason == rejection
+    # The field is the column: what the rejecter's erasure and a redaction leave is served.
+    store.rows[cid]["decision_reason"] = ""
+    assert _get(cid).correction.decision_reason == ""
+    # A correction cancelled while open holds the canceller's words in `reason` alone.
+    other = _open(inputs=["report:r2"]).correction.correction_id
+    ended = _cancel(other, "The host stopped.").correction
+    assert (ended.state, ended.reason, ended.decision_reason) == (
+        "cancelled",
+        "The host stopped.",
+        "",
+    )
+
+
 def test_a_closed_correction_refuses_a_cancel_with_its_state(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1477,6 +1528,23 @@ def test_the_correction_modules_import_no_model_client() -> None:
         assert imported, module
         model = [n for n in imported if any(n == b or n.startswith(b + ".") for b in banned)]
         assert not model, (module, model)
+
+
+def test_the_newest_correction_on_each_report_is_read_with_sequential_consistency() -> None:
+    """Fails when a replica behind a reject, a close or an open can answer the read: a
+    reported fact would show its correction's earlier state beside a report that is
+    read sequentially."""
+    asked: list[tuple[str, dict[str, Any]]] = []
+
+    class _Ch:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            asked.append((sql, params))
+            return []
+
+    assert asyncio.run(corrections_store.newest_by_reports(ORG, NS, ["r1", "r2"], ch=_Ch())) == []
+    ((sql, params),) = asked
+    assert sql.endswith(" LIMIT 1 BY report_id SETTINGS select_sequential_consistency = 1")
+    assert params == {"org": ORG, "ns": NS, "ids": ["r1", "r2"]}
 
 
 def test_the_live_versions_leave_out_a_deleted_row_and_one_past_its_retention() -> None:

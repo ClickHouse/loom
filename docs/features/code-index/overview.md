@@ -304,6 +304,10 @@ Clients:
 
   ![A repository's Explore tab: payments.fx.convert with its definition and callers](../../assets/screenshots/code-callers.webp)
 
+  The repository's **Agent use** tab shows how coding agents used the index: what the code
+  hook answered, what ran locally and why, and what the agent did after an answer
+  ([the Agent use tab](agent-use.md#the-agent-use-tab)).
+
 If you expose `code.grep` to your own model, pass `as_of`, `abstain_code`, `note` and
 `coverage_floor` with the hits. A model that sees only matches cannot tell an empty
 index from an empty repository.
@@ -448,7 +452,7 @@ Operator signals (tier lag, stale files, failed passes) are in
 - [freshness.md](freshness.md): `as_of`, commit coverage, CI refresh
 - [repositories.md](repositories.md): adding a repository, branches, who can read
 - [repository-groups.md](repository-groups.md): named sets of an org's repositories and who edits them
-- [agent-use.md](agent-use.md): what a code hook records and which clients have one
+- [agent-use.md](agent-use.md): what code hooks record, which clients have one, and the adoption report (`code.agent_use`)
 - [history-and-prs.md](history-and-prs.md): PR history, backports, bisect
 - [tracker/overview.md](../tracker/overview.md): issue, test and incident records linked to a repository
 - [operations reference](../../reference/operations.md#code): generated arguments

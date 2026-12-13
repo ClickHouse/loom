@@ -53,17 +53,7 @@ function TipLines({ lines }: { lines: string[] }) {
 
 /** The chip: a toggle that swaps the list for the out-of-date memories, unavailable with its
  *  reason when there is no count to show. */
-export function OutOfDateChip({
-  view,
-  on,
-  onToggle,
-  className,
-}: {
-  view: OutOfDateChipView;
-  on: boolean;
-  onToggle: () => void;
-  className?: string;
-}) {
+export function OutOfDateChip({ view, on, onToggle }: { view: OutOfDateChipView; on: boolean; onToggle: () => void }) {
   return (
     <Chip
       label={view.label}
@@ -71,7 +61,6 @@ export function OutOfDateChip({
       disabled={view.disabled}
       onClick={onToggle}
       tip={view.tip.length > 0 ? <TipLines lines={view.tip} /> : undefined}
-      className={className}
     />
   );
 }

@@ -41,6 +41,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "code.agent_use": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.ask": ("sdk_method",),
     "code.backport_gap": ("sdk_method",),
     "code.backport_gaps": ("sdk_method",),
@@ -91,9 +95,15 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "code.examples": ("sdk_method",),
     "code.files": ("sdk_method",),
     "code.first_build": ("sdk_method",),
-    "code.grep": ("sdk_method",),
+    "code.grep": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.history": ("sdk_method",),
-    "code.hook_events": ("sdk_method",),
+    "code.hook_events": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.impact": (
         "sdk_method",
         "plugin_hook",
@@ -123,7 +133,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "code.path_guards": ("sdk_method",),
     "code.pr_check": ("sdk_method",),
-    "code.read": ("sdk_method",),
+    "code.read": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.recent_commits": (
         "sdk_method",
         "dashboard",
@@ -510,7 +523,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
-    "knowledge.bulk_add": ("sdk_method",),
+    "knowledge.bulk_add": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "knowledge.bulk_delete": (
         "sdk_method",
         "dashboard",
@@ -576,6 +592,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
+    "knowledge.grep": ("sdk_method",),
     "knowledge.ingest": (
         "sdk_method",
         "sdk_example",
@@ -1133,6 +1150,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
+    "memory.user_corrections.list": ("sdk_method",),
     "memory.verify": (
         "sdk_method",
         "dashboard",
@@ -1303,6 +1321,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "org.create": ("sdk_method",),
+    "org.delete": ("sdk_method",),
     "org.get": ("sdk_method",),
     "org.list": ("sdk_method",),
     "org.model_calls": (

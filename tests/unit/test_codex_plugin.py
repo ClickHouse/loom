@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 import server
+from server.identity.app.token_clients import codex_tool_limits
 
 ROOT = Path(__file__).resolve().parents[2]
 CLAUDE = ROOT / "integrations" / "claude-code-plugin"
@@ -120,7 +121,9 @@ def test_codex_hands_session_memory_off_before_a_compaction_and_at_stop() -> Non
 def test_every_claude_hook_script_is_wired_or_named_as_left_out() -> None:
     """A script the Claude Code plugin runs is either wired for Codex or the
     Codex hooks.json says why it is not (loom-usage)."""
-    claude_scripts = {p.stem for p in (CLAUDE / "hooks").glob("loom-*.mjs")} - {"loom-flush"}
+    # the detached flushers are started by hooks, never by the host
+    flushers = {"loom-flush", "loom-code-events-flush"}
+    claude_scripts = {p.stem for p in (CLAUDE / "hooks").glob("loom-*.mjs")} - flushers
     codex_hooks = (CODEX / "hooks" / "hooks.json").read_text()
     wired = set(re.findall(r"hooks/(loom-[a-z-]+)\.mjs\" \w+ codex", codex_hooks))
     left_out = claude_scripts - wired
@@ -247,6 +250,13 @@ def test_codex_plugin_bundles_its_mcp_entry() -> None:
     assert "bearer_token_env_var" not in entry  # the token comes from ~/.loom/config.json
     assert (CODEX / "bin" / "loom-mcp-headers.mjs").is_file()
     assert (CODEX / "bin" / "loom-node").is_file()
+
+
+def test_codex_plugin_entry_gives_large_replies_their_token_limit() -> None:
+    """The plugin's entry gives each large-reply tool the output token limit a
+    `loom install` entry gives it, so a whole reply reaches the model."""
+    entry = json.loads((CODEX / ".mcp.json").read_text())["mcpServers"]["loom"]
+    assert entry["tools"] == codex_tool_limits()
 
 
 def test_codex_page_override_carries_the_shipped_helper() -> None:

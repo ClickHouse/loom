@@ -59,7 +59,8 @@ before ClickHouse applies it; watch `system.mutations`.
   call: run it again with the same `cursor` once the cause is fixed. A page that would
   outlast the call's [write deadline](../architecture/failure-and-recovery.md#the-write-deadline)
   ends early, at the last memory it embedded or left out, and its `next_cursor` goes on from
-  there; one that embedded nothing by then fails with 504: run it with a smaller `limit`.
+  there. One that neither embedded nor left out a memory by then, or that would start with a
+  minute or less left, fails with 504: run it again, with a smaller `limit` if it fails again.
 - **A model of another width.** On ClickHouse 26.8 or later a fresh install codes its
   vector columns (`Quantized`) where `enable_quantized_codec` can be on
   ([ClickHouse](../architecture/clickhouse.md#gated-clickhouse-settings)), and a coded
@@ -138,7 +139,9 @@ The writers of `loom.entity_edges` filter lexical junk (pronouns, interjections,
 verbs, contraction fragments, two-character tokens) out of the graph.
 
 A namespace whose graph outlived its memories is listed by
-`loom erasure-re-verify --org ORG --orphan-graph` and purged with `--erase`.
+`loom erasure-re-verify --org ORG --orphan-graph`. Deleted, cleared and expired memories
+keep their edges, so the list can hold namespaces nobody asked to erase; `--erase` purges
+every listed namespace, its restorable memories and graph history included.
 
 ## Erasure
 

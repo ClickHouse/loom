@@ -377,6 +377,13 @@ def test_a_plugin_with_the_launcher_wiring_is_named(home: Path) -> None:
         "claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom "
         '--config "server_url=<endpoint>"`.',
     )
+    # The managed settings keep clickhouse-loom@loom off: moving first would
+    # leave no plugin, so whoever sets them comes first.
+    remote = home / ".claude" / "remote-settings.json"
+    remote.write_text(json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}}))
+    line = _checks(home)["client:claude-code:node"][1]
+    assert f"The managed settings in {remote}, which override every other settings file" in line
+    assert "ask whoever sets them to turn it on, then `claude plugin marketplace update" in line
 
 
 def test_an_install_that_is_not_on_disk_is_named(home: Path) -> None:
@@ -389,6 +396,12 @@ def test_an_install_that_is_not_on_disk_is_named(home: Path) -> None:
         "claude plugin install clickhouse-loom@loom "
         '--config "server_url=<endpoint>"`.',
     )
+    # The managed settings keep clickhouse-loom@loom off: whoever sets them first.
+    remote = home / ".claude" / "remote-settings.json"
+    remote.write_text(json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}}))
+    line = _checks(home)["client:claude-code:node"][1]
+    assert f"The managed settings in {remote}, which override every other settings file" in line
+    assert "ask whoever sets them to turn it on, then `claude plugin marketplace update" in line
 
 
 @pytest.mark.parametrize("settings", ["{not json", "[]", '{"enabledPlugins": []}'])
