@@ -45,7 +45,7 @@ _READY: dict[str, Any] = {
     "ready": "accept",
     "graded_passes": 2,
     "graded_fails": 0,
-    "conflict_with": [],
+    "conflicted": False,
     "harm_count": 0,
     "used_count": 2,
     "sensitivity": "",
@@ -54,7 +54,7 @@ _READY: dict[str, Any] = {
     "now": _NOW,
 }
 _BLOCKERS = {
-    "contradicts_fact": {"conflict_with": ["m-fact"]},
+    "contradicts_fact": {"conflicted": True},
     "harm_reported": {"harm_count": 1},
     "usage_unread": {"usage_read": False, "used_count": 0},
     "sensitive": {"sensitivity": "high"},
@@ -75,18 +75,18 @@ def _every_row() -> list[dict[str, Any]]:
             "ready": ready,
             "graded_passes": passes,
             "graded_fails": fails,
-            "conflict_with": conflict,
+            "conflicted": conflicted,
             "harm_count": harm,
             "used_count": used,
             "sensitivity": sensitivity,
             "usage_read": usage_read,
             "created_at": created,
         }
-        for ready, passes, fails, conflict, harm, used, sensitivity, usage_read, created in product(
+        for ready, passes, fails, conflicted, harm, used, sensitivity, usage_read, created in product(
             ("", "accept", "reject"),
             (0, 2),
             (0, 2),
-            ([], ["m-fact"]),
+            (False, True),
             (0, 1),
             (0, 1),
             ("", "low", "high"),
@@ -129,10 +129,10 @@ def test_reasons_keep_their_order() -> None:
     for row in _every_row():
         _, codes = _codes(**row)
         assert codes == [c for c in _ORDER if c in codes], row
-    # Two conflicts in either order, and the keywords in either order: one answer.
-    row = {**_READY, "conflict_with": ["m-a", "m-b"], "harm_count": 1, "sensitivity": "high"}
+    # The keywords in either order: one answer.
+    row = {**_READY, "conflicted": True, "harm_count": 1, "sensitivity": "high"}
     row |= {"used_count": 0, "created_at": _OLD}
-    turned = dict(reversed(list((row | {"conflict_with": ["m-b", "m-a"]}).items())))
+    turned = dict(reversed(list(row.items())))
     assert advise(**row) == advise(**turned)
     assert [r.code for r in advise(**row)[1]] == [
         "policy_ready",

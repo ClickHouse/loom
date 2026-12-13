@@ -18,6 +18,7 @@ const { APPLY_HELP, baseKey, buildList, followsSuggestion, parseDecisions, refus
 
 const SCRIPT = fileURLToPath(new URL("../bin/loom-memories-waiting.mjs", import.meta.url));
 const NOW = Date.now();
+const NS = "team";
 const sha = (c) => c.repeat(64);
 
 /** A listed row as `list` saves it. */
@@ -55,25 +56,25 @@ test("parseDecisions: the shape apply --help names, and nothing else", () => {
 test("refusal: E1-E7, before anything is sent", () => {
   const rows = [saved(1, "a"), saved(2, "b"), saved(3, "c")];
   const list = listOf(rows, { sensitive: ["s"] });
-  assert.equal(refusal(decisions({ keep: ["a"] }), list, NOW), "");
+  assert.equal(refusal(decisions({ keep: ["a"] }), list, NS, NOW), "");
   assert.equal(
-    refusal(decisions({ keep: ["a"] }), listOf(rows, { at: NOW - 3 * 3600 * 1000 }), NOW),
+    refusal(decisions({ keep: ["a"] }), listOf(rows, { at: NOW - 3 * 3600 * 1000 }), NS, NOW),
     "Not applied: no list from the last 2 hours; run list again and show it.",
   );
   assert.equal(
-    refusal(decisions({ keep: ["a"] }), null, NOW),
+    refusal(decisions({ keep: ["a"] }), null, NS, NOW),
     "Not applied: no list from the last 2 hours; run list again and show it.",
   );
   assert.equal(
-    refusal(decisions({ keep: ["s"] }), list, NOW),
-    "Not applied: s is sensitive; review it with loom proposals show s.",
+    refusal(decisions({ keep: ["s"] }), list, NS, NOW),
+    "Not applied: s is sensitive; review it with loom proposals show s --namespace team or in the dashboard.",
   );
   assert.equal(
-    refusal(decisions({ drop: ["zz"] }), list, NOW),
+    refusal(decisions({ drop: ["zz"] }), list, NS, NOW),
     "Not applied: zz was not in the last list; run list again.",
   );
   assert.equal(
-    refusal(decisions({ keep: ["a"], drop: ["a"] }), list, NOW),
+    refusal(decisions({ keep: ["a"], drop: ["a"] }), list, NS, NOW),
     "Not applied: 1 is both kept and dropped; ask the user which they meant.",
   );
   const twins = listOf([
@@ -81,22 +82,26 @@ test("refusal: E1-E7, before anything is sent", () => {
     saved(2, "b", { replaces: [{ id: "old", sha: sha("f") }] }),
   ]);
   assert.equal(
-    refusal(decisions({ keep: ["a"], edit: { b: "text" } }), twins, NOW),
+    refusal(decisions({ keep: ["a"], edit: { b: "text" } }), twins, NS, NOW),
     "Not applied: 1 and 2 replace the same memory; ask the user which one to keep, or for one merged text.",
   );
-  assert.equal(refusal(decisions({ keep: ["a"], drop: ["b"] }), twins, NOW), "", "keeping one of two twins is fine");
-  assert.equal(refusal(decisions({ edit: { a: "  " } }), list, NOW), "Not applied: the text for 1 is empty.");
   assert.equal(
-    refusal(decisions({ edit: { a: "x".repeat(2001) } }), list, NOW),
+    refusal(decisions({ keep: ["a"], drop: ["b"] }), twins, NS, NOW),
+    "",
+    "keeping one of two twins is fine",
+  );
+  assert.equal(refusal(decisions({ edit: { a: "  " } }), list, NS, NOW), "Not applied: the text for 1 is empty.");
+  assert.equal(
+    refusal(decisions({ edit: { a: "x".repeat(2001) } }), list, NS, NOW),
     "Not applied: the text for 1 is over 2,000 characters.",
   );
   // A shown row whose key a sensitive row shares is still decided.
-  assert.equal(refusal(decisions({ keep: ["a"] }), listOf(rows, { sensitive: ["a"] }), NOW), "");
+  assert.equal(refusal(decisions({ keep: ["a"] }), listOf(rows, { sensitive: ["a"] }), NS, NOW), "");
   // A ref named twice in one kind is one decision.
-  assert.equal(refusal(parseDecisions('{"keep":["a","a"],"drop":["b","b"]}'), list, NOW), "");
+  assert.equal(refusal(parseDecisions('{"keep":["a","a"],"drop":["b","b"]}'), list, NS, NOW), "");
   const unhashed = listOf([saved(1, "a", { replaces: [{ id: "old", sha: "", by_edit: true }] })]);
   assert.equal(
-    refusal(decisions({ keep: ["a"] }), unhashed, NOW),
+    refusal(decisions({ keep: ["a"] }), unhashed, NS, NOW),
     "Not applied: 1 replaces a sensitive memory; review it in the dashboard.",
   );
 });
@@ -178,7 +183,7 @@ test("buildList: header, refs, notes, and sensitive rows that take no row's plac
     proposal(2, { memory_key: "k/1", replaces: [replaced] }),
     proposal(3, { content_sha256: "", memory_key: "k/secret" }),
   ];
-  const { out, saved: list } = buildList(page(proposals, { total: 14 }));
+  const { out, saved: list } = buildList(page(proposals, { total: 14 }), NS);
   assert.equal(out.header, "14 memories from your recent sessions are waiting for review (oldest first, showing 2):");
   assert.deepEqual(
     out.rows.map((r) => [r.n, r.ref, r.text]),
@@ -193,7 +198,7 @@ test("buildList: header, refs, notes, and sensitive rows that take no row's plac
   );
   assert.match(
     out.sensitive,
-    /^1 sensitive memory \(k\/secret\) is not shown here — review it with loom proposals show k\/secret/,
+    /^1 sensitive memory \(k\/secret\) is not shown here — review it with loom proposals show k\/secret --namespace team or in the dashboard,/,
   );
   assert.match(out.sensitive, /14 days old\.$/);
   assert.deepEqual(list.sensitive, ["k/secret"]);
@@ -203,17 +208,20 @@ test("buildList: header, refs, notes, and sensitive rows that take no row's plac
 
   assert.equal(list.rows[0].sha, sha("1"), "the listing's hash is the whole value's");
 
-  const one = buildList(page([proposal(1)]));
+  const one = buildList(page([proposal(1)]), NS);
   assert.equal(one.out.header, "1 memory from your recent sessions is waiting for review:");
-  assert.equal(buildList(page([])).out.empty, "No Loom memories are waiting for review.");
+  assert.equal(buildList(page([]), NS).out.empty, "No Loom memories are waiting for review.");
   assert.equal(
-    buildList({ proposals: [], total: 0 }).out.unavailable,
+    buildList({ proposals: [], total: 0 }, NS).out.unavailable,
     "unavailable: capture review — the server does not support it yet; upgrade the server",
   );
   // Only sensitive rows: no header above an empty list, the sensitive line alone.
-  const hidden = buildList(page([proposal(1, { content_sha256: "" }), proposal(2, { content_sha256: "" })]));
+  const hidden = buildList(page([proposal(1, { content_sha256: "" }), proposal(2, { content_sha256: "" })]), NS);
   assert.deepEqual([hidden.out.header, hidden.out.rows], ["", []]);
-  assert.match(hidden.out.sensitive, /^2 sensitive memories \(k\/1, k\/2\)/);
+  assert.match(
+    hidden.out.sensitive,
+    /^2 sensitive memories \(k\/1, k\/2\) are not shown here — review each with loom proposals show <key> --namespace team /,
+  );
 });
 
 const LEGEND =
@@ -229,7 +237,7 @@ test("buildList: a row's label prints inside its one note, under the server's le
     proposal(3, { said_by: "user", stage: "undecided", label: "(undecided)" }),
     proposal(4, { said_by: "user", stage: "decided" }),
   ];
-  const { out, saved: list } = buildList(page(proposals, { legend: LEGEND }));
+  const { out, saved: list } = buildList(page(proposals, { legend: LEGEND }), NS);
   assert.deepEqual(
     out.rows.map((r) => r.note),
     ['replaces: "the old rule"; undecided, said=assistant; seen 3 times; dropped in 3 days', "", "undecided", ""],
@@ -242,7 +250,7 @@ test("buildList: a row's label prints inside its one note, under the server's le
   );
   // The legend explains the server's whole page: a sensitive row's label is not shown here.
   const sensitive = proposal(2, { ...ASSISTANT_IDEA, content_sha256: "" });
-  assert.equal(buildList(page([proposal(1), sensitive], { legend: LEGEND })).out.legend, "");
+  assert.equal(buildList(page([proposal(1), sensitive], { legend: LEGEND }), NS).out.legend, "");
 });
 
 // --- the script as a process, against a stand-in server ----------------------------------

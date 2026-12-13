@@ -13,7 +13,10 @@ server lists none for, and when the advice, one of its reasons, a contradicted r
 state of the suite's checks is missing from `list` or `show`, misplaced, derived by the
 command or printed with a control character unescaped, and when the counts of a
 proposal's citations, a cited document or the server's note is missing, misplaced, or
-printed for a proposal whose answer carries no check. They fail too when a listing that
+printed for a proposal whose answer carries no check. They fail when `show` names a row
+a keep replaces as contradicted, leaves out what a keep replaces or the proposal's label,
+or prints the server's legend other than once above labelled proposals. They fail too
+when a listing that
 goes on does not name its cursor, when `--all` stops before the queue ends or reads a page
 twice, and when an answer that ignored the cursor is printed or exits 0.
 
@@ -52,6 +55,7 @@ from server.memory.api.models_proposals import (
     ProposalAdviceReason,
     ProposalChecks,
     ProposalCitationCheck,
+    ReplacedMemory,
 )
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cli_curator import _wired
@@ -84,7 +88,8 @@ class _Server:
     decision the input model refuses is answered 422 with the model's errors. A listing
     that leaves proposals answers a cursor, `after-<n>`, and reads on from it. After
     `current` listings a replica a release behind answers: it does not know `cursor`, so
-    it names a cursor sent in `ignored_args`, lists its first page and answers none."""
+    it names a cursor sent in `ignored_args`, lists its first page and answers none.
+    Every listing answers `legend`."""
 
     def __init__(
         self,
@@ -93,8 +98,10 @@ class _Server:
         undecided: dict[str, tuple[str, str]] | None = None,
         refusal: dict[str, Any] | None = None,
         current: int | None = None,
+        legend: str = "",
     ) -> None:
         self.current = current
+        self.legend = legend
         self.pending = pending or []
         self.rows = rows or {}
         self.undecided = undecided or {}
@@ -122,6 +129,7 @@ class _Server:
                 proposals=[MemoryProposal(**p) for p in listed[: asked.limit]],
                 total=len(listed),
                 next_cursor=f"after-{read}" if len(listed) > asked.limit and not behind else "",
+                legend=self.legend,
             )
             ignored = {"ignored_args": ["cursor"]} if behind and "cursor" in body else {}
             return httpx.Response(200, json=answer.model_dump(mode="json") | ignored)
@@ -871,6 +879,7 @@ def test_show_prints_each_reason_the_contradicted_ids_and_the_checks(
             ready="accept",
             advice_reasons=_reasons(*titles),
             conflict_with=["mem-7f3a", "mem-91c4"],
+            flagged_total=2,
             checks=_checks("failed", passed=4, failed=2, unavailable=1, required=True),
         )
     ]
@@ -901,9 +910,9 @@ def test_show_cuts_the_contradicted_ids_at_five_and_prints_the_count(
 ) -> None:
     ids = [f"mem-{n}" for n in range(7)]
     pending = [
-        _proposal("deploy_window", conflict_with=ids),
-        _proposal("standup_time", conflict_with=["mem-only"]),
-        _proposal("pager_rota", conflict_with=ids[:5]),
+        _proposal("deploy_window", conflict_with=ids, flagged_total=7),
+        _proposal("standup_time", conflict_with=["mem-only"], flagged_total=1),
+        _proposal("pager_rota", conflict_with=ids[:5], flagged_total=5),
     ]
     rows = {f"id-of-{p['memory_key']}": _read(p["memory_key"]) for p in pending}
     _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
@@ -921,6 +930,138 @@ def test_show_cuts_the_contradicted_ids_at_five_and_prints_the_count(
     # Five ids are all printed, with nothing after them.
     _, out, _ = _run(capsys, "show", "pager_rota")
     assert _head(out)[5] == "  contradicts     5 rows: mem-0, mem-1, mem-2, mem-3, mem-4"
+
+
+# Two rows a keep replaces, a third only an edit replaces, and another writer's row.
+_OLD, _SECRET, _PINNED, _THEIRS = "mem-old", "mem-secret", "mem-pinned", "mem-theirs"
+_LEGEND = (
+    "undecided: put forward, never decided; said=assistant: said by the assistant, "
+    "adopted by no user turn; lines marked undecided are not rules: ask the user before "
+    "acting on one."
+)
+
+
+def _capture(key: str, **more: Any) -> dict[str, Any]:
+    """A session memory, in a namespace that is the caller's own, whose keep replaces
+    `_OLD` and `_SECRET`, leaves `_PINNED` beside it, and flags `_PINNED` and `_THEIRS`;
+    `replaces_total` counts two more rows the listing does not name."""
+    replaced = [
+        ReplacedMemory(memory_id=_OLD, content_sha256=LISTED, value_preview="Deploys on Monday"),
+        ReplacedMemory(memory_id=_SECRET),
+        ReplacedMemory(
+            memory_id=_PINNED,
+            content_sha256=LISTED,
+            value_preview="Freeze\non Friday",
+            by_edit=True,
+        ),
+    ]
+    fields = {
+        "conflict_with": [_OLD, _SECRET, _PINNED, _THEIRS],
+        "replaces": [r.model_dump() for r in replaced],
+        "replaces_total": 5,
+        "flagged_total": 2,
+        **more,
+    }
+    return _proposal(key, **fields)
+
+
+def test_show_names_what_a_keep_replaces_apart_from_what_it_contradicts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` leaves out a row a keep replaces, prints the text of a row whose
+    text is not served, does not mark a row a keep leaves beside it, drops the count of
+    the rows it does not name, or names a row a keep replaces as contradicted."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    rows = {"id-of-deploy_day": _read("deploy_day")}
+    _wired(monkeypatch, tmp_path, _Server(pending=[_capture("deploy_day")], rows=rows))
+    code, out, err = _run(capsys, "show", "deploy_day")
+    assert (code, err) == (0, "")
+    assert _head(out)[4:] == [
+        "  advice          -",
+        "  keeping         replaces 5 rows",
+        f'    {_OLD} "Deploys on Monday"',
+        f"    {_SECRET} a sensitive memory",
+        f'    {_PINNED} "Freeze\\non Friday"; kept beside it, flagged: pinned, locked or a '
+        "definition",
+        "    and 2 more",
+        # The rows a keep supersedes are not contradicted: the flagged ones are.
+        f"  contradicts     2 rows: {_PINNED}, {_THEIRS}",
+        f"    read one with: loom call memory.get_by_id memory_id={_PINNED}",
+        "  checks          -",
+        f"  content_sha256  {READ}",
+    ]
+
+
+def test_a_keep_that_flags_nothing_prints_no_contradiction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `show` prints a contradiction for a session memory whose keep only
+    replaces its writer's rows, or counts other than the server's `flagged_total`, also
+    when the ids left would name more rows."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    only_mine = _capture(
+        "deploy_day",
+        conflict_with=[_OLD],
+        replaces=[ReplacedMemory(memory_id=_OLD, value_preview="Deploys on Monday").model_dump()],
+        replaces_total=1,
+        flagged_total=0,
+    )
+    shown = _head(cli_proposals.render_show(only_mine, _read("deploy_day")))
+    assert shown[4:] == [
+        "  advice          -",
+        "  keeping         replaces 1 row",
+        f'    {_OLD} "Deploys on Monday"',
+        "  checks          -",
+        f"  content_sha256  {READ}",
+    ]
+    # A peer retired since is no longer flagged: the line names no more rows than it counts.
+    retired = _proposal("standup", conflict_with=["mem-retired", _THEIRS], flagged_total=1)
+    shown = _head(cli_proposals.render_show(retired, _read("standup")))
+    assert shown[5] == "  contradicts     1 row: mem-retired"
+
+
+def test_an_answer_without_flagged_total_counts_the_contradicted_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row from a server a release behind, which sends neither `replaces`
+    nor `flagged_total`, loses its contradiction line or its count."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    older = _proposal("standup", conflict_with=["mem-1", "mem-2"])
+    for field in ("replaces", "replaces_total", "flagged_total", "label"):
+        del older[field]
+    shown = _head(cli_proposals.render_show(older, _read("standup")))
+    assert shown[4:7] == [
+        "  advice          -",
+        "  contradicts     2 rows: mem-1, mem-2",
+        "    read one with: loom call memory.get_by_id memory_id=mem-1",
+    ]
+
+
+def test_show_prints_the_label_and_the_legend_once_above_the_proposals(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` drops a proposal's label or prints it out of place, prints the
+    server's legend more than once, below a proposal, or for proposals that carry no
+    label."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    pending = [
+        _proposal("deploy_day", label="(undecided, said=assistant)", memory_id="id-1"),
+        _proposal("deploy_day", label="(undecided)", memory_id="id-2"),
+        _proposal("standup", memory_id="id-3"),
+    ]
+    rows = {f"id-{n}": _read(p["memory_key"]) for n, p in enumerate(pending, start=1)}
+    _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows, legend=_LEGEND))
+    code, out, err = _run(capsys, "show", "deploy_day")
+    assert (code, err) == (0, "")
+    legend, first, _, second, _ = out.split("\n\n")
+    assert legend == _LEGEND
+    assert first.split("\n")[3] == "  label           (undecided, said=assistant)"
+    assert second.split("\n")[3] == "  label           (undecided)"
+    assert out.count(_LEGEND) == 1
+    # A proposal with no label prints neither a label line nor the legend.
+    _, out, _ = _run(capsys, "show", "standup")
+    assert "label" not in out and _LEGEND not in out
+    assert _head(out)[3] == _GRADED_NONE
 
 
 def test_a_row_with_no_checks_prints_a_dash(
@@ -1001,6 +1142,7 @@ def test_a_title_with_a_control_character_is_printed_escaped(
             "deploy_window",
             advice_reasons=_reasons("Meets the\nthresholds\x1b[2J", ""),
             conflict_with=["mem-1\n  checks  forged", "mem-2\x07"],
+            flagged_total=2,
             checks=_checks("missing", suite="refunds\r"),
         )
     ]
@@ -1086,6 +1228,7 @@ def test_show_prints_each_cited_document_and_the_note(
             advice="accept",
             advice_reasons=_reasons("Meets the evidence thresholds"),
             conflict_with=["mem-7f3a"],
+            flagged_total=1,
             citation_check=_citations(),
         )
     ]

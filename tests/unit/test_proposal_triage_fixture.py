@@ -221,7 +221,7 @@ def _advised(proposal: dict[str, Any], answer: dict[str, Any]) -> dict[str, Any]
         ready=proposal["ready"],
         graded_passes=proposal["graded_passes"],
         graded_fails=proposal["graded_fails"],
-        conflict_with=proposal["conflict_with"],
+        conflicted=bool(proposal["conflict_with"]),
         harm_count=proposal["harm_count"],
         used_count=proposal["used_count"],
         sensitivity=proposal["sensitivity"],
