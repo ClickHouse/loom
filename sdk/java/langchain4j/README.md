@@ -25,11 +25,11 @@ ChatMemory memory = MessageWindowChatMemory.builder()
 Loom stores conversation turns only in a namespace whose recording switch is on. While it
 is off, `conversation.append` answers `stored: false, reason: "logging_disabled"`, and the
 store throws `LoomException` with `code()` `LOGGING_DISABLED`: a memory that silently keeps
-nothing would lose the conversation on its next read. An admin turns recording on once per
-namespace:
+nothing would lose the conversation on its next read. An admin of the namespace, or a writer
+in a namespace of their own, turns recording on once:
 
 ```java
-loom.conversationSetLogging(true); // conversation.set_logging, admin role
+loom.conversationSetLogging(true); // conversation.set_logging
 ```
 
 To log on a best-effort basis instead, build the store with
@@ -70,7 +70,8 @@ mvn -f sdk/java install && mvn -f sdk/java/langchain4j verify
 
 The tests run against a local fake HTTP server. One more test runs against a real Loom
 when `LOOM_LIVE_BASE_URL` is set. It turns the namespace's recording on, off for one
-refused append, and on again, and deletes its thread, so its token needs the admin role:
+refused append, and on again, and deletes its thread, so its token is an admin's, or a
+writer's in a namespace of their own:
 
 ```bash
 LOOM_LIVE_BASE_URL=http://localhost:7777 mvn -f sdk/java/langchain4j verify -Dtest='Live*'
