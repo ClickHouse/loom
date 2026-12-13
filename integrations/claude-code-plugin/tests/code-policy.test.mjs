@@ -962,15 +962,21 @@ test("an answer another call of the session kept during a lookup stays, and so d
   });
 });
 
-test("a path longer than the server takes is recorded as none, the decision kept", async () => {
+test("a path longer than the server takes is recorded as none, the decision kept", async (t) => {
   await inSession(OUTLINE, {}, async ({ dir }) => {
     // Five 200-character folders and a file: 1,024 characters, then 1,025.
     const folders = Array.from({ length: 5 }, (_, i) => String(i).repeat(200)).join("/");
     const longest = 1024 - folders.length - 1;
-    for (const name of ["x".repeat(longest), "x".repeat(longest + 1)]) {
-      const rel = `${folders}/${name}`;
-      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-      fs.writeFileSync(path.join(dir, rel), "int x;\n");
+    try {
+      for (const name of ["x".repeat(longest), "x".repeat(longest + 1)]) {
+        const rel = `${folders}/${name}`;
+        fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+        fs.writeFileSync(path.join(dir, rel), "int x;\n");
+      }
+    } catch (e) {
+      if (e.code !== "ENAMETOOLONG") throw e;
+      // Only a read of a file that exists is judged: without the tree there is no event to check.
+      return t.skip("the filesystem refuses a path 1,025 characters long under the temporary directory (ENAMETOOLONG)");
     }
     const kept = await judge(readCall(dir, `${folders}/${"x".repeat(longest)}`), ample());
     assert.equal(kept.events[0].path.length, 1024);
