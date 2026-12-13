@@ -1631,3 +1631,57 @@ async def test_a_branch_that_already_holds_rows_has_them_retired_behind_the_gate
     last = repo.state["code-feat"][seed.CURSOR_KEY]
     assert last["value"] == "" and "already holds rows" in json.loads(last["detail"])["full"]
     assert repo.written[-1][:3] == ("code-feat", seed.CURSOR_KEY, "")
+
+
+class _Stopping(_FinishRepo):
+    """A store whose `stop_at`-th write (counted from 1) fails once, as a replica that stops
+    between two writes of one step."""
+
+    def __init__(self, state: dict[str, dict[str, Any]], stop_at: int = 0) -> None:
+        super().__init__(state)
+        self.stop_at, self.calls = stop_at, 0
+
+    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        self.calls += 1
+        if self.calls == self.stop_at:
+            raise RuntimeError("stopped")
+        await super().set_state(org, ns, key, value, detail)
+
+    async def file_identities(self, org: str, ns: str) -> dict[str, Any]:
+        return {"a.py": 1}
+
+
+_INHERITED = {
+    "dependents_pending": ("a.py", ""),
+    "dependents_owed": ("1", "{}"),
+    "backfill_edges_owed:index": ("5", ""),
+    "extractor_stamp": ("3", ""),
+}
+
+
+def _inherited(repo: _Repo, ns: str = "code-feat") -> list[str]:
+    """The base's owed state the namespace holds with content."""
+    return [
+        k
+        for k, e in repo.state.get(ns, {}).items()
+        if seed.carries(k) and (e.get("value") or e.get("detail"))
+    ]
+
+
+@pytest.mark.parametrize("stop_at", [1, 2, 3, 4, 5])
+async def test_a_carry_that_stops_part_way_is_dropped_by_the_next_give_up(stop_at: int) -> None:
+    """The carried-from marker is how `_drop_carried` finds what the copy handed over, so
+    it is written before the first inherited row: a carry that stops after any row leaves
+    the marker for the next give-up, which drops the rows, `dependents_pending` included,
+    before the full build starts."""
+    repo = _Stopping({"code-feat": {seed.CURSOR_KEY: {"value": seed.COPY}}}, stop_at)
+    with pytest.raises(RuntimeError, match="stopped"):
+        await seed._carry(repo, _cfg(), "code-main", _INHERITED)
+    if _inherited(repo):
+        assert await repo.get_state(_ORG, "code-feat", seed.CARRIED_FROM_KEY) == "code-main"
+
+    repo.stop_at = 0
+    await seed._give_up(repo, _cfg(), "the base is no longer an index here")
+
+    assert _inherited(repo) == []
+    assert not await repo.get_state(_ORG, "code-feat", seed.CARRIED_FROM_KEY)

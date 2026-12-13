@@ -527,16 +527,23 @@ async def _carry(repo: Any, cfg: Any, base_ns: str, owed: dict[str, tuple[str, s
     write, against which the step takes its delta from the copied rows), the owed edge
     pass, and the extractor stamps with the migration's cursor (the copied files up to
     `through` are at the running extractor, the rest are not). A row a previous try
-    carried and the base no longer holds is cleared."""
+    carried and the base no longer holds is cleared.
+
+    The marker (`CARRIED_FROM_KEY`) is how `_drop_carried` finds the rows, so it exists
+    whenever they may: written before the first row they are written to, and, for a drop
+    (`base_ns` empty), cleared after the last one is gone."""
     from server.code.app.index.dependents import OWED_KEY
 
     held = await repo.all_state(cfg.org, cfg.namespace)
     stale = {k for k in held if carries(k)} if _value(held, CARRIED_FROM_KEY) else set()
+    if base_ns:
+        await repo.set_state(cfg.org, cfg.namespace, CARRIED_FROM_KEY, base_ns)
     for key in sorted(set(owed) | stale):
         value, detail = owed.get(key, ("", ""))
         write = repo.rewrite_state if key == OWED_KEY else repo.set_state
         await write(cfg.org, cfg.namespace, key, value, detail)
-    await repo.set_state(cfg.org, cfg.namespace, CARRIED_FROM_KEY, base_ns)
+    if not base_ns:
+        await repo.set_state(cfg.org, cfg.namespace, CARRIED_FROM_KEY, "")
 
 
 async def _drop_carried(repo: Any, cfg: Any) -> None:
