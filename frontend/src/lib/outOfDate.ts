@@ -12,6 +12,7 @@ import { actorName } from "./tasks";
 export const STILL_TRUE_TITLE = "Mark as still true, signed as you?";
 export const STILL_TRUE_DONE = "Marked still true; the out-of-date label is cleared.";
 export const RECHECK_DONE = "Marked still true; it is no longer due for a recheck.";
+export const BOTH_DONE = "Marked still true; the out-of-date label is cleared, and it is no longer due for a recheck.";
 /** What Still true answers: an event that made the memory out of date, or a recheck time
  *  its writer set that has passed. */
 export type StillTrueFor = "event" | "recheck";

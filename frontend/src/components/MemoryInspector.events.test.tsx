@@ -324,6 +324,14 @@ describe("MemoryInspector recheck due", () => {
     ).toBeVisible();
     expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull();
     expect(screen.getAllByRole("button", { name: "Still true" })).toHaveLength(1);
+    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    await userEvent.click(stillTrue(events));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "Marked still true; the out-of-date label is cleared, and it is no longer due for a recheck.",
+        "ok",
+      ),
+    );
   });
 
   it("shows a viewer Still true and Edit unavailable with the role they need", async () => {
