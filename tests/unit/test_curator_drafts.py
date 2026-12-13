@@ -527,6 +527,17 @@ HIDDEN_LINKS = {
     "a fullwidth colon": "https\uff1a//evil.example/claim",
     "a soft hyphen inside the scheme": "ht\u00adtps://evil.example/claim",
     "a left-to-right mark inside the scheme": "ht\u200etps://evil.example/claim",
+    # Characters outside the format category that may draw as nothing.
+    "a variation selector inside the scheme": "ht\ufe0ftps://evil.example/claim",
+    "a variation selector before the colon": "https\ufe00://evil.example/claim",
+    "a supplementary variation selector inside the scheme": (
+        "ht\U000e0100tps://evil.example/claim"
+    ),
+    "a Mongolian variation selector inside the scheme": "ht\u180btps://evil.example/claim",
+    "a combining grapheme joiner inside the scheme": "ht\u034ftps://evil.example/claim",
+    "a Hangul filler inside the scheme": "ht\u3164tps://evil.example/claim",
+    "a halfwidth Hangul filler between the solidus": "https:/\uffa0/evil.example/claim",
+    "an unassigned ignorable code point inside the scheme": "ht\u2065tps://evil.example/claim",
 }
 # A quote of `LINKS_PASSAGE` that holds another link, and one that holds none.
 OTHER_QUOTES = {"another link": FORM_QUOTE, "no link": "Print the label first"}
@@ -537,9 +548,9 @@ OTHER_QUOTES = {"another link": FORM_QUOTE, "no link": "Print the label first"}
 async def test_a_link_hidden_from_the_reading_as_written_is_refused(
     world: _World, case: str, quote: str
 ) -> None:
-    """Fails when a link no quote holds passes because the value writes it with an
-    invisible format character inside `https://` or with a fullwidth form of one of its
-    characters: the value read as written holds no link then."""
+    """Fails when a link no quote holds passes because the value writes it with a
+    character that may draw as nothing inside `https://` or with a fullwidth form of one
+    of its characters: the value read as written holds no link then."""
     world.answers = [
         _answer(
             value=f"{VALUE} See {HIDDEN_LINKS[case]} for the form.",
@@ -552,14 +563,17 @@ async def test_a_link_hidden_from_the_reading_as_written_is_refused(
     assert world.queue == {} and world.dry_runs == [] and world.cited == []
 
 
-# A passage whose links hold a zero-width space: one inside its path and one at its end.
-ZERO_WIDTH_PASSAGE = (
+# A passage whose links hold a character that may draw as nothing, one inside its path
+# and one at its end: a zero-width space, then a variation selector.
+IGNORABLE_PASSAGE = (
     "Each parcel is weighed and logged on arrival. "
     "The size table is at https://example.com/docs/size\u200btable for every region. "
-    "Track a parcel at https://example.com/docs/track\u200b after it ships."
+    "Track a parcel at https://example.com/docs/track\u200b after it ships. "
+    "The price list is at https://example.com/docs/price\ufe0flist for every region. "
+    "Print a label at https://example.com/docs/label\ufe0f before sending."
 )
 NO_LINK_QUOTE = "Each parcel is weighed and logged on arrival."
-# Each is a value the check keeps and a quote of `ZERO_WIDTH_PASSAGE`.
+# Each is a value the check keeps and a quote of `IGNORABLE_PASSAGE`.
 FORMAT_CHARACTERS = {
     # No link: a zero-width non-joiner spells the Persian word for "books".
     "a zero-width non-joiner in a word": (
@@ -579,18 +593,36 @@ FORMAT_CHARACTERS = {
         "A parcel is tracked at https://example.com/docs/track after it ships.",
         "Track a parcel at https://example.com/docs/track\u200b after it ships.",
     ),
+    # No link: a variation selector draws the check mark as an emoji.
+    "a variation selector in an emoji": (
+        f"{VALUE} The box is marked \u2714\ufe0f.",
+        NO_LINK_QUOTE,
+    ),
+    # No link: a combining grapheme joiner keeps the two letters of "ch" apart.
+    "a combining grapheme joiner in a word": (
+        f"{VALUE} The shelf label reads c\u034fhlieb.",
+        NO_LINK_QUOTE,
+    ),
+    "a quoted link copied with the variation selector in its path": (
+        "The price list for every region is at https://example.com/docs/price\ufe0flist.",
+        "The price list is at https://example.com/docs/price\ufe0flist for every region.",
+    ),
+    "the visible form of a quoted link that ends with a variation selector": (
+        "A label is printed at https://example.com/docs/label before sending.",
+        "Print a label at https://example.com/docs/label\ufe0f before sending.",
+    ),
 }
 
 
 @pytest.mark.parametrize("case", list(FORMAT_CHARACTERS))
 async def test_a_format_character_alone_refuses_nothing(world: _World, case: str) -> None:
-    """Fails when a value is refused for a format character that hides no link: one a
-    language or an emoji is spelled with, one a quoted link holds and the value copies,
-    or one a quoted link holds where the value writes the link as it reads. A value
-    that grades `medium` or `high` would end `sensitive_value` here."""
+    """Fails when a value is refused for a character that may draw as nothing and hides
+    no link: one a language or an emoji is spelled with, one a quoted link holds and the
+    value copies, or one a quoted link holds where the value writes the link as it
+    reads. A value that grades `medium` or `high` would end `sensitive_value` here."""
     value, quote = FORMAT_CHARACTERS[case]
     world.answers = [_answer(value=value, quotes=[{"passage": 1, "text": quote}])]
-    walked = world.walk((_gap(), [_hit(ZERO_WIDTH_PASSAGE)]))
+    walked = world.walk((_gap(), [_hit(IGNORABLE_PASSAGE)]))
     await world.step(walked)
     assert _codes(walked) == ["drafted"]
     (row,) = world.queue.values()
