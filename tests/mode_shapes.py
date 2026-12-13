@@ -391,17 +391,11 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("knowledge.app.restore._restore", "chunks", "chunk_supersessions"),
         _CH_ROWS,
     ),
-    # A document's parse record, read under its source's claim, and the anchor rows its
-    # delete tombstones.
+    # A document's parse record, read under its source's claim.
     *_kept(
         ("knowledge.add", "knowledge.delete", "knowledge.restore"),
         _seq("knowledge.app.anchoring.read", "document_parses"),
         _CH_ROWS,
-    ),
-    *_kept(
-        ("knowledge.delete",),
-        _seq("knowledge.app.anchoring.delete_plan", "document_anchors"),
-        _REWRITE,
     ),
     *_kept(
         ("memory.get",),
