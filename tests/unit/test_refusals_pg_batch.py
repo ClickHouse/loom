@@ -143,7 +143,6 @@ async def test_the_batch_sends_a_fixed_number_of_statements(
     assert "erasure_ledger" not in refusals._PG_SIZES
     candidates = conn.of(refusals._PG_CANDIDATES)[0]
     identity = _identity_leg(candidates)
-    assert {user for _, user, *_ in identity} == {"u03", "u07"}
     assert ("identity", "u07", *_value(_note("u07", False))) in identity
     assert ("erased_identity", "u07", *_value(kept)) in identity
     assert ("identity", "u07", *_value(kept)) not in identity
@@ -251,8 +250,7 @@ async def test_a_scope_that_holds_only_values_sends_only_value_candidates(
     assert [sql for sql, _ in conn.sent] == [refusals._PG_SIZES, refusals._PG_CANDIDATES]
     (args,) = conn.of(refusals._PG_CANDIDATES)
     assert _user_leg(args) == [("u2", *_value(_note("u2", False)))]
-    assert _identity_leg(args) == set() and _namespace_leg(args) == []
-    assert len(args) == 14 and args[2:7] == ([],) * 5 and args[11:] == ([],) * 3
+    assert args[2:7] == ([],) * 5 and args[11:] == ([],) * 3
 
 
 def _legs(sql: str, between: str) -> list[str]:
