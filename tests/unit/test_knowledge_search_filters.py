@@ -186,7 +186,8 @@ class _Recorder:
 class _TiedLexicalLeg(_Recorder):
     """Answers the ranking of the lexical leg with a full window of one score, so the
     leg sends its three statements: the ranking, the one that orders the tie group and
-    the row read."""
+    the row read, which returns the group's row. A row read with no row of a key it
+    was asked for would make the leg build the page a second time."""
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
         await super().query_all(sql, params)
@@ -198,6 +199,9 @@ class _TiedLexicalLeg(_Recorder):
             ]
         if "{bits:UInt64}" in sql:
             return [{**key, "chunk_idx": 0, "distance": 0.5}]
+        if "{keys:Array(Tuple(" in sql:
+            row = {"content": "deploy", "context": "", "tags": ["billing", "open"]}
+            return [{**key, "chunk_idx": 0, "distance": 0.5, **row}]
         return []
 
 

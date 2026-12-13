@@ -415,8 +415,9 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
     deleted, a user is erased and the postings are merged. Fails when a search raises,
     when a page holds a replaced version, the deleted document after its delete was
     answered, the erased user's chunk after the erasure ended, or a chunk of the
-    neighbouring namespace or org; and when, once the writes stop, a live chunk that
-    holds the searched word is not found."""
+    neighbouring namespace or org; when more than one page holds no passage of the
+    document that is replaced; and when, once the writes stop, a live chunk that holds
+    the searched word is not found."""
     org, other_org, run = unique_org("postings-soak"), unique_org("postings-soak-other"), 0
     scope = {"org": org, "namespace": NS}
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
@@ -449,8 +450,10 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
         errors: list[BaseException] = []
         wrong: list[str] = []
         searches = 0
-        # The pages without a passage of the replaced address: a search whose ranking
-        # precedes a replacement's chunk insert and whose row read follows it.
+        # The pages without a passage of the replaced address. A search whose ranking
+        # precedes a replacement's chunk insert and whose row read follows it builds
+        # its page once more, so such a page needs both rankings before the insert's
+        # postings, or the retirement between the second pass's statements.
         absent = 0
 
         async def search(started: float) -> None:
@@ -512,6 +515,7 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
         assert not errors, errors[:3]
         assert not wrong, sorted(set(wrong))[:10]
         assert searches == 600
+        assert absent <= 1, f"{absent} pages of {searches} hold no passage of kb://soak/0"
         # Once the writes stop: every live chunk that holds the word, each once, at its
         # newest version.
         _forget()

@@ -2803,9 +2803,13 @@ ones stop being served, so for a moment both are live. Under the ClickHouse auth
 page of the lexical leg holds passages of one version of a `source_uri`: the newest
 that holds a passage under the search's filters, whichever way the namespace is ranked.
 The vector leg returns passages of every live version, so a semantic or hybrid search
-can return both until the write is answered. A search whose ranking ran before the
-write stored the new passages and whose read of the page's rows runs after it returns
-no passage of that `source_uri` from the lexical leg; the next search returns the new
+can return both until the write is answered. A search that ranks before the write
+stores the new passages and reads the page's rows after it ranks once more and returns
+the new ones. It ranks twice at most: when a further write lands inside the second
+ranking, the page can lack the `source_uri` or hold a passage of each version. In a
+namespace ranked from stored term counts, the counts of new passages are stored a
+moment after the passages; a search that ranks twice inside that moment returns no
+passage of the `source_uri` from the lexical leg, and the next search returns the new
 ones. Under the Postgres authority search serves the version the document's head names
 ([one version of an address](../architecture/clickhouse.md#rank-then-read-rows)).
 
@@ -2824,7 +2828,8 @@ are the nearest of all of them only when the short list holds every one.
 A retention TTL that drops chunks leaves their postings until the postings worker
 removes them, and a search skips each one it ranks. Under the ClickHouse authority it
 also skips the passages of each older live version of a `source_uri`, which stay until
-a `knowledge.upsert` or a `knowledge.delete` of the address. A search that reads its
+a `knowledge.upsert` or a `knowledge.delete` of the address, and a search that skips a
+posting its page needs sends one ranking statement more. A search that reads its
 last window of ranked postings before the page is full returns the page short and
 lists `knowledge: lexical_page_short` in `degraded`
 ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)). The note

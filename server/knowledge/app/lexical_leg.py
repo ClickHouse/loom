@@ -25,12 +25,18 @@ which the request's scope holds a chunk (`live_chunks.newest_version_sql`). A re
 write inserts its chunks before it retires the older version's, so for that moment both
 are live. The text ranking and the statements that order a tie group take the term in
 their WHERE; the row read takes it at the addresses of its keys, so an id of an older
-version that the postings ranked is skipped as a retired one is. Each statement
-decides the newest version when it runs, and a search sends several: a version stored
-after the ranking and before the row read was not ranked, and the row read returns no
-row of the older one, so that search returns no chunk of the address. Under the
-Postgres authority the heads say which version is served (`pg_serving`), and the leg
-returns every live one."""
+version that the postings ranked is skipped as a retired one is. Under the Postgres
+authority the heads say which version is served (`pg_serving`), and the leg returns
+every live one.
+
+Each statement decides the newest version when it runs, and a search sends several. A
+version stored between two of them leaves the page without its address (the ranking
+held keys of the older version alone, and the row read returns no row of them) or with
+both versions (a later statement returns the newer). Under the ClickHouse authority
+the leg then builds the page once more (`_served`): when a row read returns no row of
+a key the pass asked for, when the page holds two versions of an address, and when the
+first window of a postings ranking, ranked again because one of its ids has no row,
+holds other ids. The second pass's page is served as it is built."""
 
 from __future__ import annotations
 
@@ -77,6 +83,19 @@ class LexicalPage:
     # What ranked the page's namespaces: `postings`, `text` or both, in that order; none
     # when no ranking statement ran.
     methods: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _Pass:
+    """One pass over the statements of a page: the page it built, how the tie group at
+    its cut was ordered, and whether the windows of a postings ranking left it short.
+    `settled` says its statements agreed: each key the pass asked for returned its row
+    and no address is on the page at two versions."""
+
+    page: LexicalPage
+    resolution: ranked_page.Resolution = "none"
+    short: bool = False
+    settled: bool = True
 
 
 @dataclass
@@ -201,17 +220,55 @@ def _group_served(part: LexicalPage, served: list[search.ChunkHit]) -> bool:
     return any(id(hit) in group for hit in served)
 
 
+def _two_versions(hits: list[search.ChunkHit]) -> bool:
+    """Whether `hits` hold chunks of more than one version of an address."""
+    versions = {(hit.namespace, hit.source_uri, hit.doc_version) for hit in hits}
+    return len(versions) > len({(namespace, uri) for namespace, uri, _version in versions})
+
+
+async def _served(build: Callable[[bool], Awaitable[_Pass]]) -> LexicalPage:
+    """The page of one pass of `build`, or of a second one. Under the ClickHouse
+    authority each statement keeps the newest version stored when it runs, so the
+    statements of a pass disagree only when a write landed between two of them: that
+    pass is run once more and the second one's page is served, whatever a further
+    write does to it. `build` takes whether its pass may ask for another. The pass
+    served is the one counted and, when short, noted in the answer."""
+    again = not pg.enabled()
+    built = await build(again)
+    if again and not built.settled:
+        built = await build(False)
+    _count(built.resolution)
+    if built.short:
+        _count_short()
+        # A state of the namespace's postings, no provider's failure.
+        degradations.partial("knowledge", "lexical_page_short")
+    return built.page
+
+
 async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> LexicalPage:
     """The page of namespaces ranked over their chunks' text. One ranking statement and
     one row read when the cut splits no tie group; a group that runs past the ranked
     rows adds one statement that orders it by distance. A key the ranking returned that
-    the row read does not (a chunk retired between the two) is dropped.
+    the row read does not (a chunk retired between the two, or of a version older than
+    one stored between them) is dropped, and under the ClickHouse authority the pass
+    runs once more (`_served`).
 
     A key that holds several rows is one hit: the ranking keeps one row of a key, with
     the best of its scores, and the row read returns one row of it. The group
     statement returns rows, so a key repeated among a group's nearest rows fills its
     places once and the page is shorter by the repeats."""
     where, common = await search._where(q, ch)
+
+    async def build(_again: bool) -> _Pass:
+        return await _text_pass(q, ch, where, common)
+
+    return await _served(build)
+
+
+async def _text_pass(
+    q: search.HybridSearchQuery, ch: search._CHClient, where: list[str], common: dict[str, Any]
+) -> _Pass:
+    """One pass of `_text_page` under the request's WHERE and its parameters."""
     # The ranking and the group statement keep each address's newest version: a row
     # the row read would drop takes no place of the window.
     newest = _newest(where)
@@ -226,7 +283,6 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
     plan = ranked_page.plan(
         [int(r["lexical_bits"]) for r in ranking], top_k=int(q.top_k), window=window
     )
-    _count(plan.resolution)
 
     async def group() -> list[dict[str, Any]]:
         return await lexical.tie_group(ch, newest, scored, bits=plan.bits, places=plan.places)
@@ -272,25 +328,33 @@ class _Postings:
         """Whether the ranking may hold rows after the last window and may be asked."""
         return self.full and self.windows < _WINDOWS
 
-    async def next(self) -> list[dict[str, Any]]:
-        """The ranking's next window: twice the page first, then twice the one before,
-        after the last row of that one."""
-        self.window = 2 * self.window or _PAGES_RANKED * int(self.q.top_k)
-        rows = await chunk_terms.ranked(
+    async def _ranking(self, after: chunk_terms.RankedRow | None) -> list[dict[str, Any]]:
+        return await chunk_terms.ranked(
             self.ch,
             self.params,
             tokens=len(self.q.tokens),
             window=self.window,
             shared_only=self.q.shared_only,
             key_set=self.where if self.narrowed else (),
-            after=self.after,
+            after=after,
         )
+
+    async def next(self) -> list[dict[str, Any]]:
+        """The ranking's next window: twice the page first, then twice the one before,
+        after the last row of that one."""
+        self.window = 2 * self.window or _PAGES_RANKED * int(self.q.top_k)
+        rows = await self._ranking(self.after)
         self.windows += 1
         self.full = len(rows) == self.window
         if rows:
             last = rows[-1]
             self.after = (int(last["lexical_bits"]), *_id(last))
         return rows
+
+    async def moved(self, first: list[dict[str, Any]]) -> bool:
+        """Whether the first window, ranked again before a second one is read, holds
+        other ids than `first`, the rows it held: a write landed since."""
+        return [_id(r) for r in await self._ranking(None)] != [_id(r) for r in first]
 
     async def read(self, ranked: list[dict[str, Any]]) -> None:
         """Read the key of each of `ranked` not read yet, then the rows at those keys
@@ -340,14 +404,31 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
     not decide a full page and the last window was full, the next window is read after
     it, `_WINDOWS` at most. Past that the page is returned short, counted and named in
     the answer's `degraded` (`knowledge: lexical_page_short`). The text statement is
-    never sent for these namespaces."""
+    never sent for these namespaces.
+
+    Under the ClickHouse authority an id without a row can also be of a version a write
+    replaced after the ranking, whose newer version the ranking did not hold. So before
+    the pass reads further it ranks the first window again, once: with the same ids it
+    goes on, and with other ids the page is built once more (`_served`)."""
     where, common = await search._where(q, ch)
     params = (
         common
         | chunk_terms.token_params(q.tokens)
         | {"idfs": [float(x) for x in q.idfs], "avgdl": float(q.avgdl)}
     )
-    reads = _Postings(q, ch, where, common, params, await _narrowed(q, ch))
+    narrowed = await _narrowed(q, ch)
+
+    async def build(again: bool) -> _Pass:
+        return await _postings_pass(_Postings(q, ch, where, common, params, narrowed), again)
+
+    return await _served(build)
+
+
+async def _postings_pass(reads: _Postings, again: bool) -> _Pass:
+    """One pass of `_postings_page` over `reads`, which holds no window yet. With
+    `again`, a pass whose first window changed while it read rows stops there,
+    unsettled."""
+    q, ch, where, params = reads.q, reads.ch, reads.where, reads.params
     top_k = int(q.top_k)
 
     async def group(plan: ranked_page.Plan) -> list[dict[str, Any]]:
@@ -373,7 +454,10 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
         # Fewer rows than the group's places: ids of the group have no row.
         nearest = await group(plan)
         decided = len(nearest) >= plan.places
+    short = False
     if not decided:
+        if again and await reads.moved(ranked):
+            return _Pass(LexicalPage([]), settled=False)
         nearest = None
         await reads.read(ranked)
         ranked = [r for r in ranked if reads.live(r)]
@@ -382,17 +466,13 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
             await reads.read(window)
             ranked += [r for r in window if reads.live(r)]
         plan = _plan(ranked, top_k, full=reads.full)
-        if len(ranked) < top_k and reads.full:
-            _count_short()
-            # A state of the namespace's postings, no provider's failure.
-            degradations.partial("knowledge", "lexical_page_short")
-    _count(plan.resolution)
+        short = len(ranked) < top_k and reads.full
 
     async def tie_group() -> list[dict[str, Any]]:
         return nearest if nearest is not None else await group(plan)
 
     tied = ranked[plan.start : plan.end] if plan.resolution == "rows" else []
-    return await _page(
+    built = await _page(
         ch,
         plan,
         method="postings",
@@ -402,8 +482,9 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
         group_score=float(ranked[plan.start]["lexical"]) if plan.places else 0.0,
         group=tie_group,
         rows=reads.rows,
-        scope=(where, common),
+        scope=(reads.where, reads.common),
     )
+    return dataclasses.replace(built, short=short)
 
 
 async def _page(
@@ -418,16 +499,18 @@ async def _page(
     group: Callable[[], Awaitable[list[dict[str, Any]]]],
     rows: dict[source_candidates.VersionKey, dict[str, Any]],
     scope: tuple[list[str], dict[str, Any]],
-) -> LexicalPage:
+) -> _Pass:
     """The hits of a page `method` ranked: the keys of `head`, and the tie group's places
     filled from `tied` (the group's ranked keys) by exact distance, or from the rows
     the `group` statement returns when the group ran past the ranked keys. `rows` are
-    the rows already read; the others are read at their keys under `scope`."""
+    the rows already read; the others are read at their keys under `scope`. The pass
+    is settled when each of those keys has its row and the hits hold one version of
+    each address."""
     if plan.resolution == "shortlist":
         tied = [_key(r) for r in await group()]
         scores = dict.fromkeys(tied, group_score) | scores
-    wanted = [key for key in dict.fromkeys([*head, *tied]) if key not in rows]
-    rows = rows | await _rows(ch, wanted, *scope)
+    asked = list(dict.fromkeys([*head, *tied]))
+    rows = rows | await _rows(ch, [key for key in asked if key not in rows], *scope)
     if plan.resolution == "rows":
         # The whole group was read: its nearest rows fill its places.
         distances = [(float(rows[key]["distance"]), key) for key in tied if key in rows]
@@ -436,7 +519,9 @@ async def _page(
         _hit(key, rows[key], scores[key]) for key in dict.fromkeys([*head, *tied]) if key in rows
     ]
     hits.sort(key=_order)
-    return LexicalPage(hits, shortlisted=plan.resolution == "shortlist", methods=(method,))
+    page = LexicalPage(hits, shortlisted=plan.resolution == "shortlist", methods=(method,))
+    settled = all(key in rows for key in asked) and not _two_versions(hits)
+    return _Pass(page, plan.resolution, settled=settled)
 
 
 async def _rows(

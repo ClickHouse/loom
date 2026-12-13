@@ -61,14 +61,15 @@ class _Kept(KeptCH):
         super().__init__(path, *setup)
         self.sent: list[tuple[str, dict[str, Any]]] = []
         # A write between two reads: `(marker, statement)` runs the statement once,
-        # after the first read sent that holds the marker has answered.
+        # after a read that holds the marker has answered. Each such read takes the
+        # first write that names it, so two writes of one marker follow two reads.
         self.then: list[tuple[str, str]] = []
 
     async def query_all(self, sql: str, params: Any = None, *, settings: Any = None) -> list[Any]:
         flat = " ".join(sql.split())
         self.sent.append((flat, dict(params or {})))
         rows = await super().query_all(sql, params, settings=settings)
-        for due in [write for write in self.then if write[0] in flat]:
+        for due in [write for write in self.then if write[0] in flat][:1]:
             self.then.remove(due)
             self.create(due[1])
         return rows
@@ -473,8 +474,11 @@ async def test_a_dead_key_is_skipped_and_the_next_window_is_read(
     _serve(monkeypatch, ch)
     page = await lexical_leg.rank(_q(["deploy"], top_k=2), ch=ch)
     assert _keys(page.hits) == [("doc0", 0, 7), ("doc1", 0, 7)]
-    first, second = ch.rankings()
+    first, again, second = ch.rankings()
     assert first["window"] == 4 and "after_bits" not in first
+    # An id of the page has no row: the first window is ranked once more, and holds
+    # the same ids.
+    assert again == first
     # The first window held four dead ids: the fifth and the live chunks follow it.
     assert second["window"] == 8 and (second["after_id"], second["after_idx"]) == (1003, 0)
     assert not counted["short"] and not ch.text_statements()
@@ -514,10 +518,10 @@ async def test_a_page_holds_the_newest_version_of_an_address_alone(
         return held
 
     assert await pages() == {1: newest[:1], 2: newest[:2], 5: newest}
-    # The page of one: the first window held the older version's two ids, and the
-    # second, twice as large, starts after them.
-    first, second = ch.rankings()[:2]
-    assert first["window"] == 2 and "after_bits" not in first
+    # The page of one: the first window held the older version's two ids, is ranked
+    # once more with the same ids, and the second, twice as large, starts after them.
+    first, again, second = ch.rankings()[:3]
+    assert first["window"] == 2 and "after_bits" not in first and again == first
     assert second["window"] == 4 and second["after_idx"] == 1
     assert not counted["short"]
 
@@ -536,20 +540,8 @@ async def test_a_page_holds_the_newest_version_of_an_address_alone(
     assert await pages(shared_only=True) == {1: newest[1:2], 2: newest[1:], 5: newest[1:]}
 
 
-@pytest.mark.parametrize("ranking", ["postings", "text"])
-async def test_a_version_stored_after_the_ranking_leaves_its_address_off_that_page(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, counted: dict[str, list[Any]], ranking: str
-) -> None:
-    """A replacing write's chunks are stored after a search's ranking statement and
-    before its row read, and the older version is not retired. Each statement keeps the
-    newest version stored when it runs: the ranking holds the older version's ids
-    alone, the row read returns no row of them, and the newer version was not ranked.
-    So that page holds no chunk of the address, which is the bound the architecture
-    page states (one version of an address); the text page is short by the address's
-    rows. Fails when that page holds rows of both versions, when the postings page is
-    not filled from the ids that follow, or when the next search does not return the
-    newer version. A change that serves the older version to such a search changes
-    this case with it."""
+def _replaced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ranking: str) -> _Kept:
+    """A namespace `ranking` ranks, whose best two chunks for `deploy` are one address's."""
     chunks = [
         _chunk("doc", "deploy deploy window"),
         _chunk("doc", "deploy window", idx=1),
@@ -561,30 +553,89 @@ async def test_a_version_stored_after_the_ranking_leaves_its_address_off_that_pa
     if ranking == "postings":
         ch.create(_COMPLETE.format(ns="n"))
     _serve(monkeypatch, ch)
-    ch.then.append(("lexical_bits", _INSERT + _chunk("doc", "deploy deploy window", version=8)))
-    page = await lexical_leg.rank(_q(["deploy"], top_k=2), ch=ch)
+    return ch
+
+
+def _stored(version: int) -> str:
+    """The write of the address's next version: one chunk, the best for `deploy`."""
+    return _INSERT + _chunk("doc", "deploy deploy window", version=version)
+
+
+@pytest.mark.parametrize("ranking", ["postings", "text"])
+async def test_a_version_stored_after_the_ranking_is_served_by_one_more_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, counted: dict[str, list[Any]], ranking: str
+) -> None:
+    """A replacing write's chunks are stored after a search's ranking statement and
+    before its row read, and the older version is not retired. The row read keeps the
+    newest version stored when it runs, so it returns no row of the older version's
+    keys, and the ranking held none of the newer one's. The leg then builds the page
+    once more, and the second ranking holds the newer version. Fails when that search
+    returns no chunk of the address, a chunk of its older version or a short page, and
+    when a search over rows that do not change builds its page twice."""
+    ch = _replaced(tmp_path, monkeypatch, ranking)
+    ch.then.append(("lexical_bits", _stored(8)))
+    q = _q(["deploy"], top_k=2)
+    page = await lexical_leg.rank(q, ch=ch)
+    assert page.methods == (ranking,) and not ch.then
+    assert _keys(page.hits) == [("doc", 0, 8), ("other", 0, 7)]
+    assert not counted["short"]
+    # Postings: the first window, the same again with other ids, then the second
+    # pass's two windows. Text: one ranking a pass.
+    passes = [r["window"] for r in ch.rankings()] or len(ch.text_rankings())
+    assert passes == ([4, 4, 4, 8] if ranking == "postings" else 2)
+    ch.sent.clear()
+    after = await lexical_leg.rank(q, ch=ch)
+    assert after.hits == page.hits
+    # Both versions are live: the postings rank the older one's ids, which have no
+    # row, so the first window is ranked again and holds the same ids.
+    passes = [r["window"] for r in ch.rankings()] or len(ch.text_rankings())
+    assert passes == ([4, 4, 8] if ranking == "postings" else 1)
+
+
+@pytest.mark.parametrize("ranking", ["postings", "text"])
+async def test_a_page_is_built_twice_at_most(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, counted: dict[str, list[Any]], ranking: str
+) -> None:
+    """A version of one address is stored after the ranking of the first pass and the
+    next after the ranking of the second. Fails when the search builds its page a
+    third time: a search beside writes that do not stop would not answer. The second
+    pass's page is served: it holds no chunk of the address, the postings page is
+    filled from the ids that follow and the text page is short by the address's row."""
+    ch = _replaced(tmp_path, monkeypatch, ranking)
+    ch.then.append(("lexical_bits", _stored(8)))
+    if ranking == "postings":
+        # The first window ranked again is the second ranking sent.
+        ch.then.append(("lexical_bits", "SELECT 1"))
+    ch.then.append(("lexical_bits", _stored(9)))
+    q = _q(["deploy"], top_k=2)
+    page = await lexical_leg.rank(q, ch=ch)
     assert page.methods == (ranking,) and not ch.then
     rest = [("other", 0, 7), ("third", 0, 7)]
-    assert _keys(page.hits) == (rest if ranking == "postings" else [])
+    assert _keys(page.hits) == (rest if ranking == "postings" else rest[:1])
+    passes = [r["window"] for r in ch.rankings()] or len(ch.text_rankings())
+    assert passes == ([4, 4, 4, 8] if ranking == "postings" else 2)
     assert not counted["short"]
-    after = await lexical_leg.rank(_q(["deploy"], top_k=2), ch=ch)
-    assert _keys(after.hits) == [("doc", 0, 8), ("other", 0, 7)]
+    after = await lexical_leg.rank(q, ch=ch)
+    assert _keys(after.hits) == [("doc", 0, 9), ("other", 0, 7)]
 
 
-async def test_a_version_stored_before_the_tie_group_s_statement_is_served_beside_the_head_s(
+async def test_a_version_stored_before_the_tie_group_s_statement_is_served_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The newest-version rule holds a statement, not a search. A postings page reads
-    its head's rows, then a replacing write stores the next version of the head's
-    address, then the statement that orders the tie group runs: it keeps the newer
-    version, whose second chunk is the group's nearest. Fails when a statement returns
-    a row of a version older than the newest stored when it ran. The page holds the
-    head's row of the older version beside the group's row of the newer."""
+    """A postings page reads its head's rows, then a replacing write stores the next
+    version of the head's address, then the statement that orders the tie group runs.
+    The older version's second chunk is the group's nearest row; the statement keeps
+    the newest version stored when it runs and returns the newer one's. The page then
+    holds the head's row of the older version beside the group's row of the newer, so
+    the leg builds it once more and serves the newer version alone. Fails when the
+    group's statement returns a row of the older version (the row read drops it and
+    the page is short), and when a page of two versions of one address is served."""
     rng = random.Random(5)
     tied = [_chunk(f"tied{i:02d}", "deploy window opens", vector=_vector(rng)) for i in range(9)]
     older = [
         _chunk("doc", "deploy deploy window"),
-        _chunk("doc", "deploy window opens", idx=1, vector=_vector(rng)),
+        # The vector of the query: the nearest row of the tie group.
+        _chunk("doc", "deploy window opens", idx=1, vector=(0.3, 0.1, 0.4, 0.2)),
     ]
     ch = _db(tmp_path, after=[*older, *tied])
     ch.create(_COMPLETE.format(ns="n"))
@@ -592,21 +643,19 @@ async def test_a_version_stored_before_the_tie_group_s_statement_is_served_besid
     q = _q(["deploy"], top_k=2)
     newer = [
         _chunk("doc", "deploy deploy window", version=8),
-        # The vector of the query: the nearest row of the tie group.
-        _chunk("doc", "deploy window opens", idx=1, version=8, vector=(0.3, 0.1, 0.4, 0.2)),
+        # The nearest row of the group among the newest versions.
+        _chunk("doc", "deploy window opens", idx=1, version=8, vector=(0.31, 0.1, 0.4, 0.2)),
     ]
     ch.then.append(("{keys:Array(Tuple(", _INSERT + ", ".join(newer)))
     page = await lexical_leg.rank(q, ch=ch)
     assert page.shortlisted and not ch.then
-    assert _keys(page.hits) == [("doc", 0, 7), ("doc", 1, 8)]
-    # Each statement kept one version: the group's read at its keys returned the newer.
-    group, read = (
-        [params for sql, params in ch.sent if "ORDER BY distance ASC" in sql][-1],
-        [params["keys"] for sql, params in ch.sent if "{keys:Array(Tuple(" in sql],
-    )
-    assert group["places"] == 1 and read == [[("n", "doc", 0, 7)], [("n", "doc", 1, 8)]]
+    assert _keys(page.hits) == [("doc", 0, 8), ("doc", 1, 8)]
+    # The first pass: the head's read returned the older version and the read at the
+    # group's key the newer.
+    read = [params["keys"] for sql, params in ch.sent if "{keys:Array(Tuple(" in sql]
+    assert read[:2] == [[("n", "doc", 0, 7)], [("n", "doc", 1, 8)]]
     after = await lexical_leg.rank(q, ch=ch)
-    assert _keys(after.hits) == [("doc", 0, 8), ("doc", 1, 8)]
+    assert after.hits == page.hits
 
 
 async def test_a_tie_group_s_statement_gives_no_place_to_an_older_version(
@@ -670,13 +719,14 @@ async def test_a_page_past_five_windows_is_returned_short_and_counted(
 ) -> None:
     """Seventy postings without a chunk rank above the one live chunk, and the page
     asks for one: five windows hold 62 ids. Fails when a sixth window is read, when the
-    text statement stands in, or when the short page is not counted."""
+    first window is ranked again more than once, when the text statement stands in, or
+    when the short page is not counted."""
     ch = _db(tmp_path, after=[_chunk("doc", "deploy filler filler")])
     ch.create(_dead_postings(70), _COMPLETE.format(ns="n"))
     _serve(monkeypatch, ch)
     page = await lexical_leg.rank(_q(["deploy"], top_k=1), ch=ch)
     assert page.hits == []
-    assert [r["window"] for r in ch.rankings()] == [2, 4, 8, 16, 32]
+    assert [r["window"] for r in ch.rankings()] == [2, 2, 4, 8, 16, 32]
     assert counted["short"] == [1] and not ch.text_statements()
 
     # Sixty dead ids: the live chunk is the 61st row, inside the fifth window.
@@ -684,7 +734,7 @@ async def test_a_page_past_five_windows_is_returned_short_and_counted(
     ch.sent.clear()
     page = await lexical_leg.rank(_q(["deploy"], top_k=1), ch=ch)
     assert _keys(page.hits) == [("doc", 0, 7)]
-    assert len(ch.rankings()) == 5 and counted["short"] == [1]
+    assert len(ch.rankings()) == 6 and counted["short"] == [1]
 
 
 async def test_a_token_above_128_bytes_is_dropped_on_both_paths(

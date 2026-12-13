@@ -453,7 +453,8 @@ async def test_a_short_page_adds_a_note_and_stays_out_of_provider_health(
     _serve_search(monkeypatch, stores)
     provider_health.reset()
     out = await _answer(["n"], top_k=2)
-    assert stores.windows == [4, 8, 16, 32, 64]
+    # The first window, whose ids have no row, is ranked once more before the next.
+    assert stores.windows == [4, 4, 8, 16, 32, 64]
     assert out.results == [] and out.lexical_methods == ["postings"]
     assert degradations.on_response(out.model_dump())["degraded"] == [
         "knowledge: lexical_page_short"

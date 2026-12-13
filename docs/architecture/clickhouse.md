@@ -1711,8 +1711,9 @@ exact keys, at most 64 a statement, under the same filters as the ranking. It re
 one row of each key (`LIMIT 1 BY` the key), so a key that holds several rows takes no
 other key's place under the statement's limit. It decides
 what is returned: a chunk retired between the two statements returns no row and is
-dropped, and no other version stands in. Each key reads the granule that holds it, so
-the vectors read are bounded by the page and not by the namespace.
+dropped, and no other version stands in. Under the ClickHouse authority the page is
+then built once more (one version of an address, below). Each key reads the granule
+that holds it, so the vectors read are bounded by the page and not by the namespace.
 
 **One version of an address.** A write that replaces a document inserts the new
 version's chunks, then the document row, then the retirement of the older versions, so
@@ -1734,15 +1735,25 @@ served, and a write's chunks are stored before its head is committed. The vector
 does not take it either: it returns the chunks of every live version.
 
 The rule holds for each statement, at the time it runs, and one search sends several.
-A search whose ranking ran before a replacing write stored its chunks and whose row
-read runs after it returns no chunk of the address: the ranking holds ids of the older
+A replacing write that stores its chunks between two of them leaves the page without
+the address or with both versions. Without it: the ranking holds keys of the older
 version alone, the row read returns no row of them, and the newer version was not
-ranked. A page ranked from postings is then filled from the ids that follow, and a
-page ranked from text is short by those rows. The next search returns the newer
-version. A page ranked from postings that reads rows in more than one statement (the
-tie group's statement, a further window) keeps the rows it read first: with the chunk
-insert between two of them it holds the older version's rows of the first beside the
-newer version's rows of the second.
+ranked. With both: the head's rows were read before the write, and the tie group's
+statement or the row read of a further window ran after it. Under the ClickHouse
+authority the leg builds such a page once more. A pass over the page's statements is
+run again when a row read returns no row of a key the pass asked for, and when its
+page holds two versions of an address. A pass over postings skips an id without a row
+in any case (the windows, below), so before it reads further it ranks its first window
+once more: with the same ids it goes on, and with other ids the page is built again. A
+search builds its page twice at most and serves the second pass's page as it is: a
+write that lands inside that pass too can leave the address off the page or on it
+twice. A search over rows that do not change sends no statement more, except that a
+postings search whose page needs an id without a row sends that one ranking.
+
+The view writes a version's postings after the insert stored its chunk rows. A
+postings search that ranks its first window twice before those postings are stored,
+and reads rows after the chunk rows are, returns no chunk of the address: neither
+ranking holds an id of the newer version. The next search returns it.
 
 **The page rule** says which keys are read. Two rows tie when their score bits are
 equal, and ties are ordered by distance, which the ranking does not read. With `G` the
@@ -1800,7 +1811,9 @@ The tie group's statement (case 3) takes its candidates from the same aggregate 
 
 **The windows.** The first window is `2 × top_k` ids. When every id the page needs has a
 row, the page is decided from that window: one ranking, one key read and one row read.
-Otherwise every id of the window is read and the ids without a row are skipped; while
+Otherwise every id of the window is read and the ids without a row are skipped, after
+one more ranking of the window under the ClickHouse authority (one version of an
+address, above); while
 the rows found do not decide a full page and the last window was full, the next window
 is read after the last id of the one before, by keyset on
 `(score bits, version_id, chunk_idx)`, twice as large each time. A search reads five
