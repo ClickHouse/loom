@@ -23,7 +23,6 @@ from typing import Any, NamedTuple
 
 from server.core import instances, pg, pg_lease, rmt_carry
 from server.core.ch_writes import batched_insert_settings
-from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import OverloadedError
 from server.core.hashing import hash_text
@@ -96,26 +95,42 @@ def _request_id() -> str:
     return request_id_var.get() or ""
 
 
-def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> None:
+# Set once this process read every live replica keeping recheck times; one below that
+# afterwards is a rollback, which rule 227 says loses the times.
+_recheck_kept_everywhere = False
+
+
+def _holds_recheck_time(row: Mapping[str, Any]) -> bool:
+    """Whether a row holds a recheck time and content an older build would keep serving: a
+    delete and a redaction never wait."""
+    timed = row.get("recheck_at") is not None or bool(row.get("recheck_after_seconds"))
+    return timed and row.get("tombstoned_at") is None and row.get("redacted_at") is None
+
+
+async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> None:
     """A build without the recheck columns stores a head as it builds it, so its next
     version of a row drops the row's recheck time, and its delivery worker cannot publish
-    a head that holds one. While a live replica runs such a build, a commit of a current
-    row with a recheck time is refused (503, retry in 30 s), whichever write it is: a
-    set, an update, a restore, an import, a copy (docs/architecture/rolling-upgrades.md,
-    rule 227). A deleted row or one that is not current is never due, so a delete, a
-    redaction or a retirement is committed."""
-    now = naive_utc_now()
-    timed = any(
-        (r.get("recheck_at") is not None or r.get("recheck_after_seconds"))
-        and r.get("tombstoned_at") is None
-        and recheck.current(r, now)
-        for r in rows
-    )
-    if timed and not instances.every_live_replica_at(recheck.MIGRATION):
+    a head that holds one. While a live replica runs such a build, a commit of a row with
+    a recheck time is refused (503, retry in 30 s), whichever write it is: a set, an
+    update, a restore, an import, a copy, a worker's version (docs/architecture/
+    rolling-upgrades.md, rule 227). A process that runs no heartbeat loop (the workers
+    child, a CLI) reads which builds serve here; one that cannot read them refuses too.
+    Once a process has seen every replica keep the columns it checks no more."""
+    global _recheck_kept_everywhere
+    if _recheck_kept_everywhere or not any(_holds_recheck_time(r) for r in rows):
+        return
+    if not instances.live_rows():
+        try:
+            await instances.read_live(_default_client())
+        except Exception as e:  # noqa: BLE001 — an unread fleet refuses what it gates
+            log.warning("recheck rollout check: the live replicas were not read: %s", e)
+    if not instances.every_live_replica_at(recheck.MIGRATION):
         raise OverloadedError(
-            "not every replica keeps a recheck time yet; retry once the rollout is done",
+            "a replica that does not keep recheck times may still serve, or the live "
+            "replicas could not be read; retry once the rollout is done",
             retry_after_s=30,
         )
+    _recheck_kept_everywhere = True
 
 
 async def commit(
@@ -138,7 +153,7 @@ async def commit(
     caller captured go to the caller as `AdmissionMoved`."""
     from server.core import idempotency
 
-    refuse_recheck_before_rollout(rows)
+    await refuse_recheck_before_rollout(rows)
     if _writer is None:
         raise WriterNotWired("no audit writer is wired into this process")
     rid, writer = _request_id(), _writer()
