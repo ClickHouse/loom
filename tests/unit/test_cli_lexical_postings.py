@@ -134,16 +134,9 @@ def test_reset_writes_one_slot_and_deletes_nothing(
     assert _written(ch) == [] and "nothing to reset" in capsys.readouterr().err
 
 
-def test_reset_without_a_namespace_is_refused(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Fails when a reset with no namespace connects at all: it would ask for the
-    postings of every namespace of the org, or of none."""
-
-    def forbidden(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("a reset with no namespace must not connect")
-
-    monkeypatch.setattr(ops, "run_connected", forbidden)
+def test_reset_without_a_namespace_is_refused(capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when the parser accepts a reset with no namespace: the command would ask
+    for the postings of every namespace of the org, or of none."""
     parser = argparse.ArgumentParser(prog="loom")
     ops._add_lexical_postings_parsers(parser.add_subparsers(dest="cmd", required=True))
     # The parser requires the namespace: the command's body never runs.
