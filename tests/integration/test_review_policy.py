@@ -2014,6 +2014,66 @@ async def _run(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     _bot(space, "run.complete", {**done, "reflection": {"what_worked": [MARK]}})
 
 
+# What the service account corrected in two sessions, by the `apply_to` it accepts the
+# offer with.
+CORRECTED = {"me": "build caches", "team": "deploy windows"}
+
+
+async def _offers(space: _Space, ch: Any) -> dict[str, str]:
+    """An open offer of the service account's for each correction in `CORRECTED`, whose
+    instruction carries `MARK`: the correction's rows in two of its sessions, as a capture
+    records them. Returns the offer ids by `apply_to`. Through a capture, the fake model
+    also stores a session's correction as a memory, which the next session's capture names
+    as stating or contradicting its corrections, so no offer would count two sessions."""
+    from server.core.datetimes import naive_utc_now
+    from server.memory.domain import user_corrections as uc
+    from server.memory.domain.trust import actor_for
+    from server.memory.store import user_corrections as corrections_repo
+
+    bot = actor_for(BOT, is_service_account=True)
+    offers: dict[str, str] = {}
+    rows: list[dict[str, Any]] = []
+    for apply_to, subject in CORRECTED.items():
+        group = uuid.uuid4().hex[:16]
+        offers[apply_to] = uc.offer_id(group)
+        rows += [
+            corrections_repo.event_row(
+                org=space.org,
+                namespace=NS,
+                agent=AGENT,
+                session_id=f"sess-{n}",
+                kind="correction",
+                author=bot,
+                group_key=group,
+                event_id=uuid.uuid4().hex,
+                observed_at=naive_utc_now(),
+                subject=subject.replace(" ", "_"),
+                instruction=f"{subject} are {MARK}",
+                actor=bot,
+                version=time.time_ns(),
+            )
+            for n in range(2)
+        ]
+    await corrections_repo.insert(rows, ch=ch)
+    return offers
+
+
+async def _accept_offers(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    """The service account accepts an offer of its own corrections for itself and another
+    for the namespace. Each accept writes its memory through `memory.set` into the shared
+    scope, so the rule stores the new key as a proposal and the accept answers `proposed`."""
+    for apply_to, offer_id in (await _offers(space, ch)).items():
+        body = {"agent": AGENT, "offer_id": offer_id, "apply_to": apply_to}
+        accepted = _bot(space, "memory.user_corrections.accept", body)
+        assert accepted.status_code == 200, accepted.text[:400]
+        out = accepted.json()
+        assert (out["status"], out["applied_to"], out["reason"]) == ("proposed", apply_to, ""), out
+        key = out["memory_key"]
+        await asyncio.to_thread(space.unserved, key)
+        pending = await asyncio.to_thread(_pending, space, key)
+        assert MARK in pending["value_preview"], pending
+
+
 async def _promote(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     mine = {"agent": AGENT, "user_id": "u1", "memory_key": "notes/mine"}
     assert _bot(space, "memory.set", {**mine, "value": MARK}).status_code == 200
@@ -2110,6 +2170,7 @@ CALLS: dict[str, list[dict[str, Any]] | Recipe] = {
     "profile.append": [{"agent": AGENT, "label": "persona", "addition": MARK}],
     "profile.replace": _replace_in_profile,
     "run.complete": _run,
+    "memory.user_corrections.accept": _accept_offers,
     # ---- through the bulk write
     "memory.bulk_set": [
         {
