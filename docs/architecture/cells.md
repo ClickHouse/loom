@@ -1913,10 +1913,10 @@ the org active again, and its name is never given to another org.
   names it is refused, and an instance import naming it is refused. The worker writes one
   `org.deleted` audit row.
 - **With no router**, `org.delete` writes `deleting` to the deployment's own directory
-  (ClickHouse migration `214_org_deletion.sql`), and the record is ClickHouse
+  (ClickHouse migration `215_org_deletion.sql`), and the record is ClickHouse
   `loom.org_deletions`. Nothing runs in Postgres, and the close writes `deleted` to the
   directory row. The worker runs only where every process refuses what that directory holds
-  not active (auth on). A build before migration 214 has no worker and does not keep the
+  not active (auth on). A build before migration 215 has no worker and does not keep the
   new columns when it rewrites the row, so `org.delete` answers 503 while a live replica
   runs one. A Postgres deployment with no router has no directory, and its `org.delete`
   answers 503 `ORG_REGISTRY_UNAVAILABLE`.

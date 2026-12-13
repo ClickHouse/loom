@@ -649,9 +649,9 @@ async def test_namespace_erasure_revokes_each_account_before_it_deletes_the_rows
 async def test_an_erasure_asks_the_worker_about_a_link_in_flight_and_deletes_its_row(
     fleet: _Fleet, erasure: str
 ) -> None:
-    """The row a finish wrote before it sent the code is an account row to every
-    erasure, an org's deletion included: the worker is asked to delete the connection's
-    token, and the row goes once the worker confirmed."""
+    """The row a finish wrote before it sent the code is an account row to an owner's
+    erasure, a namespace erasure and an org's deletion: the worker is asked to delete the
+    connection's token, and the row goes once the worker confirmed."""
     from server.core.errors import OverloadedError
     from server.knowledge.app import mcp_worker_credentials
 

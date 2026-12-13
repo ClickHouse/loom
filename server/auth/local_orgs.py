@@ -47,7 +47,7 @@ STATE_MIGRATION = 197
 # The ClickHouse migration that adds the deletion's columns and the org_delete job's record:
 # a build before it would rewrite a deleting org's row with no deletion time. Tied to the
 # file by tests/unit/test_org_deletion.py.
-DELETE_MIGRATION = 214
+DELETE_MIGRATION = 215
 _LIST_MAX = 500  # not a setting: rows per org.list page, as the router's
 
 # Every column: each write inserts the whole row (`_write`).
