@@ -104,10 +104,13 @@ def sets_time(request: Any) -> bool:
 
 def changes(row: Any, request: Any, now: datetime, *, confirmed: bool) -> bool:
     """Whether the request's recheck fields change what the write stores: `next_columns`
-    with them differs from `next_columns` without them."""
-    return names_recheck(request) and next_columns(
-        row, request, confirmed=confirmed, now=now
-    ) != next_columns(row, confirmed=confirmed, now=now)
+    with them differs from `next_columns` without them and from the row's own columns (a
+    move onto a row that holds the same time keeps it as it is)."""
+    if not names_recheck(request):
+        return False
+    sent = next_columns(row, request, confirmed=confirmed, now=now)
+    held = _columns(_field(row, "recheck_at"), int(_field(row, "recheck_after_seconds") or 0))
+    return sent not in (next_columns(row, confirmed=confirmed, now=now), held)
 
 
 def next_columns(

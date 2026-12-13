@@ -858,6 +858,14 @@ def test_a_move_onto_a_read_only_key_is_refused_only_when_its_recheck_time_would
     )
     with pytest.raises(HTTPException):
         mw._guard_existing_row(held, move._destination_input(request, plain), "")
+    # A destination that already holds the source's cadence and next date keeps them as
+    # they are, though a restatement alone would move the date a week on.
+    weekly = {"recheck_at": _NOW + timedelta(days=3), "recheck_after_seconds": _WEEK}
+    source = _row(memory_key="a", **weekly)
+    same = _row(
+        memory_key="b", value=plain.value, lock_mode="read_only", content_sha256="", **weekly
+    )
+    assert mw._guard_existing_row(same, move._destination_input(request, source), "")[0] is True
 
 
 def test_a_recheck_time_waits_under_postgres_for_every_replica_to_keep_it(
