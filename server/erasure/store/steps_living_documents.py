@@ -14,10 +14,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
-from itertools import batched
 from typing import Any
 
 from server.core.ch import sequential_reads
+from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import delete_scoped, ns_list_predicate, run_lightweight_delete
@@ -36,7 +36,6 @@ SORT_KEYS: dict[str, tuple[str, ...]] = {
         "anchor_key",
     ),
 }
-_KEYS_PER_DELETE = 1_000  # not a setting: bounds one statement's key list
 # `uids`: the user's spellings, lower-cased (`folded_spellings`); `user_id` keeps the case
 # the token gave it
 _USER_IN = "lower(user_id) IN {uids:Array(String)}"
@@ -111,8 +110,8 @@ async def delete_by_user(
             )
         keys = [tuple(str(r[c]) for c in cols) for r in found]
         where = _keys_where(table) + bound
-        for part in batched(keys, _KEYS_PER_DELETE):
-            n += await _delete_rows(ch, table, where, params | {"keys": list(part)})
+        for part in chunks(keys):
+            n += await _delete_rows(ch, table, where, params | {"keys": part})
         touched |= {(str(r["namespace"]), str(r["source_uri"])) for r in found}
     return n, touched
 

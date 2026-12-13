@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from server.core import ch_params
 from server.erasure.store import steps_living_documents as living_steps
 from tests.unit.ch_fake import RecordingCH
 
@@ -53,8 +54,11 @@ async def test_a_users_rows_go_by_whole_key(deletes: list[Any]) -> None:
         assert "user_id" not in where
 
 
-async def test_a_users_keys_are_deleted_a_thousand_at_a_time(deletes: list[Any]) -> None:
-    keys = [(*ANCHOR_KEY[:-1], f"a{i}") for i in range(2_500)]
+async def test_a_users_keys_are_cut_to_what_one_form_field_carries(deletes: list[Any]) -> None:
+    """ClickHouse refuses a bound parameter past `http_max_field_value_size`: the keys
+    are cut by their rendered width, not by count."""
+    path = "src/" + "billing/" * 20 + "charge.py"
+    keys = [(*ANCHOR_KEY[:1], path, *ANCHOR_KEY[2:-1], f"a{i:023x}") for i in range(1_000)]
     ch = (
         RecordingCH()
         .on("SELECT DISTINCT namespace", [])
@@ -62,8 +66,10 @@ async def test_a_users_keys_are_deleted_a_thousand_at_a_time(deletes: list[Any])
         .on("SELECT count() AS n", [{"n": 1}])
     )
     n, touched = await living_steps.delete_by_user("acme", ["ada"], ch=ch)
-    assert [len(p["keys"]) for _, _, p in deletes] == [1_000, 1_000, 500]
-    assert n == 3 and touched == {("docs", "doc://b.md")}
+    parts = [p["keys"] for _, _, p in deletes]
+    assert len(parts) > 1 and [k for part in parts for k in part] == keys
+    assert all(ch_params.fits(part) for part in parts)
+    assert n == len(parts) and touched == {("docs", "doc://b.md")}
 
 
 async def test_a_key_no_row_holds_any_more_runs_no_delete(deletes: list[Any]) -> None:
