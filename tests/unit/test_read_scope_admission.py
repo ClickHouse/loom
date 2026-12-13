@@ -627,7 +627,9 @@ async def test_the_review_badge_counts_are_cached_per_scope() -> None:
     conflicts_ops.reset_conflicts_count_cache()
     seen: list[ReadFilters] = []
 
-    async def count_review(org: str, namespace: str, *, scope: ReadFilters) -> tuple[int, int]:
+    async def count_review(
+        org: str, namespace: str, *, scope: ReadFilters, **_: Any
+    ) -> tuple[int, int]:
         seen.append(scope)
         return (7, 2) if scope is WHOLE_NAMESPACE else (1, 0)
 
@@ -690,7 +692,10 @@ def _set_write(**body: Any) -> Any:
     from server.memory.api.models_crud import MemorySetInput
 
     inp = MemorySetInput(org="o", namespace="n", agent="a", user_id="u1", value="v", **body)
-    return SimpleNamespace(input=inp, retyped_from="", version=1, new_sha="new", memory_id="mine")
+    # a first write of the key: no live row (`existing`) to revise
+    return SimpleNamespace(
+        input=inp, existing=None, retyped_from="", version=1, new_sha="new", memory_id="mine"
+    )
 
 
 @pytest.mark.parametrize("dry_run", [True, False])

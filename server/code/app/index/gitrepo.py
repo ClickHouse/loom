@@ -65,6 +65,8 @@ class GrepTimedOut(GitTimedOut):
 # tab or newline in a name survives.
 UNQUOTED_PATHS = ("-c", "core.quotePath=false")
 
+LINK_MODE = "120000"  # a symbolic link's mode in a tree (`ls_tree_modes`)
+
 
 def nul_fields(out: str) -> list[str]:
     """The records of a `-z` listing."""
@@ -1436,61 +1438,53 @@ async def file_at(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> byte
     return None
 
 
-def blob_sha(data: bytes) -> str:
-    """git's identity for file content: sha1("blob <len>\\0" + bytes). What `git
-    ls-tree` prints per path and what `git hash-object` computes — so a row that records
-    it can be compared with a tree listing without reading a single blob."""
-    import hashlib
-
-    h = hashlib.sha1(b"blob %d\0" % len(data))
-    h.update(data)
-    return h.hexdigest()
-
-
-def _tree_blobs(out: str) -> dict[str, str]:
-    """path -> object id for the blob records of a `-z` `ls-tree -r`: `<mode> <type>
-    <object>\t<path>`, whose path `-z` leaves verbatim. A record of another type is
-    left out: a gitlink is a submodule's pointer, not a file any read here can read,
+def _tree_blobs(out: str) -> dict[str, tuple[str, str]]:
+    """path -> (mode, object id) for the blob records of a `-z` `ls-tree -r`: `<mode>
+    <type> <object>\t<path>`, whose path `-z` leaves verbatim. A record of another type
+    is left out: a gitlink is a submodule's pointer, not a file any read here can read,
     and `blob_ids_at` leaves the same path out of its map."""
-    blobs: dict[str, str] = {}
+    blobs: dict[str, tuple[str, str]] = {}
     for record in nul_fields(out):
         meta, _, path = record.partition("\t")
         fields = meta.split()
         if len(fields) == 3 and fields[1] == "blob" and path:
-            blobs[path] = fields[2]
+            blobs[path] = (fields[0], fields[2])
     return blobs
+
+
+async def _ls_tree_r(git_dir: str, sha: str) -> str:
+    """The `-z` `git ls-tree -r` of a commit: metadata only, no blob read."""
+    return await _git(
+        git_dir,
+        "ls-tree",
+        "-r",
+        "-z",
+        "--end-of-options",
+        _rev(sha),
+        timeout_s=settings.code_git_fetch_timeout_s,
+    )
 
 
 async def ls_tree_blobs(git_dir: str, sha: str) -> dict[str, str]:
     """path -> blob sha for every blob at a commit: one `git ls-tree -r`,
     metadata only (no blob is read). ~30k paths in well under a second on
     the ClickHouse mirror. A path holding a gitlink is not a blob and is absent."""
-    out = await _git(
-        git_dir,
-        "ls-tree",
-        "-r",
-        "-z",
-        "--end-of-options",
-        _rev(sha),
-        timeout_s=settings.code_git_fetch_timeout_s,
-    )
-    return _tree_blobs(out)
+    blobs = _tree_blobs(await _ls_tree_r(git_dir, sha))
+    return {path: oid for path, (_, oid) in blobs.items()}
+
+
+async def ls_tree_modes(git_dir: str, sha: str) -> dict[str, str]:
+    """path -> mode for every blob at a commit, `LINK_MODE` for a symbolic link, whose
+    blob holds the link's target: the paths `ls_tree` gives, from one `git ls-tree -r`."""
+    blobs = _tree_blobs(await _ls_tree_r(git_dir, sha))
+    return {path: mode for path, (mode, _) in blobs.items()}
 
 
 async def ls_tree(git_dir: str, sha: str, prefixes: tuple[str, ...] = ()) -> list[str]:
     """The blob paths at a commit, optionally filtered to path prefixes. A path holding a
     gitlink is not a file at that commit and is left out, the answer `blob_ids_at` gives
     it: a name alone cannot tell a submodule's pointer from a source file."""
-    out = await _git(
-        git_dir,
-        "ls-tree",
-        "-r",
-        "-z",
-        "--end-of-options",
-        _rev(sha),
-        timeout_s=settings.code_git_fetch_timeout_s,
-    )
-    paths = list(_tree_blobs(out))
+    paths = list(_tree_blobs(await _ls_tree_r(git_dir, sha)))
     if prefixes:
         paths = [p for p in paths if p.startswith(prefixes)]
     return paths

@@ -81,7 +81,7 @@ async def test_a_retention_window_reads_its_months_only() -> None:
 
 
 async def test_a_read_past_the_cache_bound_stores_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(kb, "_CACHE_MAX", 3)
+    monkeypatch.setattr(kb._SESSION_CACHE, "_maxsize", 3)
     ch = Stats([("a", "", 10, 10, 10)])
     await _stats(ch, ["deploy", "rollback"])  # 2 namespaces x 3 terms > 3
     await _stats(ch, ["deploy", "rollback"])

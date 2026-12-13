@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
 from server.code.app.index.ingest_edges import _derive_edges, _with_deep_recursion
 from server.code.app.index.ingest_stats import FileIngestStats
@@ -134,12 +134,21 @@ async def write_symbol_diff(
 
 
 async def _reconcile_facets(
-    repo: CodeRepo, org: str, ns: str, path: str, facets: list[Facet], commit_sha: str
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    path: str,
+    facets: list[Facet],
+    commit_sha: str,
+    *,
+    table: Literal["code_test_facets", "code_contract_facets"],
 ) -> bool:
-    """Key-diff one file's facet rows against the live ones: a (kind, name, ordinal) the
-    parse still yields on the same line is kept, a moved or new one is written, a
-    vanished one is tombstoned. Returns whether anything was written."""
-    live = await repo.live_facets_for_path(org, ns, path)
+    """Key-diff one file's facet rows in `table` against the live ones: a (kind, name,
+    ordinal) the parse still yields on the same line is kept, a moved or new one is
+    written, a vanished one is tombstoned. Returns whether anything was written."""
+    test_facets = table == "code_test_facets"
+    read = repo.live_facets_for_path if test_facets else repo.live_contracts_for_path
+    live = await read(org, ns, path)
     live_by_key = {(str(r["facet_kind"]), str(r["name"]), int(r["ordinal"])): r for r in live}
     rows: list[dict[str, Any]] = []
     seen: set[tuple[str, str, int]] = set()
@@ -157,7 +166,7 @@ async def _reconcile_facets(
             continue
         rows.append(
             build_row(
-                "code_test_facets",
+                table,
                 org=org,
                 namespace=ns,
                 facet_kind=f.kind,
@@ -169,14 +178,15 @@ async def _reconcile_facets(
                 indexed_commit=commit_sha,
             )
         )
+    # A folder-inherited dialect is a test facet; no contract row is kept that way
     parse_decided = any(f.kind == FACET_DIALECT for f in facets)
     rows.extend(
-        CodeRepo.tombstone_of("code_test_facets", row)
+        CodeRepo.tombstone_of(table, row)
         for key, row in live_by_key.items()
-        if key not in seen and not _folder_inherited(key, row, parse_decided)
+        if key not in seen and not (test_facets and _folder_inherited(key, row, parse_decided))
     )
     if rows:
-        await repo.insert_rows("code_test_facets", rows)
+        await repo.insert_rows(table, rows)
     return bool(rows)
 
 

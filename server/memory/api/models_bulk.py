@@ -8,11 +8,14 @@ from typing import Annotated, Any, Literal
 from pydantic import (
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     field_validator,
     model_serializer,
+    model_validator,
 )
 
+from server.core.naming import SENTINEL
 from server.core.past_time import Coverage
 from server.memory.api.models_common import (
     AS_OF_HELP,
@@ -157,6 +160,10 @@ class MemoryBulkSetInput(_Identity):
     contextualize: bool = False
     # See MemorySetFromMessagesInput.detect_updates (same semantics).
     detect_updates: bool | None = None
+    # Not a wire field: set by the extraction pipeline for a capture sent with `proposed`
+    # in a namespace that is the caller's own. Every entry lands waiting for its writer's
+    # review, and a text that writer dropped in review before is refused.
+    _propose: bool = PrivateAttr(default=False)
 
 
 class _Message(BaseModel):
@@ -174,6 +181,10 @@ class _Message(BaseModel):
     # `[user Priya]`; a fact cited to one speaker's turns gets a
     # `speaker:<name>` tag and the name as an entity.
     name: str = Field(default="", max_length=80)
+    # The turn's id in its recorded conversation (`conversation.append` msg_id, the thread
+    # being the request's session_id), so the turn's evidence opens it. Default "": none.
+    # The coding-agent plugin sends none longer than this (`MSG_ID_MAX`, lib/session-memory.mjs).
+    msg_id: str = Field(default="", max_length=200)
 
 
 class _ChangedFile(BaseModel):
@@ -257,6 +268,17 @@ class MemorySetFromMessagesInput(_Identity):
     # None follows memory_extract_agent_learnings (default off); false skips filing the
     # assistant's rules for this call, and true while the setting is off is named in ignored_args.
     agent_learnings: bool | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # Store each extracted fact as waiting for review: served only once its writer keeps
+    # it. Needs session_id; applies only in a namespace that is the caller's own
+    # (namespace.get own), elsewhere it is named in ignored_args. Default false.
+    proposed: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Before writing, reject the caller's waiting session memories in this namespace last
+    # written before this instant and older than memory_capture_proposal_ttl_days
+    # (`expired`), then the oldest of those past memory_capture_proposal_cap (`backlog`).
+    # Applies only where `proposed` would; without `proposed` (review turned off while
+    # some still wait) the batch is served as usual. UTC; a later instant counts as now.
+    # Default none (with proposed, only the ceiling of three times the cap applies).
+    expire_offered_before: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # Per-call workflow override. Empty = default pipeline
     # (fetch_existing → llm_extract → hash_dedup → bulk_write). Each step ID names
     # a registered step (loom.fetch_existing_memories / loom.llm_extract /
@@ -277,8 +299,17 @@ class MemorySetFromMessagesInput(_Identity):
             raise ValueError(f"HTTP hook steps are not supported: {', '.join(hooks)}")
         return v
 
-    # Fallback valid_at for facts the extractor didn't anchor itself, not taken by a fact
-    # that ended on or before it. None = NULL.
+    @model_validator(mode="after")
+    def _capture_review(self) -> MemorySetFromMessagesInput:
+        if self.proposed and self.session_id == SENTINEL:
+            raise ValueError("proposed holds one session's memories: send session_id")
+        reviewed = self.proposed or self.expire_offered_before is not None
+        if reviewed and self.record_schema is not None:
+            raise ValueError("proposed and expire_offered_before do not apply to record_schema")
+        return self
+
+    # Fallback valid_at for facts the extractor gave no start, or one on a later day than
+    # their end; not taken by a fact that ended on or before it. None = NULL.
     valid_at: datetime | None = None
     # Capture now, extract later. True persists the request to
     # loom.memory_extraction_queue and returns in tens of milliseconds with
@@ -299,7 +330,9 @@ class _RefusedFact(BaseModel):
     # contains) | checks_required (a required regression suite covers the key and holds
     # no passing results for the extracted text, which is not kept) | review_required
     # (the namespace requires independent review and the key holds an accepted fact,
-    # which a writer who is not a person does not change).
+    # which a writer who is not a person does not change; or, for a capture held for its
+    # writer's review (proposed), the key holds an accepted fact) | rejected_before (its
+    # writer dropped this text in review before; it is not proposed again).
     verdict: str
 
 
@@ -312,13 +345,15 @@ class MemorySetFromMessagesOutput(BaseModel):
     written: list[_BulkSetResult] = Field(default_factory=list)
     # The extracted facts the write refused (a blacklisted or unchecked value, a pinned or
     # locked key, a pinned row close by, a value its writer deleted, a key a required
-    # regression suite covers, or a key that holds a fact where the namespace requires
-    # independent review), with the verdict;
+    # regression suite covers, a key that holds a fact where the namespace requires
+    # independent review or the capture is held for its writer's review, or a text its
+    # writer dropped in review before), with the verdict;
     # not in `written` or the counts.
     refused: list[_RefusedFact] = Field(default_factory=list)
     # The keys among `written` stored as a proposal, in order: where the namespace
     # requires independent review, a new fact from a writer who is not a person is
-    # served once an admin accepts it.
+    # served once an admin accepts it; with `proposed` in a namespace that is the
+    # caller's own, every fact waits until its writer keeps it.
     proposed: list[str] = Field(default_factory=list)
     # Prompt tokens of the extraction LLM calls.
     tokens_in: int = 0
@@ -354,8 +389,9 @@ class MemorySetFromMessagesOutput(BaseModel):
     # Stored undecided memories this capture's user turns decided: each a new version of
     # that memory (an adoption, memory.history shows both), not a new row.
     adopted: int = 0
-    # Request fields the server did not apply: unknown keys, and `agent_learnings=true`
-    # while the deployment setting memory_extract_agent_learnings is off.
+    # Request fields the server did not apply: unknown keys, `agent_learnings=true`
+    # while the deployment setting memory_extract_agent_learnings is off, and
+    # `proposed` and `expire_offered_before` in a namespace that is not the caller's own.
     ignored_args: list[str] = Field(default_factory=list)
     # Which planner cut them: whole | size. With `segments`
     # this makes the segmentation fire rate one GROUP BY on agent_events
@@ -439,13 +475,26 @@ FORGOTTEN = "forgotten"
 CHECKS_REQUIRED = "checks_required"
 # The verdict of an entry over a key that holds an accepted fact, in a namespace that
 # requires independent review, from a writer who is not a person (memory.set answers
-# 409 KEY_HOLDS_FACT): the fact is left as it is.
+# 409 KEY_HOLDS_FACT), or, for a capture held for its writer's review (proposed), from
+# any writer: the fact is left as it is.
 REVIEW_REQUIRED = "review_required"
+# The verdict of an extracted fact held for its writer's review (`proposed`) whose text
+# that writer dropped in review before: it is not proposed again.
+REJECTED_BEFORE = "rejected_before"
 # The verdicts of an entry refused outright (version 0): the message produced no row,
 # so nothing it carries attaches to the stored one. A restatement of the stored value
 # is not among them.
 REFUSED = frozenset(
-    {BLACKLISTED, UNCHECKED, PINNED, LOCKED, REJECTED, CHECKS_REQUIRED, REVIEW_REQUIRED}
+    {
+        BLACKLISTED,
+        UNCHECKED,
+        PINNED,
+        LOCKED,
+        REJECTED,
+        CHECKS_REQUIRED,
+        REVIEW_REQUIRED,
+        REJECTED_BEFORE,
+    }
 )
 
 
@@ -463,7 +512,9 @@ class _BulkSetResult(BaseModel):
     # or `checks_required` (a required regression suite holds the text, version 0;
     # `skipped_checks_required` names the suite and the hash to record results under),
     # or `review_required` (the namespace requires independent review and the key holds
-    # an accepted fact, version 0).
+    # an accepted fact, or, for a capture held for its writer's review (proposed), the
+    # key holds an accepted fact, version 0), or `rejected_before` (a fact held for its
+    # writer's review whose text that writer dropped in review before, version 0).
     # Empty when the entry was not checked (non-searchable, past the cap).
     conflict_verdict: str = ""
     peers: list[MemorySetPeer] = Field(default_factory=list)

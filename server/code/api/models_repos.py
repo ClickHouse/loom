@@ -42,8 +42,8 @@ class CodeReposInput(_CodeIdentity):
     # how they matched (`matched_via`).
     repos: list[str] = Field(default_factory=list, max_length=8)
     # The output fields the caller reads (a whitelist resolved against the row model; an
-    # unknown name is a 422); unset, every field. `namespace` and `tier_health` are always
-    # returned. Every list operation is projectable.
+    # unknown name is a 422); unset, every field. `namespace`, `tier_health` and `groups`
+    # are always returned. Every list operation is projectable.
     fields: list[str] | None = None
 
     @field_validator("repos")
@@ -130,6 +130,9 @@ class CodeRepoSummary(ProjectedRow):
     # for an entry the operator indexed. `embedding` is the index built but the vector
     # leg still filling; `ready` is only written at LOOM_CODE_READY_EMBED_COVERAGE.
     my_role: str = ""
+    # The repository groups holding this namespace (code.repo_group.list), in name order;
+    # [] on a row the caller may not read.
+    groups: list[str] = Field(default_factory=list)
     source: str = "config"
     stage: str = ""
     stage_detail: str = ""

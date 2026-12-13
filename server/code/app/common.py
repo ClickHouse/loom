@@ -603,9 +603,12 @@ def schedule_code_trace(
                 # The row is telemetry, not the answer: its read must not add to `degraded`.
                 with degradations.scoped():
                     row.update(as_of_columns(await _trace_as_of(org, ns)))
+            from server.core import write_deadline
             from server.core.ch import get_client
 
             cols = TRACE_COLUMNS
+            # The driver's insert skips CHClient's deadline check, so it is made here.
+            write_deadline.check("a code search trace insert")
             await get_client().client.insert(
                 "loom.code_search_trace",
                 [[row[c] for c in cols]],

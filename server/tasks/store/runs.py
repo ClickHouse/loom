@@ -24,7 +24,7 @@ from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.read_receipts import DOCUMENT, MEMORY
 from server.observability import degradations
 from server.observability.store.event_reads import MASKED_EVENTS
-from server.tasks.domain.reliance import Served
+from server.tasks.domain.reliance import Reported, Served
 from server.tasks.domain.revision_outcomes import RUNS_NARROW
 from server.tasks.domain.session_runs import PASS_VERSION_BASE, pass_run_id, request_run_id
 from server.tasks.store.rows import RunLedgerRow
@@ -70,9 +70,13 @@ RUN_COLUMNS = (
     # later write of the row like the grade columns.
     "budget_usd",
     "budget_seconds",
+    # The version the client named beside each key of `memories_used`, in the keys'
+    # order (0 = none named); empty when it named none. Every write of the row carries
+    # the two lists together.
+    "used_versions",
 )
 _RUN_SELECT = ", ".join(RUN_COLUMNS)
-# A row read without a column (a replica behind the grade or budget migration, a fake)
+# A row read without a column (a replica behind the migration that adds it, a fake)
 # still writes it: the columns' own defaults, never a KeyError on close.
 _COLUMN_DEFAULTS: dict[str, Any] = {
     "grade": "",
@@ -82,12 +86,13 @@ _COLUMN_DEFAULTS: dict[str, Any] = {
     "graded_at": None,
     "budget_usd": 0.0,
     "budget_seconds": 0,
+    "used_versions": [],
 }
 _SYNC_INSERT = {"async_insert": 0, "wait_for_async_insert": 1}
 
 
 def run_row(row: RunLedgerRow) -> dict[str, Any]:
-    """Every agent_runs column of `row`, the grade and budget columns defaulted."""
+    """Every agent_runs column of `row`, the grade, budget and `used_versions` columns defaulted."""
     cols: dict[str, Any] = dict(row)
     out = {c: cols[c] if c in cols else _COLUMN_DEFAULTS[c] for c in RUN_COLUMNS}
     if "version" in cols:
@@ -707,23 +712,28 @@ async def receipted_items(
     org: str,
     ns: str,
     label: ReceiptLabel,
-    reported: list[str],
+    reported: Sequence[Reported],
     *,
     others: Sequence[str] = (),
     keys: Sequence[str] = (),
 ) -> tuple[list[Served], bool]:
     """The items the receipts under `label` name in `ns` and in `others`, the reported
-    ones of `ns` first, then last served first, each with its highest recorded (hash,
-    version, past time) triples; and whether the answer is cut (more than DERIVED_LIMIT
-    items over every namespace, or more than RECEIPT_PAIRS triples of one). `others` are
-    the other namespaces the caller named and may read: a receipt of one counts only
-    inside the label's window. `keys` keeps the items of those keys alone."""
+    ones of `ns` first, then last served first, each with its recorded (hash, version,
+    past time) triples, those of the version its report names and then the highest; and
+    whether the answer is cut (more than DERIVED_LIMIT items over every namespace, or
+    more than RECEIPT_PAIRS triples of one). `others` are the other namespaces the
+    caller named and may read: a receipt of one counts only inside the label's window.
+    `keys` keeps the items of those keys alone."""
     # One row an item, so the cap never splits one, and a report holds no more keys than
     # the cap: a cut answer keeps every reported item's receipts. The triples are sorted
     # before they are cut, or which of them survive would differ between two calls. Of
     # one version, a current read sorts before a read about a past time whatever hash
     # either recorded (a search leg records none): a cut that kept the second alone
     # would list a version the run read as it stood as `past_time`.
+    # A reported item's triples of the version its report names sort before the rest: a
+    # cut by version alone would drop them for a key served at more versions than are
+    # kept, and the report would read as naming a version the run was not served.
+    # `transform` answers a key reported twice by its first entry, as `reliance` does.
     # No time bound on the run's own label in the run's own namespace: a read can carry
     # the run's id before its row is written and after it closes. A label is a client's
     # own value, so in a namespace that does not hold the run's row it takes only the
@@ -733,7 +743,8 @@ async def receipted_items(
         "org": org,
         "ns": ns,
         "nss": [ns, *others],
-        "reported": reported,
+        "reported": [entry.key for entry in reported],
+        "named": [entry.version for entry in reported],
         "memory": MEMORY,
         "pairs": RECEIPT_PAIRS + 1,
         "lim": DERIVED_LIMIT + 1,
@@ -751,7 +762,12 @@ async def receipted_items(
         SELECT namespace, kind, item_key, max(ts) AS last_served,
                arraySlice(
                    arrayReverseSort(
-                       p -> (p.2, NOT p.3, p.1),
+                       p -> (
+                           p.2 != 0 AND kind = {{memory:String}} AND namespace = {{ns:String}}
+                               AND p.2 = transform(item_key, {{reported:Array(String)}},
+                                                   {{named:Array(UInt64)}}, toUInt64(0)),
+                           p.2, NOT p.3, p.1
+                       ),
                        groupUniqArray((content_sha256, version, as_of_ns != 0))
                    ),
                    1, {{pairs:UInt32}}

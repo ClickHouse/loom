@@ -299,6 +299,7 @@ ROUTES: tuple[Route, ...] = (
         (
             "memory.amend",
             "memory.append_batch",
+            "memory.apply_everywhere",
             "memory.consolidate_apply",
             "memory.copy_to",
             "memory.cross_promote",

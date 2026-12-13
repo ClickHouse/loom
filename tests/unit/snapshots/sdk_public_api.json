@@ -167,6 +167,7 @@
       "methods": {
         "list": [
           "event_type",
+          "actor",
           "since",
           "limit",
           "cursor"
@@ -1331,6 +1332,10 @@
               "options"
             ],
             "apply": [
+              "body",
+              "options"
+            ],
+            "apply_everywhere": [
               "body",
               "options"
             ],
@@ -3305,7 +3310,8 @@
           "destination",
           "reason",
           "approver",
-          "approved_sha256"
+          "approved_sha256",
+          "value"
         ]
       }
     },
@@ -4129,7 +4135,8 @@
           "duration_ms",
           "metadata",
           "reflection",
-          "retain"
+          "retain",
+          "used_versions"
         ],
         "get": [
           "run_id"

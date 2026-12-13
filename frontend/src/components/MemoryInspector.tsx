@@ -37,7 +37,9 @@ import type { ReportProblemProps } from "../flows/ReportProblemDialog";
 import { sharedTagVocabulary } from "../lib/sharedReads";
 import { readSession, writeSession } from "../lib/afterPaint";
 import {
+  applyEverywhere,
   getMemory,
+  isSingleUser,
   setMemory,
   pinMemory,
   rowIdentity,
@@ -72,6 +74,7 @@ import { SkeletonText } from "./Skeleton";
 import { Alert, Chip, ExternalLink, fieldError, Loading, LoadingSkeleton, Tip, Unavailable } from "./ui";
 import { CopyButton } from "./CopyButton";
 import { inFile, refPath, refRepo } from "../lib/instructionRefs";
+import { factScopeOf, scopeBadge, scopeWords } from "../lib/factScope";
 import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
@@ -83,18 +86,26 @@ import {
   absoluteTime,
   relativeTime,
   formatValue,
-  parseChTime,
   PROPOSED_TAG,
   SENTINEL_AGENTS,
   tagLabel,
   UNDECIDED_TIP,
   USER_TAG,
 } from "../lib/format";
+import { parseChTime } from "../lib/chTime";
 import { isOwnPlace } from "../lib/namespace";
 import { detectEncodedValue } from "../lib/encoded";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { canCall } from "../lib/canCall";
 import { ACCESS_LOADING, callReason, codeMember } from "../lib/callReason";
+import {
+  NO_PERSON_HERE,
+  outOfDateLines,
+  PERSON_ONLY,
+  STILL_TRUE_DONE,
+  STILL_TRUE_TITLE,
+  stillTrueMessage,
+} from "../lib/outOfDate";
 import { hasWriterClaim } from "../lib/role";
 import { historyChange, previousVersion } from "../lib/historyChange";
 import { PastTimeAnswer, PastTimeControl, timeChosen, usePastRead, usePastTime } from "./PastTimeControl";
@@ -260,6 +271,7 @@ export function MemoryInspector({
   const [provenance, setProvenance] = useState<MemoryProvenance | null>(null);
   const [evidence, setEvidence] = useState<MemoryEvidenceItem[] | null>(null);
   const [evidenceCut, setEvidenceCut] = useState(false);
+  const [evidenceLinksUnread, setEvidenceLinksUnread] = useState(false);
   // The inspection whose row `detail` holds: the section reads keyed to the row (Evidence)
   // wait for it, since a key change leaves the previous row on screen for a render.
   const detailOf = useRef(-1);
@@ -492,6 +504,7 @@ export function MemoryInspector({
     setProvenance(null);
     setEvidence(null);
     setEvidenceCut(false);
+    setEvidenceLinksUnread(false);
     setLinks(null);
     inspection.current += 1;
     shown.current = shownAs(identity, memoryKey);
@@ -582,6 +595,7 @@ export function MemoryInspector({
             if (fresh()) {
               setEvidence(r.items ?? []);
               setEvidenceCut(r.truncated);
+              setEvidenceLinksUnread((r.degraded ?? []).some((n) => n.startsWith(EVIDENCE_LINKS_UNREAD)));
             }
           })
           .catch(() => {
@@ -666,6 +680,17 @@ export function MemoryInspector({
   const setReason = member ? null : why("memory.set");
   const deleteReason = member ? null : why("memory.delete");
   const verifyReason = why("memory.verify");
+  // Still true is a person's attestation, sent with no actor: a person signed in, or with
+  // sign-in off the single user of a server only this machine reaches. Anywhere else with
+  // sign-in off the server would refuse it, and the coding agent's keep marks it instead.
+  const person =
+    whoami?.authenticated === false ? isSingleUser() : !!whoami?.subject && whoami.is_service_account === false;
+  const stillTrueReason =
+    verifyReason ??
+    (!whoami ? ACCESS_LOADING : person ? null : whoami.authenticated === false ? NO_PERSON_HERE : PERSON_ONLY);
+  // The actor the server records for that attestation (`memory.verify`).
+  const attester = whoami?.authenticated === false ? "human:you" : `human:${whoami?.subject ?? ""}`;
+  const applyEverywhereReason = why("memory.apply_everywhere");
   // Who a suite's hold tells to record results and offers the suite's page: an administrator
   // of the memory's namespace, when the pages show that namespace.
   const suiteAdmin = !elsewhere && why("knowledge.suites.get") === null;
@@ -798,13 +823,48 @@ export function MemoryInspector({
       setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       onChanged();
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED") {
-        // The row holds other content than the drawer shows: show what it holds.
-        toastWithId("This memory changed since it was opened. Check the current content, then try again.", "info", e);
+      await verifyFailed(e, "Verify failed");
+    }
+  };
+
+  // A verify refused because the row holds other content than the drawer shows reads the row
+  // again to show what it holds; any other failure is said under `title`.
+  const verifyFailed = async (e: unknown, title: string) => {
+    if (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED") {
+      toastWithId("This memory changed since it was opened. Check the current content, then try again.", "info", e);
+      await reread();
+      return;
+    }
+    toastError(title, e);
+  };
+
+  // Still true signs the text the drawer shows as checked after the event that made it out
+  // of date. It always attests, never revokes: Verify toggles, and on a verified memory it
+  // would take the attestation away. A fresh attestation is dated after the event, so the
+  // mark goes, and the row is read again to show that.
+  const onStillTrue = async () => {
+    if (!detail || stillTrueReason) return;
+    const ok = await confirmAction({
+      title: STILL_TRUE_TITLE,
+      message: stillTrueMessage(detail.actor ?? "", attester),
+      confirmLabel: "Still true",
+    });
+    if (!ok) return;
+    try {
+      const r = await verifyMemory(rowIdentity(identity, detail), memoryKey, {
+        revoke: false,
+        ifMatchSha256: detail.content_sha256,
+      });
+      if (!r.found) {
+        toast("This memory is no longer live", "info");
         await reread();
         return;
       }
-      toastError("Verify failed", e);
+      setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
+      toast(STILL_TRUE_DONE, "ok");
+      await reread();
+    } catch (e) {
+      await verifyFailed(e, "Still true failed");
     }
   };
 
@@ -923,6 +983,30 @@ export function MemoryInspector({
       toast("Unlocked", "ok");
     } catch (e) {
       toastError("Unlock failed", e);
+      return;
+    }
+    await reread();
+  };
+
+  // A memory kept for one session, branch or person made to apply everywhere, as a new
+  // version; the toast's Undo gives it back the scope it had.
+  const onApplyEverywhere = async (undo = false, row: MemoryDetail | null = detail) => {
+    if (!row?.memory_id || applyEverywhereReason) return;
+    try {
+      const r = await applyEverywhere(identity.org, row.memory_id, {
+        undo,
+        ifMatchSha256: undo ? undefined : (row.content_sha256 ?? undefined),
+      });
+      if (r.applied && undo) toast(`Back to ${scopeWords(r.scope_after, row)}.`, "ok");
+      else if (r.applied) {
+        toast("Applies everywhere now.", "ok", {
+          action: { label: "Undo", run: () => void onApplyEverywhere(true, row) },
+        });
+      } else toast(APPLY_EVERYWHERE_REASONS[r.reason] ?? "This memory is no longer live", "info");
+    } catch (e) {
+      const said = applyEverywhereRefusal(e);
+      if (said) toast(said, "error");
+      else toastError(undo ? "Undo failed" : "Apply everywhere failed", e);
       return;
     }
     await reread();
@@ -1232,6 +1316,12 @@ export function MemoryInspector({
           reason: stewardReason,
           onSelect: handOff(() => setStewardOf({ kind: "memory", key: memoryKey, agent: detail.agent || "-" })),
         },
+        factScopeOf(detail) !== "everywhere" && {
+          label: "Apply everywhere",
+          icon: "globe",
+          reason: applyEverywhereReason,
+          onSelect: () => void onApplyEverywhere(),
+        },
         { label: "Copy to…", icon: "folder-open", reason: copyReason, onSelect: handOff(() => setCopyOpen(true)) },
         detail.lock_mode
           ? { label: "Unlock", icon: "lock", reason: lockReason, onSelect: onUnlock }
@@ -1299,6 +1389,7 @@ export function MemoryInspector({
     moreItems.map((i) => i.reason),
     menuId,
   );
+  const scopeText = detail?.found ? scopeBadge(detail) : "";
 
   return (
     <Dialog.Root
@@ -1346,6 +1437,7 @@ export function MemoryInspector({
               </Dialog.Title>
               <LifecycleBadge status={detail?.status} pinned={!!detail?.pinned} />
               {detail?.stage === "undecided" && <UndecidedBadge />}
+              {scopeText && <Badge size="sm" state="neutral" text={scopeText} />}
               {detail?.status === "duplicate" && detail.canonical_key && (
                 <RedirectBadge canonicalKey={detail.canonical_key} onFollow={openMemory} />
               )}
@@ -1381,6 +1473,28 @@ export function MemoryInspector({
               <>
                 <TrustPanel detail={detail} conflictCount={conflictCount} />
                 <CodeLinks links={detail.code ?? []} />
+                <OutOfDateEvents detail={detail}>
+                  <Unavailable reason={stillTrueReason}>
+                    <Button type="secondary" htmlType="button" iconLeft="check" onClick={onStillTrue}>
+                      Still true
+                    </Button>
+                  </Unavailable>
+                  {/* The drawer's own Edit and Delete, offered where the footer offers them. */}
+                  {!editing && !renaming && !valueLocked && (
+                    <Unavailable reason={setReason}>
+                      <Button type="secondary" htmlType="button" iconLeft="pencil" onClick={onStartEdit}>
+                        Edit
+                      </Button>
+                    </Unavailable>
+                  )}
+                  {!deleteLocked && (
+                    <Unavailable reason={deleteReason}>
+                      <Button type="danger" htmlType="button" iconLeft="trash" onClick={onDelete}>
+                        Delete
+                      </Button>
+                    </Unavailable>
+                  )}
+                </OutOfDateEvents>
                 {renaming && (
                   <RenameForm
                     identity={identity}
@@ -1691,7 +1805,22 @@ export function MemoryInspector({
                     <SectionEmpty>No source turn is linked to this memory.</SectionEmpty>
                   ) : (
                     <>
-                      <EvidenceList items={evidence} />
+                      <EvidenceList
+                        items={evidence}
+                        linksUnread={evidenceLinksUnread}
+                        onOpenTurn={(threadId, msgId) =>
+                          setSourceThread({
+                            thread_id: threadId,
+                            namespace: identity.namespace,
+                            focusMsgId: msgId || undefined,
+                          })
+                        }
+                      />
+                      {evidenceLinksUnread && (
+                        <p className="mt-2 text-xs text-text-muted">
+                          The conversation links could not be read. Reopen the memory to try again.
+                        </p>
+                      )}
                       {evidenceCut && (
                         <p className="mt-2 text-xs text-text-muted">The first {evidence.length} turns.</p>
                       )}
@@ -2533,6 +2662,29 @@ function CodeLinks({ links }: { links: CodeLink[] }) {
   );
 }
 
+/** The PRs and issues that make the memory out of date, and what to do about it (the
+ *  `children`): drawn only while one does. */
+function OutOfDateEvents({ detail, children }: { detail: MemoryDetail; children: React.ReactNode }) {
+  const { events, verifiedBefore } = outOfDateLines(detail);
+  if (events.length === 0) return null;
+  return (
+    <section aria-label="Out of date" className="rounded-xl border border-border bg-surface px-4 py-3">
+      <div className="flex items-start gap-2">
+        <Icon name="warning" size="sm" color="var(--color-warn)" aria-hidden="true" className="mt-0.5 shrink-0" />
+        <div className="min-w-0 space-y-1">
+          {events.map((line) => (
+            <p key={line} className="text-sm font-medium text-warn">
+              {line}
+            </p>
+          ))}
+          {verifiedBefore && <p className="text-xs text-text-muted">{verifiedBefore}</p>}
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">{children}</div>
+    </section>
+  );
+}
+
 /** What the lock badge's tip says: why, by whom, and until when. */
 function lockTip(detail: MemoryDetail): string {
   const parts = [detail.lock_reason || "Locked"];
@@ -2540,6 +2692,9 @@ function lockTip(detail: MemoryDetail): string {
   if (detail.lock_until) parts.push(`until ${absoluteTime(detail.lock_until)}`);
   return parts.join(" · ");
 }
+
+// The `degraded` note of a memory.evidence answer whose conversation links were not read.
+const EVIDENCE_LINKS_UNREAD = "memory.evidence: turn_links_unread";
 
 const EVIDENCE_SCOPE: Record<MemoryEvidenceItem["scope"], string> = {
   cited: "Cited",
@@ -2549,20 +2704,56 @@ const EVIDENCE_SCOPE: Record<MemoryEvidenceItem["scope"], string> = {
   other: "Other",
 };
 
-/** The source turns behind a memory (memory.evidence): who said it, when, and the span. */
-function EvidenceList({ items }: { items: MemoryEvidenceItem[] }) {
+/** The source turns behind a memory (memory.evidence): who said it, when, and the span,
+ *  and the recorded turn it opens, or why there is none. */
+function EvidenceList({
+  items,
+  linksUnread,
+  onOpenTurn,
+}: {
+  items: MemoryEvidenceItem[];
+  /** The server could not read the conversation links: no item says why it has none. */
+  linksUnread: boolean;
+  onOpenTurn: (threadId: string, msgId: string) => void;
+}) {
   return (
     <ul className="space-y-2">
-      {items.map((e) => (
-        <li key={e.evidence_id} className="rounded-md bg-surface-2 px-2 py-1.5 text-xs">
-          <div className="flex items-center gap-2 text-text-muted">
-            <Badge text={EVIDENCE_SCOPE[e.scope] ?? e.scope} state="neutral" size="sm" />
-            <span>{e.role}</span>
-            {e.observed_at && <span className="ml-auto tabular">{relativeTime(e.observed_at)}</span>}
-          </div>
-          <p className="mt-1 text-text line-clamp-3 [overflow-wrap:anywhere]">{e.span || e.content}</p>
-        </li>
-      ))}
+      {items.map((e) => {
+        const textId = `evidence-${e.evidence_id}`;
+        return (
+          <li key={e.evidence_id} className="rounded-md bg-surface-2 px-2 py-1.5 text-xs">
+            <div className="flex items-center gap-2 text-text-muted">
+              <Badge text={EVIDENCE_SCOPE[e.scope] ?? e.scope} state="neutral" size="sm" />
+              <span>{e.role}</span>
+              {e.observed_at && <span className="ml-auto tabular">{relativeTime(e.observed_at)}</span>}
+            </div>
+            <p id={textId} className="mt-1 text-text line-clamp-3 [overflow-wrap:anywhere]">
+              {e.span || e.content}
+            </p>
+            {e.recorded && e.thread_id ? (
+              <Link
+                component="button"
+                size="sm"
+                className="mt-1"
+                aria-describedby={textId}
+                onClick={() => onOpenTurn(e.thread_id ?? "", e.msg_id ?? "")}
+              >
+                {e.msg_id ? "Open turn" : "Open session"}
+              </Link>
+            ) : (
+              // One text for an unrecorded, deleted or unreadable session, so it never says
+              // which. The server sends no `recorded` for a sessionless turn, a memory or an
+              // unreadable evidence row.
+              e.recorded === false &&
+              !linksUnread && (
+                <p className="mt-1 text-text-muted">
+                  Not in Conversations for you: the session was not recorded, was deleted, or is outside your access.
+                </p>
+              )
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -2904,6 +3095,25 @@ function UndecidedBadge() {
       <IconButton icon="info-in-circle" size="sm" label="About undecided" tooltip={UNDECIDED_TIP} />
     </span>
   );
+}
+
+/** What an apply everywhere that wrote nothing says, by the answer's reason. */
+const APPLY_EVERYWHERE_REASONS: Partial<Record<string, string>> = {
+  not_scoped: "This memory already applies everywhere.",
+  nothing_to_undo: "Nothing to undo: the memory's last change was not an apply everywhere.",
+  history_behind: "The memory's history is not caught up yet; try again in a few seconds.",
+};
+
+/** What a refused apply everywhere says, or null for an error the toast words itself. */
+function applyEverywhereRefusal(e: unknown): string | null {
+  if (!(e instanceof ApiError)) return null;
+  if (e.status === 404) return "Apply everywhere is not on this server yet; try again after the upgrade.";
+  if (e.status !== 409) return null;
+  if (e.code === "PRECONDITION_FAILED") return "This memory changed since it was read; reload it.";
+  if (e.code === "PINNED_CONFLICT")
+    return "A pinned memory says otherwise. Edit or unpin it first, then apply everywhere.";
+  if (e.code === "EXPIRED") return "This memory has expired; nothing was changed.";
+  return `Not changed: ${e.serverMessage || e.message}`;
 }
 
 /** One More-menu item: `reason` is why the caller's role cannot use it, if it cannot. */

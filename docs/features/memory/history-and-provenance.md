@@ -378,8 +378,11 @@ on every row from the token and the operation. The `source_class` values are in
 - `source_trace` and a `source_kind` derived from it, with a `source_label` in words;
 - the `source_resource_id` the writer cited;
 - the conversation `thread_id` and `thread_exists` (false when the namespace does not
-  record transcripts, when the transcript is gone, and when the caller's read scope does
-  not read it: a token narrowed to one user or one session reads none);
+  record transcripts, when the transcript is gone, when the caller's read scope does not
+  read it (a token narrowed to one user or one session reads none), when none of its
+  turns is in the caller's [session reach](../../architecture/security.md#session-reach),
+  and when the namespace directory or the thread could not be read, which `degraded` names
+  as `thread_unread`);
 - the authored links (`memory.link`) touching the row.
 
 The first rule that matches the trace names the kind. The `source` of a listed
@@ -431,6 +434,25 @@ characters), role, time, the supporting `span`, and how the link was made:
 The response counts links by scope, so a check can tell a cited fact from a loosely tied
 one. For a conversation's exact wording, `memory.recall` searches the stored turns
 ([extraction](./extraction.md)).
+
+An item also names the recorded turn it came from. A capture may send each message's
+`msg_id`, its id in the conversation recorded under the request's `session_id`; the Claude
+Code and Codex plugins send the transcript row's id, or the turn journal's, which their
+conversation capture records the turn under. The evidence row keeps it in its metadata.
+`thread_id` is the row's `session_id` when that conversation holds a live turn in the
+caller's session reach, as `conversation.get` opens one
+([session reach](../../architecture/security.md#session-reach)), `msg_id` is the turn while
+it is live and in reach, and `recorded` says whether there is a conversation to open; it is
+null when the capture named no session (`session_id` `-`), for a `derived` item, and when
+the item's evidence row is not readable: deleted, or outside the user or session a token is
+bounded to. A token bounded below the namespace gets no link. When the namespace directory
+or the turns cannot be read, no item gets a link, the excerpts are still served, and
+`degraded` names `turn_links_unread` ([conversations](../conversations-and-sessions.md)).
+In the memory drawer's Evidence section, **Open turn** opens the replay at the turn,
+reading up to five pages of turns to reach it, and **Open session** opens the conversation
+when the turn is gone or the capture named no turn. Otherwise an item whose capture named a
+session says it is not in Conversations for the reader, in one text whether it was not
+recorded, was deleted or is out of reach.
 
 ## Lineage
 

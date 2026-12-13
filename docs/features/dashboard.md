@@ -320,7 +320,14 @@ state, and a source whose copies are in a mirror shows no held file. See
 Where the server answers a member's own source worker accounts, the open section shows
 **Worker accounts**: the worker profiles the collection approves, with **Connect my
 account** and **Disconnect** for the member's account on each
-([document sources](knowledge.md#document-sources)).
+([document sources](knowledge.md#document-sources)). A connected account there, and the
+row menu of a source worker's registration for its owner, open **What this server
+supports**: eight lines that each read Yes, No or Not known
+([what a worker account's server supports](knowledge.md#seeing-what-a-worker-accounts-server-supports)).
+A connected account there also offers **Add a source** wherever the section offers it: a
+dialog names the source, takes how it is read and its resources, typed or picked from
+the account's list, and adds it only after a preview
+([registering a worker source](knowledge.md#registering-a-worker-source)).
 
 Above the rows the section says how many of the place's sources assigned to a worker
 subject were not verified for more than a day, and how many lost their copies to the age
@@ -344,7 +351,8 @@ subject that assigned it, who pauses it with the writer role and resumes it with
 admin role, with Sync now for any writer and Retire for a platform admin.
 Each asks first and then says what the server answered of the stored copies. The owner
 of a source worker's registration, with the writer role, also gets **Edit selection**: a
-dialog lists the source's resource ids, previews how many resources a change adds,
+dialog lists the source's resource ids, which are typed or picked from the account's
+list, previews how many resources a change adds,
 removes and keeps and how many stored copies go, and saves only a previewed selection
 ([changing a source worker's selection](knowledge.md#changing-a-source-workers-selection)).
 The subject that assigned a source, with the admin role, also gets **Edit assignment**:
@@ -434,9 +442,10 @@ left to Loom, which runs it only on fact-dense turns. **Curator** sets the
 **Findings only, no model**, under which a scheduled pass reports what in the namespace
 needs a person, or **Findings, opinions and drafts, uses a model**, under which the pass
 also asks the deployment's model whether each pending proposal fits the namespace's
-guide, and to draft an answer to a question people keep asking from a shared document
-that answers it. A drafted answer waits in the **Review queue** until an admin accepts
-it. Before that third mode is saved, the dialog says what is sent to the model
+guide, and to draft an answer to a question people keep asking, or to an open
+missing-knowledge report, from a shared document that answers it. A drafted answer waits in the **Review queue** until an admin accepts
+it, rejects it or saves it in their own words with **Rewrite**
+([the review in the dashboard](../architecture/curator.md#the-review-in-the-dashboard)). Before that third mode is saved, the dialog says what is sent to the model
 provider, how much the curator's share of the namespace's daily cost cap allows in 24
 hours, and each thing the curator still needs, with what it is needed for and who can
 change it. Saving is allowed while some are missing. The pass runs only where the
@@ -646,6 +655,45 @@ Both write the tags `memory.get` serves as `kept_tags`, so the memory reads deci
 or not it is pinned. Adding a tag or changing the expiry writes the memory's own tags and
 decides nothing; removing `decision:proposed` or `source_role:assistant` in the drawer
 changes the stage the server reads from the tags.
+
+### Out-of-date memories
+
+A memory that calls a PR or issue unfinished ("waiting on #4127") is out of date once the
+item merges or closes after the memory was written
+([memories made stale by an event](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
+Its drawer shows the event, such as "Out of date: PR #4127 merged {day}, after this memory
+was written", with three actions:
+
+- **Still true** asks "Mark as still true, signed as you?" and verifies the text the drawer
+  shows. It always verifies, also on a memory verified before the event, so the label
+  goes, and the drawer then reads "Marked still true; the out-of-date label is cleared."
+  When the memory has another writer, or none is recorded, the question says that it will
+  count as verified by another person. Only a person verifies: a service account's session
+  sees it unavailable, and so does a server without sign-in that no single user owns (a
+  container stack), where the coding agent marks the memory still true instead.
+- **Edit** and **Delete** are the drawer's own, with the role they need.
+
+When the memory was verified before the event, the drawer also says who verified it and
+on which day, so its "Verified by" and "Out of date" both read true.
+
+The **Out of date** chip beside the **Status** filter counts the namespace's out-of-date
+memories, in the repositories you may read, and a press lists them in place of the list:
+each one's key, what happened and who wrote it, with "Showing 50 of {n}" past 50. A press
+on a row opens the memory. The count shows only where the checks ran:
+
+- **Some repositories partly checked.** With memories out of date, the label reads
+  "Out of date (3) · partial", and its tooltip names up to three repositories that are not
+  fully checked, why, and who fixes it (an operator's setting, or **Add repository** on
+  the Code page).
+- **Nothing out of date, and a repository not checked.** The chip is unavailable, and its
+  tooltip lists those repositories.
+- **No memory names a PR or issue.** The chip is unavailable: "No memory here names a PR
+  or issue in a repository you may read". A server a release behind serves no
+  out-of-date memories and reads the same way.
+- **The check could not be read.** "Out of date — could not be read; try again".
+
+"Out of date (0)" means every repository the memories name is checked and none is out of
+date.
 
 ### Skills
 
@@ -2168,7 +2216,11 @@ the document, its revision, who wrote it and when. The writer and the time are s
 only when the check compared the cited revision, not a later one that holds the same
 text. All of it is plain text: nothing in a question, an answer or a passage is drawn as
 markup or as a link. A question the namespace no longer keeps reads "The question is no
-longer kept". The
+longer kept". A draft that answers a missing-knowledge report reads "Answers a
+missing-knowledge report" under its key, and its review shows the report in place of
+the question, under **Answers a report**: its text, who filed it, its state and **Open
+the report**, which opens it in the **Reports** tab. A report that no longer exists
+reads "The report is gone", and one that could not be read says so with **Retry**. The
 [evidence is checked](../architecture/curator.md#drafts) when the review is read:
 
 - A quote that is no longer in the cited document, or a document that is gone, reads
@@ -2179,12 +2231,31 @@ longer kept". The
   the server's reason.
 
 **Accept** approves the text shown, by its hash. It is unavailable, with the reason, for
-a caller who is not signed in as a person, and when the draft changed after its evidence
-was read: close the review and open it again. **Reject** needs a reason. A rejection
+a caller who is not signed in as a person, when the draft changed after its evidence
+was read (close the review and open it again), and for a report's draft while the
+report's text is not shown. **Reject** needs a reason. A rejection
 cannot be undone, which the review says under the reason, and no second dialog asks. The
 check compares words; whether they support the answer is the reviewer's call. The same
 review can be done
 [without the dashboard](../guides/without-the-dashboard.md#what-a-namespace-needs-from-a-person).
+
+**Rewrite** opens the field **Your text**, filled with the drafted answer. **Save
+rewrite** stores that text as the reviewer's own fact, citing the draft's document, and
+closes the draft, whose wording is not served. It is unavailable, with the reason,
+wherever **Accept** is, and while the text is blank, is the draft's own or is longer
+than 2,000 characters. A refusal is shown in the server's words and keeps the text. The
+filter **Rejected or rewritten** lists a rewritten draft as "Rewritten", with its time
+and who decided it, and **Open the fact**; a fact that can no longer be opened reads
+"The fact is no longer stored."
+
+While the report a draft answers is open or taken, the review shows the tick **Resolve
+the report with this fact**, on at first. With it on, **Accept** or **Save rewrite**
+writes the fact and then resolves the report with it, and says "The draft is accepted
+and the report is resolved." or "The draft is rewritten and the report is resolved."
+When the resolve does not go through, the draft stays accepted or rewritten and a notice
+at the top of the tab says why the report is still open, with **Open the report** and
+**Try again**, which reads the report again first
+([the review in the dashboard](../architecture/curator.md#the-review-in-the-dashboard)).
 
 The **Curator** tab (`?tab=curator`) shows a namespace admin the
 [curator's report](../architecture/curator.md#the-dashboard-tab), one card per section:
@@ -2362,6 +2433,11 @@ routes serve the dashboard; they are not an integration surface.
   on the same namespaces.
 - `insights.sql_access`: the **SQL read access** line of a namespace's settings and of
   its row menu reads it, with the viewer role on the namespace.
+- `knowledge.source.worker_capabilities`: the **What this server supports** panel reads
+  it each time it opens, for the person's own worker account, and keeps no answer.
+- `knowledge.source.worker_resources`: **Pick from a list**, in the dialogs that take a
+  worker source's selection, reads it when it is opened, searched or paged, for the
+  person's own worker account, and keeps no answer.
 - The caller API's `/v1/me/*` routes (the namespace default, sharing summary, service accounts) and
   `/v1/admin/*` routes (worker status) are HTTP endpoints outside the operation registry.
 

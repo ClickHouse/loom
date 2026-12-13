@@ -49,11 +49,13 @@ _LIVE_VECTOR = """tombstoned_at IS NULL
 ERASURE_ABANDONED_PREFIX = "max_attempts ("
 
 # The orgs with an erasure a write waits for (an abandoned saga never runs again). The
-# projection repair's scan reads it too.
+# projection repair's scan reads it too. A session saga deletes raw turns, never a memory
+# row the resolver or a projection repair writes, so it pauses neither.
 ERASING_ORGS_SQL = f"""
               SELECT org FROM loom.erasure_requests FINAL
               WHERE status IN ('queued', 'in_progress', 'failed')
-                AND NOT startsWith(failure_reason, '{ERASURE_ABANDONED_PREFIX}')"""
+                AND NOT startsWith(failure_reason, '{ERASURE_ABANDONED_PREFIX}')
+                AND scope_type != 'session'"""
 # Rows the resolver leaves out of its queue, so they hold no place in it: a namespace
 # soft-deleted by namespace.delete (its data stays in place; an unregistered namespace
 # has no directory row and is live), an org with an erasure queued, running or failed

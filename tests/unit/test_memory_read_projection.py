@@ -46,7 +46,9 @@ def test_new_input_fields_default_off() -> None:
 
 # `instruction_refs` is left out while the memory has none: an org that never synced an
 # instruction file pays no tokens for it. `events` likewise while the memory names no PR
-# or issue, and `recheck_after_seconds` for a row with no recheck cadence, as these are.
+# or issue, the scope fields while it applies everywhere, and `recheck_after_seconds` for a
+# row with no recheck cadence, as these are.
+_UNSCOPED = {"fact_scope", "fact_branch", "fact_scope_label"}
 _NOT_ON_A_PLAIN_READ = {
     "canonical_key",
     "resolved_from",
@@ -54,17 +56,19 @@ _NOT_ON_A_PLAIN_READ = {
     "instruction_refs",
     "events",
     "recheck_after_seconds",
+    *_UNSCOPED,
     *PAST_TIME_ITEM_FIELDS,
 }
 # What an entry of a list with no time field never carries: the item fields and the
 # provenance of the version a list at another time serves; `instruction_refs` while the
-# memory has none.
+# memory has none; the scope fields while it applies everywhere.
 _NOT_ON_TODAYS_LIST = {
     "canonical_key",
     "actor",
     "source_class",
     "valid_to",
     "instruction_refs",
+    *_UNSCOPED,
     *PAST_TIME_ITEM_FIELDS,
 }
 
@@ -424,6 +428,15 @@ class _CH:
                     "evidence_count": 1,
                     "recall_count": 4,
                     "last_recalled_at": None,
+                }
+            ]
+        if "(memory_id, version) IN {pairs:" in sql:
+            # the recency page's fetch of the located row's preview
+            return [
+                {
+                    "memory_id": "00000000-0000-0000-0000-000000000001",
+                    "version": 1,
+                    "value_preview": '"never flag X"',
                 }
             ]
         return []

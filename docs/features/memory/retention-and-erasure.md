@@ -325,6 +325,7 @@ below). `memory.clear` tombstones one agent's or user's memories in one namespac
 | `user_id`        | The user id, across every namespace of the org                              | An org admin                                 |
 | `namespace`      | One namespace                                                               | An admin of that namespace (or an org admin) |
 | `namespace_list` | A JSON array of 1–500 namespaces, or `{"namespaces": [...], "purge": bool}` | An org admin                                 |
+| `session`        | `{"namespace": "...", "session_id": "..."}`: one session of one namespace   | An admin of that namespace (or an org admin) |
 
 The op is callable with a writer token, but the handler requires admin on the target
 (403 `AUTH_INSUFFICIENT` otherwise).
@@ -386,6 +387,31 @@ was derived from them: their version history, their verbatim chunks and entity v
 the graph rows extracted from them and the namespace-wide copies promoted from them. It
 deletes the cached `memory.ask` answers and precedents that quoted them too.
 
+### One session
+
+A `session` erasure removes one session's raw turns from one namespace: its conversation
+turns, its thread rows and turn embeddings, its evidence rows and its queued extraction.
+It always purges. The memories extracted from the session stay and keep answering; erase
+them by key, user or namespace. Session search's word statistics hold hashed terms and
+turn counts, no words, and a session erasure does not reduce them. The session id is
+never `-`, which means no session.
+
+While a session erasure is unfinished (a failed one until the recovery worker ends it),
+memory intake holds back the late writes of that session only: other sessions of the
+namespace, and other namespaces, keep writing. It sends no `memory.erased` event, since
+no memory row goes, and pauses no background work: conflict resolution, projection
+repair and the code-link sweeps keep running. Like every erasure, it drops the org's
+stored instance-transfer bundles and fails a running transfer, whose refusal names
+`a session delete in <namespace> at <time>`.
+
+`erasure.status` answers a session erasure to its requester, while they may read the
+namespace, and to the namespace's admins. `erasure.list` shows it to its requester and to
+org admins, less the restricted namespaces they cannot see. It shows for 6 days, and its
+ledger rows expire after 7: its `erasure.completed` audit row is the lasting record.
+
+`erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
+live replica runs a build that knows it ([rolling upgrades](../../architecture/rolling-upgrades.md)).
+
 ### The saga
 
 ```mermaid
@@ -407,7 +433,10 @@ flowchart TD
   `steps_completed`. The `erasure_recovery` worker resumes a saga stranded `in_progress`
   or `failed` from its checkpoint. A step waits up to `LOOM_ERASURE_MUTATION_WAIT_S` for
   its mutation, then fails naming it, and the server log names the last failure reason
-  ([a mutation that keeps failing](#a-mutation-that-keeps-failing)).
+  ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A saga still running
+  a minute before its call's [write
+  deadline](../../architecture/failure-and-recovery.md#the-write-deadline) stops there:
+  the call answers `in_progress` and the worker resumes it.
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
   `knowledge_sources.retire`, its first step, clearing their credentials, then waits for
@@ -763,8 +792,9 @@ reaches, so the extra cancellation stays.
 | `erasure.list`    | viewer                       | Recent requests (filter by `status`), with `steps_completed_count`, `reversals_count`, `residue_count`.                                                                                                                                                                                                                                                     |
 | `erasure.export`  | admin                        | A subject's data as JSON: `memory`, `knowledge`, `conversations` (transcript turns and saved messages), `conversation_threads`, `agent_events`, `audit_log`, each capped by `section_limit` (default 10,000; `truncated` when over), and `conversations` also by `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` of text. Includes tombstoned rows by default. |
 
-`erasure.status` and `erasure.list` read a ledger row for 89 days; the table's TTL drops
-it at 90. Field lists:
+`erasure.status` and `erasure.list` read a ledger row for 89 days, a session erasure's for
+6; the table's TTL drops it at 90, a session erasure's at 7. `erasure.export` reads a user
+or namespaces, never one session. Field lists:
 [operations reference](../../reference/operations.md#erasure).
 
 ### Example

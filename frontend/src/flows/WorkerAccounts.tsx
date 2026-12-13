@@ -3,10 +3,12 @@
  * Sources list. A profile a person authorizes is connected here: the start answers the
  * authorization server's address and the browser leaves for it. A profile an operator
  * provisions shows the command that enrolls the connection. A connected account is
- * disconnected, which ends Loom's reads at once and keeps the stored copies. The dialog
- * shows ids only. Loaded on first use, behind `lazy()`.
+ * disconnected, which ends Loom's reads at once and keeps the stored copies, and opens the
+ * panel of what its server supports, which a person reads before choosing how a source is
+ * read. A caller who may add sources to the collection registers a worker source from a
+ * connected account's row. The dialog shows ids only. Loaded on first use, behind `lazy()`.
  */
-import { useId, useRef, useState } from "react";
+import { lazy, Suspense, useId, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { startWorkerConnect } from "../api/connections";
@@ -14,6 +16,7 @@ import {
   disconnectWorkerAccount,
   listWorkerAccounts,
   type WorkerAccountChoice,
+  type WorkerAccountIds,
   type WorkerProfileCursor,
 } from "../api/knowledgeSources";
 import { confirmAction } from "../components/ConfirmDialog";
@@ -27,6 +30,13 @@ import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { goToConnectionConsent } from "../lib/navigation";
 import { isOpAbsent } from "../lib/opAbsent";
 import { workerAccountStatusWords } from "../lib/workerStatusWords";
+
+const WorkerCapabilitiesDialog = lazy(() =>
+  import("./WorkerCapabilities").then((m) => ({ default: m.WorkerCapabilitiesDialog })),
+);
+const WorkerSourceAddDialog = lazy(() =>
+  import("./WorkerSourceAdd").then((m) => ({ default: m.WorkerSourceAddDialog })),
+);
 
 const PAGE_SIZE = 20;
 
@@ -69,10 +79,16 @@ function ShortId({ id }: { id: string }) {
 export function WorkerAccountsDialog({
   org,
   namespace,
+  canAdd = false,
+  onAdded,
   onClose,
 }: {
   org: string;
   namespace: string;
+  /** The caller may add sources to this collection: a connected account offers Add a source. */
+  canAdd?: boolean;
+  /** A worker source was added, or the answer of its save was lost: the list is read again. */
+  onAdded?: () => void;
   onClose: () => void;
 }) {
   const mounted = useMounted();
@@ -90,6 +106,14 @@ export function WorkerAccountsDialog({
   // Rows whose start was refused, and rows whose disconnect the worker has not confirmed.
   const [noConnect, setNoConnect] = useState<ReadonlySet<string>>(new Set());
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  // The connected account whose server's capabilities are open.
+  const [supports, setSupports] = useState<WorkerAccountIds | null>(null);
+  // The connected account a worker source is being registered on, with what its profile
+  // approves.
+  const [adding, setAdding] = useState<{ account: WorkerAccountIds; row: WorkerAccountChoice } | null>(null);
+  // A preview found that this server registers no worker source: Add a source is not
+  // offered again while the dialog stays open. No call says it before the first preview.
+  const [addUnserved, setAddUnserved] = useState(false);
 
   useAbortableEffect(
     async (signal, live) => {
@@ -229,6 +253,7 @@ export function WorkerAccountsDialog({
             // Loom revoked the account and the worker has not confirmed its deletion: a
             // read of the page answers the row as not connected, and it still asks again.
             const waiting = pending.has(key);
+            const connectionId = row.connection_id;
             return (
               <li key={key} className="flex flex-wrap items-start gap-3 py-3 text-sm">
                 <div className="min-w-0 flex-1 basis-60 space-y-1">
@@ -274,6 +299,38 @@ export function WorkerAccountsDialog({
                     Connect my account
                   </Button>
                 )}
+                {/* The account is never chosen in the dialog: it is this row's. */}
+                {canAdd &&
+                  !addUnserved &&
+                  !waiting &&
+                  row.account_linked &&
+                  connectionId &&
+                  row.approved_modes.some((mode) => MODE_WORDS.has(mode)) && (
+                    <Button
+                      type="secondary"
+                      htmlType="button"
+                      onClick={() =>
+                        setAdding({
+                          account: { workerId: row.worker_id, profileDigest: row.profile_digest, connectionId },
+                          row,
+                        })
+                      }
+                    >
+                      Add a source
+                    </Button>
+                  )}
+                {/* The server answers this for the caller's own connection alone. */}
+                {row.account_linked && connectionId && (
+                  <Button
+                    type="secondary"
+                    htmlType="button"
+                    onClick={() =>
+                      setSupports({ workerId: row.worker_id, profileDigest: row.profile_digest, connectionId })
+                    }
+                  >
+                    What this server supports
+                  </Button>
+                )}
                 {(row.account_linked || waiting) && (
                   <Button
                     type={waiting ? "secondary" : "danger"}
@@ -302,6 +359,28 @@ export function WorkerAccountsDialog({
           onPage={setPage}
           topId={headingId}
         />
+      )}
+      {supports && (
+        <Suspense fallback={null}>
+          <WorkerCapabilitiesDialog org={org} namespace={namespace} {...supports} onClose={() => setSupports(null)} />
+        </Suspense>
+      )}
+      {adding && (
+        <Suspense fallback={null}>
+          <WorkerSourceAddDialog
+            open
+            org={org}
+            namespace={namespace}
+            account={adding.account}
+            approvedModes={adding.row.approved_modes}
+            approvedTeamAccess={adding.row.approved_team_access}
+            onOpenChange={(v) => {
+              if (!v) setAdding(null);
+            }}
+            onAdded={() => onAdded?.()}
+            onUnserved={() => setAddUnserved(true)}
+          />
+        </Suspense>
       )}
     </Modal>
   );

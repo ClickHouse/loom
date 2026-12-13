@@ -320,7 +320,12 @@ def _erasure_cell(table: str) -> set[str]:
             part = f"census, `{substrate.ns_step}`"
             if substrate.user_pred is not None:
                 same = substrate.user_step == substrate.ns_step
-                part += ", user scope too" if same else f", user `{substrate.user_step}`"
+                if not same:
+                    part += f", user `{substrate.user_step}`"
+                elif substrate.session_step == substrate.ns_step:
+                    part += ", user and session scopes too"
+                else:
+                    part += ", user scope too"
             parts.add(part)
     for step, tables in census.STEP_ONLY_TABLES.items():
         if qualified in tables:

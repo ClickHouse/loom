@@ -239,8 +239,20 @@ export async function whoami(asToken?: string): Promise<WhoAmI> {
 /** `undecided`: an idea put forward in a session and never decided, which session start
  *  leaves out. `decided` or "" for any other row. */
 export type MemoryStage = "" | "decided" | "undecided";
+/** Where a memory applies: everywhere, or only in one session, on one branch or for one
+ *  person (its `scope:` tag). */
+export type FactScope = "everywhere" | "session" | "branch" | "person";
 
-export interface MemoryListEntry {
+/** Where a row applies, as memory.list and memory.get send it: the scope, the branch of a
+ *  branch row, and whose a person row is ("(applies to you)"). Absent for a row that
+ *  applies everywhere and from a server a release behind. */
+export interface FactScopeFields {
+  fact_scope?: FactScope;
+  fact_branch?: string;
+  fact_scope_label?: string;
+}
+
+export interface MemoryListEntry extends FactScopeFields {
   version_text?: string;
   memory_key: string;
   memory_type: string; // semantic/episodic/procedural/preference + custom types
@@ -669,7 +681,7 @@ export async function countMemories(id: Identity, opts: RequestOpts = {}): Promi
 
 /** Wire shape returned by /v1/memory.get. `found=false` means the row
  *  doesn't exist; gate on it before reading the other fields. */
-export interface MemoryDetail {
+export interface MemoryDetail extends FactScopeFields {
   found: boolean;
   memory_id?: string;
   value: unknown;
@@ -737,6 +749,9 @@ export interface MemoryDetail {
   resolved_from?: string;
   /** The code the memory is linked to; `symbol` is "" for a file link. */
   code?: CodeLink[];
+  /** The PRs and issues the memory's current text names, in repositories the caller may
+   *  read; absent when there is none. */
+  events?: EventRef[];
   /** The repositories whose instruction files carry this memory, or whose review declined
    *  its line; absent when there is none. */
   instruction_refs?: InstructionRef[];
@@ -824,6 +839,24 @@ export interface CodeLink {
   was_symbol?: string;
 }
 
+/** One PR, issue or branch a memory names (`memory.get`'s `events`; the generated `EventRef`). */
+export interface EventRef {
+  /** "#4127", or a branch name. */
+  ref: string;
+  kind: "unknown" | "pr" | "issue" | "branch";
+  state: "unknown" | "open" | "merged" | "closed";
+  /** "not_planned" for an issue closed as not planned. */
+  state_reason?: string;
+  /** When the item merged or closed. */
+  at?: string | null;
+  cue?: string;
+  /** This item makes the memory out of date now: the memory calls it unfinished, and it
+   *  merged or closed after the memory was written and after its last attestation. */
+  marks?: boolean;
+  /** For a branch: the PR that merged it; 0 otherwise. */
+  pr?: number;
+}
+
 /** One memory by its org-wide id (`memory.get_by_id`), the shape a conflict's
  *  `conflict_with` names its peer by. `found` is false when no live row carries the id
  *  or the caller cannot read its namespace. */
@@ -843,6 +876,18 @@ export interface MemoryById {
   created_at: string | null;
   /** '' | low | medium | high; a high row is read by key in Memories, not shown here. */
   sensitivity?: string;
+}
+
+/** POST /v1/memory.apply_everywhere: whether a new version was written, and why not
+ *  (`not_found`, `not_scoped`, `nothing_to_undo`, `history_behind`). */
+export interface ApplyEverywhereResult {
+  applied: boolean;
+  reason: "" | "not_found" | "not_scoped" | "nothing_to_undo" | "history_behind";
+  memory_id: string;
+  memory_key: string;
+  scope_before: string;
+  scope_after: string;
+  content_sha256: string;
 }
 
 export interface VerifyResult {
@@ -1162,7 +1207,7 @@ export interface MemoryProvenance {
   source_kind: string; // conversation | learning | run | contrast | document | extracted | observed | consolidated | app | manual | other
   source_label: string;
   thread_id: string;
-  thread_exists: boolean; // is the source transcript retained where the caller's read scope reads it?
+  thread_exists: boolean; // is the source conversation live for the caller (retained, in read scope and session reach)?
   thread_title: string;
   agent: string;
   session_id: string;

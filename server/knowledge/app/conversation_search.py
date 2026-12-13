@@ -40,6 +40,8 @@ class ConversationVectorQuery:
     # Only the caller's own sessions.
     mine: bool = False
     thread_id: str | None = None
+    # Every session but this one.
+    exclude_thread: str | None = None
     role: str | None = None
     run_id: str | None = None
     user_id: str | None = None
@@ -104,6 +106,9 @@ async def vector_search(
     if q.thread_id:
         where.append("thread_id = {thread_id:String}")
         params["thread_id"] = q.thread_id
+    if q.exclude_thread is not None:
+        where.append("thread_id != {not_thread:String}")
+        params["not_thread"] = q.exclude_thread
     if q.role:
         where.append("role = {role:String}")
         params["role"] = q.role

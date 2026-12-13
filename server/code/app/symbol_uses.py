@@ -53,8 +53,11 @@ TIER_RANK = {"scip": 0, "treesitter": 1, "candidate": 2, "mention": 3}
 _NOISE = re.compile(SYMBOL_NOISE_PATH_RE)
 # A type has no `calls` edges into it: its uses are the lines that name it,
 # read the way the `uses: true` list is (the chunk index, definition spans dropped)
-# and served as `tier: mention` — a lower bound by construction.
-TYPE_KINDS = frozenset({"class", "struct", "enum", "union", "typedef", "alias", "concept", "type"})
+# and served as `tier: mention` — a lower bound by construction. A Swift extension is
+# used where its type is named.
+TYPE_KINDS = frozenset(
+    {"class", "struct", "enum", "union", "typedef", "alias", "concept", "type", "type_extension"}
+)
 MENTION_CONFIDENCE = {"code": 1.0, "comment": 0.3, "include": 0.3}
 # the mention read skips the directories the symbol ranking demotes (a
 # scope takes at most eight globs)

@@ -2,15 +2,24 @@
 shapes `test_code_regex_cost.py` times in a child process, kept apart so the child imports
 only these and not every pattern the module-level scan loads. Also the class guard's data:
 a sample per registered lane parser (`SAMPLES`), the generated shapes (`SHAPES`), the
-per-lane timing (`registry_cost`) and the shapes still over linear (`KNOWN_SLOW`)."""
+per-lane timing (`registry_cost`) and the shapes still over linear (`KNOWN_SLOW`). And the
+grammar lane tests' site binding over a fixed name table (`name_table`, `lane_edges`,
+`edge_rows`, `NameRepo`), whose imports load inside the calls, as the walks' do."""
 
 from __future__ import annotations
 
 import functools
 import time
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from tests.unit.code_fixtures import linear_sample_context, middle, untraced
+
+if TYPE_CHECKING:
+    from types import ModuleType
+
+    from server.code.domain.extract.edges_treesitter import Edge
+    from server.code.domain.extract.treesitter import ParsedFile
 
 
 def _markdown(text: str) -> object:
@@ -564,6 +573,9 @@ SAMPLES: dict[str, tuple[str, str, str]] = {
     "go": ("a.go", "package a\n", "go"),
     "java": ("A.java", "", "java"),
     "ruby": ("a.rb", "", "ruby"),
+    "csharp": ("a.cs", "", "csharp"),
+    "kotlin": ("a.kt", "", "kotlin"),
+    "swift": ("a.swift", "", "swift"),
     "vue": ("a.vue", "", "javascript"),
     "svelte": ("a.svelte", "", "javascript"),
     "astro": ("a.astro", "", "typescript"),
@@ -869,3 +881,42 @@ def registry_cost(
 # lane -> the shapes still over linear there, each a follow-up fix. The guard fails once
 # a listed shape runs clearly in linear time, so the entry goes with its fix.
 KNOWN_SLOW: dict[str, tuple[str, ...]] = {}
+
+
+def name_table(*files: ParsedFile) -> dict[str, list[tuple[str, str, str]]]:
+    """The edge stage's name table over the files' symbols: bare name → [(symbol id,
+    qualified name, kind)]."""
+    table: dict[str, list[tuple[str, str, str]]] = {}
+    for pf in files:
+        for s in pf.symbols:
+            table.setdefault(s.name, []).append((s.id, s.qualified_name, s.kind))
+    return table
+
+
+def lane_edges(lane: ModuleType, pf: ParsedFile, *others: ParsedFile) -> list[Edge]:
+    """`pf`'s reference sites bound by the lane's rules over the name table of `pf` and
+    `others`, gated to `pf`'s language as the edge stage gates it."""
+    from server.code.domain.extract.lane_units import bind_lane_sites
+    from server.code.domain.extract.name_scope import gate_name_table
+
+    table = gate_name_table(name_table(pf, *others), pf.lang)
+    return bind_lane_sites(pf, lane, lane.reference_sites(pf), table)
+
+
+def edge_rows(edges: list[Edge]) -> set[tuple[str, str, str, float]]:
+    """(edge kind, from, to, confidence) of each edge."""
+    return {(e.edge_kind, e.from_qualified_name, e.to_qualified_name, e.confidence) for e in edges}
+
+
+class NameRepo:
+    """The name reads the edge stage makes of the index, over a fixed table."""
+
+    def __init__(self, table: dict[str, list[tuple[str, str, str]]]) -> None:
+        self.table = table
+        self.asked: list[str] = []
+
+    async def name_candidates(
+        self, org: str, ns: str, names: list[str]
+    ) -> dict[str, list[tuple[str, str, str]]]:
+        self.asked.extend(names)
+        return {n: self.table[n] for n in names if n in self.table}

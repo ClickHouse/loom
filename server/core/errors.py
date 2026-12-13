@@ -286,7 +286,9 @@ class PreconditionFailedError(LoomServerError):
     not hold, with `gate`, `title` and `changed_by` as `curator.status` lists it under
     `setup`: the role named changes it; and while the namespace's newest request is
     open, with its `request_id` and `state` (`queued` or `running`): ask again once
-    `curator.status` reports it closed."""
+    `curator.status` reports it closed. `code.repo_group.set` answers it with
+    `current_version` when `if_version` is stale, 0 where no live group has the name: list
+    the group again and send that version, or 0 to create it."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -770,7 +772,8 @@ class OverloadedError(LoomServerError):
     lengthening (`namespace.register`, `org.set_retention`) a table's full hold list cannot
     take, until its next hold restamp; `namespace.register` turning a namespace's review
     rule on while a live replica lacks the rule's column (`retry_after_s` 30); a write the
-    review rule checks while the namespace's rule cannot be read (`retry_after_s` 1). Safe
+    review rule checks while the namespace's rule cannot be read (`retry_after_s` 1); a
+    session erasure while a live replica lacks the session scope (`retry_after_s` 30). Safe
     to resend on an idempotent op, or when it came before the handler ran; `retry_after_s`
     is the wait."""
 
@@ -909,6 +912,15 @@ class BackendTimeoutError(LoomServerError):
         self, message: str = "", *, statement_class: str = "", timeout_s: float = 0.0
     ) -> None:
         super().__init__(message, statement_class=statement_class, timeout_s=timeout_s)
+
+
+class RequestDeadlineError(LoomServerError):
+    """504 — a write the request was about to start was refused: the request ran past its
+    write deadline, 600 s after the check that admitted it. The writes it started before
+    then stand; a retry is admitted with a deadline of its own."""
+
+    code = "REQUEST_DEADLINE"
+    status_code = 504
 
 
 # A read the server could not make now (down, past its deadline, out of connections):

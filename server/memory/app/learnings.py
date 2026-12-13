@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from datetime import datetime
 from typing import Any, Literal
 
 from server.core.datetimes import naive_utc_now
@@ -30,7 +31,7 @@ from server.memory.app.learning_access import (
 )
 from server.memory.app.provenance import deciding_actor
 from server.memory.app.review_routes import refuse_non_person
-from server.memory.domain import assistant_rules
+from server.memory.domain import assistant_rules, curator
 from server.memory.domain.definitions import (
     CURATOR_DRAFT_KIND,
     DEFINITION_DRAFT_KINDS,
@@ -39,6 +40,7 @@ from server.memory.domain.definitions import (
 from server.memory.domain.memory_types import is_definition
 from server.memory.store import learnings as learnings_repo
 from server.memory.store.rows import version_over
+from server.observability.budget_shape import note_budget_shape
 
 
 async def handle_learnings_list(
@@ -67,6 +69,7 @@ async def handle_learnings_list(
         # What a reviewer accepts a draft by, and what the draft rests on. Its value
         # comes from the decode its hash is taken over.
         draft = r.get("source_kind") == CURATOR_DRAFT_KIND
+        decision, fact_id = curator_draft_review.decided(r)
         if draft:
             proposed_value = curator_draft_review.value(r)
         else:
@@ -96,6 +99,8 @@ async def handle_learnings_list(
                 decided_at=r["decided_at"],
                 decided_by=r["decided_by"],
                 decision_reason=r["decision_reason"],
+                decision=decision,
+                memory_id=fact_id,
             )
         )
     return LearningsListOutput(rows=entries)
@@ -211,9 +216,23 @@ async def handle_learnings_review(
     and `approved_sha256`, the `content_sha256` `learnings.list` served; it
     becomes the curator's namespace-wide fact with the reviewer as its `actor`.
     A service account may reject one. A decided draft takes no other decision.
+
+    'rewrite' is for a `curator_draft` alone and needs what its promotion needs:
+    `value`, the reviewer's own text, becomes their fact under the draft's key with
+    the draft's citation, and the draft is closed as `rejected` with the fact's id
+    in its reason. The draft's text is never served. The answer's `decision` says
+    which of the three was made.
     """
     from fastapi import HTTPException
 
+    if input.reason.startswith(curator.REWRITTEN_PREFIX):
+        # The prefix marks a rewritten draft: only a rewrite's own record begins with it.
+        raise ValidationError(
+            f"a reason cannot begin with {curator.REWRITTEN_PREFIX!r}: the review of a "
+            "rewritten draft writes it"
+        )
+    if input.value and input.decision != "rewrite":
+        raise ValidationError("`value` is the text of a rewrite; send it with `rewrite`")
     row = await learnings_repo.find_candidate(
         input.org,
         input.namespace,
@@ -284,23 +303,35 @@ async def _review(
             },
         )
 
-    private = row.get("source_kind") in PRIVATE_CANDIDATE_KINDS
     now = naive_utc_now()
     target_status: Literal["promoted", "rejected"] = (
         "promoted" if input.decision == "promote" else "rejected"
     )
-    if row.get("source_kind") == CURATOR_DRAFT_KIND:
-        if input.decision == "promote":
-            # Before the repeat's answer below: a promotion is a person's, every time.
+    draft = row.get("source_kind") == CURATOR_DRAFT_KIND
+    if input.decision == "rewrite" and not draft:
+        raise ValidationError("only a curator draft is rewritten")
+    if draft:
+        if input.decision != "reject":
+            # Before the repeat's answer below: a promotion or a rewrite is a person's,
+            # every time.
             await curator_draft_review.require_acceptance(input, row)
+        if input.decision == "rewrite":
+            curator_draft_review.require_rewrite(input, row)
         curator_draft_review.refuse_other_decision(input, row)
+    if input.decision == "rewrite":
+        return await _rewrite(input, row, now, uncertain)
+    # The report an accepted draft answers, for the caller's resolve: the review reads
+    # no report and resolves none.
+    report_id = curator_draft_review.report_of(row) if input.decision == "promote" else ""
 
     if row["status"] == target_status:
         return LearningsReviewOutput(
             candidate_id=str(row["candidate_id"]),
             new_status=target_status,
+            decision=target_status,
             promoted_to_shared=False,
             decided_at=now,
+            report_id=report_id,
         )
 
     promoted_to_shared, knowledge_source_uri = False, None
@@ -309,10 +340,34 @@ async def _review(
             input, row, support, agent_rule=agent_rule, uncertain=uncertain
         )
 
-    # ReplacingMergeTree(version): new status row; FINAL reads the latest, so every
-    # column is carried from the candidate — `seeded_from_*` keeps its conversation
-    # back-pointer (read by memory.lineage), and the support counts and proposal time
-    # stay what learnings.list and the lineage's candidate report.
+    await _record(input, row, target_status, input.reason, now, uncertain)
+    return LearningsReviewOutput(
+        candidate_id=str(row["candidate_id"]),
+        new_status=target_status,
+        decision=target_status,
+        promoted_to_shared=promoted_to_shared,
+        promoted_to_knowledge=knowledge_source_uri is not None,
+        knowledge_source_uri=knowledge_source_uri or "",
+        decided_at=now,
+        report_id=report_id,
+    )
+
+
+async def _record(
+    input: LearningsReviewInput,
+    row: dict[str, Any],
+    status: Literal["promoted", "rejected"],
+    reason: str,
+    now: datetime,
+    uncertain: Callable[[bool], None] | None,
+) -> None:
+    """Write the candidate's decided row, inside the writer fence a private review holds.
+
+    ReplacingMergeTree(version): new status row; FINAL reads the latest, so every
+    column is carried from the candidate — `seeded_from_*` keeps its conversation
+    back-pointer (read by memory.lineage), and the support counts and proposal time
+    stay what learnings.list and the lineage's candidate report."""
+    private = row.get("source_kind") in PRIVATE_CANDIDATE_KINDS
     if uncertain is not None:
         uncertain(True)
     await learnings_repo.insert_row(
@@ -334,26 +389,104 @@ async def _review(
             "evidence": str(row.get("evidence") or ""),
             "seeded_from_thread_id": row.get("seeded_from_thread_id"),
             "seeded_from_msg_id": row.get("seeded_from_msg_id"),
-            "status": target_status,
+            "status": status,
             "proposed_at": row.get("proposed_at") if private else row.get("proposed_at") or now,
             "decided_at": now,
             "decided_by": (deciding_actor() or "learnings-reviewer") if private else input.approver,
-            "decision_reason": input.reason,
+            "decision_reason": reason,
             "version": version_over(int(row.get("version") or 0)),
         }
     )
-
     if uncertain is not None:
         uncertain(False)
 
+
+@contextlib.contextmanager
+def _fenced(uncertain: Callable[[bool], None] | None) -> Iterator[None]:
+    """Mark the org's writer fence uncertain around a draft's write to memory. A refusal
+    raised before any insert releases the fence, and a write of unknown outcome leaves
+    it to expire. `uncertain` is None for a candidate reviewed outside the fence."""
+    from fastapi import HTTPException
+
+    if uncertain is None:
+        yield
+        return
+    uncertain(True)
+    try:
+        yield
+    except (
+        HTTPException,
+        PreconditionFailedError,
+        ValidationError,
+        ChecksRequiredError,
+    ) as refusal:
+        # No insert is on its way: the org's writer fence is released now. Only a
+        # write of unknown outcome leaves it to expire.
+        if curator_draft_review.outcome_known(refusal):
+            uncertain(False)
+        raise
+    uncertain(False)
+
+
+async def _rewrite(
+    input: LearningsReviewInput,
+    row: dict[str, Any],
+    now: datetime,
+    uncertain: Callable[[bool], None] | None,
+) -> LearningsReviewOutput:
+    """Store the reviewer's own text as their fact under a curator draft's key, with the
+    draft's citation, then close the draft as `rejected` with the reason that names the
+    fact (`curator.rewritten_reason`): the draft's text is never served.
+
+    A rewritten draft answers a repeat that sends the text its fact holds, and refuses
+    any other. A rewrite that stopped after its write closes on the repeat, on the row
+    that carries the draft's trace, with the text that row holds and not the repeat's
+    (the draft's own text is refused first, in every state): one draft leaves
+    one fact."""
+    note_budget_shape("rewrite")
+    assert uncertain is not None  # private reviews hold the evidence writer fence
+    write = curator_draft_review.rewrite_fact(input.org, input.namespace, row, input.value)
+    held = await curator_draft_review.head(write)
+    fact_id = curator.rewritten_fact(row["status"], str(row.get("decision_reason") or ""))
+    if fact_id:
+        curator_draft_review.require_same_rewrite(fact_id, input.value, held)
+    else:
+        fact_id = curator_draft_review.left_by_review(write, row, held)
+        if not fact_id:
+            fact_id = await _write_rewrite(write, uncertain)
+        await _record(input, row, "rejected", curator.rewritten_reason(fact_id), now, uncertain)
     return LearningsReviewOutput(
         candidate_id=str(row["candidate_id"]),
-        new_status=target_status,
-        promoted_to_shared=promoted_to_shared,
-        promoted_to_knowledge=knowledge_source_uri is not None,
-        knowledge_source_uri=knowledge_source_uri or "",
+        new_status="rejected",
+        decision="rewritten",
+        memory_id=fact_id,
         decided_at=now,
+        # The report the draft answers, as for a promotion: the fact can resolve it.
+        report_id=curator_draft_review.report_of(row),
     )
+
+
+async def _write_rewrite(write: MemorySetInput, uncertain: Callable[[bool], None]) -> str:
+    """Send a rewrite's write as the reviewer and answer the id of the row it stored. A
+    write that stored no row, because another row states the text, is refused. A write
+    committed under the Postgres memory authority and published later names no row in
+    its answer: its id is read from the key's head, which carries the draft's trace."""
+    from server.memory.app.write import handle_memory_set
+    from server.memory.domain.provenance import pipeline_actor
+
+    with _fenced(uncertain):
+        try:
+            # The reviewer is the row's actor, as for a promotion (`deciding_actor`).
+            with pipeline_actor(deciding_actor()):
+                # 409 PRECONDITION_FAILED (a row now under the key) bubbles up.
+                answer = await handle_memory_set(write)
+        except PublicationPending:
+            held = await curator_draft_review.head(write)
+            if held is None or held.source_trace != write.source_trace:
+                raise
+            return str(held.memory_id)
+        curator_draft_review.require_stored(answer)
+        return answer.memory_id
 
 
 async def _promote(
@@ -366,8 +499,6 @@ async def _promote(
 ) -> tuple[bool, str | None]:
     """Write a promoted candidate to memory, knowledge, or both. Returns whether memory
     was written and the knowledge document's `source_uri` (None when none was written)."""
-    from fastapi import HTTPException
-
     private_definition = row.get("source_kind") in DEFINITION_DRAFT_KINDS
     curator_draft = row.get("source_kind") == CURATOR_DRAFT_KIND
     # A bot rule is promoted with the confidence the reviewer saw: the mean over
@@ -401,26 +532,12 @@ async def _promote(
     if wants_memory and not private_definition:
         if curator_draft:
             assert uncertain is not None  # private reviews hold the evidence writer fence
-            uncertain(True)
-        try:
+        # Only a curator draft's promotion writes memory inside the fence.
+        with _fenced(uncertain if curator_draft else None):
             # A refused write (a row now under a draft's key, a lock on it, the blacklist,
             # a pinned conflict, a text a deletion refuses or another row states) bubbles
             # up and the candidate stays pending.
             await _do_promote(input.org, input.namespace, promoted, input.approver, input.reason)
-        except (
-            HTTPException,
-            PreconditionFailedError,
-            ValidationError,
-            ChecksRequiredError,
-        ) as refusal:
-            # No insert is on its way: the org's writer fence is released now. Only a
-            # write of unknown outcome leaves it to expire.
-            if uncertain is not None and curator_draft_review.outcome_known(refusal):
-                uncertain(False)
-            raise
-        if curator_draft:
-            assert uncertain is not None
-            uncertain(False)
         promoted_to_shared = True
     if destination in ("knowledge", "both"):
         return promoted_to_shared, await _do_promote_to_knowledge(

@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -193,6 +193,18 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
         return await _update_live_row(input, existing, ch, op="memory.update_by_id")
 
 
+async def revise_fetched_row(
+    input: MemoryUpdateByIdInput, existing: MemoryRow, *, op: str
+) -> MemoryUpdateByIdOutput:
+    """memory.update_by_id's write of `input` over `existing`, a head its caller read,
+    authorized and decided the revision on: the whole revision path (lock, expiry,
+    `if_match_sha256`, conflict check, blacklist, review commit check, audit), refused
+    (409 PRECONDITION_FAILED) when the head read under the key's lock is another version.
+    `input` carries no value."""
+    with _value_carried(False):
+        return await _update_live_row(input, existing, get_client(), op=op, same_head=True)
+
+
 @contextmanager
 def _value_carried(carried: bool) -> Iterator[None]:
     """A required suite's refusal of a revision whose request carried the new value
@@ -303,10 +315,14 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
 
 
 def ambiguous_key(
-    memory_key: str, namespace: str, candidates: Sequence[dict[str, Any]], *, by_id: bool = True
+    memory_key: str,
+    namespace: str,
+    candidates: Sequence[dict[str, Any]],
+    *,
+    other: str = ", or memory.update_by_id with one of the ids",
 ) -> HTTPException:
     """409 AMBIGUOUS_KEY for a key live under several identity tuples, listing them.
-    `by_id`: the op has a twin addressed by id to name as the other way out."""
+    `other`: the message's way out by id, "" for an op that has none."""
     rows = [
         MemoryUpdateCandidate(
             memory_id=str(r["memory_id"]),
@@ -318,7 +334,6 @@ def ambiguous_key(
         )
         for r in candidates
     ]
-    other = ", or memory.update_by_id with one of the ids" if by_id else ""
     return HTTPException(
         status_code=409,
         detail={
@@ -592,6 +607,11 @@ async def update_sensitivity(
     return level, [*tags, *sensitivity_tags(level, tags)]
 
 
+def revised_tags(tags: Iterable[Any]) -> list[str]:
+    """`tags` as a revision stores them: trimmed, lowercased, the empty ones dropped."""
+    return [str(t).strip().lower() for t in tags if str(t).strip()]
+
+
 def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, list[str], list[str]]:
     """The revision's value (serialized and hashed), tags and concepts; a field
     the input leaves None keeps the row's own."""
@@ -600,11 +620,7 @@ def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, lis
     new_value = existing.value if input.value is None else input.value
     serialized_value = json.dumps(new_value)
     new_sha = _content_sha256(new_value)
-    new_tags = (
-        list(existing.tags or [])
-        if input.tags is None
-        else [str(t).strip().lower() for t in input.tags if str(t).strip()]
-    )
+    new_tags = list(existing.tags or []) if input.tags is None else revised_tags(input.tags)
     new_concepts = (
         list(getattr(existing, "concepts", None) or [])
         if input.concepts is None
@@ -825,11 +841,14 @@ async def _update_live_row(
     if_match_files: Sequence[str] = (),
     files: Sequence[str] | None = None,
     owed_ok: bool = False,
+    same_head: bool = False,
 ) -> MemoryUpdateByIdOutput:
     """A conditional update re-reads the head under the key's write lock, and a
     pipeline's (always conditional) is refused there over a head it may not revise, or
-    whose `files` are not `if_match_files`. `owed_ok`: as `revise_as_pipeline`'s."""
-    if not input.if_match_sha256:
+    whose `files` are not `if_match_files`. With `same_head` the update is conditional on
+    `existing`'s version: a revision since, of the tags alone included (which keeps the
+    content hash), refuses it. `owed_ok`: as `revise_as_pipeline`'s."""
+    if not (input.if_match_sha256 or same_head):
         return await _write_revision(input, existing, ch, op=op, pipeline=pipeline)
     import server.memory.store as memory_repo
 
@@ -851,6 +870,11 @@ async def _update_live_row(
         )
         if head is None:
             return MemoryUpdateByIdOutput(updated=False)
+        if same_head and head.version != existing.version:
+            raise PreconditionFailedError(
+                "the memory changed since it was read",
+                current_sha256=served_content_sha256(head.value),
+            )
         if pipeline:
             _refuse_stood_behind(head)
             _refuse_refiled(head, if_match_files)

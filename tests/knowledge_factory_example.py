@@ -32,7 +32,9 @@ RUN = frozenset(
 # under. The two-source case adds the names of the collections a run created, the ids of
 # its runs, each document revision and the wait after a revoke. The dispute case loads
 # no document and adds the versions and hashes of its definitions, the promotion, the ids
-# of its two runs and the actor an allow is recorded under.
+# of its two runs and the actor an allow is recorded under. A run of the default loop
+# with an agent command adds the program's file name and the version the curator's task
+# names.
 VOLATILE = {
     "correction": RUN
     | {
@@ -50,6 +52,8 @@ VOLATILE = {
         "plan_sha256",
         "mcp_session_id",
         "filed_under",
+        "command",
+        "reported_version",
     },
     "two-source": RUN | {"collections", "run_id", "revision", "wait_ms"},
     "dispute": (RUN - {"doc_id"})
@@ -78,6 +82,7 @@ EXPECTED = {
 OVERLAYS: dict[str, dict[str, str]] = {
     "correction": {
         "--transport mcp": "stage-mcp-run/expected.json",
+        "--stage recurrence": "stage-recurrence/expected.json",
         "--stage use-guidance": "stage-use-guidance/expected.json",
         "--stage stewardship": "stage-stewardship/expected.json",
         "--stage skill": "stage-skill/expected.json",

@@ -1,5 +1,6 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history | corrections | worklist | memory | namespace`:
+copy-rule | proposals | history | corrections | worklist | memory | namespace | instructions |
+repo-group`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -55,6 +56,13 @@ clusters named with `--apply <file> --only <hash>` (`loom memory --help`).
 `loom namespace list` prints the namespaces you reach and whether each is in your
 sessions (`loom namespace --help`).
 
+`loom instructions sync` renders one instruction file into the files other coding agents
+read, and with `--check` names each copy that drifted (`loom instructions --help`).
+
+`loom repo-group list` prints the repository groups you can see, `loom repo-group set`
+creates a group or sets or changes its members, and `loom repo-group delete` deletes one
+(`loom repo-group --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). A path starting with `/` is sent as
 given: GET without a body, POST with one. `key=value` sends text as it is;
@@ -88,9 +96,11 @@ from loom import (
     cli_corrections,
     cli_curator,
     cli_history,
+    cli_instructions,
     cli_memory,
     cli_namespace,
     cli_proposals,
+    cli_repo_groups,
     cli_skill,
     cli_worklist,
     credentials,
@@ -124,6 +134,8 @@ COMMANDS = (
     "worklist",
     "memory",
     "namespace",
+    "instructions",
+    "repo-group",
 )
 
 _CONNECT_KINDS = {"google": "gdrive", "notion": "notion", "linear": "linear"}
@@ -507,6 +519,10 @@ def _run(args: argparse.Namespace) -> int:
             return cli_memory.run(args, _server(args))
         elif args.cmd == "namespace":
             print(cli_namespace.run(args, _server(args)))
+        elif args.cmd == "instructions":
+            return cli_instructions.run(args)
+        elif args.cmd == "repo-group":
+            return cli_repo_groups.run(args, _server(args))
         elif args.list:
             _list_ops()
         else:
@@ -617,6 +633,8 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
         cli_worklist,
         cli_memory,
         cli_namespace,
+        cli_instructions,
+        cli_repo_groups,
     ):
         command.add_parser(sub)
     # Fields may follow options (`--namespace x query=…`), which argparse

@@ -14,6 +14,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, PrivateAttr
 
 from server.memory.api.models_common import IdentityName
+from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.use_guidance import UseGuidance
 
 
@@ -96,6 +97,10 @@ class ProcedureMatchInput(BaseModel):
     # goal match with the wrong precondition cannot win. Omitted, matching
     # is by situation alone.
     goal: str | None = Field(default=None, max_length=2048)
+    # Not on the wire: the line of work context.pack or memory.stack serves
+    # (`serve_line.current_serve_line`); a procedure kept for one session, branch or person
+    # off it is not matched. None (procedure.match itself) matches every one.
+    _serve_line: ServeLine | None = PrivateAttr(default=None)
 
 
 ProcedureStatus = Literal["template", "exercised", "authored", "candidate", "quarantined"]

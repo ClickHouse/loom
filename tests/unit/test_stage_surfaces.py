@@ -79,11 +79,11 @@ async def test_the_stack_serves_no_undecided_row(
     async def same_rows(_org: str, rows: list[Any]) -> tuple[list[Any], int]:
         return rows, 0
 
-    async def no_guidance(_org: str, rows: list[Any]) -> list[Any]:
-        return [None] * len(rows)
+    async def no_guidance(_org: str, rows: list[Any]) -> tuple[list[Any], list[Any]]:
+        return [None] * len(rows), [None] * len(rows)
 
     monkeypatch.setattr(stack, "current_file_rows", same_rows)
-    monkeypatch.setattr(stack, "recall_guidance_for_rows", no_guidance)
+    monkeypatch.setattr(stack, "recall_guidance_with_events", no_guidance)
     fill = stack._StackFill(budget=4000)
     await stack._stack_recent(kept, MemoryStackInput(org="o", namespace="ns", agent="x"), fill)
     served = {e.memory_key: e.value for e in fill.entries}
@@ -219,6 +219,7 @@ def _hit(key: str, memory_type: str, value: str, said_by: str = "assistant") -> 
         memory_type=memory_type,
         content_excerpt=_excerpt(value, key),
         source="fact",
+        _row_tags=(),
         source_resource_id="",
         rank_score=0.9,
         temporal_anchor="2026-12-09",

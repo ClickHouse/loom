@@ -196,6 +196,7 @@ describe("NamespaceSettingsDialog curator mode", () => {
       "the namespace's guide;",
       "the text of each pending proposal of its shared scope that is not marked high, cut to 2,000 characters;",
       "the questions people keep asking that no search answered;",
+      "the text of open missing-knowledge reports, cut to 600 characters;",
       "the passages of its shared documents that answer them.",
       "Title of provider. Needed for model opinions. An operator of this deployment can change this.",
       "Title of guide. Needed for model opinions. A namespace admin can change this.",
@@ -230,6 +231,22 @@ describe("NamespaceSettingsDialog curator mode", () => {
     expect(note()).toHaveTextContent("waits in the Review queue until an admin accepts it");
   });
 
+  // Fails when the disclosure lacks the reports' text, or its cut: an admin who saves the
+  // mode would not know that what a writer filed as a report reaches the model provider.
+  // Fails too when the sentence of what the mode does names a repeated question alone.
+  it("says assist sends the text of open missing-knowledge reports", async () => {
+    await open({ curator_mode: "off" });
+    expect(screen.getByText(/^With findings, a scheduled pass reports/)).toHaveTextContent(
+      "to draft an answer to a question people keep asking, or to an open missing-knowledge report, from a shared document that answers it;",
+    );
+    await pick("Curator", ASSIST);
+    expect(registered()).toEqual([]);
+    const sends = within(note())
+      .getAllByRole("listitem")
+      .map((item) => item.textContent ?? "");
+    expect(sends).toContain("the text of open missing-knowledge reports, cut to 600 characters;");
+  });
+
   it("Cancel leaves the stored mode and sends nothing", async () => {
     await open({ curator_mode: "findings" });
     await pick("Curator", ASSIST);
@@ -252,8 +269,8 @@ describe("NamespaceSettingsDialog curator mode", () => {
       "This namespace has no daily cost cap, so the curator's model calls are not capped.",
     );
     expect(within(note()).queryByText("Not met yet:")).toBeNull();
-    // The four things the mode sends, and no entry.
-    expect(within(note()).getAllByRole("listitem")).toHaveLength(4);
+    // The five things the mode sends, and no entry.
+    expect(within(note()).getAllByRole("listitem")).toHaveLength(5);
   });
 
   it("still says what is sent and saves when what the curator needs cannot be read", async () => {

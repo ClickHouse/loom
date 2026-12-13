@@ -23,6 +23,7 @@ from server.memory.api.models_bulk import (
     CHECKS_REQUIRED,
     LOCKED,
     PINNED,
+    REJECTED_BEFORE,
     REVIEW_REQUIRED,
     UNCHECKED,
     MemoryBulkSetInput,
@@ -239,6 +240,11 @@ class _BulkWriteState:
     review: bool = False
     fact_keys: set[str] = field(default_factory=set)
     skipped_review_required: list[str] = field(default_factory=list)
+    # A capture its writer reviews (`MemoryBulkSetInput._propose`): `review` is set too,
+    # and the content hashes of the batch that writer dropped in review before, read
+    # once a pass, are refused (`rejected_before`).
+    capture: bool = False
+    rejected_shas: set[str] = field(default_factory=set)
 
 
 # Columns a bulk version row sets from the live row under its key before the rest of
@@ -376,15 +382,19 @@ def _refuse_checks_required(state: _BulkWriteState, memory_key: str, entry_sha: 
     return True
 
 
-def _refuse_review_required(state: _BulkWriteState, memory_key: str) -> bool:
-    """Whether the namespace's review rule leaves the entry's key as it is: the key holds
-    an accepted fact, which the entry does not change, as memory.set's 409 does not."""
-    if memory_key not in state.fact_keys:
+def _refuse_in_review(state: _BulkWriteState, memory_key: str, entry_sha: str) -> bool:
+    """Whether a batch stored as proposals leaves the entry out: its key holds an accepted
+    fact, which the entry does not change, as memory.set's 409 does not
+    (`review_required`); or its writer dropped this exact text in review before, so it is
+    not proposed again (`rejected_before`). Only a batch under review fills either set."""
+    if memory_key in state.fact_keys:
+        state.skipped_review_required.append(memory_key)
+        verdict = REVIEW_REQUIRED
+    elif entry_sha in state.rejected_shas:
+        verdict = REJECTED_BEFORE
+    else:
         return False
-    state.skipped_review_required.append(memory_key)
-    state.results.append(
-        _BulkSetResult(memory_key=memory_key, version=0, conflict_verdict=REVIEW_REQUIRED)
-    )
+    state.results.append(_BulkSetResult(memory_key=memory_key, version=0, conflict_verdict=verdict))
     return True
 
 
@@ -858,7 +868,7 @@ async def _bulk_build_rows(
         if await _blacklisted(input, state, entry.memory_key, serialized_value):
             continue
         # After the refusals a direct write meets first: no row is built for the entry.
-        if _refuse_review_required(state, entry.memory_key):
+        if _refuse_in_review(state, entry.memory_key, entry_sha):
             continue
         original_entry = entry  # what a later restatement is compared with
         entry = _retyped(state, entry)

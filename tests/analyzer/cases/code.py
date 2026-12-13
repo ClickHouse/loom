@@ -275,8 +275,10 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.items_by_number(ORG, NS, [1, 2])
     # The memory gate dates a number from the whole items sync
     await repo.items_by_number(ORG, NS, [1, 2], within_head=False)
-    # The out-of-date check's item states, whatever the indexed head
+    # The out-of-date check's item states, whatever the indexed head, and its branches'
+    # newest merged PRs
     await repo.item_states(ORG, NS, [1, 2])
+    await repo.branch_states(ORG, NS, ["feat/x", "fix/y"])
     # The ledger row behind a bisect candidate's marks
     await repo.pr_records_by_number(ORG, NS, [1, 2])
     await repo.gh_item_titles(ORG, NS, [1, 2])
@@ -313,6 +315,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     tests_flag = c["variant"]
     await repo.get_state(ORG, NS, "k")
     await repo.all_state(ORG, NS)
+    # A per-commit payload's second-level read (CommitCache)
+    await repo.commit_cache_row(ORG, NS, "commit:diagram:v1:k", commit="a" * 40)
     await repo.is_registered_repository(ORG, NS)
     await repo.registered_repository_namespaces(ORG)
     await repo.live_chunks_for_path(ORG, NS, "src/a.py", MODEL, with_embedding=tests_flag)
@@ -329,6 +333,10 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=0,
     )
     await repo.facets_present(ORG, NS)
+    # A file's live contract facts: the key-diff's read and a deleted file's tombstones
+    await repo.live_contracts_for_path(ORG, NS, "src/orders.ts")
+    # The `--contract-facets` orphan sweep's read of the paths the index no longer holds
+    await repo.orphan_contract_paths(ORG, NS, 1800)
     # The closest-test candidate read (union + whole facet sets)
     await repo.facet_sets_sharing(
         ORG, NS, [("setting", "dialect"), ("engine", "Memory")], limit=400

@@ -635,6 +635,15 @@ session reach (`server/knowledge/app/session_reach.py`):
   no writer, and the titler writes its title from the opening turns, so where the caller reads
   only their own sessions `conversation.get` answers a thread with none of their turns as
   missing rather than serve its title.
+- `memory.provenance` reports a conversation live (`thread_exists`, with its title), and
+  `memory.proposals` calls a conversation source readable, only from the thread's turns in
+  reach (`knowledge.app.conversations.readable_threads`). A namespace directory or thread
+  read that fails makes no thread live instead of refusing the read: `memory.provenance`
+  names `thread_unread` in `degraded`, and `memory.proposals` leaves the source with no
+  state.
+- `memory.evidence` links an item to its session and turn only from turns in reach
+  (`knowledge.app.conversations.readable_turns`). A namespace directory or a turn read that
+  fails links nothing instead of refusing the read.
 
 The writer list is `session_owner()` alone for a token, so a token never reads its creator's
 or a sibling token's sessions. For a person it adds the unrevoked tokens the person made that
@@ -1709,8 +1718,9 @@ basis. The read-side bounds (`read_scope`, `top_k`, the exposure ledger, breadth
 are in [SECURITY.md](../../SECURITY.md#retrieval-and-memory-leakage).
 
 The curator's [draft step](curator.md#the-draft-step) sends a model a question people
-keep asking and passages of a shared document, each inside such a fence. Either may hold
-text written to steer the model, so what the model answers reaches one place: the text
+keep asking, or the first 600 characters of an open missing-knowledge report, and
+passages of a shared document, each inside such a fence. Each may hold text written to
+steer the model, so what the model answers reaches one place: the text
 of a review candidate that only the namespace's administrators read. That candidate is
 the curator's one content write. Its modules name no operation's handler but
 `memory.set`'s and call it only as a dry run, which
@@ -1913,6 +1923,8 @@ memories an extraction prompt shows, `observe_extract` and the entity extractor 
 value that reads as `high` even when its writer labelled it `low` or left it unset. The
 curator's [model step](curator.md#the-model-step) does the same with the cut text of a
 pending proposal, the part it would send (`reads_high`). Its
+[question walk](curator.md#a-report-as-a-question) sends neither the embedder nor a
+model a missing-knowledge report whose whole text reads as `high`, and its
 [draft step](curator.md#the-draft-step) sends no passage that reads as `high` and keeps
 no drafted answer that reads as `medium` or `high`. This fails closed by design.
 

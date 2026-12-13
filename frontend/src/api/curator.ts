@@ -101,13 +101,15 @@ export interface CuratorLastPass {
   model?: string;
   llm_calls?: number;
   spend_usd?: number;
-  /** How many repeated questions the pass gave each code; absent from an earlier build. */
+  /** How many questions the pass gave each code, repeated questions and open
+   *  missing-knowledge reports alike; absent from an earlier build. */
   questions?: CuratorQuestionCount[];
 }
 
-/** How many of the questions people keep asking a pass decided one way. `older_misses`
- *  counts those that wait, in a namespace with a mirrored source, for searches recorded
- *  before the mirror rule to expire. */
+/** How many of its questions a pass decided one way: the questions people keep asking
+ *  and the open missing-knowledge reports. `older_misses` counts those that wait, in a
+ *  namespace with a mirrored source, for searches recorded before the mirror rule to
+ *  expire. */
 export interface CuratorQuestionCount {
   code: string;
   title: string;
@@ -119,8 +121,9 @@ export interface CuratorQuestionCount {
 export interface CuratorSetup {
   code: string;
   title: string;
-  /** `pass`, `opinions` for what the model's opinions need as well, or `drafts` for what a
-   *  repeated question needs to be counted as draftable. */
+  /** `pass`, `opinions` for what the model's opinions need as well, `drafts` for what a
+   *  question needs to be counted as draftable, or `repeated_questions` for what only a
+   *  repeated question needs. */
   needed_for: string;
   met: boolean;
   /** The role that can change it: `operator`, `org_admin` or `namespace_admin`. */
@@ -247,6 +250,8 @@ export interface CuratorDraft {
   question?: string | null;
   /** `current` or `expired`. */
   question_state?: string;
+  /** The missing-knowledge report the draft answers; "" for one that answers a question. */
+  report_id?: string;
   source_uri?: string;
   revision?: number;
   /** Who wrote the cited revision, and when; "" and null unless its text was compared. */

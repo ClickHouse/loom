@@ -68,6 +68,7 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { codeLookup, packPayload, pickAsked, PROMPT_TIMEOUT_MS } from "../lib/prompt-pack.mjs";
+import { noRecallNow, offView, stripSwitch } from "../lib/session-switches.mjs";
 import { testReportOn } from "../lib/test-report.mjs";
 
 const ENABLED = planeEnabled("memory") && promptContextOn() && testReportOn();
@@ -101,7 +102,14 @@ async function main() {
     return;
   }
   const payload = await readStdinJson();
-  const prompt = String(payload.prompt || "");
+  // Off the record or under `loom: no-recall`: no read.
+  const view = offView(payload);
+  if (view.off || noRecallNow(payload, view, "UserPromptSubmit")) {
+    scheduleExit(0);
+    return;
+  }
+  // Under Codex and the generic wiring the payload still holds the switch line.
+  const prompt = stripSwitch(String(payload.prompt || ""));
   if (!payload.session_id || !pickAsked(codeLookup(prompt, token), token)) {
     scheduleExit(0);
     return;

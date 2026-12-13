@@ -68,7 +68,7 @@ def _ensure(subject: str) -> None:
 def test_a_full_cache_still_provisions_new_subjects(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(pn._seen, "maxsize", 3)
+    monkeypatch.setattr(pn._seen, "_maxsize", 3)
     for i in range(5):
         _ensure(f"user{i}@x.io")
     assert ch.inserts == [f"personal-user{i}" for i in range(5)]
@@ -78,7 +78,7 @@ def test_past_its_cap_the_least_recently_seen_person_reads_again(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A full cache drops one pair, not all: a person seen again stays without a read."""
-    monkeypatch.setattr(pn._seen, "maxsize", 2)
+    monkeypatch.setattr(pn._seen, "_maxsize", 2)
     ch.owners |= {"a@x.io", "b@x.io", "c@x.io"}
     _ensure("a@x.io")
     _ensure("b@x.io")

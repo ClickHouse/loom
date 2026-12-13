@@ -94,6 +94,8 @@ _UPDATE = {
     "memory.move",
     # Accepting or rejecting a proposal revises its lifecycle
     "memory.proposal_decide",
+    # A new version without the scope tags, or with them back
+    "memory.apply_everywhere",
 }
 _ANNOTATE = {
     "memory.link",

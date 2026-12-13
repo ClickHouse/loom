@@ -13,6 +13,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.knowledge.domain.conversations import ConversationRole
+from server.knowledge.domain.session_refs import NO_SESSION, parse_ref
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 
@@ -291,16 +292,31 @@ class ConversationDeleteOutput(BaseModel):
 
 
 class ConversationGetInput(BaseModel):
-    """Fetch one thread by id: thread metadata + optional messages."""
+    """Fetch one thread by id, or the turns around a search hit's `ref`.
+
+    A thread read returns the thread's metadata and, on request, its messages. A `ref` read
+    finds the session in the addressed namespace, else in the caller's other namespaces in
+    search's fan-out order, from its recorded conversation or, when it has none, from the
+    turns kept for memory extraction. It numbers the turns as the search did, so the window
+    holds the hit's turn and its neighbours, every agent's, under the caller's reach in that
+    namespace. A missing session, a turn the caller may not read and a turn whose text reads
+    as high all answer `found: false`."""
 
     org: str
     namespace: str
     # "*" or "-" reads every agent's turns in the thread (a turn two agents both logged
     # once), for a caller that has only its id, as conversation.search reads "*" and "-";
-    # any other value reads that one agent's.
+    # any other value reads that one agent's. A `ref` read reads every agent's.
     agent: str
-    # The thread to fetch.
-    thread_id: str
+    # The thread to fetch; pass it or `ref`.
+    thread_id: str | None = None
+    # A turn of a search hit (`session:<id>#<n>`): reads `window` turns on each side of it.
+    ref: str | None = Field(default=None, min_length=10, max_length=600)
+    # Turns read on each side of the `ref` turn (0-20).
+    window: int = Field(default=3, ge=0, le=20)
+    # Characters of each turn a `ref` read returns (40-8000); a longer turn is cut and
+    # marked `truncated`.
+    max_chars: int = Field(default=2000, ge=40, le=8000)
     # Default off: keeps the metadata lookup to two point reads. Flip on to replay.
     include_messages: bool = False
     # At most this many messages when `include_messages` is set (1-1000).
@@ -313,11 +329,52 @@ class ConversationGetInput(BaseModel):
     # of fetching the whole thread and slicing client-side.
     order: Literal["asc", "desc"] = "asc"
 
+    @field_validator("ref")
+    @classmethod
+    def _ref_names_a_turn(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        try:
+            parse_ref(v)
+        except ValueError as e:
+            if str(e) == NO_SESSION:
+                raise
+            raise ValueError(
+                "ref must look like session:<id>#<turn>, as a search hit gives it"
+            ) from None
+        return v.strip()
+
+    @model_validator(mode="after")
+    def _ref_or_thread_id(self) -> ConversationGetInput:
+        if self.ref is not None and self.thread_id is not None:
+            raise ValueError(
+                "pass ref (a session:<id>#<n> from a search hit) or thread_id, not both"
+            )
+        if self.ref is None and self.thread_id is None:
+            raise ValueError("pass ref or thread_id")
+        return self
+
+
+class _SessionTurn(BaseModel):
+    # session:<id>#<n>: this turn's place in its session, as a search hit names it.
+    ref: str
+    # Who spoke the turn.
+    said: Literal["user", "assistant"]
+    ts: datetime
+    # Who wrote the turn: empty when it is the caller (or a token the caller made), else
+    # the writer's name, `<person>(token)` for a token that acts as its maker, or `unknown`.
+    by: str = ""
+    # The turn's text, at most `max_chars` characters.
+    content: str
+    # The turn was longer than `max_chars` and `content` is cut.
+    truncated: bool = False
+
 
 class ConversationGetOutput(BaseModel):
-    # False when the thread has neither a thread row nor any live message.
+    # False when the thread has neither a thread row nor any live message; on a `ref`
+    # read, when the ref's turn cannot be read.
     found: bool
-    # Echo of the input `thread_id`.
+    # Echo of the input `thread_id`; on a `ref` read, the ref's session.
     thread_id: str
     # Title from `conversation.create` or `update`; empty when none was set.
     title: str = ""
@@ -333,7 +390,8 @@ class ConversationGetOutput(BaseModel):
     created_at: datetime | None = None
     # When the thread row last changed; None for a thread built by appends only.
     updated_at: datetime | None = None
-    # Live (not tombstoned) messages in the thread, returned even without messages.
+    # Live (not tombstoned) messages in the thread, returned even without messages; on a
+    # `ref` read, the session's highest turn number.
     msg_count: int = 0
     # Populated only when include_messages=True; simple limit/offset slicing
     # (cursor-paginated walks belong on conversation.list).
@@ -341,6 +399,15 @@ class ConversationGetOutput(BaseModel):
     # With `order="asc"`, the `conversation.list` cursor for the turns after this page;
     # None when the page reaches the end, or the order is `desc`.
     next_cursor: str | None = None
+    # On a `ref` read: where the turns were read from, the recorded conversation or the
+    # turns kept for memory extraction; empty on a thread read.
+    source: Literal["conversation", "evidence", ""] = ""
+    # On a `ref` read: the namespace the session was read in; empty on a thread read.
+    namespace: str = ""
+    # On a `ref` read: the ref's turn and its live neighbours within `window`, in order. A
+    # neighbour the caller may not read or whose text reads as high is left out, and the
+    # others keep their numbers.
+    turns: list[_SessionTurn] = Field(default_factory=list)
 
 
 class ConversationListInput(BaseModel):
@@ -368,14 +435,17 @@ class ConversationListOutput(BaseModel):
 
 
 class ConversationSearchInput(BaseModel):
-    """Find recorded user and assistant turns by words, phrase or meaning.
+    """Find past-session user and assistant turns by words, phrase or meaning.
 
-    Turns rank by their words (BM25 over the whole turn), by an exact phrase, or by meaning
-    (embedding similarity), each hit with a ref to read around it. `hybrid` fuses the words
-    and meaning rankings by reciprocal rank. A turn several agents logged is one hit. No hit
-    returns text that reads as high: the page checks each turn whole. In a namespace that is
-    not the caller's own and does not record conversations, only the caller's own sessions
-    are searched."""
+    Turns come from the recorded conversations and from the turns kept for memory
+    extraction, which a namespace keeps with recording off too; a session in both is served
+    from its recording. They rank by their words (BM25 over the whole turn), by an exact
+    phrase, or by meaning (embedding similarity, recorded conversations only), each hit with
+    a ref to read around it. `hybrid` fuses the words and meaning rankings by reciprocal
+    rank. A turn several agents logged is one hit, and a page takes at most two hits of one
+    session. No hit returns text that reads as high: the page checks each turn whole. In a
+    namespace that is not the caller's own and does not record conversations, only the
+    caller's own sessions are searched. An empty answer says why in `empty_note`."""
 
     org: str
     namespace: str
@@ -385,7 +455,8 @@ class ConversationSearchInput(BaseModel):
     query: str = ""
     # An exact phrase, case-insensitive and word-bounded: every hit holds it, in every mode.
     phrase: str | None = Field(default=None, min_length=1, max_length=200)
-    # hybrid = words and meaning fused; lexical = words (BM25); semantic = meaning only.
+    # hybrid = words and meaning fused; lexical = words (BM25); semantic = meaning only, over
+    # recorded conversations alone.
     search_mode: Literal["hybrid", "semantic", "lexical"] = "hybrid"
     # relevance (needs a query) or recent (newest first). Unset: relevance with a query,
     # recent without.
@@ -396,6 +467,9 @@ class ConversationSearchInput(BaseModel):
     # Keep turns written at or before this ISO date or time (UTC when no offset is given; a
     # bare date: through that day's end).
     until: datetime | None = None
+    # A repository id as the plugin tags it (`repo:<id>` or `<id>`): only turns stamped with
+    # it, read by words alone. Turns written before the stamp existed never match.
+    repo: str | None = Field(default=None, min_length=1, max_length=200)
     # Only the sessions the caller wrote, in every namespace searched.
     mine: bool = False
     thread_id: str | None = None  # optional: scope to one thread
@@ -419,6 +493,14 @@ class ConversationSearchInput(BaseModel):
         if v is None:
             return None
         return v.strip() or None
+
+    @field_validator("repo")
+    @classmethod
+    def _repo_id(cls, v: str | None) -> str | None:
+        """The id a turn's metadata holds: the tag's `repo:` prefix is not part of it."""
+        if v is None:
+            return None
+        return v.strip().removeprefix("repo:") or None
 
     @field_validator("until", mode="before")
     @classmethod
@@ -452,7 +534,8 @@ class ConversationSearchInput(BaseModel):
 class _ConversationHit(BaseModel):
     # session:<id>#<n>: the session and the turn's place in it, to read around the turn.
     ref: str
-    # The session id: the conversation's thread.
+    # The session id: the conversation's thread for a conversation hit, the kept turn's
+    # session for an evidence hit (no thread to open; see source).
     thread_id: str
     msg_id: str = ""
     # Who spoke the turn.
@@ -482,6 +565,8 @@ class ConversationSearchOutput(BaseModel):
     # More turns matched the words than `conversation_search_max_candidates`: the newest
     # months were scored and older matches left out.
     lexical_truncated: bool = False
+    # One sentence saying why `hits` is empty; empty when there are hits.
+    empty_note: str = ""
 
 
 class ConversationSearchSavedMessagesInput(BaseModel):
