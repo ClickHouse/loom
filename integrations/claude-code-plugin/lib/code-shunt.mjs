@@ -240,7 +240,7 @@ export const MAX_REFUSAL_CHARS = 9_000;
 const REPEAT_LINE = "To run the original anyway, repeat the identical call once.";
 
 // What a read answer's list holds, said in the answer: code.outline's default kinds.
-const DECLARATION_KINDS =
+const READ_ANSWER_CONTENTS =
   "lines, qualified name, header; functions, methods, classes and structs, " +
   "not interfaces, type aliases, enums or constants";
 
@@ -288,8 +288,8 @@ export function readAnswer({ path, lineCount, sha, namespace, declarations, mcpT
   const symbolCall = `${mcpTool("code.symbol")} ${arg("name", "<qualified name>")} ${arg("namespace", namespace)}`;
   const head = span
     ? `Lines ${span.start}-${span.end} of ${path} are ${span.end - span.start + 1} lines, over the ${cap}-line read ` +
-      `window, and the file is ${since}. Their declarations (${DECLARATION_KINDS}):`
-    : `${path} has ${lineCount} lines and is ${since}. Its declarations (${DECLARATION_KINDS}):`;
+      `window, and the file is ${since}. Their declarations (${READ_ANSWER_CONTENTS}):`
+    : `${path} has ${lineCount} lines and is ${since}. Its declarations (${READ_ANSWER_CONTENTS}):`;
   const read = span
     ? `Read only the lines you need, at most ${cap} at a time`
     : "Read only the lines you need (a ranged read runs locally)";
@@ -311,6 +311,11 @@ export function soleDefinition(result) {
   return d && d.path && d.start_line > 0 ? d : null;
 }
 
+/** A definition's lines as an answer names them: `start-end`, or one line. */
+function definitionSpan(d) {
+  return d.end_line && d.end_line !== d.start_line ? `${d.start_line}-${d.end_line}` : `${d.start_line}`;
+}
+
 /**
  * The index's answer to a one-file grep whose `pattern` names `symbol`: its
  * one `definition` (soleDefinition), unchanged since `sha`, and the calls for
@@ -318,7 +323,7 @@ export function soleDefinition(result) {
  */
 export function symbolAnswer({ pattern, symbol, definition: d, sha, namespace, mcpTool }) {
   const name = d.symbol || symbol;
-  const span = d.end_line && d.end_line !== d.start_line ? `${d.start_line}-${d.end_line}` : `${d.start_line}`;
+  const span = definitionSpan(d);
   const where = [namespace, d.tier ? `${d.tier} tier` : ""].filter(Boolean).join(", ");
   return {
     head:
@@ -337,7 +342,7 @@ export function symbolAnswerText(result, { asOf = "", namespace = "" } = {}) {
   const d = defs.find((x) => x && x.path && x.start_line);
   if (!d) return "";
   const at = String(asOf || "").slice(0, 9);
-  const span = d.end_line && d.end_line !== d.start_line ? `${d.start_line}-${d.end_line}` : `${d.start_line}`;
+  const span = definitionSpan(d);
   const where = [`${namespace || "index"}${at ? ` @ ${at}` : ""}`, d.tier ? `${d.tier} tier` : ""]
     .filter(Boolean)
     .join(", ");

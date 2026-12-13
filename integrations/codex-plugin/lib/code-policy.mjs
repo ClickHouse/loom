@@ -358,12 +358,20 @@ export async function localChanges(root, entry, opts = {}) {
 
 /** `git status` of one path, ignored files included: its porcelain line ("" when
  *  the working tree matches HEAD), or null when git did not answer by `deadline`.
+ *  The path is literal, so a name such as `:x.py` is not read as pathspec magic.
  *  The untracked mode is named, since git refuses `--ignored` with the
  *  `status.showUntrackedFiles=no` a configuration may set, and the call takes
  *  no optional lock, so a git command the agent runs beside it finds the index
  *  free. */
 export function worktreeStatus(root, rel, deadline = Date.now() + GIT_TIMEOUT_MS + 150) {
-  const args = ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignored=matching"];
+  const args = [
+    "--no-optional-locks",
+    "--literal-pathspecs",
+    "status",
+    "--porcelain",
+    "--untracked-files=normal",
+    "--ignored=matching",
+  ];
   return gitBefore(deadline, [...args, "-z", "--", rel], root, true);
 }
 
@@ -570,21 +578,43 @@ async function indexedDeclarations(job, rel, span, timeoutMs, ask) {
   return declarationsInSpan(outline, span);
 }
 
+// One template argument list with no list inside it; `<=>` names an operator.
+const TEMPLATE_ARGUMENTS = /<(?!=>)[^<>]*>/g;
+
+/** The last segment of a qualified name, template arguments dropped: what the
+ *  compiler and parser tiers spell alike. The compiler tier scopes a file-local
+ *  name under `$anonymous_namespace_<path>` or the path, and names a member of
+ *  a template without its arguments. */
+function bareName(qualified) {
+  let name = String(qualified || "");
+  // Innermost first: `A<B<int>>` takes two passes.
+  for (let was = ""; was !== name; ) {
+    was = name;
+    name = name.replace(TEMPLATE_ARGUMENTS, "");
+  }
+  return name.split("::").pop();
+}
+
 /** Whether the index's outline of the file of `d` (code.symbol's one
- *  definition), read at the entry's indexed commit, lists it at the same
- *  lines; null when the outline answered at another commit (indexedDeclarations).
- *  code.symbol does not say which commit it read, and its answer names the
- *  definition's lines. The outline lists every DEFINITION_KINDS declaration of
- *  the file, uncut. */
+ *  definition), at the entry's indexed commit, lists a declaration of its bare
+ *  name (bareName) at the same lines; null when the outline answered at
+ *  another commit (indexedDeclarations) or there was no time to ask.
+ *  code.symbol does not say which commit it read, its answer names the
+ *  definition's lines, and its name can be the compiler tier's spelling of the
+ *  parser's declaration. The outline lists every DEFINITION_KINDS declaration
+ *  of the file, uncut. */
 async function definedAtIndexedCommit(job, d) {
   const timeoutMs = lookupMs(job);
-  if (!timeoutMs) return false;
+  if (!timeoutMs) return null;
   const start = Number(d.start_line);
   const end = Number(d.end_line) || start;
   const ask = { kinds: DEFINITION_KINDS, token_budget: 0 };
   const listed = await indexedDeclarations(job, String(d.path), { start, end: start }, timeoutMs, ask);
   if (listed == null) return null;
-  return listed.some((e) => e.qualified_name === d.symbol && e.start_line === start && (e.end_line || start) === end);
+  const name = bareName(d.symbol);
+  return listed.some(
+    (e) => e.start_line === start && (e.end_line || start) === end && bareName(e.qualified_name) === name,
+  );
 }
 
 /** The declarations a refusal of this read would list, [] when the index does
@@ -675,10 +705,11 @@ async function readShapedItem(job, opts) {
  * indexed commit and the definition's file's outline at that commit lists it
  * at the same lines. It runs when it works around an answer this session just
  * had for the symbol, inside a `compound` command, and when the index holds no
- * single definition or does not answer in time; a lookup the deadline leaves
- * no time for spends nothing, and neither does an outline read at another
- * commit: the renewed entry gets the symbol's answer. A verdict that a changed
- * file decided names it as `path`. `word` names the tool in the refusal.
+ * single definition or does not answer in time; a lookup or confirming outline
+ * the deadline leaves no time for spends nothing, and neither does an outline
+ * read at another commit: the renewed entry gets the symbol's answer. A
+ * verdict that a changed file decided names it as `path`. `word` names the
+ * tool in the refusal.
  */
 async function grepVerdict(job, ctx, { compound, word }) {
   const symbol = ctx.isFile ? symbolInPattern(ctx.pattern) : "";

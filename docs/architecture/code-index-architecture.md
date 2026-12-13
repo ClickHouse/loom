@@ -1500,15 +1500,31 @@ caps the list there), or a local diff does not finish in time, every call runs w
 line numbers come from that file.
 
 The proof covers `asOf` as the hook's repository entry names it, and that entry is cached
-for up to ten minutes while the index moves on. So an answer must also have been read at
-`asOf`: a read answer is the outline whose `as_of.commit` is `asOf`, and a symbol answer
-needs the outline of its definition's file at `asOf` to list the definition at the same
-lines, since `code.symbol` does not name the commit it read. That outline asks for no
-token budget and for the sixteen declaration kinds of `DEFINITION_KINDS` (functions,
-classes, interfaces, type aliases, enums, constants and the like), so a large file's list
-is not cut before the definition. Any other answer runs as `index_unanswered`. An outline
-read at another commit also expires the cached entry, so the next judged call looks the
-repository up again, and a symbol grep it stopped keeps the symbol's one answer.
+for up to ten minutes while the index moves on. So a read answer is an outline whose
+`as_of.commit` is `asOf`, and a symbol answer needs the outline of its definition's file,
+with that `as_of.commit`, to list a declaration of the same bare name at the same lines,
+since `code.symbol` does not name the commit it read. The bare name is the last `::`
+segment without template arguments, which both tiers spell alike: the compiler tier
+scopes a file-local name under `$anonymous_namespace_<path>` or under the path, and names
+a member of a template without its arguments. That outline
+asks for no token budget and for the sixteen declaration kinds of `DEFINITION_KINDS`
+(functions, classes, interfaces, type aliases, enums, constants and the like), so a large
+file's list is not cut before the definition. Any other answer runs as
+`index_unanswered`. An outline at another commit also expires the cached entry, so the
+next judged call looks the repository up again, and a symbol grep it stopped keeps the
+symbol's one answer.
+
+This check narrows the window in which an answer can carry a newer commit's lines; it does
+not close it. `code.outline` reads the live rows of `code_symbols` without their
+`indexed_commit`, and its `as_of.commit` is the namespace's `git_head` as the serving
+worker last read it.
+Each worker caches that for up to 30 seconds, and only the worker that ran an ingest pass
+clears it. An ingest pass moves `git_head` after it has written a commit's rows, and a
+commit sliced over several passes after the last of them. So while a commit is being
+written, and for up to 30 seconds after `git_head` moves on every other worker, an outline
+can list the next commit's declarations under the previous `as_of.commit`, and a checkout
+at that commit can get an answer for a file the next commit changed. Closing the window
+needs `code.outline` to report the commit its rows were indexed at.
 
 The committed part depends on commits alone, so it is cached in `$TMPDIR` per checkout,
 `HEAD` and `asOf` (`code-local`): a day when built from commits, ten minutes when the

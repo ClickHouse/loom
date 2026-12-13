@@ -866,9 +866,13 @@ files are in the checkout's own diff or more than 5,000 in the server's list
 committed part is cached in the OS temp dir per checkout, `HEAD` and indexed
 commit: a day, ten minutes when the server could not tell, a minute after a
 failure. `git status` runs on every call, so an edit is seen at once. An
-answer also needs the index to have read it at the indexed commit, and a
-symbol answer its definition's file unchanged. An answer read at another
-commit runs, and the next call looks the repository up again.
+answer also needs the index's outline to name the indexed commit as its
+`as_of.commit`, and a symbol answer its definition's file unchanged. An
+outline at another commit runs, and the next call looks the repository up
+again. That commit is the server's indexed head as it last read it: up to 30
+seconds old, and moved once an ingest pass has written the commit. So for a
+short while after the index moves on, an answer can still carry the newer
+commit's lines.
 
 **The refusal** opens with "Answered from the Loom code index at `<sha7>`
 instead of running `<tool>` on `<path>`; this is the result, not an error.",

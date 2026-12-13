@@ -302,6 +302,18 @@ test("(7) git's untracked mode is named: status.showUntrackedFiles=no changes no
   });
 });
 
+test("(7) a file name git would read as pathspec magic is asked about as written", async (t) => {
+  const { dir } = repository(t);
+  // `:x.py` is the short magic form of `x.py`: as a pathspec its status is empty.
+  const sha = commit(dir, { ":x.py": BIG });
+  fs.appendFileSync(path.join(dir, ":x.py"), "# edited\n");
+  assert.match(worktreeStatus(dir, ":x.py"), /^ M :x\.py\0$/);
+  await session(t, { [dir]: { asOf: sha } }, { "/v1/code.outline": outlineAt(sha) }, async () => {
+    assert.equal(await readDecision(dir, ":x.py"), "modified");
+    assert.equal(await readDecision(dir, "b.py"), "answered");
+  });
+});
+
 test("(8) an edit after the state is cached runs at once: the working tree is asked on every call", async (t) => {
   const { dir, sha } = repository(t);
   await session(t, { [dir]: { asOf: sha } }, { "/v1/code.outline": outlineAt(sha) }, async () => {

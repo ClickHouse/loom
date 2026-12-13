@@ -69,7 +69,7 @@ const headOf = (dir) => execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir })
 /** `fn(ctx)` against a stub server, in a fresh checkout and TMPDIR whose
  *  repository entry (with `entry` on top) is seeded, with the hook's settings
  *  reset and `env` on top. An answer that is a function is called with the
- *  entry's indexed commit and the request body. */
+ *  entry's indexed commit and the request body, and may return a promise. */
 async function inSession(answers, env, fn, entry = {}) {
   const dir = checkout();
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-policy-tmp-")));
@@ -85,7 +85,9 @@ async function inSession(answers, env, fn, entry = {}) {
       seen.push({ url: req.url, body });
       res.setHeader("content-type", "application/json");
       const answer = answers[req.url];
-      res.end(JSON.stringify((typeof answer === "function" ? answer(asOf, body) : answer) || {}));
+      Promise.resolve(typeof answer === "function" ? answer(asOf, body) : answer).then((a) =>
+        res.end(JSON.stringify(a || {})),
+      );
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -294,6 +296,29 @@ test("a lookup the deadline leaves no time for is not made: the read or symbol g
   });
 });
 
+test("a confirming outline the deadline leaves no time for is not made, and the symbol's answer is not spent", async () => {
+  const deadline = Date.now() + 2500;
+  let asked = 0;
+  // The first code.symbol answers with 680 ms left: git still runs, and a
+  // lookup, which needs 700 ms, does not.
+  const symbol = () =>
+    asked++
+      ? SYMBOL["/v1/code.symbol"]
+      : new Promise((r) => setTimeout(() => r(SYMBOL["/v1/code.symbol"]), deadline - 680 - Date.now()));
+  await inSession({ ...OUTLINE, "/v1/code.symbol": symbol }, {}, async ({ dir, seen }) => {
+    const grep = grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" });
+    const late = await judge(grep, { deadline, segments: [], mcpTool });
+    assert.deepEqual([late.action, late.events.map((e) => e.reason)], ["allow", ["index_unanswered"]]);
+    assert.deepEqual(
+      seen.map((x) => x.url),
+      ["/v1/code.symbol"],
+    );
+    const answered = await judge(grep, ample());
+    assert.equal(answered.action, "deny");
+    assert.match(answered.text, /DB::renameTempPartAndAdd is defined at src\/a\.cpp:7327-7344 /);
+  });
+});
+
 test("a git call the deadline leaves under 50 ms for is skipped: the call runs as index_unanswered and asks nothing", async () => {
   await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir, seen }) => {
     const starved = () => ({ deadline: Date.now() + 100, segments: [], mcpTool });
@@ -377,6 +402,39 @@ test("a symbol answer is confirmed by an outline that lists every definition kin
       const [ask] = seen.filter((s) => s.url === "/v1/code.outline").map((s) => s.body);
       assert.equal(ask.token_budget, 0);
       assert.ok(ask.kinds.length <= 16 && ask.kinds.includes("interface"), ask.kinds.join(","));
+    });
+  }
+});
+
+test("a symbol answer in the compiler tier's spelling is confirmed by the parser's declaration at its lines", async () => {
+  // The compiler tier scopes a file-local name under its file and names a
+  // template member without its arguments; the outline lists the parser's names.
+  const cases = [
+    ["DB::$anonymous_namespace_src/a.cpp::checkPartName", "DB::checkPartName", 7327, 7344, "deny"],
+    ["src/a.cpp::checkPartName", "DB::checkPartName", 7327, 7344, "deny"],
+    ["DB::Part::mergeParts", "DB::Part<Kind<int>>::mergeParts", 7327, 7344, "deny"],
+    // Other lines, or another name, confirm nothing.
+    ["DB::$anonymous_namespace_src/a.cpp::checkPartName", "DB::checkPartName", 7327, 7350, "allow"],
+    ["DB::$anonymous_namespace_src/a.cpp::checkPartName", "DB::checkPartNames", 7327, 7344, "allow"],
+  ];
+  for (const [name, listedAs, start_line, end_line, action] of cases) {
+    const outline = (asOf) => ({
+      entries: [{ kind: "function", qualified_name: listedAs, start_line, end_line }],
+      total: 1,
+      returned: 1,
+      elided: 0,
+      as_of: { commit: asOf },
+    });
+    const symbol = { definitions: [{ path: "src/a.cpp", start_line: 7327, end_line: 7344, symbol: name }] };
+    await inSession({ "/v1/code.outline": outline, "/v1/code.symbol": symbol }, {}, async ({ dir }) => {
+      const pattern = name.split("::").pop();
+      const v = await judge(grepCall(dir, { pattern, path: "src/a.h" }), ample());
+      assert.deepEqual(
+        [v.action, v.events.map((e) => e.reason)],
+        [action, [action === "deny" ? "" : "index_unanswered"]],
+        `${name} as ${listedAs} at ${start_line}-${end_line}`,
+      );
+      if (action === "deny") assert.match(v.text, /is defined at src\/a\.cpp:7327-7344 /);
     });
   }
 });
