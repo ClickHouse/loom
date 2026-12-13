@@ -1,9 +1,9 @@
 """The statements of parse records and anchors, run as real SQL on clickhouse-local: a
 row written comes back with every field, reads are bounded by code namespace and see
-the latest version, a glob's RE2 is matched against the index's paths, the globs a write
-stores are found from a path by their buckets, a user's erasure deletes their keys whole,
-and a re-verified namespace or user erasure keeps what was written since its
-census."""
+the latest version, a read's bound drops tombstones first, a glob's RE2 is matched
+against the index's paths, the globs a write stores are found from a path by their
+buckets, a user's erasure deletes their keys whole, and a re-verified namespace or user
+erasure keeps what was written since its census."""
 
 from __future__ import annotations
 
@@ -229,6 +229,28 @@ async def test_anchor_reads_are_bounded_by_code_namespace_and_see_the_latest_ver
     assert await keys([]) == []
 
 
+async def test_the_read_bound_drops_tombstones_before_live_rows(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document whose sections churn gains tombstoned keys: past the bound, the read
+    still holds every live row, here one whose key sorts after every tombstone's."""
+    monkeypatch.setattr(document_anchors, "_ROWS_PER_DOCUMENT", 2)
+    tombstones = [_anchor(f"t{i}", path="src/a.py", tombstoned_at=AT) for i in range(3)]
+    await document_anchors.insert([*tombstones, _anchor("live", path="src/z.py")], ch=ch)  # type: ignore[arg-type]
+    # one part, read in key order: unordered, the bound would keep two tombstones
+    await ch.execute("OPTIMIZE TABLE loom.document_anchors FINAL")
+    found = await document_anchors.for_documents(
+        "acme",
+        "docs",
+        ["doc://guide.md"],
+        code_namespaces=["acme-billing"],
+        ch=ch,  # type: ignore[arg-type]
+    )
+    rows = found["doc://guide.md"]
+    assert len(rows) == 2
+    assert [r["anchor_key"] for r in rows if r["tombstoned_at"] is None] == ["live"]
+
+
 async def test_warning_counts_are_of_live_records(ch: KeptCH) -> None:
     gone = {**_record("doc://gone.md"), "tombstoned_at": AT, "version": 10**18}
     await document_parses.insert([_record(), gone], ch=ch)  # type: ignore[arg-type,list-item]
@@ -299,7 +321,8 @@ async def _glob_rows(globs: Sequence[str]) -> list[AnchorRow]:
         readable={BILLING.repo_id},
         targets={BILLING.repo_id: target},
     )
-    return list(plan(anchoring._plan_input(doc, parsed, [], None, {}), resolved, at=AT).rows)
+    inp = anchoring._plan_input(doc, parsed, [], None, {}, doc.actor, frozenset())
+    return list(plan(inp, resolved, at=AT).rows)
 
 
 async def test_the_globs_a_write_stores_are_found_from_a_path_by_their_buckets(

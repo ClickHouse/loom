@@ -34,7 +34,7 @@ async def for_documents(
     """source_uri -> the anchor rows of each of `uris` in `code_namespaces` (pass ''
     too: rows that never found a repository), tombstones included unless
     `with_tombstones` is off. The write path reads tombstones, so a re-declared key
-    versions past them."""
+    versions past them. Live rows come first, so the bound only ever drops tombstones."""
     wanted = sorted(set(uris))
     if not wanted or not code_namespaces:
         return {}
@@ -46,7 +46,7 @@ async def for_documents(
     live = "" if with_tombstones else " AND tombstoned_at IS NULL"
     rows = await ch.query_all(
         f"SELECT * FROM {TABLE} FINAL WHERE 1{keyed_by_index(TABLE, _KEY, filters)}{live}"
-        " LIMIT {limit:UInt32}",
+        " ORDER BY tombstoned_at IS NOT NULL LIMIT {limit:UInt32}",
         {
             "org": org,
             "cns": sorted(set(code_namespaces)),

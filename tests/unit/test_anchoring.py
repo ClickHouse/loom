@@ -178,6 +178,10 @@ async def _plan(
     )
 
 
+def _unknown_tag(repo_id: str) -> AnchorWarning:
+    return AnchorWarning("repository_unknown", f"repo:{repo_id}", detail="tag")
+
+
 def _by_declared(plan: anchoring.RevisionPlan) -> dict[str, AnchorRow]:
     return {r["declared"]: r for r in plan.anchors if r["tombstoned_at"] is None}
 
@@ -353,11 +357,11 @@ async def test_tagged_repositories_the_writer_cannot_read_warn_per_tag(world: _W
     plan = await _plan(_doc(text, namespace="docs", tags=tags))
     (row,) = plan.anchors
     assert (row["state"], row["repo_id"]) == ("fresh", BILLING.repo_id)
-    assert plan.outcome.warnings == []
+    assert plan.outcome.warnings == [_unknown_tag(PRIVATE.repo_id)]
     nothing = await _plan(_doc(text, namespace="docs", tags=tags), reads=_reads())
     assert nothing.outcome.warnings == [
-        AnchorWarning("repository_unknown", f"repo:{BILLING.repo_id}", detail="tag"),
-        AnchorWarning("repository_unknown", f"repo:{PRIVATE.repo_id}", detail="tag"),
+        _unknown_tag(BILLING.repo_id),
+        _unknown_tag(PRIVATE.repo_id),
     ]
 
 
@@ -403,7 +407,8 @@ async def test_a_writer_who_reads_some_scope_repositories_is_answered_only_their
     world: _World,
 ) -> None:
     """Rows a reader of both repositories resolved in one the writer cannot read draw no
-    warning for the writer; those of the one they read still do."""
+    warning for the writer; those of the one they read still do, and the tag of the one
+    they cannot read draws what an unknown one would."""
     text = "---\npaths: [src/gone.py]\n---\n# Guide\n\n<!-- loom:covers #nowhere_found -->\n"
     first = _doc(
         text, namespace="docs", tags=[f"repo:{BILLING.repo_id}", f"repo:{PRIVATE.repo_id}"]
@@ -420,9 +425,12 @@ async def test_a_writer_who_reads_some_scope_repositories_is_answered_only_their
     later = first.model_copy(update={"version": 2})
     at = T0 + timedelta(minutes=1)
     billing = await _plan(later, reads=_reads(BILLING.code_namespace), prior=first, at=at)
-    assert billing.outcome == reader.outcome
+    assert billing.outcome.warnings == [
+        *reader.outcome.warnings,
+        _unknown_tag(PRIVATE.repo_id),
+    ]
     private = await _plan(later, reads=_reads(PRIVATE.code_namespace), prior=first, at=at)
-    assert private.outcome.warnings == []
+    assert private.outcome.warnings == [_unknown_tag(BILLING.repo_id)]
 
 
 @pytest.mark.parametrize("unknown_tag", [False, True])
@@ -430,10 +438,12 @@ async def test_an_anchor_found_in_several_repositories_warns_for_every_kind(
     world: _World, unknown_tag: bool
 ) -> None:
     """A symbol, a file and a glob that two readable scope repositories both hold track
-    nothing, and each says so, also beside a tag no repository answers. A writer who
-    reads only one of them is never told of the other through the reader's rows."""
+    nothing, and each says so, also beside a tag no repository answers, which says so
+    too. A writer who reads only one of them is never told of the other through the
+    reader's rows, only that its tag names no repository they read."""
     world.indexed.add(PRIVATE.code_namespace)
     tags = [f"repo:{BILLING.repo_id}", f"repo:{PRIVATE.repo_id}"]
+    unknown = [_unknown_tag("0a1b2c3d4e")] if unknown_tag else []
     if unknown_tag:
         tags.append("repo:0a1b2c3d4e")
     text = "---\npaths: [src/billing.py, src/**]\n---\n# Guide\n\n<!-- loom:covers #charge -->\n"
@@ -447,12 +457,13 @@ async def test_an_anchor_found_in_several_repositories_warns_for_every_kind(
         ("glob_matches_nothing", "src/billing.py", "ambiguous_repositories"),
         ("glob_matches_nothing", "src/**", "ambiguous_repositories"),
         ("symbol_unresolved", "#charge", "ambiguous_repositories"),
+        *[(w.code, w.declared, w.detail) for w in unknown],
     ]
     world.store(plan)
     retitled = first.model_copy(update={"version": 2, "title": "Billing guide"})
     at = T0 + timedelta(minutes=1)
     one = await _plan(retitled, reads=_reads(BILLING.code_namespace), prior=first, at=at)
-    assert one.outcome.warnings == []
+    assert one.outcome.warnings == [*unknown, _unknown_tag(PRIVATE.repo_id)]  # by repo id
 
 
 async def test_a_writer_who_reads_some_scope_repositories_keeps_the_rows_of_the_others(
@@ -462,7 +473,7 @@ async def test_a_writer_who_reads_some_scope_repositories_keeps_the_rows_of_the_
     as they are when the writer changes their section, never re-anchored at the other
     repository's commit nor moved into it. A declaration found in no repository the
     writer reads is refused, as it may be in the other, and the writer is answered what
-    a repository Loom does not know draws."""
+    a repository Loom does not know draws: a mistyped tag beside a good one says so."""
     world.indexed.add(PRIVATE.code_namespace)
     world.heads[PRIVATE.repo_id] = PRIVATE_HEAD
     world.defs.append(Definition("src/vault.py", "seal", "seal", start_line=1, end_line=4))
@@ -492,12 +503,13 @@ async def test_a_writer_who_reads_some_scope_repositories_keeps_the_rows_of_the_
         PRIVATE.repo_id,
         PRIVATE.code_namespace,
     )
-    assert plan.outcome.warnings == []
+    assert plan.outcome.warnings == [_unknown_tag(PRIVATE.repo_id)]
     world.records.clear()
     world.rows.clear()
     unknown_tags = [f"repo:{BILLING.repo_id}", "repo:0a1b2c3d4e"]
     unknown = _doc(edited, namespace="docs", tags=unknown_tags)
-    assert (await _plan(unknown, reads=_reads(BILLING.code_namespace))).outcome == plan.outcome
+    mistyped = await _plan(unknown, reads=_reads(BILLING.code_namespace))
+    assert mistyped.outcome.warnings == [_unknown_tag("0a1b2c3d4e")]
 
 
 async def test_every_row_a_write_plans_carries_the_writers_actor(world: _World) -> None:

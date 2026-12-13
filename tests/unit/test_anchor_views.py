@@ -3,6 +3,7 @@ only for a caller who reads the repository. CH-free."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import time
 from datetime import UTC, datetime
@@ -189,6 +190,27 @@ async def test_a_reader_who_cannot_be_verified_reads_no_code(
         BILLING.code_namespace: False,
         "": False,
     }
+    assert asked == [BILLING.code_namespace]
+    assert noted == [("knowledge", "code_reader_unverified", BILLING.code_namespace)]
+
+
+async def test_concurrent_callers_share_one_answer_per_code_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The plans of one write wave ask at once: the reach is asked, and an unverified
+    answer noted, once per code namespace."""
+    asked: list[str] = []
+    noted: list[tuple[str, str, object]] = []
+
+    async def reach(org: str, namespace: str, role: object) -> None:
+        asked.append(namespace)
+        await asyncio.sleep(0)  # the others ask while this one waits
+
+    monkeypatch.setattr(code_readers, "row_reach", reach)
+    monkeypatch.setattr(code_readers.degradations, "partial", lambda *note: noted.append(note))
+    readers = code_readers.CodeReaders("acme")
+    answers = await asyncio.gather(*(readers.reads(BILLING.code_namespace) for _ in range(4)))
+    assert answers == [False] * 4
     assert asked == [BILLING.code_namespace]
     assert noted == [("knowledge", "code_reader_unverified", BILLING.code_namespace)]
 

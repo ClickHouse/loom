@@ -135,9 +135,10 @@ The record stores the warnings its live rows draw, whoever resolved them. A writ
 does not read every repository of the scope is answered the warnings an unknown
 repository would draw, on the fast path too, where the write then parses the text and
 reads the rows but still inserts nothing: a row in a repository they cannot read draws
-no warning, and when they read none of the scope's repositories, the rows draw one
-`repository_unknown` per reference, since resolution would refuse them all. A reader's
-commits never reach them through a kept row or a current record. With several
+no warning, and, when the document has anchors, each reference to a repository they do
+not read draws one `repository_unknown`, alike for an unknown and an unreadable one, so a
+mistyped tag beside a good one is told. A reader's commits never reach them through a
+kept row or a current record. With several
 repositories, a writer who reads some is answered the warnings of the rows in those,
 and of the rows this write resolved and placed in no repository (an anchor more than
 one of their repositories holds); a row in no repository that a reader of more

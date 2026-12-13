@@ -224,7 +224,7 @@ async def plan_revision(
     targets = await anchor_targets(org, scope.repo_ids)
     rules = _rules(targets)
     readable = await _readable(targets, writer_reads or worker_reads(org, ns, row, scope))
-    reads_scope = all(rid in readable for rid in scope.repo_ids)
+    reads_scope = not _unread(scope, readable)
     current = _current(org, row, rec, prior=prior, scope=scope, rules=rules, readable=readable)
     if current is not None and reads_scope:
         return _unchanged(row, current, decode_warnings(current["anchor_warnings"]))
@@ -346,7 +346,7 @@ async def _plan_parsed(
         for rid, t in readable.items()
         if t.head
     }
-    refused = [rid for rid in parsed.scope.repo_ids if rid not in readable]
+    refused = _unread(parsed.scope, readable)
     unread = frozenset(targets[rid].repository.code_namespace for rid in refused if rid in targets)
     inp = _plan_input(row, parsed, stored, rec, _anchor_commit(row, heads), writer, unread)
     need = to_resolve(inp)
@@ -509,7 +509,7 @@ class _Resolver:
         self.glob_at = {key: i for i, key in enumerate(globs)}
         self.indexes = indexes
         self.readable = readable
-        self.unread = [rid for rid in parsed.scope.repo_ids if rid not in readable]
+        self.unread = _unread(parsed.scope, readable)
         self.known = known  # repo id -> trunk code namespace, for the configured ones
         self.sections = {s.key: s for s in parsed.sections}
         # section key -> the bare names it anchors as symbols, which its file anchors do
@@ -691,6 +691,11 @@ def _row_warnings(parsed: ParsedDocument, rows: Sequence[AnchorRow]) -> list[Anc
     return found
 
 
+def _unread(scope: RepoScope, readable: Collection[str]) -> list[str]:
+    """The scope's repositories the writer does not read, unknown ones included."""
+    return [rid for rid in scope.repo_ids if rid not in readable]
+
+
 def _unknown_references(scope: RepoScope, refused: Sequence[str]) -> list[AnchorWarning]:
     if scope.via == "frontmatter":
         return [AnchorWarning("repository_unknown", scope.ref, detail="frontmatter")]
@@ -724,8 +729,9 @@ def _answered(
     none. A row in no repository draws its warning only when this write resolved it
     (`resolved`, anchor keys), on the repositories the writer reads: one an earlier
     reader resolved may be ambiguous because of a repository this writer cannot read.
-    When they read none of the scope, the live rows draw one `repository_unknown` per
-    reference, since resolution then refuses every row."""
+    When the document holds live rows, each reference to a repository the writer does
+    not read draws one `repository_unknown`, whether the rows there are refused or kept:
+    a mistyped tag beside a good one is told, and an unreadable one reads the same."""
     read = {t.repository.code_namespace for t in readable.values()}
     live = [r for r in rows if r["tombstoned_at"] is None]
     seen = [
@@ -734,7 +740,7 @@ def _answered(
         if r["code_namespace"] in read or (not r["code_namespace"] and r["anchor_key"] in resolved)
     ]
     scope = parsed.scope
-    unknown = _unknown_references(scope, scope.repo_ids) if live and not readable else []
+    unknown = _unknown_references(scope, _unread(scope, readable)) if live else []
     return _bounded([*parsed.warnings, *_row_warnings(parsed, seen), *unknown])
 
 
