@@ -94,14 +94,6 @@ def names_recheck(request: Any) -> bool:
     )
 
 
-def sets_time(request: Any) -> bool:
-    """Whether a write request sets a recheck time (a date or a cadence), not only clears it."""
-    return not getattr(request, "clear_recheck", False) and (
-        getattr(request, "recheck_at", None) is not None
-        or getattr(request, "recheck_after_seconds", None) is not None
-    )
-
-
 def changes(row: Any, request: Any, now: datetime, *, confirmed: bool) -> bool:
     """Whether the request's recheck fields change what the write stores: `next_columns`
     with them differs from `next_columns` without them and from the row's own columns (a

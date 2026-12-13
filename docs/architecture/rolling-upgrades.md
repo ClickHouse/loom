@@ -4425,11 +4425,14 @@ full stop covers it.
      one keeps both columns (rule 2) and moves neither, so a restatement, a new value or
      a `memory.verify` N-1 serves confirms nothing, and a due row stays due until N
      confirms it. Under the Postgres authority a head is stored as the build that writes
-     it builds it, so N-1's next version of a row would drop both columns: while a live
-     replica runs a build without this migration (`instances.every_live_replica_at`), N
-     refuses a write that sets a recheck time with a 503 and a 30-second retry, and
-     serves one that only clears it. No head holds a time while N-1 serves, so N-1 drops
-     none, and its delivery workers never meet a head with the two columns. N-1 stores
+     it builds it, so N-1's next version of a row would drop both columns, and an N-1
+     delivery worker cannot publish a head that holds them: while a live replica runs a
+     build without this migration (`instances.every_live_replica_at`), N refuses a
+     commit of a current row with a recheck time with a 503 and a 30-second retry,
+     whichever write it is (a set, an update, a restore, an import, a copy), and commits
+     one that only clears a time, a delete and a redaction. On a rollout no head holds a
+     time while N-1 serves, so N-1 drops none, and its delivery workers never meet a
+     current head with the two columns. N-1 stores
      and reuses a `memory.ask` precedent over a row that carries a recheck time, which N
      does neither; with precedents on, N's fast path, which reads no window, can serve
      such a precedent without `recheck_due_keys` for up to
@@ -4446,14 +4449,16 @@ full stop covers it.
      and neither does a restore it writes. A rollback under the ClickHouse authority
      needs no step: N-1 never reads the columns. Under the Postgres authority a rollback
      loses the times N set: N-1's next version of such a row drops both columns from the
-     head, and an N-1 delivery worker cannot publish a head N stored with either column
-     (its insert check refuses the two columns it does not know), so such a delivery
-     parks; once N serves again, retry the parked deliveries
+     head, N refuses to write such a row while N-1 serves, and an N-1 delivery worker
+     cannot publish a head N stored with either column (its insert check refuses the two
+     columns it does not know), so such a delivery parks; once N serves again, retry the
+     parked deliveries
      ([Postgres operations](../operations/postgres.md#what-the-boot-checks)) and set the
      lost times again.
      `tests/unit/test_memory_recheck.py` and `tests/integration/test_memory_recheck.py`
-     check N's side and the refusal, and the mixed-version gate checks that a time N set
-     survives N-1's version write on ClickHouse (`recheck_time_survives`).
+     check N's side, the unit test the refusal too, and the mixed-version gate checks
+     that a time N set survives N-1's version write on ClickHouse
+     (`recheck_time_survives`).
 
 ## What checks them
 

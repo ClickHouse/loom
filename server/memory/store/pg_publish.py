@@ -21,12 +21,15 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from server.core import pg, pg_lease, rmt_carry
+from server.core import instances, pg, pg_lease, rmt_carry
 from server.core.ch_writes import batched_insert_settings
+from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
+from server.core.errors import OverloadedError
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.insights.domain.audit_verify import REQUEUE_EVENT
+from server.memory.domain import recheck
 from server.memory.store import pg_memory, review_gate
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import (
@@ -93,6 +96,28 @@ def _request_id() -> str:
     return request_id_var.get() or ""
 
 
+def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> None:
+    """A build without the recheck columns stores a head as it builds it, so its next
+    version of a row drops the row's recheck time, and its delivery worker cannot publish
+    a head that holds one. While a live replica runs such a build, a commit of a current
+    row with a recheck time is refused (503, retry in 30 s), whichever write it is: a
+    set, an update, a restore, an import, a copy (docs/architecture/rolling-upgrades.md,
+    rule 227). A deleted row or one that is not current is never due, so a delete, a
+    redaction or a retirement is committed."""
+    now = naive_utc_now()
+    timed = any(
+        (r.get("recheck_at") is not None or r.get("recheck_after_seconds"))
+        and r.get("tombstoned_at") is None
+        and recheck.current(r, now)
+        for r in rows
+    )
+    if timed and not instances.every_live_replica_at(recheck.MIGRATION):
+        raise OverloadedError(
+            "not every replica keeps a recheck time yet; retry once the rollout is done",
+            retry_after_s=30,
+        )
+
+
 async def commit(
     rows: Sequence[Mapping[str, Any]],
     *,
@@ -113,6 +138,7 @@ async def commit(
     caller captured go to the caller as `AdmissionMoved`."""
     from server.core import idempotency
 
+    refuse_recheck_before_rollout(rows)
     if _writer is None:
         raise WriterNotWired("no audit writer is wired into this process")
     rid, writer = _request_id(), _writer()

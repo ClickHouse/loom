@@ -774,9 +774,9 @@ class OverloadedError(LoomServerError):
     rule on while a live replica lacks the rule's column (`retry_after_s` 30); a write the
     review rule checks while the namespace's rule cannot be read (`retry_after_s` 1); a
     session erasure while a live replica lacks the session scope (`retry_after_s` 30); a
-    write that sets a recheck time under the Postgres authority while a live replica lacks
-    the recheck columns (`retry_after_s` 30). Safe to resend on an idempotent op, or when
-    it came before the handler ran; `retry_after_s` is the wait."""
+    commit of a current memory row with a recheck time under the Postgres authority while
+    a live replica lacks the recheck columns (`retry_after_s` 30). Safe to resend on an
+    idempotent op, or when it came before the handler ran; `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
     status_code = 503

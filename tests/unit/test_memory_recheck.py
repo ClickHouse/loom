@@ -466,6 +466,42 @@ def test_the_rust_fixture_holds_the_guidance_a_due_hit_is_served_with() -> None:
     assert hit["recheck_due"] is True
     assert hit["use_guidance"] == due.model_dump(mode="json")
     assert MemorySearchOutput.model_validate(fixture).results[0].recheck_due
+    # The closed enums of an SDK generated before recheck times hold every value served.
+    assert hit["use_guidance"]["next_step"] in _STEPS_BEFORE_RECHECK
+    assert set(hit["use_guidance"]["reasons"]) <= _REASONS_BEFORE_RECHECK
+
+
+# The use guidance's steps and reasons as the SDKs generated before recheck times hold
+# them: a value outside these fails the typed response of such a client (the Rust SDK).
+_STEPS_BEFORE_RECHECK = {
+    "inspect_only",
+    "clarify_dispute",
+    "recheck_source",
+    "obtain_review",
+    "validate_lead",
+    "follow_if_applicable",
+}
+_REASONS_BEFORE_RECHECK = {
+    "diagnostic_only",
+    "dispute_unresolved",
+    "source_recheck_needed",
+    "code_recheck_needed",
+    "event_recheck_needed",
+    "review_pending",
+    "review_hash_mismatch",
+    "required_evidence_unknown",
+    "procedure_candidate",
+    "human_review_current",
+    "process_review_current",
+    "no_attestation",
+    "review_unknown",
+    "source_asserted",
+    "source_unchanged",
+    "code_unchanged",
+    "freshness_unknown",
+    "dispute_unknown",
+    "stage_undecided",
+}
 
 
 def test_a_reread_guidance_keeps_the_recheck_state() -> None:
@@ -868,60 +904,71 @@ def test_a_move_onto_a_read_only_key_is_refused_only_when_its_recheck_time_would
     assert mw._guard_existing_row(same, move._destination_input(request, source), "")[0] is True
 
 
+def _timed(**over: Any) -> dict[str, Any]:
+    """A full loom.memory row, current, with a weekly recheck time."""
+    row: dict[str, Any] = dict.fromkeys(MEMORY_PERSISTED_COLS)
+    return {
+        **row,
+        "org": "o",
+        "namespace": "ns",
+        "memory_key": "k",
+        "status": "active",
+        "recheck_at": _NOW + timedelta(days=7),
+        "recheck_after_seconds": _WEEK,
+        **over,
+    }
+
+
 def test_a_recheck_time_waits_under_postgres_for_every_replica_to_keep_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from pathlib import Path
 
-    from server.core import instances, pg
+    from server.core import instances
     from server.core.errors import OverloadedError
+    from server.memory.store import pg_publish
 
     migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
     assert (migrations / f"{recheck.MIGRATION:03d}_memory_recheck.sql").exists()
-    sets = MemorySetInput(
-        org="o", namespace="ns", agent="a", memory_key="k", value="v", recheck_after_seconds=_WEEK
-    )
-    clears = MemorySetInput(
-        org="o", namespace="ns", agent="a", memory_key="k", value="v", clear_recheck=True
-    )
     at = [{"schema_version": recheck.MIGRATION}]
     older = [*at, {"schema_version": recheck.MIGRATION - 1}]
-    monkeypatch.setattr(pg, "enabled", lambda: True)
+    untimed = _timed(recheck_at=None, recheck_after_seconds=0)
+    # Never due, so never dropped from a served row: a delete, a redaction, a retirement.
+    unserved = [
+        _timed(tombstoned_at=_NOW),
+        _timed(redacted_at=_NOW),
+        _timed(status="superseded"),
+    ]
     for fleet in (older, []):  # a fleet not read counts as an older one
         monkeypatch.setattr(instances, "live_rows", lambda fleet=fleet: fleet)
-        with pytest.raises(OverloadedError) as ei:
-            mw.refuse_recheck_before_rollout(sets)
-        assert ei.value.extra["retry_after_s"] == 30
-        # A clear leaves no time for an older build to drop.
-        mw.refuse_recheck_before_rollout(clears)
+        for timed in (_timed(), _timed(recheck_after_seconds=0)):
+            with pytest.raises(OverloadedError) as ei:
+                pg_publish.refuse_recheck_before_rollout([untimed, timed])
+            assert ei.value.extra["retry_after_s"] == 30
+        pg_publish.refuse_recheck_before_rollout([untimed, *unserved])
     monkeypatch.setattr(instances, "live_rows", lambda: at)
-    mw.refuse_recheck_before_rollout(sets)
-    # Under the ClickHouse authority an older build's version carries both columns (rule 2).
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(instances, "live_rows", lambda: older)
-    mw.refuse_recheck_before_rollout(sets)
+    pg_publish.refuse_recheck_before_rollout([_timed()])
 
 
 @pytest.mark.asyncio
-async def test_a_set_and_an_update_that_set_a_recheck_time_are_refused_before_any_read(
+async def test_every_postgres_commit_a_restore_included_waits_for_the_rollout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.core import instances, pg
     from server.core.errors import OverloadedError
+    from server.memory.app import blacklist_guard, snapshot_rows
+    from server.memory.store import pg_publish
+
+    async def _no_policy(rows: Any) -> dict[Any, int]:
+        return {}
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(blacklist_guard, "enforce_rows", _no_policy)
     monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": 1}])
     with pytest.raises(OverloadedError):
-        await mw.handle_memory_set(
-            MemorySetInput(
-                org="o", namespace="ns", agent="a", memory_key="k", value="v", recheck_at=_NOW
-            )
-        )
-    update = MemoryUpdateByIdInput(
-        org="o", memory_id=str(_row().memory_id), recheck_after_seconds=_WEEK
-    )
+        await pg_publish.commit([_timed()])
     with pytest.raises(OverloadedError):
-        await mu._update_live_row(update, _row(), None, op="memory.update_by_id")
+        await snapshot_rows.insert_version_rows([_timed()], ch=None)
 
 
 def test_a_row_that_is_not_current_reads_as_having_no_recheck_time() -> None:
