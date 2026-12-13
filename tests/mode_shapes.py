@@ -467,6 +467,7 @@ P_KEPT: tuple[Kept, ...] = (
                     "corrections.writer/",
                     "knowledge_reports.writer/",
                     "schema_checks.writer/",
+                    "spelling.rebuild/",
                 )
             ],
             *_seq(
@@ -527,6 +528,11 @@ P_KEPT: tuple[Kept, ...] = (
             ),
             *_seq("erasure.store.steps_ledgers.usage_label_namespaces", "memory_usage_events"),
             *_seq("erasure.store.steps_memory._delete_user_spend", "agent_spend_hourly"),
+            *_seq(
+                "erasure.store.steps_memory._fold_spellings_past",
+                "memory_embeddings",
+                "memory_spelling_freq",
+            ),
             *_seq(
                 "erasure.store.steps_memory.erase_blobs_by_user",
                 "blob_uploads",
