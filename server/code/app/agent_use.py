@@ -11,7 +11,6 @@ SCOPE_TOO_LARGE naming how to narrow it, never a partial answer. A report is cac
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import math
 import time
@@ -39,6 +38,7 @@ from server.code.domain.clients import REPORT_CLIENTS
 from server.code.domain.index.repos import RepoConfig, configured_repos
 from server.code.store.index import CodeRepo
 from server.code.store.index.agent_use import ROW_CAP
+from server.core.background import gather_or_cancel
 from server.core.ch import statement_timeout, stops_when_cut
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, error_code
 from server.core.datetimes import utc_now
@@ -215,19 +215,6 @@ def names_digest(names: Iterable[str]) -> str:
     return hashlib.sha256("\x1f".join(sorted(names)).encode()).hexdigest()
 
 
-async def all_of(statements: Sequence[Coroutine[Any, Any, Any]]) -> list[Any]:
-    """The statements' results, in order, run at once. A failed statement stops the
-    others before its own error is raised with its own cause, the one `report_reads`
-    reads."""
-    try:
-        async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(s) for s in statements]
-    except ExceptionGroup as e:
-        first = e.exceptions[0]
-        raise first from first.__cause__  # its own cause, not the group
-    return [t.result() for t in tasks]
-
-
 @dataclass(frozen=True, slots=True)
 class _Read:
     funnel: list[report.FunnelRow]
@@ -246,9 +233,10 @@ async def _zero() -> int:
 
 
 async def _read(q: report.ReportQuery, own: list[str] | None) -> _Read:
-    """Every statement of the report at once (`all_of`); the older plugins' decisions only
-    when the report counts their `unknown` client, and the caller's own rows only when
-    `own` names spellings to look for."""
+    """Every statement of the report at once; the older plugins' decisions only when the
+    report counts their `unknown` client, and the caller's own rows only when `own` names
+    spellings to look for. A failed statement stops the others before its own error is
+    raised, the one `report_reads` reads."""
     repo = CodeRepo()
     statements: tuple[Coroutine[Any, Any, Any], ...] = (  # in `_Read`'s field order
         repo.funnel_rows(q),
@@ -261,7 +249,7 @@ async def _read(q: report.ReportQuery, own: list[str] | None) -> _Read:
         repo.has_rows_before(q),
         repo.has_own_rows(q, own) if own else _zero(),
     )
-    return _Read(*await all_of(statements))
+    return _Read(*await gather_or_cancel(*statements))
 
 
 _EMPTY_READ = _Read([], [], [], [], [], [], 0, 0, 0)

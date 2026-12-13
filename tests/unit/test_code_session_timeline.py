@@ -170,20 +170,17 @@ def test_a_hook_answer_takes_its_strongest_follow_up() -> None:
 
 
 def test_the_agents_call_of_the_named_op_follows_an_answer_within_its_window() -> None:
-    def answered(*calls: tl.CodeCallRow) -> str:
-        answer = ev(
-            T0 + timedelta(milliseconds=500),
-            decision="answered",
-            reason="",
-            answer_tool="code.read",
-        )
+    def answered(*calls: tl.CodeCallRow, at: datetime = T0 + timedelta(milliseconds=500)) -> str:
+        answer = ev(at, decision="answered", reason="", answer_tool="code.read")
         return outcomes(answer, *calls)[answer.event_id]
 
-    # A trace is cut to its second: one in the answer's second may read before it.
+    # The window runs from the answer's second, as the report's does: a trace is cut to its
+    # second, so one in the answer's second may read before it.
     assert answered(call(T0, op="code.read")) == "followed"
     assert answered(call(T0 + timedelta(seconds=600), op="code.read")) == "followed"
     assert answered(call(T0 - timedelta(seconds=1), op="code.read")) == "none"
     assert answered(call(T0 + timedelta(seconds=601), op="code.read")) == "none"
+    assert answered(call(T0 - timedelta(seconds=1), op="code.read"), at=T0) == "none"
     # Another op, a hook's lookup and a worker's pass are no call of the agent's.
     assert answered(call(T0 + timedelta(seconds=3), op="code.symbol")) == "none"
     assert answered(call(T0 + timedelta(seconds=3), op="code.read", origin="hook")) == "none"

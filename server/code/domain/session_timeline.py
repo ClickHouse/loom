@@ -36,9 +36,6 @@ TOUCHED_CAP = 200
 # A run's session is read from an hour before the run began to an hour after it ended.
 # not a setting: a margin for the clocks of the run's client and of the code calls
 RUN_MARGIN = timedelta(hours=1)
-# A trace's time is cut to its second, so a call made in the answer's second can read up
-# to a second before the answer.
-_TRACE_SLACK = timedelta(seconds=1)
 _FOLLOW_WINDOW = timedelta(seconds=OUTCOME_WINDOW_S)
 _LEVEL = {follow: level for level, follow in enumerate(FOLLOWS)}
 # The follow-ups each kind of answer reads: a hook answer's never reads fell_back, an
@@ -56,7 +53,9 @@ class TimelineStep(BaseModel):
     kind: Literal["code_call", "local"] = Field(
         description="code_call: a code op the session called; local: a checked local step."
     )
-    ts: datetime = Field(description="When: whole seconds on a code call, milliseconds else.")
+    ts: datetime = Field(
+        description="When: whole seconds on a code call, milliseconds on a local step."
+    )
     namespace: str = Field(description="The code namespace of the step's row.")
     repo: str = Field(description="The repository label of the namespace.")
     op: str = Field(
@@ -211,9 +210,11 @@ def _order(row: Row) -> tuple[datetime, int, str]:
 
 
 def _followed_in_time(times: Sequence[datetime], answered: datetime) -> bool:
-    """Whether a time of `times` (sorted) is within the outcome window of `answered`."""
-    i = bisect_left(times, answered - _TRACE_SLACK)
-    return i < len(times) and times[i] <= answered + _FOLLOW_WINDOW
+    """Whether a time of `times` (sorted) is within the outcome window of `answered`: from
+    the answer's second, as a trace's time is cut to its second, to the window after it."""
+    start = answered.replace(microsecond=0)
+    i = bisect_left(times, start)
+    return i < len(times) and times[i] <= start + _FOLLOW_WINDOW
 
 
 def _outcomes(rows: Sequence[Row]) -> list[str]:

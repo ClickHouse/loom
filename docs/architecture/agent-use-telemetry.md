@@ -152,8 +152,8 @@ the `follow` enum's values: `re_ran` over `worked_around` over `followed` over `
 `code.session_timeline` applies the same rules to one session's rows in Python
 (`server/code/domain/session_timeline.py`), on the steps it shows: a hook answer takes its
 strongest follow-up event, at least `followed` when the agent itself called the named op
-from a second before the answer to 600 seconds after it, and a code call that is not a
-hook's lookup takes the strongest follow-up naming its trace, `followed` or `fell_back`.
+from the answer's second to 600 seconds after it, and a code call that is not a hook's
+lookup takes the strongest follow-up naming its trace, `followed` or `fell_back`.
 
 **Net tokens saved.** Per answer: the local result it replaced (`tokens`), less the
 answer's size (`answer_tokens`) and the tokens of the reads that followed it up

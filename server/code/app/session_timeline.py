@@ -13,7 +13,7 @@ them reads no table."""
 from __future__ import annotations
 
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Coroutine, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -24,7 +24,7 @@ from server.code.api.models_agent_use import (
     TimelineStep,
 )
 from server.code.app import groups
-from server.code.app.agent_use import all_of, names_digest
+from server.code.app.agent_use import names_digest
 from server.code.app.call_identity import own_actor_spellings
 from server.code.app.common import require_code_intel
 from server.code.app.reach import CodeReach, code_reach
@@ -34,6 +34,7 @@ from server.code.domain import session_timeline as timeline
 from server.code.domain.agent_use_cursor import Offset, decode_offset, encode_offset
 from server.code.domain.index.repos import configured_repos
 from server.code.store.index import CodeRepo
+from server.core.background import gather_or_cancel
 from server.core.datetimes import utc_now
 from server.core.ttl_cache import TtlCache
 from server.memory.app.provenance import label_actor
@@ -172,7 +173,11 @@ async def _session(
         own=tuple(own),
         client=client,
     )
-    events, calls = await all_of((repo.session_events(q), repo.session_traces(q)))
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (
+        repo.session_events(q),
+        repo.session_traces(q),
+    )
+    events, calls = await gather_or_cancel(*reads)
     if not events and not calls:
         return None
     return timeline.merge(events, calls, repo_of), q
@@ -189,17 +194,18 @@ async def _lane(
     """The first LANE_CAP calls of the session's person that named no session, in its span:
     the caller's own calls on any namespace it reads for its own session, the session
     actor's on the namespaces the caller maintains for another person's."""
+    admin_ns = _bounded(reach.admin, q.admin_ns)
     if merged.actor in own:
         actors, namespaces = own, _bounded(reach.readable, q.namespaces)
     else:
-        actors, namespaces = [merged.actor], _bounded(reach.admin, q.admin_ns)
+        actors, namespaces = [merged.actor], admin_ns
     rows = await CodeRepo().unattributed_calls(
         q.org,
         first=span[0],
         last=span[1],
         namespaces=namespaces,
         actors=actors,
-        admin_ns=_bounded(reach.admin, q.admin_ns),
+        admin_ns=admin_ns,
         own=own,
     )
     return [

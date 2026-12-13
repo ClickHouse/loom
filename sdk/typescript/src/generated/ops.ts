@@ -2388,7 +2388,7 @@ export interface CodeSessionTimelineInput {
 export interface TimelineStep {
   /** code_call: a code op the session called; local: a checked local step. */
   kind: "code_call" | "local";
-  /** When: whole seconds on a code call, milliseconds else. */
+  /** When: whole seconds on a code call, milliseconds on a local step. */
   ts: string; // date-time
   /** The code namespace of the step's row. */
   namespace: string;
