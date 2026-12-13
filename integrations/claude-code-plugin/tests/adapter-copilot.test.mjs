@@ -183,6 +183,24 @@ test("the entry started as `PreToolUse copilot` prints the verdict, and Copilot'
   }
 });
 
+test("a Copilot bash issue search is neither asked of the tracker nor judged", async () => {
+  const copy = pluginCopy({
+    "lib/tracker-shunt.mjs":
+      "export async function judgeTracker() { return { action: 'deny', text: 'tracker', events: [] }; }\n",
+    "lib/code-policy.mjs": DENYING_POLICY,
+  });
+  try {
+    const bash = payload("copilot", "bash", CWD);
+    const r = await runEntry(copy.entry, ["PreToolUse", "copilot"], {
+      ...bash,
+      toolArgs: { ...bash.toolArgs, command: 'gh issue list --search "merge hangs"' },
+    });
+    assert.deepEqual([r.status, r.stdout, r.stderr], [0, "{}\n", ""]);
+  } finally {
+    copy.cleanup();
+  }
+});
+
 test("an adapter or policy that throws, and one that never finishes, give Copilot's allow output and exit 0", async () => {
   const cases = [
     [{ "lib/adapters/copilot.mjs": "throw new Error('adapter failed to load');\n" }, false],

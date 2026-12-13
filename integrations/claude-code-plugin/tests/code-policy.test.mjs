@@ -160,7 +160,14 @@ async function inSession(answers, env, fn, entry = {}) {
   }
 }
 
-const base = (dir) => ({ client: "claude-code", session_id: "s1", tool_use_id: "toolu_1", prompt_id: "", cwd: dir });
+const base = (dir) => ({
+  client: "claude-code",
+  session_id: "s1",
+  tool_use_id: "toolu_1",
+  prompt_id: "",
+  cwd: dir,
+  enforce: true,
+});
 const readCall = (dir, rel, range = {}) => ({
   ...base(dir),
   tool: "Read",

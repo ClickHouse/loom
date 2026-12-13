@@ -125,6 +125,7 @@ const call = (dir, session_id) => ({
   tool_use_id: `toolu_${calls}`,
   prompt_id: "",
   cwd: dir,
+  enforce: true,
 });
 
 /** The decision on a whole read of `rel`: "answered" or the reason it runs. */

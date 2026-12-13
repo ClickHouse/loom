@@ -1,4 +1,4 @@
-"""Keep the Codex plugin's copies and the code hook bundle byte-identical to the Claude Code plugin.
+"""Keep the Codex plugin's copies and the code hook bundle byte-identical to their sources.
 
 The two coding-agent plugins differ only in their manifests and hook wiring
 (`hooks/hooks.json`); the hook scripts (`hooks/*.mjs`), the shared library
@@ -172,7 +172,7 @@ def _bundle_pairs() -> list[tuple[Path, Path]]:
 
 
 def _bundle_orphans() -> list[Path]:
-    """Files under the bundle that neither the closure nor its manifest produces."""
+    """Files under the bundle that no closure file, BUNDLE_COPIES entry or manifest produces."""
     produced = {dst for _, dst in _bundle_pairs()} | {BUNDLE / BUNDLE_MANIFEST}
     return [p for p in sorted(BUNDLE.rglob("*")) if p.is_file() and p not in produced]
 

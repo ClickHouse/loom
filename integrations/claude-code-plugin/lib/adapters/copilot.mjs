@@ -6,8 +6,9 @@
 // The payload names no call: the call's id is a digest of the session, the
 // time, the tool and its arguments, which may arrive as a JSON string. The
 // argument names of `view`, `grep` and `rg` are not documented, so those calls
-// are only observed (`enforce: false`), and one with no path or no pattern is
-// not judged. The payload's `cwd` is the session's directory, where a `bash`
+// are only observed (`enforce: false`); a `view` with no path and a `grep` or
+// `rg` with no pattern are not judged, and a search with no path covers the
+// tree. The payload's `cwd` is the session's directory, where a `bash`
 // call with no `shellId` starts a new shell. One that names a `shellId` runs
 // in that earlier shell, which a `cd` may have moved, so it is only observed.
 

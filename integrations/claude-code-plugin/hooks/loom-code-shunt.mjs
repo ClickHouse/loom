@@ -22,9 +22,9 @@
 // Cursor (Grok Build) and Copilot CLI start it as `PreToolUse cursor` /
 // `PreToolUse copilot` before the tools their hook config matches, and as
 // `SessionEnd <client>` when a session ends, which posts the session's events
-// now rather than at the next idle sweep. A shell command with no read,
-// search or issue search in it is not judged: under Claude Code it ends here,
-// before the policy loads.
+// now rather than at the next idle sweep. A shell command with no read or
+// search in it (or, under Claude Code and Codex, an issue search) is not
+// judged: under every client but Codex it ends here, before the policy loads.
 //
 // One call may start several processes: a command that runs two listed
 // programs, or one Claude Code cannot split into subcommands, starts each

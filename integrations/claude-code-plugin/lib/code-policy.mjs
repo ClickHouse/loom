@@ -638,7 +638,7 @@ function judgeToolCall(call) {
  * `ctx.mcpTool` the adapter's name of an op's tool as the model sees it;
  * `ctx.readCaps` the adapter's READ_CAPS, what the client shows of one call
  * of each tool; `ctx.shellPrefix` the adapter's SHELL_PREFIX, which names a
- * shell segment's tool (`Bash:cat`). A call with `enforce: false` is never
+ * shell segment's tool (`Bash:cat`). A call without `enforce: true` is never
  * refused (REFUSAL_UNVERIFIED).
  */
 export async function judge(call, ctx) {
@@ -672,7 +672,7 @@ export async function judge(call, ctx) {
     mcpTool: ctx.mcpTool,
     readCap: ctx.readCaps?.[call.tool] || {},
     shellPrefix: ctx.shellPrefix,
-    enforce: call.enforce !== false,
+    enforce: call.enforce === true,
     state: null,
     localState: () =>
       (local ??= localChanges(repo.root, repo, { deadline: ctx.deadline }).then((s) => (job.state = s))),
@@ -747,7 +747,7 @@ function countLines(abs, size) {
   }
 }
 
-/** Whether `abs` (a read path or a search root) is one file; null when it does not exist. */
+/** Whether the search root at `abs` is one file; null when it does not exist. */
 function isFileAt(abs) {
   try {
     return fs.statSync(abs).isFile();

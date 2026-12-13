@@ -52,6 +52,9 @@ export const DENYING_POLICY =
 export const STALLING_MODULE =
   "setInterval(() => {}, 1000);\n" + "export async function judge() {\n" + "  await new Promise(() => {});\n" + "}\n";
 
+/** A JWT-shaped token whose one claim is `jti: "t"`, the id its spool lines carry. */
+const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
+
 /** Run `entry` with `args` after the script, `input` (an object, sent as
  *  JSON, or text) on stdin. Resolves to {status, stdout, stderr, ms}.
  *  `closeStdout` closes the hook's stdout before it can write. */
@@ -65,7 +68,7 @@ export function runEntry(entry, args, input, { env = {}, closeStdout = false } =
         HOME: home,
         TMPDIR: home,
         LOOM_BASE_URL: "http://127.0.0.1:9",
-        LOOM_API_KEY: "t",
+        LOOM_API_KEY: TOKEN,
         LOOM_SHUNT_REPORT: "off",
         ...env,
       }),
@@ -96,15 +99,33 @@ export const outlineAt = (head) => ({
   as_of: { commit: head },
 });
 
+/** A server on a free local port that records each request in `seen` and
+ *  answers it with `answer(url)` as JSON, `{}` when that is undefined. */
+export async function stubServer(answer) {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      seen.push({ url: req.url, body: raw ? JSON.parse(raw) : {} });
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(answer(req.url) || {}));
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { url: `http://127.0.0.1:${server.address().port}`, seen, close: () => server.close() };
+}
+
 /**
  * A throwaway git checkout (src/a.cpp of 900 lines, src/a.h), its repository
- * entry seeded in a fresh TMPDIR as indexed at HEAD (namespace code-x), and a
- * stub server that answers each path's `answers[path](head)`. The server
- * reads as one without code.hook_events until `takeEvents()`, so the spool
- * keeps every event. `run(args, input)` runs the plugin's entry there;
- * `spooled()` the spool lines ({client, session_id, ev}); `seen` the requests.
+ * entry seeded in a fresh TMPDIR (`tmp`) as indexed at HEAD (namespace
+ * code-x), and a stub server that answers each path's `answers[path](head)`.
+ * The server reads as one without code.hook_events until `takeEvents()`, so
+ * the spool keeps every event. `run(args, input)` runs `entry` (the plugin's
+ * by default) there; `spooled()` the spool lines ({client, session_id,
+ * hook_version, ev}); `seen` the requests.
  */
-export async function indexedSession(answers) {
+export async function indexedSession(answers, { entry = path.join(PLUGIN, "hooks", "loom-code-shunt.mjs") } = {}) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-code-hook-repo-")));
   fs.mkdirSync(path.join(dir, "src"));
   fs.writeFileSync(path.join(dir, "src", "a.cpp"), BIG);
@@ -118,18 +139,8 @@ export async function indexedSession(answers) {
   git("commit", "-qm", "c");
   const head = git("rev-parse", "HEAD");
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-code-hook-tmp-")));
-  const seen = [];
-  const server = http.createServer((req, res) => {
-    let raw = "";
-    req.on("data", (c) => (raw += c));
-    req.on("end", () => {
-      seen.push({ url: req.url, body: raw ? JSON.parse(raw) : {} });
-      res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify(answers[req.url]?.(head) || {}));
-    });
-  });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const url = `http://127.0.0.1:${server.address().port}`;
+  const server = await stubServer((url) => answers[url]?.(head));
+  const { url } = server;
   seedCache(dir, tmp, {
     ts: Date.now(),
     indexed: true,
@@ -139,15 +150,16 @@ export async function indexedSession(answers) {
     prefixes: [],
     asOf: head,
   });
-  placeCache(tmp, url, "t");
+  placeCache(tmp, url, TOKEN);
   const n1 = tmpStatePath("code-events-n1", url, { tmp });
   writeJsonFile(n1, { ts: Date.now() });
   const env = { HOME: tmp, TMPDIR: tmp, LOOM_BASE_URL: url, LOOM_SHUNT_REPORT: "on" };
   return {
     dir,
     head,
-    seen,
-    run: (args, input) => runEntry(path.join(PLUGIN, "hooks", "loom-code-shunt.mjs"), args, input, { env }),
+    tmp,
+    seen: server.seen,
+    run: (args, input) => runEntry(entry, args, input, { env }),
     spooled: () =>
       fs
         .readdirSync(tmp)
