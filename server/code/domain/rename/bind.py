@@ -36,10 +36,12 @@ from server.code.domain.rename.facts import (
 from server.code.domain.rename.index_facts import CALL_EDGE_KINDS, Def, IndexFacts, strong
 from server.code.domain.rename.modules import (
     ModuleSet,
+    Resolved,
+    Resolver,
     names_module,
     names_rooted_module,
     receiver_specs,
-    resolve_spec,
+    resolver,
 )
 from server.code.domain.rename.plan import Edit
 
@@ -203,7 +205,9 @@ class _Plan:
 
     place: Placement
     ix: IndexFacts
+    facts: Mapping[str, FileFacts]
     modules: ModuleSet
+    resolve: Resolver  # the module a specifier names, once per (path, specifier)
     new: str
     target_ids: frozenset[str]
     other_ids: frozenset[str]
@@ -254,7 +258,9 @@ def bind(
     plan = _Plan(
         place=place,
         ix=ix,
+        facts=facts,
         modules=modules,
+        resolve=resolver(ix.includes, ix.roots, ix.indexed),
         new=new,
         target_ids=ix.target_ids(),
         other_ids=ix.other_ids(),
@@ -428,21 +434,32 @@ def _bound(f: _File, i: int, o: Occ) -> Verdict:
 
 def _star(p: _Plan, path: str, ff: FileFacts) -> Verdict:
     """A free name in a file with star imports: the target's when exactly one of them
-    reaches the module set and none reaches an unknown module or another definer."""
-    found = [resolve_spec(path, s, ff.grammar, p.ix.includes, p.ix.roots) for s in ff.star_specs]
-    into = sum(r.path in p.modules.paths for r in found)
-    unknown = any(r.kind != "path" or r.path in p.definers for r in found)
-    if into == 1 and not unknown:
+    reaches the module set and none of the others may supply another binding of it."""
+    found = [p.resolve(path, s, ff.grammar) for s in ff.star_specs]
+    others = [r for r in found if r.path not in p.modules.paths]
+    if len(found) - len(others) == 1 and not any(_may_bind(p, r) for r in others):
         return EDIT, p.new
     return (SITE, "star_import") if found else _OTHER
 
 
+def _may_bind(p: _Plan, r: Resolved) -> bool:
+    """Whether a module outside the set that a star import names may export the old
+    name: an unknown module, another definer, a file not read or not parsed, one that
+    binds the name at module scope, or one with star imports of its own, none of which
+    reaches the set (or the file would be in it)."""
+    ff = p.facts.get(r.path) if r.kind == "path" and r.path not in p.definers else None
+    return (
+        ff is None
+        or ff.status != "ok"
+        or bool(ff.star_specs)
+        or any(v.scope == 0 and v.name == p.place.old for v in ff.variables)
+    )
+
+
 def _into(f: _File, specs: Iterable[str]) -> list[bool]:
     """For each module specifier written in `f`, whether it names a file of the set."""
-    paths, ix = f.plan.modules.paths, f.plan.ix
-    return [
-        resolve_spec(f.path, s, f.ff.grammar, ix.includes, ix.roots).path in paths for s in specs
-    ]
+    p = f.plan
+    return [p.resolve(f.path, s, f.ff.grammar).path in p.modules.paths for s in specs]
 
 
 def _import_spec(f: _File, i: int, o: Occ) -> Verdict:

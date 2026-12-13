@@ -116,7 +116,8 @@ def _star_importers(facts: Mapping[str, FileFacts], ix: IndexFacts, modules: Mod
         for path in modules.paths
         if (ff := facts.get(path)) is not None
         and any(
-            resolve_spec(path, spec, ff.grammar, ix.includes, ix.roots).path in modules.paths
+            resolve_spec(path, spec, ff.grammar, ix.includes, ix.roots, ix.indexed).path
+            in modules.paths
             for spec in ff.star_specs
         )
     }

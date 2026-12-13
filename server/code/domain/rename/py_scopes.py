@@ -20,6 +20,7 @@ from server.code.domain.rename.facts import (
     Binding,
     Role,
     Scope,
+    ScopeInfo,
     ScopeKind,
     TextMatch,
     VarKind,
@@ -76,7 +77,7 @@ _OTHER_TYPES = frozenset(
     " delete_statement global_statement nonlocal_statement type generic_type"
     " type_parameter type_alias_statement binary_operator none splat_pattern"
     " dictionary_splat_pattern comment list_splat dictionary_splat case_pattern"
-    " keyword_pattern".split()
+    " keyword_pattern future_import_statement".split()
 )
 NODE_TYPES = IDENT_TYPES.union(
     SCOPE_KINDS,
@@ -141,8 +142,9 @@ def _evaluates_in(scope: Any, child: Any, *, outside: bool, first_iter: Any) -> 
     return not (first_iter is not None and child == first_iter == clauses[0])
 
 
-def scope_info(node: Any, source: bytes) -> tuple[Any, str, bool, bool, tuple[str, ...], bool]:
-    """(owner name node, receiver, arrow, dynamic, bases, fixture) of a scope node."""
+def scope_info(node: Any, source: bytes) -> ScopeInfo:
+    """What a scope node says about its scope: a class's name and bases, a function's
+    name, method receiver and fixture mark."""
     if node.type == "class_definition":
         supers = node.child_by_field_name("superclasses")
         bases = tuple(
@@ -150,11 +152,14 @@ def scope_info(node: Any, source: bytes) -> tuple[Any, str, bool, bool, tuple[st
             for b in (supers.named_children if supers is not None else ())
             if b.type not in ("keyword_argument", "dictionary_splat", "list_splat", "comment")
         )
-        return node.child_by_field_name("name"), "", False, False, bases, False
+        return ScopeInfo(owner=node.child_by_field_name("name"), bases=bases)
     if node.type == "function_definition":
-        receiver, fixture = _method_receiver(node, source), _fixture(node, source) is not None
-        return node.child_by_field_name("name"), receiver, False, False, (), fixture
-    return None, "", False, False, (), False
+        return ScopeInfo(
+            owner=node.child_by_field_name("name"),
+            receiver=_method_receiver(node, source),
+            fixture=_fixture(node, source) is not None,
+        )
+    return ScopeInfo()
 
 
 def _decorators(fn: Any) -> list[Any]:
@@ -239,8 +244,8 @@ def _dotted_role(dotted: Any, node: Any) -> tuple[Role, VarKind | None]:
         return _decl("import") if first else ("import_spec", None)
     if t == "import_from_statement" and not _is(holder, "module_name", dotted):
         return _decl("from_import")
-    if t in _IMPORTS or t == "relative_import":
-        return "import_spec", None
+    if t in _IMPORTS or t in ("relative_import", "future_import_statement"):
+        return "import_spec", None  # a module path, or a feature `from __future__` turns on
     if t in ("case_pattern", "keyword_pattern") and dotted.named_child_count == 1:
         return _decl("case")  # a bare name in a pattern captures
     return ("ref", None) if first else ("member", None)
@@ -493,10 +498,10 @@ def _string_content(string: Any, source: bytes) -> str:
     return source[start.end_byte : end.start_byte].decode("utf-8", "replace")
 
 
-def literal(node: Any, name: str, source: bytes) -> TextMatch:
-    """What a match that is no identifier token is: inside a string, a comment, or other
-    text. `spec` is the module path before `.<name>` for a dotted string, and the whole
-    content for an annotation string."""
+def literal(node: Any, name: str, source: bytes, start: int) -> TextMatch:
+    """What the match of `name` at byte `start`, which is no identifier token, is: inside
+    a string, a comment, or other text. `spec` is the path before `.<name>` for a dotted
+    string, and the whole content for an annotation string."""
     if node.type == "comment":
         return TextMatch("comment")
     string = node
@@ -514,9 +519,21 @@ def literal(node: Any, name: str, source: bytes) -> TextMatch:
         return TextMatch("string_annotation", call_name, content)
     if content == name:
         return TextMatch("string_exact", call_name)
-    if content.endswith("." + name) and re.fullmatch(r"[\w.]+", content):
-        return TextMatch("string_dotted", call_name, content[: -len(name) - 1])
+    dotted = re.fullmatch(r"[\w.]+", content) is not None
+    if dotted and (prefix := _dotted_prefix(string, name, source, start)):
+        return TextMatch("string_dotted", call_name, prefix)
     return TextMatch("string", call_name)
+
+
+def _dotted_prefix(string: Any, name: str, source: bytes, start: int) -> str:
+    """In a string that is a dotted path, the path before the match at `start` when the
+    match is a whole segment after the first: `pkg.models` of `pkg.models.Foo`, and of
+    `pkg.models.Foo.save`, the method a patch names; '' otherwise."""
+    lo, hi = string.children[0].end_byte, string.children[-1].start_byte
+    before, after = source[lo:start], source[start + len(name.encode()) : hi]
+    if before[-1:] != b"." or after[:1] not in (b"", b"."):
+        return ""
+    return before[:-1].decode("utf-8", "replace")
 
 
 def _decorated_line(string: Any) -> int:
@@ -527,8 +544,8 @@ def _decorated_line(string: Any) -> int:
         node = node.parent
     if node is None or node.type != "decorator":
         return 0
-    fn = node.parent.child_by_field_name("definition")
-    return int(fn.start_point[0]) + 1 if fn.type == "function_definition" else 0
+    fn = node.parent.child_by_field_name("definition")  # None under a syntax error
+    return int(fn.start_point[0]) + 1 if fn is not None and fn.type == "function_definition" else 0
 
 
 def _type_value(string: Any, source: bytes) -> bool:
@@ -605,18 +622,22 @@ def resolve(
     injected or an undefined name). `chain` runs from the lookup scope to the module;
     `find(scope, name, before)` is the variable bound in `scope`, with a binding in
     effect at byte `before` unless it is -1. Class scopes are invisible to the scopes
-    nested in them; a read directly in a class or module body sees only the bindings of
-    the statements before it (LOAD_NAME), and one from a nested scope sees any
-    (LOAD_GLOBAL, closures)."""
+    nested in them. A class body runs when its statement does, so a read in a class or
+    module body, through class bodies only, sees just the bindings of the statements
+    before it (LOAD_NAME); one through a function, a lambda or a comprehension sees any
+    (LOAD_GLOBAL at call time, closures)."""
+    eager = True  # through class bodies only: the read runs with its statement
     for i, s in enumerate(chain):
+        eager = eager and s.kind in ("class", "module")
         if s.kind == "class" and i:
             continue
+        before = at if eager else -1
         how = redirected(s.id, name)
         if how == "global":
-            return find(0, name, -1)
+            return find(0, name, before)
         if how == "nonlocal":
             continue
-        var = find(s.id, name, at if i == 0 and s.kind in ("class", "module") else -1)
+        var = find(s.id, name, before)
         if var >= 0:
             return var
     return -1

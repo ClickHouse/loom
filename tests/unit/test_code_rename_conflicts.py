@@ -43,7 +43,7 @@ def _conflicts(
     ix = replace(ix, **kw)  # type: ignore[arg-type]
     found = place(ix, facts)
     assert found is not None
-    modules = module_set(owner or target.name, {"m.py"}, facts, ix.includes, ix.roots)
+    modules = module_set(owner or target.name, {"m.py"}, facts, ix.includes, ix.roots, ix.indexed)
     sites = bind(found, ix, facts, facts.keys(), {}, modules, new)
     return shadowing(sites, facts, ix, found, new, modules)
 

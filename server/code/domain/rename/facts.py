@@ -147,6 +147,17 @@ class Binding(NamedTuple):
     fixture_name: str = ""  # a pytest fixture's `name=`
 
 
+class ScopeInfo(NamedTuple):
+    """What a scope node says about its scope, as `Scope` holds it."""
+
+    owner: Any = None  # the owner's name node; None for a module, a lambda or a comprehension
+    receiver: str = ""  # a method's first parameter
+    arrow: bool = False  # JS arrow function
+    dynamic: bool = False  # JS: a `with` statement or a direct `eval(` call inside
+    bases: tuple[str, ...] = ()  # a class's bases as written
+    fixture: bool = False  # Python: a function a pytest fixture decorator marks
+
+
 class TextMatch(NamedTuple):
     """What a match that is no identifier token says, as its `Occ` holds it: inside a
     string, a comment or other text."""
@@ -165,9 +176,7 @@ class Language(Protocol):
     @property
     def SCOPE_KINDS(self) -> Mapping[str, ScopeKind]: ...
     def enclosing(self, node: Any) -> Any: ...
-    def scope_info(
-        self, node: Any, source: bytes
-    ) -> tuple[Any, str, bool, bool, tuple[str, ...], bool]: ...
+    def scope_info(self, node: Any, source: bytes) -> ScopeInfo: ...
     def role(self, node: Any) -> tuple[Role, VarKind | None]: ...
     def redirect(self, node: Any) -> str: ...
     def is_call(self, node: Any, role: Role) -> bool: ...
@@ -176,7 +185,7 @@ class Language(Protocol):
     def import_spec(self, node: Any, source: bytes) -> str: ...
     def binding(self, node: Any, kind: VarKind, source: bytes) -> Binding: ...
     def bound_at(self, node: Any, kind: VarKind) -> int: ...
-    def literal(self, node: Any, name: str, source: bytes) -> TextMatch: ...
+    def literal(self, node: Any, name: str, source: bytes, start: int) -> TextMatch: ...
     def star_specs(self, root: Any, source: bytes) -> tuple[str, ...]: ...
     def resolve(
         self,
@@ -289,7 +298,7 @@ class _Walk:
             if node.type in lang.IDENT_TYPES and (node.start_byte, node.end_byte) == (b0, b1):
                 self._token(node, name, bindings_only=bindings_only)
             elif not bindings_only:
-                m = lang.literal(node, name, source)
+                m = lang.literal(node, name, source, b0)
                 self.raws.append(
                     _Raw(
                         b0,
@@ -374,7 +383,8 @@ class _Walk:
         )
 
     def _scope_row(self, i: int, node: Any, parent: int, decl_at: Mapping[int, int]) -> Scope:
-        owner, receiver, arrow, dynamic, bases, fixture = self.lang.scope_info(node, self.source)
+        info = self.lang.scope_info(node, self.source)
+        owner = info.owner
         return Scope(
             id=i,
             kind=self.lang.SCOPE_KINDS[node.type],
@@ -384,11 +394,11 @@ class _Walk:
             line=node.start_point[0] + 1,
             owner="" if owner is None else node_text(owner, self.source),
             owner_decl=-1 if owner is None else decl_at.get(owner.start_byte, -1),
-            receiver=receiver,
-            arrow=arrow,
-            dynamic=dynamic,
-            bases=bases,
-            fixture=fixture,
+            receiver=info.receiver,
+            arrow=info.arrow,
+            dynamic=info.dynamic,
+            bases=info.bases,
+            fixture=info.fixture,
         )
 
     def _bindings(

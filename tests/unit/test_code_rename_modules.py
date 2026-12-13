@@ -41,13 +41,49 @@ pytest.importorskip("tree_sitter_python")
 def test_a_python_spec_resolves_through_the_files_includes(
     path: str, spec: str, present: set[str], expected: Resolved
 ) -> None:
-    assert resolve_spec(path, spec, "python", {path: frozenset(present)}, {}) == expected
+    got = resolve_spec(path, spec, "python", {path: frozenset(present)}, {}, present)
+    assert got == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "spec", "includes", "indexed", "expected"),
+    [
+        # inside a package, an absolute import never names a sibling (`from .json import
+        # CustomEncoder` put `myapp/json.py` in the includes); a script's directory is a root
+        ("myapp/api.py", "json", {"myapp/json.py"}, {"myapp/__init__.py"}, EXTERNAL),
+        ("myapp/api.py", "json", {"myapp/json.py"}, set(), Resolved("path", "myapp/json.py")),
+        # a dotted name read through a package (`import pkg`, then `pkg.models.Foo`) is the
+        # submodule in the package's directory
+        (
+            "app/use.py",
+            "pkg.models",
+            {"pkg/__init__.py"},
+            {"pkg/models.py"},
+            Resolved("path", "pkg/models.py"),
+        ),
+        (
+            "pkg/sub/a.py",
+            "..models.sub",
+            {"pkg/models/__init__.py"},
+            {"pkg/models/sub/__init__.py"},
+            Resolved("path", "pkg/models/sub/__init__.py"),
+        ),
+        # an attribute of a plain module, or what a package binds that is no file
+        ("app/use.py", "pkg.models.Foo", {"pkg/models.py"}, {"pkg/__init__.py"}, EXTERNAL),
+        ("app/use.py", "pkg.config", {"pkg/__init__.py"}, set(), EXTERNAL),
+    ],
+)
+def test_a_python_spec_resolves_against_the_indexed_paths_as_the_ingest_did(
+    path: str, spec: str, includes: set[str], indexed: set[str], expected: Resolved
+) -> None:
+    got = resolve_spec(path, spec, "python", {path: frozenset(includes)}, {}, includes | indexed)
+    assert got == expected
 
 
 def test_a_root_the_importers_manifest_declares_resolves_a_spec() -> None:
     includes = {"app/use.py": frozenset({"lib/python/pkg/m.py"})}
     roots = {"app/use.py": ("lib/python",)}
-    got = resolve_spec("app/use.py", "pkg.m", "python", includes, roots)
+    got = resolve_spec("app/use.py", "pkg.m", "python", includes, roots, includes["app/use.py"])
     assert got == Resolved("path", "lib/python/pkg/m.py")
 
 
@@ -66,6 +102,11 @@ def _facts(files: dict[str, str], *names: str) -> dict[str, FileFacts]:
         tree = parser_for("python").parse(data)
         out[path] = file_facts(path, "blob", "python", data, tree, names)
     return out
+
+
+def _live(facts: dict[str, FileFacts], includes: dict[str, frozenset[str]]) -> frozenset[str]:
+    """The indexed paths: every file read, and every file an include names."""
+    return frozenset(facts).union(includes, *includes.values())
 
 
 def _var(facts: dict[str, FileFacts], path: str, line: int) -> tuple[str, int]:
@@ -97,7 +138,7 @@ def test_the_module_set_grows_through_init_star_imports_and_re_exports() -> None
         "app/c.py": frozenset({"pkg/models.py"}),
     }
     facts = _facts(files, "Foo")
-    got = module_set("Foo", {"pkg/models.py"}, facts, includes, {})
+    got = module_set("Foo", {"pkg/models.py"}, facts, includes, {}, _live(facts, includes))
     assert got.paths == {
         "pkg/models.py",
         "pkg/models.pyi",
@@ -124,14 +165,18 @@ def test_a_re_exporter_without_the_name_is_followed_then_joins_the_set() -> None
         "pkg/sub/__init__.py": frozenset({"pkg/models.py"}),
     }
     facts = _facts(files, "Foo")
-    first = module_set("Foo", {"pkg/models.py"}, facts, includes, {})
+    first = module_set("Foo", {"pkg/models.py"}, facts, includes, {}, _live(facts, includes))
     assert first.follow == ("pkg/__init__.py",) and not first.import_vars
     facts |= _facts({"pkg/__init__.py": "from .sub import *\n"}, "Foo")
-    second = module_set("Foo", {"pkg/models.py"}, facts, includes, {}, {"pkg/__init__.py"})
+    second = module_set(
+        "Foo", {"pkg/models.py"}, facts, includes, {}, _live(facts, includes), {"pkg/__init__.py"}
+    )
     assert second.follow == ("pkg/sub/__init__.py",)  # a barrel chain is followed on
     facts |= _facts({"pkg/sub/__init__.py": "from ..models import *\n"}, "Foo")
     followed = {"pkg/__init__.py", "pkg/sub/__init__.py"}
-    third = module_set("Foo", {"pkg/models.py"}, facts, includes, {}, followed)
+    third = module_set(
+        "Foo", {"pkg/models.py"}, facts, includes, {}, _live(facts, includes), followed
+    )
     assert third.follow == () and third.import_vars == {_var(facts, "app/a.py", 1)}
 
 
@@ -141,9 +186,8 @@ def test_an_alias_import_is_another_name_for_the_target_and_re_exports_nothing()
         "app/a.py": "from pkg.models import Foo as Bar\n",
     }
     facts = _facts(files, "Foo", "Bar")
-    got = module_set(
-        "Foo", {"pkg/models.py"}, facts, {"app/a.py": frozenset({"pkg/models.py"})}, {}
-    )
+    includes = {"app/a.py": frozenset({"pkg/models.py"})}
+    got = module_set("Foo", {"pkg/models.py"}, facts, includes, {}, _live(facts, includes))
     assert got.aliases == {_var(facts, "app/a.py", 1)} and not got.import_vars
     assert "app/a.py" not in got.paths
 
@@ -159,7 +203,7 @@ def test_a_name_imported_from_two_modules_is_the_target_only_when_both_are() -> 
     }
     includes = {"pkg/a.py": frozenset({"pkg/json.py"}), "app/a.py": frozenset({"pkg/json.py"})}
     facts = _facts(files, "dumps")
-    got = module_set("dumps", {"pkg/json.py"}, facts, includes, {})
+    got = module_set("dumps", {"pkg/json.py"}, facts, includes, {}, _live(facts, includes))
     assert got.import_vars == {_var(facts, "pkg/a.py", 2)} and "pkg/a.py" in got.paths
     assert got.unbound_vars == {_var(facts, "app/a.py", 2)}
 
@@ -188,7 +232,7 @@ def test_an_import_through_a_file_whose_own_import_is_unbound_is_unbound() -> No
         "app/d.py": frozenset({"pkg/compat.py", "pkg/mid.py"}),
     }
     facts = _facts(files, "dumps")
-    got = module_set("dumps", {"pkg/json.py"}, facts, includes, {})
+    got = module_set("dumps", {"pkg/json.py"}, facts, includes, {}, _live(facts, includes))
     assert got.paths == {"pkg/json.py", "pkg/json.pyi"} and not got.import_vars
     assert got.unbound_vars == {
         _var(facts, p, line)
@@ -222,7 +266,7 @@ def test_an_import_through_a_barrel_whose_own_import_is_past_the_follow_cap_is_u
     }
     facts = _facts(files, "Foo")
     full = {f"x{i}.py" for i in range(MAX_FOLLOW)}
-    got = module_set("Foo", {"pkg/models.py"}, facts, includes, {}, full)
+    got = module_set("Foo", {"pkg/models.py"}, facts, includes, {}, _live(facts, includes), full)
     own = {_var(facts, "pkg/__init__.py", 1)} if "*" not in barrel else set()
     assert got.follow == () and got.unbound_vars == {_var(facts, "app/a.py", 1), *own}
 
@@ -239,13 +283,15 @@ def test_an_aliased_import_and_a_module_receiver_follow_a_star_barrel() -> None:
         "pkg/__init__.py": frozenset({"pkg/models.py"}),
     }
     facts = _facts(files, "Foo")
-    first = module_set("Foo", {"pkg/models.py"}, facts, includes, {})
+    first = module_set("Foo", {"pkg/models.py"}, facts, includes, {}, _live(facts, includes))
     assert first.follow == ("pkg/__init__.py",) and not first.unbound_sites
     full = {f"x{i}.py" for i in range(MAX_FOLLOW)}
-    capped = module_set("Foo", {"pkg/models.py"}, facts, includes, {}, full)
+    capped = module_set("Foo", {"pkg/models.py"}, facts, includes, {}, _live(facts, includes), full)
     assert capped.unbound_sites == {_site(facts, "app/a.py", 2), _site(facts, "app/b.py", 1)}
     facts |= _facts({"pkg/__init__.py": "from .models import *\n"}, "Foo")
-    second = module_set("Foo", {"pkg/models.py"}, facts, includes, {}, {"pkg/__init__.py"})
+    second = module_set(
+        "Foo", {"pkg/models.py"}, facts, includes, {}, _live(facts, includes), {"pkg/__init__.py"}
+    )
     assert "pkg/__init__.py" in second.paths
     assert second.follow == () and not second.unbound_sites
 
@@ -255,8 +301,10 @@ def test_an_import_past_the_follow_cap_or_unread_is_unbound() -> None:
     includes = {"app/a.py": frozenset({"pkg/__init__.py"})}
     facts = _facts(files, "Foo")
     full = {f"x{i}.py" for i in range(MAX_FOLLOW)}
-    capped = module_set("Foo", {"pkg/models.py"}, facts, includes, {}, full)
-    unread = module_set("Foo", {"pkg/models.py"}, facts, includes, {}, {"pkg/__init__.py"})
+    capped = module_set("Foo", {"pkg/models.py"}, facts, includes, {}, _live(facts, includes), full)
+    unread = module_set(
+        "Foo", {"pkg/models.py"}, facts, includes, {}, _live(facts, includes), {"pkg/__init__.py"}
+    )
     for got in (capped, unread):
         assert got.follow == () and got.unbound_vars == {_var(facts, "app/a.py", 1)}
 
@@ -271,7 +319,9 @@ def test_an_import_through_a_file_that_did_not_parse_is_unbound() -> None:
     facts["pkg/__init__.py"] = failed_facts(
         "pkg/__init__.py", "b", "python", ("Foo",), "parse_failed"
     )
-    got = module_set("Foo", {"pkg/models.py"}, facts, includes, {}, {"pkg/__init__.py"})
+    got = module_set(
+        "Foo", {"pkg/models.py"}, facts, includes, {}, _live(facts, includes), {"pkg/__init__.py"}
+    )
     assert "pkg/__init__.py" not in got.paths and got.follow == ()
     assert got.unbound_vars == {_var(facts, "app/a.py", 1)}
 
@@ -290,7 +340,7 @@ def test_a_star_import_beside_the_files_own_binding_of_the_name_is_unbound() -> 
         "app/b.py": frozenset({"pkg/compat.py"}),
     }
     facts = _facts(files, "Foo")
-    got = module_set("Foo", {"pkg/models.py"}, facts, includes, {})
+    got = module_set("Foo", {"pkg/models.py"}, facts, includes, {}, _live(facts, includes))
     assert got.paths == {"pkg/models.py", "pkg/models.pyi"} and not got.import_vars
     assert got.unbound_vars == {_var(facts, "app/a.py", 1)}
     assert got.unbound_sites == {_site(facts, "app/b.py", 2), _site(facts, "app/b.py", 3)}
@@ -310,6 +360,6 @@ def test_the_module_set_grows_through_a_re_export_chain_of_any_depth() -> None:
     includes[f"{packages[-1]}/__init__.py"] = frozenset({f"{packages[-1]}/m.py"})
     includes["app/a.py"] = frozenset({"pkg/__init__.py"})
     facts = _facts(files, "Foo")
-    got = module_set("Foo", {f"{packages[-1]}/m.py"}, facts, includes, {})
+    got = module_set("Foo", {f"{packages[-1]}/m.py"}, facts, includes, {}, _live(facts, includes))
     assert {f"{p}/__init__.py" for p in packages} <= got.paths
     assert got.import_vars == {_var(facts, "app/a.py", 1)} and not got.unbound_vars

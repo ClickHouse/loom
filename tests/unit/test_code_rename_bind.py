@@ -69,10 +69,12 @@ def _run(
     head = ix.target[0]
     names = (head.name, "Bar", owner) if owner else (head.name, "Bar")
     facts = _parse(files, names)
+    # every file read and every file an include names is indexed
+    ix = replace(ix, indexed=ix.indexed.union(files, ix.includes, *ix.includes.values()))
     found = place(ix, facts)
     assert found is not None
     defined = {ix.family.owner.path} if owner and ix.family else {d.path for d in ix.target}
-    modules = module_set(owner or head.name, defined, facts, ix.includes, ix.roots)
+    modules = module_set(owner or head.name, defined, facts, ix.includes, ix.roots, ix.indexed)
     return _labels(bind(found, ix, facts, facts.keys(), states or {}, modules, "Bar")), found
 
 
@@ -101,8 +103,15 @@ def _use(source: str) -> dict[int, str]:
         ("x.Foo\nFoo = 1\nFoo\n", {}),  # another variable, and a member of another object
         ("from pkg.models import *\nFoo()\n", {2: "edit"}),
         ("from pkg.models import *\nfrom other import *\nFoo()\n", {3: "star_import"}),
+        # a class body runs with its statement, before the module binds its own Foo
+        ("from pkg.models import *\nclass C:\n    kind = Foo\nFoo = 1\n", {3: "edit"}),
         ("Foo()\n", {}),  # free, with no star import to supply it
         ('patch("pkg.models.Foo")\npatch("pkg.other.Foo")\n', {1: "edit", 2: "mention"}),
+        # a patch of the target's method names it through its module
+        (
+            'patch("pkg.models.Foo.save")\npatch("models.Foo.save")\n',
+            {1: "edit", 2: "name_in_string"},
+        ),
         (
             'from pkg.models import Foo\ndef f(x: "Foo", y: "list[Foo]"): pass\n',
             {1: "edit", 2: "annotation_string+edit"},
@@ -165,6 +174,96 @@ def test_a_module_that_only_ends_like_the_targets_is_not_renamed() -> None:
         ("tests/test_api.py", 1): "name_in_string",
         ("tests/test_api.py", 2): "edit",
     }
+
+
+def test_an_absolute_import_inside_a_package_never_names_a_sibling() -> None:
+    # `myapp/json.py` is an include for `from .json import ...`; `json` is the standard
+    # library's, since the ladder reads no package the importer sits in as a root
+    dumps = Def("myapp.json::dumps", "dumps", "function", "myapp/json.py", 1, 1, ("t",))
+    files = {
+        "myapp/__init__.py": "",
+        "myapp/json.py": "def dumps(): pass\nclass CustomEncoder: pass\n",
+        "myapp/api.py": (
+            "import json\nfrom .json import CustomEncoder\njson.dumps(1)\n"
+            "from json import dumps\ndumps()\n"
+        ),
+    }
+    includes = {"myapp/api.py": frozenset({"myapp/json.py"})}
+    labels, _ = _run(files, _ix(dumps, includes=includes))
+    assert labels == {("myapp/json.py", 1): "edit"}
+
+
+THROUGH_PACKAGE = "import pkg\npkg.models.Foo()\npkg.api.Foo()\n"
+
+
+def test_a_module_read_through_a_package_is_its_submodule() -> None:
+    # `import pkg` is the only include; `pkg.models` and `pkg.api` are files of the package
+    files = {
+        "pkg/models.py": MODELS,
+        "pkg/api.py": "from .models import Foo\n",
+        "app/use.py": THROUGH_PACKAGE,
+    }
+    includes = {"app/use.py": frozenset({"pkg/__init__.py"}), "pkg/api.py": frozenset({FOO.path})}
+    labels, _ = _run(files, _ix(FOO, includes=includes))
+    assert labels == {
+        ("pkg/models.py", 1): "edit",
+        ("pkg/api.py", 1): "edit",
+        ("app/use.py", 2): "edit",
+        ("app/use.py", 3): "edit",
+    }
+    # `pkg/api.py` is never read: past the follow cap
+    facts = _parse({"pkg/models.py": MODELS, "app/use.py": THROUGH_PACKAGE}, ("Foo", "Bar"))
+    indexed = frozenset({"pkg/__init__.py", "pkg/api.py", *facts})
+    ix = _ix(FOO, includes=includes, indexed=indexed)
+    found = place(ix, facts)
+    assert found is not None
+    full = {f"x{i}.py" for i in range(MAX_FOLLOW)}
+    modules = module_set("Foo", {FOO.path}, facts, includes, {}, indexed, full)
+    labels = _labels(bind(found, ix, facts, facts.keys(), {}, modules, "Bar"))
+    assert labels == {
+        ("pkg/models.py", 1): "edit",
+        ("app/use.py", 2): "edit",
+        ("app/use.py", 3): "unbound_import",
+    }
+
+
+@pytest.mark.parametrize("barrel", ["from .models import *\n", "from .models import Foo\n"])
+def test_a_star_import_of_a_module_that_may_bind_another_foo_is_left_to_check(
+    barrel: str,
+) -> None:
+    # `pkg2` exports its own Foo, which the later star import binds over the target
+    other = Def("pkg2.models::Foo", "Foo", "class", "pkg2/models.py", 1, 1, ("o",))
+    files = {
+        "pkg/models.py": MODELS,
+        "pkg2/models.py": "class Foo: pass\n",
+        "pkg2/__init__.py": barrel,
+        "app/use.py": "from pkg.models import *\nfrom pkg2 import *\nFoo()\n",
+    }
+    includes = {
+        "app/use.py": frozenset({FOO.path, "pkg2/__init__.py"}),
+        "pkg2/__init__.py": frozenset({"pkg2/models.py"}),
+    }
+    labels, _ = _run(files, _ix(FOO, same_name=(FOO, other), includes=includes))
+    assert labels == {("pkg/models.py", 1): "edit", ("app/use.py", 3): "star_import"}
+
+
+def test_a_second_star_import_is_followed_before_a_free_read_is_renamed() -> None:
+    use = "from pkg.models import *\nfrom pkg.helpers import *\nFoo()\n"
+    facts = _parse({"pkg/models.py": MODELS, "app/use.py": use}, ("Foo", "Bar"))
+    includes = {"app/use.py": frozenset({FOO.path, "pkg/helpers.py"})}
+    ix = _ix(FOO, includes=includes, indexed=frozenset({"pkg/helpers.py", *facts}))
+    found = place(ix, facts)
+    assert found is not None
+    # until pkg.helpers is read, it may export another Foo
+    modules = module_set("Foo", {FOO.path}, facts, includes, {}, ix.indexed)
+    assert modules.follow == ("pkg/helpers.py",)
+    labels = _labels(bind(found, ix, facts, facts.keys(), {}, modules, "Bar"))
+    assert labels == {("pkg/models.py", 1): "edit", ("app/use.py", 3): "star_import"}
+    facts |= _parse({"pkg/helpers.py": "def helper(): pass\n"}, ("Foo", "Bar"))
+    modules = module_set("Foo", {FOO.path}, facts, includes, {}, ix.indexed, {"pkg/helpers.py"})
+    assert modules.follow == ()
+    labels = _labels(bind(found, ix, facts, facts.keys(), {}, modules, "Bar"))
+    assert labels == {("pkg/models.py", 1): "edit", ("app/use.py", 3): "edit"}
 
 
 def test_a_dotted_string_names_a_module_under_a_src_root() -> None:
@@ -289,7 +388,7 @@ def test_an_aliased_import_and_a_module_receiver_reach_the_target_through_a_barr
     found = place(ix, facts)
     assert found is not None
     full = {f"x{i}.py" for i in range(MAX_FOLLOW)}
-    modules = module_set("Foo", {FOO.path}, facts, BARREL, {}, full)
+    modules = module_set("Foo", {FOO.path}, facts, BARREL, {}, frozenset(), full)
     labels = _labels(bind(found, ix, facts, facts.keys(), {}, modules, "Bar"))
     assert labels == {
         ("pkg/models.py", 1): "edit",
@@ -313,7 +412,7 @@ def test_an_import_of_a_barrel_whose_own_import_is_past_the_follow_cap_is_left_t
     found = place(ix, facts)
     assert found is not None
     full = {f"x{i}.py" for i in range(MAX_FOLLOW)}
-    modules = module_set("Foo", {FOO.path}, facts, includes, {}, full)
+    modules = module_set("Foo", {FOO.path}, facts, includes, {}, frozenset(), full)
     assert _labels(bind(found, ix, facts, facts.keys(), {}, modules, "Bar")) == {
         ("pkg/models.py", 1): "edit",
         ("pkg/__init__.py", 1): "unbound_import",
@@ -407,7 +506,7 @@ def test_a_file_that_does_not_parse_cleanly_or_at_all_is_left_to_the_editor() ->
     facts["big.py"] = failed_facts("big.py", "b", "python", ("Foo", "Bar"), "too_large")
     found = place(_ix(FOO), facts)
     assert found is not None
-    modules = module_set("Foo", {FOO.path}, facts, {}, {})
+    modules = module_set("Foo", {FOO.path}, facts, {}, {}, frozenset())
     sites = bind(found, _ix(FOO), facts, facts.keys(), {}, modules, "Bar")
     assert sites.unresolved == [("big.py", 0, "file_too_large")]
 
@@ -423,7 +522,7 @@ def test_a_followed_file_that_did_not_parse_has_nothing_to_rename() -> None:
     ix = _ix(FOO, includes=BARREL)
     found = place(ix, facts)
     assert found is not None
-    modules = module_set("Foo", {FOO.path}, facts, BARREL, {}, {"pkg/__init__.py"})
+    modules = module_set("Foo", {FOO.path}, facts, BARREL, {}, frozenset(), {"pkg/__init__.py"})
     candidates = {"pkg/models.py", "app/use.py"}
     assert _labels(bind(found, ix, facts, candidates, {}, modules, "Bar")) == {
         ("pkg/models.py", 1): "edit",
@@ -736,7 +835,7 @@ def test_a_nested_target_is_renamed_in_its_own_file_only() -> None:
     # another file that could not be read cannot name it either
     facts = _parse(files, ("Foo", "Bar"))
     facts["big.py"] = failed_facts("big.py", "b", "python", ("Foo", "Bar"), "too_large")
-    modules = module_set("Foo", {inner.path}, facts, {}, {})
+    modules = module_set("Foo", {inner.path}, facts, {}, {}, frozenset())
     assert bind(found, _ix(inner), facts, facts.keys(), {}, modules, "Bar").unresolved == []
 
 

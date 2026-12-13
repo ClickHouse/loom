@@ -1,9 +1,11 @@
 """Which import bindings of a name are the rename target. An import's module resolves to
 a repository file with the index's own import ladder, the importer's manifest and
-conftest roots included, run against the file's include edges; an include whose module
-only ends with an absolute specifier, under no root the ladder knows, leaves it unbound,
-since another module of the name may be meant. A binding is the target's when that file
-defines or re-exports the name:
+conftest roots included, run against the file's include edges and the indexed package
+markers of the directories above it, as the ingest ran it; a dotted name read through a
+package (`pkg.models` after `import pkg`) is its indexed submodule. An include whose
+module only ends with an absolute specifier, under no root the ladder knows, leaves it
+unbound, since another module of the name may be meant. A binding is the target's when
+that file defines or re-exports the name:
 the module set, grown to a fixpoint through re-exports and star imports. `from pkg
 import Foo` names the target through `pkg` only: when `pkg/Foo.py` is a submodule, it
 binds that module. Pure.
@@ -20,12 +22,13 @@ from typing import Literal, NamedTuple
 
 from server.code.domain.extract.lang_python import (
     STUB_SCOPE,
+    first_present_candidate,
     join_spec,
+    module_files,
     module_scope,
-    resolve_import_map,
     roots_for,
 )
-from server.code.domain.rename.facts import FileFacts, Variable
+from server.code.domain.rename.facts import RESOLVED, FileFacts, Variable
 from server.code.domain.rename.limits import MAX_FOLLOW
 
 _DOTTED = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
@@ -40,6 +43,8 @@ class Resolved:
 
 EXTERNAL = Resolved("external")  # a package, the standard library
 UNBOUND = Resolved("unbound")
+# (path, module specifier written there, the file's grammar) -> what it names
+Resolver = Callable[[str, str, str], Resolved]
 # (path, file facts, module specifiers written there) -> what each names
 _Resolve = Callable[[str, FileFacts, Iterable[str]], list[Resolved]]
 
@@ -86,18 +91,64 @@ def names_rooted_module(holder: str, path: str, dotted: str, roots: tuple[str, .
     )
 
 
-def _python(path: str, spec: str, present: frozenset[str], roots: tuple[str, ...]) -> Resolved:
-    if hit := resolve_import_map(path, [spec], set(present), roots).get(spec):
+def _python(
+    path: str, spec: str, includes: frozenset[str], roots: tuple[str, ...], indexed: Set[str]
+) -> Resolved:
+    # The ingest's ladder saw every live path, so the indexed package markers above the
+    # importer join its includes: inside a package, `import json` never names a sibling.
+    packages = _packages(path, indexed)
+    present = {*includes, *(f"{d}/__init__.py" for d in packages)}
+    hit = first_present_candidate(path, spec, present, roots) or _submodule(
+        path, spec, present, roots, indexed
+    )
+    if hit:
         return Resolved("path", hit)
     # An include whose module only ends with the spec, under no root the ladder knows,
     # may be another module of that name (`app/utils/json.py` beside the standard
-    # library's `json`), or a root the layout did not declare.
-    if spec.startswith(".") or any(names_module(p, spec) for p in present):
+    # library's `json`), or a root the layout did not declare; one under a package the
+    # importer sits in is neither, since the ladder never reads that package as a root.
+    inside = {f"{d.replace('/', '.')}.{spec}" for d in packages}
+    if spec.startswith(".") or any(
+        names_module(p, spec) and module_name(p) not in inside for p in includes
+    ):
         return UNBOUND
     return EXTERNAL
 
 
-_RESOLVERS: dict[str, Callable[[str, str, frozenset[str], tuple[str, ...]], Resolved]] = {
+def _packages(path: str, indexed: Set[str]) -> list[str]:
+    """The directories above `path` whose `__init__.py` is indexed, nearest first."""
+    out = []
+    d = path.rpartition("/")[0]
+    while d:
+        if f"{d}/__init__.py" in indexed:
+            out.append(d)
+        d = d.rpartition("/")[0]
+    return out
+
+
+def _submodule(
+    path: str, spec: str, present: set[str], roots: tuple[str, ...], indexed: Set[str]
+) -> str:
+    """The indexed file of a dotted name that no include is, read through a package
+    (`pkg.models` after `import pkg`): the interpreter finds a submodule in the
+    directory of its package. The longest prefix the ladder resolves decides: a package
+    maps the rest of the name onto its directory, a plain module holds the rest as
+    attributes ('')."""
+    level = len(spec) - len(spec.lstrip("."))
+    parts = spec[level:].split(".")
+    for k in range(len(parts) - 1, 0, -1):
+        hit = first_present_candidate(path, spec[:level] + ".".join(parts[:k]), present, roots)
+        if not hit:
+            continue
+        stem, _, init = hit.rpartition("/")
+        if init not in ("__init__.py", "__init__.pyi"):
+            return ""
+        files = module_files(f"{stem}/{'/'.join(parts[k:])}")
+        return next((c for c in files if c in indexed), "")
+    return ""
+
+
+_RESOLVERS: dict[str, Callable[[str, str, frozenset[str], tuple[str, ...], Set[str]], Resolved]] = {
     "python": _python
 }
 
@@ -108,10 +159,29 @@ def resolve_spec(
     grammar: str,
     includes: Mapping[str, frozenset[str]],
     roots: Mapping[str, tuple[str, ...]],
+    indexed: Set[str],
 ) -> Resolved:
-    """The file a module specifier written in `path` names, against `path`'s includes and
-    the roots its manifests and conftest files declare."""
-    return _RESOLVERS[grammar](path, spec, includes.get(path, frozenset()), roots.get(path, ()))
+    """The file a module specifier written in `path` names, against `path`'s includes,
+    the roots its manifests and conftest files declare, and the indexed paths."""
+    return _RESOLVERS[grammar](
+        path, spec, includes.get(path, frozenset()), roots.get(path, ()), indexed
+    )
+
+
+def resolver(
+    includes: Mapping[str, frozenset[str]],
+    roots: Mapping[str, tuple[str, ...]],
+    indexed: Set[str],
+) -> Resolver:
+    """`resolve_spec` over one plan's index facts, run once per (path, specifier)."""
+    memo: dict[tuple[str, str], Resolved] = {}
+
+    def resolve(path: str, spec: str, grammar: str) -> Resolved:
+        if (got := memo.get((path, spec))) is None:
+            got = memo[path, spec] = resolve_spec(path, spec, grammar, includes, roots, indexed)
+        return got
+
+    return resolve
 
 
 def receiver_specs(v: Variable, receiver: str) -> list[str]:
@@ -148,11 +218,12 @@ def module_set(
     facts: Mapping[str, FileFacts],
     includes: Mapping[str, frozenset[str]],
     roots: Mapping[str, tuple[str, ...]],
+    indexed: Set[str],
     followed: Set[str] = frozenset(),
 ) -> ModuleSet:
     """The files that define or re-export `name` (from `def_paths` and their stub twins),
     and the import variables, in any scope, whose every import names one of them. Imports
-    resolve against `includes` and `roots` (`resolve_spec`). `facts` holds the parsed
+    resolve against `includes`, `roots` and `indexed` (`resolve_spec`). `facts` holds the parsed
     candidates and the files followed so far (`followed`, read or not); an import whose
     file is not in `facts` asks for it in `follow`, up to MAX_FOLLOW files a plan, and is
     unbound past that. Rounds run until one adds no file: the sets only grow, so there
@@ -164,9 +235,10 @@ def module_set(
     reexports: set[tuple[str, int]] = set()
     shadowed: set[str] = set()
     parsed = [(path, ff) for path, ff in sorted(facts.items()) if ff.status == "ok"]
+    resolve = resolver(includes, roots, indexed)
 
     def resolved(path: str, ff: FileFacts, specs: Iterable[str]) -> list[Resolved]:
-        return [resolve_spec(path, s, ff.grammar, includes, roots) for s in specs]
+        return [resolve(path, s, ff.grammar) for s in specs]
 
     grown = True
     while grown:
@@ -258,8 +330,10 @@ def _pending(
     import of the name is unbound, or a star import of it names a lost file or one the
     import cannot be traced through. An aliased import's module and a module receiver's
     wait or are unbound the same way. A star import's module is followed too: a chain
-    of barrels re-exports through files without the name. `parsed` holds the files of
-    `facts` that parsed, by path."""
+    of barrels re-exports through files without the name, and a file of the set that
+    reads the name free gets it from one of its star imports only when the others
+    export no other binding of it (`bind`). `parsed` holds the files of `facts` that
+    parsed, by path."""
     unbound: set[tuple[str, int]] = set()
     sites: set[tuple[str, int]] = set()
     follow: dict[str, None] = {}
@@ -299,7 +373,11 @@ def _pending(
     stars: list[tuple[str, list[Resolved]]] = []
     for path, ff in parsed:
         found = resolved(path, ff, ff.star_specs)
-        if path in paths or not found:
+        if not found:
+            continue
+        if path in paths:
+            if any(o.name == name and o.var < 0 and o.role in RESOLVED for o in ff.occs):
+                reading(found)
             continue
         if reading(found) == "lost" or any(r.kind == "unbound" for r in found):
             lost.add(path)

@@ -103,6 +103,18 @@ def _occs(source: str, name: str = "Foo") -> list[tuple[int, int, str, str]]:
                 (5, 8, "ref", "class:C"),
             ],
         ),
+        # a class body runs with its statement, nested class bodies too, so it reads the
+        # module's bindings made before it; a method reads any, as it runs when called
+        (
+            "from m import *\nclass C:\n    x = Foo\n    class D:\n        y = Foo\n"
+            "    def f(self):\n        return Foo\nFoo = 1\n",
+            [
+                (3, 8, "ref", "free"),
+                (5, 12, "ref", "free"),
+                (7, 15, "ref", "module:"),
+                (8, 0, "decl", "module:"),
+            ],
+        ),
         # a statement's own reads run before its binding takes effect
         (
             "Foo = 1\nclass C:\n    Foo = Foo\n",
@@ -237,6 +249,27 @@ def test_strings_name_the_name_by_where_they_stand() -> None:
         (8, "string", "", "", 0),
         (8, "comment", "", "", 0),
     ]
+
+
+def test_a_dotted_string_holds_the_path_before_the_segment_the_name_is() -> None:
+    ff = _facts('patch("pkg.models.Foo.save")\nx = "Foo.save"\ny = "pkg.Foo.Foo"\n', "Foo")
+    assert [(o.line, o.col, o.role, o.spec) for o in ff.occs] == [
+        (1, 18, "string_dotted", "pkg.models"),  # a patch of the class's method
+        (2, 5, "string", ""),  # no path before the name
+        (3, 9, "string_dotted", "pkg"),
+        (3, 13, "string_dotted", "pkg.Foo"),
+    ]
+
+
+def test_a_fixture_mark_on_a_definition_that_does_not_parse_has_no_line() -> None:
+    ff = _facts('@pytest.mark.usefixtures("db")\nclass (:\n', "db")
+    assert ff.has_error
+    assert [(o.role, o.mark_line) for o in ff.occs] == [("fixture_mark", 0)]
+
+
+def test_a_future_feature_is_no_read_of_a_name() -> None:
+    ff = _facts("from __future__ import annotations\nfrom m import *\nannotations\n", "annotations")
+    assert [(o.line, o.role, o.var) for o in ff.occs] == [(1, "import_spec", -1), (3, "ref", -1)]
 
 
 def test_a_string_in_literal_or_in_annotated_metadata_is_a_value() -> None:

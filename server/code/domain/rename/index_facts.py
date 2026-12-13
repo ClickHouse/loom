@@ -60,7 +60,9 @@ class IndexFacts:
     # path -> the roots its manifests and conftest files declare, where its absolute
     # imports may start (`py_layouts.Layout.roots_for`)
     roots: Mapping[str, tuple[str, ...]]
-    indexed: frozenset[str]  # paths with a live code_files row
+    # paths with a live code_files row: imports resolve against them as the ingest's
+    # ladder does, for the package markers above a file and a package's submodules
+    indexed: frozenset[str]
     scip_stale: frozenset[str]  # files whose compiler-tier rows predate their blob
     family: Family | None
     causes: tuple[str, ...]  # plan causes the reads met: edges_capped, name_too_common
