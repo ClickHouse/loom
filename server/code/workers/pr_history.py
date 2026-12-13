@@ -22,6 +22,7 @@ from typing import Any
 from server.core import org_registry
 from server.core.datetimes import naive_utc_now
 from server.core.errors import caller_text
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import log_pass_errors, record_pass
@@ -33,9 +34,12 @@ _BUDGET_FRACTION = 0.75
 # The history walk's state, this process's: the worker runs under one lease, so a
 # restart or a lease handover can spend one more hour's share once.
 _walked: list[tuple[float, int]] = []  # (when, PRs read)
-_walk_failed: dict[tuple[str, str], float] = {}  # (org, namespace) -> when GitHub failed it
 _searched: dict[str, float] = {}  # token -> when its last search request went out
 _HOUR_S = 3600.0  # not a setting: the share and the back-off after a GitHub error are hourly
+# (org, namespace) whose walk GitHub failed within the hour.
+_walk_failed: TtlCache[tuple[str, str], bool] = TtlCache(
+    _HOUR_S, name="code.pr_walk_failed", maxsize=10_000
+)
 # GitHub's search API allows 30 requests a minute; 2.5 s apart leaves room for another reader.
 _SEARCH_GAP_S = 2.5  # not a setting: GitHub's search limit sets it
 
@@ -163,7 +167,7 @@ async def _backfill_windows(
             limited.add(cfg.github_token)
             result.note = f"{cfg.label} backfill: {step.error}"
         elif step.error is not None:
-            _walk_failed[(cfg.org, cfg.namespace)] = time.monotonic()
+            _walk_failed.put((cfg.org, cfg.namespace), True)
             logger.warning(
                 "code_pr_history: %s backfill stopped at %s: %s",
                 cfg.label,
@@ -186,8 +190,7 @@ async def _walkable(cfg: Any, limited: set[str]) -> bool:
 
     if cfg.pr_source != "github" or not cfg.github_token or cfg.github_token in limited:
         return False  # the anonymous 60 requests an hour belong to the sync
-    failed = _walk_failed.get((cfg.org, cfg.namespace))
-    if failed is not None and time.monotonic() - failed < _HOUR_S:
+    if (cfg.org, cfg.namespace) in _walk_failed:
         return False  # a day GitHub fails is read again an hour later, not every pass
     return not await erasing.being_erased(cfg.org, cfg.namespace)
 

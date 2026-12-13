@@ -18,6 +18,10 @@ from tests.unit.test_connected_source_authority import _KEY
 from tests.unit.test_connected_source_operations import _World
 
 
+def _worker_marked(row):
+    return row.kind == "mcp" or row.credential_mode == "worker"
+
+
 class _RestoreWorld(_World):
     """Historical row/lease/Keeper/provider I/O; connection retirement stays real."""
 
@@ -30,8 +34,13 @@ class _RestoreWorld(_World):
         self.source_history = [self.source]
         monkeypatch.setattr(accounts.store, "_default_client", lambda: self)
         from server.knowledge.app import crawl_restore
+        from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+
+        async def no_worker_owners(**kwargs):
+            return []  # Postgres holds no worker row in this connection-only world.
 
         monkeypatch.setattr(crawl_restore, "get_client", lambda: self)
+        monkeypatch.setattr(worker_accounts, "owner_identities", no_worker_owners)
 
     async def put(self, row, **kwargs):
         await super().put(row, **kwargs)
@@ -56,9 +65,19 @@ class _RestoreWorld(_World):
                 {key: asdict(row)[key] for key in ("org", "subject", "kind", "connection_id")}
                 for row in self.account_history
             ]
+        if "FROM loom.knowledge_sources" in query and "GROUP BY org, connection_id" in query:
+            # The worker inventory: every worker-marked row but an assignment.
+            assert "FINAL" not in query
+            return [
+                {"org": row.org, "connection_id": row.connection_id, "unreadable": 0}
+                for row in self.source_history
+                if _worker_marked(row)
+                and not (row.credential_mode == "worker" and not row.owner_subject)
+            ]
         if "FROM loom.knowledge_sources" in query and "DISTINCT" in query:
             assert "FINAL" not in query
-            rows = self.source_history
+            # The native listings leave a worker-marked row out.
+            rows = [row for row in self.source_history if not _worker_marked(row)]
             if "namespace" not in query.split("FROM", 1)[0]:
                 return [{"namespace": row.namespace} for row in rows]
             return [
@@ -78,13 +97,6 @@ class _RestoreWorld(_World):
     async def query_one(self, query, params=None, **kwargs):
         if "FROM loom.worker_status" in query:
             return {"n": 0}
-        if query.startswith("SELECT 1 AS present FROM loom.knowledge_sources"):
-            assert "FINAL" not in query and "LIMIT 1" in query
-            if any(
-                row.kind == "mcp" or row.credential_mode == "worker" for row in self.source_history
-            ):
-                return {"present": 1}
-            return None
         if "SELECT count() AS n FROM loom.connected_accounts" in query:
             if params is None:
                 return {"n": len(self.account_history)}
@@ -114,8 +126,9 @@ class _RestoreWorld(_World):
                 ]
             return {"n": len(rows)}
         if "SELECT count() AS n FROM loom.knowledge_sources" in query:
-            assert "FINAL" not in query
-            return {"n": len(self.source_history)}
+            # The native censuses: a worker-marked row is the worker step's.
+            assert "FINAL" not in query and "credential_mode = 'connected' AND " in query
+            return {"n": sum(1 for row in self.source_history if not _worker_marked(row))}
         return await super().query_one(query, params, **kwargs)
 
     async def execute(self, query, *, params, **kwargs):
@@ -136,7 +149,10 @@ class _RestoreWorld(_World):
 
     async def handle(self, request):
         if request.url.host == "oauth2.googleapis.com" and request.url.path == "/revoke":
-            assert not self.rows and not self.source_history
+            # Every native row is gone before the provider is asked; a worker row is
+            # not this cleanup's.
+            assert not self.rows
+            assert all(_worker_marked(row) for row in self.source_history)
             assert not any(self.holders.values())
             self.revokes.append(request)
             return httpx.Response(200)

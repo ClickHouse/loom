@@ -1,10 +1,14 @@
 """A document write a delete overtook, against a real store: once the write has
-returned, a search of the deleted address finds nothing and none of its chunks is live."""
+returned, a search of the deleted address finds nothing and none of its chunks is live.
+Every write of a source holds its claim, so only a write that takes none (one of a build
+a release behind, during a rolling upgrade) can be overtaken: the write here takes none."""
 
 from __future__ import annotations
 
 import sys
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
+from server.core import leases  # noqa: E402
 from server.core.ch import get_client  # noqa: E402
 from server.knowledge.api.models_knowledge import (  # noqa: E402
     KnowledgeAddInput,
@@ -46,6 +51,12 @@ def _deleted(ch_client: Any, ns: str, uri: str) -> bool:
         parameters={"org": ORG, "ns": ns, "uri": uri},
     ).result_rows
     return bool(rows[0][0])
+
+
+@asynccontextmanager
+async def _no_claim(names: list[str], **_: Any) -> AsyncIterator[bool]:
+    """A claim that holds nothing: the write in this process takes none."""
+    yield True
 
 
 async def _write(op: str, ns: str, uri: str) -> None:
@@ -83,6 +94,7 @@ async def test_a_search_finds_nothing_of_a_document_deleted_while_it_was_written
             return await insert_chunks(rows, **kw)
 
         monkeypatch.setattr(knowledge_repo, "insert_chunks", deleted_before)
+        monkeypatch.setattr(leases, "holding_all", _no_claim)
         client = get_client()
         await client.connect()
         try:

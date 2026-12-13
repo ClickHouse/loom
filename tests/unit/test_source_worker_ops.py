@@ -72,6 +72,7 @@ from server.observability.budget_shape import current_budget_shape
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.principals import acting_as, principal
+from tests.unit.source_claims_fake import FakeLeases
 
 ORG = "acme"
 WORKER = "sa:fleet:scout"
@@ -232,6 +233,7 @@ class _World:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     fake = _World()
+    FakeLeases.install(monkeypatch)  # source claims in memory, wherever the world is used
 
     class Lease:
         def __init__(self, name: str, *, ttl_s: float, holder: str, **_: Any) -> None:

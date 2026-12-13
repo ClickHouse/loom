@@ -44,8 +44,8 @@ export function rttCachePath(tmpdir, serverUrl) {
  *  runs once per cache window, so it gets its own bound — long enough for a
  *  listing the server takes 1–2 s to build plus a remote round trip — where
  *  the per-tool-call hooks keep the 3 s default. `LOOM_SHUNT_RESOLVE_TIMEOUT_MS`.
- *  Here, beside the other bounds, because the code hook's entry reads it
- *  before it loads any module that could fail or hang. */
+ *  The code hook gives code.repos at most 2 s of it (LOOKUP_BOUND_MS,
+ *  lib/code-policy.mjs). */
 export const DEFAULT_RESOLVE_TIMEOUT_MS = 8000;
 
 export function resolveTimeoutMs(env = process.env) {

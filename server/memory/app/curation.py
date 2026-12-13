@@ -77,6 +77,7 @@ from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.provenance import CURATED_DOC_UNNAMED
 from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
 from server.memory.domain.sensitivity import listed_text, value_reads_high
+from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store.history import HistoryTarget, HistoryVersion
@@ -430,6 +431,20 @@ def _history_below(input: MemoryHistoryInput) -> int | None:
     return int(extra)
 
 
+def _served_sha256(r: HistoryVersion) -> str:
+    """The hash of the value the version serves: what memory.get answers for it as the
+    head, and what a required suite's results for a restore of it are recorded under.
+    Under ClickHouse an object is served as its JSON column renders it (`SERVED_VALUE`),
+    without a null member or an empty object, with a whole float as an integer and a
+    dotted key nested, so the hash of the stored text can differ. Under Postgres a head
+    serves its stored text, and the history's JSON column is ClickHouse's copy, which is
+    not what it serves."""
+    from server.core import pg
+
+    column = "" if pg.enabled() else r.value_json
+    return served_hash({"value": r.value, "value_json": column})
+
+
 def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
     import server.memory.store as memory_repo
 
@@ -451,7 +466,7 @@ def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
         tombstoned_at=r.tombstoned_at,
         redacted_at=guard.redacted_at(r),
         redaction_reason=guard.redaction_reason(r),
-        content_sha256=_content_sha256_of_stored(r.value) if r.value and not withheld else "",
+        content_sha256=_served_sha256(r) if r.value and not withheld else "",
         withheld="refused" if guard.refused(r) else None,
         actor=r.actor,
         source_class=r.source_class,

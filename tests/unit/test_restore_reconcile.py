@@ -61,14 +61,21 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(knowledge_reconcile, "dataset_sources_lost", no_lost)
 
     # These cases isolate memory and erasure replay participants; their restored
-    # store contains no connected accounts or crawl sources.
-    from server.knowledge.app import connected_restore, crawl_restore
+    # store contains no connected accounts or crawl sources, and Postgres holds no
+    # worker row.
+    from server.knowledge.app import connected_restore, crawl_restore, worker_restore
+    from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
 
     async def no_private_sources(*a: Any, **k: Any) -> None:
         pass
 
+    async def no_owners(**k: Any) -> list[tuple[str, str]]:
+        return []
+
+    monkeypatch.setattr(worker_restore, "restore_all", no_private_sources)
     monkeypatch.setattr(connected_restore, "restore_all", no_private_sources)
     monkeypatch.setattr(crawl_restore, "restore_all", no_private_sources)
+    monkeypatch.setattr(worker_accounts, "owner_identities", no_owners)
 
 
 @pytest.fixture(autouse=True)
@@ -137,16 +144,19 @@ def test_a_republished_head_owes_its_document_or_the_retirement_below_it() -> No
 
 
 class _CH:
-    def __init__(self, live: int = 0, worker_history: bool | None = False) -> None:
-        # worker_history None: the history read fails.
-        self.live, self.worker_history = live, worker_history
+    def __init__(self, live: int = 0, worker_rows: list[dict[str, Any]] | None = None) -> None:
+        # worker_rows: what the worker inventory answers, which leaves assignments out.
+        self.live, self.worker_rows = live, worker_rows or []
+        self.unread = False  # the inventory read fails
         self.params: Any = None
 
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        assert "FROM loom.knowledge_sources" in sql and "GROUP BY org, connection_id" in sql
+        if self.unread:
+            raise ConnectionError("clickhouse unreachable: secret-marker")
+        return self.worker_rows
+
     async def query_one(self, sql: str, params: Any = None) -> dict[str, int] | None:
-        if sql.startswith("SELECT 1 AS present FROM loom.knowledge_sources"):
-            if self.worker_history is None:
-                raise ConnectionError("clickhouse unreachable: secret-marker")
-            return {"present": 1} if self.worker_history else None
         assert "worker_status" in sql
         self.params = params
         return {"n": self.live}
@@ -443,7 +453,7 @@ def test_a_step_that_stops_the_run_is_still_timed(
 ) -> None:
     _timed_steps(monkeypatch, ManualClock(t=100.0))
 
-    async def failing(ch: Any, *, apply: bool) -> None:
+    async def failing(ch: Any, *, apply: bool, restored: str) -> None:
         raise ValueError("a stored value")
 
     monkeypatch.setattr(cli_restore, "_restore_private_sources", failing)
@@ -528,17 +538,22 @@ def test_a_failed_entry_prints_its_type_and_code_never_its_message(
     assert "secret-marker" not in err
 
 
+# A worker row that names an owner and a connection no account row can match.
+_UNVERIFIABLE = [{"org": "o", "connection_id": "secret-marker", "unreadable": 2}]
+
+
 @pytest.mark.parametrize("live", [False, True])
-@pytest.mark.parametrize("history", [True, None])
+@pytest.mark.parametrize("history", ["unverifiable", "unread"])
 @pytest.mark.parametrize("apply", [False, True])
 def test_worker_source_history_refuses_before_anything_is_held(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     apply: bool,
-    history: bool | None,
+    history: str,
     live: bool,
 ) -> None:
-    """Held history refuses, and so does a history read that fails, on one line."""
+    """After a ClickHouse restore a worker row no account can vouch for refuses, and so
+    does an inventory read that fails, on one line that quotes no stored value."""
     from server.memory.app import restore_reconcile
 
     async def forbidden(*a: Any, **k: Any) -> Any:
@@ -547,13 +562,78 @@ def test_worker_source_history_refuses_before_anything_is_held(
     monkeypatch.setattr(replay, "completed_since", forbidden)
     monkeypatch.setattr(restore_reconcile, "hold", forbidden)
     monkeypatch.setattr(cli_restore, "_restore_private_sources", forbidden)
-    ch = _CH(worker_history=history)
+    ch = _CH(worker_rows=_UNVERIFIABLE)
+    ch.unread = history == "unread"
     rc = asyncio.run(
         cli_restore.reconcile("clickhouse", _now(), apply=apply, live=live, ch=ch, steps=[])
     )
     assert rc == 2
     err = capsys.readouterr().err
-    assert "source worker history" in err and "secret-marker" not in err
+    assert "secret-marker" not in err and len(err.splitlines()) == 1
+    if history == "unread":
+        assert "source worker history could not be verified" in err
+    else:
+        assert "2 source worker rows name no owner or no worker account" in err
+
+
+def test_a_postgres_restore_does_not_read_the_registry_for_a_refusal() -> None:
+    """The ClickHouse registry is live after a Postgres restore: a row that refuses a
+    ClickHouse restore, and a registry that cannot be read, refuse nothing."""
+    ch = _CH(worker_rows=_UNVERIFIABLE)
+    ch.unread = True
+    assert asyncio.run(cli_restore._refusal("postgres", _now(), live=True, ch=ch)) == ""
+
+
+def test_a_deployment_whose_worker_rows_are_all_assignments_reconciles(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An assignment names no owner, so no owner's deletion can have removed it: the
+    inventory leaves it out and the reconcile goes on to its listing."""
+    from server.memory.app import restore_reconcile
+
+    async def none(*a: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(replay, "completed_since", none)
+    monkeypatch.setattr(replay, "still_open", none)
+    monkeypatch.setattr(restore_reconcile, "redactions_lost_by", none)
+    rc = asyncio.run(
+        cli_restore.reconcile("clickhouse", _now(), apply=False, live=True, ch=_CH(), steps=[])
+    )
+    assert rc == 0
+    assert "erasures completed since, to run again: 0" in capsys.readouterr().out
+
+
+def test_an_unread_account_table_refuses_a_clickhouse_restore(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Postgres is the record of which accounts are gone: unread, nothing is verified."""
+    from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+
+    async def unread(org: str, connections: Any) -> list[str]:
+        raise ConnectionError("postgres unreachable: secret-marker")
+
+    monkeypatch.setattr(worker_accounts, "absent_accounts", unread)
+    named = [{"org": "o", "connection_id": "8f14e45f-ceea-467f-a0e6-2b1f3c9d0a11", "unreadable": 0}]
+    why = asyncio.run(
+        cli_restore._refusal("clickhouse", _now(), live=True, ch=_CH(worker_rows=named))
+    )
+    assert why == "source worker history could not be verified"
+
+
+def test_an_unread_account_table_refuses_a_postgres_restore(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The owners whose rows a deletion removed are read from Postgres: unread, nothing
+    says whose rows to delete again, and the refusal carries no part of the failure."""
+    from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+
+    async def unread() -> list[tuple[str, str]]:
+        raise ConnectionError("postgres unreachable: secret-marker")
+
+    monkeypatch.setattr(worker_accounts, "owner_identities", unread)
+    why = asyncio.run(cli_restore._refusal("postgres", _now(), live=True, ch=_CH()))
+    assert why == "source worker history could not be verified"
 
 
 @pytest.mark.parametrize("raised", ["refusal", "store", "unavailable"])
@@ -566,8 +646,8 @@ def test_a_dry_run_reports_a_private_source_failure_without_a_traceback(
     async def none(*a: Any) -> list[Any]:
         return []
 
-    async def failing(ch: Any, *, apply: bool) -> None:
-        assert not apply
+    async def failing(ch: Any, *, apply: bool, restored: str) -> None:
+        assert not apply and restored == "clickhouse"
         if raised == "refusal":
             # Connected restore's own refusal when a worker ran recently.
             raise RestoreRefused(await connected_restore.offline_refusal(_CH(live=1)))
@@ -609,8 +689,8 @@ def test_apply_reports_a_private_source_failure_and_holds_publication(
     async def zero(*a: Any, **k: Any) -> int:
         return 0
 
-    async def failing(ch: Any, *, apply: bool) -> None:
-        assert apply
+    async def failing(ch: Any, *, apply: bool, restored: str) -> None:
+        assert apply and restored == "clickhouse"
         if raised == "refusal":
             raise RestoreRefused(await connected_restore.offline_refusal(_CH(live=1)))
         raise ValueError("a stored value: secret-marker")

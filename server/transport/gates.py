@@ -131,7 +131,9 @@ class Target:
     an op that skips the namespace check or names none). `named_namespace`:
     the namespace the request itself names — the rate limiter's namespace
     tier keys on it, so a call that names none never draws a plane's shared
-    bucket. `register_namespace`: the namespace a first write registers."""
+    bucket. `register_namespace`: the namespace the call acts in, named or the
+    plane's default, authorized or not (the reserved-name refusal, the policy
+    gate and the ledger read it; a first write registers `namespace`)."""
 
     org: str | None
     namespace: str | None
@@ -508,10 +510,10 @@ def _note_admitted(target: Target) -> None:
 async def admitted(op: Operation, auth: AuthInfo | None, target: Target, *, transport: str) -> None:
     """What an admitted call leaves, once `authorize` and the namespace rate tier pass: one
     `namespace.restricted_access` audit row when the target is restricted, then the
-    first-write registration of the namespace the request names (best-effort, so an
-    unauthorized or rate-limited write registers nothing; it reads `register_namespace`,
-    which is set even for an op that skips the namespace check). Nothing with auth off. Both
-    are waits the op's budget does not price (`request_work.gate_wait`)."""
+    first-write registration of the namespace `authorize` checked (best-effort, so an
+    unauthorized or rate-limited write registers nothing; an op that skips the namespace
+    check registers nothing here, its handler authorizes what it names). Nothing with auth
+    off. Both are waits the op's budget does not price (`request_work.gate_wait`)."""
     if auth is None:
         return
     from server.identity.app.namespace_autoregister import maybe_autoregister
@@ -521,7 +523,7 @@ async def admitted(op: Operation, auth: AuthInfo | None, target: Target, *, tran
         await note_restricted_access(
             auth, op=op.name, org=target.org, namespace=target.namespace, transport=transport
         )
-        await maybe_autoregister(op, org=target.org, namespace=target.register_namespace, auth=auth)
+        await maybe_autoregister(op, org=target.org, namespace=target.namespace, auth=auth)
 
 
 async def policy(

@@ -580,12 +580,12 @@ def _facets_ride_symbols(
     facets: list[Any] | None = None,
 ) -> bool:
     """Which files carry facet rows: SQL tests, shell files with islands on, host files
-    with host islands on, and any TypeScript / JavaScript or Python file that serves a
-    route or reads the environment; a Python file with a command, a decorator or an
-    async def."""
+    with host islands on, any TypeScript / JavaScript or Python file that serves a route
+    or reads the environment, and a C# or PHP file that serves a route; a Python file
+    with a command, a decorator or an async def."""
     if is_sql or (pf.lang == "shell" and _shell_islands_on()):
         return True
-    if pf.lang in TS_LANGS or pf.lang in ("python", "config"):
+    if pf.lang in TS_LANGS or pf.lang in ("python", "config", "csharp", "php"):
         # A file that serves a route, reads the environment, declares an entry point or
         # is a notebook carries those facts whatever its SQL islands hold
         if any(getattr(f, "kind", "") in _FILE_FACT_KINDS for f in facets or []):

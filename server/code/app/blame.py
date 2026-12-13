@@ -79,8 +79,11 @@ _WIDE: TtlCache[tuple[str, str], tuple[str, br.WindowGraph]] = TtlCache(
     math.inf, name="code.blame_wide", maxsize=4
 )
 # One build per (git_dir, base) at a time: concurrent ranges of one bisect (same
-# base, same parent) wait for the first instead of each walking history.
-_WIDE_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+# base, same parent) wait for the first instead of each walking history. A lock dropped
+# while held lets one more build start beside it.
+_WIDE_LOCKS: TtlCache[tuple[str, str], asyncio.Lock] = TtlCache(
+    math.inf, name="code.blame_wide_locks", maxsize=1024
+)
 
 
 def reset_cache_for_tests() -> None:
@@ -334,7 +337,10 @@ async def _graph(git_dir: str, w: Window) -> br.WindowGraph:
     if hit is not None:
         return hit
     wide_key = (git_dir, w.base_sha)
-    lock = _WIDE_LOCKS.setdefault(wide_key, asyncio.Lock())
+    lock = _WIDE_LOCKS.get(wide_key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _WIDE_LOCKS.put(wide_key, lock)
     async with lock:
         hit = _CACHE.get(key)
         if hit is None:

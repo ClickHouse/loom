@@ -1,6 +1,8 @@
 """code.callers / code.callees: one hop over the edge graph from the resolved
-seeds, with dispatch widening, candidate blocks and the coverage notes of the answer.
-`graph_seeds` and `graph_walk` are the walk itself, which code.diagram draws too.
+seeds, with dispatch widening, candidate blocks and the coverage notes of the answer,
+and for code.callers the cross-repository leg (`server/code/app/cross_repo.py`).
+`graph_seeds` and `graph_walk` are the walk itself, which code.diagram draws too, with
+no leg.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.code.api.models_symbol import CodeCallersInput, CodeCallersOutput, CodeEdgeWire
+from server.code.app import cross_repo
 from server.code.app.candidates import callee_candidates, caller_candidates
 from server.code.app.common import (
     answer_args,
@@ -62,8 +65,12 @@ from server.settings import settings
 
 
 @reads_post_image
-async def handle_code_callers(input: CodeCallersInput) -> CodeCallersOutput:
-    return await _graph_hop(input, direction="callers")
+async def handle_code_callers(
+    input: CodeCallersInput, *, check_unsearched: bool = True
+) -> CodeCallersOutput:
+    """code.callers. `check_unsearched=False` (code.symbol's lead block, whose compact entry
+    carries no cause) runs no check for the groups not searched."""
+    return await _graph_hop(input, direction="callers", check_unsearched=check_unsearched)
 
 
 async def handle_code_callees(input: CodeCallersInput) -> CodeCallersOutput:
@@ -76,11 +83,33 @@ def _hop_started() -> float:
     return time.monotonic()
 
 
-async def _graph_hop(input: CodeCallersInput, *, direction: str) -> CodeCallersOutput:
+async def _graph_hop(
+    input: CodeCallersInput, *, direction: str, check_unsearched: bool = True
+) -> CodeCallersOutput:
     require_code_intel()
     started = _hop_started()  # code.callers records its stages too
 
     org, ns = resolve_code_identity(input.org, input.namespace)
+    side = await cross_repo.side_for(
+        input.repo_group, org, ns, op=f"code.{direction}", check_unsearched=check_unsearched
+    )
+    try:
+        return await _hop(input, org, ns, side, started, direction=direction)
+    finally:
+        side.cancel()
+
+
+async def _hop(
+    input: CodeCallersInput,
+    org: str,
+    ns: str,
+    side: cross_repo.Side,
+    started: float,
+    *,
+    direction: str,
+) -> CodeCallersOutput:
+    """The hop once its cross-repository side is known, which `_graph_hop` cancels on
+    every exit."""
     repo = CodeRepo()
     route = f"graph_{direction}"
     query = input.name or input.symbol_id
@@ -125,16 +154,35 @@ async def _graph_hop(input: CodeCallersInput, *, direction: str) -> CodeCallersO
         raise NotFoundError(_not_found(input, overlay))
     if distinct := ambiguous_seeds(seeds):
         return _ambiguous_refusal(input, route, distinct, _trace)
+    side.start(repo, org, ns, seeds)
     walk = await graph_walk(repo, org, ns, input, direction=direction, seeds=seeds, overlay=overlay)
     edges_out, env = walk.edges, walk.env
+    walk_causes = list(env.causes)  # the trace's reason: the walk's, not the leg's
     widen, min_conf = _widening(input)
+    # the candidate sites never read `env`: they run while the leg finishes
+    cross, candidate_block = await asyncio.gather(
+        side.merge(env),
+        _spanned_candidates(
+            repo,
+            org,
+            ns,
+            seeds,
+            edges_out,
+            direction=direction,
+            max_nodes=input.max_nodes,
+            virtual=bool(walk.via_for),
+            min_confidence=min_conf,
+        )
+        if widen
+        else _no_candidates(),
+    )
     trace_run_id = _trace(
         ids=_far_ends(edges_out, direction),
         paths=list(dict.fromkeys(e.path for e in edges_out)),
         rows=edges_out,
         abstain=not edges_out,
         # why the walk is empty, and the knobs it ran under
-        reason=("" if edges_out else (",".join(env.causes) or "no_edges_from_seeds")),
+        reason=("" if edges_out else (",".join(walk_causes) or "no_edges_from_seeds")),
         args=answer_args(
             input,
             "depth",
@@ -142,6 +190,7 @@ async def _graph_hop(input: CodeCallersInput, *, direction: str) -> CodeCallersO
             "min_confidence",
             "pr_number",
             "edge_kinds",
+            "repo_group",
             include_ambiguous=widen,
             candidate_min_confidence=min_conf,
         ),
@@ -161,21 +210,6 @@ async def _graph_hop(input: CodeCallersInput, *, direction: str) -> CodeCallersO
         retrieval_risk="abstain" if not edges_out else risk_for(edges_out),
         consumer=input.consumer,
     )
-    candidate_block = (
-        await _spanned_candidates(
-            repo,
-            org,
-            ns,
-            seeds,
-            edges_out,
-            direction=direction,
-            max_nodes=input.max_nodes,
-            virtual=bool(walk.via_for),
-            min_confidence=min_conf,
-        )
-        if widen
-        else None
-    )
     return CodeCallersOutput(
         edges=edges_out,
         seed_symbols=[str(r["qualified_name"]) for r in seeds],
@@ -189,6 +223,7 @@ async def _graph_hop(input: CodeCallersInput, *, direction: str) -> CodeCallersO
         resolved_by=resolved_by_of(seeds),
         **_env_fields(env),
         **(overlay.disclosure() if overlay is not None else {}),
+        cross_repo=cross,
         trace_run_id=trace_run_id,
     )
 
@@ -437,6 +472,11 @@ async def _spanned_candidates(
         )
         span_attrs(sp, results=block.returned)
     return block
+
+
+async def _no_candidates() -> None:
+    """The candidate-sites block of a walk that is not widened: none."""
+    return None
 
 
 async def _floor_reads(

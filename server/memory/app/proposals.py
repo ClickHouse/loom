@@ -42,6 +42,7 @@ from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import hash_text
 from server.core.repo_base import query_all_sliced
+from server.core.ttl_cache import TtlCache
 from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subjects
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.knowledge.app import suite_checks
@@ -139,7 +140,11 @@ def _gate(decision: Decision, decider: Decider) -> None:
         raise _forbidden(_DECIDE_REFUSED)
 
 
-_POLICY_CACHE: dict[tuple[str, str], tuple[float, ProposalPolicy]] = {}
+# (org, namespace) -> (read's start, its policy); the reader checks the start against the
+# live TTL too.
+_POLICY_CACHE: TtlCache[tuple[str, str], tuple[float, ProposalPolicy]] = TtlCache(
+    lambda: settings.memory_proposals_policy_ttl_s, name="memory.proposal_policies", maxsize=50_000
+)
 
 
 async def policy_for(
@@ -169,7 +174,7 @@ async def policy_for(
         log.warning("proposals: policy read failed for %s/%s: %s", org, namespace, e)
         return ProposalPolicy()
     policy = parse_policy((row or {}).get("proposal_policy"))
-    _POLICY_CACHE[key] = (now, policy)
+    _POLICY_CACHE.put(key, (now, policy), started=now)
     return policy
 
 
@@ -592,9 +597,9 @@ async def _picked(
     `ambiguous`.
 
     One strong read locates every head of the keys in `status` under every identity with
-    no value; only the picked rows are read whole. A key with no such row is answered
-    from its newest row: `not_found`, or `not_proposed` (`not_rejected` for a reopen)
-    with the status that row holds."""
+    no value; only the picked rows are read whole. A key with no such row, or whose
+    located version another write replaced before the whole read, is answered from its
+    newest row (`_not_pending`)."""
     import server.memory.store as memory_repo
 
     cap = settings.memory_proposals_scan_cap
@@ -623,9 +628,8 @@ async def _picked(
             chosen[key] = named
     whole = await memory_repo.whole_rows(org, namespace, list(chosen.values()), ch=ch)
     for key, named in chosen.items():
-        row = whole.get(str(named["memory_id"]))
-        # A row gone between the two reads was rewritten: the reviewer reads it again.
-        out[key] = row if row is not None else _undecided(key, triage.CHANGED, status=status)
+        if (row := whole.get(str(named["memory_id"]))) is not None:
+            out[key] = row
     missing = [k for k in keys if k not in out]
     if missing:
         out.update(await _not_pending(org, namespace, missing, want=status, ch=ch))
@@ -635,7 +639,10 @@ async def _picked(
 async def _not_pending(
     org: str, namespace: str, keys: list[str], *, want: str, ch: Any
 ) -> dict[str, Any]:
-    """The result for each key that holds no row in `want`, from the key's newest row."""
+    """The result for each key that held no row in `want` when the heads were located, or
+    whose located version another write replaced before the whole read, from the key's
+    newest live row: `not_found` without one, `changed` for a row in `want`, else
+    `not_proposed` (`not_rejected` for a reopen), each with that row's status and id."""
     import server.memory.store as memory_repo
 
     ident = memory_repo.Identity(
@@ -654,7 +661,8 @@ async def _not_pending(
                 key, False, "", triage.REASONS[triage.NOT_FOUND], triage.NOT_FOUND
             )
         elif status == want:
-            # In `want` since the heads were located: nobody read this text.
+            # In `want` since the heads were located, or rewritten since and still in it:
+            # nobody read this text.
             out[key] = _undecided(key, triage.CHANGED, row, status=want)
         elif want == REJECTED:
             out[key] = DecideResult(

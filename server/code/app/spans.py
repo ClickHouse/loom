@@ -60,6 +60,9 @@ CODE_SPAN_KEYS: frozenset[str] = frozenset(
         "fanout",
         "fanout_dropped",  # namespaces fanned out / dropped
         "group_members",  # the members of a repository group a read ran on
+        "cross_repo_keys",  # contract keys the cross-repository leg matched on
+        "cross_repo_rows",  # sites it returned
+        "cross_repo_ms",  # how long it ran
         "lead_unread",  # the lead block's legs that did not answer, `leg:why`
         "at_dropped",  # test files a read at an older commit left out
     }

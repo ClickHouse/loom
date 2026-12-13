@@ -74,8 +74,6 @@ def _include(
 async def _metadata(
     ch: Any, owner: Owner | None = None
 ) -> tuple[list[Registration], list[KnowledgeSource]]:
-    if owner is None and await source_store.worker_history_exists(ch=ch):
-        raise RestoreRefused("worker source history requires worker-aware restore")
     keys = await account_store.restore_keys(owner=owner, ch=ch)
     sources = await source_store.connected_history(owner=owner, ch=ch)
     for source in sources:

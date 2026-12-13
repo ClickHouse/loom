@@ -328,10 +328,10 @@ class Backfill:
         self.queue_reads: list[Any] = []
         self.queue: list[tuple[list[Any], list[Any]]] = []
 
-        async def link_cursor(name: str) -> str:
+        async def link_cursor(name: str, *, namespace: str) -> str:
             return self.cursors.get(name, "")
 
-        async def set_link_cursor(name: str, value: str) -> None:
+        async def set_link_cursor(name: str, value: str, *, namespace: str) -> None:
             self.cursors[name] = value
 
         async def backfill_page(after: Any, limit: int, cns: Any) -> Any:

@@ -279,7 +279,6 @@ _BODIES: dict[str, Bodies] = {
 _REFRESH_READS = frozenset(
     statement_shape(f"{sql} FORMAT Native")
     for sql in (
-        "SELECT filename FROM loom._migrations FINAL",
         "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version",
         "SELECT org, namespace, webhook_id, url, secret_ref, events, created_at, is_deleted,"
         " version FROM loom.memory_webhooks FINAL WHERE is_deleted = 0"

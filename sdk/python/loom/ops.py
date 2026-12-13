@@ -76,6 +76,7 @@ OpName = Literal[
     "code.first_build",
     "code.grep",
     "code.history",
+    "code.hook_events",
     "code.impact",
     "code.index_errors",
     "code.index_status",
@@ -564,6 +565,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.first_build",
     "code.grep",
     "code.history",
+    "code.hook_events",
     "code.impact",
     "code.index_errors",
     "code.index_status",
@@ -1414,6 +1416,18 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         True,
+    ),
+    "code.hook_events": OpSpec(
+        "code.hook_events",
+        "CodeHookEventsInput",
+        "CodeHookEventsBody",
+        "CodeHookEventsOutput",
+        True,
+        "viewer",
+        "stable",
+        300,
+        False,
+        False,
     ),
     "code.impact": OpSpec(
         "code.impact",
@@ -2866,7 +2880,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "stable",
-        50,
+        115,
         False,
         False,
     ),
@@ -3046,7 +3060,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "experimental",
-        100,
+        165,
         True,
         False,
     ),
@@ -3866,7 +3880,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "experimental",
-        100,
+        165,
         False,
         False,
     ),
@@ -7576,6 +7590,7 @@ class CodeCallersInput(TypedDict, total=False):
     candidate_min_confidence: NotRequired[Optional[float]]
     pr_number: NotRequired[int]
     edge_kinds: NotRequired[list[str]]
+    repo_group: NotRequired[str]
 
 
 class CodeCallersBody(TypedDict, total=False):
@@ -7599,6 +7614,7 @@ class CodeCallersBody(TypedDict, total=False):
     candidate_min_confidence: NotRequired[Optional[float]]
     pr_number: NotRequired[int]
     edge_kinds: NotRequired[list[str]]
+    repo_group: NotRequired[str]
 
 
 class CodeCallersOutput(TypedDict, total=False):
@@ -7623,6 +7639,7 @@ class CodeCallersOutput(TypedDict, total=False):
     causes: NotRequired[list[str]]
     by_hop_counts: NotRequired[dict[str, int]]
     candidate_sites: NotRequired[Optional["CodeCandidateSitesWire"]]
+    cross_repo: NotRequired[Optional["CrossRepoBlock"]]
     trace_run_id: NotRequired[str]
 
 
@@ -7784,6 +7801,28 @@ class CodeCandidateSiteWire(TypedDict, total=False):
     confidence: Required[float]
     disposition: Required[str]
     candidates: NotRequired[int]
+
+
+class CrossRepoBlock(TypedDict, total=False):
+    "Callers in the repository group's other members, found through contract facts."
+
+    rows: Required[list["CrossRepoRow"]]
+    per_member: Required[dict[str, int]]
+    truncated: Required[bool]
+    epistemic: NotRequired[Literal["lower_bound"]]
+    causes: Required[list[str]]
+    keys: NotRequired[int]
+    note: NotRequired[str]
+
+
+class CrossRepoRow(TypedDict, total=False):
+    namespace: Required[str]
+    repo: Required[str]
+    site: Required[str]
+    line_text: Required[str]
+    match: Required[Literal["http_route", "idl", "package_export"]]
+    key: Required[str]
+    hint: Required[str]
 
 
 class CodeChangedPathsInput(TypedDict, total=False):
@@ -8690,6 +8729,40 @@ class CodeHistoryOutput(TypedDict, total=False):
     trace_run_id: NotRequired[str]
 
 
+class CodeHookEventsInput(TypedDict, total=False):
+    "Record what a code hook decided about the local reads and searches of one session."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    session_id: Required[str]
+    client: NotRequired[str]
+    hook_version: NotRequired[str]
+    events: Required[list[dict[str, Any]]]
+
+
+class CodeHookEventsBody(TypedDict, total=False):
+    "Record what a code hook decided about the local reads and searches of one session."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    session_id: NotRequired[str]
+    client: NotRequired[str]
+    hook_version: NotRequired[str]
+    events: Required[list[dict[str, Any]]]
+
+
+class CodeHookEventsOutput(TypedDict, total=False):
+    recorded: Required[int]
+    dropped: Required[int]
+    dropped_reasons: NotRequired[dict[str, int]]
+
+
 class CodeImpactInput(TypedDict, total=False):
     "Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast"
 
@@ -8716,6 +8789,7 @@ class CodeImpactInput(TypedDict, total=False):
     pr_number: NotRequired[int]
     new_side_sha: NotRequired[str]
     touched_ids: NotRequired[bool]
+    repo_group: NotRequired[str]
 
 
 class CodeImpactBody(TypedDict, total=False):
@@ -8744,6 +8818,7 @@ class CodeImpactBody(TypedDict, total=False):
     pr_number: NotRequired[int]
     new_side_sha: NotRequired[str]
     touched_ids: NotRequired[bool]
+    repo_group: NotRequired[str]
 
 
 class CodeImpactOutput(TypedDict, total=False):
@@ -8763,6 +8838,7 @@ class CodeImpactOutput(TypedDict, total=False):
     ambiguous_calls: NotRequired[int]
     epistemic: NotRequired[str]
     causes: NotRequired[list[str]]
+    cross_repo: NotRequired[Optional["CrossRepoBlock"]]
     by_hop_counts: NotRequired[dict[str, int]]
     truncated: NotRequired[bool]
     resolved_by: NotRequired[str]
@@ -10954,6 +11030,7 @@ class ContextPackInput(TypedDict, total=False):
     include_decisions: NotRequired[bool]
     reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
+    scoped_ended_since: NotRequired[Optional[str]]
 
 
 class ContextPackBody(TypedDict, total=False):
@@ -11004,6 +11081,7 @@ class ContextPackBody(TypedDict, total=False):
     include_decisions: NotRequired[bool]
     reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
+    scoped_ended_since: NotRequired[Optional[str]]
 
 
 class ContextPackOutput(TypedDict, total=False):
@@ -11025,6 +11103,7 @@ class ContextPackOutput(TypedDict, total=False):
     procedure_keys_withheld: NotRequired[list[str]]
     partial: NotRequired[bool]
     partial_reason: NotRequired[str]
+    scoped_ended: NotRequired[Optional["ScopedEnded"]]
 
 
 class ContextBlock(TypedDict, total=False):
@@ -11043,6 +11122,11 @@ class ContextUseGuidance(TypedDict, total=False):
     citation: Required[str]
     item_index: Required[int]
     use_guidance: Required["UseGuidance"]
+
+
+class ScopedEnded(TypedDict, total=False):
+    count: NotRequired[int]
+    keys: NotRequired[list[str]]
 
 
 class ConversationAppendInput(TypedDict, total=False):
@@ -13734,6 +13818,10 @@ class KnowledgeAddBody(TypedDict, total=False):
 
 
 class KnowledgeAddOutput(TypedDict, total=False):
+    outcome: NotRequired[Optional[Literal["published", "unchanged", "deleted", "updated"]]]
+    revision: NotRequired[Optional[int]]
+    written: NotRequired[Optional[bool]]
+    conflict: NotRequired[bool]
     doc_id: Required[str]
     chunks_created: Required[int]
     embedding_model: Required[str]
@@ -13781,6 +13869,7 @@ class KnowledgeBulkAddOutput(TypedDict, total=False):
     written: Required[list["KnowledgeBulkEntryResult"]]
     unchanged: NotRequired[list[str]]
     skipped_checks_required: NotRequired[list["DocumentChecksHeld"]]
+    outcomes: NotRequired[Optional[list["KnowledgeBulkEntryOutcome"]]]
     embedding_model: Required[str]
     embedding_dim: Required[int]
 
@@ -13802,6 +13891,20 @@ class DocumentChecksHeld(TypedDict, total=False):
     failed: NotRequired[Optional[int]]
     unavailable: NotRequired[Optional[int]]
     content_sha256: NotRequired[str]
+
+
+class KnowledgeBulkEntryOutcome(TypedDict, total=False):
+    source_uri: Required[str]
+    outcome: Required[Literal["published", "unchanged", "refused"]]
+    revision: Required[int]
+    written: Required[bool]
+    conflict: NotRequired[bool]
+    refused: NotRequired[Optional["KnowledgeEntryRefusal"]]
+
+
+class KnowledgeEntryRefusal(TypedDict, total=False):
+    code: Required[str]
+    reason: NotRequired[str]
 
 
 class KnowledgeBulkDeleteInput(TypedDict, total=False):
@@ -14512,6 +14615,10 @@ class KnowledgeDeleteBody(TypedDict, total=False):
 
 
 class KnowledgeDeleteOutput(TypedDict, total=False):
+    outcome: NotRequired[Optional[Literal["published", "unchanged", "deleted", "updated"]]]
+    revision: NotRequired[Optional[int]]
+    written: NotRequired[Optional[bool]]
+    conflict: NotRequired[bool]
     deleted: Required[bool]
     chunks_tombstoned: Required[int]
 
@@ -17734,6 +17841,10 @@ class KnowledgeUpdateMetadataBody(TypedDict, total=False):
 
 
 class KnowledgeUpdateMetadataOutput(TypedDict, total=False):
+    outcome: NotRequired[Optional[Literal["published", "unchanged", "deleted", "updated"]]]
+    revision: NotRequired[Optional[int]]
+    written: NotRequired[Optional[bool]]
+    conflict: NotRequired[bool]
     updated: Required[bool]
     title: NotRequired[str]
     description: NotRequired[str]
@@ -17784,6 +17895,10 @@ class KnowledgeUpsertBody(TypedDict, total=False):
 
 
 class KnowledgeUpsertOutput(TypedDict, total=False):
+    outcome: NotRequired[Optional[Literal["published", "unchanged", "deleted", "updated"]]]
+    revision: NotRequired[Optional[int]]
+    written: NotRequired[Optional[bool]]
+    conflict: NotRequired[bool]
     doc_id: Required[str]
     chunks_created: Required[int]
     chunks_superseded: Required[int]
@@ -18684,6 +18799,7 @@ class MemorySearchHit(TypedDict, total=False):
     fact_scope: NotRequired[Literal["everywhere", "session", "branch", "person"]]
     fact_branch: NotRequired[str]
     fact_scope_label: NotRequired[str]
+    fact_scope_ended: NotRequired[bool]
     derived_from: NotRequired[list[str]]
     score_components: NotRequired[dict[str, float]]
     resolved_from: NotRequired[Optional[str]]
@@ -21233,7 +21349,7 @@ class MemoryListInput(TypedDict, total=False):
     contains: NotRequired[Optional[str]]
     marker: NotRequired[str]
     instruction_state: NotRequired[Literal["", "present", "declined"]]
-    applies: NotRequired[Literal["", "session", "branch", "person"]]
+    applies: NotRequired[Literal["", "session", "branch", "person", "ended"]]
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
@@ -21272,7 +21388,7 @@ class MemoryListBody(TypedDict, total=False):
     contains: NotRequired[Optional[str]]
     marker: NotRequired[str]
     instruction_state: NotRequired[Literal["", "present", "declined"]]
-    applies: NotRequired[Literal["", "session", "branch", "person"]]
+    applies: NotRequired[Literal["", "session", "branch", "person", "ended"]]
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
@@ -21337,6 +21453,7 @@ class MemoryListEntry(TypedDict, total=False):
     fact_scope: NotRequired[Literal["everywhere", "session", "branch", "person"]]
     fact_branch: NotRequired[str]
     fact_scope_label: NotRequired[str]
+    fact_scope_ended: NotRequired[bool]
     evidence_count: NotRequired[int]
     recall_count: NotRequired[int]
     last_recalled_at: NotRequired[Optional[str]]
@@ -27056,7 +27173,7 @@ class SessionBriefGetOutput(TypedDict, total=False):
 
 
 class BriefSections(TypedDict, total=False):
-    "The structured brief. State sections describe now and are replaced on"
+    "The structured brief. State sections describe now: a revision replaces"
 
     goal: NotRequired[str]
     status: NotRequired[str]

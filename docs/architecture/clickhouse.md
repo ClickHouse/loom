@@ -2126,9 +2126,11 @@ instance transfer's stored bundle and older versions.
   totals are their sum.
 
 - **Erasure purges** remove rows. On `erasure/store/mutations.py::LIGHTWEIGHT_PURGE_TABLES` (vector,
-  chunk, summary and evidence tables, and read receipts) a purge uses lightweight
-  `DELETE FROM`, which writes only the row mask: rows vanish from every read at once and
-  bytes leave at the next merge.
+  chunk, summary and evidence tables, read receipts and code hook events) a purge uses
+  lightweight `DELETE FROM`, which writes only the row mask: rows vanish from every read at
+  once and bytes leave at the next merge. `loom.code_hook_events` takes it in every erasure,
+  purge or not: one user's events sit in every monthly part of a table with no projection,
+  so a mask is cheaper than rewriting each part.
   Narrow tables keep `ALTER TABLE … DELETE`. The
   saga polls each mutation by an embedded tag, and a residue census checks the result.
 - **A refused knowledge write's own chunks**: under the Postgres authority, a write
@@ -2409,7 +2411,9 @@ create is refused in the client with `SchemaPendingError`; the ledger row says w
 the request went without. The pending set is re-read at most once a minute. That read is
 the service's own, whatever the statement that needed it: it goes out outside a caller's
 coordination session and outside the analyst login an `insights.query` statement carries,
-whose grants stop at the memory plane and would refuse `loom._migrations`.
+whose grants stop at the memory plane and would refuse `loom._migrations`. It carries
+`log_comment = 'ch.schema_guard'` and no request `query_id`, so `system.query_log` lists it
+under no operation, worker or command.
 
 ## Read-your-writes
 

@@ -289,6 +289,7 @@ What does this symbol call — forward call edges (depth<=3), tier-marked like c
 | `candidate_min_confidence` | `float \| None` | `None` | Unset = on; candidates below `candidate_min_confidence` (default the deployment floor, 0.2) are counted in the block's note and not returned. 0 shows every site. |
 | `pr_number` | `int` | `0` | An OPEN pull request whose head the mirror holds (`refs/pull/N/head`). |
 | `edge_kinds` | `list[str]` | *(computed)* | The edge kinds the walk follows — a subset of calls \| inherits \| overrides \| fixture_use \| reads \| writes. |
+| `repo_group` | `str` | `''` | A repository group (code.repo_group.list): every indexed member, all of which the caller must read; `namespace` must be a member. code.callers adds `cross_repo`, the callers in the other members through contracts; code.callees refuses it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -313,6 +314,7 @@ What does this symbol call — forward call edges (depth<=3), tier-marked like c
 | `causes` | `list[str]` | Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`. |
 | `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}. |
 | `candidate_sites` | `CodeCandidateSitesWire \| None` | Declined call sites as ranked candidates, on request only (`include_ambiguous`). |
+| `cross_repo` | `CrossRepoBlock \| None` | With `repo_group`: callers in the group's other members through HTTP routes, IDL and published packages. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.callers`
@@ -343,6 +345,7 @@ Find callers before editing shared code; code.diagram kind=calls draws them as a
 | `candidate_min_confidence` | `float \| None` | `None` | Unset = on; candidates below `candidate_min_confidence` (default the deployment floor, 0.2) are counted in the block's note and not returned. 0 shows every site. |
 | `pr_number` | `int` | `0` | An OPEN pull request whose head the mirror holds (`refs/pull/N/head`). |
 | `edge_kinds` | `list[str]` | *(computed)* | The edge kinds the walk follows — a subset of calls \| inherits \| overrides \| fixture_use \| reads \| writes. |
+| `repo_group` | `str` | `''` | A repository group (code.repo_group.list): every indexed member, all of which the caller must read; `namespace` must be a member. code.callers adds `cross_repo`, the callers in the other members through contracts; code.callees refuses it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -367,6 +370,7 @@ Find callers before editing shared code; code.diagram kind=calls draws them as a
 | `causes` | `list[str]` | Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`. |
 | `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}. |
 | `candidate_sites` | `CodeCandidateSitesWire \| None` | Declined call sites as ranked candidates, on request only (`include_ambiguous`). |
+| `cross_repo` | `CrossRepoBlock \| None` | With `repo_group`: callers in the group's other members through HTTP routes, IDL and published packages. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.changed_paths`
@@ -930,6 +934,30 @@ The merged PRs that most recently touched a symbol or path: number, title, autho
 | `items` | `list[dict[str, Any]]` | number lookups only: what each number is (issue / pr, state, title) |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
+## `code.hook_events`
+
+Record what a code hook decided about the local reads and searches of one session.
+
+`POST /v1/code.hook_events` · not served over MCP · role `viewer` · idempotent
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
+| `session_id` | `str` | required | The client's session id; required. |
+| `client` | `str` | `'unknown'` | The hook client id, in any letter case; a value that names no hook client lets the X-Loom-Client header decide, and the row stores unknown when neither does. |
+| `hook_version` | `str` | `''` | The plugin or bundle version that wrote the events. |
+| `events` | `list[dict[str, Any]]` | required | Up to 200 events of this session, each checked on its own; the event fields are listed on the agent-use page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `recorded` | `int` | Events stored. |
+| `dropped` | `int` | Events not stored; recorded + dropped = events posted. |
+| `dropped_reasons` | `dict[str, int]` | Events not stored, by reason: invalid, stale_ts, future_ts, unknown_reason, log_off (the deployment records no code telemetry). |
+
 ## `code.impact`
 
 Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
@@ -961,6 +989,7 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `pr_number` | `int` | `0` | An OPEN pull request whose head the mirror holds. |
 | `new_side_sha` | `str` | `''` | The mirror commit the diff's new side is parsed at when `pr_number` is 0 (an open PR's overlay is its new side), so a line the diff adds sits in the function of the index that spans it there; '' with no `pr_number` places no added line. |
 | `touched_ids` | `bool` | `False` | Adds each `touched_symbols` row's extent end (`end_line`) and ids: `symbol_id`, and on a row both tiers hold `tier_ids`, the ids its callers are read under. |
+| `repo_group` | `str` | `''` | A repository group (code.repo_group.list): every indexed member, all of which the caller must read; `namespace` must be a member. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -980,6 +1009,7 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `ambiguous_calls` | `int` | Declined call sites with several same-named definitions (see `unresolved_calls`). |
 | `epistemic` | `str` | Epistemic envelope. |
 | `causes` | `list[str]` | Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`. |
+| `cross_repo` | `CrossRepoBlock \| None` | With `repo_group`: the sites in the group's other members that consume the seeds, or the IDL messages, enums and services the change is inside, through HTTP routes, IDL and published packages, as code.callers' `cross_repo`. |
 | `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}. |
 | `truncated` | `bool` | True when `impacted_symbols` is a page of the radius (per_hop_limit / offset sliced it, or the per-hop edge read hit its cap). |
 | `resolved_by` | `str` | `anonymous_namespace` \| `tail` \| `python_module` \| `registration` \| `file_symbol` when a read-side name form bound; "" and off the wire for an exact hit. |

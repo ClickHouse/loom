@@ -306,6 +306,9 @@ class ScriptedLoom:
         self.search_documents_late = 0
         # This many searches derive no dispute in time: their definition hits read `unknown`.
         self.marks_late = 0
+        # This many searches that run the term leg answer without it: no governed hit
+        # (the source row is an ordinary one) and `term_leg: "timed_out"`.
+        self.legs_late = 0
         self.erasure: dict[str, Any] = {"status": "completed", "residue_count": 0}
         # The hash a review is recorded against in place of the one it names; '' for none.
         self.review_binds = ""
@@ -915,7 +918,9 @@ class ScriptedLoom:
         hits: list[dict[str, Any]] = []
         # The stored row each hit's text came from: a governed hit's is the shared copy.
         read: list[dict[str, Any]] = []
-        for shared in self.state["shared"].values():
+        withheld = self.legs_late > 0
+        self.legs_late -= int(withheld)
+        for shared in self.state["shared"].values() if not withheld else []:
             names = [shared["value"]["term"], *shared["value"]["aliases"]]
             named = any(re.search(rf"\b{re.escape(name.lower())}\b", query) for name in names)
             governed = self.governed(shared)
@@ -953,7 +958,7 @@ class ScriptedLoom:
             self.receipt(call, stored)
         if call["run"] in self.state["runs"]:
             self.state["runs"][call["run"]]["searched"] += [hit["memory_key"] for hit in hits]
-        leg = "timed_out" if "the term leg times out" in self.wrong else "complete"
+        leg = "timed_out" if withheld or "the term leg times out" in self.wrong else "complete"
         return 200, {"results": hits, "term_leg": leg}
 
     def on_search_query(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:

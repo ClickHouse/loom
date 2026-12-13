@@ -20,12 +20,14 @@
 // a search answer is held to the place test on its own (`places` in
 // lib/prompt-pack.mjs). In Python, C and C++, TypeScript and JavaScript, Go,
 // Rust and Java source a definition passes, and leading comments, imports
-// and module-level code do not; a unit of any other file passes whatever its
-// kind. Module-level code passes as the first result of an answer the pick
-// model worded `high` or `medium` (below): the model read the prompt against
-// its candidates and put that unit first. A test or a file of a test data
-// directory passes when the prompt asks
-// for tests or names its file, a document when the prompt asks for
+// and module-level code do not. In C#, PHP, Kotlin and Swift source every unit
+// passes but the leading comments and imports: their parsers write a class's
+// fields and properties outside any definition. A unit of any other file
+// passes whatever its kind. Module-level code passes as the first result of
+// an answer the pick model worded `high` or `medium` (below): the model read
+// the prompt against its candidates and put that unit first. A test or a
+// file of a test data directory passes when the prompt asks for tests or
+// names its file, a document when the prompt asks for
 // documentation or names its file, and a numbered Python migration, a C or
 // C++ file in a directory below a directory named `external`, a top-level
 // `extern` or `release` directory, a packaging script and the top-level
@@ -103,7 +105,14 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { CACHE_TTL_MS, lastLookup, lookupIndexedRepo, ownIndexed, resolveIndexedRepo } from "../lib/repo-scope.mjs";
+import {
+  CACHE_TTL_MS,
+  lastLookup,
+  lookupIndexedRepo,
+  ownIndexed,
+  resolveIndexedRepo,
+  standsFor,
+} from "../lib/repo-scope.mjs";
 import {
   checkPointer,
   codeLookup,
@@ -150,15 +159,21 @@ const START_LOOKUPS = new Set(["claude-code-session-start", "claude-code-mcp-hea
  *  also when the server gave none: within them the hook asks nothing where
  *  the answer is not that index. A server that is away, or one that refuses
  *  the lookup, so costs the prompts of that time no second bound. The hook
- *  asks itself where there is no such answer, and once where the lookup the
+ *  asks itself where there is no such answer, once where the lookup the
  *  session made as it started went unanswered, so the one prompt of a
- *  headless run is not left without pointers. A lookup that fails leaves the
- *  prompt unsent. `timeoutMs` is the prompt's bound. */
+ *  headless run is not left without pointers, and where an unanswered lookup
+ *  had less time than the prompt's bound (`standsFor`: the code hook's 2 s).
+ *  A lookup that fails leaves the prompt unsent. `timeoutMs` is the prompt's
+ *  bound. */
 async function indexedRepo(root, timeoutMs) {
   const lookup = { consumer: CONSUMER, timeoutMs };
   if (POINTERS === "on") return resolveIndexedRepo(root, lookup);
   const last = lastLookup(root);
-  const stands = last && Date.now() - last.ts < CACHE_TTL_MS && !(last.unresolved && START_LOOKUPS.has(last.by));
+  const stands =
+    last &&
+    Date.now() - last.ts < CACHE_TTL_MS &&
+    standsFor(last, timeoutMs) &&
+    !(last.unresolved && START_LOOKUPS.has(last.by));
   const entry = stands ? last : (await lookupIndexedRepo(root, lookup)).entry;
   return ownIndexed(entry) ? entry : { indexed: false };
 }

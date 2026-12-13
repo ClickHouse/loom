@@ -5,7 +5,8 @@ Chunks and edges come from `lane_units`, not the stamped chunker and edge walker
 lane moves no stamp: a namespace gains its C# rows by `loom code backfill --languages
 csharp --embed`. A `using` names a namespace, not a file, so the lane records no include
 edges; a namespace does not enter a qualified name, which the file's dotted scope already
-keeps apart from another file's.
+keeps apart from another file's. The ASP.NET Core routes a file declares or maps are its
+facet rows (`cs_routes`).
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import functools
 from typing import Any
 
 from server.code.domain.extract import bounded_parse
+from server.code.domain.extract.cs_routes import route_facets
 from server.code.domain.extract.lane_tree import (
     KIND_FUNCTION,
     SITE_BARE,
@@ -27,6 +29,7 @@ from server.code.domain.extract.lane_tree import (
     squash,
 )
 from server.code.domain.extract.lane_units import OwnedSite, SiteRule
+from server.code.domain.extract.lang_sql_model import Facet
 from server.code.domain.extract.treesitter import ParsedFile
 
 LANG_CSHARP = "csharp"
@@ -299,6 +302,11 @@ def reference_sites(pf: ParsedFile) -> list[OwnedSite]:
     return _CsWalk(pf).run().sites
 
 
+def facets(pf: ParsedFile) -> list[Facet]:
+    """The file's facet rows: the ASP.NET Core routes it declares or maps."""
+    return route_facets(pf)
+
+
 __all__ = [
     "CHUNK_OPTIONS",
     "KIND_CLASS",
@@ -309,6 +317,7 @@ __all__ = [
     "LANG_CSHARP",
     "SITE_RULES",
     "TOP_LEVEL_UNIT",
+    "facets",
     "parse_csharp",
     "reference_sites",
 ]
