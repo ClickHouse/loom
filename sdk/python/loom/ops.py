@@ -14348,6 +14348,13 @@ class KnowledgeAddOutput(TypedDict, total=False):
     anchor_warnings: NotRequired[list["AnchorWarningOut"]]
 
 
+class DocumentCurrent(TypedDict, total=False):
+    revision: Required[int]
+    content_sha256: Required[str]
+    actor: Required[str]
+    written_at: Required[Optional[str]]
+
+
 class AnchorWarningOut(TypedDict, total=False):
     "What is wrong with one anchor or with the document's anchors; the document is"
 
@@ -14365,13 +14372,6 @@ class AnchorWarningOut(TypedDict, total=False):
     channel: NotRequired[Union[Literal["frontmatter", "inline", "automatic"], Literal[""]]]
     section: NotRequired[str]
     detail: NotRequired[str]
-
-
-class DocumentCurrent(TypedDict, total=False):
-    revision: Required[int]
-    content_sha256: Required[str]
-    actor: Required[str]
-    written_at: Required[Optional[str]]
 
 
 class KnowledgeBulkAddInput(TypedDict, total=False):

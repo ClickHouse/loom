@@ -23,7 +23,7 @@ _EFFECTS = frozenset({"after_publish", "after_publish_many", "after_delete", "af
 EFFECTS_IN_CALLER = {
     "server/knowledge/app/writes.py:_store_text": "commit_text",
     "server/knowledge/app/writes.py:_carry_and_edit": "_edit_under_claim",
-    "server/knowledge/app/writes.py:_insert_bulk": "_store_bulk_under_claim",
+    "server/knowledge/app/writes.py:_commit_bulk_rows": "_store_bulk_under_claim",
     "server/knowledge/app/ingest_run.py:_insert_document": "_publish",
     # The copy and the source's tombstone: their effects run once the move stands.
     "server/knowledge/app/move.py:_copy": "_delete_and_record",

@@ -273,7 +273,7 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
                 limit=input.limit + 1,
                 exclude=withheld.sql,
             )
-            warnings = await _anchor_warning_counts(input, ordinary)
+            warnings = await anchor_warning_counts(input, ordinary)
         proofs = None
         mirrored = []
         if plan.marked:
@@ -305,7 +305,7 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
         return CheckedList(output, proofs, plan.marked, renderer, ordinary, lost=lost)
 
 
-async def _anchor_warning_counts(
+async def anchor_warning_counts(
     input: KnowledgeListInput, ordinary: list[DocumentListRow]
 ) -> dict[tuple[str, str], int]:
     """The anchor warning count of each live row of `ordinary`, when the caller reads it."""
@@ -329,13 +329,18 @@ def _list_output(
         if page and len(raw_rows) > input.limit
         else None
     )
-    return KnowledgeListOutput(rows=list_entries(page, input), next_cursor=next_cursor)
+    return KnowledgeListOutput(
+        rows=list_entries(page, input, anchor_warnings), next_cursor=next_cursor
+    )
 
 
 def list_entries(
-    page: list[DocumentListRow], input: KnowledgeListInput
+    page: list[DocumentListRow],
+    input: KnowledgeListInput,
+    anchor_warnings: Mapping[tuple[str, str], int],
 ) -> list[_KnowledgeListEntry]:
-    """The answer rows of `page`, in its order, each kept to the fields `input` names."""
+    """The answer rows of `page`, in its order, each kept to the fields `input` names;
+    `anchor_warnings` (`anchor_warning_counts`) by (namespace, source_uri)."""
     served = [source_fields.served(r.get("source_link"), r.get("source_modified_at")) for r in page]
     rows = [
         _KnowledgeListEntry(

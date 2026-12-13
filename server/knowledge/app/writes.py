@@ -1210,9 +1210,7 @@ async def _edit_under_claim(
         if live.ingestion_id:
             await _carry_and_edit(live, row, admission)
         else:
-            await documents_repo.insert_one(
-                row, admission=admission, over=live.version
-            )
+            await documents_repo.insert_one(row, admission=admission, over=live.version)
     except PublicationPending as e:  # committed: a reindex still runs
         return _Edit(live, edited, changed, version, e)
     except HeadMoved:
