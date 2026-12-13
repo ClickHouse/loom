@@ -282,6 +282,19 @@ test("a command of several parts gives one event per read or search and is never
   });
 });
 
+test("a search's event names its own program, git grep as git-grep", async () => {
+  await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir }) => {
+    const v = await judgeShell(
+      shellCall(dir, "git grep -n renameTempPartAndAdd src/a.h; rg renameTempPartAndAdd src; awk '/f1/' src/a.cpp"),
+    );
+    assert.deepEqual(
+      v.events.map((e) => e.tool),
+      ["Bash:git-grep", "Bash:rg", "Bash:awk"],
+    );
+    assertContract(v);
+  });
+});
+
 test("a lookup the deadline leaves no time for is not made: the read or symbol grep runs, and is answered later", async () => {
   await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir, seen }) => {
     const late = () => ({ deadline: Date.now() + 300, segments: [] });

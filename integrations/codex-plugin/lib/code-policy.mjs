@@ -856,10 +856,12 @@ async function bulkItem(job, { bulk, cwd, compound }) {
   const rel = pathUnder(root, abs);
   const isFile = isFileAt(abs);
   if (isFile == null) return null;
-  const item = (verdict) => decided("Bash:grep", verdict, { tokens: 0, path: verdict.path ?? (rel || "") });
+  // The event names the search's own program, `git grep` as `git-grep` (TOOL_RE).
+  const word = bulk.cmd === "git" ? "git grep" : bulk.cmd || "grep";
+  const tool = `Bash:${word.replace(" ", "-")}`;
+  const item = (verdict) => decided(tool, verdict, { tokens: 0, path: verdict.path ?? (rel || "") });
   if (job.off) return item(SHUNT_OFF);
   if (job.repeat) return item(REPEAT_ALLOWED);
-  const word = bulk.cmd === "git" ? "git grep" : bulk.cmd || "grep";
   const files = (bulk.files || [bulk.dir]).map((f) => pathUnder(root, path.resolve(cwd, f)));
   return item(await grepVerdict(job, { rel, isFile, pattern: bulk.pattern, files }, { compound, word }));
 }

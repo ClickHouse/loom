@@ -495,8 +495,7 @@ test("a shell command with nothing to judge starts no git; under Codex one renew
     for (const command of listedButNothing) await shell(command);
     assert.equal(fs.existsSync(calls), false, "no git call");
     assert.deepEqual(seen, [], "no repository lookup");
-    // Codex runs the hook before every shell command, and the file context reads
-    // the entry before an edit and never looks it up, so the next command renews it.
+    // Codex runs the hook before every shell command, so the next command renews it.
     const r = await shell("make test", { env: {}, client: ["codex"] });
     assert.equal(r.deny, null);
     assert.deepEqual(
@@ -596,7 +595,7 @@ test("under Claude Code each listed program's read or search is judged as the Re
       ["head -n 40 src/a.cpp", /\tpass\tBash:head\t\d+\t\ttargeted_span\tsrc\/a\.cpp\t/],
       ["tail -n +880 src/a.cpp", /\tpass\tBash:tail\t\d+\t\ttargeted_span\tsrc\/a\.cpp\t/],
       ["sed -n '100,140p' src/a.cpp", /\tpass\tBash:sed\t\d+\t\ttargeted_span\tsrc\/a\.cpp\t/],
-      ["rg renameTempPartAndAdd src", /\tpass\tBash:grep\t0\t\ttree_content_grep\tsrc\t/],
+      ["rg renameTempPartAndAdd src", /\tpass\tBash:rg\t0\t\ttree_content_grep\tsrc\t/],
     ]) {
       const r = await runHook(bashOf(dir, command), { tmp: seed(dir), url });
       assert.equal(r.deny, null, command);

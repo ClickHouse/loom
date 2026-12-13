@@ -208,10 +208,10 @@ function diskPath(abs) {
 }
 
 /** Renew the checkout's repository entry when it has lapsed, where the mode
- *  runs the code index it comes from. Under Claude Code nothing looks the
- *  checkout up before a shell command, so a session that reads through the
- *  shell lets the shared entry lapse, and with it the team namespace of this
- *  request. The lookup has READ_LOOKUP_TIMEOUT_MS for its first request and
+ *  runs the code index it comes from. Under Claude Code only a shell read,
+ *  search or issue search the code hook judges looks the checkout up before a
+ *  shell command, so a session that works through other shell commands lets
+ *  the shared entry lapse, and with it the team namespace of this request. The lookup has READ_LOOKUP_TIMEOUT_MS for its first request and
  *  what is left of it, half a second at least, for its second, ahead of the
  *  request's own bound: a read whose lookup and request together pass
  *  READ_EXIT_MS leaves its file unseen, and the next read asks with the

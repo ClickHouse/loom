@@ -1561,13 +1561,15 @@ index, so the switches act as follows:
     after that answer the hook sends no request at all. An install that uses Loom for
     memory alone, or a Loom that does not hold the repository, sends the code index no
     prompt text.
-  - **No lookup has answered in the last ten minutes**, or the one the session made as
-    it started ran out of time: the hook asks itself, so the one prompt of a headless
-    run still gets its pointers. The lookup is one `code.repos` naming the checkout's
-    remotes (owner and name, with the host of one on github.com) and, for a repository it
-    lists, one `code.index_status` naming its namespace; neither carries prompt text. A
-    lookup that fails sends nothing, and the prompt hook asks again no sooner than ten
-    minutes later.
+  - **No lookup has answered in the last ten minutes**, the one the session made as it
+    started ran out of time, or one with less time than the prompt's bound (the code
+    hook's 2 s, the file context's 1 s) went unanswered: the hook asks itself, so the one
+    prompt of a headless run still gets its pointers. The lookup is one `code.repos`
+    naming the checkout's remotes (owner and name, with the host of one on github.com)
+    and, for a repository it lists, one `code.index_status` naming its namespace; neither
+    carries prompt text. A lookup that fails sends nothing, and the prompt hook's own
+    failed lookup stands for ten minutes unless a hook with a shorter bound has asked
+    since.
   - **A repository that becomes indexed** gets pointers from the first prompt after a
     lookup finds it: ten minutes after the last answer at the latest.
 - **The lookup's answer is kept per server and per token.** Which repositories a Loom

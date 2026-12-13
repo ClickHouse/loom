@@ -406,8 +406,9 @@ in.
   lookup has answered in the last ten minutes, where the one the session
   made as it started (SessionStart's, the MCP headers helper's) ran out of
   time, or where one with less time than the prompt's bound (the code
-  hook's 2 s) did. It then asks itself (`code.repos`, with the remotes' owner and name),
-  so the one prompt of a headless run still gets its pointers. Any other
+  hook's 2 s, the file context's 1 s) did. It then asks itself
+  (`code.repos`, with the remotes' owner and name), so the one prompt of a
+  headless run still gets its pointers. Any other
   answer stands for ten minutes, also one the server did not give: within
   them the hook sends no request at all where the answer is not the index of
   the checkout's own repository, and a failed lookup sends nothing. A
@@ -844,9 +845,10 @@ in.
   that only the server names, so the file's next read or edit asks again.
   Where the mode runs the code index, a read or an edit that asks renews
   first a repository lookup that is ten minutes old, since the team-rules
-  namespace comes from it and under Claude Code no hook looks the checkout
-  up before a shell command: 1 s for its first request and what is left of
-  it, 0.5 s at least, for its second, ahead of the request's own bound. A
+  namespace comes from it and under Claude Code only a shell read, search or
+  issue search the code hook judges looks the checkout up before a shell
+  command: 1 s for its first request and what is left of it, 0.5 s at
+  least, for its second, ahead of the request's own bound. A
   read whose renewal and request together pass its 2 s leaves the file
   unseen, and its next read asks with the renewed lookup.
   A read's lookups are bounded: at most three files per call, asked side by
