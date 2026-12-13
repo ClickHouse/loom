@@ -452,7 +452,13 @@ async def head_sensitivities(
     keys: list[IdentityKey], *, ch: _CHClient | None = None, sequential: bool = False
 ) -> dict[IdentityKey, str]:
     """The live head's sensitivity per identity key (absent when there is none), at
-    most `_HEAD_READ_BATCH` keys per statement."""
+    most `_HEAD_READ_BATCH` keys per statement. Under Postgres, from the heads, read
+    durably: the answer decides which copied rows ClickHouse tombstones."""
+    if pg.enabled():
+        from server.memory.store import pg_memory
+
+        found = await pg_memory.heads_by_keys(keys, durable=True)
+        return {k: str(h["sensitivity"] or "") for k, h in found.items()}
     ch = ch or _default_client()
     heads: dict[IdentityKey, str] = {}
     for start in range(0, len(keys), _HEAD_READ_BATCH):

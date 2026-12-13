@@ -2207,22 +2207,29 @@ async def head_by_id(
 
 
 async def heads_by_ids(
-    org: str, namespace: str, memory_ids: Sequence[str]
+    org: str,
+    namespace: str,
+    memory_ids: Sequence[str],
+    *,
+    include_tombstoned: bool = False,
+    durable: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """`head_by_id` over the whole namespace for many canonical ids, in one statement:
-    each live id's head, keyed by the id."""
+    each live id's head (a deleted one too with `include_tombstoned`), keyed by the id.
+    `durable`: read for ClickHouse (`_read`)."""
     if not memory_ids or pg.unstorable(org) or pg.unstorable(namespace):
         return {}
-    rows = await pg.fetch(
+    rows = await _read(
         _counted_pick(
             "SELECT DISTINCT ON (memory_id) * FROM loom.memory_current "
             "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = $3"
-            + _live_sql(include_tombstoned=False, include_expired=True)
+            + _live_sql(include_tombstoned, include_expired=True)
             + " ORDER BY memory_id, version DESC"
         ),
         [UUID(mid) for mid in memory_ids],
         org,
         namespace,
+        durable=durable,
     )
     return {str(r["memory_id"]): _counted(r) for r in rows}
 

@@ -102,6 +102,8 @@ _CALLERS = {
     "server/memory/app/curation.py": "scrubs delete; a row kept for a head a failover "
     "loses is residue the reconcile removes; the versions a history lists answer the "
     "caller and send nothing",
+    "server/memory/app/edge_links.py": "reads durably which rows are still 'high' before "
+    "ClickHouse deletes their links",
     "server/memory/app/finding_evidence.py": "which samples a report lists; sends nothing",
     "server/memory/app/graph_holders.py": "a fence's head only decides whether committed "
     "rows still stand (storage-authority.md)",
@@ -124,7 +126,11 @@ _CALLERS = {
     "which only asks the caller to retry; sends nothing",
     "server/memory/app/update.py": "a write's guard; the write commits",
     "server/memory/app/write.py": "a write's guard; the write commits",
-    "server/memory/store/embeddings.py": "filters rows ClickHouse already holds",
+    "server/memory/store/dedup.py": "the canonicals, successors and ids a read names; sends "
+    "nothing but `memory.dedup_collapse`'s restamp of a duplicate's mirror to the status "
+    "`loom.memory` already holds",
+    "server/memory/store/embeddings.py": "filters rows ClickHouse already holds; a vector "
+    "copy's head check reads durably before it tombstones the copy",
     "server/memory/store/history.py": "history to the caller; sends nothing",
     "server/memory/store/lifecycle.py": "decides a delete, which commits",
     "server/memory/store/past_time.py": "the heads decide whether a read at another time "
@@ -239,6 +245,14 @@ def test_durable_transaction_writes_its_message_last_before_the_commit(
             await conn.fetch("SELECT 1")
 
     asyncio.run(run())
+    assert log == ["begin", "read", "message", "commit"]
+
+
+def test_heads_by_ids_read_for_clickhouse_read_durably(monkeypatch: pytest.MonkeyPatch) -> None:
+    log: list[str] = []
+    _fake_transaction(monkeypatch, log)
+    mid = "00000000-0000-0000-0000-000000000001"
+    asyncio.run(pg_memory.heads_by_ids("o", "n", [mid], durable=True))
     assert log == ["begin", "read", "message", "commit"]
 
 

@@ -913,8 +913,14 @@ ClickHouse retrieves and ranks; Postgres says what is current
   only against the checked pool.
 - **Duplicates.** Whether a fact hit is a `duplicate`, and which canonical it names, is read
   from its key's head before the window is cut, so a duplicate verdict is hidden from its
-  commit on. The canonical that takes the duplicate's slot is read from ClickHouse, and
-  validation judges it against its own head.
+  commit on. The canonical that takes the duplicate's slot is read from the heads by id, and
+  validation judges it against its own head. A superseded hit's successor, and the canonical
+  or successor `memory.get` and `memory.list` name, are read from the heads too, each kept
+  only inside the reader's scope. Two write-side checks read the heads durably
+  (`pg.durable_transaction`), since each answer decides a ClickHouse write: whether a row is
+  still `high` before its links to undeclared entities are deleted, and whether a copied
+  vector's key is `high` or deleted before the copy is tombstoned. None of these reads
+  ClickHouse's `loom.memory`.
 - **Refill.** Dropped hits are replaced from the ranked remainder, one round of at most
   a page, without the assembler's per-key, per-session and token caps; the response's
   `stale_dropped` counts them, so a short page says why. A parked page is checked the

@@ -295,6 +295,14 @@ async def test_heads_by_ids_reads_every_id_in_one_statement(
 
 
 @pytest.mark.asyncio
+async def test_heads_by_ids_reads_a_deleted_head_when_asked(fake: _PG) -> None:
+    await pg_memory.heads_by_ids("o", "n", [_MID], include_tombstoned=True)
+    sql, args = fake.only()
+    assert args == ([uuid.UUID(_MID)], "o", "n")
+    assert "DISTINCT ON (memory_id)" in sql and "tombstoned_at" not in sql
+
+
+@pytest.mark.asyncio
 async def test_live_versions_by_ids_reads_the_scoped_live_heads(fake: _PG) -> None:
     a, b = str(uuid.uuid4()), str(uuid.uuid4())
     fake.rows = [
