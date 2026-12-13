@@ -65,6 +65,8 @@ def _wants_usage(keep: frozenset[str] | None) -> bool:
 
 # The length of the preview the store keeps of a value.
 VALUE_PREVIEW_BYTES = 2048
+# A recall's weight against one evidence in the score list's order.
+_RECALL_WEIGHT = 0.5
 
 
 def _preview_chars(input: MemoryListInput) -> int:
@@ -692,7 +694,7 @@ async def _list_by_score(
     # The ORDER BY reads the counters as last folded, from the writer's rows of the fold's
     # table; the rows served are raised to their usage totals, or under Postgres take
     # their heads' counter rows.
-    score = f"{usage_counters.EVIDENCE_COUNT} + {usage_counters.RECALL_COUNT} * 0.5"
+    score = f"{usage_counters.EVIDENCE_COUNT} + {usage_counters.RECALL_COUNT} * {_RECALL_WEIGHT}"
     sql = f"""
         SELECT
             memory_id, memory_key, memory_type, confidence, version,
@@ -738,12 +740,13 @@ async def _list_by_score(
 async def _counted_page(input: MemoryListInput, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The score list's page with the usage counters it serves. Under Postgres the head
     read that checks each row is still served carries the counter row the same fold
-    wrote, so the page serves those counts, in their order. On ClickHouse each row is
-    raised to its usage totals."""
+    wrote, so the page serves those counts and is ordered by them as its statement orders
+    rows, newest first on a tie. On ClickHouse each row is raised to its usage totals."""
     import server.memory.store as memory_repo
 
     if pg.enabled():
-        return sorted(await memory_repo.served_rows_counted(rows), key=_score, reverse=True)
+        rows = await memory_repo.served_rows_counted(rows)
+        return sorted(rows, key=lambda r: (_score(r), r["created_at"]), reverse=True)
     totals = await memory_repo.usage_totals_by_id(
         input.org, input.namespace, [str(r["memory_id"]) for r in rows], ch=get_client()
     )
@@ -751,8 +754,8 @@ async def _counted_page(input: MemoryListInput, rows: list[dict[str, Any]]) -> l
 
 
 def _score(r: dict[str, Any]) -> float:
-    """A row's rank in the score list, as its statement orders it."""
-    return int(r["evidence_count"]) + int(r["recall_count"]) * 0.5
+    """A row's score, as the score list's statement computes it."""
+    return int(r["evidence_count"]) + int(r["recall_count"]) * _RECALL_WEIGHT
 
 
 def _within_quotas(

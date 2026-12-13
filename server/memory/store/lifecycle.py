@@ -14,7 +14,7 @@ from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import pg, pg_lease, usage_counters
+from server.core import pg, pg_lease
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.ch_writes import partition_blocks
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds
@@ -192,13 +192,13 @@ async def served_rows[R](
     return [r for r, _ in await _served_heads(rows, still)]
 
 
+_USAGE_COUNTERS = ("evidence_count", "recall_count", "last_recalled_at")
+
+
 async def served_rows_counted(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Under Postgres, `served_rows` of row dicts, each with the usage counters its head
     read carries (`pg_memory._counted`, one fold pass behind) in place of its own."""
-    return [
-        {**r, **{c: h[c] for c in usage_counters.COUNTER_COLUMNS}}
-        for r, h in await _served_heads(rows, None)
-    ]
+    return [r | {c: h[c] for c in _USAGE_COUNTERS} for r, h in await _served_heads(rows, None)]
 
 
 async def _served_heads[R](
