@@ -25,6 +25,7 @@ from server.code.domain.agent_use import (
 )
 from server.code.domain.clients import CLIENT_IDS, ID_RE
 from server.code.domain.session_timeline import CompareBlock, TimelineStep, TouchedSet
+from server.core.naming import SENTINEL, named
 
 __all__ = [
     "EMPTY_REASONS",
@@ -220,18 +221,25 @@ class CodeSessionTimelineInput(BaseModel):
 
     _client = field_validator("client")(client_filter)
 
+    @field_validator("session_id", "run_id")
+    @classmethod
+    def _sentinel_names_none(cls, v: str) -> str:
+        """SENTINEL, the identity tuple's "none", is no target: an SDK Agent stamps it on
+        both fields and merges the caller's body over them, so the one not given is '-'."""
+        return named(v) or ""
+
     @model_validator(mode="after")
     def _one_target(self) -> Self:
         if bool(self.session_id) == bool(self.run_id):
-            raise ValueError("give exactly one of session_id and run_id")
+            raise ValueError("give exactly one of session_id and run_id ('-' names neither)")
         for name in ("session_id", "compare_with"):
             value = getattr(self, name)
             if value and not _ID.fullmatch(value):
                 raise ValueError(
                     f"{name} must be 1 to 128 ASCII letters, digits, '_', '.', ':' or '-'"
                 )
-            if value == "-":  # the stored marker of a row that named no session
-                raise ValueError(f"{name} '-' marks rows of no session; name a session")
+        if self.compare_with == SENTINEL:  # the stored marker of a row that named no session
+            raise ValueError("compare_with '-' marks rows of no session; name a session")
         if self.compare_with and self.compare_with == self.session_id:
             raise ValueError("compare_with names the session itself; give another session id")
         return self

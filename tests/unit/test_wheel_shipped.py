@@ -55,5 +55,11 @@ def test_the_wheel_ships_the_code_hook_bundle() -> None:
     plugin, is in the wheel whole."""
     assert "integrations/code-hook" in _hook_literal("SHIPPED")
     bundle = paths.REPO_ROOT / "integrations" / "code-hook"
-    for need in ("hooks/loom-code-shunt.mjs", "hooks/loom-code-events-flush.mjs", "code-hook.json"):
+    for need in (
+        "hooks/loom-code-shunt.mjs",
+        "hooks/loom-code-events-flush.mjs",
+        "opencode/plugin.mjs",
+        "bin/loom-agent-token.mjs",
+        "code-hook.json",
+    ):
         assert (bundle / need).is_file(), need

@@ -28,6 +28,7 @@ from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.list_order import PathBound, Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.store import document_parses
 from server.observability.store.event_reads import MASKED_EVENTS
 
 log = logging.getLogger(__name__)
@@ -799,6 +800,9 @@ class DocumentListRow(TypedDict):
     source_link: str
     source_modified_at: str
     chunk_count: int
+    # Internal, never served: what the row's parse record must match to be current.
+    version: int
+    content_sha256: str
 
 
 # What a knowledge.list row reads of loom.documents (DocumentListRow without chunk_count).
@@ -809,7 +813,8 @@ _LIST_COLUMNS = """namespace, source_uri, title, description, tags, ingested_at,
                superseded_at, blob_path, blob_size,
                toString(blob_content_type) AS blob_content_type,
                original_filename, content_preview, source_link,
-               JSONExtractString(metadata, 'source_modified_at') AS source_modified_at"""
+               JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
+               version, content_sha256"""
 
 
 def list_filters_sql(
@@ -886,6 +891,7 @@ async def list_with_chunk_counts(
     cursor: Position | None = None,
     limit: int = 50,
     exclude: Callable[[dict[str, Any]], str] | None = None,
+    property_equals: Mapping[str, str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[DocumentListRow]:
     """Paginated listing of the documents of one or more namespaces, newest first,
@@ -894,6 +900,8 @@ async def list_with_chunk_counts(
     source's date, or the write time of a document without one) is inside the range.
     `exclude` sets its values in the statement's parameters and returns a term over
     `namespace` and `source_uri` that the documents read must also hold; '' adds none.
+    `property_equals` keeps the documents whose current parse record holds every pair,
+    read from the records alone: no document text is read.
 
     `order` names the time that is newest first: the write time (`ingested`) or
     `dated_at` (`recent`). The sort and the keyset are the order's three keys
@@ -927,6 +935,10 @@ async def list_with_chunk_counts(
         params["cur_ts"] = cur_ts.strftime("%Y-%m-%d %H:%M:%S")
         params["cur_ns"] = cur_ns
         params["cur_uri"] = cur_uri
+    if property_equals:
+        held = document_parses.property_terms(property_equals, params)
+        parsed = document_parses.current_semi_join(params, namespaces=namespaces, where=held)
+        extra_where += f" AND {parsed}"
     extra_where += excluded_sql(params, exclude)
     page = await ch.query_all(
         f"""

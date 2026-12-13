@@ -250,15 +250,24 @@ async def test_the_read_bound_drops_tombstones_before_live_rows(
     assert [r["anchor_key"] for r in rows if r["tombstoned_at"] is None] == ["live"]
 
 
-async def test_warning_counts_are_of_live_records(ch: KeptCH) -> None:
+async def test_page_warning_counts_are_of_live_records(ch: KeptCH) -> None:
+    """Fails when a tombstoned record counts, or a page that does not read the counts
+    gets any."""
+    live = _record()
     gone = {**_record("doc://gone.md"), "tombstoned_at": AT, "version": 10**18}
-    await document_parses.insert([_record(), gone], ch=ch)  # type: ignore[arg-type,list-item]
-    counts = await document_parses.warning_counts(
-        "acme",
-        [("docs", "doc://guide.md"), ("docs", "doc://gone.md")],
-        ch=ch,  # type: ignore[arg-type]
-    )
-    assert counts == {("docs", "doc://guide.md"): 1}
+    await document_parses.insert([live, gone], ch=ch)  # type: ignore[arg-type,list-item]
+    heads = {
+        ("docs", uri): (live["content_sha256"], 7) for uri in ("doc://guide.md", "doc://gone.md")
+    }
+    for warnings, counts in ((True, {("docs", "doc://guide.md"): 1}), (False, {})):
+        page = await document_parses.page_parses(
+            "acme",
+            heads,
+            warnings=warnings,
+            ch=ch,  # type: ignore[arg-type]
+        )
+        assert page.anchor_warnings == counts
+        assert page.properties == {("docs", "doc://guide.md"): live["properties"]}
 
 
 async def test_glob_hits_match_each_glob_against_the_paths_under_its_prefix(ch: KeptCH) -> None:

@@ -14,7 +14,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
-import { indexedSession, outlineAt, payload, posted, stubServer } from "./code-hook-entry.mjs";
+import { indexedSession, outlineAt, payload, posted, stub } from "./code-hook-entry.mjs";
 import { CURSOR_ALLOW } from "../lib/allow-output.mjs";
 
 const BUNDLE = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "code-hook");
@@ -43,7 +43,7 @@ async function bundleSession(answers) {
   };
 }
 
-test("every module of a copy of the bundle loads, and its version is the plugin's", () => {
+test("every library module and the OpenCode module of a copy of the bundle load, and its version is the plugin's", () => {
   const { root, cleanup } = bundleCopy();
   try {
     const libs = [];
@@ -56,6 +56,10 @@ test("every module of a copy of the bundle loads, and its version is the plugin'
     };
     walk(path.join(root, "lib"));
     assert.ok(libs.length > 10, "the bundle holds the hook's library");
+    for (const client of ["claude-code", "codex", "cursor", "copilot", "gemini", "opencode"]) {
+      assert.ok(libs.includes(path.join(root, "lib", "adapters", `${client}.mjs`)), client);
+    }
+    libs.push(path.join(root, "opencode", "plugin.mjs"));
     const script = `for (const f of ${JSON.stringify(libs.map((f) => pathToFileURL(f).href))}) await import(f);`;
     const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
       encoding: "utf8",
@@ -119,7 +123,7 @@ test("the bundle's flusher posts to the hook's server, whatever install a Claude
     "/v1/code.outline": outlineAt,
     "/v1/code.hook_events": () => ({ accepted: 1 }),
   });
-  const other = await stubServer(() => ({ accepted: 1 }));
+  const other = await stub({ "/v1/code.hook_events": { accepted: 1 } });
   try {
     session.takeEvents();
     // What a Claude Code session start saves for the agent's shell, keyed by the scripts' root.
