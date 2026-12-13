@@ -7078,6 +7078,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # replica-restart worst case). `message` also ranks templates in Python.
     "code.grep": 600,
     "code.history": 300,
+    # <= 200 events checked in memory + the hook-events insert wait
+    "code.hook_events": 300,
     # Two edge hops + test map + PR co-change.
     "code.impact": 1500,
     "code.index_errors": 400,

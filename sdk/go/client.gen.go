@@ -407,6 +407,12 @@ type CodeHistoryInput = wire.CodeHistoryInput
 // CodeHistoryOutput is the response from code.history.
 type CodeHistoryOutput = wire.CodeHistoryOutput
 
+// CodeHookEventsInput is the request to code.hook_events.
+type CodeHookEventsInput = wire.CodeHookEventsInput
+
+// CodeHookEventsOutput is the response from code.hook_events.
+type CodeHookEventsOutput = wire.CodeHookEventsOutput
+
 // CodeImpactInput is the request to code.impact.
 type CodeImpactInput = wire.CodeImpactInput
 
@@ -5420,6 +5426,20 @@ func (s CodeService) History(ctx context.Context, opts ...Option[CodeHistoryInpu
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeHistoryOutput](s.client, ctx, "code.history", in)
+}
+
+// HookEvents calls code.hook_events.
+func (s CodeService) HookEvents(ctx context.Context, in CodeHookEventsInput) (*CodeHookEventsOutput, error) {
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeHookEventsOutput](s.client, ctx, "code.hook_events", in)
 }
 
 // Impact calls code.impact.
@@ -11567,6 +11587,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.first_build":                       {idempotent: true, readOnly: true},
 	"code.grep":                              {idempotent: true, readOnly: true},
 	"code.history":                           {idempotent: true, readOnly: true},
+	"code.hook_events":                       {idempotent: true, readOnly: false},
 	"code.impact":                            {idempotent: true, readOnly: true},
 	"code.index_errors":                      {idempotent: true, readOnly: true},
 	"code.index_status":                      {idempotent: true, readOnly: true},
