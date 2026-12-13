@@ -429,16 +429,19 @@ def _passes(name: str, classes: Iterable[str]) -> Callable[[str], bool]:
     `[OrderController::class, 'show']`. A quoted name without its class
     (`Route::view('/x', 'show')`) or after another class passes nothing."""
     word = re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$]|\s*\()")
+
+    def unquoted(line: str) -> bool:
+        return word.search(_QUOTED.sub("", line)) is not None
+
     owners = "|".join(re.escape(c) for c in sorted(classes) if c)
     if not owners:
-        return lambda line: word.search(_QUOTED.sub("", line)) is not None
-    cls, method = rf"(?:[\w\\]*\\)?(?:{owners})", re.escape(name)
+        return unquoted
+    cls = rf"(?:[\w\\]*\\)?(?:{owners})"
+    method = re.escape(name)
     action = re.compile(
         rf"""(['"]){cls}@{method}\1|\[\s*{cls}::class\s*,\s*(['"]){method}\2\s*\]"""
     )
-    return lambda line: (
-        action.search(line) is not None or word.search(_QUOTED.sub("", line)) is not None
-    )
+    return lambda line: action.search(line) is not None or unquoted(line)
 
 
 async def _registered_routes(

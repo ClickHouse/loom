@@ -343,6 +343,23 @@ async def test_a_registration_keys_the_handler_it_passes_not_its_verb_or_its_pat
     assert ("^GET /v1/orders" in keys) is keyed
 
 
+async def test_a_registration_keys_a_method_it_passes_as_a_word_after_its_class() -> None:
+    repo = _Repo(
+        route_sites=[{"path": "src/routes.ts", "line": 1, "name": "GET /v1/orders"}],
+        chunks=[_chunk("src/routes.ts", 1, ["router.get('/v1/orders', OrdersController.list);"])],
+    )
+    target = {
+        "qualified_name": "src.orders::OrdersController::list",
+        "name": "list",
+        "kind": "method",
+        "path": "src/orders.ts",
+        "start_line": 3,
+        "end_line": 9,
+    }
+    keys, _ = await cross_repo.target_keys(repo, ORG, API, [target], registration=True)
+    assert "^GET /v1/orders" in keys
+
+
 ORDER_SHOW = {
     "qualified_name": "app.Http.Controllers.OrderController::OrderController::show",
     "name": "show",
@@ -386,6 +403,38 @@ async def test_a_laravel_registration_keys_the_method_it_names_after_its_class(
     )
     keys, _ = await cross_repo.target_keys(repo, ORG, API, [target], registration=True)
     assert ("GET /orders/{}" in keys) is keyed
+
+
+async def test_controllers_sharing_a_method_name_each_key_the_route_naming_their_class() -> None:
+    """The two `show` targets share one read of the route lines."""
+    user_show = {
+        **ORDER_SHOW,
+        "qualified_name": "app.Http.Controllers.UserController::UserController::show",
+        "path": "app/Http/Controllers/UserController.php",
+    }
+    repo = _Repo(
+        route_sites=[
+            {"path": "routes/web.php", "line": 2, "name": "GET /orders/{id}"},
+            {"path": "routes/web.php", "line": 3, "name": "GET /users/{id}"},
+        ],
+        chunks=[
+            _chunk(
+                "routes/web.php",
+                1,
+                [
+                    "<?php",
+                    "Route::get('/orders/{id}', [OrderController::class, 'show']);",
+                    "Route::get('/users/{id}', 'UserController@show');",
+                ],
+            )
+        ],
+    )
+    keys, _ = await cross_repo.target_keys(
+        repo, ORG, API, [ORDER_SHOW, user_show], registration=True
+    )
+    assert "GET /orders/{}" in keys and "GET /users/{}" in keys
+    ((_, name, _),) = repo.called("lines_naming")
+    assert name == "show"
 
 
 def _indexed(
