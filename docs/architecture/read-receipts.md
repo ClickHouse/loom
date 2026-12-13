@@ -1131,8 +1131,8 @@ groups by the set of the two revisions each label was served.
   `groupBitXor` of `sipHash64` of the labels of a side's runs, a value of fixed size
   that is the same in any order. `_cost` (`server/tasks/domain/revision_comparison.py`)
   takes the cost row only when the two values are equal, so a side whose runs differ
-  between the two statements has an unknown cost on that call, and no turn of a run the
-  side does not count reaches its figures.
+  between the two statements has an unknown cost on that call, and no turn of a run that
+  entered the side between them reaches its figures.
 - **Suite result sets are another plane's read.** For a memory, `sets_for_contents`
   (`server/knowledge/app/suite_results.py`) answers the result-set groups of the key
   under the two stored content hashes to an administrator of the namespace, the role
