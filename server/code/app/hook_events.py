@@ -28,10 +28,10 @@ from server.settings import settings
 async def handle_code_hook_events(input: CodeHookEventsInput) -> CodeHookEventsOutput:
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
-    # A body that names no hook client lets the request's declared client decide, and a
-    # row names a hook client or `unknown`, never sdk, mcp or dashboard.
+    # A body that names no hook client, in any letter case, lets the request's declared
+    # client decide, and a row names a hook client or `unknown`, never sdk, mcp or dashboard.
     ident = code_call_identity(
-        body_client=input.client if input.client in HOOK_CLIENTS else "",
+        body_client=input.client if input.client.lower() in HOOK_CLIENTS else "",
         body_session=input.session_id,
     )
     client = ident.client if ident.client in HOOK_CLIENTS else "unknown"

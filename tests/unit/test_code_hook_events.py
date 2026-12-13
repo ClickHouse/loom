@@ -301,7 +301,7 @@ def test_the_ts_is_the_event_s_millisecond_exactly() -> None:
     assert row["ts"] == NOW - timedelta(milliseconds=1)
 
 
-def test_a_count_past_uint32_is_held_at_its_top() -> None:
+def test_a_line_number_past_uint32_is_held_at_its_top() -> None:
     (event,) = _batch(_event(start_line=2**33, end_line=2**34)).accepted
     row = hook_event_row(
         event,
@@ -421,8 +421,9 @@ def test_a_restricted_row_keeps_an_empty_path_and_pattern_empty(ch: _CH) -> None
 @pytest.mark.parametrize(
     ("body_client", "declared", "stored"),
     [
-        # a hook client in the body wins over the header
+        # a hook client in the body wins over the header, in any letter case
         ("cursor", HOOK, "cursor"),
+        ("Cursor", {}, "cursor"),
         # the default, or a client that is no hook client, lets the header fill in
         ("unknown", HOOK, "codex"),
         ("dashboard", HOOK, "codex"),
@@ -482,6 +483,23 @@ def test_the_envelope_is_refused_at_validation(body: dict[str, Any]) -> None:
 def test_a_session_is_required() -> None:
     with pytest.raises(ValueError):
         CodeHookEventsInput.model_validate({"events": []})
+
+
+def test_mcp_neither_lists_nor_calls_it_and_says_why() -> None:
+    """The code hook posts over HTTP; an agent on MCP is told there is nothing to call,
+    whatever the deployment serves of the code upload ops."""
+    from server.operations import toolsets
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_op
+
+    assert "code.hook_events" in toolsets._MCP_HIDDEN_OPS
+    op = OPERATIONS_BY_NAME["code.hook_events"]
+    assert not toolsets.listed_under_all(op, code_upload_tools=True)
+    assert mcp_op.hidden_refusal(op.name, None) == {
+        "error": "code.hook_events exists but is not callable on this MCP connection",
+        "code": "OP_NOT_ON_MCP",
+        "instead": "the code hook posts what it checked; nothing to call",
+    }
 
 
 # ---- the counter

@@ -1,10 +1,10 @@
 # Agent use of the code index
 
-A coding agent reaches the code index in two ways: it calls a code op itself, or its code hook checks a local file read or search before the agent runs it and answers it from the index when it can. Loom records both, with the session, the client and the person behind each call. This page covers what a code hook records, which clients have one, and how to turn recording off. How the server stamps, stores and erases these rows is in [agent-use telemetry](../../architecture/agent-use-telemetry.md).
+A coding agent reaches the code index in two ways: it calls a code op itself, or its code hook checks a local file read or search before the agent runs it and answers it from the index when it can. Loom records each code op call with the client and the person behind it, and with the session when the call names one. A code hook that records its decisions posts them to `code.hook_events`, which stores each one with its session, client and person. This page covers what a hook event holds, which clients have a code hook, and how to turn recording off. How the server stamps, stores and erases these rows is in [agent-use telemetry](../../architecture/agent-use-telemetry.md).
 
 ## What a code hook records
 
-A code hook posts one event per local read or search it checked to [`code.hook_events`](../../reference/operations/code.md#codehook_events), up to 200 events of one session at a time. An event holds what the hook decided and the call it decided about, never file content:
+A code hook that records its decisions posts one event per checked read or search to [`code.hook_events`](../../reference/operations/code.md#codehook_events), up to 200 events of one session at a time. An event holds what the hook decided and the call it decided about, never file content:
 
 | Field                                      | Holds                                                                                                                             |
 | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
@@ -50,11 +50,7 @@ The Claude Code and Codex hooks ship with the Loom plugin.
 
 ## Turning it off
 
-| Switch                              | Who sets it               | What it stops                                                                                               |
-| ----------------------------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `LOOM_SHUNT_REPORT=off`             | a developer, for a hook   | the hook's events; an MCP lookup is then not tied to the session, so lookups are still stored, unattributed |
-| `LOOM_CODE_SHUNT=off`               | a developer, for a hook   | the hook answering from the index; it still records the reads it checked, with reason `shunt_off`           |
-| `LOOM_CODE_TRACE_LOG_ENABLED=false` | the operator, server-wide | recording code lookups and hook events for the whole deployment                                             |
+The operator turns recording off for the whole deployment with `LOOM_CODE_TRACE_LOG_ENABLED=false`: the server then records no code lookups and stores no hook event, and `code.hook_events` answers with every event it was sent dropped as `log_off`.
 
 ## Related
 

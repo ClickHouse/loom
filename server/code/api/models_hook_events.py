@@ -14,7 +14,9 @@ from server.code.domain.hook_events import MAX_EVENTS
 
 
 class CodeHookEventsInput(_CodeIdentity):
-    """org, namespace: the repository branch the events belong to."""
+    """Record what a code hook decided about the local reads and searches of one session.
+    Each kept event is stored as one row; `org` and `namespace` name the repository branch
+    the events belong to."""
 
     session_id: str = Field(pattern=ID_RE, description="The client's session id; required.")
     client: str = Field(

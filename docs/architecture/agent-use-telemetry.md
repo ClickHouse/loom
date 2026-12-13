@@ -1,9 +1,9 @@
 # Agent-use telemetry
 
 A code read op writes a row per call to `loom.code_search_trace`, and `code.outcome` writes
-one to `loom.code_search_outcome`. A coding agent's code hook posts what it decided about
-each local read or search it checked to `code.hook_events`, which writes a row per event
-to `loom.code_hook_events`. Each row records who made the call: the session, the client,
+one to `loom.code_search_outcome`. `code.hook_events` takes what a coding agent's code
+hook decided about each local read or search it checked, and writes a row per event to
+`loom.code_hook_events`. Each row records who made the call: the session, the client,
 the principal of the token and, on a trace row, whether an agent's tool or a hook called.
 This page explains how the server derives each value, what the three tables hold, how
 query text is stored, how an erasure reaches the rows, and what a rolling upgrade
@@ -91,9 +91,9 @@ days) or `future_ts` (more than 10 minutes ahead). With
 `LOOM_CODE_TRACE_LOG_ENABLED=false` every event is dropped as `log_off`.
 
 The identity comes from `code_call_identity` as on a trace row, with two differences: the
-body's `session_id` is the session, and the body's `client`, when it names a hook client,
-is the client. A row's client is a hook client or `unknown`, never `sdk`, `mcp` or
-`dashboard`. `actor` is the token's principal, never a body field.
+body's `session_id` is the session, and the body's `client`, when it names a hook client
+in any letter case, is the client. A row's client is a hook client or `unknown`, never
+`sdk`, `mcp` or `dashboard`. `actor` is the token's principal, never a body field.
 
 The kept events go in one insert that waits for the write (`insert_hook_events` in
 `server/code/store/index/agent_use.py`), so a reply means the rows are stored, and a
@@ -119,10 +119,10 @@ stored query text, and `code.outcome` the stored arguments of the answer it name
 The identity columns hold no content: an id, a client id, a principal and an origin. A
 restricted row keeps them, so the ledger still says who asked.
 
-A hook event's pattern is redacted three times. The hook removes secrets before it
-posts. The server stores the digest of a pattern that still reads as a secret
-(`reads_high` in `server/memory/domain/sensitivity.py`). On a restricted namespace it
-stores the digest of the path and of the pattern and sets `redacted = 1`.
+The hook removes secrets from a pattern before it posts. On a restricted namespace the
+server stores the digests of the path and the pattern and sets `redacted = 1`; elsewhere
+it stores the digest of a pattern that still reads as a secret (`reads_high` in
+`server/memory/domain/sensitivity.py`).
 
 ## Erasure
 

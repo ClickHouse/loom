@@ -63,7 +63,7 @@ def hook_event_row(
 ) -> dict[str, Any]:
     """The row of one kept event, in `HOOK_EVENT_COLUMNS` order: identity from the
     request, `path` and `pattern` as the handler stores them, the rest from the event.
-    The enums go by name, and a count past UInt32 is held at its top."""
+    The enums go by name, and a line number past UInt32 is held at its top."""
     row = {
         "ts": _EPOCH + timedelta(milliseconds=e.ts_ms),
         "org": org,
@@ -81,8 +81,8 @@ def hook_event_row(
         "pattern": pattern,
         "decision": e.decision,
         "reason": e.reason,
-        "tokens": min(e.tokens, _UINT32),
-        "answer_tokens": min(e.answer_tokens, _UINT32),
+        "tokens": e.tokens,
+        "answer_tokens": e.answer_tokens,
         "answer_op": e.answer_op,
         "answer_tool": e.answer_tool,
         "as_of_commit": e.as_of_commit,

@@ -738,7 +738,7 @@ module ClickHouse
         end
 
         # `code.hook_events` (viewer, writes, Idempotency-Key).
-        # org, namespace: the repository branch the events belong to.
+        # Record what a code hook decided about the local reads and searches of one session.
         # Required: session_id, events.
         def hook_events(body = nil, request_options: nil, **fields)
           call_op("code.hook_events", body, fields, request_options)

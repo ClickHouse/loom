@@ -936,7 +936,7 @@ The merged PRs that most recently touched a symbol or path: number, title, autho
 
 ## `code.hook_events`
 
-org, namespace: the repository branch the events belong to.
+Record what a code hook decided about the local reads and searches of one session.
 
 `POST /v1/code.hook_events` · not served over MCP · role `viewer` · idempotent
 

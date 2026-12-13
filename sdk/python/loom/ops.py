@@ -8730,7 +8730,7 @@ class CodeHistoryOutput(TypedDict, total=False):
 
 
 class CodeHookEventsInput(TypedDict, total=False):
-    "org, namespace: the repository branch the events belong to."
+    "Record what a code hook decided about the local reads and searches of one session."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -8744,7 +8744,7 @@ class CodeHookEventsInput(TypedDict, total=False):
 
 
 class CodeHookEventsBody(TypedDict, total=False):
-    "org, namespace: the repository branch the events belong to."
+    "Record what a code hook decided about the local reads and searches of one session."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

@@ -212,7 +212,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.first_build`](operations/code.md#codefirst_build) | Which CI build first carried this commit? | viewer | read | no |  |
 | [`code.grep`](operations/code.md#codegrep) | Literal or regex search of indexed source with enclosing symbols and coverage. | viewer | read | yes |  |
 | [`code.history`](operations/code.md#codehistory) | The merged PRs that most recently touched a symbol or path: number, title, author, labels, and what reviewers said about that file — up to `reviews_per_pr` (default 3, 0 = none) human review comments… | viewer | read | yes |  |
-| [`code.hook_events`](operations/code.md#codehook_events) | org, namespace: the repository branch the events belong to. | viewer | idempotent | hidden |  |
+| [`code.hook_events`](operations/code.md#codehook_events) | Record what a code hook decided about the local reads and searches of one session. | viewer | idempotent | hidden |  |
 | [`code.impact`](operations/code.md#codeimpact) | Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius. | viewer | read | yes |  |
 | [`code.index_errors`](operations/code.md#codeindex_errors) | List the files the code index failed to parse or ingest, with the error and the commit. | viewer | read | yes |  |
 | [`code.index_status`](operations/code.md#codeindex_status) | Health of the code index: indexed head commit, compiler-tier commit, row counts, watermarks, and the weekly tables' state (symbol_stats_rows/at, unit_risk_rows/at; 0 = not written yet). | viewer | read | yes |  |
