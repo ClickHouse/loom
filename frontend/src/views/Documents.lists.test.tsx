@@ -15,6 +15,7 @@ const api = vi.hoisted(() => ({
   listKnowledge: vi.fn(),
   downloadKnowledge: vi.fn(async () => undefined),
   deleteKnowledge: vi.fn(async () => ({})),
+  liveRevision: vi.fn(async () => 2),
   getKnowledge: vi.fn(async () => ({ found: true, content: "text" })),
   fetchKnowledgePreview: vi.fn(async () => null),
 }));

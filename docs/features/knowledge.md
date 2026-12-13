@@ -3879,6 +3879,10 @@ guarded write answers `conflict` instead. The checks above for a write a delete 
 cover such a write. How the claim is held and the guard checked:
 [living documents](../architecture/living-documents.md#concurrent-writes).
 
+The Library sends the guard on every write of one document: an add creates only, and a
+replace, an edit of details or a delete names the revision the person opened
+([the dashboard](dashboard.md#library-writes-and-the-revision-you-opened)).
+
 The Python and TypeScript SDKs check every answer: a write that sent `expected_revision`
 answered without `outcome`, or a `knowledge.bulk_add` whose entry sent it answered without
 `outcomes`, raises `OlderReplicaError`, a `NotAppliedError` with code

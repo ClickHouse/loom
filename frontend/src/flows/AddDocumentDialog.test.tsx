@@ -4,6 +4,8 @@
  * publishes; a format no extractor reads is refused before anything is sent; a job
  * that fails says why; pasted text is a text write. A replace sends back the document's
  * source link and source date, and a link that is not https is refused before sending.
+ * An add creates only and a replace writes over the revision opened; a conflict stores
+ * nothing and says what is live instead.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -18,6 +20,7 @@ vi.mock("../api", async (importOriginal) => ({
   addKnowledge: vi.fn(),
   cancelIngestion: vi.fn(),
   listKnowledge: vi.fn(),
+  liveRevision: vi.fn(),
 }));
 vi.mock("../lib/errorWords", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/errorWords")>()),
@@ -39,6 +42,7 @@ import {
   knowledgeFormats,
   knowledgeIngestStatus,
   listKnowledge,
+  liveRevision,
   uploadKnowledgeFile,
 } from "../api";
 import { ingestClock } from "../lib/fileIngest";
@@ -73,7 +77,14 @@ function status(state: string, more: Partial<KnowledgeIngestStatus> = {}): Knowl
 function mount(
   onAdded = vi.fn(),
   onOpenChange = vi.fn(),
-  replaceMode?: { sourceUri: string; title?: string; sourceLink?: string | null; sourceModifiedAt?: string | null },
+  replaceMode?: {
+    sourceUri: string;
+    revision?: number;
+    title?: string;
+    sourceLink?: string | null;
+    sourceModifiedAt?: string | null;
+  },
+  onReload = vi.fn(),
 ) {
   render(
     <AddDocumentDialog
@@ -82,9 +93,10 @@ function mount(
       identity={identity}
       onAdded={onAdded}
       replaceMode={replaceMode}
+      onReload={onReload}
     />,
   );
-  return { dialog: screen.getByRole("dialog"), onAdded, onOpenChange };
+  return { dialog: screen.getByRole("dialog"), onAdded, onOpenChange, onReload };
 }
 
 async function pick(name: string, type = "") {
@@ -115,6 +127,8 @@ describe("AddDocumentDialog", () => {
       expires_at: "",
     });
     vi.mocked(ingestKnowledge).mockResolvedValue({ ingestion_id: "job-1", state: "pending", source_uri: "spec.pdf" });
+    // The document a replace opens is at revision 3; every other address is free.
+    vi.mocked(liveRevision).mockImplementation(async (_id, uri) => (uri === "kb://spec" ? 3 : null));
   });
   afterEach(() => {
     cleanup();
@@ -142,6 +156,7 @@ describe("AddDocumentDialog", () => {
       source_uri: "spec.pdf",
       title: "spec",
       allow_partial: false,
+      expected_revision: 0,
     });
     expect(addKnowledge).not.toHaveBeenCalled();
   });
@@ -541,7 +556,11 @@ describe("AddDocumentDialog", () => {
     expect(within(dialog).queryByLabelText(/^Source URI/)).toBeNull(); // locked
     await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(onAdded).toHaveBeenCalled());
-    expect(vi.mocked(ingestKnowledge).mock.calls[0][1]).toMatchObject({ source_uri: "kb://spec", title: "Spec" });
+    expect(vi.mocked(ingestKnowledge).mock.calls[0][1]).toMatchObject({
+      source_uri: "kb://spec",
+      title: "Spec",
+      expected_revision: 3,
+    });
     expect(vi.mocked(toast).mock.calls.at(-1)).toEqual(["Replaced kb://spec: revision 4", "ok"]);
   });
 
@@ -583,6 +602,7 @@ describe("AddDocumentDialog", () => {
       tags: [],
       source_link: "https://wiki.example.com/spec",
       source_modified_at: "2024-05-01T10:00:00+00:00",
+      expected_revision: 3,
     });
   });
 
@@ -680,8 +700,145 @@ describe("AddDocumentDialog", () => {
       description: "",
       content: "Step 1: page the owner.",
       tags: [],
+      expected_revision: 0,
     });
     expect(uploadKnowledgeFile).not.toHaveBeenCalled();
+  });
+
+  describe("guarded by the revision opened", () => {
+    const written = { doc_id: "d", chunks_created: 1, embedding_model: "m", embedding_dim: 1 };
+    const fiveMinutesAgo = () => new Date(Date.now() - 5 * 60_000).toISOString();
+    const conflict = (revision: number, note = "") => ({
+      ...written,
+      outcome: "conflict" as const,
+      revision,
+      current: { revision, content_sha256: "c", actor: "human:dana", written_at: fiveMinutesAgo() },
+      note,
+    });
+
+    async function paste(dialog: HTMLElement, text: string, uri?: string) {
+      const user = userEvent.setup();
+      await user.click(within(dialog).getByRole("tab", { name: "Paste text" }));
+      await user.type(within(dialog).getByLabelText("Content"), text);
+      if (uri) await user.type(within(dialog).getByLabelText(/^Source URI/), uri);
+      return user;
+    }
+
+    it("an add at a taken address stores nothing, names the live document and adds at a free address", async () => {
+      const note = "Not written: a document already exists at notes/runbook.md (revision 4).";
+      vi.mocked(addKnowledge)
+        .mockResolvedValueOnce(conflict(4, note))
+        .mockResolvedValueOnce(conflict(2))
+        .mockResolvedValue(written);
+      const { dialog, onAdded } = mount();
+      const user = await paste(dialog, "Step 1: page the owner.", "notes/runbook.md");
+      await user.click(within(dialog).getByRole("button", { name: "Add" }));
+      const alert = await within(dialog).findByRole("alert");
+      expect(alert).toHaveTextContent("A document already exists at notes/runbook.md. Nothing was added.");
+      expect(alert).toHaveTextContent("Live now: revision 4 by dana (person), 5m ago.");
+      expect(alert).toHaveTextContent(note);
+      expect(onAdded).not.toHaveBeenCalled();
+      expect(await axeViolations(document.body)).toEqual([]);
+      // The free address is taken too: the next one is offered.
+      await user.click(within(alert).getByRole("button", { name: "Add as notes/runbook-2.md" }));
+      await user.click(await within(dialog).findByRole("button", { name: "Add as notes/runbook-3.md" }));
+      await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1));
+      const sent = vi.mocked(addKnowledge).mock.calls.map(([, body]) => [body.source_uri, body.expected_revision]);
+      expect(sent).toEqual([
+        ["notes/runbook.md", 0],
+        ["notes/runbook-2.md", 0],
+        ["notes/runbook-3.md", 0],
+      ]);
+      expect(vi.mocked(toast).mock.calls.at(-1)).toEqual(["Added notes/runbook-3.md", "ok"]);
+    });
+
+    it("an add's Replace it writes over the revision the conflict named", async () => {
+      vi.mocked(addKnowledge).mockResolvedValueOnce(conflict(4)).mockResolvedValue(written);
+      const { dialog, onAdded } = mount();
+      const user = await paste(dialog, "Step 1: page the owner.", "kb://runbook");
+      await user.click(within(dialog).getByRole("button", { name: "Add" }));
+      await user.click(await within(dialog).findByRole("button", { name: "Replace it" }));
+      await waitFor(() => expect(onAdded).toHaveBeenCalled());
+      expect(vi.mocked(addKnowledge).mock.calls[1][1]).toMatchObject({
+        source_uri: "kb://runbook",
+        expected_revision: 4,
+      });
+      expect(vi.mocked(toast).mock.calls.at(-1)).toEqual(["Replaced kb://runbook", "ok"]);
+    });
+
+    it("a file for a taken address is not sent: the conflict is said first", async () => {
+      vi.mocked(liveRevision).mockResolvedValue(5);
+      vi.mocked(knowledgeIngestStatus).mockResolvedValue(status("ready", { revision: 6 }));
+      const { dialog, onAdded } = mount();
+      await waitFor(() => expect(knowledgeFormats).toHaveBeenCalled());
+      const user = await pick("spec.pdf");
+      await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+      const alert = await within(dialog).findByRole("alert");
+      expect(alert).toHaveTextContent("A document already exists at spec.pdf. Nothing was added.");
+      expect(alert).toHaveTextContent("Live now: revision 5.");
+      expect(uploadKnowledgeFile).not.toHaveBeenCalled();
+      await user.click(within(alert).getByRole("button", { name: "Replace it" }));
+      await waitFor(() => expect(onAdded).toHaveBeenCalled());
+      expect(vi.mocked(ingestKnowledge).mock.calls[0][1]).toMatchObject({
+        source_uri: "spec.pdf",
+        expected_revision: 5,
+      });
+    });
+
+    it("a file's job that another write beat says what is live once it fails", async () => {
+      vi.mocked(liveRevision).mockResolvedValueOnce(null).mockResolvedValue(1);
+      vi.mocked(knowledgeIngestStatus).mockResolvedValue(
+        status("failed", { error_code: "revision_conflict", error_message: "the source has revision 1, not 0" }),
+      );
+      const { dialog, onAdded } = mount();
+      await waitFor(() => expect(knowledgeFormats).toHaveBeenCalled());
+      const user = await pick("spec.pdf");
+      await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+      const alert = await within(dialog).findByRole("alert");
+      expect(alert).toHaveTextContent("A document already exists at spec.pdf. Nothing was added.");
+      expect(alert).toHaveTextContent("Live now: revision 1.");
+      expect(alert).toHaveTextContent("the source has revision 1, not 0");
+      expect(within(dialog).queryByRole("status")).toBeNull();
+      expect(onAdded).not.toHaveBeenCalled();
+    });
+
+    it("a replace the document moved past stores nothing, keeps the text to copy and offers Reload", async () => {
+      const note =
+        "Not written: kb://spec is at revision 4 (by dana (person), 2026-12-12 10:04 UTC); you read 3. Read it again (knowledge.get) and redo your edit on it.";
+      vi.mocked(addKnowledge).mockResolvedValue(conflict(4, note));
+      const { dialog, onAdded, onReload } = mount(vi.fn(), vi.fn(), {
+        sourceUri: "kb://spec",
+        revision: 3,
+        title: "Spec",
+      });
+      const user = await paste(dialog, "The spec, third draft.");
+      await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+      const alert = await within(dialog).findByRole("alert");
+      expect(alert).toHaveTextContent("kb://spec changed since you opened it. Nothing was replaced.");
+      expect(alert).toHaveTextContent("Live now: revision 4 by dana (person), 5m ago.");
+      expect(alert).toHaveTextContent(note);
+      expect(within(alert).getByRole("button", { name: "Copy your text" })).toBeInTheDocument();
+      expect(within(dialog).getByLabelText("Content")).toHaveValue("The spec, third draft.");
+      // The revision the opener loaded, sent without a read of its own.
+      expect(vi.mocked(addKnowledge).mock.calls[0][1]).toMatchObject({ expected_revision: 3 });
+      expect(liveRevision).not.toHaveBeenCalled();
+      expect(onAdded).not.toHaveBeenCalled();
+      expect(await axeViolations(document.body)).toEqual([]);
+      await user.click(within(alert).getByRole("button", { name: "Reload" }));
+      expect(onReload).toHaveBeenCalledWith(true);
+    });
+
+    it("a replace of a document no longer live says so and sends nothing", async () => {
+      vi.mocked(liveRevision).mockResolvedValue(null);
+      const { dialog, onReload } = mount(vi.fn(), vi.fn(), { sourceUri: "kb://spec", title: "Spec" });
+      const alert = await within(dialog).findByRole("alert");
+      expect(alert).toHaveTextContent("kb://spec is no longer in the Library.");
+      await paste(dialog, "The spec, third draft.");
+      expect(within(dialog).getByRole("button", { name: "Save changes" })).toBeDisabled();
+      await userEvent.click(within(alert).getByRole("button", { name: "Reload" }));
+      expect(onReload).toHaveBeenCalledWith(false);
+      expect(addKnowledge).not.toHaveBeenCalled();
+    });
   });
 
   describe("many files", () => {

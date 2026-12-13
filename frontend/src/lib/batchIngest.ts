@@ -19,6 +19,7 @@ import { titleKey } from "./collections";
 import { ApiError } from "./errors";
 import { errorLine, humanizeError } from "./errorWords";
 import { FollowLost, fileVerdict, heldBySuite, ingestClock, ingestFile, ingestStep, titleFromName } from "./fileIngest";
+import { CREATE_ONLY } from "./guardedWrite";
 
 /** A batch's jobs open at once (queued or running), across all its namespaces. */
 export const BATCH_OPEN = 3;
@@ -388,7 +389,7 @@ async function sendRow(start: BatchRow, opts: BatchOptions): Promise<void> {
         // A new source publishes only while none is live: a second job for it (a retry
         // after a lost answer) fails instead of publishing twice. A replacement publishes
         // over whatever is live, as the one-file Replace does.
-        ...(row.replaces ? {} : { expected_revision: 0 }),
+        ...(row.replaces ? {} : CREATE_ONLY),
       },
       (line, phase) => {
         uploading = phase === "upload";

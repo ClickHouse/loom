@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
   listKnowledge: vi.fn(),
   downloadKnowledge: vi.fn(),
   deleteKnowledge: vi.fn(),
+  liveRevision: vi.fn(async () => 2),
   getKnowledge: vi.fn(),
   fetchKnowledgePreview: vi.fn(),
 }));
@@ -117,7 +118,9 @@ describe("Library download", () => {
     await settle();
     await pick("Handbook", "Delete");
     await settle();
-    expect(api.deleteKnowledge).toHaveBeenCalledWith({ org: ORG, namespace: NS }, "docs/handbook.pdf");
+    expect(api.deleteKnowledge).toHaveBeenCalledWith({ org: ORG, namespace: NS }, "docs/handbook.pdf", {
+      expected_revision: 2,
+    });
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain("Delete failed");
     expect(alert.textContent).toContain("request id rid-123");

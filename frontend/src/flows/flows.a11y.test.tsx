@@ -28,6 +28,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     listMemories: vi.fn(async () => ({ entries: [], truncated: false, total: 0 })),
+    liveRevision: vi.fn(async () => 3),
     // A bulk expire's preview and its write: one row with every mark, one refused.
     applyMemories: vi.fn(async (_id: unknown, body: { dry_run: boolean }) => ({
       dry_run: body.dry_run,
@@ -404,7 +405,16 @@ describe("dialogs: every control is labelled and axe is clean", () => {
       chunk_count: 1,
       superseded: false,
     };
-    render(<EditDocumentMetadataDialog open onOpenChange={noop} identity={identity} entry={entry} onSaved={noop} />);
+    render(
+      <EditDocumentMetadataDialog
+        open
+        onOpenChange={noop}
+        identity={identity}
+        entry={entry}
+        onSaved={noop}
+        onReload={noop}
+      />,
+    );
     await expectLabelledAndClean("EditDocumentMetadataDialog");
   });
 

@@ -415,6 +415,30 @@ to null on the wire, so an SDK decodes the answer of a build that predates them:
 | `knowledge.update_metadata`         | `updated` when the title, description or tags changed or `reindex` rewrote the chunks; else `unchanged`; with a guard, `conflict`                                       |
 | each `knowledge.bulk_add` entry     | `published`; `unchanged` for an entry `replace` skipped or a guarded one the document holds; `conflict`; `refused` (with `refused.code`) for one a required suite holds |
 
+### From the Library
+
+The dashboard guards every Library write of one document through one helper,
+`frontend/src/lib/guardedWrite.ts`, and shows every conflict with one component,
+`frontend/src/components/WriteConflictNotice.tsx`:
+
+- **The guard.** An add sends `expected_revision: 0`. A replace, an edit of details and a
+  delete send the revision the view loaded: the preview's `knowledge.get`, or else one
+  read as the dialog opens or as the delete is confirmed (`liveRevision`, a
+  `knowledge.get` of the first line, so no text is sent). A document at revision 0 is
+  written without the field, as [the guard](#the-guard) asks.
+- **A file.** An ingest meets its guard only when its job publishes, after the
+  extraction, so the dialog compares the live revision with the guard before it uploads,
+  and reads it again when the job fails `revision_conflict`; that read gives the
+  revision but no writer.
+- **The answer.** `conflictOf` reads `outcome: "conflict"` and `current`; the notice
+  prints the live revision, its writer and write time, and the served `note` as it is,
+  and keeps the form as typed. An answer without `outcome` comes from a build a release
+  behind, which stored the write, and is read as stored.
+
+The writes of many documents send no guard: a batch upload replaces what it found at
+its addresses whatever the revision, since `knowledge.list` serves none, and
+`knowledge.bulk_delete` and `knowledge.move` take no `expected_revision`.
+
 ### During a rolling upgrade
 
 A build a release behind takes the same key only for its ingests, restores, moves,
@@ -646,6 +670,8 @@ text says, and no model reads it.
 - `server/knowledge/app/writes.py`: `prepare_text`, `commit_text`,
   `_store_bulk_under_claim`; `server/knowledge/domain/write_outcome.py`: `Outcome`,
   `live_of`.
+- `frontend/src/lib/guardedWrite.ts`: `CREATE_ONLY`, `overRevision`, `conflictOf`,
+  `liveConflict`, `useOpenedRevision`; `frontend/src/components/WriteConflictNotice.tsx`.
 - `server/knowledge/app/list_directory.py`: `list_directory`, the folder listing and its
   cursor; `server/knowledge/store/documents.py`: `directory_entries`, `list_rows_at`.
 - `server/knowledge/domain/list_filters.py`: `DELIMITER_EXCLUSIVE`, the filters that refuse
