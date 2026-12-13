@@ -159,12 +159,20 @@ def test_scan_rows_equals_a_line_by_line_rescan(seed: int) -> None:
                     assert _lines(m, text) == _rescan(m, text), (literal, text)
 
 
+@pytest.mark.parametrize(
+    ("pattern", "across"),
+    [
+        ("needle", "NEEDLE"),
+        # Four needles of 6 to 9 bytes; the edge cuts the longest, a Kelvin sign and a long s.
+        ("tokens", "TO\u212aEN\u017f"),
+    ],
+)
 def test_a_needle_found_across_a_window_edge_is_a_candidate(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, pattern: str, across: str
 ) -> None:
     monkeypatch.setattr(grep_match, "_WINDOW", 8)
-    m = grep_match.build("needle", "regex", True)
-    text = "0123456NEEDLE\nnone\n" + "x" * 30 + "Needle\n"
+    m = grep_match.build(pattern, "regex", True)
+    text = f"0123456{across}\nnone\n" + "x" * 30 + pattern.capitalize() + "\n"
     data = text.encode()
     assert grep_match.candidate_lines(data, LineIndex(data), m) == [1, 3]
 

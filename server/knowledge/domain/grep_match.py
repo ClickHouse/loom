@@ -25,7 +25,7 @@ Mode = Literal["literal", "regex"]
 LINE_CHARS_MAX = 500  # not a setting: a matching line longer than this is cut around its match
 LINE_BREAK = "pattern holds a line break; knowledge.grep matches one line at a time"
 CUT = "…"
-# The bytes lowered at a time when a needle is looked for regardless of ASCII case.
+# The bytes lowered at a time when the needles are looked for regardless of ASCII case.
 _WINDOW = 1 << 20
 
 
@@ -108,31 +108,37 @@ def candidate_lines(data: bytes, index: LineIndex, m: GrepMatcher) -> list[int] 
     if not m.needles:
         return None
     found: set[int] = set()
-    for needle in m.needles:
-        found.update(_needle_lines(data, index, needle, m.folded))
+    for text, base, end in _searched(data, m):
+        for needle in m.needles:
+            found.update(_lines_holding(text, needle, index, base, end))
     return sorted(found)
 
 
-def _needle_lines(data: bytes, index: LineIndex, needle: bytes, folded: bool) -> Iterator[int]:
-    """The lines holding `needle`, ascending, `folded` comparing ASCII-lowered bytes (as
-    ClickHouse `lower()`). The text is read a window at a time, each lowered once, the
-    windows overlapping by the needle's length less one, so the transient copy stays one
-    window whatever the text's size. One hit a line is enough: the search goes on after
-    the line's end."""
-    overlap = len(needle) - 1
-    start = base = 0  # the first offset still searched; the current window's offset
-    while base < len(data):
-        window = data[base : base + _WINDOW + overlap]
-        if folded:
-            window = window.lower()
-        i = window.find(needle, max(start - base, 0))
-        # A hit starting in the overlap is the next window's.
-        while i != -1 and i < _WINDOW:
-            line = index.line_of(base + i)
-            yield line
-            start = index.end_of(line) + 1
-            i = window.find(needle, start - base)
-        base = max(base + _WINDOW, start)
+def _searched(data: bytes, m: GrepMatcher) -> Iterator[tuple[bytes, int, int]]:
+    """The bytes the needles are looked for in, each as (bytes, its offset in `data`, the
+    offset in it a hit must start before): `data` itself, or when `m.folded` its windows,
+    each ASCII-lowered once for every needle (as ClickHouse `lower()`), so the transient
+    copy stays one window whatever the text's size. A window overlaps the next by the
+    longest needle's length less one, so a needle across its edge is found in it."""
+    if not m.folded:
+        yield data, 0, len(data)
+        return
+    overlap = max(map(len, m.needles)) - 1
+    for base in range(0, len(data), _WINDOW):
+        yield data[base : base + _WINDOW + overlap].lower(), base, _WINDOW
+
+
+def _lines_holding(
+    text: bytes, needle: bytes, index: LineIndex, base: int, end: int
+) -> Iterator[int]:
+    """The lines holding `needle` at an offset of `text` below `end`, ascending; `text` is
+    the document's bytes from offset `base`. One hit a line is enough: the search goes on
+    after the line's end."""
+    i = text.find(needle)
+    while i != -1 and i < end:
+        line = index.line_of(base + i)
+        yield line
+        i = text.find(needle, index.end_of(line) + 1 - base)
 
 
 def scan_rows(

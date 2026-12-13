@@ -47,7 +47,7 @@ GREP_SLOTS = 4  # not a setting: grep calls one process runs at once
 GREP_ORG_SLOTS = 2  # not a setting: grep calls one org runs at once in one process
 GREP_PEAK_FACTOR = 3  # not a setting: measured peak bytes per byte of hit text held
 GREP_DEADLINE_S = 2.0  # not a setting: no statement starts later in a call (budget 3,000 ms)
-GREP_STATEMENT_S = 1.0  # not a setting: max_execution_time of every statement but a call's first
+GREP_STATEMENT_S = 1.0  # not a setting: max_execution_time of Q-G2 after a call's first batch
 GREP_FIRST_KEYS = 64  # not a setting: documents in a call's first batch (one granule)
 GREP_KEYS_MAX = 5_000  # not a setting: documents in one batch
 GREP_THREAD_BYTES = 64 * 1024  # not a setting: hit text above which a batch is scanned off the loop
@@ -80,7 +80,7 @@ class _Page:
     found: list[Found] = field(default_factory=list)
     scanned: int = 0
     read_bytes: int = 0  # the text of the documents its batches read
-    hit_bytes: int = 0  # of that, the hit text it scanned
+    hit_bytes: int = 0  # of that, the text of the hit rows
     statements: int = 0
 
     def spent(self) -> str:
@@ -241,6 +241,8 @@ async def _scan_page(page: _Page) -> tuple[Position | None, str]:
         if batch is None:
             return last_done, "timeout"
         keys, rows = batch
+        page.read_bytes += sum(r.text_bytes for r in rows)
+        page.hit_bytes += sum(r.text_bytes for r in rows if r.hit)
         result = await _scan_batch(page, rows, resume, first, _bytes_max(keys))
         page.found += result.found
         page.scanned += result.counted
@@ -253,8 +255,6 @@ async def _scan_page(page: _Page) -> tuple[Position | None, str]:
             # Rows, not texts: the scan counts every row of the batch, in Q-G2's order.
             stopped = rows[result.documents - 1]
             return (stopped.namespace, stopped.source_uri, 0), "deadline"
-        page.read_bytes += sum(r.text_bytes for r in rows)
-        page.hit_bytes += sum(r.text_bytes for r in rows if r.hit)
         last_done = (keys[-1].namespace, keys[-1].source_uri, 0)
         bound, resume, first = (keys[-1].namespace, keys[-1].source_uri, False), None, False
         keys_n = _next_batch_size(rows, GREP_PAGE_BYTES_MAX - page.read_bytes)
@@ -316,12 +316,18 @@ async def _scan_batch(
     bytes_max: int | None,
 ) -> Scanned:
     """The batch's matching lines: the hit rows' text fetched a sub-batch at a time, each
-    scanned (off the event loop above GREP_THREAD_BYTES) before the next is fetched."""
+    scanned (off the event loop above GREP_THREAD_BYTES) before the next is fetched. After
+    the first batch, no text is fetched past the deadline: the batch stops where the scan
+    would, before the sub-batch's first hit row."""
     req = page.req
+    deadline = None if first else page.started + GREP_DEADLINE_S
     result = Scanned([], 0, 0, "")
     for sub in _sub_batches(rows, GREP_TEXT_FETCH_MAX):
         hits = [GrepKey(r.namespace, r.source_uri) for r in sub if r.hit]
         if hits:
+            if deadline is not None and time.monotonic() >= deadline:
+                passed = next(i for i, r in enumerate(sub) if r.hit)
+                return result.merged(Scanned([], passed, passed, "deadline"))
             page.statements += 1
         texts = await served(
             req.org, await document_grep.grep_texts(req.org, hits, bytes_max=bytes_max)
@@ -333,7 +339,7 @@ async def _scan_batch(
             context=req.context,
             resume=resume,
             room=req.limit + 1 - len(page.found) - len(result.found),
-            deadline=None if first else page.started + GREP_DEADLINE_S,
+            deadline=deadline,
         )
         hit_bytes = sum(r.text_bytes for r in sub if r.hit)
         part = await asyncio.to_thread(scan) if hit_bytes > GREP_THREAD_BYTES else scan()

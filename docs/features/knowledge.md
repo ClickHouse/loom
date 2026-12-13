@@ -2983,8 +2983,8 @@ loom call knowledge.grep mode=regex pattern='^## (Auth|Tokens)' ignore_case:=tru
   of a source that admits each reader separately are searched by
   [`loom_search`](./unified-search.md) only. A document is read as it is now, right after
   the caller's own write.
-- **Load.** A server runs 4 grep calls at once, 2 of them for one organization. Past that
-  a call answers 503 `OVERLOADED` (`reason: "grep_busy"`) or 429 `RATE_LIMITED`
+- **Load.** Each server process runs 4 grep calls at once, 2 of them for one organization.
+  Past that a call answers 503 `OVERLOADED` (`reason: "grep_busy"`) or 429 `RATE_LIMITED`
   (`reason: "grep_org_busy"`), each with `retry_after_s`.
 
 The Python client takes `knowledge.grep(pattern, mode="regex", uri_prefix=["docs/"])`, one
@@ -4559,9 +4559,9 @@ reports, facts or documents records the investigation as a
 - **A line range holds at most 2,000 lines.** Read a longer text in ranges, or whole
   without `lines` ([reading lines](#reading-lines)).
 - **A grep call returns at most 1,000 lines.** It reads at most 64 MiB of text a
-  statement and 512 MiB a call, starts no statement after about 2 seconds and returns a
-  matching line of at most 500 characters; a pattern holds at most 500 characters and a
-  call takes at most 8 prefixes ([grepping lines](#grepping-lines)).
+  statement and 512 MiB a call, starts reading no more documents after about 2 seconds
+  and returns a matching line of at most 500 characters; a pattern holds at most 500
+  characters and a call takes at most 8 prefixes ([grepping lines](#grepping-lines)).
 - **The citation check reads the live document only.** A quote of a revision that is no
   longer live, of a document over 512 KiB or of a connected source's passage answers
   `unchecked`, and `found` does not say the passage supports a claim

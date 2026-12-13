@@ -1265,7 +1265,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "knowledge.grep": (
         "Every line of the namespace's documents that holds `pattern` (a literal string, or "
         'RE2 with `mode: "regex"`), as {namespace, source_uri, line, text} in path and line '
-        "order, like grep, with up to 3 lines of `context`. Use it for an exact string, an "
+        "order, with up to 3 lines of `context`. Use it for an exact string, an "
         "identifier or a regex across documents; for a topic use loom_search. List a folder "
         'with knowledge.list (`uri_prefix` and `delimiter: "/"`) and read the lines around '
         "a hit with knowledge.get (`lines`). When `truncated` is true, send `next_cursor` as "

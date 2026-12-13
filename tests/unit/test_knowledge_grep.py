@@ -10,7 +10,9 @@ import random
 import subprocess
 import sys
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -256,9 +258,10 @@ async def test_a_deadline_stop_names_the_next_row_of_the_batch(
     ticks = iter([0.0, grep.GREP_DEADLINE_S - 0.5])
     store.tick = lambda: clock.advance(next(ticks, 0.0))
     real = grep.grep_match.scan_rows
+    scan_ticks = iter([0.0, 1.0])
 
     def late_scan(rows: Any, *args: Any, **kw: Any) -> Any:
-        clock.advance(1.0)
+        clock.advance(next(scan_ticks, 0.0))
         return real(rows, *args, **kw)
 
     monkeypatch.setattr(grep.grep_match, "scan_rows", late_scan)
@@ -266,10 +269,46 @@ async def test_a_deadline_stop_names_the_next_row_of_the_batch(
     # Rows 1-2 are no hits and were passed; the scan stopped before the hit row 3.
     assert _found(page) == [("team", "0.md", 1)]
     assert page.scanned_documents == 3
+    assert store.texts_calls == [[("team", "0.md")], [("team", "3.md")]]
     asked = len(store.keys_calls)
     rest = await _grep(cursor=page.next_cursor)
     assert store.keys_calls[asked]["after"] == ("team", "2.md", False)
     assert _found(rest) == [("team", "3.md", 1)]
+
+
+async def test_no_hit_text_is_read_after_the_deadline(
+    store: FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.docs = {("team", f"{i}.md"): (1, "x\n" if i == 1 else "hit\n") for i in range(4)}
+    store.hit = lambda text: "hit" in text
+    clock = ManualClock(t=50.0)
+    monkeypatch.setattr(grep.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(grep, "GREP_FIRST_KEYS", 1)
+    # The second batch's statement returns past the deadline.
+    ticks = iter([0.0, grep.GREP_DEADLINE_S + 0.5])
+    store.tick = lambda: clock.advance(next(ticks, 0.0))
+    page = await _grep()
+    # Its hit text is never read: the page stops past row 1, before the hit row 2.
+    assert store.texts_calls == [[("team", "0.md")]]
+    assert _found(page) == [("team", "0.md", 1)] and page.scanned_documents == 2
+    asked = len(store.keys_calls)
+    rest = await _grep(cursor=page.next_cursor)
+    assert store.keys_calls[asked]["after"] == ("team", "1.md", False)
+    assert _found(rest) == [("team", "2.md", 1), ("team", "3.md", 1)]
+
+
+async def test_the_page_span_counts_the_batch_it_stopped_in(
+    store: FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.docs = {("team", f"{i}.md"): (1, "hit\n" if i in (0, 2) else "x\n") for i in range(4)}
+    store.hit = lambda text: "hit" in text
+    attributes: dict[str, Any] = {}
+    span = SimpleNamespace(set_attribute=attributes.__setitem__)
+    monkeypatch.setattr(grep, "traced", lambda name: nullcontext(span))
+    page = await _grep(limit=1)
+    # The one batch read every row, and the page stopped in it at the limit.
+    assert page.truncated and attributes["stopped_by"] == "limit"
+    assert (attributes["read_bytes"], attributes["hit_bytes"]) == (12, 8)
 
 
 async def test_too_many_bytes_shrinks_the_batch_to_one_unbounded_document(
