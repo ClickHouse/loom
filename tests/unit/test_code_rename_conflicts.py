@@ -14,7 +14,7 @@ from server.code.domain.rename.conflicts import shadowing
 from server.code.domain.rename.facts import FileFacts, file_facts
 from server.code.domain.rename.index_facts import Def, EdgeHit, Family, IndexFacts
 from server.code.domain.rename.limits import MAX_CONFLICTS
-from server.code.domain.rename.modules import module_set
+from server.code.domain.rename.modules import module_set, resolver
 
 pytest.importorskip("tree_sitter_python")
 
@@ -43,8 +43,9 @@ def _conflicts(
     ix = replace(ix, **kw)  # type: ignore[arg-type]
     found = place(ix, facts)
     assert found is not None
-    modules = module_set(owner or target.name, {"m.py"}, facts, ix.includes, ix.roots, ix.indexed)
-    sites = bind(found, ix, facts, facts.keys(), {}, modules, new)
+    resolve = resolver(ix.includes, ix.roots, ix.indexed)
+    modules = module_set(owner or target.name, {"m.py"}, facts, resolve)
+    sites = bind(found, ix, facts, facts.keys(), {}, modules, resolve, new)
     return shadowing(sites, facts, ix, found, new, modules)
 
 
@@ -62,6 +63,8 @@ def _conflicts(
             "Bar",
             [],
         ),
+        # a def's type parameter, which its annotations read first
+        ("class Foo: pass\ndef f[Bar](x: Foo) -> Bar: ...\n", "Bar", [2]),
     ],
 )
 def test_a_module_targets_conflicts(source: str, new: str, lines: list[int]) -> None:
@@ -151,12 +154,14 @@ MEMBERS = (
 )
 
 
-def test_a_member_targets_conflicts_in_its_class_family() -> None:
+@pytest.mark.parametrize("generic", ["", "[T]"])  # a method's type parameters lie between
+def test_a_member_targets_conflicts_in_its_class_family(generic: str) -> None:
     family = Family(OWNER, (SUB,), (), (), (), ())
     defs = (
         Def("m::Sub::store", "store", "function", "m.py", 9, 9, ("s",)),
         Def("x::Apart::store", "store", "function", "x.py", 3, 3, ("x",)),
     )
-    found = _conflicts(MEMBERS, "store", SAVE, "Owner", family=family, new_name_defs=defs)
+    source = MEMBERS.replace("def go(", f"def go{generic}(")
+    found = _conflicts(source, "store", SAVE, "Owner", family=family, new_name_defs=defs)
     # the owner's own binding, `self.store` in a subclass, and a subclass's definition
     assert found == [("m.py", 4), ("m.py", 8), ("m.py", 9)]

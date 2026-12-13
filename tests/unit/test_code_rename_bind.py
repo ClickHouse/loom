@@ -4,7 +4,7 @@ parse writes are tested on hand-built facts."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Set
 from dataclasses import replace
 from typing import Any
 
@@ -22,7 +22,7 @@ from server.code.domain.rename.facts import (
 )
 from server.code.domain.rename.index_facts import Def, EdgeHit, Family, IndexFacts
 from server.code.domain.rename.limits import MAX_FOLLOW, MAX_RECEIVER_ROOTS
-from server.code.domain.rename.modules import ModuleSet, module_set
+from server.code.domain.rename.modules import ModuleSet, module_set, resolver
 
 pytest.importorskip("tree_sitter_python")
 
@@ -74,8 +74,26 @@ def _run(
     found = place(ix, facts)
     assert found is not None
     defined = {ix.family.owner.path} if owner and ix.family else {d.path for d in ix.target}
-    modules = module_set(owner or head.name, defined, facts, ix.includes, ix.roots, ix.indexed)
-    return _labels(bind(found, ix, facts, facts.keys(), states or {}, modules, "Bar")), found
+    resolve = resolver(ix.includes, ix.roots, ix.indexed)
+    modules = module_set(owner or head.name, defined, facts, resolve)
+    sites = bind(found, ix, facts, facts.keys(), states or {}, modules, resolve, "Bar")
+    return _labels(sites), found
+
+
+def _bind(
+    ix: IndexFacts,
+    facts: Mapping[str, FileFacts],
+    followed: Set[str] = frozenset(),
+    candidates: Set[str] | None = None,
+) -> Sites:
+    """`bind` over `facts`, with the module set of the target's name after `followed`."""
+    found = place(ix, facts)
+    assert found is not None
+    resolve = resolver(ix.includes, ix.roots, ix.indexed)
+    defined = {d.path for d in ix.target}
+    modules = module_set(ix.target[0].name, defined, facts, resolve, followed)
+    keys = facts.keys() if candidates is None else candidates
+    return bind(found, ix, facts, keys, {}, modules, resolve, "Bar")
 
 
 def _use(source: str) -> dict[int, str]:
@@ -117,6 +135,9 @@ def _use(source: str) -> dict[int, str]:
             {1: "edit", 2: "annotation_string+edit"},
         ),
         ('def f(x: "Foo"): pass\nFoo = 1\n', {}),  # the module's own Foo is another
+        # a type parameter, which the annotations of its def or class read
+        ("from pkg.models import Foo\ndef f[Foo](x: Foo) -> Foo: ...\n", {1: "edit"}),
+        ("from pkg.models import Foo\nclass C[Foo](list[Foo]): ...\n", {1: "edit"}),
         (
             'getattr(m, "Foo")\nglobals()["Foo"]\nprint("Foo")  # Foo\n',
             {1: "name_in_string", 2: "name_in_string", 3: "mention"},
@@ -132,6 +153,13 @@ def test_a_module_receiver_past_the_root_cap_is_left_to_check() -> None:
     roots = "".join(f"r{i}.Foo\n" for i in range(MAX_RECEIVER_ROOTS))
     labels = _use(f"import pkg.models as pm\n{roots}pm.Foo()\n")
     assert labels == {MAX_RECEIVER_ROOTS + 2: "dynamic_dispatch"}
+
+
+def test_a_type_parameter_declares_no_target() -> None:
+    target = replace(FOO, kind="type", start_line=2)
+    files = {"pkg/models.py": "def make[Foo](x: Foo) -> Foo: ...\ntype Foo = int\n"}
+    labels, _ = _run(files, _ix(target))
+    assert labels == {("pkg/models.py", 2): "edit"}
 
 
 def test_an_annotation_above_the_definition_is_renamed() -> None:
@@ -215,12 +243,8 @@ def test_a_module_read_through_a_package_is_its_submodule() -> None:
     facts = _parse({"pkg/models.py": MODELS, "app/use.py": THROUGH_PACKAGE}, ("Foo", "Bar"))
     indexed = frozenset({"pkg/__init__.py", "pkg/api.py", *facts})
     ix = _ix(FOO, includes=includes, indexed=indexed)
-    found = place(ix, facts)
-    assert found is not None
     full = {f"x{i}.py" for i in range(MAX_FOLLOW)}
-    modules = module_set("Foo", {FOO.path}, facts, includes, {}, indexed, full)
-    labels = _labels(bind(found, ix, facts, facts.keys(), {}, modules, "Bar"))
-    assert labels == {
+    assert _labels(_bind(ix, facts, full)) == {
         ("pkg/models.py", 1): "edit",
         ("app/use.py", 2): "edit",
         ("app/use.py", 3): "unbound_import",
@@ -252,17 +276,14 @@ def test_a_second_star_import_is_followed_before_a_free_read_is_renamed() -> Non
     facts = _parse({"pkg/models.py": MODELS, "app/use.py": use}, ("Foo", "Bar"))
     includes = {"app/use.py": frozenset({FOO.path, "pkg/helpers.py"})}
     ix = _ix(FOO, includes=includes, indexed=frozenset({"pkg/helpers.py", *facts}))
-    found = place(ix, facts)
-    assert found is not None
+    resolve = resolver(ix.includes, ix.roots, ix.indexed)
     # until pkg.helpers is read, it may export another Foo
-    modules = module_set("Foo", {FOO.path}, facts, includes, {}, ix.indexed)
-    assert modules.follow == ("pkg/helpers.py",)
-    labels = _labels(bind(found, ix, facts, facts.keys(), {}, modules, "Bar"))
+    assert module_set("Foo", {FOO.path}, facts, resolve).follow == ("pkg/helpers.py",)
+    labels = _labels(_bind(ix, facts))
     assert labels == {("pkg/models.py", 1): "edit", ("app/use.py", 3): "star_import"}
     facts |= _parse({"pkg/helpers.py": "def helper(): pass\n"}, ("Foo", "Bar"))
-    modules = module_set("Foo", {FOO.path}, facts, includes, {}, ix.indexed, {"pkg/helpers.py"})
-    assert modules.follow == ()
-    labels = _labels(bind(found, ix, facts, facts.keys(), {}, modules, "Bar"))
+    assert module_set("Foo", {FOO.path}, facts, resolve, {"pkg/helpers.py"}).follow == ()
+    labels = _labels(_bind(ix, facts, {"pkg/helpers.py"}))
     assert labels == {("pkg/models.py", 1): "edit", ("app/use.py", 3): "edit"}
 
 
@@ -278,6 +299,41 @@ def test_a_dotted_string_names_a_module_under_a_src_root() -> None:
         ("tests/t.py", 1): "edit",
         ("tests/t.py", 2): "edit",
     }
+
+
+APP = Def("myproj.app::app", "app", "variable", "myproj/app.py", 1, 1, ("t",))
+
+
+def test_a_dotted_string_through_a_submodule_of_the_name_is_left_to_check() -> None:
+    # `myproj.app` is the submodule before it is the package's attribute: an import,
+    # `mock.patch` and `pkgutil.resolve_name` read it so, and `"myproj.app"` may be a
+    # module path, as it is to `import_module`
+    files = {
+        "myproj/app.py": "app = Flask(__name__)\n",
+        "myproj/__init__.py": "from .app import app\n",
+        "tests/test_app.py": 'patch("myproj.app.db")\nimport_module("myproj.app")\n'
+        'patch("myproj.app")\n',
+    }
+    labels, _ = _run(files, _ix(APP, includes={"myproj/__init__.py": frozenset({APP.path})}))
+    assert labels == {
+        (APP.path, 1): "edit",
+        ("myproj/__init__.py", 1): "edit",
+        **{("tests/test_app.py", n): "name_in_string" for n in (1, 2, 3)},
+    }
+
+
+def test_a_dotted_string_renames_a_class_after_its_modules_segment_only() -> None:
+    target = Def("pkg.Foo::Foo", "Foo", "class", "pkg/Foo.py", 1, 1, ("t",))
+    files = {
+        "pkg/Foo.py": MODELS,
+        "pkg/__init__.py": "from .Foo import Foo\n",
+        "tests/t.py": 'patch("pkg.Foo.Foo")\n',
+    }
+    includes = {"pkg/__init__.py": frozenset({target.path})}
+    ix = _ix(target, includes=includes, indexed=frozenset(files))
+    sites = _bind(ix, _parse(files, ("Foo", "Bar")))
+    assert sites.edits["tests/t.py"] == [(1, 15, 18, "Bar")]
+    assert ("tests/t.py", 1, "name_in_string") in sites.unresolved
 
 
 def test_a_module_under_a_manifest_root_is_named_by_imports_and_strings() -> None:
@@ -384,13 +440,8 @@ def test_an_aliased_import_and_a_module_receiver_reach_the_target_through_a_barr
     }
     # the barrel is never read: past the follow cap
     facts = _parse({"pkg/models.py": MODELS, "app/use.py": THROUGH_BARREL}, ("Foo", "Bar"))
-    ix = _ix(FOO, includes=BARREL)
-    found = place(ix, facts)
-    assert found is not None
     full = {f"x{i}.py" for i in range(MAX_FOLLOW)}
-    modules = module_set("Foo", {FOO.path}, facts, BARREL, {}, frozenset(), full)
-    labels = _labels(bind(found, ix, facts, facts.keys(), {}, modules, "Bar"))
-    assert labels == {
+    assert _labels(_bind(_ix(FOO, includes=BARREL), facts, full)) == {
         ("pkg/models.py", 1): "edit",
         ("app/use.py", 2): "unbound_import",
         ("app/use.py", 3): "unbound_import",
@@ -408,12 +459,8 @@ def test_an_import_of_a_barrel_whose_own_import_is_past_the_follow_cap_is_left_t
         "app/use.py": frozenset({"pkg/__init__.py"}),
     }
     facts = _parse(files, ("Foo", "Bar"))
-    ix = _ix(FOO, includes=includes)
-    found = place(ix, facts)
-    assert found is not None
     full = {f"x{i}.py" for i in range(MAX_FOLLOW)}
-    modules = module_set("Foo", {FOO.path}, facts, includes, {}, frozenset(), full)
-    assert _labels(bind(found, ix, facts, facts.keys(), {}, modules, "Bar")) == {
+    assert _labels(_bind(_ix(FOO, includes=includes), facts, full)) == {
         ("pkg/models.py", 1): "edit",
         ("pkg/__init__.py", 1): "unbound_import",
         ("app/use.py", 1): "unbound_import",
@@ -471,6 +518,15 @@ def test_edges_cross_check_a_module_targets_bindings() -> None:
     assert ("app/use.py", 3) not in _run(files, stale)[0]
 
 
+def test_a_declaration_is_not_cross_checked_against_what_its_line_calls() -> None:
+    session = Def("app.db::session", "session", "variable", "app/db.py", 2, 2, ("t",))
+    other = Def("lib.db::session", "session", "function", "lib/db.py", 1, 1, ("o",))
+    files = {"app/db.py": "import db\nsession = db.session()\n"}
+    edges = {("app/db.py", 2): (EdgeHit("o", "t", "calls", "treesitter", 1.0),)}
+    labels, _ = _run(files, _ix(session, same_name=(session, other), edges_at=edges))
+    assert labels == {("app/db.py", 2): "edit"}
+
+
 @pytest.mark.parametrize(
     ("state", "cause"),
     [("changed", "changed_since_index"), ("index_stale", "index_stale_file")],
@@ -504,11 +560,7 @@ def test_a_file_that_does_not_parse_cleanly_or_at_all_is_left_to_the_editor() ->
     assert labels[("pkg/models.py", 1)] == "edit"
     facts = _parse({"pkg/models.py": MODELS}, ("Foo", "Bar"))
     facts["big.py"] = failed_facts("big.py", "b", "python", ("Foo", "Bar"), "too_large")
-    found = place(_ix(FOO), facts)
-    assert found is not None
-    modules = module_set("Foo", {FOO.path}, facts, {}, {}, frozenset())
-    sites = bind(found, _ix(FOO), facts, facts.keys(), {}, modules, "Bar")
-    assert sites.unresolved == [("big.py", 0, "file_too_large")]
+    assert _bind(_ix(FOO), facts).unresolved == [("big.py", 0, "file_too_large")]
 
 
 def test_a_followed_file_that_did_not_parse_has_nothing_to_rename() -> None:
@@ -519,12 +571,24 @@ def test_a_followed_file_that_did_not_parse_has_nothing_to_rename() -> None:
     facts["pkg/__init__.py"] = failed_facts(
         "pkg/__init__.py", "b", "python", ("Foo", "Bar"), "parse_failed"
     )
-    ix = _ix(FOO, includes=BARREL)
-    found = place(ix, facts)
-    assert found is not None
-    modules = module_set("Foo", {FOO.path}, facts, BARREL, {}, frozenset(), {"pkg/__init__.py"})
     candidates = {"pkg/models.py", "app/use.py"}
-    assert _labels(bind(found, ix, facts, candidates, {}, modules, "Bar")) == {
+    sites = _bind(_ix(FOO, includes=BARREL), facts, {"pkg/__init__.py"}, candidates)
+    assert _labels(sites) == {
+        ("pkg/models.py", 1): "edit",
+        ("app/use.py", 1): "unbound_import",
+        ("app/use.py", 2): "unbound_import",
+    }
+
+
+def test_an_import_through_a_file_still_to_follow_is_left_to_check() -> None:
+    # the caller's last round may leave the barrel unread
+    facts = _parse(
+        {"pkg/models.py": MODELS, "app/use.py": "from pkg import Foo\nFoo()\n"}, ("Foo", "Bar")
+    )
+    ix = _ix(FOO, includes=BARREL)
+    resolve = resolver(ix.includes, ix.roots, ix.indexed)
+    assert module_set("Foo", {FOO.path}, facts, resolve).follow == ("pkg/__init__.py",)
+    assert _labels(_bind(ix, facts)) == {
         ("pkg/models.py", 1): "edit",
         ("app/use.py", 1): "unbound_import",
         ("app/use.py", 2): "unbound_import",
@@ -605,7 +669,7 @@ def test_a_fixture_named_by_its_decorator_renames_only_its_function() -> None:
 
 
 def test_a_fixture_method_follows_its_edges_from_a_mark_and_a_parameter() -> None:
-    method = Def("tests.test_a::TestA::db", "db", "fixture", "tests/test_a.py", 2, 4, ("fx",))
+    method = Def("tests.test_a::TestA::db", "db", "fixture", "tests/test_a.py", 3, 4, ("fx",))
     source = (
         "class TestA:\n"
         "    @pytest.fixture\n"
@@ -665,8 +729,10 @@ def _member(
     return labels
 
 
-def test_a_member_targets_definition_file() -> None:
-    labels = _member("")
+@pytest.mark.parametrize("generic", ["", "[T]"])  # a method's type parameters lie between
+def test_a_member_targets_definition_file(generic: str) -> None:
+    models = MEMBER_MODELS.replace("(self)", f"{generic}(self)")
+    labels = _member("", files={"pkg/models.py": models})
     assert labels == {
         **{("pkg/models.py", n): "edit" for n in (2, 3, 6, 9, 11)},
         ("pkg/models.py", 13): "dynamic_dispatch",
@@ -807,9 +873,13 @@ def test_a_field_set_by_keyword_is_left_to_check() -> None:
     assert labels == {("pkg/models.py", 2): "edit", ("app/use.py", 1): "keyword_argument"}
 
 
-def test_an_instance_attribute_is_placed_at_its_self_assignment() -> None:
+@pytest.mark.parametrize("generic", ["", "[T]"])  # a method's type parameters lie between
+def test_an_instance_attribute_is_placed_at_its_self_assignment(generic: str) -> None:
     field = Def("pkg.models::Owner::size", "size", "field", "pkg/models.py", 3, 3, ("t",))
-    source = "class Owner:\n    def __init__(self):\n        self.size = 0\n    def n(self):\n        return self.size\n"
+    source = (
+        f"class Owner:\n    def __init__{generic}(self):\n        self.size = 0\n"
+        f"    def n{generic}(self):\n        return self.size\n"
+    )
     labels, found = _run(
         {"pkg/models.py": source},
         _ix(field, family=Family(OWNER, (), (), (), (), ())),
@@ -835,8 +905,7 @@ def test_a_nested_target_is_renamed_in_its_own_file_only() -> None:
     # another file that could not be read cannot name it either
     facts = _parse(files, ("Foo", "Bar"))
     facts["big.py"] = failed_facts("big.py", "b", "python", ("Foo", "Bar"), "too_large")
-    modules = module_set("Foo", {inner.path}, facts, {}, {}, frozenset())
-    assert bind(found, _ix(inner), facts, facts.keys(), {}, modules, "Bar").unresolved == []
+    assert _bind(_ix(inner), facts).unresolved == []
 
 
 def test_no_declaration_in_the_definition_file_is_no_placement() -> None:
@@ -851,7 +920,7 @@ _VAR = Variable(0, "Foo", 0, ("const",), (0,), (), "", False, False, False, "")
 _OCC = Occ(1, 0, 3, "Foo", "decl", 0, 0, "", -1, False, "", "", 0)
 TS_FOO = Def("src.m::Foo", "Foo", "const", "src/m.ts", 1, 1, ("t",))
 NO_MODULES = ModuleSet(
-    frozenset(), frozenset(), frozenset(), frozenset(), frozenset(), frozenset(), ()
+    frozenset(), frozenset(), frozenset(), frozenset(), frozenset(), frozenset(), frozenset(), ()
 )
 
 
@@ -881,7 +950,8 @@ def _js_sites(
     ix = _ix(target, family=family)
     found = place(ix, {"src/m.ts": ff})
     assert found is not None
-    return bind(found, ix, {"src/m.ts": ff}, {"src/m.ts"}, {}, modules, "Bar")
+    resolve = resolver(ix.includes, ix.roots, ix.indexed)  # Python's: no import is resolved
+    return bind(found, ix, {"src/m.ts": ff}, {"src/m.ts"}, {}, modules, resolve, "Bar")
 
 
 def _js(occs: list[Occ], **kw: Any) -> dict[int, str]:

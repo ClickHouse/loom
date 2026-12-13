@@ -27,6 +27,9 @@ from server.code.domain.rename.facts import (
 )
 
 IDENT_TYPES = frozenset({"identifier"})
+# The nodes that always open a scope. A def's or class's `type_parameters` opens one too,
+# the annotation scope of its type parameters (PEP 695); a type alias statement is the
+# annotation scope of its own.
 SCOPE_KINDS: dict[str, ScopeKind] = {
     "module": "module",
     "class_definition": "class",
@@ -35,8 +38,13 @@ SCOPE_KINDS: dict[str, ScopeKind] = {
     "list_comprehension": "comprehension",
     "set_comprehension": "comprehension",
     "dictionary_comprehension": "comprehension",
-    "generator_expression": "comprehension",
+    "generator_expression": "generator",
+    "type_alias_statement": "annotation",
 }
+_GENERIC = frozenset({"function_definition", "class_definition"})
+# Scopes whose code runs when the statement around them does: a read through them alone
+# sees, in a class or module body, only the bindings made before it.
+_EAGER = frozenset({"class", "module", "annotation", "comprehension"})
 # Containers an assignment, `for`, `with`, `except` or `del` target can nest a name in.
 _PATTERNS = frozenset(
     "pattern_list tuple_pattern list_pattern list_splat_pattern tuple list"
@@ -75,7 +83,7 @@ _OTHER_TYPES = frozenset(
     " wildcard_import decorated_definition decorator named_expression assignment"
     " augmented_assignment for_statement for_in_clause as_pattern as_pattern_target"
     " delete_statement global_statement nonlocal_statement type generic_type"
-    " type_parameter type_alias_statement binary_operator none splat_pattern"
+    " type_parameter constrained_type splat_type binary_operator none splat_pattern"
     " dictionary_splat_pattern comment list_splat dictionary_splat case_pattern"
     " keyword_pattern future_import_statement".split()
 )
@@ -92,8 +100,8 @@ NODE_TYPES = IDENT_TYPES.union(
     _OTHER_TYPES,
 )
 FIELDS = frozenset(
-    "name body parameters type_parameters superclasses value type left right function"
-    " object attribute module_name arguments subscript definition".split()
+    "name body parameters type_parameters return_type superclasses value type left right"
+    " function object attribute module_name arguments subscript definition".split()
 ).union(_RECEIVER_PARTS.values())
 # Calls whose string argument is a type: annotations by another spelling.
 _FORWARD_REFS = frozenset({"cast", "TypeVar"})
@@ -109,42 +117,75 @@ def _is(parent: Any, field: str, node: Any) -> bool:
 
 def enclosing(node: Any) -> Any:
     """The scope node a lookup from `node` starts in; None at the module. A function's
-    defaults, annotations and decorators, a class's bases and a comprehension's first
-    iterable run outside the scope node that holds them."""
-    child, outside, first_iter = node, False, None
+    defaults and decorators, a class's decorators and a comprehension's first iterable
+    run outside the scope node that holds them, and so do a function's annotations and a
+    class's bases: in the annotation scope of its type parameters when it has them
+    (PEP 695), whose node is its `type_parameters`. That scope holds the def's or
+    class's own scope, and a type alias statement's holds its parameters and value."""
+    if (params := _type_params(node)) is not None:
+        return params
+    holder = node.parent  # an annotation scope's own lookup starts outside its def or class
+    child = holder if holder is not None and _type_params(holder) == node else node
+    outside = annotated = in_params = False
+    first_iter = None
     while (parent := child.parent) is not None:
         t = parent.type
-        if (t in _DEFAULTED and _is(parent, "value", child)) or (
-            t in _ANNOTATED and _is(parent, "type", child)
-        ):
+        if t in _DEFAULTED and _is(parent, "value", child):
             outside = True
+        elif t in _ANNOTATED and _is(parent, "type", child):
+            outside = annotated = True
         elif t == "for_in_clause" and _is(parent, "right", child):
             first_iter = parent
+        elif t == "type_parameter":
+            if _type_params(parent.parent) == parent:
+                return parent
+            in_params = True
         elif t in SCOPE_KINDS:
-            if _evaluates_in(parent, child, outside=outside, first_iter=first_iter):
-                return None if t == "module" else parent
-            outside, first_iter = False, None
+            scope = _runs_in(parent, child, outside, annotated, in_params, first_iter)
+            if scope is not None:
+                return None if scope.type == "module" else scope
+            outside = annotated = in_params = False
+            first_iter = None
         child = parent
     return None
 
 
-def _evaluates_in(scope: Any, child: Any, *, outside: bool, first_iter: Any) -> bool:
+def _type_params(node: Any) -> Any:
+    """A def's or class's `type_parameters`, the node of its annotation scope; None for
+    any other node, or one without them."""
+    return node.child_by_field_name("type_parameters") if node.type in _GENERIC else None
+
+
+def _runs_in(
+    scope: Any, child: Any, outside: bool, annotated: bool, in_params: bool, first_iter: Any
+) -> Any:
+    """The scope node `child` of the scope node `scope` evaluates in: `scope`, the
+    annotation scope of its type parameters, or None for the scope around it. Between
+    them lie a default or an annotation (`outside`), an annotation (`annotated`), or a
+    type parameter list (`in_params`)."""
     t = scope.type
     if t == "module":
-        return True
+        return scope
+    if t in _GENERIC and (
+        (annotated and _is(scope, "parameters", child))
+        or _is(scope, "return_type", child)
+        or _is(scope, "superclasses", child)
+    ):
+        return _type_params(scope)
     if t in ("function_definition", "lambda"):
-        if _is(scope, "parameters", child):
-            return not outside
-        return _is(scope, "body", child) or _is(scope, "type_parameters", child)
+        params = _is(scope, "parameters", child) and not outside
+        return scope if params or _is(scope, "body", child) else None
     if t == "class_definition":
-        return _is(scope, "body", child) or _is(scope, "type_parameters", child)
+        return scope if _is(scope, "body", child) else None
+    if t == "type_alias_statement":  # its name binds around it
+        return scope if in_params or _is(scope, "right", child) else None
     clauses = [c for c in scope.named_children if c.type == "for_in_clause"]
-    return not (first_iter is not None and child == first_iter == clauses[0])
+    return None if first_iter is not None and child == first_iter == clauses[0] else scope
 
 
 def scope_info(node: Any, source: bytes) -> ScopeInfo:
-    """What a scope node says about its scope: a class's name and bases, a function's
-    name, method receiver and fixture mark."""
+    """What a scope node says about its scope: its kind, a class's name and bases, a
+    function's name, method receiver and fixture mark."""
     if node.type == "class_definition":
         supers = node.child_by_field_name("superclasses")
         bases = tuple(
@@ -152,14 +193,16 @@ def scope_info(node: Any, source: bytes) -> ScopeInfo:
             for b in (supers.named_children if supers is not None else ())
             if b.type not in ("keyword_argument", "dictionary_splat", "list_splat", "comment")
         )
-        return ScopeInfo(owner=node.child_by_field_name("name"), bases=bases)
+        return ScopeInfo("class", owner=node.child_by_field_name("name"), bases=bases)
     if node.type == "function_definition":
         return ScopeInfo(
+            "function",
             owner=node.child_by_field_name("name"),
             receiver=_method_receiver(node, source),
             fixture=_fixture(node, source) is not None,
         )
-    return ScopeInfo()
+    # a def's or class's `type_parameters`, the one scope node SCOPE_KINDS does not hold
+    return ScopeInfo("annotation" if node.type == "type_parameter" else SCOPE_KINDS[node.type])
 
 
 def _decorators(fn: Any) -> list[Any]:
@@ -213,7 +256,7 @@ def _case_alias(parent: Any, node: Any) -> tuple[Role, VarKind | None] | None:
 
 def _declares_types(type_parameter: Any) -> bool:
     holder = type_parameter.parent
-    if holder.type in ("function_definition", "class_definition"):
+    if holder.type in _GENERIC:
         return True
     return holder.type == "generic_type" and _alias_left(holder.parent)
 
@@ -222,14 +265,24 @@ def _alias_left(node: Any) -> bool:
     return node.type == "type" and _is(node.parent, "left", node)
 
 
+def _type_param(type_node: Any) -> bool:
+    """Whether a `type` node is a parameter a def, class or alias declares."""
+    holder = type_node.parent
+    return holder.type == "type_parameter" and _declares_types(holder)
+
+
 def _type_role(parent: Any, node: Any) -> tuple[Role, VarKind | None] | None:
-    """`type T = ...` and the type parameters of a def, class or alias declare."""
+    """`type T = ...` and the type parameters of a def, class or alias declare: `T`,
+    `T: Bound` and `T: (A, B)` here, `*Ts` and `**P` by `_splat_type`."""
     holder = parent.parent
     if holder.type == "type_alias_statement" and _is(holder, "left", parent):
         return _decl("type")
-    if holder.type == "type_parameter" and _declares_types(holder):
-        return _decl("type")
-    return None
+    bounded = holder.type == "constrained_type" and holder.named_children[0] == parent
+    return _decl("type") if _type_param(holder.parent if bounded else parent) else None
+
+
+def _splat_type(parent: Any, node: Any) -> tuple[Role, VarKind | None] | None:
+    return _decl("type") if _type_param(parent.parent) else None
 
 
 def _generic_role(parent: Any, node: Any) -> tuple[Role, VarKind | None] | None:
@@ -272,6 +325,7 @@ _ROLE_RULES: dict[str, _Rule] = {
     "splat_pattern": lambda parent, node: _decl("case"),
     "as_pattern": _case_alias,
     "type": _type_role,
+    "splat_type": _splat_type,
     "generic_type": _generic_role,
 }
 
@@ -619,19 +673,18 @@ def resolve(
     at: int,
 ) -> int:
     """The variable `name` read at byte `at` resolves to, -1 when free (a builtin, an
-    injected or an undefined name). `chain` runs from the lookup scope to the module;
-    `find(scope, name, before)` is the variable bound in `scope`, with a binding in
-    effect at byte `before` unless it is -1. Class scopes are invisible to the scopes
-    nested in them. A class body runs when its statement does, so a read in a class or
-    module body, through class bodies only, sees just the bindings of the statements
-    before it (LOAD_NAME); one through a function, a lambda or a comprehension sees any
-    (LOAD_GLOBAL at call time, closures)."""
-    eager = True  # through class bodies only: the read runs with its statement
-    for i, s in enumerate(chain):
-        eager = eager and s.kind in ("class", "module")
-        if s.kind == "class" and i:
-            continue
-        before = at if eager else -1
+    injected or an undefined name). `chain` holds the scopes the read sees, from the
+    lookup scope to the module (`facts.lookup_chain`); `find(scope, name, before)` is
+    the variable bound in `scope`, with a binding in effect at byte `before` unless it
+    is -1. A read through class bodies, annotation scopes and list, set or dict
+    comprehensions only runs with its statement, so a class or module body it reaches
+    sees just the bindings of the statements before it (LOAD_NAME); a read through a
+    function, a lambda or a generator expression sees any (LOAD_GLOBAL at call time,
+    closures)."""
+    eager = True  # the read runs with its statement
+    for s in chain:
+        eager = eager and s.kind in _EAGER
+        before = at if eager and s.kind in ("class", "module") else -1
         how = redirected(s.id, name)
         if how == "global":
             return find(0, name, before)

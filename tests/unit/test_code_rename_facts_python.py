@@ -139,6 +139,67 @@ def _occs(source: str, name: str = "Foo") -> list[tuple[int, int, str, str]]:
                 (4, 0, "decl", "module:"),
             ],
         ),
+        # a list, set or dict comprehension runs with its statement, so in a class or
+        # module body it reads the bindings made before it; a generator runs when iterated
+        (
+            "from pkg.models import *\nxs = [Foo() for _ in y]\ng = (Foo() for _ in y)\n"
+            "class C:\n    zs = {Foo: 1 for _ in y}\nFoo = None\n",
+            [
+                (2, 6, "ref", "free"),
+                (3, 5, "ref", "module:"),
+                (5, 10, "ref", "free"),
+                (6, 0, "decl", "module:"),
+            ],
+        ),
+        # a def's or class's type parameters bind in an annotation scope, which its
+        # annotations, bases and body read; its defaults and decorators run outside it
+        (
+            "Foo = 1\n@Foo\ndef f[Foo](x: Foo, y=Foo) -> Foo:\n    return Foo\n",
+            [
+                (1, 0, "decl", "module:"),
+                (2, 1, "ref", "module:"),
+                (3, 6, "decl", "annotation:"),
+                (3, 14, "ref", "annotation:"),
+                (3, 21, "ref", "module:"),
+                (3, 29, "ref", "annotation:"),
+                (4, 11, "ref", "annotation:"),
+            ],
+        ),
+        (
+            "Foo = 1\nclass Box[Foo](Base[Foo]):\n    x = Foo\n"
+            "    def m(self, a: Foo): return Foo\n",
+            [
+                (1, 0, "decl", "module:"),
+                (2, 10, "decl", "annotation:"),
+                (2, 20, "ref", "annotation:"),
+                (3, 8, "ref", "annotation:"),
+                (4, 19, "ref", "annotation:"),
+                (4, 32, "ref", "annotation:"),
+            ],
+        ),
+        # an annotation scope directly in a class body reads the class's bindings; a type
+        # alias statement is the annotation scope of its parameters and value
+        (
+            "Foo = 1\nclass C:\n    Foo = 2\n    def m[T: Foo](self, x: Foo) -> T: ...\n"
+            "type A[Foo] = list[Foo]\ntype B = Foo\n",
+            [
+                (1, 0, "decl", "module:"),
+                (3, 4, "decl", "class:C"),
+                (4, 13, "ref", "class:C"),
+                (4, 27, "ref", "class:C"),
+                (5, 7, "decl", "annotation:"),
+                (5, 19, "ref", "annotation:"),
+                (6, 9, "ref", "module:"),
+            ],
+        ),
+        (
+            "def f[Foo: int](): ...\ndef g[*Foo](): ...\ndef h[**Foo](): ...\n",
+            [
+                (1, 6, "decl", "annotation:"),
+                (2, 7, "decl", "annotation:"),
+                (3, 8, "decl", "annotation:"),
+            ],
+        ),
         # an annotation is evaluated late or never (`from __future__ import annotations`),
         # so it reads a binding further down
         (

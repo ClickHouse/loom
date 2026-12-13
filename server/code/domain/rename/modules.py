@@ -5,10 +5,9 @@ markers of the directories above it, as the ingest ran it; a dotted name read th
 package (`pkg.models` after `import pkg`) is its indexed submodule. An include whose
 module only ends with an absolute specifier, under no root the ladder knows, leaves it
 unbound, since another module of the name may be meant. A binding is the target's when
-that file defines or re-exports the name:
-the module set, grown to a fixpoint through re-exports and star imports. `from pkg
-import Foo` names the target through `pkg` only: when `pkg/Foo.py` is a submodule, it
-binds that module. Pure.
+that file defines or re-exports the name: the module set, grown to a fixpoint through
+re-exports and star imports. `from pkg import Foo` names the target through `pkg` only:
+when `pkg/Foo.py` is a submodule, it binds that module. Pure.
 
 Python is resolved here; TypeScript and JavaScript add their ladder to `_RESOLVERS`.
 """
@@ -52,18 +51,22 @@ _Resolve = Callable[[str, FileFacts, Iterable[str]], list[Resolved]]
 @dataclass(frozen=True, slots=True)
 class ModuleSet:
     paths: frozenset[str]  # the files that define or re-export the name
+    star_paths: frozenset[str]  # the files of `paths` with a star import of one of them
     import_vars: frozenset[tuple[str, int]]  # (path, variable id): imports of the target
     # (path, variable id): `from m import X as Y` of the target, which binds another name
     aliases: frozenset[tuple[str, int]]
     reexports: frozenset[tuple[str, int]]  # (path, occ index): `export {X} from` of the target
-    # (path, variable id): imports of the name whose module is unbound (`Resolved`), was
-    # not read or parsed, or is lost (it exports the name from what cannot be traced); or
-    # whose imports disagree (a try/except fallback from another module)
+    # (path, variable id): imports of the name whose module is unbound (`Resolved`), is
+    # not read yet (in `follow`), was not read or parsed, or is lost (it exports the name
+    # from what cannot be traced); or whose imports disagree (a try/except fallback from
+    # another module)
     unbound_vars: frozenset[tuple[str, int]]
     # (path, occ index): an aliased import or a module's member of the name whose module
-    # was not read or parsed, or is lost
+    # is not read yet, was not read or parsed, or is lost
     unbound_sites: frozenset[tuple[str, int]]
-    follow: tuple[str, ...]  # indexed files to parse for the name and call again with
+    # indexed files to parse for the name and call again with: until they are read, the
+    # imports through them are unbound
+    follow: tuple[str, ...]
 
 
 def module_name(path: str) -> str:
@@ -88,6 +91,18 @@ def names_rooted_module(holder: str, path: str, dotted: str, roots: tuple[str, .
         mod == (f"{r.replace('/', '.')}.{dotted}" if r else dotted)
         for r in roots_for(holder, roots)
         if r in roots or r.rpartition("/")[2] in ("", "src")
+    )
+
+
+def is_indexed_module(holder: str, dotted: str, roots: tuple[str, ...], indexed: Set[str]) -> bool:
+    """Whether `dotted`, imported from `holder`, is an indexed module under any root of
+    `holder`'s import ladder, the `roots` its manifests and conftest files declare
+    included."""
+    rel = dotted.replace(".", "/")
+    return any(
+        c in indexed
+        for r in roots_for(holder, roots)
+        for c in module_files(f"{r}/{rel}" if r else rel)
     )
 
 
@@ -216,26 +231,23 @@ def module_set(
     name: str,
     def_paths: Set[str],
     facts: Mapping[str, FileFacts],
-    includes: Mapping[str, frozenset[str]],
-    roots: Mapping[str, tuple[str, ...]],
-    indexed: Set[str],
+    resolve: Resolver,
     followed: Set[str] = frozenset(),
 ) -> ModuleSet:
     """The files that define or re-export `name` (from `def_paths` and their stub twins),
     and the import variables, in any scope, whose every import names one of them. Imports
-    resolve against `includes`, `roots` and `indexed` (`resolve_spec`). `facts` holds the parsed
+    resolve with `resolve`, the plan's one `resolver`. `facts` holds the parsed
     candidates and the files followed so far (`followed`, read or not); an import whose
     file is not in `facts` asks for it in `follow`, up to MAX_FOLLOW files a plan, and is
-    unbound past that. Rounds run until one adds no file: the sets only grow, so there
-    are at most as many rounds as files. The caller's rounds of reading `follow` and
-    calling again are bounded apart (MODULE_ROUNDS)."""
+    unbound until it is read, or past that cap. Rounds run until one adds no file: the
+    sets only grow, so there are at most as many rounds as files. The caller's rounds of
+    reading `follow` and calling again are bounded apart (MODULE_ROUNDS)."""
     paths = {p for d in def_paths for p in (d, _stub_twin(d)) if p}
     marked: set[tuple[str, int]] = set()
     aliases: set[tuple[str, int]] = set()
     reexports: set[tuple[str, int]] = set()
-    shadowed: set[str] = set()
+    stars: set[str] = set()
     parsed = [(path, ff) for path, ff in sorted(facts.items()) if ff.status == "ok"]
-    resolve = resolver(includes, roots, indexed)
 
     def resolved(path: str, ff: FileFacts, specs: Iterable[str]) -> list[Resolved]:
         return [resolve(path, s, ff.grammar) for s in specs]
@@ -244,13 +256,14 @@ def module_set(
     while grown:
         size = len(paths)
         for path, ff in parsed:
-            _grow(name, path, ff, resolved, paths, marked, aliases, reexports, shadowed)
+            _grow(name, path, ff, resolved, paths, marked, aliases, reexports, stars)
         grown = len(paths) > size
     unbound, sites, follow = _pending(
-        name, facts, parsed, resolved, paths, marked, shadowed - paths, followed
+        name, facts, parsed, resolved, paths, marked, stars - paths, followed
     )
     return ModuleSet(
         paths=frozenset(paths),
+        star_paths=frozenset(stars & paths),
         import_vars=frozenset(marked),
         aliases=frozenset(aliases),
         reexports=frozenset(reexports),
@@ -269,13 +282,14 @@ def _grow(
     marked: set[tuple[str, int]],
     aliases: set[tuple[str, int]],
     reexports: set[tuple[str, int]],
-    shadowed: set[str],
+    stars: set[str],
 ) -> None:
     """One round over one file: mark its imports of the target, by name or under an
     alias, and add it to `paths` when it re-exports the target (a Python module-level
     import of the name always does). Every import of a variable must reach the set. A
-    file whose star import reaches the set while it binds the name itself goes to
-    `shadowed` instead: which of the two it exports depends on its statements' order."""
+    file whose star import reaches the set goes to `stars`, and to `paths` unless it
+    binds the name itself: which of the two it then exports depends on its statements'
+    order."""
 
     def into(spec: str) -> bool:
         return resolved(path, ff, [spec])[0].path in paths
@@ -297,10 +311,11 @@ def _grow(
             reexports.add((path, i))
             paths.add(path)
     if any(into(spec) for spec in ff.star_specs):
-        own = any(
+        stars.add(path)
+        if not any(
             v.scope == 0 and v.name == name and (path, v.id) not in marked for v in ff.variables
-        )
-        (shadowed if own else paths).add(path)
+        ):
+            paths.add(path)
 
 
 def _reexports(ff: FileFacts, v: Variable) -> bool:
@@ -322,34 +337,31 @@ def _pending(
     followed: Set[str],
 ) -> tuple[set[tuple[str, int]], set[tuple[str, int]], tuple[str, ...]]:
     """(unbound import variables, unbound sites, files to follow). An import of the name
-    whose module resolves to a file not parsed yet waits for it; one that resolves to no
-    file, to a file that was followed and not read, to one that did not parse, to one
-    past the follow cap, or to a lost file is unbound, and so is a variable that only
-    some of its imports bind to the target. A file outside the set is lost when what it
-    exports under the name cannot be traced: it is `shadowed`, its own module-level
-    import of the name is unbound, or a star import of it names a lost file or one the
-    import cannot be traced through. An aliased import's module and a module receiver's
-    wait or are unbound the same way. A star import's module is followed too: a chain
-    of barrels re-exports through files without the name, and a file of the set that
-    reads the name free gets it from one of its star imports only when the others
-    export no other binding of it (`bind`). `parsed` holds the files of `facts` that
-    parsed, by path."""
+    whose module resolves to a file not parsed yet asks for it, and is unbound until it
+    is read, so that a caller's last round leaves no import of the target unrenamed and
+    unlisted; one that resolves to no file, to a file that was followed and not read, to
+    one that did not parse, to one past the follow cap, or to a lost file is unbound
+    too, and so is a variable that only some of its imports bind to the target. A file
+    outside the set is lost when what it exports under the name cannot be traced: it is
+    `shadowed`, its own module-level import of the name is unbound, or a star import of
+    it names a lost file or one the import cannot be traced through. An aliased
+    import's module and a module receiver's are asked for or unbound the same way. A
+    star import's module is followed too: a chain of barrels re-exports through files
+    without the name, and a file of the set that reads the name free gets it from one
+    of its star imports only when the others export no other binding of it (`bind`).
+    `parsed` holds the files of `facts` that parsed, by path."""
     unbound: set[tuple[str, int]] = set()
     sites: set[tuple[str, int]] = set()
     follow: dict[str, None] = {}
 
-    def reading(found: list[Resolved]) -> Literal["read", "asked", "lost"]:
-        """Whether every file `found` names is parsed, or one is asked for (each unread
-        one is, up to the cap), or the target cannot be traced through them: one did
-        not parse, or an unread one is past the cap."""
+    def read_all(found: list[Resolved]) -> bool:
+        """Whether every file `found` names was read and parsed. Each unread one is
+        asked for, up to the cap."""
         named = [r.path for r in found if r.kind == "path"]
-        unread = [p for p in named if p not in facts]
-        for p in unread:
-            if p in follow or (p not in followed and len(followed) + len(follow) < MAX_FOLLOW):
+        for p in named:
+            if p not in facts and p not in followed and len(followed) + len(follow) < MAX_FOLLOW:
                 follow[p] = None
-        if any(facts[p].status != "ok" for p in named if p in facts):
-            return "lost"
-        return "read" if not unread else "asked" if follow.keys() & set(unread) else "lost"
+        return all(p in facts and facts[p].status == "ok" for p in named)
 
     lost = set(shadowed)
     read: list[_Read] = []
@@ -359,15 +371,12 @@ def _pending(
             if v.name != name or not mine or (path, v.id) in marked:
                 continue
             found = resolved(path, ff, mine)
-            state = reading(found)
             exporter = path if path not in paths and _reexports(ff, v) else ""
-            if state == "lost" or (
-                state == "read" and any(r.kind == "unbound" or r.path in paths for r in found)
-            ):
+            if not read_all(found) or any(r.kind == "unbound" or r.path in paths for r in found):
                 unbound.add((path, v.id))
                 if exporter:
                     lost.add(exporter)
-            elif state == "read":
+            else:
                 read.append(_Read((path, v.id), exporter, found))
     # each file outside the set with what its star imports name, when it is not lost
     stars: list[tuple[str, list[Resolved]]] = []
@@ -377,9 +386,9 @@ def _pending(
             continue
         if path in paths:
             if any(o.name == name and o.var < 0 and o.role in RESOLVED for o in ff.occs):
-                reading(found)
+                read_all(found)
             continue
-        if reading(found) == "lost" or any(r.kind == "unbound" for r in found):
+        if not read_all(found) or any(r.kind == "unbound" for r in found):
             lost.add(path)
         else:
             stars.append((path, found))
@@ -397,13 +406,10 @@ def _pending(
             got = resolved(path, ff, specs)
             if any(r.path in paths for r in got):
                 continue
-            state = reading(got)
-            if state == "lost" or (
-                state == "read"
-                and (
-                    any(r.path in lost for r in got)
-                    or (o.role == "import_spec" and got[0].kind == "unbound")
-                )
+            if (
+                not read_all(got)
+                or any(r.path in lost for r in got)
+                or (o.role == "import_spec" and got[0].kind == "unbound")
             ):
                 sites.add((path, i))
     return unbound, sites, tuple(sorted(follow))

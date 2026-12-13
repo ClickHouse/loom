@@ -30,6 +30,8 @@ from server.code.domain.rename.facts import (
     Variable,
     VarKind,
     chain,
+    class_of,
+    lookup_chain,
     method_of,
     variables_by_scope,
 )
@@ -38,10 +40,10 @@ from server.code.domain.rename.modules import (
     ModuleSet,
     Resolved,
     Resolver,
+    is_indexed_module,
     names_module,
     names_rooted_module,
     receiver_specs,
-    resolver,
 )
 from server.code.domain.rename.plan import Edit
 
@@ -147,7 +149,8 @@ def place(ix: IndexFacts, facts: Mapping[str, FileFacts]) -> Placement | None:
     name whose enclosing classes and functions are its qualified name's, and whose kind
     fits the index's. A Python instance attribute is declared by `self.x = ...` on its
     row's line. An import that binds the same variable (a try/except fallback) declares
-    nothing: `bind` reads it. None when no token is found (`definition_not_placed`)."""
+    nothing: `bind` reads it; nor does a type parameter, which the index does not hold.
+    None when no token is found (`definition_not_placed`)."""
     head = ix.target[0]
     owners = head.qualified_name.split("::")[1:-1]
     fits = DECL_KINDS.get(head.kind, frozenset())
@@ -160,15 +163,21 @@ def place(ix: IndexFacts, facts: Mapping[str, FileFacts]) -> Placement | None:
             if o.role == "decl" and o.name == head.name:
                 v = ff.variables[o.var]
                 imported = any(imp.decl == i for imp in v.imports)
-                if not imported and _owners(ff, v.scope) == owners and fits.intersection(v.kinds):
+                typed = ff.scopes[v.scope].kind == "annotation"
+                if (
+                    not (imported or typed)
+                    and _owners(ff, v.scope) == owners
+                    and fits.intersection(v.kinds)
+                ):
                     decls.add((d.path, i))
                     variables.add((d.path, v.id))
                     scopes.add((d.path, v.scope))
             elif o.role == "member" and o.name == head.name and o.line == d.start_line:
                 method = method_of(ff, o)
-                if method is not None and _owners(ff, method.parent) == owners:
+                cls = class_of(ff, method) if method is not None else None
+                if cls is not None and _owners(ff, cls.id) == owners:
                     decls.add((d.path, i))
-                    scopes.add((d.path, method.parent))
+                    scopes.add((d.path, cls.id))
     if not decls:
         return None
     path, scope = min(scopes)
@@ -245,6 +254,7 @@ def bind(
     candidates: Set[str],
     states: Mapping[str, str],
     modules: ModuleSet,
+    resolve: Resolver,
     new: str,
 ) -> Sites:
     """Every occurrence of the old name in the `candidates` of `facts` as an edit, an
@@ -252,7 +262,8 @@ def bind(
     which hold no occurrence of the name: one that could not be read has nothing to
     rename. `states` names the files that are `changed` locally or `index_stale`; any
     other file is current. `modules` is the module set of the old name for a module
-    target and of the owner for a member target."""
+    target and of the owner for a member target, and `resolve` the resolver it was
+    built with."""
     family = (ix.family.owner, *ix.family.subclasses) if ix.family is not None else ()
     other_owners = _other_owners(ix, facts, family)
     plan = _Plan(
@@ -260,7 +271,7 @@ def bind(
         ix=ix,
         facts=facts,
         modules=modules,
-        resolve=resolver(ix.includes, ix.roots, ix.indexed),
+        resolve=resolve,
         new=new,
         target_ids=ix.target_ids(),
         other_ids=ix.other_ids(),
@@ -404,8 +415,13 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
 
 
 def _module(f: _File, i: int, o: Occ) -> Verdict:
+    """An edit is checked against the edges on its line, except a declaration token of
+    the target: the edges on its line say what the line calls (`session = db.session()`),
+    not what it declares."""
     got = _MODULE_ROLES.get(o.role, _by_mention)(f, i, o)
     if got[0] == EDIT:
+        if (f.path, i) in f.plan.place.decls:
+            return _flagged(f, o) or got
         return _flagged(f, o) or _cross_checked(f, o) or got
     if got == _OTHER and o.call and _compiler_edge_into_target(f, o):
         return SITE, "ambiguous_binding"
@@ -505,19 +521,28 @@ def _all_entry(f: _File, i: int, o: Occ) -> Verdict:
 
 
 def _dotted(f: _File, i: int, o: Occ) -> Verdict:
-    """`"pkg.models.Foo"` (a `mock.patch` target) names the module it is defined in."""
-    return _string_module(f, o.spec)
+    """`"pkg.models.Foo"` (a `mock.patch` target) names the module it is defined in, and
+    `"pkg.models.Foo.save"` a method of it."""
+    return _string_module(f, o.spec, o.name)
 
 
-def _string_module(f: _File, dotted: str) -> Verdict:
-    """A module named in a string: the set's when one of its files is that module under
-    a root the ladder never skips; left to the agent when a file's module only ends with
-    it (`json` beside `app/utils/json.py`), since the string may name another module."""
+def _string_module(f: _File, dotted: str, segment: str) -> Verdict:
+    """A module named in a string, then `segment`: the set's when one of its files is that
+    module under a root the ladder never skips. Left to the agent when a file's module
+    only ends with it (`json` beside `app/utils/json.py`), since the string may name
+    another module, and when `<dotted>.<segment>` is an indexed module: an import, and so
+    `pkgutil.resolve_name` and `mock.patch`, finds a submodule before an attribute of its
+    name, and the string may be that module's path (`"myproj.app"` beside
+    `myproj/__init__.py`'s `from .app import app`)."""
     paths = [p for p in f.plan.modules.paths if names_module(p, dotted)]
-    roots = f.plan.ix.roots.get(f.path, ())
-    if any(names_rooted_module(f.path, p, dotted, roots) for p in paths):
+    if not paths:
+        return _MENTION
+    ix = f.plan.ix
+    roots = ix.roots.get(f.path, ())
+    submodule = is_indexed_module(f.path, f"{dotted}.{segment}", roots, ix.indexed)
+    if not submodule and any(names_rooted_module(f.path, p, dotted, roots) for p in paths):
         return EDIT, f.plan.new
-    return (SITE, "name_in_string") if paths else _MENTION
+    return SITE, "name_in_string"
 
 
 def _annotation(f: _File, i: int, o: Occ) -> Verdict:
@@ -669,7 +694,7 @@ def _member_access(f: _File, i: int, o: Occ) -> Verdict:
     p = f.plan
     method = method_of(f.ff, o) if o.receiver in RECEIVER_WORDS else None
     if method is not None:
-        home = f.ff.scopes[method.parent]  # the method's class
+        home = class_of(f.ff, method)
         if _in_family(f, home):
             return (SITE, "override_family") if p.overrides else (EDIT, p.new)
         if (home.id, p.place.old) in f.by_scope or (f.path, home.owner) in p.other_owners:
@@ -689,7 +714,7 @@ def _super_class(f: _File, o: Occ) -> Scope | None:
     method = next((s for s in chain(f.ff.scopes, o.scope) if s.receiver), None)
     if method is None:
         return None
-    cls = f.ff.scopes[method.parent]
+    cls = class_of(f.ff, method)
     if o.receiver in ("super()", "super"):
         return cls
     args = _SUPER_ARGS.fullmatch(o.receiver)
@@ -735,9 +760,8 @@ def _typed(f: _File, o: Occ) -> Verdict | None:
 
 def _type_var(f: _File, scope: int, root: str) -> Variable | None:
     """The variable a type's root names from `scope`, None when the file binds none."""
-    for k, s in enumerate(chain(f.ff.scopes, scope)):
-        found = f.by_scope.get((s.id, root), ()) if not (k and s.kind == "class") else ()
-        if found:
+    for s in lookup_chain(f.ff.scopes, scope):
+        if found := f.by_scope.get((s.id, root)):
             return found[0]
     return None
 
@@ -780,7 +804,7 @@ def _keyword(f: _File, i: int, o: Occ) -> Verdict:
 def _member_dotted(f: _File, i: int, o: Occ) -> Verdict:
     """`"pkg.models.Owner.old"` names the member through its class's module."""
     module, _, cls = o.spec.rpartition(".")
-    return _string_module(f, module) if cls == f.plan.place.owner else _MENTION
+    return _string_module(f, module, cls) if cls == f.plan.place.owner else _MENTION
 
 
 _MEMBER_ROLES: dict[str, Callable[[_File, int, Occ], Verdict]] = {

@@ -12,13 +12,14 @@ from server.code.domain.rename.facts import (
     RESOLVED,
     FileFacts,
     Variable,
-    chain,
+    class_of,
+    lookup_chain,
     method_of,
     variables_by_scope,
 )
 from server.code.domain.rename.index_facts import IndexFacts
 from server.code.domain.rename.limits import MAX_CONFLICTS
-from server.code.domain.rename.modules import ModuleSet, resolve_spec
+from server.code.domain.rename.modules import ModuleSet
 
 Bindings = Mapping[tuple[int, str], tuple[Variable, ...]]
 
@@ -50,7 +51,7 @@ def shadowing(
         out.update((path, line) for line in _star_captured(facts[path], reads, new))
     star_files = set(sites.star_reads)
     if place.scope == "module":
-        star_files |= _star_importers(facts, ix, modules)
+        star_files |= modules.star_paths
     for path in star_files:
         out.update((path, line) for line in _star_taken(facts[path], new))
     if place.scope == "member":
@@ -68,10 +69,10 @@ def _captured(ff: FileFacts, bound: Bindings, v: Variable, new: str) -> list[int
     for r in ff.occs:
         if r.var != v.id or r.role not in RESOLVED:
             continue
-        for k, s in enumerate(chain(ff.scopes, r.scope)):
+        for s in lookup_chain(ff.scopes, r.scope):
             if s.id == v.scope:
                 break
-            if not (k and s.kind == "class") and (s.id, new) in bound:
+            if (s.id, new) in bound:
                 out.append(r.line)
                 break
     return out
@@ -84,10 +85,10 @@ def _reverse(ff: FileFacts, v: Variable, new: str) -> list[int]:
         if q.name != new or q.role not in RESOLVED:
             continue
         today = ff.variables[q.var].scope if q.var >= 0 else -1
-        for k, s in enumerate(chain(ff.scopes, q.scope)):
+        for s in lookup_chain(ff.scopes, q.scope):
             if s.id == today:
                 break
-            if s.id == v.scope and not (k and s.kind == "class"):
+            if s.id == v.scope:
                 out.append(q.line)
                 break
     return out
@@ -100,27 +101,8 @@ def _star_captured(ff: FileFacts, reads: tuple[int, ...], new: str) -> list[int]
     return [
         r.line
         for r in (ff.occs[i] for i in reads)
-        if any(
-            (s.id, new) in bound
-            for k, s in enumerate(chain(ff.scopes, r.scope))
-            if not (k and s.kind == "class")
-        )
+        if any((s.id, new) in bound for s in lookup_chain(ff.scopes, r.scope))
     ]
-
-
-def _star_importers(facts: Mapping[str, FileFacts], ix: IndexFacts, modules: ModuleSet) -> set[str]:
-    """The files of the module set that a star import of it puts there: a barrel such as
-    `pkg/__init__.py` with `from .models import *`."""
-    return {
-        path
-        for path in modules.paths
-        if (ff := facts.get(path)) is not None
-        and any(
-            resolve_spec(path, spec, ff.grammar, ix.includes, ix.roots, ix.indexed).path
-            in modules.paths
-            for spec in ff.star_specs
-        )
-    }
 
 
 def _star_taken(ff: FileFacts, new: str) -> list[int]:
@@ -149,7 +131,7 @@ def _members(
     for path, ff in facts.items():
         for o in ff.occs:
             method = method_of(ff, o) if o.name == new and o.role == "member" else None
-            cls = ff.scopes[method.parent] if method is not None else None
+            cls = class_of(ff, method) if method is not None else None
             if cls is not None and (
                 (path, cls.id) in place.owner_scopes or (path, cls.line, cls.owner) in lines
             ):

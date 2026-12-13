@@ -22,7 +22,9 @@ from server.code.domain.rename.limits import MAX_RECEIVER_ROOTS
 
 FACTS_VERSION = 1  # bump when a walker's output changes: cached facts key on it
 
-ScopeKind = Literal["module", "class", "function", "comprehension", "block", "object"]
+ScopeKind = Literal[
+    "module", "class", "function", "comprehension", "generator", "annotation", "block", "object"
+]
 VarKind = Literal[
     "def", "class", "param", "assign", "for", "with", "except", "walrus", "case", "del",
     "import", "import_alias", "from_import", "default_import", "namespace_import",
@@ -57,7 +59,7 @@ class Scope:
     start_byte: int
     end_byte: int
     line: int  # where the scope's node starts: a def's or class's own line
-    owner: str  # class or function name; '' for the module, a lambda or a comprehension
+    owner: str  # class or function name; '' for any other scope
     owner_decl: int  # Occ index of the owner's name token; -1 when it is no searched name
     receiver: str  # a method's first parameter ('self', 'cls'); '' otherwise
     arrow: bool  # JS arrow function: `this` passes through
@@ -150,7 +152,8 @@ class Binding(NamedTuple):
 class ScopeInfo(NamedTuple):
     """What a scope node says about its scope, as `Scope` holds it."""
 
-    owner: Any = None  # the owner's name node; None for a module, a lambda or a comprehension
+    kind: ScopeKind
+    owner: Any = None  # a class's or function's name node; None for any other scope
     receiver: str = ""  # a method's first parameter
     arrow: bool = False  # JS arrow function
     dynamic: bool = False  # JS: a `with` statement or a direct `eval(` call inside
@@ -173,8 +176,6 @@ class Language(Protocol):
 
     @property
     def IDENT_TYPES(self) -> frozenset[str]: ...
-    @property
-    def SCOPE_KINDS(self) -> Mapping[str, ScopeKind]: ...
     def enclosing(self, node: Any) -> Any: ...
     def scope_info(self, node: Any, source: bytes) -> ScopeInfo: ...
     def role(self, node: Any) -> tuple[Role, VarKind | None]: ...
@@ -364,7 +365,7 @@ class _Walk:
             return self.redirects.get((scope, name), "")
 
         def resolve(name: str, scope: int, at: int) -> int:
-            return self.lang.resolve(name, chain(scopes, scope), find, redirected, at)
+            return self.lang.resolve(name, lookup_chain(scopes, scope), find, redirected, at)
 
         newlines = [m.start() for m in re.finditer(b"\n", self.source)]
         occs = tuple(_occ(r, i, var_at, resolve, newlines, unread) for i, r in enumerate(raws))
@@ -387,7 +388,7 @@ class _Walk:
         owner = info.owner
         return Scope(
             id=i,
-            kind=self.lang.SCOPE_KINDS[node.type],
+            kind=info.kind,
             parent=parent,
             start_byte=node.start_byte,
             end_byte=node.end_byte,
@@ -412,7 +413,7 @@ class _Walk:
             if r.kind is None:
                 continue
             s = r.scope
-            while r.kind == "walrus" and scopes[s].kind == "comprehension":
+            while r.kind == "walrus" and scopes[s].kind in ("comprehension", "generator"):
                 s = scopes[s].parent
             if self.redirects.get((s, r.name)) == "global":
                 s = 0
@@ -515,6 +516,26 @@ def chain(scopes: Sequence[Scope], scope: int) -> list[Scope]:
         out.append(scopes[scope])
         scope = scopes[scope].parent
     return out
+
+
+def lookup_chain(scopes: Sequence[Scope], scope: int) -> list[Scope]:
+    """The scopes a name read from `scope` is looked up in, innermost first: `chain`
+    less the class bodies it cannot see. A class body is invisible to the scopes nested
+    in it, except to the annotation scopes directly inside it (PEP 695)."""
+    out = []
+    sees_class = True  # every scope before is an annotation scope
+    for s in chain(scopes, scope):
+        if s.kind != "class" or sees_class:
+            out.append(s)
+        sees_class = sees_class and s.kind == "annotation"
+    return out
+
+
+def class_of(ff: FileFacts, method: Scope) -> Scope:
+    """The class a method is defined in, past the annotation scope of its type
+    parameters."""
+    s = ff.scopes[method.parent]
+    return ff.scopes[s.parent] if s.kind == "annotation" else s
 
 
 def method_of(ff: FileFacts, o: Occ) -> Scope | None:
