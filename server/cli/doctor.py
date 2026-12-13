@@ -855,6 +855,26 @@ def _client_checks(args: argparse.Namespace) -> list[tuple[str, str, str]]:
         return [("client", FAIL, f"client checks crashed: {type(e).__name__}: {e}")]
 
 
+def _without_repeated_problems(
+    checks: list[tuple[str, str, str]], client: list[tuple[str, str, str]]
+) -> list[tuple[str, str, str]]:
+    """The client lines without each `client:server:<code>` whose code the host's own
+    list prints as a `problem:<code>` line graded WARN or FAIL: on the server's host both
+    lists hold it. A host PASS (an `info` there) hides nothing, or a server's warning
+    would be lost. The whole code is compared: a code can hold a colon."""
+    printed = {
+        name.removeprefix("problem:")
+        for name, grade, _ in checks
+        if name.startswith("problem:") and grade in (WARN, FAIL)
+    }
+    return [
+        line
+        for line in client
+        if not line[0].startswith("client:server:")
+        or line[0].removeprefix("client:server:") not in printed
+    ]
+
+
 def _client_machine_grades(
     checks: list[tuple[str, str, str]], client: list[tuple[str, str, str]]
 ) -> list[tuple[str, str, str]]:
@@ -898,6 +918,7 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
         checks += _stray_org_checks(_args.stray_orgs_budget)
     # The client's side of the same picture, when asked.
     client = _client_checks(_args) if getattr(_args, "client", False) else []
+    client = _without_repeated_problems(checks, client)
     checks = _client_machine_grades(checks, client) + client
     failed = [name for name, grade, _ in checks if grade == FAIL]
     warned = [name for name, grade, _ in checks if grade == WARN]

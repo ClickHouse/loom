@@ -152,6 +152,29 @@ def session_gap_checks(health: dict[str, Any]) -> list[Check]:
     return [("client:session_search", WARN, gap) for gap in gaps]
 
 
+def server_warning_checks(health: dict[str, Any]) -> list[Check]:
+    """The problems of the server's `/v1/health` body that the `client:server` line does
+    not name, one `client:server:<code>` WARN line each, in the body's order, with the
+    server's own fix: every `warn`, and an `error` that does not degrade `status`
+    (`NOT_DEPLOYMENT_FAULTS`), which the host doctor grades WARN too. An entry without a
+    `code` and a `message`, both text, gives no line."""
+    from server.observability.problems import NOT_DEPLOYMENT_FAULTS
+
+    problems = health.get("problems")
+    checks: list[Check] = []
+    for p in problems if isinstance(problems, list) else []:
+        if not isinstance(p, dict):
+            continue
+        code, message, fix = p.get("code"), p.get("message"), p.get("fix")
+        if not (isinstance(code, str) and code and isinstance(message, str) and message):
+            continue
+        severity = p.get("severity")
+        if severity == "warn" or (severity == "error" and code in NOT_DEPLOYMENT_FAULTS):
+            detail = f"{message} Fix: {fix}" if isinstance(fix, str) and fix else message
+            checks.append((f"client:server:{code}", WARN, detail))
+    return checks
+
+
 _ON_WORDS = frozenset({"on", "true", "1", "yes"})
 _OFF_WORDS = frozenset({"off", "false", "0", "no"})
 
@@ -1613,9 +1636,9 @@ def client_checks(
     tmp: Path | None = None,
     now: float | None = None,
 ) -> list[Check]:
-    """Every client-side line, in reading order: server, token, auth,
-    namespace, the two clients' wiring, the hooks' Node, stranded captures,
-    the native memory beside Loom."""
+    """Every client-side line, in reading order: server and the warnings it
+    reports, token, auth, namespace, the two clients' wiring, the hooks' Node,
+    stranded captures, the native memory beside Loom."""
     home = home or Path.home()
     env = dict(os.environ if env is None else env)
     tmp = tmp or Path(env.get("TMPDIR") or "/tmp")
@@ -1627,6 +1650,7 @@ def client_checks(
     checks: list[Check] = []
     server, health = server_check(base_url, url_src, get_json)
     checks.append(server)
+    checks.extend(server_warning_checks(health))
     checks.extend(session_gap_checks(health))
     agent = agent_mode(env)
     checks.append(token_check(token, tok_src, claims, now, base_url, agent=agent))

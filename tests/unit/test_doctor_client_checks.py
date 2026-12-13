@@ -376,6 +376,94 @@ def test_session_search_gaps_are_warn_lines_naming_the_operator() -> None:
     ]
 
 
+_AUDIT_WARN = {
+    "code": "audit_writes_dropped",
+    "severity": "warn",
+    "message": "This process could not write 3 audit rows since it started.",
+    "fix": "Read this process's log.",
+}
+
+
+def test_the_servers_warn_problems_are_warn_lines_with_their_fix() -> None:
+    """A `warn` of the server, and an `error` that does not degrade it, is a line of its
+    own: the `client:server` line names only the errors of a degraded server, so without
+    these a client's doctor says nothing of them. An entry the dashboard banner would
+    drop (no `code` or `message`) gives no line."""
+    health = {
+        "problems": [
+            _AUDIT_WARN,
+            {"code": "dev_jwt_secret", "severity": "warn", "message": "The dev secret."},
+            {"code": "revocation_stale", "severity": "warn", "fix": "Wait."},
+            {"code": "code_tier_failing", "severity": "error", "message": "1 tier.", "fix": "F."},
+            {"code": "pending_migrations", "severity": "error", "message": "m", "fix": "f"},
+            {"code": "workers_lease_absent", "severity": "info", "message": "m", "fix": "f"},
+            "not an entry",
+            {"severity": "warn", "message": "m", "fix": "f"},
+        ]
+    }
+    assert dc.server_warning_checks(health) == [
+        (
+            "client:server:audit_writes_dropped",
+            "WARN",
+            "This process could not write 3 audit rows since it started. "
+            "Fix: Read this process's log.",
+        ),
+        ("client:server:dev_jwt_secret", "WARN", "The dev secret."),
+        ("client:server:code_tier_failing", "WARN", "1 tier. Fix: F."),
+    ]
+    assert dc.server_warning_checks({}) == []
+    assert dc.server_warning_checks({"problems": "x"}) == []
+    # A fix that is empty or not text prints the message alone; a code that is empty or
+    # not text gives no line, whatever its severity.
+    odd = [
+        {"code": "a", "severity": "warn", "message": "m", "fix": ""},
+        {"code": "b", "severity": "warn", "message": "m", "fix": 3},
+        {"code": "", "severity": "warn", "message": "m"},
+        {"code": ["c"], "severity": "error", "message": "m"},
+        {"code": "d", "severity": "warn", "message": ""},
+    ]
+    assert dc.server_warning_checks({"problems": odd}) == [
+        ("client:server:a", "WARN", "m"),
+        ("client:server:b", "WARN", "m"),
+    ]
+
+
+def test_client_checks_print_the_servers_warnings_after_the_server_line(tmp_path: Path) -> None:
+    """The warnings follow the line of the server that reported them. A degraded server
+    keeps its one line naming the error codes, and its warnings are still printed."""
+
+    def lines(health: tuple[int, dict[str, Any]]) -> list[tuple[str, str, str]]:
+        get_json, post_json, _ = _http(health=health)
+        return dc.client_checks(
+            _args(),
+            get_json=get_json,
+            post_json=post_json,
+            home=tmp_path,
+            env={"LOOM_BASE_URL": "https://loom.test", "LOOM_API_KEY": TOKEN},
+            tmp=tmp_path,
+            now=NOW,
+        )
+
+    ok = lines((200, {"status": "ok", "build_commit": "b", "problems": [_AUDIT_WARN]}))
+    assert [(n, g) for n, g, _ in ok[:2]] == [
+        ("client:server", "PASS"),
+        ("client:server:audit_writes_dropped", "WARN"),
+    ]
+    assert ok[1][2] == f"{_AUDIT_WARN['message']} Fix: {_AUDIT_WARN['fix']}"
+
+    fake_llm = {"code": "fake_llm", "severity": "error", "message": "m", "fix": "f"}
+    degraded = lines(
+        (503, {"status": "degraded", "build_commit": "b", "problems": [fake_llm, _AUDIT_WARN]})
+    )
+    assert _grades(degraded)["client:server"] == "WARN"
+    assert "fake_llm" in _detail(degraded, "client:server")
+    assert "client:server:fake_llm" not in _grades(degraded)
+    assert [(n, g) for n, g, _ in degraded[:2]] == [
+        ("client:server", "WARN"),
+        ("client:server:audit_writes_dropped", "WARN"),
+    ]
+
+
 def test_capture_review_switch_reads_the_variable_then_the_config(tmp_path: Path) -> None:
     (tmp_path / ".loom").mkdir()
     assert dc.capture_review_switch(tmp_path, {}) is None
@@ -1182,6 +1270,77 @@ def test_doctor_client_flag_appends_the_lines_and_json_carries_them(
         argparse.Namespace(json=False, client=False, server_url=None, token=None)
     )
     assert rc == 0 and "client:" not in capsys.readouterr().out
+
+
+def _server_line(code: str) -> tuple[str, str, str]:
+    return (f"client:server:{code}", "WARN", f"the server's {code}. Fix: f")
+
+
+def test_only_a_host_warning_or_failure_hides_the_servers_line() -> None:
+    """The host's own `problem:<code>` line graded WARN or FAIL already prints the code. A
+    host PASS (an `info` there) hides nothing, or the server's warning would be lost; the
+    whole code is compared, since a code can hold a colon."""
+    from server.cli import doctor
+
+    host = [
+        ("python", "PASS", "3.12"),
+        ("problem:a", "WARN", "m"),
+        ("problem:b", "FAIL", "m"),
+        ("problem:c", "PASS", "m"),
+        ("problem:provider_failing:gemini:embeddings", "WARN", "m"),
+    ]
+    server, token = ("client:server", "PASS", "ok"), ("client:token", "PASS", "ok")
+    codes = ("a", "b", "c", "provider_failing:gemini:embeddings", "provider_failing:gemini", "d")
+    client = [server, *(_server_line(code) for code in codes), token]
+    assert doctor._without_repeated_problems(host, client) == [
+        server,
+        _server_line("c"),
+        _server_line("provider_failing:gemini"),
+        _server_line("d"),
+        token,
+    ]
+
+
+def test_a_server_warning_the_host_list_holds_is_printed_once(
+    monkeypatch: Any, capsys: Any
+) -> None:
+    """On the server's own host both lists hold a code such as `fake_llm`: it is printed as
+    the host's line only, in the table and in both JSON lists."""
+    from server.cli import doctor
+
+    host = [
+        ("problem:fake_llm", "WARN", "A fake LLM. Fix: set a provider."),
+        ("problem:repo_jobs_unsandboxed", "PASS", "m"),
+    ]
+    monkeypatch.setattr(doctor, "_run_doctor_checks", lambda *_: list(host))
+    monkeypatch.setattr(doctor, "_doctor_problems", lambda: [])
+    monkeypatch.setattr(
+        doctor,
+        "_client_checks",
+        lambda args: [
+            ("client:server", "PASS", "https://loom.test"),
+            _server_line("fake_llm"),
+            _server_line("repo_jobs_unsandboxed"),
+            _server_line("audit_writes_dropped"),
+        ],
+    )
+    kept = {"client:server:repo_jobs_unsandboxed", "client:server:audit_writes_dropped"}
+    rc = doctor._cmd_doctor(argparse.Namespace(json=True, client=True, server_url=None, token=None))
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    for listed in (out["checks"], out["client_checks"]):
+        names = {c["name"] for c in listed}
+        assert "client:server:fake_llm" not in names and kept <= names
+
+    rc = doctor._cmd_doctor(
+        argparse.Namespace(json=False, client=True, server_url=None, token=None)
+    )
+    text = capsys.readouterr().out
+    assert rc == 0 and "client:server:fake_llm" not in text
+    # The closing line names every warning again: count over the table's lines only.
+    table = [line for line in text.splitlines() if line.startswith("  [")]
+    assert len([line for line in table if "fake_llm" in line]) == 1
+    assert all(any(name in line for line in table) for name in kept)
 
 
 def test_client_checks_never_crash_the_doctor(monkeypatch: Any) -> None:
