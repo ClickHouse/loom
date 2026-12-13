@@ -1823,7 +1823,8 @@ and scores in the leg's order:
 - A key whose score no other ranked key has is ordered by the score, and no column of
   it is read. Keys that share a score are ordered by distance: one read at their keys
   selects `cosineDistance(embedding, query)` and no text, for the groups inside the list
-  and for the group at the cut (cases 2 and 3 of the page rule) alike.
+  and for a group the cut splits inside the ranked rows (case 2). A group ordered by its
+  own statement (case 3) keeps the distances that statement returned.
 - A namespace ranked from its postings still asks `chunks` which ranked keys the
   request's scope holds, by a read at the keys that selects no vector and no text.
 
@@ -1838,7 +1839,9 @@ are read at their keys, 64 a statement, under the request's whole scope and filt
 only for hits of the page, and a vector at most once a hit. The serving check judges
 the page again once the rows hold their revisions. A hit whose row that read does not
 return, or that the check then leaves out, gives its place to the next fused hit, which
-the check judges before its row is read. A search of the lexical leg alone reads its
+the check judges before its row is read. The read runs three rounds at most, each one
+read of rows and one judgement; a hit whose row is still unread after them leaves the
+page, which is served short. A search of the lexical leg alone reads its
 page's rows as described above. So does the lexical leg of a hybrid search over a
 namespace with assigned sources: that search ranks its pools again beside the sources'
 copies, by the distance of every pooled hit (`source_ranking.rank`).

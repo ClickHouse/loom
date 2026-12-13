@@ -152,16 +152,14 @@ class ChunkHit:
 RRF_K = 60.0
 
 
+def key_of(hit: ChunkHit) -> source_candidates.VersionKey:
+    """A hit's chunk key, its address and version: the key its row is read at."""
+    return (hit.namespace, hit.source_uri, hit.chunk_idx, hit.doc_version)
+
+
 def fused_order(hit: ChunkHit) -> tuple[float, float, str, str, int, int]:
     """The order of a fused list: score descending, then distance, then the chunk key."""
-    return (
-        -hit.score,
-        hit.distance,
-        hit.namespace,
-        hit.source_uri,
-        hit.chunk_idx,
-        hit.doc_version,
-    )
+    return (-hit.score, hit.distance, *key_of(hit))
 
 
 def fuse_rrf(
@@ -181,13 +179,9 @@ def fuse_rrf(
     without its row (`ChunkHit.unread`) that another leg returns takes that leg's row;
     one no other leg returns stays unread, after the read hits of its score."""
     keyed = keyed or []
-
-    def chunk_key(h: ChunkHit) -> tuple[str, str, int, int]:
-        return (h.namespace, h.source_uri, h.chunk_idx, h.doc_version)
-
-    by_key: dict[tuple[str, str, int, int], ChunkHit] = {}
+    by_key: dict[source_candidates.VersionKey, ChunkHit] = {}
     for h in [*semantic, *lexical, *keyed]:
-        key = chunk_key(h)
+        key = key_of(h)
         prev = by_key.get(key)
         if prev is None:
             by_key[key] = h
@@ -202,8 +196,8 @@ def fuse_rrf(
                 keys_matched=prev.keys_matched or h.keys_matched,
             )
 
-    def rank(leg: list[ChunkHit]) -> dict[tuple[str, str, int, int], int]:
-        return {chunk_key(h): r + 1 for r, h in enumerate(leg)}
+    def rank(leg: list[ChunkHit]) -> dict[source_candidates.VersionKey, int]:
+        return {key_of(h): r + 1 for r, h in enumerate(leg)}
 
     sem_rank, lex_rank, key_rank = rank(semantic), rank(lexical), rank(keyed)
     fused: list[ChunkHit] = []

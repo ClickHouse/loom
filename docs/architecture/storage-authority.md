@@ -1876,8 +1876,11 @@ page that left a candidate out (a stale one, or a second served version of one c
 fetched once more, twice as deep, with a second read, and `stale_dropped` counts the
 stale ones. A hybrid search ranks the hits only its BM25 leg found without their rows,
 and a chunk's revision is in its row: the check judges those hits by their version
-first, and once more, with one more read, when the rows of the page's hits are read
-([a hybrid search reads rows after fusion](clickhouse.md#rank-then-read-rows)). Stale
+first, and again when the rows of the page's hits are read, with one more read for each
+round of that row read, three at most
+([a hybrid search reads rows after fusion](clickhouse.md#rank-then-read-rows)). Until
+its row is read such a hit takes no chunk's place on the page, so a version the check
+then leaves out does not displace the served one ranked after it. Stale
 chunks are a passing state under this authority: every write that
 inserts a source's chunks over an earlier version retires that version's. Fusion keys a
 chunk by its version too, so a stale chunk and the served one at the same index are two

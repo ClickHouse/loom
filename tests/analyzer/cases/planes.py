@@ -2522,9 +2522,7 @@ async def _ranked_lexical_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
     ]
     where, params = await search._where(query, ch)
     held = {name: value for name, value in params.items() if name not in ("q", "top_k")}
-    await source_candidates.chunks_at(
-        [lexical_leg.key_of(hit) for hit in hits], "", where, held, ch=ch
-    )
+    await source_candidates.chunks_at([search.key_of(hit) for hit in hits], "", where, held, ch=ch)
     await lexical_leg.distances(query, hits, ch=ch)
     await lexical_leg.read(query, [hits[0], replace(hits[1], distance=0.5)], ch=ch)
 

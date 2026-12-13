@@ -6,11 +6,14 @@ ClickHouse does; the vector leg answers from a list of its own.
 
 A defect these fail on: a page that differs from the one fused over fully read legs, a
 row or a text read for a hit that is not on the page, a tie ordered by key where the
-distance orders it, and a page left short by a chunk retired after the ranking."""
+distance orders it, a vector read twice, a page left short by a chunk retired after the
+ranking, a served version cut for a stale one whose row is not read yet, and a late
+read that goes on for as many rounds as the pools hold hits."""
 
 from __future__ import annotations
 
 import functools
+import json
 import math
 import random
 from typing import Any
@@ -21,16 +24,31 @@ from server.core import pg
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import lexical_leg, pg_serving, search, search_legs
 from server.knowledge.app.search import ChunkHit
+from server.knowledge.domain.serving import Serving
 from server.knowledge.store import pg_documents
 from tests.unit.test_lexical_ranked_page import Chunks, Key, Row, _key, _q
 
-_HIT_COLUMNS = ("content", "context", "tags")
+_HIT_COLUMNS = ("content", "context", "tags", "chunk_metadata")
 
 
 class _Table(Chunks):
     """`Chunks`, telling apart the three reads at exact keys: `rows` (the hit columns),
     `distances` (the distance alone) and `keys` (neither). Each is answered with the
-    columns its statement names and no other."""
+    columns its statement names and no other. A chunk named in `revisions` records
+    that revision in its metadata."""
+
+    def __init__(
+        self,
+        rows: list[Row],
+        *,
+        retired: set[Key] | None = None,
+        revisions: dict[Key, int] | None = None,
+    ) -> None:
+        super().__init__(rows, retired=retired)
+        self.revisions = revisions or {}
+
+    def metadata(self, key: Key) -> str:
+        return json.dumps({"revision": self.revisions[key]}) if key in self.revisions else ""
 
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None
@@ -39,6 +57,7 @@ class _Table(Chunks):
         kind, text, bound = self.calls[-1]
         if kind != "rows":
             return found
+        found = [{**row, "chunk_metadata": self.metadata(lexical_leg._key(row))} for row in found]
         dropped: tuple[str, ...] = ()
         if "content" not in text:
             self.calls[-1] = ("distances" if "cosineDistance(" in text else "keys", text, bound)
@@ -66,7 +85,14 @@ def _serve(monkeypatch: pytest.MonkeyPatch, table: _Table, vector: list[Row]) ->
         nearest = sorted(vector, key=lambda r: (r[2], r[0]))[: q.top_k]
         return [
             search.vector_hit(
-                {**Chunks._named(key), "content": key[1], "context": "", "tags": []}, distance
+                {
+                    **Chunks._named(key),
+                    "content": key[1],
+                    "context": "",
+                    "tags": [],
+                    "chunk_metadata": table.metadata(key),
+                },
+                distance,
             )
             for key, _score, distance in nearest
         ]
@@ -110,7 +136,7 @@ async def _fused(
 
 
 def _keys(hits: list[ChunkHit]) -> list[Key]:
-    return [lexical_leg.key_of(hit) for hit in hits]
+    return [search.key_of(hit) for hit in hits]
 
 
 def _corpus(seed: int) -> tuple[list[Row], list[Row]]:
@@ -205,6 +231,24 @@ async def test_a_tie_group_inside_the_list_reads_distances_and_no_text() -> None
     assert _keys(page.hits) == [_key(0), _key(3)]
 
 
+async def test_a_tie_group_the_group_statement_orders_keeps_its_distances() -> None:
+    """Seven keys share a score and run past the six ranked for a page of three, so the
+    group statement names the two nearest with their distances. Fails when the vectors
+    of those two are read again, to order them or with their rows."""
+    rows = [(_key(0), 9.0, 0.3), *[(_key(i), 5.0, 1.0 - i / 10) for i in range(1, 8)]]
+    table = _Table(rows)
+    q = _q(top_k=3, rows_after_fusion=True)
+    page = await lexical_leg.rank(q, ch=table)
+    assert table.sent() == ["ranking", "group"] and page.shortlisted
+    assert _keys(page.hits) == [_key(0), _key(7), _key(6)]
+    assert [hit.distance for hit in page.hits] == [math.inf, 1.0 - 7 / 10, 1.0 - 6 / 10]
+    read = await lexical_leg.read(q, page.hits[1:], ch=table)
+    assert table.sent() == ["ranking", "group", "rows"]
+    assert "cosineDistance(" not in table.calls[-1][1]
+    assert [read[_key(i)].distance for i in (7, 6)] == [1.0 - 7 / 10, 1.0 - 6 / 10]
+    assert all(hit.content and not hit.unread for hit in read.values())
+
+
 async def test_a_key_the_late_read_does_not_return_is_replaced_by_the_next_hit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -225,7 +269,7 @@ async def test_a_key_the_late_read_does_not_return_is_replaced_by_the_next_hit(
     async def keep(hits: list[ChunkHit]) -> tuple[list[ChunkHit], int]:
         """The serving rule of a caller that does not serve `_key(2)`."""
         judged.append(_keys(hits))
-        kept = [hit for hit in hits if lexical_leg.key_of(hit) != _key(2)]
+        kept = [hit for hit in hits if search.key_of(hit) != _key(2)]
         return kept, len(hits) - len(kept)
 
     page, dropped, table = await _fused(
@@ -264,6 +308,78 @@ async def test_a_second_version_of_a_chunk_on_the_page_takes_no_place(
     )
     assert _keys(page) == [_key(0), _key(100), _key(101), _key(102)]
     assert dropped == 0 and again not in table.read("rows")
+
+
+async def test_a_stale_version_ranked_above_the_served_one_leaves_it_on_the_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a head that records no chunk version serves every
+    version of its revision, and a hit ranked without its row holds no revision yet. A
+    chunk is live at the served revision and at one a write did not commit, which the
+    lexical leg alone found and ranks higher. Fails when the unread version takes the
+    chunk's place before its row is read, and the served one is cut from the page."""
+    lexical, vector = _staggered()
+    served = _key(101)
+    stale = (*served[:3], 2)
+    lexical[1] = (stale, *lexical[1][1:])
+
+    async def heads(org: str, sources: list[tuple[str, str]]) -> dict[Any, Serving]:
+        return dict.fromkeys(sources, Serving(False, 2, None, None))
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_documents, "serving", heads)
+    table = _Table(lexical, revisions={stale: 3, served: 2})
+    _serve(monkeypatch, table, vector)
+    captured: list[search_legs.LegPools] = []
+
+    async def fetch(width: int) -> list[ChunkHit]:
+        legs = await search_legs.collect(_q(top_k=width), "hybrid", lexical_weight=1.0)
+        captured[:] = [legs]
+        return await legs.ranked()
+
+    ranked, gone = await pg_serving.served_search("o", fetch, 4)
+    assert _keys(ranked) == [_key(0), _key(100), stale, served] and gone == 0
+    page, late = await captured[0].read(
+        ranked, functools.partial(pg_serving.keep_served_chunks, "o")
+    )
+    assert _keys(page) == [_key(0), _key(100), served, _key(2)] and late == 1
+    assert not any(hit.unread for hit in page)
+
+
+async def test_the_late_read_replaces_hits_for_three_rounds_and_then_serves_the_page_short(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every hit behind the page's two vector hits is one the lexical leg alone found.
+    Fails when the late read goes on past three rounds, each one a call of the serving
+    rule, or when a hit whose row was never read is served."""
+    lexical, vector = _staggered()
+    judged: list[list[Key]] = []
+
+    async def keep(hits: list[ChunkHit]) -> tuple[list[ChunkHit], int]:
+        judged.append(_keys(hits))
+        return hits, 0
+
+    # The rows of the page's lexical hit and of the two hits that take its place are
+    # retired after the ranking: the third hit to take it is never read.
+    gone = {_key(1), _key(2), _key(3)}
+    page, dropped, table = await _fused(
+        monkeypatch, lexical, vector[:2], top_k=3, retired=gone, keep=keep
+    )
+    assert _keys(page) == [_key(0), _key(100)] and dropped == 0
+    assert table.read("rows") == [_key(1), _key(2), _key(3)] and len(judged) == 3
+    assert judged[-1] == [_key(0), _key(100), _key(4)]
+
+    async def stale(hits: list[ChunkHit]) -> tuple[list[ChunkHit], int]:
+        """The rule of a namespace whose retirements are owed: every chunk the lexical
+        leg alone found is stale, which its row says once it is read."""
+        judged.append(_keys(hits))
+        kept = [hit for hit in hits if hit.unread or search.key_of(hit) in (_key(0), _key(100))]
+        return kept, len(hits) - len(kept)
+
+    judged.clear()
+    page, dropped, table = await _fused(monkeypatch, lexical, vector[:2], top_k=3, keep=stale)
+    assert _keys(page) == [_key(0), _key(100)] and dropped == 2
+    assert table.read("rows") == [_key(1), _key(2)] and len(judged) == 3
 
 
 async def test_lexical_mode_reads_the_page_as_before(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -18,6 +18,10 @@ if TYPE_CHECKING:
     from server.knowledge.domain.search_cursor import Position
     from server.knowledge.store.source_candidates import Leg
 
+# The rounds of the late read of a fused page (`LegPools.read`): each reads rows once
+# and asks the serving rule once, which is a Postgres read under that authority.
+_ROUNDS = 3  # not a setting: bounds the statements of one search
+
 
 @dataclass
 class LegPools:
@@ -63,7 +67,7 @@ class LegPools:
             for h in rest:
                 if id(h) not in lacking:
                     ordered.append(h)
-                elif (distance := near.get(lexical_leg.key_of(h))) is not None:
+                elif (distance := near.get(search.key_of(h))) is not None:
                     ordered.append(replace(h, distance=distance))
             rest = sorted(ordered, key=search.fused_order)
         self.rest = rest[n:]
@@ -83,14 +87,18 @@ class LegPools:
         again once the rows are read, since a row holds the revision the rule reads
         under the Postgres authority. A hit that leaves the page here, because the scope
         no longer holds its row or the rule leaves it out, gives its place to the next
-        fused hit, which the rule judges beside the page before its row is read."""
+        fused hit, which the rule judges beside the page before its row is read.
+
+        It runs `_ROUNDS` rounds at most. A hit whose row no round read leaves the
+        page, which is then served short, as a page `pg_serving.served_search` fetched
+        a second time is."""
         if not any(hit.unread for hit in served):
             return served, 0
         page, dropped, want = list(served), 0, len(served)
-        while True:
+        for _ in range(_ROUNDS):
             unread = [hit for hit in page if hit.unread]
             rows = await lexical_leg.read(self.query, unread) if unread else {}
-            held = (rows.get(lexical_leg.key_of(hit)) if hit.unread else hit for hit in page)
+            held = (rows.get(search.key_of(hit)) if hit.unread else hit for hit in page)
             page = [hit for hit in held if hit is not None]
             page += await self._take(want - len(page))
             if keep is not None:
@@ -98,7 +106,7 @@ class LegPools:
                 dropped += left_out
             if not any(hit.unread for hit in page) and (len(page) >= want or not self.rest):
                 break
-        page.sort(key=search.fused_order)
+        page = sorted((hit for hit in page if not hit.unread), key=search.fused_order)
         return page, dropped
 
     async def serving(

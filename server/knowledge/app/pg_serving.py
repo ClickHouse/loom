@@ -1,11 +1,11 @@
 """Which of the chunks ClickHouse ranked a knowledge read serves, under either authority
 (`server.knowledge.domain.serving`). Under the Postgres authority the heads say: one
-Postgres read per fetch (two when a full page is fetched again), and one more once a
-fused search has read the rows of its lexical hits, which hold their revisions
-(`search_legs.LegPools.read`). Under the ClickHouse authority an address serves the
-newest version among the chunks ranked, and no statement is sent: a write stores its
-chunks before it retires the older version's, and both read as live between the two. A
-search ordered by date is outside that rule (`served_search`).
+Postgres read per fetch (two when a full page is fetched again), and one more for each
+round of the late read of a fused search, three at most: the rows of its lexical hits
+hold their revisions (`search_legs.LegPools.read`). Under the ClickHouse authority an
+address serves the newest version among the chunks ranked, and no statement is sent: a
+write stores its chunks before it retires the older version's, and both read as live
+between the two. A search ordered by date is outside that rule (`served_search`).
 """
 
 from __future__ import annotations
@@ -76,18 +76,22 @@ class _Ranked(_Hit, Protocol):
 async def keep_served_chunks[H: _Ranked](org: str, hits: list[H]) -> tuple[list[H], int]:
     """The ranked hits a search serves, in order, and how many stale ones were left out
     (`keep_served`). Under the Postgres authority it keeps one hit per chunk, the best
-    ranked: a source with no head serves every version ClickHouse holds. Under the
-    ClickHouse authority an address serves one version, so its chunks are one each
-    already."""
+    ranked: a source with no head serves every version ClickHouse holds. A hit ranked
+    without its row (`ChunkHit.unread`) holds no revision yet, so it is kept and takes
+    no chunk's place: the hits of its chunk ranked after it stay until its row is read
+    and the rule judges the page again. Under the ClickHouse authority an address
+    serves one version, so its chunks are one each already."""
     kept, dropped = await keep_served(org, hits)
     if not pg.enabled():
         return kept, dropped
     seen: set[tuple[str, str, int]] = set()
     first = []
     for h in kept:
-        if (key := (h.namespace, h.source_uri, h.chunk_idx)) not in seen:
+        if (key := (h.namespace, h.source_uri, h.chunk_idx)) in seen:
+            continue
+        first.append(h)
+        if not getattr(h, "unread", False):
             seen.add(key)
-            first.append(h)
     return first, dropped
 
 

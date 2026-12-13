@@ -113,11 +113,6 @@ def _key(row: dict[str, Any]) -> source_candidates.VersionKey:
     return (row["namespace"], row["source_uri"], int(row["chunk_idx"]), int(row["doc_version"]))
 
 
-def key_of(hit: search.ChunkHit) -> source_candidates.VersionKey:
-    """The key a hit's row is read at."""
-    return (hit.namespace, hit.source_uri, hit.chunk_idx, hit.doc_version)
-
-
 def _order(hit: search.ChunkHit) -> tuple[float, float, str, str, int, int]:
     """The leg's order: score descending, then distance, then key."""
     return (
@@ -203,8 +198,8 @@ def _group_served(part: LexicalPage, served: list[search.ChunkHit]) -> bool:
     if not part.shortlisted or not part.hits:
         return False
     tied = part.hits[-1].lexical_score
-    group = {key_of(hit) for hit in part.hits if hit.lexical_score == tied}
-    return any(key_of(hit) in group for hit in served)
+    group = {search.key_of(hit) for hit in part.hits if hit.lexical_score == tied}
+    return any(search.key_of(hit) in group for hit in served)
 
 
 async def _tie_ordered(
@@ -212,18 +207,23 @@ async def _tie_ordered(
 ) -> list[search.ChunkHit]:
     """`hits` ranked without rows, each one that shares its score with another carrying
     its exact distance, which orders the two: one read of the distances alone, at the
-    keys of those hits. A hit of such a group whose row the scope no longer holds is
-    left out. A hit whose score no other has is ordered by the score and reads nothing."""
+    keys of those hits that have none yet. A hit of such a group whose row the scope no
+    longer holds is left out. A hit whose score no other has is ordered by the score
+    and reads nothing, and so does one the group statement gave its distance (`_page`)."""
     shared = Counter(hit.lexical_score for hit in hits)
-    tied = [hit for hit in hits if shared[hit.lexical_score] > 1]
+    tied = {
+        search.key_of(hit)
+        for hit in hits
+        if shared[hit.lexical_score] > 1 and hit.distance == _UNREAD_DISTANCE
+    }
     if not tied:
         return hits
-    near = await distances(q, tied, ch=ch)
+    near = await distances(q, [hit for hit in hits if search.key_of(hit) in tied], ch=ch)
     ordered = []
     for hit in hits:
-        if shared[hit.lexical_score] == 1:
+        if (key := search.key_of(hit)) not in tied:
             ordered.append(hit)
-        elif (distance := near.get(key_of(hit))) is not None:
+        elif (distance := near.get(key)) is not None:
             ordered.append(dataclasses.replace(hit, distance=distance))
     return ordered
 
@@ -238,7 +238,7 @@ async def distances(
     (`search._where`), read at the hits' keys: the vector is read and no text."""
     ch = ch or _default_client()
     where, common = await search._where(q, ch)
-    rows = await _rows(ch, [key_of(hit) for hit in hits], where, common, _DISTANCE)
+    rows = await _rows(ch, [search.key_of(hit) for hit in hits], where, common, _DISTANCE)
     return {key: float(row["distance"]) for key, row in rows.items()}
 
 
@@ -252,17 +252,21 @@ async def read(
     and the exact distance at its key under the request's scope (`search._where`), with
     the scores the hit has. A hit whose row the scope does not hold (a chunk retired
     since the ranking) has no entry, and no other version stands in. A hit that a tie
-    gave its distance keeps it: its vector is not read a second time."""
+    gave its distance keeps it: its vector is not read a second time. The rows of the
+    hits without a distance and the text of the others are two statements, sent at once."""
     ch = ch or _default_client()
     where, common = await search._where(q, ch)
-    near = {key_of(hit): hit.distance for hit in hits if hit.distance != _UNREAD_DISTANCE}
-    rows = await _rows(ch, [key for hit in hits if (key := key_of(hit)) not in near], where, common)
-    text = await _rows(ch, list(near), where, common, source_candidates.HIT_FIELDS)
+    near = {search.key_of(hit): hit.distance for hit in hits if hit.distance != _UNREAD_DISTANCE}
+    lacking = [key for hit in hits if (key := search.key_of(hit)) not in near]
+    rows, text = await asyncio.gather(
+        _rows(ch, lacking, where, common),
+        _rows(ch, list(near), where, common, source_candidates.HIT_FIELDS),
+    )
     rows |= {key: {**row, "distance": near[key]} for key, row in text.items()}
     return {
         key: dataclasses.replace(_hit(key, rows[key], hit.lexical_score), score=hit.score)
         for hit in hits
-        if (key := key_of(hit)) in rows
+        if (key := search.key_of(hit)) in rows
     }
 
 
@@ -362,7 +366,7 @@ class _Postings:
         found = await chunk_terms.keys(self.ch, self.q.org, self.q.namespaces, ids)
         # An id with no chunk row is asked once.
         self.keys |= dict.fromkeys(ids, ("", "", 0, 0)) | found
-        # A fused search asks which keys the scope holds, and for no column of them.
+        # A fused search asks which keys the scope holds: no text and no vector of them.
         fields = "" if self.q.rows_after_fusion else _FIELDS
         self.rows |= await _rows(self.ch, list(found.values()), self.where, self.common, fields)
 
@@ -493,13 +497,25 @@ async def _page(
 
     `unread` reads none: the hits are the keys of `head` and of the whole tie group with
     their scores, and the caller, which reads the distances of the hits that share a
-    score, cuts the page (`rank`)."""
+    score, cuts the page (`rank`). A key the `group` statement returned at the group's
+    score carries the distance that statement computed."""
+    near: dict[source_candidates.VersionKey, float] = {}
     if plan.resolution == "shortlist":
-        tied = [_key(r) for r in await group()]
+        nearest = await group()
+        tied = [_key(r) for r in nearest]
         scores = dict.fromkeys(tied, group_score) | scores
+        # Nearest first: a key repeated among the rows keeps its nearest row's distance.
+        near = {
+            key: float(r["distance"])
+            for r in reversed(nearest)
+            if scores[key := _key(r)] == group_score
+        }
     if unread:
         return LexicalPage(
-            [_unread_hit(key, scores[key]) for key in dict.fromkeys([*head, *tied])],
+            [
+                _unread_hit(key, scores[key], near.get(key, _UNREAD_DISTANCE))
+                for key in dict.fromkeys([*head, *tied])
+            ],
             shortlisted=plan.resolution == "shortlist",
             methods=(method,),
         )
@@ -536,8 +552,11 @@ async def _rows(
     return rows
 
 
-def _unread_hit(key: source_candidates.VersionKey, score: float) -> search.ChunkHit:
-    """A ranked key as a hit without its row."""
+def _unread_hit(
+    key: source_candidates.VersionKey, score: float, distance: float
+) -> search.ChunkHit:
+    """A ranked key as a hit without its row, at `distance`: `_UNREAD_DISTANCE` when no
+    statement has computed it."""
     return search.ChunkHit(
         namespace=key[0],
         source_uri=key[1],
@@ -545,7 +564,7 @@ def _unread_hit(key: source_candidates.VersionKey, score: float) -> search.Chunk
         doc_version=key[3],
         content="",
         tags=[],
-        distance=_UNREAD_DISTANCE,
+        distance=distance,
         lexical_score=score,
         score=score,
         unread=True,
