@@ -397,20 +397,20 @@ async def _clear_for_module_failure(
     return kept
 
 
-async def _retire_deleted(
-    repo: CodeRepo, cfg: RepoConfig, checkout: Path, base: str, target: str
-) -> bool:
+async def _retire_deleted(repo: CodeRepo, cfg: RepoConfig, base: str, target: str) -> bool:
     """Tombstone the compiler rows of the Go files `base..target` deletes, if `base` is a
-    commit before it. A full run lists no deletion (`run_go_monorepo_delta.sh` takes them
-    in window mode only), and a pass that runs in full from an upload's watermark still
-    owes that window's. False when this checkout does not hold `base` (a shallow mirror):
-    the window stays owed, for a worker whose checkout holds it."""
+    commit before it, read in the entry's bare clone, which holds every commit it fetched
+    (the checkout holds the target's history only). A full run lists no deletion
+    (`run_go_monorepo_delta.sh` takes them in window mode only), and a pass that runs in
+    full from an upload's watermark still owes that window's. False when the clone does
+    not hold `base` (a shallow mirror, a history rewritten since): the window stays owed,
+    for a worker whose clone holds it."""
     from server.code.app.index.scip_delta import ScipDelta, apply_delta
 
     if not base or base == target:
         return True
     try:
-        deleted = await _changed_paths(checkout, base, target, deleted_only=True)
+        deleted = await _changed_paths(Path(cfg.git_dir), base, target, deleted_only=True)
     except BaseUnknown:
         logger.warning(
             "code_scip_go_delta: %s: base %s unknown; its deletions stay owed",
@@ -425,23 +425,18 @@ async def _retire_deleted(
 
 
 async def _retire_owed(
-    repo: CodeRepo,
-    cfg: RepoConfig,
-    checkout: Path,
-    kept: list[str],
-    batch_commit: str,
-    target: str,
+    repo: CodeRepo, cfg: RepoConfig, kept: list[str], batch_commit: str, target: str
 ) -> list[str]:
     """Retire the Go deletions of the window to `target` from each commit `DELETED_SINCE`
     holds (`kept`) and from the commit of an upload's watermark (`batch_commit`, "" for
-    none), and return the commits whose window this checkout could not read
+    none), and return the commits whose window the bare clone could not read
     (`_retire_deleted`). The key is left holding those alone (`_keep_owed`) when the
     watermark moves (`_move_watermark`), or after this when it is already at `target`
     (`_run_repo`): a pass that stops before it retires them again, to its own target."""
     return [
         base
         for base in sorted({*kept, batch_commit} - {""})
-        if not await _retire_deleted(repo, cfg, checkout, base, target)
+        if not await _retire_deleted(repo, cfg, base, target)
     ]
 
 
@@ -460,33 +455,68 @@ async def _move_watermark(
     stamp: datetime,
     kept: list[str],
     owed: list[str],
-    result: CodeScipGoDeltaResult,
-) -> bool:
+) -> None:
     """Move the watermark to `target`, stamped `stamp`, then leave `DELETED_SINCE`, which
     held the `kept` commits, holding the `owed` ones: the pass retired the other windows'
     deletions (`_retire_owed`). An owed commit the key did not hold, an upload's, is added
     before the watermark moves past it, so a pass that stops in between still owes it.
     First the files whose fast-tier row the move reads as current and that hold bytes the
     target lacks are marked (`mark_uncovered`: a fast tier whose mirror is ahead of this
-    one wrote them), after the namespace's Go-rows fence settled the Go rows stamped
-    before `stamp`. False, with nothing written and the entry skipped in `result`, when
-    the fence is held."""
+    one wrote them); every Go row stamped before `stamp` has landed by then (`_target`)."""
     from server.code.app.index.scip_delta import mark_uncovered
-    from server.core.lease_writes import FenceUnavailableError
-    from server.core.leases import LeaseUnavailable
 
-    try:
-        await mark_uncovered(repo, cfg.org, cfg.namespace, PRODUCER, target)
-    except (FenceUnavailableError, LeaseUnavailable) as e:
-        logger.warning("code_scip_go_delta: %s waits for its Go-rows fence: %s", cfg.namespace, e)
-        result.skipped.append(f"{cfg.namespace}: {FENCE_HELD}")
-        return False
+    await mark_uncovered(repo, cfg.org, cfg.namespace, PRODUCER, target)
     if set(owed) - set(kept):
         await _keep_owed(repo, cfg, kept, both := sorted({*kept, *owed}))
         kept = both
     await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp)
     await _keep_owed(repo, cfg, kept, owed)
-    return True
+
+
+async def _target(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResult) -> str:
+    """The commit the pass builds (`compiler_target`), read after the namespace's Go-rows
+    fence was taken and given up: every Go row stamped before the pass's stamp has then
+    landed or can no longer land, so the rows the watermark's move reads current are all
+    there to tie to the target (`_move_watermark`). '' with the entry skipped in
+    `result` when the fence is held or `git_head` is not seeded."""
+    from server.code.app.index.scip_delta import settle_rows
+    from server.core.lease_writes import FenceUnavailableError
+    from server.core.leases import LeaseUnavailable
+
+    try:
+        await settle_rows(cfg.org, cfg.namespace, PRODUCER)
+    except (FenceUnavailableError, LeaseUnavailable) as e:
+        logger.warning("code_scip_go_delta: %s waits for its Go-rows fence: %s", cfg.namespace, e)
+        result.skipped.append(f"{cfg.namespace}: {FENCE_HELD}")
+        return ""
+    if not (target := await compiler_target(repo, cfg)):
+        result.skipped.append(f"{cfg.namespace}: git_head not seeded")
+    return target
+
+
+async def _bare_clone(cfg: RepoConfig, result: CodeScipGoDeltaResult) -> bool:
+    """Whether this host can run the entry: it holds the bare clone and the Go toolchain.
+    False with the entry skipped in `result` otherwise."""
+    _, _, missing = await asyncio.to_thread(_resolve_paths, cfg)
+    if missing:
+        result.skipped.append(f"{cfg.namespace}: {missing}")
+    return not missing
+
+
+async def _window(
+    repo: CodeRepo, cfg: RepoConfig, owed: list[str], base: str, target: str
+) -> list[str]:
+    """The paths `base..target` changes, read in the bare clone. A base it does not hold
+    raises `BaseUnknown`, for a full run (`restart_full`), once `DELETED_SINCE` holds it
+    with the `owed` commits: the full run lists no deletion, and a worker whose clone holds
+    the base still retires the window's."""
+    try:
+        return await _changed_paths(Path(cfg.git_dir), base, target)
+    except BaseUnknown:
+        await repo.set_state(
+            cfg.org, cfg.namespace, DELETED_SINCE, json.dumps(sorted({*owed, base}))
+        )
+        raise
 
 
 async def _checkout_at(cfg: RepoConfig, target: str, result: CodeScipGoDeltaResult) -> Path | None:
@@ -519,9 +549,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     record reads as it should (`_record_pass`; a pass held whole writes it too). True
     otherwise."""
     stamp = target_stamp()  # before the target: a file row written while it builds is stale
-    target = await compiler_target(repo, cfg)
-    if not target:
-        result.skipped.append(f"{cfg.namespace}: git_head not seeded")
+    if not (target := await _target(repo, cfg, result)):
         return False
     scip_commit = await repo.get_state(cfg.org, cfg.namespace, WATERMARK) or ""
     retry = await _retry(repo, cfg)
@@ -540,10 +568,9 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         # after a module failure cleared it: the cleared commit's deletions are still owed,
         # and the watermark stays as its writer set it.
         if kept:
-            if (checkout := await _checkout_at(cfg, target, result)) is None:
+            if not await _bare_clone(cfg, result):
                 return False
-            owed = await _retire_owed(repo, cfg, checkout, kept, "", target)
-            await _keep_owed(repo, cfg, kept, owed)
+            await _keep_owed(repo, cfg, kept, await _retire_owed(repo, cfg, kept, "", target))
         if not uploaded:  # an upload's batch vouches only for the modules it holds
             await restamp_current(repo, cfg, PRODUCER, WATERMARK, target, stamp)
         return not await _kept_when_nothing_built(repo, cfg)  # compiler tier is current
@@ -565,7 +592,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     if (checkout := await _checkout_at(cfg, target, result)) is None:
         return False
     retry = await _known_retry(repo, cfg, checkout, retry)
-    owed = await _retire_owed(repo, cfg, checkout, kept, batch_commit, target)
+    owed = await _retire_owed(repo, cfg, kept, batch_commit, target)
 
     # base -> the modules to run from it; [] is every module. A module still to retry
     # runs from the base it failed at, which covers any later window that touched it.
@@ -576,14 +603,13 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         for module, base in retry.items():
             runs.setdefault(base, []).append(module)
         if target != scip_commit:
-            changed = await _changed_paths(checkout, scip_commit, target)
+            changed = await _window(repo, cfg, owed, scip_commit, target)
             touched = modules_for_window(changed, await _module_dirs(checkout))
             if window := [m for m in touched if m not in retry]:
                 runs.setdefault(scip_commit, []).extend(window)
         if not runs:
             logger.info("code_scip_go_delta: %s no Go change in window", cfg.namespace)
-            if not await _move_watermark(repo, cfg, target, stamp, kept, owed, result):
-                return False
+            await _move_watermark(repo, cfg, target, stamp, kept, owed)
             return not await _kept_when_nothing_built(repo, cfg)
 
     broken, unreachable, held, still_failing, applied = await _build(
@@ -594,8 +620,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     if still_failing or retry:
         value = json.dumps(still_failing, sort_keys=True) if still_failing else ""
         await repo.set_state(cfg.org, cfg.namespace, RETRY, value)
-    if not await _move_watermark(repo, cfg, target, stamp, kept, owed, result):
-        return False  # the deltas applied: the next pass builds the window again
+    await _move_watermark(repo, cfg, target, stamp, kept, owed)
     result.deltas_applied += 1
     logger.info(
         "code_scip_go_delta: %s %s..%s: %d module deltas",

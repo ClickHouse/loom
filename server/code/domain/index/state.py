@@ -39,8 +39,16 @@ NAME_TABLE_KEY = "name_table"
 # (`scip_go_delta`), and an uploaded Go batch marks, at its commit, a changed file it does
 # not hold (`scip_apply`). A build that writes no marks never empties one, and lists them
 # in its whole-namespace state reads.
+# A build also marks a file it applied, and one whose row its watermark's move reads
+# current, when the file's fast-tier row was indexed at a commit the build's commit does
+# not contain and holds other bytes: the mark holds `REVISION_MARK` and the build's
+# commit (`scip_delta.uncovered_rows`), and a later move empties it once the row holds
+# the bytes of that commit (`end_tied_marks`).
 # `scip_stale_paths` reads these rows by key; the whole-namespace reads leave them out.
 SCIP_STALE_PREFIX = "scip_stale:"
+REVISION_MARK = "revision:"
+# not a setting: a read's buffer of the paths to mark; any page marks the same files
+MARKS_PAGE = 50_000
 # A failed clone's reasons, as the mirror job writes them into the bootstrap stage's
 # `{"reason": ...}` detail; `code.repos` and `code.index_status` show only these, and
 # `CLONE_FAILED` for a reason in no shape the job writes.

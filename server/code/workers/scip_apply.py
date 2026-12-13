@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 import pydantic
 
 from server.code.domain.index.compiler_tiers import CLOCK_MARGIN
+from server.code.domain.index.state import MARKS_PAGE
 from server.core import org_registry
 from server.core.ch import LateSendError
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds
@@ -34,9 +35,6 @@ if TYPE_CHECKING:
     from server.code.store.index.scip_staging import PendingScipBatch
 
 logger = logging.getLogger("loom.workers.code_scip_apply")
-
-# not a setting: a read's buffer; any page marks the same files
-_MARKS_PAGE = 50_000
 
 
 @dataclass
@@ -179,7 +177,7 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
     left pending, when it cannot take the fence or its work in the fence runs past the
     fence's deadline, before or after the watermark moved: each pass applies its delta
     again until one records it applied."""
-    from server.code.app.index.scip_delta import mark_uncovered
+    from server.code.app.index.scip_delta import end_tied_marks, mark_uncovered
     from server.code.store.index.base import go_rows_fence
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
@@ -191,6 +189,7 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
                 try:
                     async with go_rows_fence([(org, ns)]):
                         settled = naive_utc_now_seconds() - CLOCK_MARGIN
+                    await end_tied_marks(repo, org, ns, tier)
                     await _mark_unlisted(repo, org, ns, delta)
                     await stack.enter_async_context(go_rows_fence([(org, ns)]))
                 except (FenceUnavailableError, LeaseUnavailable) as e:
@@ -244,11 +243,11 @@ async def _mark_unlisted(
     from a later commit before this batch applied. A delta that applies the file ends the
     mark, and a mark in force stands. The reads see what the batches before this one
     wrote, or they would mark the files those applied. A file an earlier batch applied
-    that the fast tier wrote again since is marked too. The paths are read `_MARKS_PAGE`
+    that the fast tier wrote again since is marked too. The paths are read `MARKS_PAGE`
     at a time."""
     from server.code.app.index.scip_delta import uncovered_of
     from server.code.domain.index.compiler_tiers import SUFFIXES
-    from server.code.domain.index.state import SCIP_STALE_PREFIX
+    from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads
 
     held = {f.path for f in delta.files}
@@ -261,20 +260,25 @@ async def _mark_unlisted(
                 ns,
                 watermark_key_for("go"),
                 SUFFIXES["go"],
-                limit=_MARKS_PAGE,
+                limit=MARKS_PAGE,
                 after=after,
                 since=since,
             )
-            asked = [p for p in page if p in held]
-            uncovered = await uncovered_of(repo, org, ns, delta.commit, asked, since=since)
+            uncovered = await uncovered_of(
+                repo, org, ns, delta.commit, [p for p in page if p in held]
+            )
             asked = [p for p in page if p not in listed or p in uncovered]
             to_mark = await repo.scip_covered_paths(org, ns, asked)
             if to_mark:
                 to_mark -= await repo.scip_stale_marks(org, ns, "go", paths=sorted(to_mark))
         if to_mark:
-            marks = {f"{SCIP_STALE_PREFIX}go:{p}": delta.commit for p in sorted(to_mark)}
+            marks = {
+                f"{SCIP_STALE_PREFIX}go:{p}": (REVISION_MARK if p in uncovered else "")
+                + delta.commit
+                for p in sorted(to_mark)
+            }
             await repo.set_states(org, ns, marks)
-        if len(page) < _MARKS_PAGE:
+        if len(page) < MARKS_PAGE:
             return
         after = page[-1]
 

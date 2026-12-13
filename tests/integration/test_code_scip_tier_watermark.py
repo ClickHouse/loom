@@ -303,7 +303,9 @@ async def test_the_marks_of_given_paths_are_read_under_their_tier_or_every_tier(
     assert await repo.scip_stale_marks(org, ns, paths=[]) == set()
 
 
-async def _upload(repo: CodeRepo, org: str, ns: str, commit: str, *paths: str) -> None:
+async def _upload(
+    repo: CodeRepo, org: str, ns: str, commit: str, *paths: str, producer: str = "go"
+) -> None:
     """The batch the Go producer uploads for a module it built (`run_go_monorepo_delta.sh`
     in upload mode): the module's full index at `commit`, staged as `code.scip_ingest`
     stages it."""
@@ -311,7 +313,9 @@ async def _upload(repo: CodeRepo, org: str, ns: str, commit: str, *paths: str) -
     batch = uuid.uuid4().hex
     digest = hashlib.sha256(payload.encode()).hexdigest()
     await repo.insert_scip_part(org, ns, batch, 0, payload, digest)
-    await repo.upsert_scip_batch(org, ns, batch, commit_sha=commit, total_parts=1, producer="go")
+    await repo.upsert_scip_batch(
+        org, ns, batch, commit_sha=commit, total_parts=1, producer=producer
+    )
 
 
 async def _apply_uploads(org: str, monkeypatch: pytest.MonkeyPatch, at: datetime | None) -> None:
@@ -567,7 +571,7 @@ async def test_a_go_batch_after_a_cleared_watermark_marks_the_other_modules_a_pa
 
     with monkeypatch.context() as patch:
         patch.setattr(CodeRepo, "paths_written_after", recorded)
-        patch.setattr(scip_apply, "_MARKS_PAGE", 2)
+        patch.setattr(scip_apply, "MARKS_PAGE", 2)
         await _apply_uploads(org, monkeypatch, _ago(30))
     assert reads == [
         (False, others[:2]),
@@ -727,21 +731,31 @@ def _git(root: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def _history(tmp_path: Path, paths: list[str], *, ahead: bool = True) -> tuple[str, dict, dict]:
-    """A mirror whose `main` changes `paths[0]` at `a` and at `b`, `a`'s child; the other
-    paths keep their bytes from `base` on. Without `ahead` the mirror ends at `a`: `b`
-    came from a fast tier whose mirror is ahead of this one. Returns the git dir, the
-    commits by name, and each path's blob at each commit."""
+def _history(
+    tmp_path: Path,
+    paths: list[str],
+    *,
+    ahead: bool = True,
+    changes: tuple[str, ...] = ("a", "b"),
+    reverted: bool = False,
+) -> tuple[str, dict, dict]:
+    """A mirror whose `main` runs `base`, `a`, `b` (and `c` when `reverted`, which puts
+    back `a`'s bytes), changing `paths[0]` at each commit `changes` names; the other paths
+    keep their bytes from `base` on. Without `ahead` the mirror ends at `a`: `b` came from
+    a fast tier whose mirror is ahead of this one. Returns the git dir, the commits by
+    name, and each path's blob at each commit."""
     root = tmp_path / "mirror"
     root.mkdir()
     _git(root, "init", "-q", "-b", "main")
     commits: dict[str, str] = {}
-    for name in ("base", "a", "b"):
+    text = "base"
+    for name in ("base", "a", "b", *(["c"] if reverted else [])):
+        text = name if name in changes else "a" if name == "c" else text
         for i, path in enumerate(paths):
             (root / path).parent.mkdir(parents=True, exist_ok=True)
-            (root / path).write_text(f"// {name if i == 0 else 'same'}\n")
+            (root / path).write_text(f"// {text if i == 0 else 'same'}\n")
         _git(root, "add", "-A")
-        _git(root, "commit", "-qm", name)
+        _git(root, "commit", "-q", "--allow-empty", "-m", name)
         commits[name] = _git(root, "rev-parse", "HEAD")
     blobs = {
         name: {path: _git(root, "rev-parse", f"{sha}:{path}") for path in paths}
@@ -789,7 +803,7 @@ async def test_a_late_go_batch_of_an_older_commit_leaves_its_later_row_stale(
     await _apply_uploads(org, monkeypatch, _ago(30))
     assert await repo.get_state(org, ns, "scip_commit_go") == c["a"]
     assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}
-    assert await repo.scip_stale_marks(org, ns, "go", value=c["a"]) == {GO_A}
+    assert await repo.scip_stale_marks(org, ns, "go", value=f"revision:{c['a']}") == {GO_A}
     await _upload(repo, org, ns, c["b"], GO_A, GO_B)
     await _apply_uploads(org, monkeypatch, _ago(20))
     assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == set()
@@ -809,7 +823,7 @@ async def test_a_native_pass_on_a_lagging_mirror_leaves_a_later_row_stale(
 
     worker = go_worker if tier == "go" else ts_worker
     path = GO_A if tier == "go" else TS
-    git_dir, c, blobs = _history(tmp_path, [path, "README.md"], ahead=False)
+    git_dir, c, blobs = _history(tmp_path, [path, "README.md"], ahead=False, changes=("b",))
     org, ns = unique_org(f"scip-{tier}-lag"), f"code-{tier}-lag"
     cfg = _entry(monkeypatch, org, ns, git_dir, scip_producer=tier)
     repo = await _repo()
@@ -832,4 +846,32 @@ async def test_a_native_pass_on_a_lagging_mirror_leaves_a_later_row_stale(
         await worker._run_repo(repo, cfg, getattr(worker, _RESULTS[tier])())
     assert await repo.get_state(org, ns, worker.WATERMARK) == c["a"]
     assert await repo.scip_stale_paths(org, ns, [path]) == {path}
-    assert await repo.scip_stale_marks(org, ns, tier, value=c["a"]) == {path}
+    assert await repo.scip_stale_marks(org, ns, tier, value=f"revision:{c['a']}") == {path}
+
+
+@pytest.mark.asyncio
+async def test_a_reverted_change_ends_the_mark_of_a_row_a_build_did_not_compile(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The fast tier indexed `TS` at `b` before a TypeScript batch of `a` moved the
+    watermark, so the move marks it. `c` puts back `a`'s bytes: the row the fast tier
+    writes for `c` holds what the compiler rows of `a` describe, and the next move ends
+    the mark, though no window lists the file."""
+    git_dir, c, blobs = _history(tmp_path, [TS, "README.md"], reverted=True)
+    org, ns = unique_org("scip-ts-revert"), "code-ts-revert"
+    _entry(monkeypatch, org, ns, git_dir, scip_producer="typescript")
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(180), c["base"], blobs["base"])
+    delta = ScipDelta(commit=c["a"], files=[_go_file(TS)])
+    await apply_delta(repo, org, ns, delta, tier="typescript")
+    await _tiers_ran(repo, org, ns, _ago(120), ["scip_commit_ts"], monkeypatch, commit=c["base"])
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(60), c["b"], blobs["b"])
+    await _upload(repo, org, ns, c["a"], producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(50))
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=f"revision:{c['a']}") == {TS}
+    assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(40), c["c"], blobs["c"])
+    await _upload(repo, org, ns, c["c"], producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(30))
+    assert await repo.scip_stale_marks(org, ns, "typescript") == set()
+    assert await repo.scip_stale_paths(org, ns, [TS]) == set()

@@ -107,11 +107,7 @@ async def test_a_row_reads_stale_against_a_build_only_past_its_commit_and_with_o
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cause", ["no entry", "no mirror", "commit not held"])
 async def test_a_mirror_that_cannot_say_leaves_the_rows_to_their_age(
-    history: dict[str, Any],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
-    cause: str,
+    history: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cause: str
 ) -> None:
     c, blobs = history["commits"], history["blobs"]
     git_dir = str(tmp_path / "absent.git") if cause == "no mirror" else history["git_dir"]
@@ -119,5 +115,57 @@ async def test_a_mirror_that_cannot_say_leaves_the_rows_to_their_age(
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
     build = MISSING if cause == "commit not held" else c["a"]
     revisions = {"a.go": (c["b"], blobs[("b", "a.go")])}
+    assert await scip_delta._untied("o", "n", build, revisions) is None
     assert await scip_delta.uncovered_rows("o", "n", build, revisions) == set()
-    assert "not tied to" in caplog.text
+
+
+class _Marks:
+    """The marks and fast-tier rows `end_tied_marks` reads, for one namespace."""
+
+    def __init__(self, marks: dict[str, str], rows: dict[str, tuple[str, str]]) -> None:
+        self.marks = marks  # path -> value, under the Go tier
+        self.rows = rows
+        self.writes: list[dict[str, str]] = []
+
+    async def scip_revision_marks(self, org: str, ns: str, tier: str) -> dict[str, str]:
+        assert tier == "go"
+        return {
+            p: v.removeprefix("revision:")
+            for p, v in self.marks.items()
+            if v.startswith("revision:")
+        }
+
+    async def file_revisions(
+        self, org: str, ns: str, paths: list[str]
+    ) -> dict[str, tuple[str, str]]:
+        return {p: self.rows[p] for p in paths if p in self.rows}
+
+    async def set_states(self, org: str, ns: str, rows: dict[str, str]) -> None:
+        self.writes.append(rows)
+
+
+@pytest.mark.asyncio
+async def test_a_mark_ends_once_the_row_holds_the_bytes_of_the_build_it_stood_against(
+    history: dict[str, Any], entry: None
+) -> None:
+    """`a.go`'s change past `a` was reverted (its row, at `b` here, holds `a`'s bytes): the
+    compiler rows of `a` describe it, so its mark ends. `b.go`'s row still holds other
+    bytes, a mark of a skipped document is no row's to end, and a mark whose commit the
+    mirror lacks stays."""
+    c, blobs = history["commits"], history["blobs"]
+    marks = {
+        "a.go": f"revision:{c['base']}",
+        "b.go": f"revision:{MISSING}",
+        "c.go": c["a"],  # a skipped document's
+    }
+    rows = {
+        "a.go": (c["b"], blobs[("base", "a.go")]),
+        "b.go": (c["b"], blobs[("b", "b.go")]),
+        "c.go": (c["b"], ""),
+    }
+    repo = _Marks(marks, rows)
+    await scip_delta.end_tied_marks(repo, "o", "n", "go")  # type: ignore[arg-type]
+    assert repo.writes == [{"scip_stale:go:a.go": ""}]
+    repo = _Marks({"a.go": f"revision:{c['a']}"}, {"a.go": (c["b"], blobs[("b", "a.go")])})
+    await scip_delta.end_tied_marks(repo, "o", "n", "go")  # type: ignore[arg-type]
+    assert repo.writes == []

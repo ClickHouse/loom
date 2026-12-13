@@ -20,22 +20,19 @@ import json
 import logging
 import time
 from collections.abc import Callable, Generator
-from datetime import datetime
 from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
 from server.code.app.index.entry_lock import check_held
 from server.code.domain.extract.treesitter import symbol_id
-from server.code.domain.index.state import SCIP_STALE_PREFIX
+from server.code.domain.index.state import MARKS_PAGE, REVISION_MARK, SCIP_STALE_PREFIX
 from server.code.store.index import CodeRepo, build_row
 from server.core.ch import own_write_reads
 from server.workers import pass_context
 
 logger = logging.getLogger(__name__)
 
-# not a setting: a read's buffer; any page marks the same files
-MARKS_PAGE = 50_000
 
 DELTA_VERSION = 1
 # The delta versions this build applies. A version-2 delta lists skipped files, whose
@@ -377,18 +374,18 @@ async def _gone_at(org: str, ns: str, commit: str, paths: set[str]) -> set[str]:
         return set()
 
 
-async def uncovered_rows(
+async def _untied(
     org: str, ns: str, commit: str, revisions: dict[str, tuple[str, str]]
-) -> set[str]:
+) -> set[str] | None:
     """Of `revisions` (path -> the commit and blob of the fast tier's live row of the file,
     `file_revisions`), the paths whose row holds bytes a build at `commit` did not
     compile: indexed at a commit `commit` does not contain, by the entry's mirror (one the
     mirror does not hold counts), with a blob other than the file's at `commit`. A row
     indexed at `commit` or an ancestor holds the bytes the build compiled or older ones the
-    fast tier has yet to replace, and its stamp reads it as before. Empty, and logged, when
-    the mirror cannot say (no entry, no mirror on this host, a mirror without `commit`, a
-    failed read): the rows then read by their age alone."""
-    asked = {p: rev for p, rev in revisions.items() if rev[0] != commit}
+    fast tier has yet to replace, and its stamp reads it as before; so does a row with no
+    commit, older than the column. None when the mirror cannot say (no entry, no mirror on
+    this host, a mirror without `commit`, a failed read)."""
+    asked = {p: rev for p, rev in revisions.items() if rev[0] and rev[0] != commit}
     if not asked:
         return set()
     try:
@@ -397,41 +394,75 @@ async def uncovered_rows(
 
         cfg = repo_for_namespace(org, ns)
         if cfg is None or not cfg.git_dir or not await gitrepo.has_commit(cfg.git_dir, commit):
-            logger.warning(
-                "scip apply: %s has no mirror here that holds %s: %d rows not tied to it",
-                ns,
-                commit[:12],
-                len(asked),
-            )
-            return set()
+            logger.info("scip apply: %s: no mirror here holds %s", ns, commit[:12])
+            return None
         beyond = await gitrepo.not_contained(cfg.git_dir, {c for c, _ in asked.values()}, commit)
-        # a row with no commit is older than the column, and its stamp reads it as before
         asked = {p: rev for p, rev in asked.items() if rev[0] in beyond}
         if not asked:
             return set()
         (blobs,) = (await gitrepo.blob_ids_at(cfg.git_dir, (commit,), set(asked))).values()
     except Exception as e:  # noqa: BLE001 — the rows read by their age, as before
         logger.warning("scip apply: %s rows not tied to %s: %s", ns, commit[:12], e)
-        return set()
+        return None
     return {p for p, (_, blob) in asked.items() if not blob or blob != blobs.get(p)}
 
 
+async def uncovered_rows(
+    org: str, ns: str, commit: str, revisions: dict[str, tuple[str, str]]
+) -> set[str]:
+    """The paths of `revisions` whose fast-tier row holds bytes a build at `commit` did not
+    compile (`_untied`); none when the mirror cannot say, so the rows then read by their
+    age alone."""
+    return await _untied(org, ns, commit, revisions) or set()
+
+
 async def uncovered_of(
-    repo: CodeRepo,
-    org: str,
-    ns: str,
-    commit: str,
-    paths: list[str],
-    *,
-    since: datetime | None = None,
+    repo: CodeRepo, org: str, ns: str, commit: str, paths: list[str]
 ) -> set[str]:
     """Of `paths`, the files whose live fast-tier row holds bytes a build at `commit` did
-    not compile (`uncovered_rows`); with `since`, of the rows written at or after it."""
+    not compile (`uncovered_rows`)."""
     if not paths:
         return set()
     with own_write_reads():
-        revisions = await repo.file_revisions(org, ns, paths, since=since)
+        revisions = await repo.file_revisions(org, ns, paths)
     return await uncovered_rows(org, ns, commit, revisions)
+
+
+async def end_tied_marks(repo: CodeRepo, org: str, ns: str, tier: str) -> None:
+    """Empty each mark of `tier` a build wrote for a row it did not compile
+    (`REVISION_MARK` and the build's commit) once the file's row holds the bytes of that
+    commit: the change was reverted, or the fast tier indexed those bytes again, so the
+    compiler rows the mark stood against describe it. A mark whose commit the mirror
+    cannot read stays."""
+    with own_write_reads():
+        held = await repo.scip_revision_marks(org, ns, tier)
+    by_commit: dict[str, list[str]] = {}
+    for path, commit in held.items():
+        by_commit.setdefault(commit, []).append(path)
+    ended: list[str] = []
+    for commit, paths in sorted(by_commit.items()):
+        with own_write_reads():
+            revisions = await repo.file_revisions(org, ns, paths)
+        if (untied := await _untied(org, ns, commit, revisions)) is not None:
+            ended += [p for p in revisions if p not in untied]
+    if ended:
+        check_held()
+        prefix = f"{SCIP_STALE_PREFIX}{tier}:"
+        await repo.set_states(org, ns, {prefix + p: "" for p in sorted(ended)})
+
+
+async def settle_rows(org: str, ns: str, tier: str) -> None:
+    """Before a native build of `tier` reads its target: every fast-tier row of the tier
+    stamped before now has landed, or can no longer land, once this returns, so the rows
+    its watermark's move reads current are all there to tie (`mark_uncovered`). The Go
+    tier takes and gives up the namespace's Go-rows fence (`go_rows_fence`), and a held
+    fence raises (`FenceUnavailableError`, `LeaseUnavailable`); no other tier's rows are
+    fenced."""
+    from server.code.store.index.base import go_rows_fence
+
+    if tier == "go":
+        async with go_rows_fence([(org, ns)]):
+            pass
 
 
 async def mark_uncovered(repo: CodeRepo, org: str, ns: str, tier: str, commit: str) -> None:
@@ -440,17 +471,12 @@ async def mark_uncovered(repo: CodeRepo, org: str, ns: str, tier: str, commit: s
     the move reads as current, and holds bytes the build did not compile
     (`uncovered_rows`): a row the fast tier wrote from a commit past the build's, on a host
     whose mirror is ahead of the build's or before a late batch of an older commit
-    applied. A mark in force stands. The rows are read `MARKS_PAGE` at a time. A Go tier
-    first takes and gives up the namespace's Go-rows fence (`go_rows_fence`), so each Go
-    row stamped before then has landed or can no longer land; a held fence raises
-    (`FenceUnavailableError`, `LeaseUnavailable`) before anything is read."""
+    applied. A mark in force stands, and the marks such a row's bytes no longer earn end
+    first (`end_tied_marks`). The rows are read `MARKS_PAGE` at a time."""
     from server.code.domain.index.compiler_tiers import SUFFIXES, TIERS
-    from server.code.store.index.base import go_rows_fence
 
+    await end_tied_marks(repo, org, ns, tier)
     key = next(t.watermark_key for t in TIERS if t.producer == tier)
-    if tier == "go":
-        async with go_rows_fence([(org, ns)]):
-            pass
     after = ""
     while True:
         with own_write_reads():
@@ -471,7 +497,8 @@ async def mark_uncovered(repo: CodeRepo, org: str, ns: str, tier: str, commit: s
             if to_mark:
                 check_held()
                 prefix = f"{SCIP_STALE_PREFIX}{tier}:"
-                await repo.set_states(org, ns, {prefix + p: commit for p in sorted(to_mark)})
+                value = REVISION_MARK + commit
+                await repo.set_states(org, ns, {prefix + p: value for p in sorted(to_mark)})
         if len(page) < MARKS_PAGE:
             return
         after = page[-1]
@@ -500,7 +527,8 @@ async def _mark_stale(
     refreshed -= skipped | uncovered
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"
     gone = await _gone_at(org, ns, commit, marked - refreshed - skipped - uncovered)
-    rows = {prefix + p: commit for p in sorted(skipped | uncovered)}
+    rows = {prefix + p: commit for p in sorted(skipped)}
+    rows.update({prefix + p: REVISION_MARK + commit for p in sorted(uncovered)})
     rows.update({prefix + p: "" for p in sorted((marked & refreshed) | gone)})
     if rows:
         check_held()

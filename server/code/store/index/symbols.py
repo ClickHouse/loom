@@ -12,7 +12,7 @@ from typing import Any
 from clickhouse_connect.driver.binding import format_bind_value
 
 from server.code.domain.index.compiler_tiers import TIERS, path_watermark_key
-from server.code.domain.index.state import SCIP_STALE_PREFIX
+from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _batched, _hex, like_contains
@@ -41,10 +41,11 @@ STALE_SAMPLE = STALE_SHOWN + 1
 def _marks_in_force(keys: str) -> str:
     """The paths of the non-empty `SCIP_STALE_PREFIX` rows whose `state_key` matches
     `keys`. Only a build that writes marks empties one, when its apply of the file has
-    landed every round (`_mark_stale`), or for a Go module it moved past without building,
-    when a later run from that base builds the module (`scip_go_delta._end_unbuilt`): a
-    build that predates the marks leaves the mark counting, and it ends when this build
-    applies the file."""
+    landed every round (`_mark_stale`), for a Go module it moved past without building,
+    when a later run from that base builds the module (`scip_go_delta._end_unbuilt`), or
+    for a row a build did not compile, when the row holds that build's bytes
+    (`scip_delta.end_tied_marks`): a build that predates the marks leaves the mark
+    counting, and it ends when this build applies the file."""
     return f"""
         -- `scip_stale:<tier>:<path>`; a path may hold ':' itself
         SELECT arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path
@@ -713,33 +714,42 @@ class SymbolsMixin(CodeRepoBase):
         return [str(r["path"]) for r in rows]
 
     async def file_revisions(
-        self, org: str, ns: str, paths: list[str], *, since: datetime | None = None
+        self, org: str, ns: str, paths: list[str]
     ) -> dict[str, tuple[str, str]]:
         """Path -> the commit the fast tier indexed the live row of the file at
         (`indexed_commit`) and the row's blob (`blob_sha`), '' where the row holds none,
-        for each of `paths` with a live row; with `since`, only the rows written at or
-        after it. The paths travel in lists that each fit one HTTP form field (`chunks`)."""
+        for each of `paths` with a live row. The paths travel in lists that each fit one
+        HTTP form field (`chunks`)."""
         found: dict[str, tuple[str, str]] = {}
         for part in chunks(list(dict.fromkeys(paths))):
             rows = await self._ch.query_all(
-                f"""
+                """
                 SELECT path, toString(indexed_commit) AS commit, toString(blob_sha) AS blob
                 FROM loom.code_files FINAL
-                WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                  AND path IN {{paths:Array(String)}} AND tombstoned_at IS NULL
-                  {"AND created_at >= {since:DateTime}" if since is not None else ""}
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
                 """,
-                {
-                    "org": org,
-                    "ns": ns,
-                    "paths": part,
-                    **({"since": since} if since is not None else {}),
-                },
+                {"org": org, "ns": ns, "paths": part},
             )
             for r in rows:
                 commit, blob = (str(r[k] or "").rstrip("\0") for k in ("commit", "blob"))
                 found[str(r["path"])] = (commit, blob)
         return found
+
+    async def scip_revision_marks(self, org: str, ns: str, tier: str) -> dict[str, str]:
+        """Path -> commit of each `tier` mark a build wrote for a row it did not compile
+        (`REVISION_MARK` and the build's commit, `scip_delta.uncovered_rows`)."""
+        rows = await self._ch.query_all(
+            """
+            SELECT arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path,
+                   substring(state_value, length({value:String}) + 1) AS commit
+            FROM loom.code_index_state FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND startsWith(state_key, {mark:String}) AND startsWith(state_value, {value:String})
+            """,
+            {"org": org, "ns": ns, "mark": f"{SCIP_STALE_PREFIX}{tier}:", "value": REVISION_MARK},
+        )
+        return {str(r["path"]): str(r["commit"]) for r in rows}
 
     async def scip_stale_marks(
         self,

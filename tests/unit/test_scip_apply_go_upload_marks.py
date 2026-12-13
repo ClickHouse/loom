@@ -124,6 +124,14 @@ class _Uploads:
     ) -> dict[str, tuple[str, str]]:
         return {p: self.revisions[p] for p in paths if p in self.revisions}
 
+    async def scip_revision_marks(self, org: str, ns: str, tier: str) -> dict[str, str]:
+        prefix = f"scip_stale:{tier}:"
+        return {
+            k.removeprefix(prefix): v.removeprefix("revision:")
+            for k, v in self.marks.items()
+            if k.startswith(prefix) and v.startswith("revision:")
+        }
+
     async def scip_covered_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         self.covered_reads.append((list(paths), self.fenced))
         return set(paths) & self.rows
@@ -239,8 +247,8 @@ async def test_a_go_batch_of_an_older_commit_marks_a_file_it_holds_whose_row_is_
     assert not (await _run(monkeypatch, repo)).errors
     assert repo.writes[-1] == ("scip_commit_go", C)
     marks = [rows for key, rows in repo.writes if key == "marks"]
-    assert {"scip_stale:go:b/y.go": C} in marks
-    assert repo.marks == {"scip_stale:go:b/y.go": C}
+    assert {"scip_stale:go:b/y.go": f"revision:{C}"} in marks
+    assert repo.marks == {"scip_stale:go:b/y.go": f"revision:{C}"}
 
 
 @pytest.mark.asyncio
@@ -254,7 +262,10 @@ async def test_a_go_batch_marks_in_its_fence_a_later_row_of_a_file_it_holds(
     repo.late = ["b/y.go"]
     repo.revisions = {"b/y.go": (LATER, "blob")}
     assert not (await _run(monkeypatch, repo)).errors
-    assert repo.writes == [("marks", {"scip_stale:go:b/y.go": C}), ("scip_commit_go", C)]
+    assert repo.writes == [
+        ("marks", {"scip_stale:go:b/y.go": f"revision:{C}"}),
+        ("scip_commit_go", C),
+    ]
     assert repo.covered_reads[-1] == (["b/y.go"], True)
 
 
@@ -280,7 +291,7 @@ async def test_another_tiers_batch_marks_a_later_row_its_watermark_would_read_cu
     repo.revisions = {"web/app.ts": (LATER, "blob")}
     assert not (await _run(monkeypatch, repo)).errors
     assert repo.writes == [
-        ("marks", {"scip_stale:typescript:web/app.ts": C}),
+        ("marks", {"scip_stale:typescript:web/app.ts": f"revision:{C}"}),
         ("scip_commit_ts", C),
     ]
 
@@ -500,7 +511,7 @@ async def test_a_go_batch_reads_the_files_to_mark_a_page_at_a_time(
     the one before, and marks the files of each page before it reads the next."""
     written = [f"a/{i}.go" for i in range(5)]
     repo = _Uploads([_module_b()], rows={*written, "b/y.go"}, written=[*written, "b/y.go"])
-    monkeypatch.setattr(scip_apply, "_MARKS_PAGE", 2)
+    monkeypatch.setattr(scip_apply, "MARKS_PAGE", 2)
     assert not (await _run(monkeypatch, repo)).errors
     # a full page may be the last: the read past it finds nothing
     assert [after for after, since in repo.pages if since is None] == [

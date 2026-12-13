@@ -7,6 +7,7 @@ failure as "no Go change" and advance the watermark past the window."""
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -127,4 +128,7 @@ async def test_a_go_window_with_an_unknown_base_never_advances_the_watermark(
         await go_w._run_repo(
             repo, _Cfg(namespace="code-go", scip_producer="go"), go_w.CodeScipGoDeltaResult()
         )
-    assert not any(c.args[2:4] == (go_w.WATERMARK, head) for c in repo.set_state.await_args_list)
+    writes = [c.args[2:4] for c in repo.set_state.await_args_list]
+    assert (go_w.WATERMARK, head) not in writes
+    # the full run that follows lists no deletion: the window's stay owed
+    assert (go_w.DELETED_SINCE, json.dumps(["d" * 40])) in writes

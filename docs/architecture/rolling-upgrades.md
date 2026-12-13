@@ -4806,8 +4806,10 @@ full stop covers it.
      cleared commit under `scip_commit_go_deleted_since` (no migration), and the pass
      that retires the Go files deleted since then empties it as it moves the watermark,
      or after the retire when it finds the watermark at its target already, so a pass
-     that stops before that retires them again. A window whose base N's checkout does
-     not hold stays in the key, an upload's commit added before the watermark moves. N-1
+     that stops before that retires them again. N reads those windows in the bare
+     clone, and one whose base the clone does not hold stays in the key, an upload's
+     commit added before the watermark moves, as does the commit of a native watermark
+     whose window base the clone lacks, before the full run that clears it. N-1
      neither writes nor reads the key, so a full run N-1 makes from the cleared watermark
      leaves them until N's next pass.
      N's harness builds a module whose own `go.mod` or `go.sum` a window changed and
@@ -4821,10 +4823,13 @@ full stop covers it.
 246. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta marks each file it applied whose fast-tier row was indexed at a
      commit the delta's commit does not contain, with a blob other than the file's
-     there, by the entry's mirror (`scip_stale:<tier>:<path>`, value the commit), and so
-     does each N watermark move (an uploaded batch's, and the TypeScript and Go
-     workers') for such a row newer than the watermark it replaces. An apply that finds
-     the row covered ends the mark. N-1 reads the mark as in force, as it reads any
+     there, by the entry's mirror (`scip_stale:<tier>:<path>`, value `revision:` and the
+     commit), and so does each N watermark move (an uploaded batch's, and the TypeScript
+     and Go workers') for such a row newer than the watermark it replaces. An apply that
+     finds the row covered ends the mark, and so does a later N move that finds the row
+     holding the bytes of the mark's commit. N's native Go pass takes and gives up the
+     Go-rows fence before it reads its target, which N-1's does not. N-1 reads the mark
+     as in force, as it reads any
      non-empty one, and empties it when it applies the file without checking the row, so
      on N-1 the file then reads by its age. N-1 writes no such mark: while N-1 applies
      the batches or runs the native passes, a late batch of an older commit, or a build

@@ -2062,10 +2062,10 @@ async def test_a_pass_settles_the_go_rows_fence_and_ties_the_rows_before_the_wat
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, held: bool
 ) -> None:
     """A fast tier whose mirror is ahead of this one can write a Go row from a commit past
-    the target before the pass's stamp: once every Go row stamped before then has landed
-    (the fence taken and given up), the rows the move reads current are tied to the
-    target (`mark_uncovered`), and the watermark moves after. A held fence leaves the
-    watermark and the window for the next pass."""
+    the target before the pass's stamp: the pass takes and gives up the fence before it
+    reads its target, so every Go row stamped before then has landed when the rows the
+    move reads current are tied to the target (`mark_uncovered`), and the watermark moves
+    after. A held fence skips the pass before it reads or builds anything."""
     from contextlib import asynccontextmanager
 
     from server.code.store.index import base as store_base
@@ -2090,6 +2090,7 @@ async def test_a_pass_settles_the_go_rows_fence_and_ties_the_rows_before_the_wat
 
     monkeypatch.setattr(store_base, "go_rows_fence", fence)
     repo.paths_written_after.side_effect = written_after
+    repo.scip_revision_marks.return_value = {}
     monkeypatch.setattr(w, "_unnamed_module_failure", AsyncMock(return_value=False))
     monkeypatch.setattr(w, "git", AsyncMock())
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
@@ -2102,3 +2103,38 @@ async def test_a_pass_settles_the_go_rows_fence_and_ties_the_rows_before_the_wat
     else:
         assert calls == ["fence", "read"]
         assert state[w.WATERMARK] == _T and repo.writes == [w.WATERMARK]
+
+
+@pytest.mark.asyncio
+async def test_a_deletion_window_is_read_in_the_bare_clone_not_the_shallow_checkout(
+    tmp_path: Path,
+) -> None:
+    """The checkout holds the target's history only; the bare clone holds every commit it
+    fetched. A window from a base the checkout lacks is read there, and one the clone
+    lacks too stays owed."""
+
+    def git(*args: str) -> str:
+        out = subprocess.run(
+            ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return out.stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    (tmp_path / "a").mkdir()
+    for name in ("x.go", "gone.go"):
+        (tmp_path / "a" / name).write_text("package a\n")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    git("rm", "-q", "a/gone.go")
+    git("commit", "-qm", "target")
+    target = git("rev-parse", "HEAD")
+    applied = AsyncMock()
+    cfg = _Cfg(git_dir=str(tmp_path / ".git"))
+    with patch("server.code.app.index.scip_delta.apply_delta", applied):
+        assert await w._retire_deleted(AsyncMock(), cfg, base, target) is True
+        assert await w._retire_deleted(AsyncMock(), cfg, "e" * 40, target) is False
+    assert [c.args[3].deleted_files for c in applied.await_args_list] == [["a/gone.go"]]

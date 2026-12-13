@@ -1680,10 +1680,16 @@ cleared commit is kept first (`scip_commit_go_deleted_since`), since a full Go r
 no deletion: the full run, in that pass or a later one, retires the Go files the branch
 deleted since that commit. So does a pass that finds `scip_commit_go` at the branch head
 already, set there since by an upload's batch or a build one release behind, before it
-reads the tier current. A window whose base the checkout does not hold (a shallow
-mirror) stays in the key, an upload's commit included before the watermark moves past
-it, and each pass tries it again until a checkout that holds the base retires it. A delta refused from a retried module's base holds that
-module's run only: the window's modules still run and the watermark moves on. Each
+reads the tier current. These windows are read in the entry's bare clone, which holds
+every commit it fetched; a window whose base the clone does not hold (a shallow mirror, a
+history rewritten since) stays in the key, an upload's commit included before the
+watermark moves past it, and each pass tries it again until a clone that holds the base
+retires it. So does the window of a native watermark whose base the clone lacks: the
+pass keeps the commit in the key before it clears the watermark for a full run. Clear
+the key (`state_key = 'scip_commit_go_deleted_since'`, the delete below) to give up a
+window no clone can read; its deleted files then keep their compiler rows until a full
+run of the tier. A delta refused from a retried module's base holds that module's run
+only: the window's modules still run and the watermark moves on. Each
 refused run is held at its target; a pass with several holds runs the rest. A held
 module is still owed, and the unreachable modules of its pass stay owed with it, running
 again on every pass until it builds. The watermark moves past the changes of a module
@@ -1726,14 +1732,17 @@ it applied, and each watermark move, the uploaded batch's and the TypeScript and
 workers', the rows newer than the watermark it replaces, which the move reads current. A
 row indexed at a commit the build's commit does not contain (a later one, another line's,
 or one this host's mirror does not hold), with a blob other than the file's at the
-build's commit, is marked stale at that commit (`scip_stale:<tier>:<path>`), and the mark
-ends when an apply of the file finds its row covered. A row indexed at the build's commit
-or an ancestor reads by its age, as before: the fast tier may be behind the build. A Go
-pass takes and gives up the Go-rows fence before that read (below). The check reads the
-entry's mirror on the host that runs the build or the apply. Where that host has no
-mirror, or one without the build's commit, the rows read by their age alone, and the log
-says `rows not tied to it`. A change reverted before the next build leaves its mark until
-an apply of the file, as no window lists it.
+build's commit, is marked stale (`scip_stale:<tier>:<path>`, value `revision:` and that
+commit). The mark ends when an apply of the file finds its row covered, or when a later
+move finds the file's row holding the bytes of the mark's commit again (the change was
+reverted). A row indexed at the build's commit or an ancestor reads by its age, as
+before: the fast tier may be behind the build. A native Go pass takes and gives up the
+Go-rows fence before it reads its target, and a batch before its reads (below), so every
+Go row stamped before then is there to read. The check reads the entry's mirror on the
+host that runs the build or the apply. Where that host has no mirror, or one without the
+build's commit, the rows read by their age alone (`no mirror here holds` in the log at
+info). The Python and C++ workers make no such move check: their applies check the files
+they apply only.
 
 On an entry that both the native Go worker and Go uploads feed, a batch moves
 `scip_commit_go` for the modules it holds, and a file of another module that the fast tier
