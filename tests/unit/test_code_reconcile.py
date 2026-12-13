@@ -317,7 +317,10 @@ def test_a_cli_heal_moves_the_state_generation(monkeypatch: pytest.MonkeyPatch) 
     assert asyncio.run(repo.state_generation("o", "n")) > before
     # The dependents step's own rows (its queue) are its tests' to pin.
     writes = [k for k in repo.writes if not k.startswith("dependents_")]
-    assert writes == ["name_table"], "no watermark moves: a repair proves nothing else"
+    assert writes == ["name_table", "repair_done"], (
+        "no watermark moves: a repair proves nothing else"
+    )
+    assert repo.state["repair_done"]["value"] == HEAD
     row = repo.state["name_table"]
     detail = json.loads(row["detail"])
     assert row["value"] == HEAD and (detail["by"], detail["files"]) == ("heal", 2)
@@ -349,8 +352,36 @@ def test_a_heal_that_raises_after_a_write_still_moves_the_generation() -> None:
                 round_files=1,
             )
         )
-    assert repo.writes == ["name_table"]
+    assert repo.writes == ["name_table"], "an aborted heal records no finished repair"
     assert json.loads(repo.state["name_table"]["detail"])["files"] == 1
+
+
+def test_a_heal_with_a_failed_file_records_the_names_but_no_finished_repair() -> None:
+    """A file whose ingest failed may have retired a row before it stopped: the heal
+    returns with the failure counted, moves the generation, and records no `repair_done`."""
+    repo = _Generations()
+
+    async def show_file(git_dir, sha, path, max_bytes=0):
+        return b"int x;"
+
+    async def ingest_file(*_a: Any, path: str = "", **_k: Any) -> Any:
+        if path == "src/b.cpp":
+            raise RuntimeError("failed after its first tombstone")
+        return _Moved()
+
+    res = asyncio.run(
+        heal(
+            repo,
+            _heal_cfg(),
+            HEAD,
+            ["src/a.cpp", "src/b.cpp"],
+            embedder=_Emb(),
+            ingest_file=ingest_file,
+            show_file=show_file,
+        )
+    )
+    assert (res.files, res.errors) == (1, 1)
+    assert repo.writes == ["name_table"]
 
 
 def test_a_heal_that_raises_keeps_its_exception_when_the_state_write_fails() -> None:

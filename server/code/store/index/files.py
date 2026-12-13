@@ -468,12 +468,13 @@ class FilesMixin(CodeRepoBase):
         itself (a heal) is not counted. A tombstone keeps the `indexed_commit` of the row it
         retires, which can be `head`, so every tombstone after the head counts, until a
         repair at that head records that it finished after it. A heal or a `--paths-file`
-        repair records `name_table` with the head as its value, and a reconcile pass records
-        `reconcile` with the head's first twelve characters in its detail. Each is written
-        after the rows its repair wrote, so a tombstone older than the newest such row is the
-        repair's own and an idle branch settles without a new commit. A repair still running,
-        or none, leaves its tombstones counted, as does a tombstone written after the record
-        and a record of another head. A chunk an embedding pass rewrites after the head keeps
+        repair that ran to its end with no failed file records `repair_done` with the head as
+        its value (the `name_table` row an aborted repair also writes is not read), and a
+        reconcile pass whose heal failed no file records `reconcile` with the head's first twelve
+        characters in its detail. Each is written after the rows its repair wrote, so a tombstone older than the
+        newest such row is the repair's own and an idle branch settles without a new commit.
+        A repair still running, aborted or failed in a file, or none, leaves its tombstones
+        counted, as does a tombstone written after the record and a record of another head. A chunk an embedding pass rewrites after the head keeps
         the commit it was written at, which can be an older one, so it reads as unstable until
         the next commit, and no repair record settles it.
         Row versions are the writers' clocks and the head's is past its key's newest row
@@ -498,9 +499,10 @@ class FilesMixin(CodeRepoBase):
                  AND state_key = 'git_head' AND state_value = {head:String}) AS v,
               (SELECT max(version) FROM loom.code_index_state FINAL
                WHERE org = {org:String} AND namespace = {ns:String}
-                 AND ((state_key = 'name_table' AND state_value = {head:String})
+                 AND ((state_key = 'repair_done' AND state_value = {head:String})
                    OR (state_key = 'reconcile'
-                       AND JSONExtractString(detail, 'head') = {short:String}))) AS r
+                       AND JSONExtractString(detail, 'head') = {short:String}
+                       AND JSONExtractUInt(detail, 'heal_errors') = 0))) AS r
             """,
             {"org": org, "ns": ns, "head": head, "short": head[:12]},
         )

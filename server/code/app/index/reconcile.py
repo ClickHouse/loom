@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.code.domain.extract.extractor_stamp import STAGES
-from server.code.domain.index.state import NAME_TABLE_KEY
+from server.code.domain.index.state import NAME_TABLE_KEY, REPAIR_DONE_KEY
 from server.core.background import gather_or_cancel
 from server.core.errors import caller_text
 from server.llm import customer
@@ -489,7 +489,9 @@ async def heal(
     Once a file's rows may have been written, the heal records `name_table` on its way
     out, when it raises too, so every caller (the server's reconcile and re-chunk, and
     `loom code reconcile --heal`) moves the state generation. A heal that wrote nothing
-    records nothing."""
+    records nothing. It also records `repair_done` when it ran to its end and no file failed:
+    a heal that raised, or whose file failed after it retired a row, leaves that row to a
+    later repair."""
     if ingest_file is None:
         from server.code.app.index.ingest import ingest_file as _if
 
@@ -524,6 +526,8 @@ async def heal(
         raise
     if started or out.files or out.errors:
         await _record_heal(repo, cfg, head, out, raising=False)
+        if not out.errors:
+            await record_repair_done(repo, cfg.org, cfg.namespace, head)
     return out
 
 
@@ -535,6 +539,13 @@ async def record_name_table(
     server that keeps name answers under the old generation reads them again."""
     detail = {"at": int(time.time()), "by": by, "files": files, "errors": errors}
     await repo.set_state(org, ns, NAME_TABLE_KEY, head, detail=json.dumps(detail))
+
+
+async def record_repair_done(repo: Any, org: str, ns: str, head: str) -> None:
+    """Record that a repair of the namespace at `head` ran to its end with no failed file.
+    Written after the repair's rows and its `name_table` row, it is the only record
+    `rows_after_head` reads to settle the tombstones a repair wrote."""
+    await repo.set_state(org, ns, REPAIR_DONE_KEY, head)
 
 
 async def _record_heal(repo: Any, cfg: Any, head: str, out: HealResult, *, raising: bool) -> None:

@@ -1098,8 +1098,10 @@ of that retirement. Live chunks without a
 definition tag also count, including those of a file that has settled on a constant.
 A heal, a repair or a reconcile pass at the published head can tombstone rows without
 moving `git_head`. Those tombstones read as an unfinished publish until the repair
-records that it finished, and then the pair settles with no new commit. A tombstone
-written after that record, or a record for another head, does not settle it.
+records that it ran to its end with no failed file, and then the pair settles with no
+new commit. A repair that aborts, or fails a file after it retired a row, records no such
+end, so its tombstones keep the pair unstable. A tombstone written after that record, or
+a record for another head, does not settle it.
 
 The git checks compare captured commits with the pinned head and file blobs with its
 tree. The tree check skips a missing mirror or a head it has yet to fetch. A tree
