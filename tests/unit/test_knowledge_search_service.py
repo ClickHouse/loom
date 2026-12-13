@@ -296,10 +296,7 @@ class _LexicalStores:
     async def postings_keys(self, ch: Any, org: str, namespaces: Any, ids: Any) -> dict[Any, Any]:
         return {(v, c): self._key(v) for v, c in ids if v < len(self.chunks)}
 
-    async def chunks_at(
-        self, keys: Any, fields: str, where: Any, params: Any, *, newest: bool, ch: Any
-    ) -> Any:
-        # Each address holds one version here, so every key is its address's newest.
+    async def chunks_at(self, keys: Any, fields: str, where: Any, params: Any, *, ch: Any) -> Any:
         held = {self._key(at): self._row(at) for at in range(len(self.chunks))}
         return [held[key] for key in keys if key in held]
 

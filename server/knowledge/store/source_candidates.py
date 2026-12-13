@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Any, Literal, Protocol
 
 from server.core.ch import CHClient, get_client, set_query_tag
-from server.knowledge.domain.live_chunks import live_chunk_sql, newest_version_sql
+from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.store import lexical
 
 # `recent` is the lexical leg of a search ordered by date (`recent_statement`).
@@ -97,16 +97,13 @@ async def chunks_at(
     where: list[str],
     params: dict[str, Any],
     *,
-    newest: bool = False,
     ch: _Reader | None = None,
 ) -> list[dict[str, Any]]:
     """The rows under the caller's scope (`where` with its `params`) at exactly `keys`,
     at most 64 a statement: each row's key and revision, and `fields`. A key names its
     revision (`ChunkKey`) or not (`VersionKey`); every key of one call has one shape.
     The scope decides what is returned: a key it does not hold returns no row, and no
-    other version stands in. With `newest`, a key of a version older than the newest the
-    scope holds at its address returns no row either (`newest_version_sql`): the
-    statement reads the versions of the keys' addresses, by their key ranges.
+    other version stands in.
 
     The table is a plain MergeTree, so one key can hold several rows. A read by
     `VersionKey` returns one row of each key, so no key's rows take the place of
@@ -123,20 +120,16 @@ async def chunks_at(
         at += ", JSONExtractUInt(chunk_metadata, 'revision')"
         key_type += ", UInt64"
         cut, limit = "", len(wanted) + 1
-    terms, bound = list(where), {**params, "keys": wanted, "limit": limit}
-    if newest:
-        terms.append(newest_version_sql(where, sources="sources"))
-        bound["sources"] = sorted({(key[0], key[1]) for key in wanted})
     return await (ch or get_client()).query_all(
         "SELECT namespace, source_uri, chunk_idx, doc_version, "
         "JSONExtractUInt(chunk_metadata, 'revision') AS revision"
         + (", " + fields if fields else "")
         + " FROM loom.chunks WHERE "
-        + " AND ".join(terms)
+        + " AND ".join(where)
         + f" AND ({at}) IN {{keys:Array(Tuple({key_type}))}} "
         + cut
         + "LIMIT {limit:UInt32}",
-        params=bound,
+        params={**params, "keys": wanted, "limit": limit},
         **lexical.text_index_settings(where),
     )
 

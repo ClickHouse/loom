@@ -911,7 +911,8 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     """Store a document's text: chunked and embedded first (`prepare_text`), then stored
     under the source's claim over the head read there (`commit_text`); with
     `expected_revision`, only over that live revision. Under the ClickHouse authority an
-    earlier version at the address stays searched beside it."""
+    earlier version at the address stays live beside it: the vector leg of a search
+    returns both, the lexical leg the newer."""
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     org, ns, uri = input.org, input.namespace, input.source_uri
     p = await prepare_text(input, route="knowledge.add", stamp=authorship(input))

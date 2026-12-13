@@ -1733,6 +1733,17 @@ Postgres authority no statement takes it: the heads say which version of an addr
 served, and a write's chunks are stored before its head is committed. The vector leg
 does not take it either: it returns the chunks of every live version.
 
+The rule holds for each statement, at the time it runs, and one search sends several.
+A search whose ranking ran before a replacing write stored its chunks and whose row
+read runs after it returns no chunk of the address: the ranking holds ids of the older
+version alone, the row read returns no row of them, and the newer version was not
+ranked. A page ranked from postings is then filled from the ids that follow, and a
+page ranked from text is short by those rows. The next search returns the newer
+version. A page ranked from postings that reads rows in more than one statement (the
+tie group's statement, a further window) keeps the rows it read first: with the chunk
+insert between two of them it holds the older version's rows of the first beside the
+newer version's rows of the second.
+
 **The page rule** says which keys are read. Two rows tie when their score bits are
 equal, and ties are ordered by distance, which the ranking does not read. With `G` the
 returned rows that share the score of the row at position `top_k`:

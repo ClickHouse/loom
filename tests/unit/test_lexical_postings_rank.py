@@ -60,10 +60,18 @@ class _Kept(KeptCH):
     def __init__(self, path: Path, *setup: str) -> None:
         super().__init__(path, *setup)
         self.sent: list[tuple[str, dict[str, Any]]] = []
+        # A write between two reads: `(marker, statement)` runs the statement once,
+        # after the first read sent that holds the marker has answered.
+        self.then: list[tuple[str, str]] = []
 
     async def query_all(self, sql: str, params: Any = None, *, settings: Any = None) -> list[Any]:
-        self.sent.append((" ".join(sql.split()), dict(params or {})))
-        return await super().query_all(sql, params, settings=settings)
+        flat = " ".join(sql.split())
+        self.sent.append((flat, dict(params or {})))
+        rows = await super().query_all(sql, params, settings=settings)
+        for due in [write for write in self.then if write[0] in flat]:
+            self.then.remove(due)
+            self.create(due[1])
+        return rows
 
     def rankings(self) -> list[dict[str, Any]]:
         """The parameters of each postings ranking sent, in order."""
@@ -526,6 +534,110 @@ async def test_a_page_holds_the_newest_version_of_an_address_alone(
     knowledge_bm25.reset_cache()
     assert await pages() == {1: newest[:1], 2: newest[:2], 5: newest}
     assert await pages(shared_only=True) == {1: newest[1:2], 2: newest[1:], 5: newest[1:]}
+
+
+@pytest.mark.parametrize("ranking", ["postings", "text"])
+async def test_a_version_stored_after_the_ranking_leaves_its_address_off_that_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, counted: dict[str, list[Any]], ranking: str
+) -> None:
+    """A replacing write's chunks are stored after a search's ranking statement and
+    before its row read, and the older version is not retired. Each statement keeps the
+    newest version stored when it runs: the ranking holds the older version's ids
+    alone, the row read returns no row of them, and the newer version was not ranked.
+    So that page holds no chunk of the address, which is the bound the architecture
+    page states (one version of an address); the text page is short by the address's
+    rows. Fails when that page holds rows of both versions, when the postings page is
+    not filled from the ids that follow, or when the next search does not return the
+    newer version. A change that serves the older version to such a search changes
+    this case with it."""
+    chunks = [
+        _chunk("doc", "deploy deploy window"),
+        _chunk("doc", "deploy window", idx=1),
+        _chunk("other", "deploy filler filler filler"),
+        _chunk("third", "deploy filler filler filler filler"),
+        _chunk("fourth", "deploy filler filler filler filler filler"),
+    ]
+    ch = _db(tmp_path, after=chunks)
+    if ranking == "postings":
+        ch.create(_COMPLETE.format(ns="n"))
+    _serve(monkeypatch, ch)
+    ch.then.append(("lexical_bits", _INSERT + _chunk("doc", "deploy deploy window", version=8)))
+    page = await lexical_leg.rank(_q(["deploy"], top_k=2), ch=ch)
+    assert page.methods == (ranking,) and not ch.then
+    rest = [("other", 0, 7), ("third", 0, 7)]
+    assert _keys(page.hits) == (rest if ranking == "postings" else [])
+    assert not counted["short"]
+    after = await lexical_leg.rank(_q(["deploy"], top_k=2), ch=ch)
+    assert _keys(after.hits) == [("doc", 0, 8), ("other", 0, 7)]
+
+
+async def test_a_version_stored_before_the_tie_group_s_statement_is_served_beside_the_head_s(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The newest-version rule holds a statement, not a search. A postings page reads
+    its head's rows, then a replacing write stores the next version of the head's
+    address, then the statement that orders the tie group runs: it keeps the newer
+    version, whose second chunk is the group's nearest. Fails when a statement returns
+    a row of a version older than the newest stored when it ran. The page holds the
+    head's row of the older version beside the group's row of the newer."""
+    rng = random.Random(5)
+    tied = [_chunk(f"tied{i:02d}", "deploy window opens", vector=_vector(rng)) for i in range(9)]
+    older = [
+        _chunk("doc", "deploy deploy window"),
+        _chunk("doc", "deploy window opens", idx=1, vector=_vector(rng)),
+    ]
+    ch = _db(tmp_path, after=[*older, *tied])
+    ch.create(_COMPLETE.format(ns="n"))
+    _serve(monkeypatch, ch)
+    q = _q(["deploy"], top_k=2)
+    newer = [
+        _chunk("doc", "deploy deploy window", version=8),
+        # The vector of the query: the nearest row of the tie group.
+        _chunk("doc", "deploy window opens", idx=1, version=8, vector=(0.3, 0.1, 0.4, 0.2)),
+    ]
+    ch.then.append(("{keys:Array(Tuple(", _INSERT + ", ".join(newer)))
+    page = await lexical_leg.rank(q, ch=ch)
+    assert page.shortlisted and not ch.then
+    assert _keys(page.hits) == [("doc", 0, 7), ("doc", 1, 8)]
+    # Each statement kept one version: the group's read at its keys returned the newer.
+    group, read = (
+        [params for sql, params in ch.sent if "ORDER BY distance ASC" in sql][-1],
+        [params["keys"] for sql, params in ch.sent if "{keys:Array(Tuple(" in sql],
+    )
+    assert group["places"] == 1 and read == [[("n", "doc", 0, 7)], [("n", "doc", 1, 8)]]
+    after = await lexical_leg.rank(q, ch=ch)
+    assert _keys(after.hits) == [("doc", 0, 8), ("doc", 1, 8)]
+
+
+async def test_a_tie_group_s_statement_gives_no_place_to_an_older_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, counted: dict[str, list[Any]]
+) -> None:
+    """Nine chunks of one score, three of them stored again at a newer version with the
+    same text, and the older rows of those three are the nearest to the query. The cut
+    of a page of two splits the group, so the statement that orders it by distance
+    fills both places. Fails when that statement of either ranking returns an older
+    row: the row read drops it and the page is short."""
+    rng = random.Random(3)
+    near = [(0.3, 0.1, 0.4, 0.2), (0.31, 0.1, 0.4, 0.2), (0.3, 0.11, 0.4, 0.2)]
+    tied = [
+        _chunk(f"tied{i:02d}", "deploy window opens", vector=near[i] if i < 3 else _vector(rng))
+        for i in range(9)
+    ]
+    again = [
+        _chunk(f"tied{i:02d}", "deploy window opens", version=8, vector=_vector(rng))
+        for i in range(3)
+    ]
+    ch = _db(tmp_path, after=[*tied, *again])
+    ch.create(_COMPLETE.format(ns="n"))
+    _serve(monkeypatch, ch)
+    q = _q(["deploy"], top_k=2)
+    posted = await lexical_leg.rank(q, ch=ch)
+    text = await lexical_leg._text_page(q, ch)
+    for page in (posted, text):
+        assert len(page.hits) == 2 and page.shortlisted
+        assert not [h for h in page.hits if h.source_uri < "tied03" and h.doc_version == 7]
+    assert posted.hits == text.hits and posted.methods == ("postings",)
+    assert not counted["short"]
 
 
 async def test_the_text_statement_is_never_issued_for_a_complete_namespace(

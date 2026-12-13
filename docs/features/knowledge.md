@@ -2803,8 +2803,10 @@ ones stop being served, so for a moment both are live. Under the ClickHouse auth
 page of the lexical leg holds passages of one version of a `source_uri`: the newest
 that holds a passage under the search's filters, whichever way the namespace is ranked.
 The vector leg returns passages of every live version, so a semantic or hybrid search
-can return both until the write is answered. Under the Postgres authority search
-serves the version the document's head names
+can return both until the write is answered. A search whose ranking ran before the
+write stored the new passages and whose read of the page's rows runs after it returns
+no passage of that `source_uri` from the lexical leg; the next search returns the new
+ones. Under the Postgres authority search serves the version the document's head names
 ([one version of an address](../architecture/clickhouse.md#rank-then-read-rows)).
 
 The answer says what ranked the leg:
@@ -2820,11 +2822,14 @@ the query's words alone, and `text` that it read the chunks' text. A leg named i
 are the nearest of all of them only when the short list holds every one.
 
 A purge or a retention deletes chunks and leaves their postings until the postings
-worker removes them, and a search skips each one it ranks. A search that reads its
-last window of ranked postings before the page is full returns the page short and
-lists `knowledge: lexical_page_short` in `degraded`
+worker removes them, and a search skips each one it ranks. Under the ClickHouse
+authority it also skips the passages of each older live version of a `source_uri`,
+which stay until a `knowledge.upsert` or a `knowledge.delete` of the address. A search
+that reads its last window of ranked postings before the page is full returns the page
+short and lists `knowledge: lexical_page_short` in `degraded`
 ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)). The note
-counts against no provider on `/v1/health`: it is a state of the namespace's postings.
+counts against no provider on `/v1/health`: it is a state of the namespace's postings
+and documents.
 
 A lexical leg needs corpus statistics; a namespace with none yet (or a failed read)
 degrades to the vector leg (and, in hybrid mode, the exact-key leg). `loom

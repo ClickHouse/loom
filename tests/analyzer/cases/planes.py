@@ -2361,6 +2361,7 @@ async def _postings_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
     of the request's filters to the ranking."""
     from server.knowledge.app import bm25 as knowledge_bm25
     from server.knowledge.app.search import HybridSearchQuery, _common_where
+    from server.knowledge.domain.live_chunks import newest_version_sql
     from server.knowledge.store import chunk_terms
 
     at = _DT.replace(tzinfo=None)
@@ -2394,8 +2395,15 @@ async def _postings_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
     await chunk_terms.ranked(ch, params, window=8, **scope)
     await chunk_terms.ranked(ch, params, window=16, after=(1, 2, 0), **scope)
     await chunk_terms.keys(ch, ORG, [NS], [(1, 0), (2, 3)])
+    # As the leg sends it under the ClickHouse authority: with the newest-version term.
     await chunk_terms.group_nearest(
-        ch, where, params, tokens=len(tokens), bits=1, places=3, shared_only=c["shared_only"]
+        ch,
+        [*where, newest_version_sql(where)],
+        params,
+        tokens=len(tokens),
+        bits=1,
+        places=3,
+        shared_only=c["shared_only"],
     )
 
 

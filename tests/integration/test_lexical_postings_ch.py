@@ -449,9 +449,12 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
         errors: list[BaseException] = []
         wrong: list[str] = []
         searches = 0
+        # The pages without a passage of the replaced address: a search whose ranking
+        # precedes a replacement's chunk insert and whose row read follows it.
+        absent = 0
 
         async def search(started: float) -> None:
-            nonlocal searches
+            nonlocal searches, absent
             floor = live_round["kb://soak/0"]
             try:
                 q = await _query(ch, org, model, ["zebra", "wd7"], vector=_vector(0.2), top_k=40)
@@ -460,6 +463,7 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
                 errors.append(e)
                 return
             searches += 1
+            absent += not any(hit.source_uri == "kb://soak/0" for hit in page.hits)
             for hit in page.hits:
                 if hit.namespace != NS or hit.source_uri in ("kb://n", "kb://o"):
                     wrong.append(f"foreign chunk {hit.namespace} {hit.source_uri}")
@@ -504,6 +508,7 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
         await asyncio.gather(*running)
         await writer
 
+        print(f"\npages without a passage of kb://soak/0: {absent} of {searches}")
         assert not errors, errors[:3]
         assert not wrong, sorted(set(wrong))[:10]
         assert searches == 600

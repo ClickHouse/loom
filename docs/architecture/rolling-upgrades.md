@@ -1994,7 +1994,7 @@ full stop covers it.
      answer): with the flag N replaces the document at each entry's address and skips
      an entry its live document already matches. N-1 does not know the field: it adds
      every entry as it does without the flag, which under the ClickHouse authority
-     keeps the earlier version searchable beside the new one, embeds every entry again,
+     keeps the earlier version live beside the new one, embeds every entry again,
      answers no `unchanged` and names `replace` in `ignored_args`. So a load replaces
      only once every replica runs N. A script that reloads during a rollout reads
      `ignored_args` on each answer and sends a batch that names `replace` there again

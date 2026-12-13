@@ -25,9 +25,12 @@ which the request's scope holds a chunk (`live_chunks.newest_version_sql`). A re
 write inserts its chunks before it retires the older version's, so for that moment both
 are live. The text ranking and the statements that order a tie group take the term in
 their WHERE; the row read takes it at the addresses of its keys, so an id of an older
-version that the postings ranked is skipped as a retired one is. Under the Postgres
-authority the heads say which version is served (`pg_serving`), and the leg returns
-every live one."""
+version that the postings ranked is skipped as a retired one is. Each statement
+decides the newest version when it runs, and a search sends several: a version stored
+after the ranking and before the row read was not ranked, and the row read returns no
+row of the older one, so that search returns no chunk of the address. Under the
+Postgres authority the heads say which version is served (`pg_serving`), and the leg
+returns every live one."""
 
 from __future__ import annotations
 
@@ -333,12 +336,11 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
 
     An id the row read does not return (a chunk under another model, a version retired
     since, a version older than the newest its address holds, a posting whose chunk is
-    gone) is skipped: every id of the window is then
-    read, and while the rows found do not decide a full page and the last window was
-    full, the next window is read after it, `_WINDOWS` at most. Past that the page is
-    returned short, counted and named in the answer's `degraded`
-    (`knowledge: lexical_page_short`). The text statement is never sent for these
-    namespaces."""
+    gone) is skipped: every id of the window is then read, and while the rows found do
+    not decide a full page and the last window was full, the next window is read after
+    it, `_WINDOWS` at most. Past that the page is returned short, counted and named in
+    the answer's `degraded` (`knowledge: lexical_page_short`). The text statement is
+    never sent for these namespaces."""
     where, common = await search._where(q, ch)
     params = (
         common
@@ -444,14 +446,18 @@ async def _rows(
     common: dict[str, Any],
 ) -> dict[source_candidates.VersionKey, dict[str, Any]]:
     """The hit columns and the exact distance of each of `keys` the leg's scope still
-    holds at the newest version of its address, 64 keys a statement."""
+    holds at the newest version of its address, 64 keys a statement. Under the
+    ClickHouse authority each statement takes the newest-version term at the addresses
+    of its own keys, which are key ranges of loom.chunks."""
     params = {name: value for name, value in common.items() if name != "top_k"}
     rows: dict[source_candidates.VersionKey, dict[str, Any]] = {}
     for at in range(0, len(keys), 64):
         batch = keys[at : at + 64]
-        for row in await source_candidates.chunks_at(
-            batch, _FIELDS, where, params, newest=not pg.enabled(), ch=ch
-        ):
+        scope, bound = where, params
+        if not pg.enabled():
+            scope = [*where, newest_version_sql(where, sources="sources")]
+            bound = params | {"sources": sorted({(key[0], key[1]) for key in batch})}
+        for row in await source_candidates.chunks_at(batch, _FIELDS, scope, bound, ch=ch):
             rows.setdefault(_key(row), row)
     return rows
 
