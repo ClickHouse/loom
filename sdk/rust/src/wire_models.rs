@@ -3755,6 +3755,8 @@ pub struct KnowledgeGetOutput {
     pub title: Option<String>,
     #[serde(default = "default_knowledge_get_output_content")]
     pub content: Option<String>,
+    #[serde(default = "default_knowledge_get_output_line_count")]
+    pub line_count: Option<Integer>,
     #[serde(default = "default_knowledge_get_output_tags")]
     pub tags: Option<Vec<String>>,
     #[serde(default = "default_knowledge_get_output_metadata")]
@@ -3799,6 +3801,21 @@ pub struct KnowledgeGetOutput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct LineRange {
+    pub start: Integer,
+    pub end: Integer,
+}
+impl LineRange {
+    pub fn new(start: impl Into<Integer>, end: impl Into<Integer>) -> Self {
+        Self {
+            start: start.into(),
+            end: end.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeGetInput {
     #[serde(
         default,
@@ -3831,6 +3848,12 @@ pub struct KnowledgeGetInput {
         deserialize_with = "present_nullable"
     )]
     pub revision: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub lines: Option<Option<LineRange>>,
 }
 impl KnowledgeGetInput {
     pub fn new(source_uri: impl Into<String>) -> Self {
@@ -3841,6 +3864,7 @@ impl KnowledgeGetInput {
             include_superseded: None,
             known_as_of: None,
             revision: None,
+            lines: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -3869,6 +3893,14 @@ impl KnowledgeGetInput {
     }
     pub fn revision_null(mut self) -> Self {
         self.revision = Some(None);
+        self
+    }
+    pub fn lines(mut self, lines: LineRange) -> Self {
+        self.lines = Some(Some(lines));
+        self
+    }
+    pub fn lines_null(mut self) -> Self {
+        self.lines = Some(None);
         self
     }
     pub async fn send(
@@ -33276,8 +33308,18 @@ pub struct KnowledgeListEntry {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct DirectoryPrefix {
+    pub namespace: String,
+    pub prefix: String,
+    pub documents: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeListOutput {
     pub rows: Vec<KnowledgeListEntry>,
+    #[serde(default = "default_knowledge_list_output_prefixes")]
+    pub prefixes: Vec<DirectoryPrefix>,
     #[serde(default = "default_knowledge_list_output_next_cursor")]
     pub next_cursor: Option<String>,
 }
@@ -33289,6 +33331,13 @@ pub enum KnowledgeListInputOrder {
     Ingested,
     #[serde(rename = "recent")]
     Recent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeListInputDelimiter {
+    #[serde(rename = "/")]
+    Solidus,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33377,6 +33426,12 @@ pub struct KnowledgeListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub delimiter: Option<Option<KnowledgeListInputDelimiter>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub fields: Option<Option<Vec<String>>>,
 }
 impl Default for KnowledgeListInput {
@@ -33400,6 +33455,7 @@ impl KnowledgeListInput {
             order: None,
             limit: None,
             cursor: None,
+            delimiter: None,
             fields: None,
         }
     }
@@ -33465,6 +33521,14 @@ impl KnowledgeListInput {
     }
     pub fn cursor_null(mut self) -> Self {
         self.cursor = Some(None);
+        self
+    }
+    pub fn delimiter(mut self, delimiter: KnowledgeListInputDelimiter) -> Self {
+        self.delimiter = Some(Some(delimiter));
+        self
+    }
+    pub fn delimiter_null(mut self) -> Self {
+        self.delimiter = Some(None);
         self
     }
     pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -82698,6 +82762,9 @@ fn default_knowledge_get_output_title() -> Option<String> {
 fn default_knowledge_get_output_content() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_get_output_line_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_get_output_tags() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -87671,6 +87738,9 @@ fn default_knowledge_inspect_output_memory_findings() -> Vec<MemoryFindingRef> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_inspect_output_skipped() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_list_output_prefixes() -> Vec<DirectoryPrefix> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_list_output_next_cursor() -> Option<String> {

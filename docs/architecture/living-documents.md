@@ -10,7 +10,8 @@ followed by the same rules.
 A knowledge document is written by people, agents, document sources, ingests and Loom's
 own workers, often at once. [Concurrent writes](#concurrent-writes) describes how those
 writes are kept in order, how a write stores only over the revision its writer read, and
-how each one says what it did.
+how each one says what it did. [Browsing documents](#browsing-documents) describes how a
+reader lists documents as folders and reads a range of a document's lines.
 
 | Term     | Meaning                                                                                                                               |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
@@ -19,6 +20,8 @@ how each one says what it did.
 | Claim    | The deployment-wide lease on one source, which every write of the source holds from its read of the head to its last insert.          |
 | Guard    | A write's `expected_revision`: `0` stores only when no document is live, `N` only when the live revision is `N`.                      |
 | Outcome  | What one write did: `published`, `unchanged`, `conflict`, `deleted` or `updated`; a `knowledge.bulk_add` entry may also be `refused`. |
+| Folder   | The documents whose `source_uri` starts with a prefix; `knowledge.list` with `delimiter` lists one.                                   |
+| Line     | One part of a document's text split at each line feed (`doc_lines.split_lines`), counted from 1.                                      |
 
 ## Following code
 
@@ -273,6 +276,63 @@ prints them), which the budgets of `knowledge.add`, `knowledge.upsert` and
 `knowledge.delete` include. The embedding, which the claim does not cover, takes longer
 than all of it.
 
+## Browsing documents
+
+`knowledge.list` with `delimiter` lists one folder, and `knowledge.get` with `lines` reads a
+range of a document's lines ([browsing documents like
+files](../features/knowledge.md#browsing-documents-like-files)).
+
+### The folder statement
+
+One statement reads a page of entries (`documents.directory_entries`). For each document
+of the namespaces under the prefix and past the cursor it finds the first `/` after the
+prefix: an address with none is a document entry, and the others are counted under the
+prefix up to that `/`, grouped by namespace and entry and sorted by them. `org`,
+`namespace IN`, `startsWith(source_uri, prefix)` and the cursor's terms are all on the sort
+key `(org, namespace, source_uri)`, so the primary key selects only the folder's granules
+past the cursor, and the statement reads the key columns, `version` and `superseded_at`
+(`tags` and `dated_at` only when filtered), never the text. `FINAL` stays: the latest
+version decides whether a document is deleted. The group key is computed, so every
+document past the cursor is aggregated before the `LIMIT`: about 90 bytes a document. The
+page's document entries are then read by address with their listing columns and chunk
+counts (`documents.list_rows_at`), without a `LIMIT`, which would make ClickHouse read the
+wide columns in a second pass; the 500 addresses of a page bound it.
+
+`substring` and `position` count bytes, so the prefix's length is its UTF-8 length; `/` is
+ASCII and never inside a multi-byte sequence, so each cut is on a character boundary.
+ClickHouse compares `String` by bytes, and UTF-8 byte order is code-point order, so a page
+is in the order Python sorts the same addresses.
+
+### The folder cursor
+
+A page continues from a `PathBound`, `(namespace, address, inclusive)`
+(`list_order.after_path_entry`): after a document entry, past its address; after a prefix
+entry `P…/`, at `P…0` inclusive. Every address under `P…/` sorts below `P…0` because `/`
+(0x2F) is the byte below `0` (0x30), so no other address lies between that subtree and the
+bound; `P…0` may itself be an address (`docs/adr0.md` after `docs/adr/`), so the bound
+includes it. Every page starts at an entry's boundary, so a prefix's count is never split
+across pages. The cursor is bound by its MAC to the org, the prefix and the namespaces, so
+a cursor of another folder is refused, and the cursor of a list by time sent with
+`delimiter` answers `CURSOR_ORDER_CHANGED`.
+
+### What a folder reads
+
+A folder lists the namespaces' own documents with the ordinary leg's exclusion: the copies
+of an assigned source nobody verified within the bound are left out in SQL, of rows and of
+counts. It does not run the checked mirror leg. A mirrored source's copies are reachable
+only through that leg, which pages by time with each reader's proofs; a leg in path order
+would read without a bound. So a folder never marks its request as private work.
+
+### Lines
+
+`doc_lines.split_lines` is the one definition of a line: the text split at each line
+feed, a carriage return before a line feed kept out of the line, no empty line after a
+final line break. `str.splitlines()` is not used, since it also splits at vertical tab,
+form feed, the file, group and record separators, next line and the Unicode line and
+paragraph separators. A range is cut from the whole text after one split, about 1.5 ms
+for 1 MiB of 60-character lines (4.4 ms with carriage returns to strip), and `revision`
+and `content_sha256` stay the whole document's.
+
 ## Invariants
 
 - The engine imports only the code plane and `server.core`; the memory plane imports the
@@ -284,6 +344,8 @@ than all of it.
   made since that read is kept.
 - A source's claim key is `knowledge-source:{org}:{namespace}:{source_uri}` in every
   build: a rolling upgrade's previous build takes the same key where it takes one.
+- `documents.directory_entries` cuts addresses in UTF-8 bytes, and `doc_lines.split_lines`
+  is the only definition of a line.
 
 ## Source entry points
 
@@ -298,6 +360,10 @@ than all of it.
 - `server/knowledge/app/writes.py`: `prepare_text`, `commit_text`,
   `_store_bulk_under_claim`; `server/knowledge/domain/write_outcome.py`: `Outcome`,
   `live_of`.
+- `server/knowledge/app/list_directory.py`: `list_directory`, the folder listing and its
+  cursor; `server/knowledge/store/documents.py`: `directory_entries`, `list_rows_at`.
+- `server/knowledge/domain/list_filters.py`: `DELIMITER_EXCLUSIVE`, the filters that refuse
+  `delimiter`; `server/knowledge/domain/doc_lines.py`: `split_lines`, `select_lines`.
 - `server/operations/applied_fields.py`: `APPLIED_FIELDS`, checked against the registry
   by `scripts/codegen/common.py::applied_fields`; `sdk/python/loom/_not_applied.py` and
   `sdk/typescript/src/not-applied.ts` raise on an answer that did not apply a field.

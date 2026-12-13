@@ -1238,6 +1238,9 @@ type DiagramNode = wire.DiagramNode
 // DigestRow is a model used by Loom operations.
 type DigestRow = wire.DigestRow
 
+// DirectoryPrefix is a model used by Loom operations.
+type DirectoryPrefix = wire.DirectoryPrefix
+
 // DocumentChecksHeld is a model used by Loom operations.
 type DocumentChecksHeld = wire.DocumentChecksHeld
 
@@ -2344,6 +2347,9 @@ type LearningsReviewInput = wire.LearningsReviewInput
 
 // LearningsReviewOutput is the response from learnings.review.
 type LearningsReviewOutput = wire.LearningsReviewOutput
+
+// LineRange is a model used by Loom operations.
+type LineRange = wire.LineRange
 
 // LineageAuditEvent is a model used by Loom operations.
 type LineageAuditEvent = wire.LineageAuditEvent

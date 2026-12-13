@@ -275,11 +275,19 @@ class KnowledgeClient:
         source_uri: str,
         *,
         include_superseded: bool = False,
+        lines: tuple[int, int] | None = None,
     ) -> dict[str, Any] | None:
-        """Fetch a single document by source_uri. Returns None when missing."""
+        """Fetch a single document by source_uri. Returns None when missing.
+
+        `lines=(start, end)` returns only those lines of the text (from 1, both
+        included, at most 2,000) in `content`, and how many lines the text holds in
+        `line_count`; `revision` and `content_sha256` stay the whole document's. Raises
+        `NotAppliedError` when the server that answered does not know `lines`."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
+        if lines is not None:
+            payload["lines"] = {"start": lines[0], "end": lines[1]}
         result = await self._agent.transport.post("/v1/knowledge.get", payload)
         if not result.get("found"):
             return None
@@ -455,6 +463,7 @@ class KnowledgeClient:
         since: datetime | str | None = None,
         until: datetime | str | None = None,
         order: Literal["ingested", "recent"] = "ingested",
+        delimiter: Literal["/"] | None = None,
     ) -> dict[str, Any]:
         """Paginated listing of this namespace's documents, or several namespaces' as one.
 
@@ -470,7 +479,13 @@ class KnowledgeClient:
         `fields` names the row fields to return. `since` and `until` keep the
         documents dated inside them, both inclusive (a datetime with a zone, or ISO
         8601 text with an offset): a document's date is its `source_modified_at`,
-        or its write time when it has none."""
+        or its write time when it has none.
+
+        `delimiter="/"` lists one folder, the one `uri_prefix` (none lists the top), in
+        path order: `rows` holds the documents directly under it and `prefixes` each
+        next segment as {"namespace", "prefix", "documents"}, `limit` counting both. It
+        does not combine with `order`. Raises `NotAppliedError` when the server that
+        answered does not know `delimiter`."""
         payload = self._scope()
         payload.update(
             {
@@ -491,6 +506,8 @@ class KnowledgeClient:
             payload["fields"] = list(fields)
         if order != "ingested":
             payload["order"] = order
+        if delimiter is not None:
+            payload["delimiter"] = delimiter
         payload.update(_date_range(since, until))
         return await self._agent.transport.post("/v1/knowledge.list", payload)
 

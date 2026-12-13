@@ -6972,6 +6972,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.add": {"expected_revision": "outcome"},
     "knowledge.bulk_add": {"entries[].expected_revision": "outcomes"},
     "knowledge.delete": {"expected_revision": "outcome"},
+    "knowledge.get": {"lines": ""},
+    "knowledge.list": {"delimiter": ""},
     "knowledge.update_metadata": {"expected_revision": "outcome"},
     "knowledge.upsert": {"expected_revision": "outcome"},
 }
@@ -14881,6 +14883,14 @@ class KnowledgeGetInput(TypedDict, total=False):
     include_superseded: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
     revision: NotRequired[Optional[int]]
+    lines: NotRequired[Optional["LineRange"]]
+
+
+class LineRange(TypedDict, total=False):
+    "A range of a document's lines, both ends included, counted from 1."
+
+    start: Required[int]
+    end: Required[int]
 
 
 class KnowledgeGetBody(TypedDict, total=False):
@@ -14892,6 +14902,7 @@ class KnowledgeGetBody(TypedDict, total=False):
     include_superseded: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
     revision: NotRequired[Optional[int]]
+    lines: NotRequired[Optional["LineRange"]]
 
 
 class KnowledgeGetOutput(TypedDict, total=False):
@@ -14899,6 +14910,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     source_uri: Required[str]
     title: NotRequired[Optional[str]]
     content: NotRequired[Optional[str]]
+    line_count: NotRequired[Optional[int]]
     tags: NotRequired[Optional[list[str]]]
     metadata: NotRequired[Optional[dict[str, Any]]]
     ingested_at: NotRequired[Optional[str]]
@@ -15363,6 +15375,7 @@ class KnowledgeListInput(TypedDict, total=False):
     order: NotRequired[Literal["ingested", "recent"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    delimiter: NotRequired[Optional[Literal["/"]]]
     fields: NotRequired[Optional[list[str]]]
 
 
@@ -15382,11 +15395,13 @@ class KnowledgeListBody(TypedDict, total=False):
     order: NotRequired[Literal["ingested", "recent"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    delimiter: NotRequired[Optional[Literal["/"]]]
     fields: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeListOutput(TypedDict, total=False):
     rows: Required[list["KnowledgeListEntry"]]
+    prefixes: NotRequired[list["DirectoryPrefix"]]
     next_cursor: NotRequired[Optional[str]]
 
 
@@ -15406,6 +15421,14 @@ class KnowledgeListEntry(TypedDict, total=False):
     content_preview: NotRequired[str]
     source_link: NotRequired[Optional[str]]
     source_modified_at: NotRequired[Optional[str]]
+
+
+class DirectoryPrefix(TypedDict, total=False):
+    "One next path segment of a folder listing."
+
+    namespace: Required[str]
+    prefix: Required[str]
+    documents: Required[int]
 
 
 class KnowledgeMoveInput(TypedDict, total=False):

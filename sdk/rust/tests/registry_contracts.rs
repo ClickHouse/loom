@@ -4230,6 +4230,11 @@ fn knowledge_list() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["prefixes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.list:prefixes"
+    );
+    assert_eq!(
         encoded["next_cursor"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.list:next_cursor"
@@ -4256,6 +4261,11 @@ fn knowledge_get() {
         encoded["content"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:content"
+    );
+    assert_eq!(
+        encoded["line_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:line_count"
     );
     assert_eq!(
         encoded["tags"],

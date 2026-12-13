@@ -7996,6 +7996,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "knowledge.corrections.close": {"plan": 800},
     "knowledge.corrections.get": {"plan": 800},
     "knowledge.corrections.open": {"plan": 800},
+    # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
+    # then up to 500 keyed rows and their chunk counts. Not measured.
+    "knowledge.list": {"directory": 300},
     # "assigned": a source assigned to a worker subject, whose copies the request retires
     # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
     # hand and one count. Not measured.

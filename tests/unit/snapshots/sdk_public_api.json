@@ -3222,7 +3222,8 @@
         ],
         "get": [
           "source_uri",
-          "include_superseded"
+          "include_superseded",
+          "lines"
         ],
         "ingest": [
           "upload_id",
@@ -3259,7 +3260,8 @@
           "fields",
           "since",
           "until",
-          "order"
+          "order",
+          "delimiter"
         ],
         "outline": [
           "source_uri",

@@ -1257,7 +1257,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Enumerate stored documents (source_uri + title), of the namespace or of several "
         "(`namespaces`) as one list, each row naming its namespace, newest first by write "
         'time, or by the document\'s date with `order: "recent"`. Use for inventory '
-        "questions; for semantic recall use loom_search."
+        "questions; for semantic recall use loom_search. "
+        'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
+        "and, in `prefixes`, its subfolders with their document counts, in path order; "
+        "copies a source admits per reader are not in a folder."
     ),
     "knowledge.source.live": (
         "Read one exact selected document from an approved source worker in a protected "
@@ -1279,7 +1282,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "knowledge.get": (
         "WHAT: Fetch one whole document by `source_uri` (the latest version; "
-        "`include_superseded=true` reads a soft-deleted one).\n"
+        "`include_superseded=true` reads a soft-deleted one); `lines: {start, end}` "
+        "returns only those lines and `line_count`.\n"
         "WHEN: loom_search returned a document hit, or the user named a "
         "document, and the task needs its full text.\n"
         "WHEN NOT: Finding documents by topic is loom_search. For a long "
@@ -2734,12 +2738,15 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Enumerate the namespace's documents (source_uri and title), or several "
         "namespaces' (`namespaces`) as one list, for an inventory, newest first by write "
         'time, or by the document\'s date with `order: "recent"`. For content search '
-        "them with knowledge.search."
+        "them with knowledge.search. "
+        'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
+        "and, in `prefixes`, its subfolders with their document counts, in path order."
     ),
     "knowledge.get": (
         "Fetch one document by `source_uri` (latest version; `include_superseded=true` "
         "reads a soft-deleted one). Cite the source_uri with the revision it returns, "
-        "and quote the passage you rely on."
+        "and quote the passage you rely on. "
+        "`lines: {start, end}` returns only those lines and `line_count`."
     ),
     "code.search": (
         "Search the shared code index of a repository by concept ('quota enforcement'). "

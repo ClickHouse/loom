@@ -552,7 +552,8 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     "memory.aggregate": ("rows",),
     "facts.traverse": ("nodes",),
     "knowledge.search": ("results",),
-    "knowledge.list": ("rows",),
+    # A folder's subfolders are finds too.
+    "knowledge.list": ("rows", "prefixes"),
     "knowledge.inspect": ("listed",),
     "code.search": ("results",),
     # A fuzzy candidate is no find; a presence answer is.

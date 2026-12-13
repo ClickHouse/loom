@@ -133,7 +133,8 @@ full stop covers it.
 4. **Wire formats** (cursors, session and run ids, worker resume cursors, JSON stored in
    rows): N reads the old and the new format, and only N+1 writes the new one. Exception:
    a cursor for a request N-1 answers for `namespace` alone (a `knowledge.list` naming
-   `namespaces`) is new in N, and each build refuses the one the other wrote (rule 12).
+   `namespaces`) is new in N, and each build refuses the one the other wrote (rule 12); so
+   is the folder cursor of a `knowledge.list` with `delimiter`, a list N-1 answers by time.
    The `code_ingest` resume cursor names each cut as `org/namespace` in N; the other
    build finds no entry of that name and serves its entries in configured order for
    that pass. The `knowledge_source_retire` resume cursor carries the copy age scan's
@@ -267,6 +268,14 @@ full stop covers it.
     repository's list of attached documents answered there also shows the documents
     made from the repository's Markdown files. Nothing is stored, so a rollback leaves
     nothing behind.
+    `knowledge.list`'s `delimiter` does not hold on an N-1 replica, which answers a list by
+    time of every document under the prefix, with no `prefixes`, and names the field in
+    `ignored_args`; `knowledge.get`'s `lines` does not hold there either, which answers the
+    whole document with no `line_count`. The Python and TypeScript SDKs raise
+    `NotAppliedError` on such an answer. N-1 refuses N's folder cursor, and N refuses with
+    `CURSOR_ORDER_CHANGED` the cursor by time N-1 wrote for a call that sent `delimiter`,
+    so a client paging a folder across replicas starts again. Neither field stores
+    anything.
     `memory.set_from_messages`'s `proposed` and `expire_offered_before` do not hold on an
     N-1 replica, which names them in `ignored_args`, serves the capture's facts as before
     and expires nothing; an N-1 worker that replays a request N queued with them ignores

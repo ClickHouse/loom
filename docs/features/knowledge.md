@@ -139,8 +139,8 @@ the operations reference.
 | `knowledge.bulk_add`             | writer | Store up to 500 documents in one call, each as `add` does; with `replace`, each replaces its document.                                             |
 | `knowledge.upsert`               | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.                                                                      |
 | `knowledge.search`               | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                                                                                         |
-| `knowledge.get`                  | viewer | One document's full text and metadata by `source_uri`.                                                                                             |
-| `knowledge.list`                 | viewer | Documents of one or more namespaces in cursor pages, by write time or by date, filterable by tag, date and URI prefix.                             |
+| `knowledge.get`                  | viewer | One document's full text and metadata by `source_uri`, or [a range of its lines](#reading-lines).                                                  |
+| `knowledge.list`                 | viewer | Documents of one or more namespaces in pages, by write time or by date, filterable by tag, date and URI prefix, or [a folder](#listing-a-folder).  |
 | `knowledge.outline`              | viewer | A document's table of contents, and optionally one section's assembled text.                                                                       |
 | `knowledge.synthesize`           | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.                                                                    |
 | `knowledge.citations.check`      | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).                                                              |
@@ -2810,7 +2810,9 @@ Search finds a passage; three other reads cover the rest of the work with a long
   spacing or line breaks alone leaves it unchanged, and so does writing the same title
   and text again. Treat it as opaque: send it back as `if_match_sha256` of a
   [review](./memory/history-and-provenance.md#stewardship) of the document, and compare
-  it with no other hash. It is null on a row stored without one.
+  it with no other hash. It is null on a row stored without one. With `lines` it returns
+  only that range of the text and the text's `line_count`
+  ([reading lines](#reading-lines)).
 - **`knowledge.synthesize`** answers a `task` over up to 50 whole documents: every
   live chunk is read in order in windows of `window_chars` that respect section
   boundaries, each window is noted by the LLM, and the notes are folded into one
@@ -2843,6 +2845,88 @@ namespace and appends the passages as a citable block (per request `knowledge=fa
 opts out), and routes a summary-shaped question to `knowledge.synthesize` when the
 knowledge search concentrates on a few documents. See
 [search and ask](./memory/search-and-ask.md).
+
+## Browsing documents like files
+
+Addresses read as paths: `knowledge.list` with `delimiter` lists one folder of a
+namespace's documents, and `knowledge.get` with `lines` reads a range of one document's
+lines.
+
+### Listing a folder
+
+`knowledge.list` with `delimiter: "/"` and one `uri_prefix` lists that folder:
+
+- `rows` holds the documents directly under the prefix, whose address holds no `/` after
+  it. Each is the row a list by time answers for the document, `fields` included.
+- `prefixes` holds each next segment as `{namespace, prefix, documents}`: `prefix` is the
+  listed prefix plus the next segment of an address, ending in `/`, and `documents`
+  counts the documents under it, at any depth, that the request's filters keep. Send a
+  `prefix` back as `uri_prefix` to list it.
+- Both are in path order: by namespace, then by address, comparing bytes. `limit`
+  (default 50, at most 500) counts rows and prefixes together, and `next_cursor`
+  continues after the page's last entry; the documents under a prefix are all behind it.
+
+No `uri_prefix` lists the top. A prefix matches the start of an address, not a whole
+segment: `docs/adr` lists `docs/adr/` and `docs/adrs/` as prefixes and `docs/adr.md` as a
+row. A document whose address is the prefix itself is a row of that listing.
+
+```bash
+loom call knowledge.list delimiter=/ 'uri_prefix:=["docs/"]' limit=2
+```
+
+With the documents `docs/adr/0001.md`, `docs/adr/0002.md`, `docs/adr/drafts/a.md`,
+`docs/adr/drafts/b.md`, `docs/adr0.md` and `docs/other.md` in one namespace:
+
+| Request                             | `prefixes`             | `rows`                                 |
+| ----------------------------------- | ---------------------- | -------------------------------------- |
+| `uri_prefix: ["docs/adr/"]`         | `docs/adr/drafts/` (2) | `docs/adr/0001.md`, `docs/adr/0002.md` |
+| `uri_prefix: ["docs/"]`, `limit: 2` | `docs/adr/` (4)        | `docs/adr0.md`, and a `next_cursor`    |
+| the same, with that cursor          |                        | `docs/other.md`                        |
+
+`docs/adr/` sorts before `docs/adr0.md` because `/` is the byte below `0`.
+
+- **Filters.** The tag, date, namespace and `include_superseded` filters combine with
+  `delimiter`, and narrow the counts too. A filter that orders the list another way does
+  not: `delimiter` with `order: "recent"` answers 422 `VALIDATION_FAILED` with
+  `reason: "filter_combination"` and `fields: ["delimiter", "order"]`, and two or more
+  prefixes answer the same with `fields: ["delimiter", "uri_prefix"]`. An `order` sent as
+  its default combines.
+- **The cursor** holds for the same prefix and namespaces. The `next_cursor` of a list by
+  time sent with `delimiter` answers 422 `CURSOR_ORDER_CHANGED`: start again without a
+  cursor.
+- **What a folder holds.** The namespaces' own documents. Copies of a source that admits
+  each reader separately ([who reads a source's copies](#who-reads-a-sources-copies)) are
+  listed only by a list by time, and copies of an assigned source nobody verified within
+  the bound are left out of rows and counts, as from every list.
+- **Cost.** One statement reads the key columns of the documents under the prefix after
+  the cursor, about 90 bytes a document and never their text; the page's rows are then
+  read by address, with their chunk counts.
+
+### Reading lines
+
+`knowledge.get` with `lines: {start, end}` answers in `content` lines `start` to `end` of
+the text, joined by `\n`, and in `line_count` how many lines the text holds. Lines are
+counted from 1 and split at each line feed: a carriage return before a line feed belongs
+to the line break, a text that ends with a line break has no empty last line, and an
+empty text has none. An `end` past the last line stops there; a `start` past it answers
+`content: ""`, still `found: true`.
+
+```bash
+loom call knowledge.get source_uri=docs/runbook.md 'lines:={"start": 1, "end": 40}'
+```
+
+- A range holds at most 2,000 lines: an `end` before `start`, or a longer range, answers
+  422 `reason: "bad_lines"`.
+- `revision` and `content_sha256` are the whole document's, so never write a range back
+  as the whole text.
+- A range reads the document as it is now: with `revision` or `known_as_of` it answers
+  422 `PAST_TIME_UNSUPPORTED`. It reads a mirrored copy the caller is admitted to, and a
+  deleted version with `include_superseded`.
+
+The Python client takes `knowledge.list(uri_prefix=["docs/"], delimiter="/")` and
+`knowledge.get(source_uri, lines=(1, 40))`. Each raises `NotAppliedError` when the server
+that answered does not know the field, as a server a release behind answers
+([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ## Checking a quote
 
@@ -4375,6 +4459,8 @@ reports, facts or documents records the investigation as a
   `stale_dropped`. A document written before its namespace had heads serves every
   version ClickHouse holds, one hit per chunk
   ([knowledge search](../architecture/storage-authority.md#knowledge-search)).
+- **A line range holds at most 2,000 lines.** Read a longer text in ranges, or whole
+  without `lines` ([reading lines](#reading-lines)).
 - **The citation check reads the live document only.** A quote of a revision that is no
   longer live, of a document over 512 KiB or of a connected source's passage answers
   `unchecked`, and `found` does not say the passage supports a claim

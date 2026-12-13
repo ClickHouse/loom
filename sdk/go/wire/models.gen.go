@@ -5288,6 +5288,13 @@ type DigestRow struct {
 	Version     *int64           `json:"version,omitempty"`
 }
 
+// DirectoryPrefix is a model used by Loom operations.
+type DirectoryPrefix struct {
+	Namespace string `json:"namespace"`
+	Prefix    string `json:"prefix"`
+	Documents int64  `json:"documents"`
+}
+
 // DocumentChecksHeld is a model used by Loom operations.
 type DocumentChecksHeld struct {
 	SourceURI     string          `json:"source_uri"`
@@ -7292,12 +7299,13 @@ type KnowledgeGapsListOutput struct {
 
 // KnowledgeGetInput is the request to knowledge.get.
 type KnowledgeGetInput struct {
-	Org               string           `json:"org"`
-	Namespace         string           `json:"namespace"`
-	SourceURI         string           `json:"source_uri"`
-	IncludeSuperseded *bool            `json:"include_superseded,omitempty"`
-	KnownAsOf         Optional[string] `json:"known_as_of,omitempty"`
-	Revision          Optional[int64]  `json:"revision,omitempty"`
+	Org               string              `json:"org"`
+	Namespace         string              `json:"namespace"`
+	SourceURI         string              `json:"source_uri"`
+	IncludeSuperseded *bool               `json:"include_superseded,omitempty"`
+	KnownAsOf         Optional[string]    `json:"known_as_of,omitempty"`
+	Revision          Optional[int64]     `json:"revision,omitempty"`
+	Lines             Optional[LineRange] `json:"lines,omitempty"`
 }
 
 // KnowledgeGetOutput is the response from knowledge.get.
@@ -7310,6 +7318,7 @@ type KnowledgeGetOutput struct {
 	SourceURI        string                               `json:"source_uri"`
 	Title            Optional[string]                     `json:"title,omitempty"`
 	Content          Optional[string]                     `json:"content,omitempty"`
+	LineCount        Optional[int64]                      `json:"line_count,omitempty"`
 	Tags             Optional[[]string]                   `json:"tags,omitempty"`
 	Metadata         Optional[map[string]json.RawMessage] `json:"metadata,omitempty"`
 	IngestedAt       Optional[string]                     `json:"ingested_at,omitempty"`
@@ -7488,6 +7497,7 @@ type KnowledgeListInput struct {
 	Order             *string            `json:"order,omitempty"`
 	Limit             *int64             `json:"limit,omitempty"`
 	Cursor            Optional[string]   `json:"cursor,omitempty"`
+	Delimiter         Optional[string]   `json:"delimiter,omitempty"`
 	Fields            Optional[[]string] `json:"fields,omitempty"`
 }
 
@@ -7498,6 +7508,7 @@ type KnowledgeListOutput struct {
 	Mirrored    *bool                `json:"mirrored,omitempty"`
 	Degraded    *[]string            `json:"degraded,omitempty"`
 	Rows        []KnowledgeListEntry `json:"rows"`
+	Prefixes    *[]DirectoryPrefix   `json:"prefixes,omitempty"`
 	NextCursor  Optional[string]     `json:"next_cursor,omitempty"`
 }
 
@@ -9077,6 +9088,12 @@ type LearningsReviewOutput struct {
 	KnowledgeSourceURI  *string            `json:"knowledge_source_uri,omitempty"`
 	DecidedAt           string             `json:"decided_at"`
 	ReportID            *string            `json:"report_id,omitempty"`
+}
+
+// LineRange is a model used by Loom operations.
+type LineRange struct {
+	Start int64 `json:"start"`
+	End   int64 `json:"end"`
 }
 
 // LineageAuditEvent is a model used by Loom operations.
