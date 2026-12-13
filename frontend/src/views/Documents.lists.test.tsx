@@ -50,6 +50,9 @@ const ROWS = [
 ];
 
 const toolbar = () => screen.getByLabelText("Search and filters");
+// The record time and the date range wait behind the Dates button (the toolbar's, and a
+// phone's under it: jsdom draws both).
+const openDates = () => userEvent.click(screen.getAllByRole("button", { name: "Dates" })[0]);
 
 describe("Library list", () => {
   beforeEach(() => {
@@ -275,6 +278,25 @@ describe("Library list", () => {
   // Fails when the range filters only the rows loaded, when a day is sent as typed instead
   // of as the instant it starts or ends, when Load more reads past the range, or when a
   // reload loses it.
+  // Fails when the date fields take the first document's place before they are asked for,
+  // or stay folded under a range in force.
+  it("keeps the date fields behind Dates until asked for or a range is in force", async () => {
+    render(<Documents />);
+    await screen.findByText("Refund escalation");
+    expect(screen.queryByRole("group", { name: "Document dates" })).toBeNull();
+    expect(screen.queryByLabelText("As recorded at")).toBeNull();
+    await openDates();
+    expect(screen.getByRole("group", { name: "Document dates" })).toBeVisible();
+    expect(screen.getByLabelText("As recorded at")).toBeVisible();
+
+    cleanup();
+    history.replaceState(null, "", "/?from=2026-03-01");
+    render(<Documents />);
+    await screen.findByText("Refund escalation");
+    expect(screen.getByRole("group", { name: "Document dates" })).toBeVisible();
+    expect(screen.getAllByRole("button", { name: "Dates, some in force" })[0]).toHaveAttribute("aria-expanded", "true");
+  });
+
   it("the date range is sent to the list and kept in the URL", async () => {
     const march = [doc({ source_uri: "docs/march.md", title: "Written in March" })];
     api.listKnowledge.mockImplementation(async (_id: unknown, opts: { since?: string; cursor?: string }) => {
@@ -288,6 +310,7 @@ describe("Library list", () => {
     expect(api.listKnowledge.mock.calls.at(-1)?.[1]).not.toHaveProperty("since");
     expect(api.listKnowledge.mock.calls.at(-1)?.[1]).not.toHaveProperty("until");
 
+    await openDates();
     const range = () => within(screen.getByRole("group", { name: "Document dates" }));
     fireEvent.change(range().getByLabelText("From"), { target: { value: "2026-03-01" } });
     await screen.findByText("Written in March");
@@ -353,6 +376,7 @@ describe("Library list", () => {
       </>,
     );
     await screen.findByText("Refund escalation");
+    await openDates();
     const from = within(screen.getByRole("group", { name: "Document dates" })).getByLabelText("From");
     fireEvent.change(from, { target: { value: "2026-03-01" } });
     expect(await screen.findByText("The date range is not available on this deployment yet.")).toBeVisible();
@@ -405,6 +429,7 @@ describe("Library list", () => {
     render(<Documents />);
     await screen.findByText("Refund escalation");
     api.listKnowledge.mockClear();
+    await openDates();
     const range = within(screen.getByRole("group", { name: "Document dates" }));
     fireEvent.change(range.getByLabelText("From"), { target: { value: "2026-03-01" } });
     for (const day of ["0002-03-31", "0020-03-31", "0202-03-31", "2026-03-31"])

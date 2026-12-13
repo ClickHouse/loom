@@ -111,6 +111,9 @@ import { useRowSelection } from "../lib/useRowSelection";
 import { useTreeFocusHandoff } from "../lib/useTreeFocusHandoff";
 import { focusViewHeading } from "../lib/place";
 
+// The Dates button's row: the record time and the list's date range.
+const DATES_PANEL_ID = "library-dates";
+
 // Loaded with the Library's place view; SourcesList decides whether its button shows.
 const SourcesList = lazy(() => import("./SourcesList").then((m) => ({ default: m.SourcesList })));
 // Loaded when My files' Add a source is pressed.
@@ -451,6 +454,29 @@ export function Documents() {
     setReadRange("/");
     toast(RANGE_IGNORED, "info");
   };
+  // The record time and the date range wait behind the Dates button, so the first document
+  // keeps its place. Either one coming into force (a link, Back) opens them; the person
+  // folds them, the button then filled while one is in force, as a filter in force is.
+  const datesInForce = !!then || ranged;
+  const [datesOpen, setDatesOpen] = useState(datesInForce);
+  const [datesForceSeen, setDatesForceSeen] = useState(datesInForce);
+  if (datesForceSeen !== datesInForce) {
+    setDatesForceSeen(datesInForce);
+    if (datesInForce) setDatesOpen(true);
+  }
+  const datesButton = (className: string) => (
+    <span className={className}>
+      <IconButton
+        icon="calendar-with-time"
+        type={datesInForce ? "secondary" : "ghost"}
+        label={datesInForce ? "Dates, some in force" : "Dates"}
+        tooltip="Document dates, and the library as recorded at another time"
+        aria-expanded={datesOpen}
+        aria-controls={datesOpen ? DATES_PANEL_ID : undefined}
+        onClick={() => setDatesOpen((v) => !v)}
+      />
+    </span>
+  );
   const [passageHitsShown, setPassageHitsShown] = useState(false);
   const [passagesOpen, setPassagesOpen] = useState(false);
   // The arrows move through the list focus was last in: the passages or the documents.
@@ -1733,6 +1759,9 @@ export function Documents() {
                 panel={sourcesPanel}
               />
             )}
+            {/* In the header from the `sm` width up, where the toolbar beside the tree has no
+                room for it; a phone has it under the toolbar. */}
+            {datesButton("hidden sm:inline-flex")}
             {share.button}
             {/* The empty state's own Add is the one primary while it shows. */}
             {!emptyLibrary && !resolving && (
@@ -1854,42 +1883,46 @@ export function Documents() {
         {canFindPassages && passagesToggle("hidden shrink-0 sm:inline-flex")}
         {sortSelect("hidden w-40 shrink-0 sm:block")}
       </ListToolbar>
-      {/* A phone's toolbar has room for the search only; the passage toggle and the sort sit
-          under it. */}
+      {/* A phone's toolbar has room for the search only; the passage toggle, the sort and
+          the Dates button sit under it. */}
       <div className="-mt-1 mb-3 flex items-center justify-end gap-2 sm:hidden">
         {canFindPassages && passagesToggle("mr-auto")}
         {sortSelect("w-32 shrink sm:w-40")}
+        {datesButton("inline-flex shrink-0")}
       </div>
       {scopeLine}
       {readNotes}
-      <div className="mb-3">
-        {/* The list's date range sits beside the record time, in its row: it takes no
-            height from the rows where the page has the width for both. */}
-        <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
-          <div className="min-w-0 flex-1 basis-64">
-            <PastTimeControl
-              recordOnly
-              time={time}
-              onChange={setTime}
-              coverage={then ? (pastDoc?.history_coverage ?? passagesCoverage) : null}
-            />
+      {datesOpen && (
+        <div id={DATES_PANEL_ID} className="mb-3">
+          {/* The list's date range sits beside the record time, in its row: it takes no
+              height from the rows where the page has the width for both. */}
+          <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
+            <div className="min-w-0 flex-1 basis-64">
+              <PastTimeControl
+                recordOnly
+                time={time}
+                onChange={setTime}
+                coverage={then ? (pastDoc?.history_coverage ?? passagesCoverage) : null}
+              />
+            </div>
+            {/* The range narrows the list on the server; a refused one says why under its fields. */}
+            {!emptyLibrary && !resolving && (
+              <DateRange
+                label="Document dates"
+                value={{ from, to }}
+                onChange={setRange}
+                error={rangeRefused ? errorLine(loadError, { read: true }) : null}
+              />
+            )}
           </div>
-          {/* The range narrows the list on the server; a refused one says why under its fields. */}
-          {!emptyLibrary && !resolving && (
-            <DateRange
-              label="Document dates"
-              value={{ from, to }}
-              onChange={setRange}
-              error={rangeRefused ? errorLine(loadError, { read: true }) : null}
-            />
-          )}
         </div>
-        {then && (
-          <p className="mt-1 text-xs text-text-muted">
-            Find a passage and an opened document read at this time. The list below is today's.
-          </p>
-        )}
-      </div>
+      )}
+      {/* Said while a time is in force, the fields folded or not. */}
+      {then && (
+        <p className="-mt-1 mb-3 text-xs text-text-muted">
+          Find a passage and an opened document read at this time. The list below is today's.
+        </p>
+      )}
 
       {/* Inside the documents: a passage, cited by revision and place, opens its document. */}
       {canFindPassages && passagesOpen && (

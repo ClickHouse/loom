@@ -2377,9 +2377,10 @@ loom call knowledge.search query="deploy window" tags:='["runbook","prod"]' \
 loom call knowledge.list since=2024-03-01T00:00:00Z until=2024-03-31T23:59:59Z
 ```
 
-The dashboard's Library offers the same filters: a date range on the documents list, and
-on **Find a passage** one row with the date range, every tag, the order by date, every
-word and an exact text ([the Library's filters](dashboard.md#the-pages)).
+The dashboard's Library offers the same filters: a date range on the documents list,
+under its **Dates** button, and on **Find a passage** one row with the date range, every
+tag, the order by date, every word and an exact text
+([the Library's filters](dashboard.md#the-pages)).
 
 ### Leaving tagged documents out of a list
 
@@ -3577,8 +3578,9 @@ at most 50: `doc_version`, `revision`, `recorded_at`, `retired_at` (null while l
 title, the marks and the passages, `--revision <n>` one revision, and `--revisions`
 the list; `loom history search <query> --documents --known-as-of <time>` prints a hit a
 line. Each ends with the coverage sentence and exits 3 under `--fail-incomplete` when
-the block is missing or has a gap. In the dashboard, the Library shows "As recorded
-at": with a time set, **Find a passage** and a document's panel read at that time, the
+the block is missing or has a gap. In the dashboard, the Library's **Dates** button shows
+"As recorded at" beside the date range, and opens them when either is set: with a time set,
+**Find a passage** and a document's panel read at that time, the
 panel marks a document "changed since", "deleted since" or "may have been deleted
 then", and the write actions are unavailable. The panel lists the document's
 **Revisions**; choosing one opens it.
