@@ -247,12 +247,31 @@ describe("Inspector hints", () => {
     );
   });
 
-  it("says what a bracketed type is on a selected edge's rows too", async () => {
-    mount({ selection: { kind: "edge", parent: "logical", child: "mergetree" } });
+  it("says what a bracketed type is on a selected edge's rows, naming the end the edge is stored on", async () => {
+    // The walk reached mergetree from another spelling of the seed: the hint names that
+    // spelling, as the pane's header does.
+    const spelled = fromTraverse({
+      seed: "logical",
+      seed_community_id: null,
+      truncated: false,
+      nodes: [
+        {
+          entity: "mergetree",
+          hop: 1,
+          cumulative_weight: 0,
+          via_co_occur: 12,
+          via_relation: "",
+          via_direction: "",
+          community_id: null,
+          path: ["logic", "mergetree"],
+        },
+      ],
+    });
+    mount({ model: spelled, selection: { kind: "edge", parent: "logical", child: "mergetree" } });
     const about = await screen.findByRole("button", { name: "About Rows behind this edge" });
     act(() => about.focus());
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
-      "The facts between logical and mergetree, in both directions. An entity with an accepted entity type has it after its name, in brackets.",
+      "The facts between logic and mergetree, in both directions. An entity with an accepted entity type has it after its name, in brackets.",
     );
   });
 });

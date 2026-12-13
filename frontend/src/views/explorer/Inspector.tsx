@@ -27,10 +27,10 @@ import type { ExpandNotice } from "./notices";
  * Inspector — the right pane (300 px, its own scroll). Empty: the legend,
  * short. A node: entity and its accepted entity type, community, degree (the taxonomy's
  * mention count when it has one, else the edge weight that reached it), the typed facts
- * about it (`facts.list` with `entity=`, sources, provenance tier, the
- * stale mark, each other end's accepted type), the memories naming it with the seed (one
- * clamped line each: excerpt, type, namespace chip when foreign), "why it is here" (the
- * chain from the seed), and the actions: walk from here, path to here, open in Memories,
+ * about it (`facts.list` with `entity=`, sources, provenance tier, the stale mark, each
+ * other end's accepted type), the memories naming it with the seed (one clamped line
+ * each: excerpt, type, namespace chip when foreign), "why it is here" (the chain from the
+ * seed), and the actions: walk from here, path to here, open in Memories,
  * copy, pin, expand, collapse. An edge: relation, direction, co-mentions, validity,
  * provenance, and the rows behind it (`facts.list` with `subject` + `object`, both
  * directions), each with its stale flag and both ends' accepted types.
@@ -521,7 +521,7 @@ export function Inspector({
           <SectionHeading
             label="Rows behind this edge"
             count={facts ? facts.length : undefined}
-            hint={`The facts between ${edge.parent} and ${c.entity}, in both directions. ${BRACKETED_TYPE}`}
+            hint={`The facts between ${edgeSource(c) ?? edge.parent} and ${c.entity}, in both directions. ${BRACKETED_TYPE}`}
           />
           {/* Keyed by the edge: another edge starts capped again. */}
           <FactList
