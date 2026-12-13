@@ -111,7 +111,8 @@ def test_edges_past_the_cap_name_the_lever_until_it_is_at_its_bound():
 
 def test_an_edge_runs_from_consumer_to_provider_dotted_and_labelled_with_its_sites():
     graph = _graph([*FIVE, _edge(API, WEB, "grpc_stream", 1_234)])
-    # the strongest first: the package edge, then the two routes summed, then by place
+    # the strongest first: the unknown kind, labelled as stored, then the package edge, then
+    # the two routes summed
     assert graph.edges[:3] == [
         MEdge(API, WEB, "grpc_stream 1,234", "dotted"),
         MEdge(WEB, BILLING, "package 6", "dotted"),
@@ -173,6 +174,15 @@ def test_the_service_goldens_draw_dotted_contract_edges_inside_the_subset(name: 
         re.fullmatch(r'n\d+ -\.->\|"(HTTP|IDL|package) \d+"\| n\d+', e) for e in edges
     )
     assert "class n" in text and "touched" in text
+
+
+def test_two_contract_kinds_between_one_pair_are_two_labelled_edges():
+    text = (GOLDENS / "service_drawn.mmd").read_text(encoding="utf-8")
+    # n4 is the web client, n3 the API: its route calls and its IDL use are drawn apart
+    assert [e for e in text.splitlines() if e.startswith("n4 ") and e.endswith(" n3")] == [
+        'n4 -.->|"HTTP 9"| n3',
+        'n4 -.->|"IDL 1"| n3',
+    ]
 
 
 # ---- the op ---------------------------------------------------------------------------
@@ -389,6 +399,8 @@ def test_a_second_identical_call_is_served_from_the_process_cache(env):
     first, _, _ = _call()
     second, _, _ = _call()
     assert second.cached and second.mermaid == first.mermaid
+    # each call is served a copy of the entry, with its own trace run
+    assert not first.cached and second.trace_run_id != first.trace_run_id
     assert len(env["reads"]) == 1
     # two state reads on the miss (before and after the build), one on the hit
     assert env["repo"].calls == ["all_state_many"] * 3

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.code.api.models_diagram import CodeDiagramOutput
 from server.code.app.commit_cache import CommitCache
 from server.core.ttl_cache import TtlCache
 
@@ -17,10 +18,10 @@ _DIAGRAM_L1: TtlCache[tuple[str, str, str, str], str] = TtlCache(
 DIAGRAM_CACHE = CommitCache("diagram", version=1, l1=_DIAGRAM_L1)
 
 # (org, group, highlighted member or '', ((member, (head, graph stamp)), ...), max_nodes,
-# max_edges) -> a service diagram's reply. Never in CommitCache, which is keyed by one
-# namespace: an erasure of a member would leave its rows under another member's key. The
-# key holds every member's stamp, so a member that ingests is a miss; the caller is
-# authorized before every lookup.
-SERVICE_CACHE: TtlCache[tuple[Any, ...], dict[str, Any]] = TtlCache(
+# max_edges) -> a service diagram's reply as drawn, which `_served` copies for each call.
+# Never in CommitCache, which is keyed by one namespace: an erasure of a member would leave
+# its rows under another member's key. The key holds every member's stamp, so a member
+# that ingests is a miss; the caller is authorized before every lookup.
+SERVICE_CACHE: TtlCache[tuple[Any, ...], CodeDiagramOutput] = TtlCache(
     300, name="code.diagram_service", maxsize=128
 )

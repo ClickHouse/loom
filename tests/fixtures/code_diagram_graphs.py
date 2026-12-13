@@ -341,7 +341,8 @@ GRAPHS["calls_drawn"] = _drawn(_calls_drawn(), "code.diagram calls at 1a2b3c4")
 
 def _service_drawn() -> DiagramGraph:
     """A four-member group seen from its API: HTTP, IDL and package edges, the web
-    client's calls of two API routes summed on one edge."""
+    client's calls of two API routes summed on one edge, and its IDL use of the API on a
+    second edge between the same two nodes."""
     api, web, billing, fulfil = "code-orders-api", "code-web", "code-billing", "code-fulfil"
     order = "proto:acme.orders.v1.OrderRequest"
     edges = [
@@ -349,6 +350,7 @@ def _service_drawn() -> DiagramGraph:
         ContractEdge(web, api, "http_route", "POST /v1/orders", 2),
         ContractEdge(billing, api, "idl", order, 3),
         ContractEdge(fulfil, api, "idl", order, 1),
+        ContractEdge(web, api, "idl", order, 1),
         ContractEdge(web, billing, "package_export", "npm:@acme/billing-sdk", 4),
     ]
     return service_graph(

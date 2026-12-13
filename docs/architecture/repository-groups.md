@@ -117,14 +117,14 @@ The table holds group names, member namespaces and a short description: no memor
 
 - `server/code/domain/repo_groups.py`: the limits, `normalise_members`, `member_diff`, `next_version`, `refusal_text`, `scoped_audit_subject`.
 - `server/code/app/repo_groups.py`: the three handlers, the lease (`_claim`), `_check_version`, `_require_admin`, the audit subject and namespace.
-- `server/code/app/groups.py`: the cache, `resolve`, `holding`, `holding_map`, `authorize`, `scope_of`, `listed_members`.
+- `server/code/app/groups.py`: the cache, `resolve`, `holding`, `holding_map`, `authorize`, `lead_of`, `scope_of`, `listed_members`.
 - `server/code/app/search_fanout.py`: `fan_out` with `group`, `fanout_cap`, `bounded`, `run_all`.
 - `server/code/app/presence.py`: `_scope`, `run` with `group`.
 - `server/erasure/domain/failure_reason.py`: `caller_audit_subject`, which `audit.list`, `erasure.export` and `namespace.snapshot` answer each audit row through.
 - `server/code/app/repos.py`: `listing_gates`, `_stamp_groups`.
 - `server/code/store/repo_groups.py`: every statement on the table.
 - `server/code/app/cross_repo.py`: `side_for`, `Side`, `target_keys`, `idl_targets`, `callers_leg`, `not_searched`, `contract_edges`.
-- `server/code/app/diagram/service.py`: the service diagram's authorization, member state read and edge read; `service_graph` in `server/code/domain/diagram.py` draws it.
+- `server/code/app/diagram/service.py`: the service diagram's member state read and edge read; `_service` in `server/code/app/diagram/handler.py` authorizes the group and picks the highlighted member (`groups.authorize`, `groups.lead_of`); `service_graph` in `server/code/domain/diagram.py` draws it.
 - `server/code/domain/contracts.py`: `target_keys_at`, `capped_keys`, `edge_owners`, `fold_edges`, `ContractEdge`.
 - `server/code/store/index/contracts.py`: the leg's statements and the edge reads.
 

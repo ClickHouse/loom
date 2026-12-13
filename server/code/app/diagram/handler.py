@@ -125,9 +125,8 @@ async def _service(
     repo = CodeRepo()
     stamps = await service.member_stamps(repo, org, members)
     key = (org, group, lead, tuple(sorted(stamps.items())), input.max_nodes, input.max_edges)
-    hit = SERVICE_CACHE.get(key)
-    if hit is not None and (out := _validated(hit)) is not None:
-        return _served(input, org, ns, args, out, cached=True, started=started)
+    if (hit := SERVICE_CACHE.get(key)) is not None:
+        return _served(input, org, ns, args, hit, cached=True, started=started)
     with degradations.unit():
         graph = await service.build_service(
             org,
@@ -141,7 +140,7 @@ async def _service(
     as_of = service.members_as_of(stamps)
     out = await _drawn(graph, "service", as_of=as_of, comment=f"code.diagram service of {group}")
     if keepable and await service.member_stamps(repo, org, members) == stamps:
-        SERVICE_CACHE.put(key, _payload(out))
+        SERVICE_CACHE.put(key, out)
     return _served(input, org, ns, args, out, cached=False, started=started)
 
 

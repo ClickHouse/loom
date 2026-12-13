@@ -21,7 +21,7 @@ MAX_MEMBER_CHARS = 200  # not a setting: the op's schema bounds each member with
 MAX_DESCRIPTION_CHARS = 280  # not a setting: the op's schema bounds the description with it
 # The ops whose refusal suggests the readable members as `namespaces=[…]`.
 _TAKES_NAMESPACES = frozenset({"code.search", "code.grep"})
-# The read ops that draw the group itself: without `repo_group` they have nothing to draw
+# The read ops that draw the group itself: without `repo_group` they have nothing to draw.
 _GROUP_ONLY = frozenset({"code.diagram"})
 # The edits, each audited under its op name.
 SET_OP = "code.repo_group.set"
