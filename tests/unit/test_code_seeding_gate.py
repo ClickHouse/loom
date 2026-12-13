@@ -255,10 +255,12 @@ _BY_NS: dict[str, dict[str, Any]] = {
 }
 
 # (the names the caller cannot read, the refusal, its HTTP status): a caller that cannot
-# read a seeding namespace is told that, whatever its state; one that can is told it is
-# not published.
+# read a namespace the request names is refused for that, whatever the others hold, even
+# when it reads a namespace being seeded; one that reads them all is told the seeding one
+# is not published.
 _PRECEDENCE = [
     ({"code-feat"}, AuthInsufficientError, 403),
+    ({"code-main"}, AuthInsufficientError, 403),
     ({"code-main", "code-feat"}, AuthInsufficientError, 403),
     (set(), BackendUnavailableError, 503),
 ]
@@ -300,20 +302,51 @@ async def test_the_mcp_transport_authorizes_a_fan_out_before_it_checks_publicati
     assert ran == []
 
 
-async def test_the_gate_checks_only_the_fan_out_namespaces_the_caller_reads(
+async def test_the_gate_leaves_a_fan_out_naming_an_unreadable_namespace_to_its_handler(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A namespace the caller cannot read is left to the handler's refusal; the publication
-    of the others is still checked, so a handler that skips an unreadable one never reads a
-    namespace being seeded."""
+    """A request naming a namespace the caller cannot read is not refused for publication,
+    whatever the other names hold: its handler's authorization refusal comes first. The
+    publication of the names is read only when the caller reads every one."""
     repo = _world(monkeypatch, by_ns=_BY_NS)
-    _unreadable(monkeypatch, {"code-main"})
     inp = SimpleNamespace(org="o", namespace="", namespaces=["code-main", "code-feat"])
+    for unreadable in ({"code-main"}, {"code-feat"}, {"code-main", "code-feat"}):
+        _unreadable(monkeypatch, unreadable)
+        await gates.refuse_unpublished(_op("code.search"), inp)
+    assert repo.reads == []
+    _unreadable(monkeypatch, set())
     with pytest.raises(BackendUnavailableError, match="code-feat"):
         await gates.refuse_unpublished(_op("code.search"), inp)
-    assert repo.reads == ["get_states"]  # the one namespace the caller reads
-    _unreadable(monkeypatch, {"code-main", "code-feat"})
-    await gates.refuse_unpublished(_op("code.search"), inp)
+    assert repo.reads == ["all_state_many"]
+
+
+async def test_the_http_transport_serves_a_fan_out_the_caller_reads_whole_and_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.transport import http
+
+    _world(monkeypatch, by_ns=_PUBLISHED)
+    _unreadable(monkeypatch, set())
+    monkeypatch.setattr(http, "_emit_event", lambda *a, **k: None)
+    ran: list[Any] = []
+    op = _authorizing_search(ran)
+    payload = op.input_model.model_construct(org="o", namespaces=["code-main", "code-feat"])
+    await http._run_handler(op, payload, http._HttpCall(request_id="r"))
+    assert len(ran) == 1
+
+
+async def test_the_mcp_transport_serves_a_fan_out_the_caller_reads_whole_and_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.transport import mcp_call
+
+    _world(monkeypatch, by_ns=_PUBLISHED)
+    _unreadable(monkeypatch, set())
+    ran: list[Any] = []
+    op = _authorizing_search(ran)
+    payload = op.input_model.model_construct(org="o", namespaces=["code-main", "code-feat"])
+    await mcp_call._handle(op, payload)
+    assert len(ran) == 1
 
 
 # ---- a read given `repo_group`: the members the gate does not see ------------------
