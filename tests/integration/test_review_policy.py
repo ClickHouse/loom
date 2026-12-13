@@ -2020,9 +2020,9 @@ CORRECTED = {"me": "build caches", "team": "deploy windows"}
 
 
 async def _offers(space: _Space, ch: Any) -> dict[str, str]:
-    """Two correction rows, in two sessions, of an open offer of the service account's for
-    each correction in `CORRECTED`, with `MARK` in the instruction. Returns the offer ids by
-    `apply_to`. Not through a capture: the second session's capture names the memory the
+    """For each subject in `CORRECTED`, two corrections by the service account in two
+    sessions, which make one open offer with `MARK` in its instruction. Returns the offer ids
+    by `apply_to`. Not through a capture: the second session's capture names the memory the
     fake model stored of the first session's correction, which gives it another group."""
     from server.core.datetimes import naive_utc_now
     from server.memory.domain import user_corrections as uc
